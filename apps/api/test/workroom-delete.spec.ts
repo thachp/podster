@@ -311,7 +311,7 @@ describe("a deleted workroom", () => {
   const IDEA_TABLES = ["task_from_idea", "idea_attachment", "idea_status_change", "idea_block", "idea_settings"];
   // The room's Testing (TESTING.md, section 9.5; step 108): the switch, a named tester, and a report on the kept task with an
   // item, a piece of evidence and a linked bug, one row each, every one naming the report or the task.
-  const TESTING_TABLES = ["testing_setting", "task_tester", "test_report", "test_report_item", "test_report_evidence", "test_report_task"];
+  const TESTING_TABLES = ["testing_setting", "task_tester", "qa_report", "qa_report_item", "qa_report_evidence", "qa_report_task"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
@@ -378,10 +378,10 @@ describe("a deleted workroom", () => {
       const report = `trp_${"de".repeat(16)}`;
       sql.exec("INSERT INTO testing_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 1, ?, 1)", OWNER.id);
       sql.exec("INSERT INTO task_tester (task_id, principal_id, named_by, named_at) VALUES ('tsk_del_kept', ?, ?, 1)", MEMBER.id, OWNER.id);
-      sql.exec("INSERT INTO test_report (id, task_id, task_version, criteria_text, criteria_sha256, reporter_id, reporter_kind, by_assignee, method, overall, target_kind, commit_sha, commit_match, notes, created_at) VALUES (?, 'tsk_del_kept', 3, '- SECRET criterion', ?, ?, 'person', 1, 'manual', 'fail', 'commit', ?, 'merge', 'SECRET notes', 2)", report, "e".repeat(64), MEMBER.id, "c".repeat(40));
-      sql.exec("INSERT INTO test_report_item (report_id, item_no, item_sha256, result, note) VALUES (?, 1, ?, 'failed', 'SECRET note')", report, "f".repeat(64));
-      sql.exec("INSERT INTO test_report_evidence (report_id, seq, link) VALUES (?, 1, 'https://SECRET.example/run')", report);
-      sql.exec("INSERT INTO test_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, 'tsk_del_kept', 'bug', ?, 2)", report, MEMBER.id);
+      sql.exec("INSERT INTO qa_report (id, task_id, task_version, criteria_text, criteria_sha256, reporter_id, reporter_kind, by_assignee, method, overall, target_kind, commit_sha, commit_match, notes, created_at) VALUES (?, 'tsk_del_kept', 3, '- SECRET criterion', ?, ?, 'person', 1, 'manual', 'fail', 'commit', ?, 'merge', 'SECRET notes', 2)", report, "e".repeat(64), MEMBER.id, "c".repeat(40));
+      sql.exec("INSERT INTO qa_report_item (report_id, item_no, item_sha256, result, note) VALUES (?, 1, ?, 'failed', 'SECRET note')", report, "f".repeat(64));
+      sql.exec("INSERT INTO qa_report_evidence (report_id, seq, link) VALUES (?, 1, 'https://SECRET.example/run')", report);
+      sql.exec("INSERT INTO qa_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, 'tsk_del_kept', 'bug', ?, 2)", report, MEMBER.id);
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);

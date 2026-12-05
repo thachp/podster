@@ -62,7 +62,7 @@ const RELEASE = `rel_${"ab".repeat(16)}`;
 const BUILD = `bld_${"cd".repeat(16)}`;
 const SHA = "e".repeat(40);
 const HASH = "f".repeat(64);
-const TABLES = ["testing_setting", "task_tester", "test_report", "test_report_item", "test_report_evidence", "test_report_task"];
+const TABLES = ["testing_setting", "task_tester", "qa_report", "qa_report_item", "qa_report_evidence", "qa_report_task"];
 
 /** Two tasks and a release, as a room before this step holds them. */
 function seed(sql: any) {
@@ -82,7 +82,7 @@ function report(sql: any, extra: Record<string, unknown> = {}) {
     by_assignee: 0, method: "manual", overall: "pass", target_kind: "commit", commit_sha: SHA, commit_match: "submission", created_at: 10, ...extra,
   };
   const columns = Object.keys(row);
-  sql.exec(`INSERT INTO test_report (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`, ...Object.values(row));
+  sql.exec(`INSERT INTO qa_report (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`, ...Object.values(row));
 }
 
 /** What each other target adds in place of the commit. */
@@ -121,9 +121,9 @@ describe(`room schema step ${STEP}, Testing (TESTING.md section 9.1)`, () => {
       sql.exec("INSERT INTO testing_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 1, ?, 5)", OWNER.id);
       sql.exec("INSERT INTO task_tester (task_id, principal_id, named_by, named_at) VALUES (?, ?, ?, 5)", TASK, TESTER, OWNER.id);
       report(sql, { overall: "fail" });
-      sql.exec("INSERT INTO test_report_item (report_id, item_no, item_sha256, result, note) VALUES (?, 1, ?, 'failed', 'Ready needs two taps')", REPORT, HASH);
-      sql.exec("INSERT INTO test_report_evidence (report_id, seq, link) VALUES (?, 1, 'https://ci.example/run/1')", REPORT);
-      sql.exec("INSERT INTO test_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, ?, 'bug', ?, 11)", REPORT, BUG, TESTER);
+      sql.exec("INSERT INTO qa_report_item (report_id, item_no, item_sha256, result, note) VALUES (?, 1, ?, 'failed', 'Ready needs two taps')", REPORT, HASH);
+      sql.exec("INSERT INTO qa_report_evidence (report_id, seq, link) VALUES (?, 1, 'https://ci.example/run/1')", REPORT);
+      sql.exec("INSERT INTO qa_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, ?, 'bug', ?, 11)", REPORT, BUG, TESTER);
       return Object.fromEntries(TABLES.map((t) => [t, sql.exec(`SELECT * FROM ${t}`).toArray()]));
     });
     expect(await get(`/v1/workspaces/${id}/tasks/${TASK}`)).toBe(200);
@@ -162,7 +162,7 @@ describe(`room schema step ${STEP}, Testing (TESTING.md section 9.1)`, () => {
       // A refused insert keeps nothing, and an accepted one is taken away again, so each try starts from an empty table.
       const tries = (extra: Record<string, unknown>) => refuses(() => {
         report(sql, extra);
-        sql.exec("DELETE FROM test_report");
+        sql.exec("DELETE FROM qa_report");
       });
       return {
         commit: tries({}),
@@ -238,12 +238,12 @@ describe(`room schema step ${STEP}, Testing (TESTING.md section 9.1)`, () => {
       report(sql, { overall: "fail" });
       const tries = (statement: string, ...bindings: unknown[]) => refuses(() => {
         sql.exec(statement, ...bindings);
-        for (const t of ["test_report_item", "test_report_evidence", "test_report_task", "task_tester", "testing_setting"]) sql.exec(`DELETE FROM ${t}`);
+        for (const t of ["qa_report_item", "qa_report_evidence", "qa_report_task", "task_tester", "testing_setting"]) sql.exec(`DELETE FROM ${t}`);
       });
       const item = (no: unknown, result: unknown, note: unknown = null, report: unknown = REPORT, hash: unknown = HASH) =>
-        tries("INSERT INTO test_report_item (report_id, item_no, item_sha256, result, note) VALUES (?, ?, ?, ?, ?)", report, no, hash, result, note);
-      const evidence = (seq: unknown, asset: unknown, link: unknown) => tries("INSERT INTO test_report_evidence (report_id, seq, asset_id, link) VALUES (?, ?, ?, ?)", REPORT, seq, asset, link);
-      const link = (task: unknown, relation: unknown) => tries("INSERT INTO test_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, ?, ?, ?, 1)", REPORT, task, relation, TESTER);
+        tries("INSERT INTO qa_report_item (report_id, item_no, item_sha256, result, note) VALUES (?, ?, ?, ?, ?)", report, no, hash, result, note);
+      const evidence = (seq: unknown, asset: unknown, link: unknown) => tries("INSERT INTO qa_report_evidence (report_id, seq, asset_id, link) VALUES (?, ?, ?, ?)", REPORT, seq, asset, link);
+      const link = (task: unknown, relation: unknown) => tries("INSERT INTO qa_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, ?, ?, ?, 1)", REPORT, task, relation, TESTER);
       const tester = (task: unknown, who: unknown) => tries("INSERT INTO task_tester (task_id, principal_id, named_by, named_at) VALUES (?, ?, ?, 1)", task, who, OWNER.id);
       const setting = (singleton: unknown, enabled: unknown) => tries("INSERT INTO testing_setting (singleton, enabled, changed_by, changed_at) VALUES (?, ?, ?, 1)", singleton, enabled, OWNER.id);
       return {
@@ -269,13 +269,13 @@ describe(`room schema step ${STEP}, Testing (TESTING.md section 9.1)`, () => {
     });
     // One result an item, one row a tester, and one link a task.
     expect(await inRoom(id, (sql) => {
-      sql.exec("INSERT INTO test_report_item (report_id, item_no, item_sha256, result) VALUES (?, 1, ?, 'passed')", REPORT, HASH);
+      sql.exec("INSERT INTO qa_report_item (report_id, item_no, item_sha256, result) VALUES (?, 1, ?, 'passed')", REPORT, HASH);
       sql.exec("INSERT INTO task_tester (task_id, principal_id, named_by, named_at) VALUES (?, ?, ?, 1)", TASK, TESTER, OWNER.id);
-      sql.exec("INSERT INTO test_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, ?, 'bug', ?, 1)", REPORT, BUG, TESTER);
+      sql.exec("INSERT INTO qa_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, ?, 'bug', ?, 1)", REPORT, BUG, TESTER);
       return [
-        refuses(() => sql.exec("INSERT INTO test_report_item (report_id, item_no, item_sha256, result) VALUES (?, 1, ?, 'failed')", REPORT, HASH)),
+        refuses(() => sql.exec("INSERT INTO qa_report_item (report_id, item_no, item_sha256, result) VALUES (?, 1, ?, 'failed')", REPORT, HASH)),
         refuses(() => sql.exec("INSERT INTO task_tester (task_id, principal_id, named_by, named_at) VALUES (?, ?, ?, 2)", TASK, TESTER, OWNER.id)),
-        refuses(() => sql.exec("INSERT INTO test_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, ?, 'follow_up', ?, 2)", REPORT, BUG, TESTER)),
+        refuses(() => sql.exec("INSERT INTO qa_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, ?, 'follow_up', ?, 2)", REPORT, BUG, TESTER)),
       ];
     })).toEqual([true, true, true]);
   });

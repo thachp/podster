@@ -179,10 +179,10 @@ const ERASED: &[&str] = &[
     // The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence and link names a report,
     // and a report, a link and a tester name a task, so they go before the reports, and the reports before the tasks. The
     // switch names who last changed it, by ID.
-    "test_report_task",
-    "test_report_evidence",
-    "test_report_item",
-    "test_report",
+    "qa_report_task",
+    "qa_report_evidence",
+    "qa_report_item",
+    "qa_report",
     "task_tester",
     "testing_setting",
     "task",

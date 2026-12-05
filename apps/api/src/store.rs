@@ -1714,17 +1714,18 @@ CREATE TABLE IF NOT EXISTS app_service_deletion (resource_name TEXT PRIMARY KEY 
 //   has Testing off (section 2), so no room needs a backfill.
 // - `task_tester`, the named testers of a task (section 3), at most 5 a task, which `crates/core` holds; each names a
 //   current participant by ID, with who named them and when.
-// - `test_report`, one row a report, immutable once written (section 4): the task's version the reporter read, the
+// - `qa_report`, one row a report, immutable once written (section 4): the task's version the reporter read, the
 //   acceptance criteria as tested and their SHA-256 (copied by the room, never sent by a client), the reporter as the
 //   assertion named them and whether they were the assignee, the method, the overall result, and exactly one target the
 //   room already knew (section 5), with the record that matched a commit. Its notes, tool label and run link are the
 //   reporter's own text; its erasure (section 9.5) sets them to null and keeps an ID-only row with its results and target.
-// - `test_report_item`, one result an item of the criteria, at most 50, with the item's SHA-256 and an optional note.
-// - `test_report_evidence`, at most 15 a report: an existing asset's ID (slice T5 binds uploads) or one HTTPS link kept as
+// - `qa_report_item`, one result an item of the criteria, at most 50, with the item's SHA-256 and an optional note.
+// - `qa_report_evidence`, at most 15 a report: an existing asset's ID (slice T5 binds uploads) or one HTTPS link kept as
 //   text, never fetched or followed.
-// - `test_report_task`, the tasks a reporter linked to their report as a bug, or a follow-up `create_task` made from it.
+// - `qa_report_task`, the tasks a reporter linked to their report as a bug, or a follow-up `create_task` made from it.
 // Text a reporter wrote is never in an event, a log or a read that authorizes; events carry IDs and fixed codes only. New
 // tables, so the step runs again safely; forward-only. The room's erasure empties all six; a task's archive keeps them.
+// The report tables are `qa_report*`, not `test_report*`: a `test_` name is a test-only table's (takedown.spec.ts).
 "
 CREATE TABLE IF NOT EXISTS testing_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
@@ -1735,7 +1736,7 @@ CREATE TABLE IF NOT EXISTS task_tester (task_id TEXT NOT NULL REFERENCES task (i
   named_by TEXT NOT NULL CHECK (length(named_by) BETWEEN 1 AND 128),
   named_at INTEGER NOT NULL CHECK (typeof(named_at) = 'integer'),
   PRIMARY KEY (task_id, principal_id)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS test_report (id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'trp_' AND substr(id, 5) NOT GLOB '*[^0-9a-f]*'),
+CREATE TABLE IF NOT EXISTS qa_report (id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'trp_' AND substr(id, 5) NOT GLOB '*[^0-9a-f]*'),
   task_id TEXT NOT NULL REFERENCES task (id),
   task_version INTEGER NOT NULL CHECK (typeof(task_version) = 'integer' AND task_version >= 1),
   criteria_text TEXT CHECK (criteria_text IS NULL OR length(CAST(criteria_text AS BLOB)) BETWEEN 1 AND 16384),
@@ -1766,27 +1767,27 @@ CREATE TABLE IF NOT EXISTS test_report (id TEXT PRIMARY KEY CHECK (length(id) = 
   CHECK ((erased_at IS NULL) = (erased_by IS NULL)),
   CHECK (erased_at IS NULL OR (notes IS NULL AND tool_label IS NULL AND run_link IS NULL)),
   CHECK (overall <> 'blocked' OR notes IS NOT NULL OR erased_at IS NOT NULL));
-CREATE INDEX IF NOT EXISTS test_report_by_task ON test_report (task_id, created_at);
-CREATE INDEX IF NOT EXISTS test_report_by_reporter ON test_report (reporter_id, task_id, created_at);
-CREATE TABLE IF NOT EXISTS test_report_item (report_id TEXT NOT NULL REFERENCES test_report (id),
+CREATE INDEX IF NOT EXISTS qa_report_by_task ON qa_report (task_id, created_at);
+CREATE INDEX IF NOT EXISTS qa_report_by_reporter ON qa_report (reporter_id, task_id, created_at);
+CREATE TABLE IF NOT EXISTS qa_report_item (report_id TEXT NOT NULL REFERENCES qa_report (id),
   item_no INTEGER NOT NULL CHECK (typeof(item_no) = 'integer' AND item_no BETWEEN 1 AND 50),
   item_sha256 TEXT NOT NULL CHECK (length(item_sha256) = 64 AND item_sha256 NOT GLOB '*[^0-9a-f]*'),
   result TEXT NOT NULL CHECK (result IN ('passed', 'failed', 'not_tested')),
   note TEXT CHECK (note IS NULL OR length(CAST(note AS BLOB)) BETWEEN 1 AND 1024),
   PRIMARY KEY (report_id, item_no)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS test_report_evidence (report_id TEXT NOT NULL REFERENCES test_report (id),
+CREATE TABLE IF NOT EXISTS qa_report_evidence (report_id TEXT NOT NULL REFERENCES qa_report (id),
   seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq BETWEEN 1 AND 15),
   asset_id TEXT CHECK (asset_id IS NULL OR length(asset_id) BETWEEN 1 AND 128),
   link TEXT CHECK (link IS NULL OR (substr(link, 1, 8) = 'https://' AND length(link) BETWEEN 9 AND 2048)),
   CHECK ((asset_id IS NULL) <> (link IS NULL)),
   PRIMARY KEY (report_id, seq)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS test_report_task (report_id TEXT NOT NULL REFERENCES test_report (id),
+CREATE TABLE IF NOT EXISTS qa_report_task (report_id TEXT NOT NULL REFERENCES qa_report (id),
   task_id TEXT NOT NULL REFERENCES task (id),
   relation TEXT NOT NULL CHECK (relation IN ('bug', 'follow_up')),
   linked_by TEXT NOT NULL CHECK (length(linked_by) BETWEEN 1 AND 128),
   linked_at INTEGER NOT NULL CHECK (typeof(linked_at) = 'integer'),
   PRIMARY KEY (report_id, task_id)) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS test_report_task_by_task ON test_report_task (task_id);
+CREATE INDEX IF NOT EXISTS qa_report_task_by_task ON qa_report_task (task_id);
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

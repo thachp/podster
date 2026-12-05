@@ -673,6 +673,24 @@ if (!catalogFound.length) {
   if (copy !== webCopy(roleCatalog)) problems.push(`${WEB_COPY}: stale; run \`node roles.mjs --write\` in packages/contracts`);
 }
 
+// Design and the Demo site (issue 979, DESIGN-DEMO.md sections 5 and 9.3; the architect's decisions 8 and 9 accepted by
+// ruling 71): the switch, access, making current, retiring and grants are people's alone, so each
+// is person_only and no capability reaches it. An agent reaches only these three, and Runner's own list never names
+// `publish_demo_revision`: a Runner designer pushes and submits, and a person or the reviewer publishes the draft.
+const DESIGN_PERSON_ONLY = ["getDesignSettings", "setDesignSettings", "setDemoAccess", "makeDemoRevisionCurrent", "retireDemoRevision", "giveDemoGrant", "takeDemoGrant"];
+for (const id of DESIGN_PERSON_ONLY) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only (DESIGN-DEMO.md section 5)`);
+const DESIGN_CAPABILITIES = { get_demo: ["query", "getDemo"], publish_demo_revision: ["command", "publishDemoRevision"], set_task_design_refs: ["command", "setTaskDesignRefs"] };
+for (const [name, [kind, operation]] of Object.entries(DESIGN_CAPABILITIES)) if (capabilities[name]?.kind !== kind || capabilities[name]?.operation !== operation) problems.push(`${name}: must be the ${kind} that reaches ${operation}`);
+for (const [name, cap] of Object.entries(capabilities)) {
+  const path = operations.get(cap.operation)?.path ?? "";
+  if ((/\/demo(\/|-|$)|\/design(\/|-|$)/.test(path)) && !DESIGN_CAPABILITIES[name]) problems.push(`${name}: reaches a Design route, which only get_demo, publish_demo_revision and set_task_design_refs may`);
+}
+{
+  const runner = readFileSync(new URL("apps/runner/src/core/capabilities.ts", roomRoot), "utf8").match(/export const RUNNER_CAPABILITIES = \[([^\]]*)\]/)?.[1];
+  if (runner === undefined) problems.push("apps/runner/src/core/capabilities.ts: no RUNNER_CAPABILITIES list");
+  else if (/["']publish_demo_revision["']/.test(runner)) problems.push("RUNNER_CAPABILITIES: must not name publish_demo_revision (DESIGN-DEMO.md decision 9)");
+}
+
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
 console.log(`operations.lock: ${pinned.count} operations each at their pinned method and path`);
 console.log(`roles.yaml: ${roleCatalog.roles.length} catalog roles agree with core, Runner's specialists and the web's copy`);

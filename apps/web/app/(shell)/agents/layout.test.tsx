@@ -39,6 +39,23 @@ describe("the agents layout", () => {
     expect(screen.getByText("Details are for this organization's admins")).toBeInTheDocument();
   });
 
+  it("offers a member Disconnect only on the agent the directory says they linked", async () => {
+    reads.identity = { ok: true, data: { id: "per_1", org_id: "org_1", orgs: ["org_1"], admin_orgs: [], inbox_unread: 0 } };
+    reads.directory = { ok: true, data: { agents: [{ ...AGENT, linked_by_you: true }, { ...AGENT, id: "agt_2", name: "Plan Agent", linked_by_you: false }], truncated: false } };
+    await show();
+    expect(screen.getAllByRole("button", { name: "Disconnect…" })).toHaveLength(1);
+    expect(screen.getByText("Details are for this organization's admins")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("an admin who linked it gets the admin's link, not the owner's control", async () => {
+    reads.identity = { ok: true, data: { id: "per_1", org_id: "org_1", orgs: ["org_1"], admin_orgs: ["org_1"], inbox_unread: 0 } };
+    reads.directory = { ok: true, data: { agents: [{ ...AGENT, linked_by_you: true }], truncated: false } };
+    await show();
+    expect(screen.getByRole("link", { name: /Code Agent/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Disconnect…" })).toBeNull();
+  });
+
   it("a failed directory read isn't an empty list", async () => {
     reads.identity = { ok: true, data: { id: "per_1", org_id: "org_1", orgs: ["org_1"], admin_orgs: ["org_1"], inbox_unread: 0 } };
     reads.directory = { ok: false, status: 503, code: "error" };

@@ -18,7 +18,8 @@ export default async function AgentsLayout({ children }: { children: React.React
   const canConnect = identity.ok ? identity.data.admin_orgs.length > 0 : true;
   const names = new Map(organizations.ok ? organizations.data.organizations.map((org) => [org.id, org.name]) : []);
 
-  const rows: AgentRow[] = list.ok ? list.data.agents.map((agent) => ({ agent, organization: names.get(agent.org_id), canOpen: isAdminOf(agent.org_id) })) : [];
+  // `linked_by_you` (ruling 69) is display only: an owner who isn't an admin gets Disconnect, and the Principal decides.
+  const rows: AgentRow[] = list.ok ? list.data.agents.map((agent) => ({ agent, organization: names.get(agent.org_id), canOpen: isAdminOf(agent.org_id), linkedByYou: agent.linked_by_you === true })) : [];
 
   return (
     <section className="space-y-5">

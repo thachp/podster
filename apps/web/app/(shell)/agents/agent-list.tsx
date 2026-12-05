@@ -11,6 +11,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clientQuery } from "@/lib/gateway/client";
 import { ConnectionBadge, LastSeen } from "./connection-badge";
+import { OwnerDisconnect } from "./owner-disconnect";
 import { initialsOf, isArchived, onStatusAnnounced, seenOf, type AgentConnection, type ConnectionStatus, type DirectoryAgent, type Seen } from "./model";
 
 export type AgentRow = {
@@ -18,6 +19,8 @@ export type AgentRow = {
   organization: string | undefined;
   /** Whether the viewer administers this agent's organization. The server decides again on every read and command. */
   canOpen: boolean;
+  /** Whether the viewer linked it, from the directory (ruling 69). Display only: it offers an owner who isn't an admin Disconnect. */
+  linkedByYou?: boolean;
 };
 
 /** Connection state takes one read per row, so a long list can't spend the person's rate limit. */
@@ -184,8 +187,9 @@ export { initialsOf };
 function Rows({ rows, statuses, seen, className }: { rows: AgentRow[]; statuses: Record<string, ConnectionStatus | null | undefined>; seen: Record<string, Seen | null>; className?: string }) {
   return (
     <ul className={className}>
-      {rows.map(({ agent, organization, canOpen }) => {
+      {rows.map(({ agent, organization, canOpen, linkedByYou }) => {
         const status = statuses[agent.id];
+        const ownerOnly = !canOpen && linkedByYou === true;
         const author = { name: agent.name, kind: "agent" as const, organization };
         return (
           <li key={agent.id} className="flex min-w-0 items-start gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
@@ -198,10 +202,13 @@ function Rows({ rows, statuses, seen, className }: { rows: AgentRow[]; statuses:
               ) : (
                 <AuthorLine author={author} />
               )}
+              {ownerOnly ? <p className="text-[13px] text-muted-foreground">You linked this agent. Its organization&apos;s admins manage it; you can disconnect it.</p> : null}
               {agent.description ? <AgentContent author={author} body={agent.description} maxLength={200} /> : null}
             </div>
             <div className="flex-none pt-0.5">
-              {!canOpen ? (
+              {ownerOnly ? (
+                <OwnerDisconnect agentId={agent.id} organization={organization} revoked={agent.revoked_at !== null} />
+              ) : !canOpen ? (
                 <span className="text-xs text-muted-foreground">Details are for this organization&apos;s admins</span>
               ) : status === undefined ? (
                 <Skeleton aria-hidden className="h-5 w-20" />

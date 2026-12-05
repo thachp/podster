@@ -136,6 +136,42 @@ describe("sending a Testing command again (decision 11, rejected: never a second
     expect(screen.queryByRole("form", { name: "Report a test" })).toBeNull();
   });
 
+  it("keeps the key through a 409 and an edit, and takes a new one only after a definite answer", async () => {
+    state.answers.push(async () => ({ ok: false, status: 409, code: "version_conflict" }), async () => ({ ok: false, status: 422, code: "report_inconsistent" }));
+    await show();
+    const form = fillReport();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 1" })).getByRole("button", { name: "Not tested" }));
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(state.keys).toHaveLength(3);
+    expect(state.keys[1]).toBe(state.keys[0]);
+    expect(state.keys[2]).not.toBe(state.keys[0]);
+  });
+
+  it("resends a follow-up under the same key after a 5xx", async () => {
+    state.answers.push(async () => ({ ok: false, status: 500, code: "internal_error" }));
+    await show();
+    const section = screen.getByRole("region", { name: /Testing/ });
+    fireEvent.click(within(section).getByRole("button", { name: /You · person/ }));
+    fireEvent.click(within(section).getByRole("button", { name: "Create a follow-up…" }));
+    await act(async () => {
+      fireEvent.click(within(section).getByRole("button", { name: "Create task" }));
+    });
+    await act(async () => {
+      fireEvent.click(within(section).getByRole("button", { name: "Try again" }));
+    });
+    expect(state.sent.map((sent) => sent.path)).toEqual(["/api/v1/workspaces/ws_1/tasks", "/api/v1/workspaces/ws_1/tasks"]);
+    expect(state.sent[0].body).toMatchObject({ follow_up_of: "tsk_1", from_report: "trp_1" });
+    expect(new Set(state.keys).size).toBe(1);
+  });
+
   it("sends one request for a double click, and disables the button while it's out", async () => {
     let answer: (value: unknown) => void = () => undefined;
     state.answers.push(() => new Promise((resolve) => (answer = resolve)));

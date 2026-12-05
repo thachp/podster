@@ -49,10 +49,18 @@ type Attempt = { path: string; body: Record<string, unknown>; method?: "POST" | 
 const isUnknown = (result: GatewayResult<unknown> | null) => result === null || (!result.ok && (result.status === 0 || result.status >= 500));
 
 /**
- * Report a test, link a bug, create a follow-up and erase, sent through the Sheet's `run`. An intent's attempt is frozen
- * with its key until the server answers: after an unknown outcome, Try again, or sending the same thing again, repeats the
- * same attempt under the same key, so the API answers from what it stored and never files a second report (as
- * `useCommands`' Try again does). Only one send is out at a time, and the buttons are disabled meanwhile.
+ * Whether the server's answer ends the intent: a success, or a definite refusal, a 4xx other than 409 and 429. Until then the
+ * intent keeps its key, so nothing sent again under it can be filed twice: a body changed since a send that did commit gets
+ * `idempotency_mismatch`, never a second report.
+ */
+const settles = (result: GatewayResult<unknown> | null) => result !== null && (result.ok || (result.status >= 400 && result.status < 500 && result.status !== 409 && result.status !== 429));
+
+/**
+ * Report a test, link a bug, create a follow-up and erase, sent through the Sheet's `run`. Each intent takes one idempotency
+ * key, made when it's first sent and kept until a success or a definite refusal (`settles`). After an unknown outcome Try
+ * again resends the same attempt under the same key, as `useCommands`' Try again does; sending the intent again, edited or
+ * not, goes under that key too. The API answers a committed attempt from what it stored, so nothing is filed twice. Only
+ * one send is out at a time, and the buttons are disabled meanwhile.
  */
 export type Sender = {
   busy: boolean;
@@ -75,10 +83,8 @@ export function useSender(api: SheetApi<Loaded>): Sender {
     try {
       const result = await api.run(() => clientCommand<R>(attempt.path, attempt.body, { method: attempt.method, idempotencyKey: attempt.key }), explain);
       if (isUnknown(result)) setUnknown(intent);
-      else {
-        held.current.delete(intent);
-        setUnknown((current) => (current === intent ? null : current));
-      }
+      else setUnknown((current) => (current === intent ? null : current));
+      if (settles(result)) held.current.delete(intent);
       return result;
     } finally {
       flying.current = false;
@@ -88,11 +94,7 @@ export function useSender(api: SheetApi<Loaded>): Sender {
   return {
     busy,
     unknown,
-    send: (intent, path, body, method) => {
-      const prior = held.current.get(intent);
-      const same = prior && prior.path === path && prior.method === method && JSON.stringify(prior.body) === JSON.stringify(body);
-      return fire(intent, same ? prior : { path, body, method, key: crypto.randomUUID() });
-    },
+    send: (intent, path, body, method) => fire(intent, { path, body, method, key: held.current.get(intent)?.key ?? crypto.randomUUID() }),
     retry: (intent) => {
       const prior = held.current.get(intent);
       return prior ? fire(intent, prior) : Promise.resolve(null);

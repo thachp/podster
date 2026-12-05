@@ -1,0 +1,722 @@
+//! The room's managed app services, **slice 1: D1 databases only** (`getAppServices`, `addAppService`,
+//! `disconnectAppService`, `reconnectAppService`; `docs/spec/MANAGED-SERVICES.md`, decision 279; the build plan in
+//! `docs/spec/MANAGED-SERVICES-BUILD.md`).
+//!
+//! **Who** is `podster_policy::app_services`: the room's owner and admins, as people whose place still holds, add,
+//! disconnect and reconnect; never an agent. People and agents with a role but a guest's read binding names, kinds, states
+//! and where each environment's database stands; guests and public-claim participants nothing. **No read ever carries a
+//! database's name or ID** (decision 267). **What** is `podster_core::app_services::app_service_change`.
+//!
+//! **One transaction** writes the row, the set's version, the change's time for the day's count, the audit record
+//! (binding name, kind, state and version), the event `app_service.added`, `.disconnected` or `.reconnected` to the room's
+//! owner and admins who are people (IDs only), and, through `command_checked`, the idempotency record. **No cloud call
+//! happens in a command:** a database is made later, by [`Workspace::make_service_database`], which this slice reaches only
+//! from a test build (the build plan's slice 2 calls it from the preview and release uploads).
+//!
+//! **Switched** by `APP_SERVICES` and `RELEASES` both (`crate::app_services`); off, the routes answer as unknown routes.
+//!
+//! Logs carry IDs and codes only: never a binding name, a database's name or ID, or a token.
+use super::*;
+use crate::app_stores::StoreProvider;
+use podster_core::app_services::{
+    app_service_change, environment_name, make_step, resource_name, Change, MakeFacts, MakeStep,
+    Outcome, ResourceFailure, ResourceRecord, ResourceState, Service, ServiceKind, ServiceRefusal,
+    ServiceState,
+};
+use podster_core::app_store::CreateAnswer;
+use podster_core::preview::Environment;
+use podster_policy::app_services::{
+    app_services_view, authorize_app_service_change, ServiceDenial, ServicesView,
+};
+
+/// The ID prefix of a service.
+const ID_PREFIX: &str = "svc_";
+
+/// One service as the room's row holds it.
+struct Row {
+    id: String,
+    binding: String,
+    kind: ServiceKind,
+    state: ServiceState,
+    added_by: String,
+    added_at: i64,
+    updated_at: i64,
+}
+
+impl Row {
+    fn service(&self) -> Service<'_> {
+        Service {
+            binding: &self.binding,
+            kind: self.kind,
+            state: self.state,
+        }
+    }
+}
+
+/// The set's version: 0 for a room that never added a service.
+pub(super) fn version(sql: &SqlStorage) -> R<u64> {
+    Ok(rows(sql, "SELECT version FROM app_service_state", vec![])?
+        .first()
+        .map_or(0, |row| int(&row["version"]).max(0) as u64))
+}
+
+fn stored(sql: &SqlStorage) -> R<Vec<Row>> {
+    rows(
+        sql,
+        "SELECT id, binding, kind, state, added_by, added_at, updated_at FROM app_service ORDER BY binding",
+        vec![],
+    )?
+    .iter()
+    .map(|row| {
+        let kind = row["kind"]
+            .as_str()
+            .and_then(|kind| ServiceKind::parse(kind).ok())
+            .ok_or_else(|| ApiError::internal("an app service of no kind"))?;
+        let state = row["state"]
+            .as_str()
+            .and_then(ServiceState::parse)
+            .ok_or_else(|| ApiError::internal("an app service of no state"))?;
+        Ok(Row {
+            id: text(&row["id"]).unwrap_or_default(),
+            binding: text(&row["binding"]).unwrap_or_default(),
+            kind,
+            state,
+            added_by: text(&row["added_by"]).unwrap_or_default(),
+            added_at: int(&row["added_at"]),
+            updated_at: int(&row["updated_at"]),
+        })
+    })
+    .collect()
+}
+
+/// The binding names of the room's services, for the app variables' shared-name check (`setAppEnvVar`).
+pub(super) fn bindings(sql: &SqlStorage) -> R<Vec<String>> {
+    Ok(stored(sql)?.into_iter().map(|row| row.binding).collect())
+}
+
+/// Where one environment's database stands, for the read: a state and, for a failure, its code. Never a name or an ID.
+fn resource_view(sql: &SqlStorage, service_id: &str, environment: Environment) -> R<Value> {
+    let found = rows(
+        sql,
+        "SELECT state, failure FROM app_service_resource WHERE service_id = ? AND environment = ?",
+        vec![service_id.into(), environment_name(environment).into()],
+    )?;
+    Ok(match found.first() {
+        None => json!({ "state": "none", "failure": null }),
+        Some(row) => json!({ "state": row["state"], "failure": row["failure"] }),
+    })
+}
+
+fn view(sql: &SqlStorage) -> R<Value> {
+    let services = stored(sql)?
+        .iter()
+        .map(|row| {
+            Ok(json!({
+                "id": row.id,
+                "binding": row.binding,
+                "kind": row.kind.name(),
+                "state": row.state.name(),
+                "added_by": row.added_by,
+                "added_at": row.added_at,
+                "updated_at": row.updated_at,
+                "preview": resource_view(sql, &row.id, Environment::Preview)?,
+                "production": resource_view(sql, &row.id, Environment::Production)?,
+            }))
+        })
+        .collect::<R<Vec<Value>>>()?;
+    Ok(json!({
+        "version": version(sql)?,
+        "services": services,
+        "limits": {
+            "databases_per_app": podster_core::app_services::MAX_DATABASES_PER_APP,
+            "store_counted": true,
+            "changes_per_day": podster_core::app_services::MAX_CHANGES_PER_DAY,
+        },
+    }))
+}
+
+/// `GET app-services`: binding names, kinds and states. `not_allowed` to anyone who sees nothing. Nobody's `Principal` is
+/// asked for a read, since a read grants nothing.
+pub(super) fn read(sql: &SqlStorage, who: &Participant) -> R<Value> {
+    let through_claim = public_claims::is_public_participant(sql, &who.caller.id)?;
+    match app_services_view(&who.caller, through_claim) {
+        ServicesView::Nothing => Err(ApiError::not_allowed()),
+        ServicesView::Names => view(sql),
+    }
+}
+
+fn denial(denial: ServiceDenial) -> ApiError {
+    let status = match denial {
+        ServiceDenial::NotParticipant | ServiceDenial::NotAllowed => 403,
+    };
+    // error-codes: not_a_participant, not_allowed
+    ApiError::api(status, denial.code())
+}
+
+fn refused(refusal: ServiceRefusal) -> ApiError {
+    // error-codes: service_name_invalid, service_name_reserved, service_name_taken, service_limit, service_kind_unavailable, service_rate_limited, version_conflict, not_found, invalid_argument
+    ApiError::api(refusal.status(), refusal.code())
+}
+
+/// Whether the caller may change the set, by the room's rows: the check before anything is read outside, and the one a
+/// stored answer is replayed under.
+pub(super) fn may_change(who: &Participant) -> R<()> {
+    authorize_app_service_change(&who.caller, true).map_err(denial)
+}
+
+/// The body's `expected_version`, and `kind` for an add, and nothing else.
+fn parse(body: &Value, add: bool) -> R<(Option<ServiceKind>, u64)> {
+    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    let allowed: &[&str] = if add {
+        &["binding", "kind", "expected_version"]
+    } else {
+        &["expected_version"]
+    };
+    if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(ApiError::invalid_argument());
+    }
+    let kind = if add {
+        let kind = body["kind"]
+            .as_str()
+            .ok_or_else(ApiError::invalid_argument)?;
+        Some(ServiceKind::parse(kind).map_err(refused)?)
+    } else {
+        None
+    };
+    let expected = body["expected_version"]
+        .as_u64()
+        .ok_or_else(ApiError::invalid_argument)?;
+    Ok((kind, expected))
+}
+
+fn changes_today(sql: &SqlStorage, now: i64) -> R<Vec<i64>> {
+    let since = now.saturating_sub(podster_core::app_services::CHANGE_WINDOW_MS);
+    exec(
+        sql,
+        "DELETE FROM app_service_change WHERE at <= ?",
+        vec![since.into()],
+    )?;
+    Ok(rows(sql, "SELECT at FROM app_service_change", vec![])?
+        .iter()
+        .map(|row| int(&row["at"]))
+        .collect())
+}
+
+/// What a change asks.
+pub(super) enum Asked {
+    Add,
+    Disconnect(String),
+    Reconnect(String),
+}
+
+/// `POST app-services`, `POST app-services/{binding}/disconnect` and `.../reconnect`, in the room's transaction. `holds`
+/// is whether the caller's place still stands, by their own `Principal`'s answer about whoever the room's rows name now.
+pub(super) fn handle_change(
+    sql: &SqlStorage,
+    who: &Participant,
+    asked: &Asked,
+    body: &Value,
+    holds: bool,
+    now: i64,
+) -> R<Value> {
+    let caller = &who.caller;
+    // Who first, then the body: someone who can't change the set learns nothing of what their body should be.
+    may_change(who)?;
+    // Ship off (issue 891, ruling 36) refuses this after who is asking: services change what a release carries.
+    super::ship::require_on(sql)?;
+    let add = matches!(asked, Asked::Add);
+    let (kind, expected) = parse(body, add)?;
+    let added_binding;
+    let change = match asked {
+        Asked::Add => {
+            added_binding = body["binding"]
+                .as_str()
+                .ok_or_else(ApiError::invalid_argument)?
+                .to_owned();
+            Change::Add {
+                binding: &added_binding,
+                kind: kind.unwrap_or(ServiceKind::D1),
+            }
+        }
+        Asked::Disconnect(binding) => Change::Disconnect(binding),
+        Asked::Reconnect(binding) => Change::Reconnect(binding),
+    };
+    authorize_app_service_change(caller, holds).map_err(denial)?;
+    let rows_now = stored(sql)?;
+    let services: Vec<Service<'_>> = rows_now.iter().map(Row::service).collect();
+    let variables: Vec<String> = rows(sql, "SELECT name FROM app_env", vec![])?
+        .iter()
+        .filter_map(|row| text(&row["name"]))
+        .collect();
+    let variables: Vec<&str> = variables.iter().map(String::as_str).collect();
+    let version_now = version(sql)?;
+    let recent = changes_today(sql, now)?;
+    let outcome = app_service_change(
+        &services,
+        &variables,
+        version_now,
+        expected,
+        &recent,
+        now,
+        &change,
+    )
+    .map_err(refused)?;
+    if outcome == Outcome::Unchanged {
+        return view(sql);
+    }
+    let (binding, action) = match change {
+        Change::Add { binding, kind } => {
+            let id = format!("{ID_PREFIX}{}", uuid::Uuid::new_v4().simple());
+            exec(
+                sql,
+                "INSERT INTO app_service (id, binding, kind, state, added_by, added_at, updated_at) VALUES (?, ?, ?, 'connected', ?, ?, ?)",
+                vec![
+                    id.into(),
+                    binding.into(),
+                    kind.name().into(),
+                    caller.id.as_str().into(),
+                    now.into(),
+                    now.into(),
+                ],
+            )?;
+            (binding, "app_service.added")
+        }
+        Change::Disconnect(binding) | Change::Reconnect(binding) => {
+            let (state, action) = if outcome == Outcome::Disconnected {
+                (ServiceState::Disconnected, "app_service.disconnected")
+            } else {
+                (ServiceState::Connected, "app_service.reconnected")
+            };
+            exec(
+                sql,
+                "UPDATE app_service SET state = ?, updated_at = ? WHERE binding = ?",
+                vec![state.name().into(), now.into(), binding.into()],
+            )?;
+            (binding, action)
+        }
+    };
+    exec(
+        sql,
+        "INSERT INTO app_service_state (singleton, version) VALUES (1, 1)
+           ON CONFLICT (singleton) DO UPDATE SET version = version + 1",
+        vec![],
+    )?;
+    exec(
+        sql,
+        "INSERT INTO app_service_change (at) VALUES (?)",
+        vec![now.into()],
+    )?;
+    let after = rows_now
+        .iter()
+        .find(|row| row.binding == binding)
+        .map(|row| row.service());
+    let prior = after.map(|service| record_of(&service).to_string());
+    let stored_after = stored(sql)?;
+    let now_record = stored_after
+        .iter()
+        .find(|row| row.binding == binding)
+        .map(|row| {
+            let mut record = record_of(&row.service());
+            record["id"] = json!(row.id);
+            record["version"] = json!(version_now + 1);
+            record.to_string()
+        });
+    audit(sql, caller, action, "app_service", prior, now_record, now)?;
+    // People only, as `app_env.set`: only a person may change a service, so an agent holding the admin role isn't told of
+    // a change it could never make. IDs only: the binding name is in the audit record, never in the event.
+    record_event(
+        sql,
+        action,
+        &caller.id,
+        None,
+        &Transition::NONE,
+        roles::room_approvers(sql, &caller.id)?,
+        now,
+    )?;
+    view(sql)
+}
+
+/// What the audit record keeps of a service: its binding name, kind and state.
+fn record_of(service: &Service<'_>) -> Value {
+    json!({ "binding": service.binding, "kind": service.kind.name(), "state": service.state.name() })
+}
+
+/// The room's services and the day's changes, gone at a deleted room's erasure, in its transaction. **Each database's
+/// record (`app_service_resource`) is kept,** IDs only, so a billed database is never forgotten: the deletion job of a
+/// later slice deletes them and the rows with them.
+pub(super) fn forget(sql: &SqlStorage) -> R<()> {
+    for table in ["app_service", "app_service_state", "app_service_change"] {
+        exec(sql, &format!("DELETE FROM {table}"), vec![])?;
+    }
+    Ok(())
+}
+
+// --- Making a database (behind `APP_SERVICES`) ----------------------------------------------------------------------
+
+fn log(sql: &SqlStorage, service_id: &str, environment: Environment, code: &str) {
+    let room = rows(sql, "SELECT id FROM workspace", vec![])
+        .ok()
+        .and_then(|found| found.first().and_then(|row| text(&row["id"])))
+        .unwrap_or_default();
+    console_log!(
+        "{}",
+        json!({ "at": "app_services.make", "workspace": room, "service": service_id, "environment": environment_name(environment), "code": code })
+    );
+}
+
+/// What the room knows before a step, read in one transaction.
+fn facts(
+    sql: &SqlStorage,
+    service_id: &str,
+    environment: Environment,
+    switched_on: bool,
+    provider_configured: bool,
+) -> R<(MakeFacts, Option<String>)> {
+    let service = rows(
+        sql,
+        "SELECT state FROM app_service WHERE id = ?",
+        vec![service_id.into()],
+    )?
+    .first()
+    .and_then(|row| row["state"].as_str().and_then(ServiceState::parse));
+    let status = rows(sql, "SELECT status FROM workspace", vec![])?
+        .first()
+        .and_then(|row| text(&row["status"]))
+        .unwrap_or_default();
+    let record = rows(
+        sql,
+        "SELECT state, resource_name, create_sent_at FROM app_service_resource WHERE service_id = ? AND environment = ?",
+        vec![service_id.into(), environment_name(environment).into()],
+    )?;
+    let record = record.first();
+    let name = record.and_then(|row| text(&row["resource_name"]));
+    let record = record.and_then(|row| {
+        Some(ResourceRecord {
+            state: row["state"].as_str().and_then(ResourceState::parse)?,
+            create_sent_at: row["create_sent_at"].as_i64(),
+        })
+    });
+    Ok((
+        MakeFacts {
+            switched_on,
+            provider_configured,
+            service,
+            room_open: status != ARCHIVED && status != super::room_delete::DELETED,
+            app_unsuspended: !takedown::app_suspended(sql)?,
+            ship_on: super::ship::require_on(sql).is_ok(),
+            record,
+        },
+        name,
+    ))
+}
+
+/// One transaction that answers a value: `transaction_sync` with the answer carried out.
+fn in_txn<T: 'static>(state: &State, f: impl FnOnce() -> R<T> + 'static) -> R<T> {
+    let slot: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
+    let out = slot.clone();
+    transaction_sync(state, move || {
+        *out.borrow_mut() = Some(f()?);
+        Ok(())
+    })?;
+    let answer = slot.borrow_mut().take();
+    answer.ok_or_else(|| ApiError::internal("a transaction answered nothing"))
+}
+
+// Only a test build reaches these in this slice; the build plan's slice 2 calls them from the uploads.
+#[cfg_attr(not(feature = "failpoints"), allow(dead_code))]
+impl Workspace {
+    /// The deployment's ledger of service databases: [`crate::principal::service_ledger::LEDGER`], or in test builds a
+    /// room's own, named by its `test_service_ledger` table, so a test can fill one without touching another's.
+    fn service_ledger(&self, sql: &SqlStorage) -> R<String> {
+        #[cfg(feature = "failpoints")]
+        if !rows(
+            sql,
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_service_ledger'",
+            vec![],
+        )?
+        .is_empty()
+        {
+            if let Some(name) = rows(sql, "SELECT name FROM test_service_ledger", vec![])?
+                .first()
+                .and_then(|row| text(&row["name"]))
+            {
+                return Ok(name);
+            }
+        }
+        let _ = sql;
+        Ok(crate::principal::service_ledger::LEDGER.to_string())
+    }
+
+    /// **Makes one environment's database for one service, or says why not.** One step at a time, as
+    /// `podster_core::app_services::make_step` decides, from facts read in the room's transaction:
+    ///
+    /// 1. `APP_SERVICES` off: nothing outside the room is asked, whatever else holds.
+    /// 2. No record: a random name is drawn and recorded `creating` first, so a lost create is found by it.
+    /// 3. **The ledger before any create** (`ledger_allows`): the deployment cap and the owner's 25 USD a month. Refused:
+    ///    the record fails `service_quota_exceeded` and nothing is sent. No answer: nothing is sent, and it's asked again.
+    /// 4. The create's time is recorded, then the create is sent with the D1-only credential, then its answer is read
+    ///    strictly: made records the ID; refused fails the record `service_create_failed` and gives the ledger its place
+    ///    back; anything else is settled by a whole list read by the name.
+    /// 5. A create sent and not settled is only ever settled by the list, never sent again by this slice.
+    ///
+    /// The answer is `{ "code": … }` with a reason code, or `"made"`. Logs carry IDs and codes only.
+    pub(super) async fn make_service_database(
+        &self,
+        service_id: &str,
+        environment: Environment,
+    ) -> R<Value> {
+        let sql = self.state.storage().sql();
+        let switched_on = crate::app_services::switched_on(&self.env).await;
+        let provider = if switched_on {
+            StoreProvider::from_env(&self.env)
+        } else {
+            None
+        };
+        // Step 1 and the draw, in one transaction.
+        let drawn = super::hostname::random_32()?;
+        let mut suffix = [0_u8; 16];
+        suffix.copy_from_slice(drawn.get(..16).unwrap_or(&[0; 16]));
+        let drawn = resource_name(u128::from_be_bytes(suffix));
+        let configured = provider.is_some();
+        let (store, id, now) = (sql.clone(), service_id.to_owned(), now_ms());
+        let step = in_txn(&self.state, move || {
+            let (facts, name) = facts(&store, &id, environment, switched_on, configured)?;
+            let step = make_step(&facts);
+            if step == MakeStep::Draw {
+                exec(
+                    &store,
+                    "INSERT INTO app_service_resource (service_id, environment, resource_name, state, updated_at) VALUES (?, ?, ?, 'creating', ?)",
+                    vec![
+                        id.as_str().into(),
+                        environment_name(environment).into(),
+                        drawn.as_str().into(),
+                        now.into(),
+                    ],
+                )?;
+                return Ok((step, Some(drawn)));
+            }
+            Ok((step, name))
+        })?;
+        let (step, name) = step;
+        let (Some(provider), Some(name)) = (provider, name) else {
+            let code = match step {
+                MakeStep::Hold(hold) => hold.code(),
+                MakeStep::Done => "made",
+                _ => "service_record_missing",
+            };
+            log(&sql, service_id, environment, code);
+            return Ok(json!({ "code": code }));
+        };
+        match step {
+            MakeStep::Hold(hold) => {
+                log(&sql, service_id, environment, hold.code());
+                return Ok(json!({ "code": hold.code() }));
+            }
+            MakeStep::Done => return Ok(json!({ "code": "made" })),
+            MakeStep::Settle => {
+                let code = self
+                    .settle_service_database(&provider, service_id, environment, &name)
+                    .await?;
+                return Ok(json!({ "code": code }));
+            }
+            MakeStep::Draw | MakeStep::Reserve => {}
+        }
+        // Step 3: the ledger, before anything is sent.
+        let ledger = self.service_ledger(&sql)?;
+        let room = self.room_id()?;
+        let answer = crate::principal::service_ledger::call(
+            &self.env,
+            &ledger,
+            crate::principal::service_ledger::RESERVE,
+            &json!({ "resource_name": name, "workspace_id": room }),
+        )
+        .await;
+        let reserved = match answer {
+            Ok(answer) => answer["reserved"].as_bool() == Some(true),
+            Err(_) => {
+                log(&sql, service_id, environment, "service_ledger_unanswered");
+                return Ok(json!({ "code": "service_ledger_unanswered" }));
+            }
+        };
+        if !reserved {
+            self.fail_service_database(
+                service_id,
+                environment,
+                &name,
+                ResourceFailure::QuotaExceeded,
+            )?;
+            log(
+                &sql,
+                service_id,
+                environment,
+                ResourceFailure::QuotaExceeded.code(),
+            );
+            return Ok(json!({ "code": ResourceFailure::QuotaExceeded.code() }));
+        }
+        // Step 4: the facts again, and the create's time, in one transaction, then the create.
+        let (store, id, owned, now) = (sql.clone(), service_id.to_owned(), name.clone(), now_ms());
+        let still = in_txn(&self.state, move || {
+            let (facts, held) = facts(&store, &id, environment, switched_on, configured)?;
+            if make_step(&facts) != MakeStep::Reserve || held.as_deref() != Some(owned.as_str()) {
+                return Ok(make_step(&facts));
+            }
+            exec(
+                &store,
+                "UPDATE app_service_resource SET create_sent_at = ?1, updated_at = ?1 WHERE service_id = ?2 AND environment = ?3 AND state = 'creating' AND create_sent_at IS NULL",
+                vec![now.into(), id.as_str().into(), environment_name(environment).into()],
+            )?;
+            Ok(MakeStep::Reserve)
+        })?;
+        if still != MakeStep::Reserve {
+            let code = match still {
+                MakeStep::Hold(hold) => hold.code(),
+                MakeStep::Done => "made",
+                _ => "service_unsettled",
+            };
+            log(&sql, service_id, environment, code);
+            return Ok(json!({ "code": code }));
+        }
+        let code = match provider.create_service(&name).await {
+            CreateAnswer::Made(made) => {
+                self.made_service_database(service_id, environment, &name, &made)?
+            }
+            CreateAnswer::Refused => {
+                self.fail_service_database(
+                    service_id,
+                    environment,
+                    &name,
+                    ResourceFailure::CreateFailed,
+                )?;
+                // Nothing was made, so the ledger's place goes back. A release that never arrives leaves it counting,
+                // which fails closed.
+                let _ = crate::principal::service_ledger::call(
+                    &self.env,
+                    &ledger,
+                    crate::principal::service_ledger::RELEASE,
+                    &json!({ "resource_name": name }),
+                )
+                .await;
+                ResourceFailure::CreateFailed.code()
+            }
+            CreateAnswer::Unknown => {
+                self.settle_service_database(&provider, service_id, environment, &name)
+                    .await?
+            }
+        };
+        log(&sql, service_id, environment, code);
+        Ok(json!({ "code": code }))
+    }
+
+    /// A create sent and not settled: a whole list read by the name. Listed: recorded made. Anything else: still
+    /// creating, and the ledger's place kept.
+    async fn settle_service_database(
+        &self,
+        provider: &StoreProvider,
+        service_id: &str,
+        environment: Environment,
+        name: &str,
+    ) -> R<&'static str> {
+        let Some(list) = provider.list().await else {
+            return Ok("service_list_unknown");
+        };
+        match list.iter().find(|(_, listed)| listed == name) {
+            Some((id, _)) => self.made_service_database(service_id, environment, name, id),
+            None => Ok("service_unsettled"),
+        }
+    }
+
+    /// Records a database made, by the ID D1 gave, only while the record is still creating under this name and the ID
+    /// is of D1's form and no other record of the room holds it.
+    fn made_service_database(
+        &self,
+        service_id: &str,
+        environment: Environment,
+        name: &str,
+        made: &str,
+    ) -> R<&'static str> {
+        if !podster_core::app_store::d1_id_form(made) {
+            return Ok("service_unsettled");
+        }
+        let sql = self.state.storage().sql();
+        let (id, name, made, now) = (
+            service_id.to_owned(),
+            name.to_owned(),
+            made.to_owned(),
+            now_ms(),
+        );
+        in_txn(&self.state, move || {
+            let taken = !rows(
+                &sql,
+                "SELECT 1 AS t FROM app_service_resource WHERE resource_id = ?
+                 UNION ALL SELECT 1 AS t FROM app_store WHERE store_id = ?",
+                vec![made.as_str().into(), made.as_str().into()],
+            )?
+            .is_empty();
+            if taken {
+                return Ok("service_unsettled");
+            }
+            exec(
+                &sql,
+                "UPDATE app_service_resource SET state = 'made', resource_id = ?1, made_at = ?2, updated_at = ?2
+                   WHERE service_id = ?3 AND environment = ?4 AND resource_name = ?5 AND state = 'creating'",
+                vec![
+                    made.as_str().into(),
+                    now.into(),
+                    id.as_str().into(),
+                    environment_name(environment).into(),
+                    name.as_str().into(),
+                ],
+            )?;
+            Ok("made")
+        })
+    }
+
+    /// Records a database failed, for good in this slice, only while the record is still creating under this name.
+    fn fail_service_database(
+        &self,
+        service_id: &str,
+        environment: Environment,
+        name: &str,
+        failure: ResourceFailure,
+    ) -> R<()> {
+        let sql = self.state.storage().sql();
+        let (id, name, now) = (service_id.to_owned(), name.to_owned(), now_ms());
+        in_txn(&self.state, move || {
+            exec(
+                &sql,
+                "UPDATE app_service_resource SET state = 'failed', failure = ?1, updated_at = ?2
+                   WHERE service_id = ?3 AND environment = ?4 AND resource_name = ?5 AND state = 'creating'",
+                vec![
+                    failure.code().into(),
+                    now.into(),
+                    id.as_str().into(),
+                    environment_name(environment).into(),
+                    name.as_str().into(),
+                ],
+            )
+        })
+    }
+
+    /// Test builds only: one step of making a database, `{ "binding", "environment" }`, by the room's own service of
+    /// that binding name. Production reaches [`Workspace::make_service_database`] from nowhere in this slice.
+    #[cfg(feature = "failpoints")]
+    pub(super) async fn test_make_service_database(&self, body: &Value) -> R<Value> {
+        let sql = self.state.storage().sql();
+        let environment = body["environment"]
+            .as_str()
+            .and_then(podster_core::app_services::parse_environment)
+            .ok_or_else(ApiError::invalid_argument)?;
+        let binding = body["binding"]
+            .as_str()
+            .ok_or_else(ApiError::invalid_argument)?;
+        let id = rows(
+            &sql,
+            "SELECT id FROM app_service WHERE binding = ?",
+            vec![binding.into()],
+        )?
+        .first()
+        .and_then(|row| text(&row["id"]))
+        .unwrap_or_else(|| format!("{ID_PREFIX}{}", "0".repeat(32)));
+        self.make_service_database(&id, environment).await
+    }
+}

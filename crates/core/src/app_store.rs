@@ -73,6 +73,12 @@ pub fn is_store_name(name: &str) -> bool {
         .is_some_and(|suffix| suffix.len() == STORE_NAME_SUFFIX_DIGITS && lower_hex(suffix))
 }
 
+/// Whether a name is one Podster gives a database it makes: a store's, or a managed service's
+/// (`crate::app_services::is_resource_name`, decision 279). A create's answer is read the same way for either.
+pub fn is_podster_database_name(name: &str) -> bool {
+    is_store_name(name) || crate::app_services::is_resource_name(name)
+}
+
 /// A D1 database's ID as the room keeps it: a UUID in lower case, `8-4-4-4-12`.
 pub fn d1_id_form(id: &str) -> bool {
     let bytes = id.as_bytes();
@@ -263,7 +269,7 @@ pub struct Described<'a> {
 /// for: `200`, `"success": true`, the name asked for and an ID of D1's form. `None` for anything else, which may or may
 /// not have made it, and which only a list by name settles.
 pub fn created(envelope: &Envelope, result: &Described<'_>, asked: &str) -> Option<String> {
-    if !envelope.succeeded() || !is_store_name(asked) || result.name != Some(asked) {
+    if !envelope.succeeded() || !is_podster_database_name(asked) || result.name != Some(asked) {
         return None;
     }
     result.id.filter(|id| d1_id_form(id)).map(str::to_owned)
@@ -295,7 +301,7 @@ pub fn create_answer(envelope: &Envelope, result: &Described<'_>, asked: &str) -
     if let Some(id) = created(envelope, result, asked) {
         return CreateAnswer::Made(id);
     }
-    let refused = is_store_name(asked)
+    let refused = is_podster_database_name(asked)
         && (400..500).contains(&envelope.status)
         && !matches!(envelope.status, 408 | 409 | 429)
         && envelope.success == Some(false)

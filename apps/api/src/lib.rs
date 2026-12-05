@@ -5,6 +5,7 @@
 
 mod a2a_out;
 mod app_env;
+mod app_services;
 mod app_stores;
 mod content_provider;
 mod content_stop;

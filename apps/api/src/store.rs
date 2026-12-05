@@ -1550,6 +1550,40 @@ CREATE TABLE IF NOT EXISTS task_payment_refund_watch (payment_id TEXT PRIMARY KE
 CREATE TABLE IF NOT EXISTS payment_ledger_reopen_owed (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
   ledger TEXT NOT NULL CHECK (length(ledger) BETWEEN 1 AND 128),
   next_attempt_at INTEGER NOT NULL CHECK (typeof(next_attempt_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 101 (issue 892, slice 1 of docs/spec/MANAGED-SERVICES-BUILD.md; decision 279): a room's managed app services,
+// D1 only. **PR 973 also appends a step 101; whichever merges later renumbers to 102.** `app_service` is
+// one row a service: its ID, its binding name (the name an app reads on `env`, unique in the room), its kind, whether it
+// is connected, and who added it when, an ID and times only. `app_service_state` is the set's version, which rises on
+// every change; `app_service_change` is when each change was made, for the room's 20 a day. `app_service_resource` is
+// each service's database for one environment: the random name Podster drew before it sent a create (so a lost create is
+// found by it), D1's ID once made, its state and why it failed, a code; never shown in any read. It names its service by
+// ID with no foreign key, so the room's erasure, which empties the first three, keeps every record of a billed database
+// for the deletion job a later slice adds. No room had a service before this step, so nothing needs a backfill. New
+// tables, so the step runs again safely; forward-only.
+"
+CREATE TABLE IF NOT EXISTS app_service (id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'svc_'),
+  binding TEXT NOT NULL UNIQUE CHECK (length(binding) BETWEEN 1 AND 64 AND binding NOT GLOB '*[^A-Z0-9_]*' AND substr(binding, 1, 1) GLOB '[A-Z]'),
+  kind TEXT NOT NULL CHECK (kind IN ('d1')),
+  state TEXT NOT NULL CHECK (state IN ('connected', 'disconnected')),
+  added_by TEXT NOT NULL CHECK (length(added_by) BETWEEN 1 AND 128),
+  added_at INTEGER NOT NULL CHECK (typeof(added_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_service_state (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 0));
+CREATE TABLE IF NOT EXISTS app_service_change (at INTEGER NOT NULL CHECK (typeof(at) = 'integer'));
+CREATE TABLE IF NOT EXISTS app_service_resource (service_id TEXT NOT NULL CHECK (length(service_id) = 36 AND substr(service_id, 1, 4) = 'svc_'),
+  environment TEXT NOT NULL CHECK (environment IN ('preview', 'production')),
+  resource_name TEXT NOT NULL UNIQUE CHECK (length(resource_name) = 44 AND substr(resource_name, 1, 12) = 'podster-svc-' AND substr(resource_name, 13) NOT GLOB '*[^0-9a-f]*'),
+  resource_id TEXT UNIQUE CHECK (resource_id IS NULL OR (length(resource_id) = 36 AND resource_id NOT GLOB '*[^0-9a-f-]*')),
+  state TEXT NOT NULL CHECK (state IN ('creating', 'made', 'failed')),
+  failure TEXT CHECK (failure IS NULL OR failure IN ('service_quota_exceeded', 'service_create_failed')),
+  create_sent_at INTEGER CHECK (create_sent_at IS NULL OR typeof(create_sent_at) = 'integer'),
+  made_at INTEGER CHECK (made_at IS NULL OR typeof(made_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK ((state = 'made') = (resource_id IS NOT NULL AND made_at IS NOT NULL)),
+  CHECK ((state = 'failed') = (failure IS NOT NULL)),
+  PRIMARY KEY (service_id, environment)) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

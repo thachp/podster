@@ -108,7 +108,7 @@ struct Settings {
     monthly_limit: i64,
 }
 
-/// The owner's "Allow agent ideas" switch (issue 952, step 100), as stored: off in a room with no row. It counts only while
+/// The owner's "Allow agent ideas" switch (issue 952, step 101), as stored: off in a room with no row. It counts only while
 /// Ideas itself is on, which core's `check_agent_submit` asks first.
 fn agents_enabled(sql: &SqlStorage) -> R<bool> {
     Ok(

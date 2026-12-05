@@ -294,13 +294,13 @@ describe("the person who controls the agent (issue 952, security review)", () =>
   });
 });
 
-describe("room step 100 (issue 952)", () => {
+describe("room step 101 (issue 952)", () => {
   it("keeps the switch when the step runs again, and gives a room from before the step its table", async () => {
     const r = await room();
     await turnOn(r);
     const newest = await inRoom(r.id, (sql) => {
       const at = schemaVersionOf(sql);
-      rewindTo(sql, 100);
+      rewindTo(sql, 101);
       return at;
     });
     expect((await send(r)).status).toBe(200);
@@ -309,7 +309,7 @@ describe("room step 100 (issue 952)", () => {
     await inRoom(fresh.id, (sql) => {
       sql.exec("DROP TABLE idea_agent_settings");
       sql.exec("DROP TABLE idea_agent_controller");
-      rewindTo(sql, 100);
+      rewindTo(sql, 101);
     });
     await turnOn(fresh, { enabled: true });
     expect(refused(await send(fresh))).toEqual([409, "agent_ideas_off"]);

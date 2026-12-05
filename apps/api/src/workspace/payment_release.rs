@@ -30,12 +30,12 @@ use super::*;
 use crate::principal::payouts::PAYEE_STANDING;
 use crate::stripe::{key_is_test, paid_tasks_on, payments_off, Failure, Stripe};
 use podster_core::payment_release::{
-    decide_confirm, decide_release, gate_transfer, review_reason_for, transfer_outcome,
-    transfer_step, BeforeTransfer, ConfirmFacts, ConfirmMove, ReleaseFacts, Review, TransferGate,
-    TransferOutcome, TransferStage, REVIEW_TRANSFER_UNKNOWN,
+    decide_confirm, decide_release, gate_transfer, transfer_outcome, transfer_step, BeforeTransfer,
+    ConfirmFacts, ConfirmMove, ReleaseFacts, Review, TransferGate, TransferOutcome, TransferStage,
+    REVIEW_TRANSFER_UNKNOWN,
 };
 use podster_core::payments::PaymentRefusal;
-use podster_egress::stripe::{self as policy, Answer, ReadKind, TransferAnswer};
+use podster_egress::stripe::{self as policy, Answer, ListKind, ReadKind, TransferAnswer};
 
 const RELEASE_APPROVED: &str = "payment.release_approved";
 const RELEASE_CONFIRMED: &str = "payment.release_confirmed";
@@ -239,7 +239,7 @@ fn to_review(
     }
     // Once an attempt may have made a transfer, the review is the transfer's to settle, whatever stopped this one. The
     // attempt's row, and so its key, stays as it is.
-    let reason = review_reason_for(reason, transfer_of(sql, &confirm.payment)?);
+    let reason = super::payment_operator::review_reason_kept(sql, &confirm.payment, reason, now)?;
     exec(
         sql,
         "UPDATE task_payment SET status = 'needs_review', review_reason = ?, version = version + 1, updated_at = ? WHERE id = ?",
@@ -622,12 +622,34 @@ impl Workspace {
         // The charge itself, read now (PR 966's review): a dispute opened since the last six-hourly read holds the record
         // (`disputed`) and refuses the confirm, `payment_locked`, before anything moves. A read that fails, or doesn't say
         // whether it's disputed, answers `provider_unavailable` and moves nothing.
+        let mut charge_refunded = false;
         if let Some(charge) = &charge {
             let read = stripe
                 .read(ReadKind::Charge, charge)
                 .await
                 .map_err(unavailable)?;
-            match read["disputed"].as_bool() {
+            // Any of it refunded, by anyone (slice P8): a refund made in Stripe's Dashboard sends the record to review.
+            charge_refunded = match read["amount_refunded"].as_i64() {
+                Some(refunded) => refunded > 0,
+                None => return Err(ApiError::api(502, "provider_unavailable")),
+            };
+            // A charge stays `disputed` after its dispute is won (slice P8): a record whose dispute is recorded won goes
+            // on only if Stripe still says every dispute on the charge is won.
+            let disputed = match read["disputed"].as_bool() {
+                Some(true) if row["dispute_status"].as_str() == Some("won") => {
+                    let (items, more) = stripe
+                        .list(ListKind::DisputesByCharge, charge)
+                        .await
+                        .map_err(unavailable)?;
+                    let seen = podster_core::payment_operator::dispute_from_list(
+                        items.iter().map(|d| d["status"].as_str()),
+                        more,
+                    );
+                    Some(seen != Some(podster_core::payment_operator::DisputeSeen::Won))
+                }
+                other => other,
+            };
+            match disputed {
                 Some(false) => {}
                 Some(true) => {
                     let (store, pay) = (
@@ -654,6 +676,7 @@ impl Workspace {
             charge_known: charge.is_some(),
             payee_ready: standing.ready,
             same_account: standing.account.is_some() && standing.account.as_deref() == locked,
+            charge_refunded,
         });
         // The payee approved but the account couldn't be read now: nothing is decided on an older read.
         if gate == TransferGate::Go && !standing.fresh {

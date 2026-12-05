@@ -224,6 +224,9 @@ person_only:
   - refundTaskPayment
   - listOperatorPayments
   - confirmTaskPaymentRelease
+  - settleTaskPaymentTransfer
+  - resumeTaskPayment
+  - refundTaskPaymentAsOperator
   - endPublicClaims
   - createReport
   - listReports

@@ -42,7 +42,7 @@ use podster_core::payments::{
     REVIEW_AMOUNT_MISMATCH, REVIEW_PAYMENT_FAILED,
 };
 use podster_core::stripe_nudges::{acts_on, read_settles, Outcome, MAX_READS_PER_PASS};
-use podster_egress::stripe::{self as policy, Answer, ReadKind};
+use podster_egress::stripe::{self as policy, Answer, ListKind, ReadKind};
 
 /// The actor of what a read of Stripe did: Podster itself, never a person.
 const PODSTER: &str = "podster";
@@ -202,7 +202,7 @@ fn max_budget(sql: &SqlStorage) -> R<i64> {
 
 /// The ledger's object. Test builds only: a room holding `test_payment_ledger` names its own, so tests running at the same
 /// time don't share the pilot's limits.
-fn ledger_name(sql: &SqlStorage) -> R<String> {
+pub(super) fn ledger_name(sql: &SqlStorage) -> R<String> {
     #[cfg(feature = "failpoints")]
     if has_test_table(sql, "test_payment_ledger")? {
         if let Some(name) = rows(sql, "SELECT name FROM test_payment_ledger", vec![])?
@@ -414,6 +414,8 @@ fn remove_budget(
 /// it's closed. Closing twice is closing once.
 pub(super) fn owe_ledger_close(sql: &SqlStorage, payment: &str, now: i64) -> R<()> {
     let ledger = ledger_name(sql)?;
+    // A reopening still owed (slice P8) is overtaken: closing is the last word.
+    super::payment_operator::drop_owed_reopen(sql, payment)?;
     exec(
         sql,
         "INSERT OR REPLACE INTO payment_ledger_close_owed (payment_id, ledger, next_attempt_at) VALUES (?, ?, ?)",
@@ -565,10 +567,14 @@ pub(super) fn next_read_due(sql: &SqlStorage) -> R<Option<i64>> {
     )?
     .first()
     .and_then(|row| row["due"].as_i64());
-    Ok([read, super::payment_refunds::next_due(sql)?]
-        .into_iter()
-        .flatten()
-        .min())
+    Ok([
+        read,
+        super::payment_refunds::next_due(sql)?,
+        super::payment_operator::next_due(sql)?,
+    ]
+    .into_iter()
+    .flatten()
+    .min())
 }
 
 /// One due record's own Stripe objects, and what it was when the read began.
@@ -590,13 +596,15 @@ struct Due {
     refund: Option<String>,
     /// The record's amount, which a refund read back must be for.
     amount: i64,
+    /// Whether a dispute is recorded open, so the disputes on its charge are listed (slice P8).
+    dispute_open: bool,
 }
 
 fn due_records(sql: &SqlStorage, now: i64) -> R<Vec<Due>> {
     let found = rows(
         sql,
         "SELECT p.id, p.task_id, p.due_read_at, p.version, p.status, p.amount_minor, p.checkout_session_id, p.payment_intent_id,
-           p.charge_id, p.transfer_id, r.refund_id FROM task_payment p
+           p.charge_id, p.transfer_id, p.dispute_status, r.refund_id FROM task_payment p
            LEFT JOIN task_payment_refund r ON r.payment_id = p.id AND r.outcome = 'created'
            WHERE p.due_read_at IS NOT NULL AND p.due_read_at <= ? ORDER BY p.due_read_at, p.id LIMIT ?",
         vec![now.into(), (MAX_READS_PER_PASS as i64).into()],
@@ -616,6 +624,7 @@ fn due_records(sql: &SqlStorage, now: i64) -> R<Vec<Due>> {
                 transfer: text(&row["transfer_id"]),
                 refund: text(&row["refund_id"]),
                 amount: int(&row["amount_minor"]),
+                dispute_open: row["dispute_status"].as_str() == Some("open"),
             })
         })
         .collect())
@@ -637,6 +646,8 @@ struct Read {
     charge_disputed: Option<bool>,
     /// The refund's `status`, for a record whose refund Stripe made (slice P7).
     refund_status: Option<String>,
+    /// How much of the charge was refunded, by anyone, and what its disputes add up to (slice P8).
+    noticed: super::payment_operator::Noticed,
 }
 
 /// Reads the record's own objects: its session, then its
@@ -675,6 +686,17 @@ async fn read_objects(stripe: &Stripe, due: &Due) -> std::result::Result<Read, F
     if let Some(charge) = due.charge.as_ref().filter(|_| holds) {
         let answer = stripe.read(ReadKind::Charge, charge).await?;
         read.charge_disputed = answer["disputed"].as_bool();
+        read.noticed.amount_refunded = answer["amount_refunded"].as_i64();
+        // A charge stays `disputed` after its dispute is won, so only the disputes themselves say whether one closed
+        // (slice P8).
+        if read.charge_disputed == Some(true) || due.dispute_open {
+            let (items, more) = stripe.list(ListKind::DisputesByCharge, charge).await?;
+            // A page that isn't the whole list reads as open (PR 970's review).
+            read.noticed.dispute = podster_core::payment_operator::dispute_from_list(
+                items.iter().map(|d| d["status"].as_str()),
+                more,
+            );
+        }
     }
     if let Some(transfer) = &due.transfer {
         stripe.read(ReadKind::Transfer, transfer).await?;
@@ -834,10 +856,8 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
         ReadMove::FailedAfterFunding => {
             // Once a transfer attempt may have made one (slice P6), the review is the transfer's to settle: its row and key
             // stay as they are.
-            let reason = podster_core::payment_release::review_reason_for(
-                REVIEW_PAYMENT_FAILED,
-                super::payment_release::transfer_of(sql, id)?,
-            );
+            let reason =
+                super::payment_operator::review_reason_kept(sql, id, REVIEW_PAYMENT_FAILED, now)?;
             exec(
                 sql,
                 "UPDATE task_payment SET status = 'needs_review', review_reason = ?, version = version + 1, updated_at = ? WHERE id = ?",
@@ -860,30 +880,33 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
             super::payment_refunds::settle_refund_read(sql, &row, Some(refund))?;
         }
     }
-    // A dispute on the charge holds an unreleased payment, and is recorded after release (slice P7).
+    // A dispute on the charge holds an unreleased payment, and is recorded after release (slice P7), unless every dispute on
+    // it already closed and none was recorded open (slice P8): a won or lost dispute is the outcome's to record.
     if read.charge_disputed == Some(true) {
         if let Some(row) = load_by_id(sql, id)? {
             super::payment_refunds::settle_dispute(sql, &row)?;
         }
     }
+    // A dispute that closed, and a charge refunded outside Podster (slice P8).
+    super::payment_operator::after_read(sql, id, read.noticed)?;
     let now_row =
         load_by_id(sql, id)?.ok_or_else(|| ApiError::internal("a record gone during its read"))?;
     let after = status_of(&now_row)?;
     let has_session = now_row["checkout_session_id"].is_string();
     if read_settles(current_due, due.seen) {
+        // A refunded record is read again while its refund is watched (slice P8).
+        let next = match podster_core::payment_refunds::recheck_after(
+            after,
+            waits_on_stripe(after, has_session),
+            started,
+        ) {
+            Some(next) => Some(next),
+            None => super::payment_operator::watch_recheck(sql, id, after, started)?,
+        };
         exec(
             sql,
             "UPDATE task_payment SET due_read_at = ?, last_read_at = ? WHERE id = ?",
-            vec![
-                podster_core::payment_refunds::recheck_after(
-                    after,
-                    waits_on_stripe(after, has_session),
-                    started,
-                )
-                .map_or(V::Null, V::from),
-                started.into(),
-                id.into(),
-            ],
+            vec![next.map_or(V::Null, V::from), started.into(), id.into()],
         )?;
     }
     Ok(moved)
@@ -1015,9 +1038,11 @@ impl Workspace {
                 );
             }
         }
+        // And the reopenings owed (slice P8).
+        self.reopen_owed_ledgers().await?;
         if !rows(
             &sql,
-            "SELECT 1 FROM payment_ledger_close_owed LIMIT 1",
+            "SELECT 1 FROM payment_ledger_close_owed UNION ALL SELECT 1 FROM payment_ledger_reopen_owed LIMIT 1",
             vec![],
         )?
         .is_empty()

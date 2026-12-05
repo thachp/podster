@@ -50,22 +50,39 @@ export function includesLine(candidate: Candidate, titles: Record<string, string
 /**
  * The refusals of a release request the demo's "Not published" panel says, by their codes (`NOT_PUB` in apps/demo).
  * `release_branch_unverified` comes as a 503, which the server answers having written nothing; its panel offers Try again.
+ * `merge_not_confirmed` (issue 951) is a 409 for a task whose merge Podster hasn't read back yet; its panel offers Try again,
+ * which reads Ship again, since the same request can only succeed once the merge is confirmed.
  */
-export const NOT_PUBLISHED = ["release_candidate_stale", "release_would_discard_live", "release_branch_unverified", "release_branch_unexpected"] as const;
+export const NOT_PUBLISHED = ["release_candidate_stale", "release_would_discard_live", "release_branch_unverified", "release_branch_unexpected", "merge_not_confirmed"] as const;
 export type NotPublishedCode = (typeof NOT_PUBLISHED)[number];
 export const isNotPublished = (code: string): code is NotPublishedCode => (NOT_PUBLISHED as readonly string[]).includes(code);
 
 /**
+ * Why a stale request wasn't the candidate, from the refusal's `details.reason` (issue 951): `newer_build`, `not_promoted`
+ * or `head_unknown`. Anything else, or none, is taken as a newer build, the panel the demo has.
+ */
+export type StaleReason = "newer_build" | "not_promoted" | "head_unknown";
+export function staleReason(details: Record<string, unknown> | undefined): StaleReason {
+  const reason = details?.reason;
+  return reason === "not_promoted" || reason === "head_unknown" ? reason : "newer_build";
+}
+
+/**
  * The demo's "Not published" panel after a refused request (`refusedBlock`): its title and what happened, by the code,
  * with the branch the room releases from and the live release's name, where Ship knows them. `needs` is orange: only an
- * unexpected head needs someone. Never a provider's text.
+ * unexpected head needs someone. Never a provider's text. A stale request says why by `reason` (issue 951): a merge not
+ * promoted to a separate Release branch yet uses the demo's own words for it, "promote it to … first".
  */
-export function notPublished(code: NotPublishedCode, branch: string | null, liveName: string | null, liveCommit: string | null): { title: string; detail: string; needs: boolean } {
+export function notPublished(code: NotPublishedCode, branch: string | null, liveName: string | null, liveCommit: string | null, reason: StaleReason = "newer_build"): { title: string; detail: string; needs: boolean } {
   const b = branch ?? "the release branch";
   const customers = liveName ? `customers still get ${liveName}` : "customers keep what they have";
   switch (code) {
     case "release_candidate_stale":
+      if (reason === "not_promoted") return { title: `This build isn't on ${b} yet`, detail: `Customers get only what's on ${b}. To release this, promote it to ${b} first. Nothing was published, and ${customers}.`, needs: false };
+      if (reason === "head_unknown") return { title: `Podster can't tell which build is newest on ${b}`, detail: `Nothing was published, and ${customers}. It can release again once the next merge is confirmed.`, needs: false };
       return { title: `This isn't the newest build on ${b} any more`, detail: `A task has merged since you chose it. Nothing was published, and ${customers}.`, needs: false };
+    case "merge_not_confirmed":
+      return { title: "Podster hasn't confirmed this merge yet", detail: `It's still reading the merge back from GitHub, and releases only a merge it has confirmed. Nothing was published, and ${customers}. Try again in a few minutes.`, needs: false };
     case "release_would_discard_live":
       return { title: "This build doesn't include what customers have now", detail: `It leaves out ${liveName ?? "the live release"}${liveCommit ? ` (${liveCommit.slice(0, 7)})` : ""}. Publishing it would take those changes away. To go back on purpose, use Roll back.`, needs: false };
     case "release_branch_unverified":

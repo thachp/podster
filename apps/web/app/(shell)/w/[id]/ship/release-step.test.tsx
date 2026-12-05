@@ -2,12 +2,13 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setUrl } from "@/test/next-navigation";
+import { routerCalls, setUrl } from "@/test/next-navigation";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./preview-model";
 import { ENV_ONLY, ENV_UNLISTED, GIVE_YOURSELF_GRANT, OTHERS_GIVE_GRANT, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep, STATIC_ENV } from "./release-step";
 import { historyRead } from "./release-history";
 import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
 import type { Candidate } from "./candidate-model";
+import { ApprovedWork, CONFIRMING_MERGE } from "./ship-steps";
 
 // Step 3, Release to customers (DEMO-TO-WEB.md slice 7; decisions 259 and 266): controls only where a read says this viewer
 // may use them, refusals beside them, and nothing shown as done before the server's answer.
@@ -337,6 +338,32 @@ describe("where a release comes from (issue 835, slice R3)", () => {
     expect(screen.queryByText(title)).toBeNull();
   });
 
+  it("says a merge not promoted to the release branch yet, offering no newest build to release instead (issue 951)", async () => {
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 409, body: { error: { code: "release_candidate_stale", message: "x", details: { candidate_sha: SHA_B, reason: "not_promoted" } } } };
+    showWith(candidate({ branch: "release" }));
+    const dialog = await open("Release to customers");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to release" }));
+    const panel = (await screen.findByText("This build isn't on release yet")).closest("[data-slot=panel]") as HTMLElement;
+    expect(panel).toHaveTextContent("To release this, promote it to release first. Nothing was published, and customers still get r12.");
+    expect(within(panel).queryByText("Release the newest instead")).toBeNull();
+  });
+
+  it("says a merge Podster hasn't confirmed yet, and Try again reads Ship again rather than resending (issue 951)", async () => {
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 409, body: { error: { code: "merge_not_confirmed", message: "x" } } };
+    showWith(candidate());
+    const dialog = await open("Release to customers");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to release" }));
+    const panel = (await screen.findByText("Podster hasn't confirmed this merge yet")).closest("[data-slot=panel]") as HTMLElement;
+    expect(panel).toHaveTextContent("Not published");
+    expect(panel).toHaveTextContent("Try again in a few minutes.");
+    const posts = sent.filter((s) => s.method === "POST").length;
+    const refreshes = routerCalls.refresh;
+    await userEvent.click(within(panel).getByRole("button", { name: "Try again" }));
+    expect(routerCalls.refresh).toBe(refreshes + 1);
+    expect(sent.filter((s) => s.method === "POST")).toHaveLength(posts);
+    expect(screen.queryByText("Podster hasn't confirmed this merge yet")).toBeNull();
+  });
+
   it("shows release_branch_unverified (503) as the demo's panel with Try again, which repeats the same attempt under its key", async () => {
     replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 503, body: { error: { code: "release_branch_unverified", message: "x" } } };
     showWith(candidate());
@@ -411,5 +438,27 @@ describe("a separate Release branch's candidate (issue 835, slice R5)", () => {
     showCandidate({ kind: "promote-first" });
     expect(document.body).toHaveTextContent("Nothing new on release since r12. Customers get only what's on it, so promote it from the preview above first.");
     expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("approved work whose merge Podster hasn't confirmed yet (issue 951)", () => {
+  const asked = (id: string, title: string, state = "requested") =>
+    shipTaskOf({ id, title }, { ok: true, data: { merge: { state, reason: null, observed_at: null, sha: null, requested_by: null }, release: { exists: false } } }) as ShipTask;
+
+  it("lists it as confirming, titles as plain text, and says it can be released once confirmed", () => {
+    render(<ApprovedWork tasks={[asked("tsk_f", HOSTILE), shipTask("tsk_a", SHA_A, "Spanish")]} read={{ kind: "read", preview: null }} repository={null} failedChecks={0} unchecked={0} />);
+    const list = screen.getByRole("list", { name: "Approved, merge not confirmed yet" });
+    expect(list).toHaveTextContent(HOSTILE);
+    expect(list).toHaveTextContent("Confirming merge");
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.body).toHaveTextContent(CONFIRMING_MERGE);
+    // The confirmed merge is approved work as before; the confirming one isn't among it.
+    expect(within(screen.getByRole("list", { name: "Approved, not live yet" })).queryByText(HOSTILE)).toBeNull();
+  });
+
+  it("doesn't say nothing waits while a merge is still being confirmed", () => {
+    render(<ApprovedWork tasks={[asked("tsk_f", "French", "outcome_unknown")]} read={{ kind: "read", preview: null }} repository={null} failedChecks={0} unchecked={0} />);
+    expect(document.body).not.toHaveTextContent("Nothing approved and merged waits to go live.");
+    expect(document.body).toHaveTextContent("Confirming merge");
   });
 });

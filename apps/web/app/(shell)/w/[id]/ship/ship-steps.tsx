@@ -3,7 +3,7 @@ import { plainName } from "@/components/agent-content/text";
 import { Status } from "@/components/design-system/status";
 import { visibleText } from "@/lib/public/visible-text";
 import { CommitRef } from "./preview-section";
-import { approvedWork, MAX_TASK_CHECKS, previewPlace, releaseStand, servingMergedAt, type LiveNow, type PreviewPlace, type ReleaseStand, type ShipTask } from "./ship-model";
+import { approvedWork, confirmingMerges, MAX_TASK_CHECKS, previewPlace, releaseStand, servingMergedAt, type LiveNow, type PreviewPlace, type ReleaseStand, type ShipTask } from "./ship-model";
 import type { PreviewRead } from "./preview-model";
 import type { TaskRelease } from "../tasks/release-stage";
 import { ReadFailure } from "@/components/shell/read-failure";
@@ -40,6 +40,9 @@ const STAND: Partial<Record<ReleaseStand, { word: string; meaning: "building" | 
   unknown: { word: "Release not shown", meaning: "neutral" },
 };
 
+/** Said under approved work whose merge Podster hasn't confirmed yet (issue 951). */
+export const CONFIRMING_MERGE = "Podster is still reading these merges back from GitHub. Each can be released once Podster has confirmed it. Reload to check again.";
+
 /**
  * Step 1: approved work that isn't live yet, each merged task with whether the preview includes it (decision 266's
  * "in the preview"), by `previewPlace`. Work already in what customers have (`inLive`) isn't listed, even where its own
@@ -48,12 +51,13 @@ const STAND: Partial<Record<ReleaseStand, { word: string; meaning: "building" | 
  */
 export function ApprovedWork({ tasks, read, repository, failedChecks, unchecked, live = null }: { tasks: ShipTask[]; read: PreviewRead; repository: string | null; failedChecks: number; unchecked: number; live?: LiveNow }) {
   const work = approvedWork(tasks, live);
+  const confirming = confirmingMerges(tasks);
   const serving = read.kind === "read" ? (read.preview?.serving ?? null) : null;
   const servedAt = servingMergedAt(tasks, serving);
   const previews = read.kind === "read";
   return (
     <>
-      {work.length === 0 ? <p className="text-sm text-muted-foreground">Nothing approved and merged waits to go live. Work you approve shows up here once Podster has merged it.</p> : null}
+      {work.length === 0 && confirming.length === 0 ? <p className="text-sm text-muted-foreground">Nothing approved and merged waits to go live. Work you approve shows up here once Podster has merged it.</p> : null}
       {work.length > 0 ? (
         <ul aria-label="Approved, not live yet" className="flex flex-col divide-y divide-border">
           {work.map((task) => {
@@ -70,6 +74,19 @@ export function ApprovedWork({ tasks, read, repository, failedChecks, unchecked,
             );
           })}
         </ul>
+      ) : null}
+      {confirming.length > 0 ? (
+        <>
+          <ul aria-label="Approved, merge not confirmed yet" className="flex flex-col divide-y divide-border">
+            {confirming.map((task) => (
+              <li key={task.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm">
+                <span className="min-w-40 flex-1 break-words">{plainName(task.title)}</span>
+                <Status meaning="building">Confirming merge</Status>
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-muted-foreground">{CONFIRMING_MERGE}</p>
+        </>
       ) : null}
       {failedChecks > 0 ? <p className="text-sm text-foreground">Ship couldn&apos;t read the release of {failedChecks === 1 ? "1 finished task" : `${failedChecks} finished tasks`}, so this list may be missing some.</p> : null}
       {unchecked > 0 ? <p className="text-sm text-muted-foreground">Ship checked the {MAX_TASK_CHECKS} newest finished tasks. {unchecked === 1 ? "1 older one wasn't" : `${unchecked} older ones weren't`} checked; each task&apos;s Sheet shows where it stands.</p> : null}

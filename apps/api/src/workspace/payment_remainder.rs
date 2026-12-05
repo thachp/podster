@@ -17,7 +17,7 @@ use super::payment_refunds::refund_of;
 use super::payment_release::{in_transaction, transfer_of};
 use super::payments::{load_by_id, now, record_json, refused, status_of, unavailable};
 use super::*;
-use crate::stripe::{payments_off, Stripe};
+use crate::stripe::payments_off;
 use podster_core::payment_close::lost_amount;
 use podster_core::payment_operator::dispute_from_list;
 use podster_core::payment_remainder::{
@@ -81,7 +81,10 @@ impl Workspace {
     pub(super) async fn refund_remainder(&self, act: Rc<Act>) -> R<Value> {
         let sql = self.state.storage().sql();
         let (row, attempt) = remainder_rows(&sql, &act, now())?;
-        let stripe = Stripe::from_env(&self.env).ok_or_else(payments_off)?;
+        let stripe = self
+            .stripe()
+            .ok_or_else(payments_off)?
+            .for_payment(&act.payment);
         let listed = list_transfers(&stripe, &row, &act.payment).await?;
         let intent =
             text(&row["payment_intent_id"]).ok_or_else(|| refused(PaymentRefusal::Locked))?;

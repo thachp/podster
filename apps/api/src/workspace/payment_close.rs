@@ -254,7 +254,10 @@ impl Workspace {
             .ok_or_else(ApiError::invalid_argument)?;
         let sql = self.state.storage().sql();
         let (row, expected) = close_rows(&sql, &act, now())?;
-        let stripe = Stripe::from_env(&self.env).ok_or_else(payments_off)?;
+        let stripe = self
+            .stripe()
+            .ok_or_else(payments_off)?
+            .for_payment(&act.payment);
         let listed = list_transfers(&stripe, &row, &act.payment).await?;
         let intent =
             text(&row["payment_intent_id"]).ok_or_else(|| refused(PaymentRefusal::Locked))?;
@@ -372,7 +375,10 @@ impl Workspace {
             act.version,
             now(),
         )?;
-        let stripe = Stripe::from_env(&self.env).ok_or_else(payments_off)?;
+        let stripe = self
+            .stripe()
+            .ok_or_else(payments_off)?
+            .for_payment(&act.payment);
         if !matches!(
             list_transfers(&stripe, &row, &act.payment).await?,
             Listed::NoneMade

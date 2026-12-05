@@ -8,6 +8,9 @@
 //!
 //! **What is decided here, in this order, the first that fails being the answer:**
 //! 0. the task named isn't a no-code task (`no_code_task`, the owner's ruling of 2026-12-03): one is never released;
+//!    and its merge isn't one Podster asked for and hasn't confirmed yet (`merge_not_confirmed`, issue 951): an approval
+//!    with "Merge when approved" on completes the task before the room's job has read the merge back, and the answer says
+//!    to ask again once it has, instead of calling the commit not releasable;
 //! 1. the environment, of which there is one, and the commit: exactly the one Podster's own merge put on the default
 //!    branch of the room's repository and confirmed there, for a completed task ([`crate::release::releasable_commit`]),
 //!    and the release candidate: the Release branch's head as the room recorded it, unless the request is a rollback
@@ -36,6 +39,9 @@ pub const REQUESTED_STATE: ReleaseState = ReleaseState::AwaitingApproval;
 pub struct ReleaseRequest<'a> {
     /// The task the request names was marked no code by its creator. False for a rollback naming no task.
     pub no_code_task: bool,
+    /// The task the request names has a merge Podster asked for that its job hasn't confirmed or ended yet (`requested`
+    /// or `outcome_unknown`). False for a request naming no task.
+    pub merge_pending: bool,
     pub asked_sha: &'a str,
     pub environment: &'a str,
     /// The room's merge record of the task the request names, if it has one.
@@ -60,6 +66,9 @@ pub struct ReleaseRequest<'a> {
 pub enum RequestRefusal {
     /// `no_code_task`: the task's creator marked it no code, so it has nothing to release, ever.
     NoCodeTask,
+    /// `merge_not_confirmed`: the task's merge was asked for and Podster hasn't confirmed it on GitHub yet. Asking again
+    /// once it has is safe; nothing was written.
+    MergePending,
     /// `commit_not_releasable`, or `invalid_argument` for an environment other than the one there is.
     Commit(CommitRefusal),
     /// `release_candidate_stale`: the commit isn't the Release branch's head as the room recorded it. A newer merge is
@@ -81,6 +90,7 @@ impl RequestRefusal {
     pub fn code(self) -> &'static str {
         match self {
             RequestRefusal::NoCodeTask => "no_code_task",
+            RequestRefusal::MergePending => "merge_not_confirmed",
             RequestRefusal::Commit(refusal) => refusal.code(),
             RequestRefusal::Stale => "release_candidate_stale",
             RequestRefusal::ReviewerRuleChanged => "reviewer_rule_changed",
@@ -108,6 +118,9 @@ pub fn pending_for_commit(state: ReleaseState) -> bool {
 pub fn request_release(r: &ReleaseRequest) -> Result<(), RequestRefusal> {
     if r.no_code_task {
         return Err(RequestRefusal::NoCodeTask);
+    }
+    if r.merge_pending {
+        return Err(RequestRefusal::MergePending);
     }
     releasable_commit(r.asked_sha, r.environment, r.commit, r.room_repo_id)
         .map_err(RequestRefusal::Commit)?;

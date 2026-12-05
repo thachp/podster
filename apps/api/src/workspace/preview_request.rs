@@ -302,11 +302,11 @@ pub(super) fn handle_candidate(
     let expected = expected_named(body)?;
     let head = super::release_moves::release_head(sql)?;
     if head.as_deref() != Some(expected.as_str()) {
-        let error = ApiError::api(409, "release_candidate_stale");
-        return Err(match head {
-            Some(head) => error.with_details(json!({ "candidate_sha": head })),
-            None => error,
-        });
+        return Err(super::release_moves::stale(
+            sql,
+            &expected,
+            head.as_deref(),
+        )?);
     }
     let link_repo_id = rows(sql, "SELECT provider_repo_id FROM repo_link", vec![])?
         .first()

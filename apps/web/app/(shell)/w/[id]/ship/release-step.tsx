@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { CommitRef } from "./preview-section";
 import type { EnvPending } from "./env-model";
-import { includesLine, isNotPublished, notPublished, type Candidate, type NotPublishedCode } from "./candidate-model";
+import { includesLine, isNotPublished, notPublished, staleReason, type Candidate, type NotPublishedCode, type StaleReason } from "./candidate-model";
 import { canGoBack, HISTORY_WORDS, historyAt, historyTime, releaseName, type HistoryRead } from "./release-history";
 
 export const RELEASE_UNAVAILABLE_HERE = "Release isn't available on this Podster deployment, so nothing goes to customers from here.";
@@ -100,15 +100,15 @@ function Source({ candidate, commit, titles, liveName }: { candidate: Candidate;
  * what happened, that customers keep what they have, and the way on: the newest build, going back in History, or
  * nothing but waiting for operators. Orange only for a head Podster didn't leave, which needs someone.
  */
-function NotPublished({ code, branch, liveName, liveCommit, onNewest, onRetry, retrying = false, onDismiss }: { code: NotPublishedCode; branch: string | null; liveName: string | null; liveCommit: string | null; onNewest: () => void; onRetry?: () => void; retrying?: boolean; onDismiss: () => void }) {
-  const said = notPublished(code, branch, liveName, liveCommit);
+function NotPublished({ code, reason = "newer_build", branch, liveName, liveCommit, onNewest, onRetry, onReload, retrying = false, onDismiss }: { code: NotPublishedCode; reason?: StaleReason; branch: string | null; liveName: string | null; liveCommit: string | null; onNewest: () => void; onRetry?: () => void; onReload?: () => void; retrying?: boolean; onDismiss: () => void }) {
+  const said = notPublished(code, branch, liveName, liveCommit, reason);
   return (
     <div role="status" data-slot="panel" className="flex flex-col gap-2.5 rounded-[14px] border border-border bg-surface px-5 py-4">
       <span>{said.needs ? <Status meaning="needs-you" needsYou>Not published</Status> : <Status meaning="neutral">Not published</Status>}</span>
       <span className="font-semibold">{said.title}</span>
       <span className="text-muted-foreground">{said.detail}</span>
       <div className="flex flex-wrap gap-2">
-        {code === "release_candidate_stale" ? (
+        {code === "release_candidate_stale" && reason === "newer_build" ? (
           <Button type="button" size="sm" onClick={onNewest}>
             Release the newest instead
           </Button>
@@ -121,6 +121,11 @@ function NotPublished({ code, branch, liveName, liveCommit, onNewest, onRetry, r
         {code === "release_branch_unverified" && onRetry ? (
           <Button type="button" size="sm" variant="outline" disabled={retrying} onClick={onRetry}>
             {retrying ? "Trying…" : "Try again"}
+          </Button>
+        ) : null}
+        {code === "merge_not_confirmed" && onReload ? (
+          <Button type="button" size="sm" variant="outline" onClick={onReload}>
+            Try again
           </Button>
         ) : null}
         <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>
@@ -161,7 +166,7 @@ export function ReleaseStep({
   const commands = useCommands(null);
   const router = useRouter();
   // A request the server refused for the release branch, said as the demo's Not published panel instead of a notice line.
-  const [refused, setRefused] = useState<NotPublishedCode | null>(null);
+  const [refused, setRefused] = useState<{ code: NotPublishedCode; reason: StaleReason } | null>(null);
   const asked = (path: string, body: Record<string, unknown>, success: string) => {
     setRefused(null);
     return send(path, body, success, {
@@ -169,12 +174,12 @@ export function ReleaseStep({
       onDone: (outcome) => {
         if (outcome.kind === "refused" && isNotPublished(outcome.code)) {
           commands.clear();
-          setRefused(outcome.code);
+          setRefused({ code: outcome.code, reason: staleReason(outcome.details) });
         } else if (outcome.kind === "unknown" && outcome.code === "release_branch_unverified") {
           // GitHub couldn't be read, and the server wrote nothing (slice R3): the demo's panel with Try again, which
           // repeats the same attempt under its key, rather than the "can't tell whether this saved" notice.
           commands.hush();
-          setRefused(outcome.code);
+          setRefused({ code: outcome.code, reason: "newer_build" });
         } else {
           // Anything else, a retry's answer included, is said by the notice line.
           setRefused(null);
@@ -450,7 +455,8 @@ export function ReleaseStep({
       </div>
       {refused ? (
         <NotPublished
-          code={refused}
+          code={refused.code}
+          reason={refused.reason}
           branch={candidate?.branch ?? null}
           liveName={liveName}
           liveCommit={liveCommit}
@@ -459,6 +465,11 @@ export function ReleaseStep({
             router.refresh();
           }}
           onRetry={() => void commands.tryAgain()}
+          onReload={() => {
+            // Nothing was written, so Ship is read again: once the merge is confirmed, it offers the release afresh.
+            setRefused(null);
+            router.refresh();
+          }}
           retrying={retrying}
           onDismiss={() => setRefused(null)}
         />

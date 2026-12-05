@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Preview, PreviewRelease } from "./preview-model";
-import { approvedWork, holdsDeployGrant, inLive, liveNow, previewPlace, releasePlan, sectionOf, shipTaskOf, type PlanInput, type ShipTask } from "./ship-model";
+import { approvedWork, confirmingMerges, holdsDeployGrant, inLive, liveNow, previewPlace, releasePlan, sectionOf, shipTaskOf, type PlanInput, type ShipTask } from "./ship-model";
 import { appEnvRead, envPending } from "./env-model";
 
 // Ship's three steps (DEMO-TO-WEB.md slice 7; decision 266), worked out from the server's reads only.
@@ -33,6 +33,16 @@ describe("a finished task's release status", () => {
     const tasks = [task("a", "a", 100, released()), task("b", "b", 300), task("c", "c", 200, released({ commit_sha: sha("c"), state: "awaiting_confirmation", served: false, result_url: null }))];
     expect(approvedWork(tasks).map((t) => t.id)).toEqual(["b", "c"]);
     expect(liveNow(tasks)?.task.id).toBe("a");
+  });
+});
+
+describe("approved work whose merge isn't confirmed yet (issue 951)", () => {
+  it("lists a merge Podster asked for or is reading again, never a confirmed, failed or unasked one", () => {
+    const of = (id: string, state: string, c: string | null = null) => shipTaskOf({ id, title: id }, status({ state, sha: c === null ? null : sha(c) })) as ShipTask;
+    const tasks = [of("asked", "requested"), of("unknown", "outcome_unknown"), of("done", "succeeded", "d"), of("failed", "failed"), of("none", "not_requested")];
+    expect(confirmingMerges(tasks).map((t) => t.id)).toEqual(["asked", "unknown"]);
+    // None of it is offered as approved work to release until it's confirmed.
+    expect(approvedWork(tasks).map((t) => t.id)).toEqual(["done"]);
   });
 });
 

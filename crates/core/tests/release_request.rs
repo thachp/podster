@@ -28,6 +28,7 @@ fn record(sha: &str) -> CommitRecord<'_> {
 fn open<'a>(commit: Option<&'a CommitRecord<'a>>, asked_at: &'a [i64]) -> ReleaseRequest<'a> {
     ReleaseRequest {
         no_code_task: false,
+        merge_pending: false,
         asked_sha: SHA,
         environment: ENVIRONMENT,
         commit,
@@ -299,6 +300,16 @@ fn the_first_fact_that_fails_is_the_answer_in_order() {
         ..open(None, &full)
     };
     assert_eq!(request_release(&no_code), Err(RequestRefusal::NoCodeTask));
+    // A merge not yet confirmed comes next, before the commit (issue 951).
+    let pending_merge = ReleaseRequest {
+        no_code_task: false,
+        merge_pending: true,
+        ..no_code
+    };
+    assert_eq!(
+        request_release(&pending_merge),
+        Err(RequestRefusal::MergePending)
+    );
     let everything_wrong = ReleaseRequest {
         environment: "preview",
         commit: None,
@@ -333,7 +344,9 @@ fn the_first_fact_that_fails_is_the_answer_in_order() {
             RequestRefusal::Held => request.app_held = false,
             RequestRefusal::Pending => request.pending_for_commit = false,
             RequestRefusal::Limit(_) => request.asked_at = &[],
-            RequestRefusal::NoCodeTask => unreachable!("not a step here"),
+            RequestRefusal::NoCodeTask | RequestRefusal::MergePending => {
+                unreachable!("not a step here")
+            }
         }
     }
     assert_eq!(request_release(&request), Ok(()));
@@ -343,6 +356,7 @@ fn the_first_fact_that_fails_is_the_answer_in_order() {
 fn every_refusal_has_its_code() {
     let codes: Vec<&str> = [
         RequestRefusal::NoCodeTask,
+        RequestRefusal::MergePending,
         RequestRefusal::Commit(CommitRefusal::NotReleasable),
         RequestRefusal::Commit(CommitRefusal::UnknownEnvironment),
         RequestRefusal::Stale,
@@ -358,6 +372,7 @@ fn every_refusal_has_its_code() {
         codes,
         [
             "no_code_task",
+            "merge_not_confirmed",
             "commit_not_releasable",
             "invalid_argument",
             "release_candidate_stale",
@@ -367,6 +382,23 @@ fn every_refusal_has_its_code() {
             "release_limit"
         ]
     );
+}
+
+#[test]
+fn a_merge_podster_hasnt_confirmed_is_refused_as_pending_whatever_the_rows_hold() {
+    // Issue 951: with "Merge when approved" on, the approval completes the task before the room's job reads the merge
+    // back. Until it does, the task's merge commit isn't recorded, and the request says to wait rather than that the
+    // commit can never be released.
+    let request = ReleaseRequest {
+        merge_pending: true,
+        commit: None,
+        candidate: Candidate::Head(Some(OTHER_SHA)),
+        ..open(None, &[])
+    };
+    assert_eq!(request_release(&request), Err(RequestRefusal::MergePending));
+    // Once confirmed, it's the candidate like any merge, and the request goes on to wait for a person's approval.
+    let commit = record(SHA);
+    assert_eq!(request_release(&open(Some(&commit), &[])), Ok(()));
 }
 
 #[test]

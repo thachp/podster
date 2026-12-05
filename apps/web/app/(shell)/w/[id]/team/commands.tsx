@@ -16,7 +16,7 @@ export type Attempt = { path: string; body: Record<string, unknown>; method: Met
 export const newAttempt = (path: string, body: Record<string, unknown>, method: Method = "POST"): Attempt => ({ path, body, method, key: crypto.randomUUID() });
 
 /** An unknown outcome keeps the server's code where it gave one, for a page that knows a 5xx of its own wrote nothing. */
-export type Outcome<T> = { kind: "ok"; data: T } | { kind: "unknown"; code?: string } | { kind: "conflict" } | { kind: "refused"; code: string; status: number };
+export type Outcome<T> = { kind: "ok"; data: T } | { kind: "unknown"; code?: string } | { kind: "conflict" } | { kind: "refused"; code: string; status: number; details?: Record<string, unknown> };
 
 /** Only a refusal means nothing happened. A lost response or a server error may have come after the commit. */
 export async function sendAttempt<T>(attempt: Attempt): Promise<Outcome<T>> {
@@ -25,7 +25,7 @@ export async function sendAttempt<T>(attempt: Attempt): Promise<Outcome<T>> {
     if (result.ok) return { kind: "ok", data: result.data };
     if (result.status >= 500) return result.code ? { kind: "unknown", code: result.code } : { kind: "unknown" };
     if (result.code === "version_conflict") return { kind: "conflict" };
-    return { kind: "refused", code: result.code, status: result.status };
+    return result.details ? { kind: "refused", code: result.code, status: result.status, details: result.details } : { kind: "refused", code: result.code, status: result.status };
   } catch {
     return { kind: "unknown" };
   }

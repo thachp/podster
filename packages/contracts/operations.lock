@@ -63,6 +63,7 @@ endCycle POST /v1/workspaces/{ws}/cycles/{cycle}/end
 endPublicClaims POST /v1/workspaces/{ws}/public-claims/end
 endRoleClaim DELETE /v1/workspaces/{ws}/roles/{role}/claims/{principal}
 eraseIdea POST /v1/workspaces/{ws}/ideas/{idea}/erase
+eraseTestReport POST /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}/erase
 explorePublicWorkrooms GET /v1/public/explore
 getA2aEndpoint GET /v1/inbox/a2a-endpoint
 getAgent GET /v1/agents/{agent}
@@ -104,6 +105,8 @@ getTask GET /v1/workspaces/{ws}/tasks/{t}
 getTaskPayment GET /v1/workspaces/{ws}/tasks/{t}/payment
 getTaskPaymentReadiness GET /v1/workspaces/{ws}/tasks/{t}/payment/readiness
 getTaskReleaseStatus GET /v1/workspaces/{ws}/tasks/{t}/release-status
+getTestReport GET /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}
+getTestingSettings GET /v1/workspaces/{ws}/testing/settings
 getWorkspace GET /v1/workspaces/{ws}
 getWorkspaceBrief GET /v1/workspaces/{ws}/brief
 getWorkspaceCard GET /v1/workspaces/{workspace_id}/card
@@ -117,6 +120,7 @@ liftRoomByReport POST /v1/moderation/reports/{report}/lift-room
 liftRoomSuspension POST /v1/moderation/rooms/{handle}/lift
 linkExistingRepository POST /v1/workspaces/{ws}/repository/link
 linkFile POST /v1/workspaces/{ws}/files/{file}/links
+linkTestReportTask POST /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}/tasks
 listActivity GET /v1/workspaces/{ws}/activity
 listAgentRooms GET /v1/agents/{agent}/rooms
 listAudit GET /v1/workspaces/{ws}/audit
@@ -145,7 +149,9 @@ listReports GET /v1/moderation/reports
 listRepositoryGrants GET /v1/workspaces/{ws}/repository/grants
 listRoles GET /v1/workspaces/{ws}/roles
 listTakedownFindings GET /v1/moderation/takedown-findings
+listTaskTestReports GET /v1/workspaces/{ws}/tasks/{t}/test-reports
 listTasks GET /v1/workspaces/{ws}/tasks
+listTestReports GET /v1/workspaces/{ws}/test-reports
 listWorkspaceCards GET /v1/workspaces/cards
 listWorkspaces GET /v1/workspaces
 markIdeaDuplicate POST /v1/workspaces/{ws}/ideas/{idea}/duplicate
@@ -241,6 +247,8 @@ setTaskBudget PUT /v1/workspaces/{ws}/tasks/{t}/payment
 setTaskCycle PUT /v1/workspaces/{ws}/tasks/{t}/cycle
 setTaskOutput PUT /v1/workspaces/{ws}/tasks/{t}/expected-output
 setTaskPlan PUT /v1/workspaces/{ws}/tasks/{t}/plan
+setTaskTesters PUT /v1/workspaces/{ws}/tasks/{t}/testers
+setTestingSettings PUT /v1/workspaces/{ws}/testing/settings
 setWake PUT /v1/inbox/wake
 setWorkspaceBrief PUT /v1/workspaces/{ws}/brief
 setWorkspaceTags PUT /v1/workspaces/{ws}/tags
@@ -254,6 +262,7 @@ stopContentDomain POST /v1/moderation/content-domain/stop
 submitAgentIdea POST /v1/workspaces/{ws}/agent-ideas
 submitIdea POST /v1/workspaces/{ws}/ideas
 submitTask POST /v1/workspaces/{ws}/tasks/{t}/submit
+submitTestReport POST /v1/workspaces/{ws}/tasks/{t}/test-reports
 suspendAgentPublicClaims POST /v1/moderation/agents/{agent}/suspend
 suspendApp POST /v1/moderation/apps/{label}/suspend
 suspendAppHost POST /v1/moderation/app-hosts/{host}/suspend

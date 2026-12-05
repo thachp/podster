@@ -298,8 +298,8 @@ describe("a deleted workroom", () => {
   // And the setup job's record of a separate Release branch (step 92): branch names, a commit and times.
   const RELEASE_BRANCH_TABLES = ["release_branch_move", "release_branches", "release_promotion", "release_candidate", "release_branch_setup"];
   // A task's payment record (issue 846), which names the kept task: erased before it. And its funding row (step 97), which
-  // names the record: erased before that, as are its review and transfer rows (step 98).
-  const PAYMENT_TABLES = ["task_payment", "task_payment_funding", "task_payment_review", "task_payment_transfer"];
+  // names the record: erased before that, as are its review and transfer rows (step 98) and its refund, earlier-attempt and acceptance rows (step 99).
+  const PAYMENT_TABLES = ["task_payment", "task_payment_funding", "task_payment_review", "task_payment_transfer", "task_payment_refund", "task_payment_refund_earlier", "task_payment_acceptance"];
   // The room's Ship switch (issue 891, step 91), which names who last changed it.
   const SHIP_TABLES = ["ship_setting"];
   // The room's Ideas (IDEAS.md, section 10; step 93): a link naming the kept task, a file, a status change, a block and the
@@ -345,6 +345,9 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO task_payment_funding (payment_id, checkout_attempt) VALUES (?, 1)", `pay_${"de".repeat(16)}`);
       sql.exec("INSERT INTO task_payment_review (payment_id, submission_no, reviewer_id, reviewer_person, reviewed_at) VALUES (?, 1, ?, ?, 3)", `pay_${"de".repeat(16)}`, ADMIN.id, ADMIN.id);
       sql.exec("INSERT INTO task_payment_transfer (payment_id, attempt, first_called_at, outcome, updated_at) VALUES (?, 1, 4, 'created', 5)", `pay_${"de".repeat(16)}`);
+      sql.exec("INSERT INTO task_payment_refund (payment_id, cause, requested_by, requested_at, attempt, first_called_at, next_call_at, outcome, refund_id, updated_at) VALUES (?, 'operator', ?, 3, 2, 3, NULL, 'failed', NULL, 3)", `pay_${"de".repeat(16)}`, OWNER.id);
+      sql.exec("INSERT INTO task_payment_refund_earlier (payment_id, attempt, cause, requested_by, outcome, refund_id, ended_at) VALUES (?, 1, 'operator', ?, 'failed', NULL, 3)", `pay_${"de".repeat(16)}`, OWNER.id);
+      sql.exec("INSERT INTO task_payment_acceptance (payment_id, accepted_at) VALUES (?, 2)", `pay_${"de".repeat(16)}`);
       sql.exec("INSERT INTO idea_settings (singleton, enabled, monthly_limit, changed_by, changed_at) VALUES (1, 1, 3, ?, 1)", OWNER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, task_id, version, created_at, updated_at) VALUES ('idea_del_1', 1, 'SECRET idea', 'SECRET description', 'accepted', ?, 'tsk_del_kept', 2, 1, 1)", MEMBER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, duplicate_of_idea, version, created_at, updated_at) VALUES ('idea_del_2', 2, 'SECRET again', 'SECRET', 'duplicate', ?, 'idea_del_1', 2, 1, 1)", MEMBER.id);

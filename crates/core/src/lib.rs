@@ -30,6 +30,7 @@ pub mod hostnames;
 pub mod ideas;
 pub mod org_delete;
 pub mod pairing;
+pub mod payment_refunds;
 pub mod payment_release;
 pub mod payments;
 pub mod payouts;

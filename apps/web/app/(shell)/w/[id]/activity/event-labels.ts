@@ -50,6 +50,10 @@ export const EVENT_LABELS = {
   "payment.release_confirmed": "confirmed releasing a task's payment",
   "payment.transferred": "recorded a task's payment as transferred",
   "payment.transfer_failed": "recorded that a task's payment transfer failed",
+  // Paid tasks' cancellation, refunds and sweeps (issue 846, slice P7). IDs only, like every payment event.
+  "payment.refund_requested": "asked for a refund of a task's payment",
+  "payment.refunded": "recorded a task's payment as refunded",
+  "payment.disputed": "recorded a dispute on a task's payment",
 
   // Files.
   "object.upload_created": "started uploading a file",

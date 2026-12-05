@@ -135,7 +135,7 @@ pub fn method_for(amount_minor: i64) -> Method {
 /// succeeded payment, and it hasn't been refunded or found failed since.
 pub fn summary_funded(status: Status, funded_at: Option<i64>, review_reason: Option<&str>) -> bool {
     funded_at.is_some()
-        && status != Status::Refunded
+        && !matches!(status, Status::Refunded | Status::RefundPending)
         && !(status == Status::NeedsReview
             && matches!(
                 review_reason,
@@ -157,27 +157,36 @@ pub enum TaskMove<'a> {
     Accept { by: &'a str },
     /// `assign_task`: offering the task to this principal.
     Offer { to: &'a str },
-    /// `decline_task` or `release_task`: the task goes back to open, for anyone.
-    GiveBack,
+    /// `decline_task` or `release_task` by this principal: the task goes back to open, for anyone.
+    GiveBack { by: &'a str },
     /// Anything else: the lock doesn't bear on it.
     Other,
 }
 
 /// Whether a task command may go through, given its payment record's state and locked payee. While the payee is locked
-/// (Checkout open, or funded and not final), only that payee accepts, the task is offered to no one else, and it isn't
-/// given back. Then an accept waits for funding: [`accept_allowed`].
+/// (Checkout open, or funded and not final), only that payee accepts and the task is offered to no one else. Only the
+/// locked payee gives it back, and only once the money is in (`funded`) or already held for an operator (`needs_review`,
+/// `disputed`): the payee's way out after funding (ruling 48, slice P7), which sends a funded record to `needs_review`
+/// (`crate::payment_refunds::on_task_change`). While Checkout is open it isn't given back. Then an accept waits for
+/// funding: [`accept_allowed`].
 pub fn task_move_allowed(
     record: Option<(Status, Option<&str>)>,
     task_move: TaskMove<'_>,
 ) -> Result<(), PaymentRefusal> {
     let locked = record
         .filter(|(status, _)| *status != Status::Budgeted && !status.is_final())
-        .and_then(|(_, payee)| payee);
-    if let Some(payee) = locked {
+        .and_then(|(status, payee)| payee.map(|payee| (status, payee)));
+    if let Some((status, payee)) = locked {
         let held = match task_move {
             TaskMove::Accept { by } => by == payee,
             TaskMove::Offer { to } => to == payee,
-            TaskMove::GiveBack => false,
+            TaskMove::GiveBack { by } => {
+                by == payee
+                    && matches!(
+                        status,
+                        Status::Funded | Status::NeedsReview | Status::Disputed
+                    )
+            }
             TaskMove::Other => true,
         };
         if !held {

@@ -408,6 +408,8 @@ fn accept_waits_for_funding_and_the_summary_says_funded_only_when_it_is() {
     assert!(!summary_funded(Status::CheckoutOpen, None, None));
     assert!(summary_funded(Status::Funded, Some(1), None));
     assert!(!summary_funded(Status::Refunded, Some(1), None));
+    // A refund under way: the money is going back, so the task no longer reads as funded (slice P7).
+    assert!(!summary_funded(Status::RefundPending, Some(1), None));
     assert!(!summary_funded(
         Status::NeedsReview,
         Some(1),
@@ -482,8 +484,17 @@ fn the_locked_payee_alone_accepts_and_the_task_goes_to_no_one_else() {
             Err(PaymentRefusal::Locked)
         );
         assert_eq!(
-            task_move_allowed(record, TaskMove::GiveBack),
+            task_move_allowed(record, TaskMove::GiveBack { by: "per_Other" }),
             Err(PaymentRefusal::Locked)
+        );
+        // The locked payee's way out (ruling 48, slice P7): once the money is in, never while Checkout is open.
+        assert_eq!(
+            task_move_allowed(record, TaskMove::GiveBack { by: PAYEE }),
+            if status == Status::CheckoutOpen {
+                Err(PaymentRefusal::Locked)
+            } else {
+                Ok(())
+            }
         );
         assert_eq!(
             task_move_allowed(record, TaskMove::Offer { to: PAYEE }),
@@ -507,7 +518,10 @@ fn the_locked_payee_alone_accepts_and_the_task_goes_to_no_one_else() {
     );
     // Nothing locked yet, or final: the task moves freely, and an accept still waits for funding.
     assert_eq!(
-        task_move_allowed(Some((Status::Budgeted, None)), TaskMove::GiveBack),
+        task_move_allowed(
+            Some((Status::Budgeted, None)),
+            TaskMove::GiveBack { by: PAYEE }
+        ),
         Ok(())
     );
     assert_eq!(
@@ -518,7 +532,10 @@ fn the_locked_payee_alone_accepts_and_the_task_goes_to_no_one_else() {
         Err(PaymentRefusal::NotFunded)
     );
     assert_eq!(
-        task_move_allowed(Some((Status::Refunded, Some(PAYEE))), TaskMove::GiveBack),
+        task_move_allowed(
+            Some((Status::Refunded, Some(PAYEE))),
+            TaskMove::GiveBack { by: "per_Other" }
+        ),
         Ok(())
     );
     assert_eq!(

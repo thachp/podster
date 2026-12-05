@@ -19,6 +19,8 @@ const PAYEE = "per_SnPayee";
 const ROUTE = "/v1/stripe/nudges";
 const VERSION = "2026-11-18.endive";
 const RETRY_MS = 5 * 60 * 1000;
+/** A record holding money is read again this often even with no nudge (slice P7), so a dispute on its charge is seen. */
+const HOLDING_RECHECK_MS = 6 * 60 * 60 * 1000;
 
 const signed = (claims: object) => {
   const at = Math.floor(Date.now() / 1000);
@@ -67,7 +69,7 @@ beforeAll(async () => {
 });
 
 type Ids = { task: string; pay: string; cs: string; pi: string; ch: string; tr: string };
-/** A room with one task and a funded payment record whose Stripe IDs no other test uses. */
+/** A room with one task and a funded payment record whose Stripe IDs no other test uses, funded now, so none of slice P7's sweeps is due. */
 async function room(): Promise<{ id: string; ids: Ids }> {
   const made = await SELF.fetch("https://api.internal/v1/workspaces", {
     method: "POST",
@@ -84,8 +86,8 @@ async function room(): Promise<{ id: string; ids: Ids }> {
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Task', 'x', ?, ?, 'open', 1, 1, 1)", ids.task, OWNER.id, OWNER.id);
     sql.exec(
       `INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, checkout_session_id,
-         payment_intent_id, charge_id, transfer_id, funded_at, created_at, updated_at) VALUES (?, ?, ?, ?, 2500, 'usd', 0, 'funded', 3, ?, ?, ?, ?, 20, 10, 20)`,
-      ids.pay, ids.task, OWNER.id, PAYEE, ids.cs, ids.pi, ids.ch, ids.tr);
+         payment_intent_id, charge_id, transfer_id, funded_at, created_at, updated_at) VALUES (?, ?, ?, ?, 2500, 'usd', 0, 'funded', 3, ?, ?, ?, ?, ?, 10, 20)`,
+      ids.pay, ids.task, OWNER.id, PAYEE, ids.cs, ids.pi, ids.ch, ids.tr, Date.now());
   });
   return { id, ids };
 }
@@ -150,13 +152,14 @@ describe("a nudge for a record's own object", () => {
       const calls = await stripeCalls(`id=${object}`);
       expect(calls.map((c) => [c.method, c.path, c.version, c.keyed, c.idempotencyKey])).toEqual([["GET", path, VERSION, true, null]]);
     }
-    // A charge is read through its PaymentIntent from P5 on; nothing reads it on its own.
-    expect(await stripeCalls(`path=/v1/charges/${ids.ch}`)).toEqual([]);
+    // A funded record's charge is read too, for a dispute (slice P7).
+    expect((await stripeCalls(`id=${ids.ch}`)).map((c) => [c.method, c.path, c.version, c.keyed, c.idempotencyKey])).toEqual([["GET", `/v1/charges/${ids.ch}`, VERSION, true, null]]);
     const after = await record(id, ids.pay);
-    expect(after.due_read_at).toBeNull();
+    // A record holding money is read again in six hours, not before (slice P7).
+    expect(after.due_read_at).toBeGreaterThanOrEqual(sent + HOLDING_RECHECK_MS);
     expect(after.last_read_at).toBeGreaterThanOrEqual(sent);
     expect([after.status, after.version, after.updated_at]).toEqual([before.status, before.version, before.updated_at]);
-    // Nothing is left due, so nothing brings the alarm back for it.
+    // Nothing is due before then, so nothing reads it again now.
     await alarmPass(stub(id));
     expect((await stripeCalls(`id=${ids.pi}`)).length).toBe(1);
   });
@@ -170,18 +173,18 @@ describe("a nudge for a record's own object", () => {
       for (const at of order) expect((await deliver(nudges[at])).status).toBe(202);
       await alarmPass(stub(id));
       const after = await record(id, ids.pay);
-      expect(after.due_read_at).toBeNull();
+      expect(after.due_read_at).toBeGreaterThan(Date.now());
       // One read of each object for all those nudges.
       for (const object of [ids.cs, ids.pi, ids.tr]) expect((await stripeCalls(`id=${object}`)).length, object).toBe(1);
-      finals.push([after.status, after.version, after.due_read_at, after.last_read_at !== null]);
+      finals.push([after.status, after.version, after.due_read_at > Date.now(), after.last_read_at !== null]);
       // The same nudge again after the read is one more read, and the same state.
       expect((await deliver(nudges[order[0]])).status).toBe(202);
       await alarmPass(stub(id));
       const again = await record(id, ids.pay);
-      expect([again.status, again.version, again.due_read_at]).toEqual([after.status, after.version, null]);
+      expect([again.status, again.version, again.due_read_at > Date.now()]).toEqual([after.status, after.version, true]);
     }
     expect(finals[0]).toEqual(finals[1]);
-    expect(finals[0]).toEqual(["funded", 3, null, true]);
+    expect(finals[0]).toEqual(["funded", 3, true, true]);
   });
 
   it("keeps the record due after a read that failed or wasn't the test-mode object asked for, and tries again later", async () => {

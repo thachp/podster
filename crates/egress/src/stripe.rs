@@ -72,6 +72,10 @@ pub enum ReadKind {
     Transfer,
     /// A person's connected account (slice P4).
     Account,
+    /// A refund Podster made (slice P7), read back until it settles.
+    Refund,
+    /// A task's charge (slice P7), read for a dispute: a card's `ch_`, an ACH debit's `py_`.
+    Charge,
 }
 
 impl ReadKind {
@@ -82,6 +86,8 @@ impl ReadKind {
             ReadKind::PaymentIntent => "pi",
             ReadKind::Transfer => "tr",
             ReadKind::Account => "acct",
+            ReadKind::Refund => "re",
+            ReadKind::Charge => "ch",
         }
     }
 
@@ -92,12 +98,19 @@ impl ReadKind {
             ReadKind::PaymentIntent => "payment_intent",
             ReadKind::Transfer => "transfer",
             ReadKind::Account => "account",
+            ReadKind::Refund => "refund",
+            ReadKind::Charge => "charge",
         }
     }
 
     /// The path that reads one object of this kind, or `None` if the ID isn't one.
     pub fn path(self, id: &str) -> Option<String> {
-        if !is_id_with(id, self.prefix()) {
+        let shaped = match self {
+            // An ACH Direct Debit's charge is a `py_` (ruling 43); it's read at the same path as a card's.
+            ReadKind::Charge => is_id_with(id, "ch") || is_id_with(id, "py"),
+            _ => is_id_with(id, self.prefix()),
+        };
+        if !shaped {
             return None;
         }
         Some(match self {
@@ -105,6 +118,8 @@ impl ReadKind {
             ReadKind::PaymentIntent => format!("/v1/payment_intents/{id}"),
             ReadKind::Transfer => format!("/v1/transfers/{id}"),
             ReadKind::Account => format!("/v1/accounts/{id}"),
+            ReadKind::Refund => format!("/v1/refunds/{id}"),
+            ReadKind::Charge => format!("/v1/charges/{id}"),
         })
     }
 }
@@ -345,6 +360,43 @@ pub fn transfer_matches(
         && got.source_transaction == Some(charge)
 }
 
+/// Where a refund is made (slice P7).
+pub const REFUNDS_PATH: &str = "/v1/refunds";
+
+/// The fields of a task's refund (PAID-TASKS.md section 2.4; slice P7): the task's PaymentIntent and nothing else, so
+/// Stripe refunds the whole charge, before any release. No amount (a full refund), reason, description or metadata.
+/// `None` if either ID isn't of its shape.
+pub fn refund_fields(payment_id: &str, intent: &str) -> Option<Vec<(&'static str, String)>> {
+    if !is_id_with(payment_id, "pay") || !is_id_with(intent, "pi") {
+        return None;
+    }
+    Some(vec![("payment_intent", intent.to_string())])
+}
+
+/// What a refund's answer said, beside its ID, object and mode.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RefundAnswer<'a> {
+    pub amount: Option<i64>,
+    pub currency: Option<&'a str>,
+    pub payment_intent: Option<&'a str>,
+}
+
+/// Whether a refund's answer, made or read, is the one asked for: a test-mode `refund` with a `re_` ID, of exactly that
+/// amount in USD, from that PaymentIntent.
+pub fn refund_matches(
+    answer: &Answer<'_>,
+    got: &RefundAnswer<'_>,
+    amount_minor: i64,
+    intent: &str,
+) -> bool {
+    answer.id.is_some_and(|id| is_id_with(id, "re"))
+        && answer.object == Some("refund")
+        && answer.livemode == Some(false)
+        && got.amount == Some(amount_minor)
+        && got.currency == Some("usd")
+        && got.payment_intent == Some(intent)
+}
+
 /// Whether this is an ID of `kind`'s shape, for an ID a read learned from another object (a session's PaymentIntent, a
 /// PaymentIntent's charge).
 pub fn is_id_of(id: &str, prefix: &str) -> bool {
@@ -454,6 +506,77 @@ mod tests {
 
     // Made-up keys, split so no line holds a whole key-shaped string for a secret scanner to take for a real one.
     const KEY: &str = concat!("rk_", "test_51Fake0000000000000000000000");
+
+    #[test]
+    fn a_refund_and_a_charge_are_read_at_their_own_paths() {
+        assert_eq!(
+            read(Some(KEY), ReadKind::Refund, "re_9").unwrap().url,
+            "https://api.stripe.com/v1/refunds/re_9"
+        );
+        assert_eq!(
+            read(Some(KEY), ReadKind::Charge, "ch_9").unwrap().url,
+            "https://api.stripe.com/v1/charges/ch_9"
+        );
+        // An ACH debit's charge is a `py_`, read where a card's is.
+        assert_eq!(
+            read(Some(KEY), ReadKind::Charge, "py_9").unwrap().url,
+            "https://api.stripe.com/v1/charges/py_9"
+        );
+        for (kind, id) in [
+            (ReadKind::Refund, "ch_9"),
+            (ReadKind::Refund, "re_9/../balance"),
+            (ReadKind::Charge, "pi_9"),
+            (ReadKind::Charge, "ch_9?expand=x"),
+        ] {
+            assert_eq!(read(Some(KEY), kind, id), None, "{id}");
+        }
+        let found = Answer {
+            id: Some("re_9"),
+            object: Some("refund"),
+            livemode: Some(false),
+        };
+        assert!(read_answer_matches(ReadKind::Refund, "re_9", &found));
+        assert!(!read_answer_matches(ReadKind::Charge, "re_9", &found));
+    }
+
+    #[test]
+    fn a_refund_names_its_payment_intent_and_nothing_else() {
+        let pay = "pay_0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            refund_fields(pay, "pi_1"),
+            Some(vec![("payment_intent", "pi_1".to_string())])
+        );
+        assert_eq!(refund_fields(pay, "ch_1"), None);
+        assert_eq!(refund_fields("tsk_1", "pi_1"), None);
+        let answer = Answer {
+            id: Some("re_1"),
+            object: Some("refund"),
+            livemode: Some(false),
+        };
+        let got = RefundAnswer {
+            amount: Some(2500),
+            currency: Some("usd"),
+            payment_intent: Some("pi_1"),
+        };
+        assert!(refund_matches(&answer, &got, 2500, "pi_1"));
+        assert!(!refund_matches(&answer, &got, 2400, "pi_1"));
+        assert!(!refund_matches(&answer, &got, 2500, "pi_2"));
+        let live = Answer {
+            livemode: Some(true),
+            ..answer
+        };
+        assert!(!refund_matches(&live, &got, 2500, "pi_1"));
+        let other = Answer {
+            object: Some("charge"),
+            ..answer
+        };
+        assert!(!refund_matches(&other, &got, 2500, "pi_1"));
+        let dollars = RefundAnswer {
+            currency: Some("eur"),
+            ..got
+        };
+        assert!(!refund_matches(&answer, &dollars, 2500, "pi_1"));
+    }
 
     #[test]
     fn only_a_restricted_test_key_is_taken() {

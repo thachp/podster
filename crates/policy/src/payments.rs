@@ -34,6 +34,13 @@ pub fn may_confirm_release(kind: PrincipalKind, is_operator: bool) -> bool {
     kind == PrincipalKind::Person && is_operator
 }
 
+/// Whether this caller may ask for a record's refund (slice P7): its payer, or a person the deployment's `OPERATORS` names.
+/// An owner or admin who isn't the payer can't refund someone else's money. When each may is
+/// `podster_core::payment_refunds::decide_refund`'s: the payer before acceptance, an operator before a confirmed release.
+pub fn may_refund(caller: &Caller, payer: &str, is_operator: bool) -> bool {
+    caller.kind == PrincipalKind::Person && (caller.id == payer || is_operator)
+}
+
 /// Whether this caller reads the whole record, amounts included.
 pub fn sees_record(caller: &Caller, payer: &str, payee: Option<&str>, is_operator: bool) -> bool {
     caller.kind == PrincipalKind::Person
@@ -158,5 +165,20 @@ mod tests {
         assert!(may_confirm_release(PrincipalKind::Person, true));
         assert!(!may_confirm_release(PrincipalKind::Person, false));
         assert!(!may_confirm_release(PrincipalKind::Agent, true));
+    }
+
+    #[test]
+    fn only_the_payer_or_an_operator_asks_for_a_refund() {
+        let payer = caller("per_P", PrincipalKind::Person, Role::Member);
+        let owner = caller("per_O", PrincipalKind::Person, Role::Owner);
+        let admin = caller("per_A", PrincipalKind::Person, Role::Admin);
+        let agent = caller("per_P", PrincipalKind::Agent, Role::Admin);
+        assert!(may_refund(&payer, "per_P", false));
+        assert!(may_refund(&owner, "per_P", true));
+        assert!(!may_refund(&owner, "per_P", false));
+        assert!(!may_refund(&admin, "per_P", false));
+        // An agent never moves money, a coordinator included, whatever it's called or flagged.
+        assert!(!may_refund(&agent, "per_P", false));
+        assert!(!may_refund(&agent, "per_P", true));
     }
 }

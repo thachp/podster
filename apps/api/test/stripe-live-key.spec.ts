@@ -124,6 +124,8 @@ describe("a live key", () => {
       ["DELETE", at(""), { version: 1 }],
       ["POST", at("/checkout"), { version: 1 }],
       ["POST", at("/release"), { version: 1 }],
+      // Slice P7: a refund too.
+      ["POST", at("/refund"), { version: 1 }],
     ] as const) {
       const answer = await call(method, path, body);
       expect([answer.status, answer.body?.error?.code], `${method} ${path}`).toEqual([404, "payments_off"]);

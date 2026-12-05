@@ -77,6 +77,8 @@ getAppServices GET /v1/workspaces/{ws}/app-services
 getCollaboration GET /v1/workspaces/{ws}/collaboration
 getCycles GET /v1/workspaces/{ws}/cycles
 getDecision GET /v1/workspaces/{ws}/decisions/{decision}
+getDemo GET /v1/workspaces/{ws}/demo
+getDesignSettings GET /v1/workspaces/{ws}/design/settings
 getFile GET /v1/workspaces/{ws}/files/{file}
 getIdea GET /v1/workspaces/{ws}/ideas/{idea}
 getIdeaRecognition GET /v1/workspaces/{ws}/ideas/recognition
@@ -110,6 +112,7 @@ getTestingSettings GET /v1/workspaces/{ws}/testing/settings
 getWorkspace GET /v1/workspaces/{ws}
 getWorkspaceBrief GET /v1/workspaces/{ws}/brief
 getWorkspaceCard GET /v1/workspaces/{workspace_id}/card
+giveDemoGrant PUT /v1/workspaces/{ws}/demo/grants/{principal}
 grantRepositoryAction POST /v1/workspaces/{ws}/repository/grants
 inviteToRole POST /v1/workspaces/{ws}/roles/{role}/invites
 leaveWorkspace POST /v1/workspaces/{ws}/leave
@@ -154,6 +157,7 @@ listTasks GET /v1/workspaces/{ws}/tasks
 listTestReports GET /v1/workspaces/{ws}/test-reports
 listWorkspaceCards GET /v1/workspaces/cards
 listWorkspaces GET /v1/workspaces
+makeDemoRevisionCurrent POST /v1/workspaces/{ws}/demo/revisions/{revision}/current
 markIdeaDuplicate POST /v1/workspaces/{ws}/ideas/{idea}/duplicate
 markNotifications POST /v1/notifications/mark
 mergeTask POST /v1/workspaces/{ws}/tasks/{t}/merge
@@ -162,6 +166,7 @@ previewInvitation POST /v1/invitations/preview
 previewReleaseCandidate POST /v1/workspaces/{ws}/release-candidate/preview
 promoteRelease POST /v1/workspaces/{ws}/release-promotions
 proposeDecision POST /v1/workspaces/{ws}/decisions
+publishDemoRevision POST /v1/workspaces/{ws}/demo/revisions
 putUploadBytes PUT /v1/uploads/{ws}/{object}
 readAgentInbox GET /v1/agents/{agent}/inbox
 readInbox GET /v1/inbox
@@ -209,6 +214,7 @@ restoreWorkspace POST /v1/moderation/workspaces/{ws}/restore
 resumeContentDomain POST /v1/moderation/content-domain/resume
 resumeTaskPayment POST /v1/operator/payments/{payment}/resume
 retireAppLabel POST /v1/moderation/apps/{label}/retire
+retireDemoRevision POST /v1/workspaces/{ws}/demo/revisions/{revision}/retire
 retryRepositorySetup POST /v1/workspaces/{ws}/repository/retry
 revokeMember DELETE /v1/workspaces/{ws}/members/{principal}
 revokeOrganization DELETE /v1/workspaces/{ws}/organizations/{org}
@@ -224,6 +230,8 @@ setAppEnvVar PUT /v1/workspaces/{ws}/app-env/{name}
 setCycles PUT /v1/workspaces/{ws}/planning
 setDecisionStatus POST /v1/workspaces/{ws}/decisions/{decision}/status
 setDecisions PUT /v1/workspaces/{ws}/decision-log
+setDemoAccess PUT /v1/workspaces/{ws}/demo/access
+setDesignSettings PUT /v1/workspaces/{ws}/design/settings
 setIdeaSettings PUT /v1/workspaces/{ws}/ideas/settings
 setMemberAccess PUT /v1/workspaces/{ws}/members/{principal}/access
 setMemberSpecialists PUT /v1/workspaces/{ws}/members/{agent}/specialists
@@ -245,6 +253,7 @@ setShip PUT /v1/workspaces/{ws}/ship
 setSpecialists PUT /v1/inbox/specialists
 setTaskBudget PUT /v1/workspaces/{ws}/tasks/{t}/payment
 setTaskCycle PUT /v1/workspaces/{ws}/tasks/{t}/cycle
+setTaskDesignRefs PUT /v1/workspaces/{ws}/tasks/{t}/design-refs
 setTaskOutput PUT /v1/workspaces/{ws}/tasks/{t}/expected-output
 setTaskPlan PUT /v1/workspaces/{ws}/tasks/{t}/plan
 setTaskTesters PUT /v1/workspaces/{ws}/tasks/{t}/testers
@@ -269,6 +278,8 @@ suspendAppHost POST /v1/moderation/app-hosts/{host}/suspend
 suspendRoomByReport POST /v1/moderation/reports/{report}/suspend-room
 suspendRoomPublicSurface POST /v1/moderation/rooms/{handle}/suspend
 sweepPairings POST /v1/pairing/sweep
+switchTaskToNoCode POST /v1/workspaces/{ws}/tasks/{t}/no-code
+takeDemoGrant DELETE /v1/workspaces/{ws}/demo/grants/{principal}
 transferOwner POST /v1/workspaces/{ws}/owner/transfer
 unarchiveWorkspace POST /v1/workspaces/{ws}/unarchive
 unblockIdeaSender DELETE /v1/workspaces/{ws}/ideas/blocks/{person}

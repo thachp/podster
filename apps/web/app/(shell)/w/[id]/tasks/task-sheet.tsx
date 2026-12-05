@@ -25,7 +25,8 @@ import { DeploymentStageRow } from "./task-release-stage";
 import { mayBudget, PaymentRow, TaskPaymentPanel, useTaskPayment } from "./task-payment";
 import { TaskTesting, TestersRow } from "./task-testing";
 import { mayManageAssets } from "@/components/files/model";
-import { ApprovedMark, NoCodeBadge, TaskStatusBadge, Timestamp } from "./task-bits";
+import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
+import { NoCodeRow } from "./task-no-code";
 import { briefAuthor, flagText, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
@@ -255,8 +256,9 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         <dt className="text-muted-foreground">Status</dt>
         <dd className="flex flex-wrap items-center gap-2">
           <TaskStatusBadge status={task.status} />
-          {task.no_code ? <NoCodeBadge /> : null}
         </dd>
+        {/* Code or no code, and the one-way switch (issue 974). Fresh for each version, like the people rows. */}
+        <NoCodeRow key={`no-code:${version}`} api={actionsApi} me={me} names={names} role={role} live={!archived && !showEdit && showInline === null} onNotice={setNotice} />
         {/* Fresh for each version, like the actions, so a choice can't go out against an older read. */}
         <PeopleRows key={version} api={actionsApi} me={me} names={names} role={role} live={!archived && !showEdit} onNotice={setNotice} />
         <PaymentRow payment={payment} />

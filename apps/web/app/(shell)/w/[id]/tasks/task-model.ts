@@ -181,6 +181,8 @@ const VERBS: Record<string, string> = {
   "task.offered": "offered this task",
   "task.reassigned": "offered this task to someone else",
   "task.updated": "edited this task",
+  // Issue 974: one way, before its first submission. Who and when are Rust's.
+  "task.switched_to_no_code": "switched this task to no code",
   "task.plan_changed": "changed this task's plan",
   "task.reviewer_changed": "changed the reviewer",
   "task.requester_changed": "changed the requester",
@@ -279,6 +281,18 @@ export function viewerActions(task: Task, me: string, role: string | undefined, 
     // Decision 24. The Coordinator's own takeover arrives with access presets in M1.
     setRequester: live && admin,
   };
+}
+
+/**
+ * Whether to offer "Switch to no code" (issue 974): a linked code task never handed in, still open, offered or accepted, to its
+ * requester or an owner or admin. `linked` is the room's repository read; display only, since Rust decides again.
+ */
+export function maySwitchToNoCode(task: Task, me: string, role: string | undefined, linked: boolean, archived = false) {
+  if (archived || !linked || task.no_code === true || task.submission_no > 0) return false;
+  if (task.status !== "open" && task.status !== "offered" && task.status !== "accepted") return false;
+  // Never the assignee, even one that's also its requester, an owner or an admin (the security review of PR 1006).
+  if (task.assignee === me) return false;
+  return task.requester === me || isAdmin(role);
 }
 
 /** Decision 22: guests don't create tasks from the dashboard. This shows a control, and the server decides again. */
@@ -405,7 +419,7 @@ export function changedSince(readAt: Task, latest: Task) {
   return changed.filter((item): item is string => item !== false);
 }
 
-export type TaskChange = "edit" | "reviewer" | "requester" | "message" | "archive" | "restore";
+export type TaskChange = "edit" | "reviewer" | "requester" | "message" | "archive" | "restore" | "noCode";
 
 const LOST: Record<TaskChange, string> = {
   edit: "We can't tell whether your edit saved. Save again without changing it: that can't apply it twice.",
@@ -414,6 +428,7 @@ const LOST: Record<TaskChange, string> = {
   message: "We can't tell whether this posted. Post it again without changing it: that can't post it twice.",
   archive: "We can't tell whether this task was archived, so we read it again. Check above before trying again.",
   restore: "We can't tell whether this task was restored, so we read it again. Check above before trying again.",
+  noCode: "We can't tell whether this task was switched to no code, so we read it again. Check above before trying again.",
 };
 
 const REFUSED: Record<TaskChange, Record<string, string>> = {
@@ -438,6 +453,14 @@ const REFUSED: Record<TaskChange, Record<string, string>> = {
   },
   restore: {
     not_allowed: "Only this workroom's owner, an admin or a coordinator can restore archived tasks.",
+  },
+  noCode: {
+    not_allowed: "Only this task's requester, or an owner or admin of this workroom, can switch it to no code.",
+    already_submitted: "Work was already handed in on this task, so it stays a code task. Make a new task marked No code instead.",
+    no_code_task: "This task is already no code.",
+    task_not_linked: "This task isn't linked to the workroom's repository, so there's no code to leave out.",
+    invalid_transition: "This task is finished, so it can't be switched.",
+    payment_locked: "This task's payment is under way, so what it delivers can't change.",
   },
 };
 

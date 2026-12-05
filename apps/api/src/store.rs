@@ -1788,8 +1788,113 @@ CREATE TABLE IF NOT EXISTS qa_report_task (report_id TEXT NOT NULL REFERENCES qa
   linked_at INTEGER NOT NULL CHECK (typeof(linked_at) = 'integer'),
   PRIMARY KEY (report_id, task_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS qa_report_task_by_task ON qa_report_task (task_id);
+",
+// Step 109 (issue 980; docs/spec/AGENT-WORK-LOG.md section 9.1): `submission_work_log` is one submission's Agent work log,
+// at most one a submission, named by the submission it belongs to and copying that submission's commit (none for a
+// no-code task). `source` is how it came: `mcp`, sent by the agent, or `runner`, drafted by Runner on its owner's machine.
+// `state` is `podster_core::work_log::WorkLogState`'s: a `draft` is seen only by the submitting agent and `controller_id`,
+// the person linked on its credential when it attached the log; a `shared` one as the submission is read. The parts are
+// JSON written only by the room from core's closed types: what Runner observed (`observed_json`), the agent's four lists
+// (`reported_json`) and a person's prompt excerpts (`excerpts_json`). The Recorded-by-Podster part is never stored: it's
+// derived at read. Content is held only while `draft` or `shared`; omitting, withdrawing or removing a log erases it in
+// the same write and keeps this ID-only row (who ended it and when), so the CHECKs hold it. **Logged nowhere and in no
+// event.** No submission had a log before this step, so nothing needs a backfill: older submissions show "Not provided".
+// A new table, so the step runs again safely; the room's erasure empties it before `submission`. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS submission_work_log (task_id TEXT NOT NULL,
+  submission_no INTEGER NOT NULL CHECK (typeof(submission_no) = 'integer' AND submission_no >= 1),
+  source TEXT NOT NULL CHECK (source IN ('runner', 'mcp')),
+  state TEXT NOT NULL CHECK (state IN ('draft', 'shared', 'omitted', 'withdrawn', 'removed')),
+  commit_sha TEXT CHECK (commit_sha IS NULL OR (length(commit_sha) BETWEEN 40 AND 64 AND commit_sha NOT GLOB '*[^0-9a-f]*')),
+  observed_json TEXT CHECK (observed_json IS NULL OR (json_valid(observed_json) AND length(observed_json) <= 131072)),
+  reported_json TEXT CHECK (reported_json IS NULL OR (json_valid(reported_json) AND length(reported_json) <= 65536)),
+  excerpts_json TEXT CHECK (excerpts_json IS NULL OR (json_valid(excerpts_json) AND length(excerpts_json) <= 16384)),
+  has_excerpts INTEGER NOT NULL CHECK (has_excerpts IN (0, 1)),
+  controller_id TEXT NOT NULL CHECK (length(controller_id) BETWEEN 1 AND 128),
+  attached_by TEXT NOT NULL CHECK (length(attached_by) BETWEEN 1 AND 128),
+  attached_at INTEGER NOT NULL CHECK (typeof(attached_at) = 'integer'),
+  shared_by TEXT CHECK (shared_by IS NULL OR length(shared_by) BETWEEN 1 AND 128),
+  shared_at INTEGER CHECK (shared_at IS NULL OR typeof(shared_at) = 'integer'),
+  ended_by TEXT CHECK (ended_by IS NULL OR length(ended_by) BETWEEN 1 AND 128),
+  ended_at INTEGER CHECK (ended_at IS NULL OR typeof(ended_at) = 'integer'),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  CHECK ((state IN ('draft', 'shared')) = (reported_json IS NOT NULL)),
+  CHECK (state IN ('draft', 'shared') OR (observed_json IS NULL AND excerpts_json IS NULL)),
+  CHECK (has_excerpts = (excerpts_json IS NOT NULL) OR state NOT IN ('draft', 'shared')),
+  CHECK (source = 'runner' OR observed_json IS NULL),
+  CHECK ((shared_by IS NULL) = (shared_at IS NULL)),
+  CHECK ((ended_by IS NULL) = (ended_at IS NULL)),
+  CHECK ((state IN ('omitted', 'withdrawn', 'removed')) = (ended_at IS NOT NULL)),
+  CHECK ((state IN ('shared', 'withdrawn', 'removed')) = (shared_at IS NOT NULL)),
+  PRIMARY KEY (task_id, submission_no),
+  FOREIGN KEY (task_id, submission_no) REFERENCES submission (task_id, submission_no)) WITHOUT ROWID;
+",
+// Step 110 (issue 979, slice G2 of docs/spec/DESIGN-DEMO.md section 9.1; the architect's decisions accepted by ruling 71 and
+// the owner's answers by ruling 72): Design and the Demo site. `design_setting` is the room's Design switch, off with no
+// row, as every room is before this step; `demo_config` the Demo's access (`room`, the gate, or `public`, its own explicit
+// command), its main label, the current revision, the access epoch and who set it; `demo_revision` one immutable record
+// for each published revision: its commit, the `mockup` tree's SHA and build ID once read and built, its own label, who
+// asked, and for a draft the task and submission it came from, its state (`podster_core::demo`, slice G3) and a failed
+// one's fixed code, and when it was served, approved, expires (drafts, 30 days on unless approved) and was retired, by
+// whom (none: it expired); `demo_grant` one row a Demo grant names; `task_design_ref` the approved revisions a task names
+// as its design reference. IDs, commits, labels, codes and times only: never a path, a file name or a host. Nothing writes
+// them until slice G4, behind `DESIGN_DEMOS`. The erasure empties the switch, the grants and the references; the Demo's
+// configuration and its revisions, which name scripts and labels the takedown still needs, are kept with the release and
+// serve records. New tables, so the step runs again safely; forward-only.
+"
+CREATE TABLE IF NOT EXISTS design_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+CREATE TABLE IF NOT EXISTS demo_revision (id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'drv_' AND substr(id, 5) NOT GLOB '*[^0-9a-f]*'),
+  commit_sha TEXT NOT NULL CHECK (length(commit_sha) = 40 AND commit_sha NOT GLOB '*[^0-9a-f]*'),
+  mockup_tree_sha TEXT CHECK (mockup_tree_sha IS NULL OR (length(mockup_tree_sha) = 40 AND mockup_tree_sha NOT GLOB '*[^0-9a-f]*')),
+  build_id TEXT CHECK (build_id IS NULL OR (length(build_id) = 36 AND substr(build_id, 1, 4) = 'bld_' AND substr(build_id, 5) NOT GLOB '*[^0-9a-f]*')),
+  label TEXT NOT NULL UNIQUE CHECK (length(label) BETWEEN 1 AND 26 AND label NOT GLOB '*[^a-z0-9]*'),
+  task_id TEXT CHECK (task_id IS NULL OR length(task_id) BETWEEN 1 AND 128),
+  submission_no INTEGER CHECK (submission_no IS NULL OR (typeof(submission_no) = 'integer' AND submission_no >= 1)),
+  source TEXT NOT NULL CHECK (source IN ('draft', 'default_branch')),
+  state TEXT NOT NULL CHECK (state IN ('requested', 'uploading', 'served', 'approved', 'failed', 'retired')),
+  requested_by TEXT NOT NULL CHECK (length(requested_by) BETWEEN 1 AND 128),
+  requested_at INTEGER NOT NULL CHECK (typeof(requested_at) = 'integer'),
+  served_at INTEGER CHECK (served_at IS NULL OR typeof(served_at) = 'integer'),
+  approved_at INTEGER CHECK (approved_at IS NULL OR typeof(approved_at) = 'integer'),
+  failure_code TEXT CHECK (failure_code IS NULL OR (length(failure_code) BETWEEN 1 AND 64 AND failure_code NOT GLOB '*[^a-z_]*')),
+  expires_at INTEGER CHECK (expires_at IS NULL OR typeof(expires_at) = 'integer'),
+  retired_at INTEGER CHECK (retired_at IS NULL OR typeof(retired_at) = 'integer'),
+  retired_by TEXT CHECK (retired_by IS NULL OR length(retired_by) BETWEEN 1 AND 128),
+  CHECK ((source = 'draft') = (task_id IS NOT NULL)),
+  CHECK (source = 'draft' OR (submission_no IS NULL AND expires_at IS NULL AND approved_at IS NULL)),
+  CHECK ((state = 'failed') = (failure_code IS NOT NULL)),
+  CHECK ((state = 'retired') = (retired_at IS NOT NULL)),
+  CHECK (retired_by IS NULL OR retired_at IS NOT NULL),
+  CHECK (state <> 'approved' OR approved_at IS NOT NULL),
+  CHECK (state NOT IN ('served', 'approved') OR (served_at IS NOT NULL AND build_id IS NOT NULL AND mockup_tree_sha IS NOT NULL))) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS demo_revision_task ON demo_revision (task_id) WHERE task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS demo_revision_requested ON demo_revision (requested_at);
+CREATE TABLE IF NOT EXISTS demo_config (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  access TEXT NOT NULL DEFAULT 'room' CHECK (access IN ('room', 'public')),
+  main_label TEXT UNIQUE CHECK (main_label IS NULL OR (length(main_label) BETWEEN 1 AND 26 AND main_label NOT GLOB '*[^a-z0-9]*')),
+  current_revision_id TEXT REFERENCES demo_revision (id),
+  access_epoch INTEGER NOT NULL DEFAULT 0 CHECK (typeof(access_epoch) = 'integer' AND access_epoch >= 0),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  set_by TEXT NOT NULL CHECK (length(set_by) BETWEEN 1 AND 128),
+  set_at INTEGER NOT NULL CHECK (typeof(set_at) = 'integer'),
+  CHECK (current_revision_id IS NULL OR main_label IS NOT NULL));
+CREATE TABLE IF NOT EXISTS demo_grant (principal_id TEXT PRIMARY KEY CHECK (length(principal_id) BETWEEN 1 AND 128),
+  granted_by TEXT NOT NULL CHECK (length(granted_by) BETWEEN 1 AND 128),
+  granted_at INTEGER NOT NULL CHECK (typeof(granted_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS task_design_ref (task_id TEXT NOT NULL CHECK (length(task_id) BETWEEN 1 AND 128),
+  revision_id TEXT NOT NULL REFERENCES demo_revision (id),
+  linked_by TEXT NOT NULL CHECK (length(linked_by) BETWEEN 1 AND 128),
+  linked_at INTEGER NOT NULL CHECK (typeof(linked_at) = 'integer'),
+  PRIMARY KEY (task_id, revision_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS task_design_ref_revision ON task_design_ref (revision_id);
 "];
 
+/// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,
+/// decision 285, `workspace::no_code_switch`), and never deleted.
+///
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose
 /// rows [`task_from_row`] reads selects it, and a row without it is refused rather than read as a code task.
 pub const NO_CODE_COLUMN: &str =

@@ -91,6 +91,9 @@ export function coreSets(root) {
     idLen: Number(constant(release, "ID_LEN")),
     // A task's prompt inputs (M7 step 4): what its provenance names, and what the room records an author for.
     promptInputs: enumNames(read(root, "crates/core/src/task_inputs.rs"), "PromptInput", "name"),
+    // A submission's Agent work log (issue 980): its states and where it came from, as the room's column checks hold them.
+    workLogStates: enumNames(read(root, "crates/core/src/work_log.rs"), "WorkLogState", "name"),
+    workLogSources: enumNames(read(root, "crates/core/src/work_log.rs"), "WorkLogSource", "name"),
   };
 }
 

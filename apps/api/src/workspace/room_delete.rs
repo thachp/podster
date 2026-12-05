@@ -67,6 +67,8 @@ const ERASED: &[&str] = &[
     "message",
     "submission_file",
     "artifact",
+    // A submission's Agent work log (issue 980, step 109): it names the submission, so it goes first.
+    "submission_work_log",
     "submission",
     "task_dependency",
     "task_plan_change",
@@ -185,6 +187,12 @@ const ERASED: &[&str] = &[
     "qa_report",
     "task_tester",
     "testing_setting",
+    // Design and the Demo site (issue 979, step 110): the switch, the Demo grants and each task's design references, by ID.
+    // A reference names a task, so it goes before the task. The Demo's configuration and its revisions are kept, with the
+    // release and serve records, since they name the scripts and labels the room's takedown still needs.
+    "task_design_ref",
+    "demo_grant",
+    "design_setting",
     "task",
 ];
 

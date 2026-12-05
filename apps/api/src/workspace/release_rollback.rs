@@ -202,6 +202,33 @@ pub(super) fn script_at_start(
     }
 }
 
+/// For the approval dialog (issue 892, slice 4): the release a rollback awaiting approval would switch back to, by the room's
+/// rows now and under the label it was asked under, exactly as [`script_at_start`] would decide were it started now; `None`
+/// for a release that isn't a rollback, or one that would be uploaded again. A read: the job decides again at its start and
+/// at the switch, and may still upload it again.
+pub(super) fn switch_target(sql: &SqlStorage, release_id: &str) -> R<Option<String>> {
+    let Some(target) = target_of(sql, release_id)? else {
+        return Ok(None);
+    };
+    let Some(label) = rows(
+        sql,
+        "SELECT label FROM release WHERE id = ?",
+        vec![release_id.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["label"])) else {
+        return Ok(None);
+    };
+    let kept = KeptRows::read(sql, &target)?;
+    Ok(match aims_at_kept(&kept.facts(&label)) {
+        Ok(script) => match script_owner(script) {
+            ScriptOwner::Podster { release_id: of, .. } if of == target => Some(target),
+            _ => None,
+        },
+        Err(_) => None,
+    })
+}
+
 /// Whether `release_id` is a rollback whose record names `script`, another release's: the kept script it is to switch
 /// back to, which the job commits with no upload of its own (`release_commit::uploaded`).
 pub(super) fn switches(sql: &SqlStorage, release_id: &str, script: &str) -> R<bool> {

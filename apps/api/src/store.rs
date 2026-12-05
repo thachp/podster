@@ -1830,6 +1830,9 @@ CREATE TABLE IF NOT EXISTS submission_work_log (task_id TEXT NOT NULL,
   FOREIGN KEY (task_id, submission_no) REFERENCES submission (task_id, submission_no)) WITHOUT ROWID;
 "];
 
+/// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,
+/// decision 285, `workspace::no_code_switch`), and never deleted.
+///
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose
 /// rows [`task_from_row`] reads selects it, and a row without it is refused rather than read as a code task.
 pub const NO_CODE_COLUMN: &str =

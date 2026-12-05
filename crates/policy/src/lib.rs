@@ -17,6 +17,7 @@ pub mod files;
 pub mod ideas;
 pub mod invitations;
 pub mod moderation;
+pub mod no_code_switch;
 pub mod nudge;
 pub mod org_delete;
 pub mod outputs;
@@ -447,6 +448,8 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("POST", ["tasks", _, "update"]) => "task.update",
         ("POST", ["tasks", _, "set-reviewer"]) => "task.set_reviewer",
         ("POST", ["tasks", _, "set-requester"]) => "task.set_requester",
+        // Switching a code task to no code (issue 974): the same authority as editing it.
+        ("POST", ["tasks", _, "no-code"]) => "task.switch_to_no_code",
         ("PUT", ["tasks", _, "plan"]) => "task.set_plan",
         ("PUT", ["tasks", _, "expected-output"]) => "task.set_output",
         ("POST", ["outputs"]) => "output.define",

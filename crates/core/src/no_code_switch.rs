@@ -12,6 +12,9 @@
 //!   (`already_submitted`), and so does a pull request the room already holds a record of for the task, which only a
 //!   submission makes. Only an open, offered or accepted task can be switched; a completed or canceled one is
 //!   `invalid_transition`, and a submitted one has a submission.
+//! - **Not while money is in play.** A paid task whose payment record is past `budgeted` (Checkout open, funded, or any
+//!   later state) is refused `payment_locked`, so a funded task's deliverable never changes silently (the architect's
+//!   ruling on PR 1006). A task whose budget is only set may still switch.
 //! - **Nothing else about the task changes.** Its ID, key, status, assignee, reviewer, requester, discussion, files and
 //!   history stay. Only `no_code` is set and the version moves on.
 use crate::Task;
@@ -30,6 +33,8 @@ pub enum NoCodeRefusal {
     AlreadyNoCode,
     /// `task_not_linked` (409): it has no linked repository, so there's no code to leave out.
     NotLinked,
+    /// `payment_locked` (409): its payment record is past `budgeted`, so its deliverable can't change.
+    PaymentLocked,
 }
 
 impl NoCodeRefusal {
@@ -41,17 +46,20 @@ impl NoCodeRefusal {
             NoCodeRefusal::AlreadySubmitted => "already_submitted",
             NoCodeRefusal::AlreadyNoCode => "no_code_task",
             NoCodeRefusal::NotLinked => "task_not_linked",
+            NoCodeRefusal::PaymentLocked => "payment_locked",
         }
     }
 }
 
 /// The task as it is after the switch, or why it's refused. `expected_version` is the version the caller read, and
 /// `holds_change_record` whether the room holds a pull request record for the task (`task_change` or an upstream pull
-/// request), which only a submission writes, so it counts as one. The first refusal that applies, in the order above.
+/// request), which only a submission writes, so it counts as one. `payment_past_budgeted` is whether the task's payment
+/// record, if it has one, is in any state but `budgeted`. The first refusal that applies, in the order above.
 pub fn decide_switch_to_no_code(
     task: &Task,
     expected_version: u64,
     holds_change_record: bool,
+    payment_past_budgeted: bool,
 ) -> Result<Task, NoCodeRefusal> {
     if task.version != expected_version {
         return Err(NoCodeRefusal::VersionConflict);
@@ -70,6 +78,9 @@ pub fn decide_switch_to_no_code(
     }
     if !task.has_linked_repository {
         return Err(NoCodeRefusal::NotLinked);
+    }
+    if payment_past_budgeted {
+        return Err(NoCodeRefusal::PaymentLocked);
     }
     let mut next = task.clone();
     next.no_code = true;

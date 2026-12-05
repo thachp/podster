@@ -143,6 +143,7 @@ describe("maySwitchToNoCode", () => {
     expect(maySwitchToNoCode(task({ status: "open", assignee: null }), "per_r", "member", true)).toBe(true);
     expect(maySwitchToNoCode(task({ status: "offered" }), "per_r", "member", true)).toBe(true);
     expect(maySwitchToNoCode(task(), "per_x", "member", true)).toBe(false);
+    expect(maySwitchToNoCode(task({ requester: "per_me", assignee: "per_me" }), "per_me", "owner", true)).toBe(false);
     expect(maySwitchToNoCode(task(), "per_r", "member", false)).toBe(false);
     expect(maySwitchToNoCode(task(), "per_r", "member", true, true)).toBe(false);
     expect(maySwitchToNoCode(task({ submission_no: 1 }), "per_r", "member", true)).toBe(false);

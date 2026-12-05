@@ -52,6 +52,8 @@ const must = async (who: Who, method: string, path: string, body?: unknown, opti
 };
 
 const fake = (body: object) => fetch("https://github-fake.example.com/agent-repo", { method: "POST", body: JSON.stringify({ id: REPO_ID, ...body }) });
+/** Every token the agent-token App minted for this test's repository, and whether it's still live. */
+const minted = async () => (await (await fetch(`https://github-fake.example.com/agent-tokens?repo=${REPO_ID}`)).json()) as { live: boolean }[];
 const version = async (id: string) => (await api(OWNER, "GET", `/v1/workspaces/${id}`)).body.policy_version as number;
 const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
 const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
@@ -92,7 +94,7 @@ async function room(options: { link?: boolean; mergeWhenApproved?: boolean } = {
   await inRoom(id, (sql) => {
     sql.exec("CREATE TABLE test_managed_repositories_on (x INTEGER)");
     if (options.link !== false) {
-      sql.exec("INSERT INTO repo_link (id, request_id, provider, provider_repo_id, provider_org_id, full_name, visibility, default_branch, status, created_by, created_at, verified_at, updated_at) VALUES ('rl_1', 'rr_1', 'github', ?, 4242, 'podster-test-org/engineering', 'private', 'main', 'ready', ?, 1000, 2000, 2000)", REPO_ID, OWNER.id);
+      sql.exec("INSERT INTO repo_link (id, request_id, provider, provider_repo_id, provider_org_id, full_name, visibility, default_branch, status, created_by, created_at, verified_at, updated_at) VALUES ('rl_1', 'rr_1', 'github', ?, 4242, 'podster-test-org/engineering', 'public', 'main', 'ready', ?, 1000, 2000, 2000)", REPO_ID, OWNER.id);
     }
     if (options.mergeWhenApproved) sql.exec("INSERT INTO merge_approval_setting (singleton, merge_when_approved, changed_by, changed_at) VALUES (1, 1, ?, 1)", OWNER.id);
   });
@@ -166,6 +168,11 @@ describe("switching a task to no code (issue 974)", () => {
     }
     const byMember = await accepted(id, MEMBER);
     expect((await toNoCode(MEMBER, id, byMember.task, { version: byMember.version })).status).toBe(200);
+    // A person who asked for the task and took it on can't take the commit out of their own work; the owner can.
+    const own = await accepted(id, MEMBER, MEMBER);
+    const refusedOwn = await toNoCode(MEMBER, id, own.task, { version: own.version });
+    expect([refusedOwn.status, refusedOwn.code], refusedOwn.text).toEqual([403, "not_allowed"]);
+    expect((await toNoCode(OWNER, id, own.task, { version: own.version })).status).toBe(200);
     // An agent that asked for the work, as a Coordinator might, may take its code away; the assignee is told.
     const byAgent = await accepted(id, OTHER, AGENT);
     const got = await toNoCode(OTHER, id, byAgent.task, { version: byAgent.version });
@@ -240,27 +247,53 @@ describe("switching a task to no code (issue 974)", () => {
     expect(got.body).toMatchObject({ status: "offered", assignee: AGENT.id, no_code: true });
   });
 
-  it("drops the repository links the task holds: its assignee's token is marked for revocation and its base is gone", async () => {
+  it("drops the repository links the task holds: its assignee's token is revoked at once and its base is gone", async () => {
     const id = await room();
-    const t = await accepted(id);
+    await fetch("https://github-fake.example.com/ready-repo", { method: "POST", body: JSON.stringify({ id: REPO_ID, rulesets: "ready" }) });
     await must(OWNER, "POST", `/v1/workspaces/${id}/repository/grants`, { policy_version: await version(id), principal_id: AGENT.id, action: "push" });
-    await inRoom(id, (sql) => {
-      const grant = sql.exec("SELECT id FROM provider_grant WHERE principal_id = ?", AGENT.id).one().id;
-      const now = Date.now();
-      sql.exec("INSERT INTO repo_token (id, agent_id, task_id, grant_id, provider_repo_id, state, sealed, expires_at, created_at, issued_at) VALUES ('rt_nc', ?, ?, ?, ?, 'held', 'sealed', ?, ?, ?)", AGENT.id, t.task, grant, REPO_ID, now + 3_600_000, now, now);
-      sql.exec("INSERT INTO task_base (task_id, base_sha, recorded_at) VALUES (?, ?, ?)", t.task, BASE, now);
-    });
-    const tokenState = () => inRoom(id, (sql) => sql.exec("SELECT state FROM repo_token WHERE id = 'rt_nc'").one().state as string);
+    const t = await accepted(id);
+    const access = await api(AGENT, "POST", `/v1/workspaces/${id}/tasks/${t.task}/repo-access`, {});
+    expect(access.status, access.text).toBe(200);
+    expect((await minted()).map((m) => m.live)).toEqual([true]);
+    await inRoom(id, (sql) => sql.exec("INSERT OR IGNORE INTO task_base (task_id, base_sha, recorded_at) VALUES (?, ?, ?)", t.task, BASE, Date.now()));
+    const tokenStates = () => inRoom(id, (sql) => sql.exec("SELECT state FROM repo_token").toArray().map((r: any) => r.state));
     // A change that ends nothing keeps the token: a title edit runs the same cascade.
     const edited = await must(OWNER, "POST", `/v1/workspaces/${id}/tasks/${t.task}/update`, { version: t.version, title: "Architecture note, v2" });
-    expect(await tokenState()).toBe("held");
+    expect(await tokenStates()).toEqual(["held"]);
     const switched = await toNoCode(OWNER, id, t.task, { version: edited.version });
     expect(switched.status, switched.text).toBe(200);
-    expect(await tokenState()).toBe("revoke");
+    // Revoked with GitHub after the switch committed, not left for the alarm, and its row is gone.
+    expect((await minted()).map((m) => m.live)).toEqual([false]);
+    expect(await tokenStates()).toEqual([]);
     expect(await inRoom(id, (sql) => sql.exec("SELECT count(*) AS n FROM task_base").one().n)).toBe(0);
     // And no new token: the assignee is refused one for a no-code task.
-    const access = await api(AGENT, "POST", `/v1/workspaces/${id}/tasks/${t.task}/repo-access`, {});
-    expect([access.status, access.code], access.text).toEqual([409, "no_code_task"]);
+    const again = await api(AGENT, "POST", `/v1/workspaces/${id}/tasks/${t.task}/repo-access`, {});
+    expect([again.status, again.code], again.text).toEqual([409, "no_code_task"]);
+  });
+
+  it("refuses a paid task whose payment is past budgeted (payment_locked), and switches one whose budget is only set", async () => {
+    const id = await room();
+    const pay = (task: string, status: string) =>
+      inRoom(id, (sql) => {
+        const now = Date.now();
+        const hex = crypto.randomUUID().replace(/-/g, "");
+        const funded = status === "funded";
+        sql.exec("INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, funded_at, created_at, updated_at) VALUES (?, ?, ?, ?, 2500, 'usd', 0, ?, 1, ?, ?, ?)",
+          `pay_${hex}`, task, OWNER.id, funded ? "per_nc_payee" : null, status, funded ? now : null, now, now);
+      });
+    for (const status of ["checkout_open", "funded"]) {
+      const t = await accepted(id);
+      await pay(t.task, status);
+      const got = await toNoCode(OWNER, id, t.task, { version: t.version });
+      expect([got.status, got.code], `${status}: ${got.text}`).toEqual([409, "payment_locked"]);
+      expect(await taskRow(id, t.task)).toMatchObject({ no_code: 0, version: t.version });
+      expect(await switchEvents(id, t.task)).toEqual([]);
+    }
+    const budgeted = await accepted(id);
+    await pay(budgeted.task, "budgeted");
+    const got = await toNoCode(OWNER, id, budgeted.task, { version: budgeted.version });
+    expect(got.status, got.text).toBe(200);
+    expect(got.body.no_code).toBe(true);
   });
 
   it("changes nothing in an archived room", async () => {

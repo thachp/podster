@@ -15,6 +15,8 @@
 //! assignee holds none. **Nothing on GitHub is deleted or closed:** a branch or a pull request an agent made for the task
 //! before its first submission is the agent's, Podster holds no record of it, and it stays as it is. Runner's run in flight
 //! sees the task's `no_code` at its next check-in or before it publishes, and stops without pushing.
+//!
+//! **Paid tasks.** A task whose payment record is past `budgeted` is refused `payment_locked`, read in the same transaction.
 use super::*;
 use podster_core::no_code_switch::decide_switch_to_no_code;
 use podster_policy::no_code_switch::{authorize_switch_to_no_code, TASK_SWITCHED_TO_NO_CODE};
@@ -43,6 +45,17 @@ fn holds_change_record(sql: &SqlStorage, task_id: &str) -> R<bool> {
     .is_empty())
 }
 
+/// Whether the task's payment record, if it has one, is past `budgeted`: Checkout open, funded or any later state. Then
+/// its deliverable can't change (the architect's ruling on PR 1006), and the switch is `payment_locked`.
+fn payment_past_budgeted(sql: &SqlStorage, task_id: &str) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT 1 FROM task_payment WHERE task_id = ? AND status <> 'budgeted'",
+        vec![task_id.into()],
+    )?
+    .is_empty())
+}
+
 /// `switchTaskToNoCode`. The body is `{ version }`, the task's version as read. A task the caller can't see answers as one
 /// that doesn't exist, and anyone else who may not switch it gets `not_allowed`.
 pub(super) fn handle(
@@ -63,8 +76,13 @@ pub(super) fn handle(
         .ok_or_else(ApiError::invalid_argument)?;
     // The version and the submission state are read in this transaction, so a submit can't land between the check and the
     // write: one that landed first moved the version, or left a submission, and this is refused.
-    let switched = decide_switch_to_no_code(&task, expected, holds_change_record(sql, task_id)?)
-        .map_err(|refusal| ApiError::api(409, refusal.code()))?;
+    let switched = decide_switch_to_no_code(
+        &task,
+        expected,
+        holds_change_record(sql, task_id)?,
+        payment_past_budgeted(sql, task_id)?,
+    )
+    .map_err(|refusal| ApiError::api(409, refusal.code()))?;
     exec(
         sql,
         "INSERT INTO task_no_code (task_id) VALUES (?)",

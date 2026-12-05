@@ -288,6 +288,8 @@ export function viewerActions(task: Task, me: string, role: string | undefined, 
 export function maySwitchToNoCode(task: Task, me: string, role: string | undefined, linked: boolean, archived = false) {
   if (archived || !linked || task.no_code === true || task.submission_no > 0) return false;
   if (task.status !== "open" && task.status !== "offered" && task.status !== "accepted") return false;
+  // Never the assignee, even one that's also its requester, an owner or an admin (the security review of PR 1006).
+  if (task.assignee === me) return false;
   return task.requester === me || isAdmin(role);
 }
 
@@ -456,6 +458,7 @@ const REFUSED: Record<TaskChange, Record<string, string>> = {
     no_code_task: "This task is already no code.",
     task_not_linked: "This task isn't linked to the workroom's repository, so there's no code to leave out.",
     invalid_transition: "This task is finished, so it can't be switched.",
+    payment_locked: "This task's payment is under way, so what it delivers can't change.",
   },
 };
 

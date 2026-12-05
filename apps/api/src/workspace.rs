@@ -5701,8 +5701,8 @@ impl Workspace {
             // Switching a code task to no code (issue 974): who and what are checked again before a stored answer is replayed.
             (Method::Post, ["tasks", task, "no-code"]) => {
                 let task = (*task).to_string();
-                let rechecked = task.clone();
-                self.command_checked(
+                let (rechecked, revoked) = (task.clone(), task.clone());
+                let answer = self.command_checked(
                     &identity,
                     key,
                     hash,
@@ -5712,7 +5712,12 @@ impl Workspace {
                     move |sql, who, now| {
                         no_code_switch::handle(sql, &who.caller, &task, &body, now)
                     },
-                )
+                )?;
+                // The assignee's token for the task, marked in the transaction, is revoked now; the alarm stays the backstop.
+                if let Err(error) = self.revoke_task_tokens_now(&revoked).await {
+                    console_error!("no-code token revocation failed: {:?}", error.code());
+                }
+                Ok(answer)
             }
             // A task's budget and its funding through Checkout (issue 846, slice P5).
             (Method::Put, ["tasks", task, "payment"]) => {

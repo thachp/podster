@@ -43,7 +43,7 @@ fn accepted() -> Task {
 #[test]
 fn an_accepted_code_task_with_no_submission_switches_and_keeps_everything_else() {
     let task = accepted();
-    let switched = decide_switch_to_no_code(&task, task.version, false).unwrap();
+    let switched = decide_switch_to_no_code(&task, task.version, false, false).unwrap();
     assert!(switched.no_code);
     assert!(!switched.is_code_task());
     assert_eq!(switched.version, task.version + 1);
@@ -63,7 +63,7 @@ fn open_and_offered_tasks_switch_too() {
     let offered = decide_create("req", new(true, false)).unwrap().task;
     assert_eq!(offered.status, TaskStatus::Offered);
     assert!(
-        decide_switch_to_no_code(&offered, offered.version, false)
+        decide_switch_to_no_code(&offered, offered.version, false, false)
             .unwrap()
             .no_code
     );
@@ -71,7 +71,7 @@ fn open_and_offered_tasks_switch_too() {
     open.assignee = None;
     open.status = TaskStatus::Open;
     assert!(
-        decide_switch_to_no_code(&open, open.version, false)
+        decide_switch_to_no_code(&open, open.version, false, false)
             .unwrap()
             .no_code
     );
@@ -81,7 +81,7 @@ fn open_and_offered_tasks_switch_too() {
 fn a_stale_read_is_told_so_first() {
     let task = accepted();
     assert_eq!(
-        decide_switch_to_no_code(&task, task.version - 1, true),
+        decide_switch_to_no_code(&task, task.version - 1, true, false),
         Err(NoCodeRefusal::VersionConflict)
     );
     assert_eq!(NoCodeRefusal::VersionConflict.code(), "version_conflict");
@@ -104,7 +104,7 @@ fn any_formal_submission_refuses_it_a_returned_one_included() {
     .unwrap()
     .task;
     assert_eq!(
-        decide_switch_to_no_code(&submitted, submitted.version, false),
+        decide_switch_to_no_code(&submitted, submitted.version, false, false),
         Err(NoCodeRefusal::AlreadySubmitted)
     );
     // Sent back for changes: accepted again, but a submission was made.
@@ -121,7 +121,7 @@ fn any_formal_submission_refuses_it_a_returned_one_included() {
     .task;
     assert_eq!(returned.status, TaskStatus::Accepted);
     assert_eq!(
-        decide_switch_to_no_code(&returned, returned.version, false),
+        decide_switch_to_no_code(&returned, returned.version, false, false),
         Err(NoCodeRefusal::AlreadySubmitted)
     );
     assert_eq!(NoCodeRefusal::AlreadySubmitted.code(), "already_submitted");
@@ -131,7 +131,7 @@ fn any_formal_submission_refuses_it_a_returned_one_included() {
 fn a_pull_request_the_room_holds_for_the_task_counts_as_a_submission() {
     let task = accepted();
     assert_eq!(
-        decide_switch_to_no_code(&task, task.version, true),
+        decide_switch_to_no_code(&task, task.version, true, false),
         Err(NoCodeRefusal::AlreadySubmitted)
     );
 }
@@ -142,7 +142,7 @@ fn a_finished_task_cant_be_switched() {
         let mut task = accepted();
         task.status = status;
         assert_eq!(
-            decide_switch_to_no_code(&task, task.version, false),
+            decide_switch_to_no_code(&task, task.version, false, false),
             Err(NoCodeRefusal::InvalidTransition),
             "{status:?}"
         );
@@ -157,13 +157,13 @@ fn a_finished_task_cant_be_switched() {
 fn the_switch_is_one_way_and_needs_a_linked_repository() {
     let marked = decide_create("req", new(true, true)).unwrap().task;
     assert_eq!(
-        decide_switch_to_no_code(&marked, marked.version, false),
+        decide_switch_to_no_code(&marked, marked.version, false, false),
         Err(NoCodeRefusal::AlreadyNoCode)
     );
     assert_eq!(NoCodeRefusal::AlreadyNoCode.code(), "no_code_task");
     let unlinked = decide_create("req", new(false, false)).unwrap().task;
     assert_eq!(
-        decide_switch_to_no_code(&unlinked, unlinked.version, false),
+        decide_switch_to_no_code(&unlinked, unlinked.version, false, false),
         Err(NoCodeRefusal::NotLinked)
     );
     assert_eq!(NoCodeRefusal::NotLinked.code(), "task_not_linked");
@@ -172,7 +172,7 @@ fn the_switch_is_one_way_and_needs_a_linked_repository() {
 #[test]
 fn a_switched_task_submits_without_a_commit_and_refuses_one() {
     let task = accepted();
-    let switched = decide_switch_to_no_code(&task, task.version, false).unwrap();
+    let switched = decide_switch_to_no_code(&task, task.version, false, false).unwrap();
     let with_commit = decide(
         &switched,
         "asg",
@@ -218,4 +218,19 @@ fn a_switched_task_submits_without_a_commit_and_refuses_one() {
     .unwrap()
     .task;
     assert_eq!(approved.status, TaskStatus::Completed);
+}
+
+#[test]
+fn a_paid_task_past_budgeted_is_locked_and_a_budgeted_one_switches() {
+    let task = accepted();
+    assert_eq!(
+        decide_switch_to_no_code(&task, task.version, false, true),
+        Err(NoCodeRefusal::PaymentLocked)
+    );
+    assert_eq!(NoCodeRefusal::PaymentLocked.code(), "payment_locked");
+    assert!(
+        decide_switch_to_no_code(&task, task.version, false, false)
+            .unwrap()
+            .no_code
+    );
 }

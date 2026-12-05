@@ -108,3 +108,25 @@ fn a_refused_switch_is_named_from_the_route_only() {
     );
     assert_eq!(TASK_SWITCHED_TO_NO_CODE, "task.switched_to_no_code");
 }
+
+#[test]
+fn an_assignee_never_switches_its_own_task_even_as_its_requester_owner_or_admin() {
+    for role in [Role::Member, Role::Owner, Role::Admin] {
+        let mut own = task();
+        own.requester = "me".into();
+        own.assignee = Some("me".into());
+        assert_eq!(
+            authorize_switch_to_no_code(&caller("me", Person, role), &own),
+            Verdict::Forbidden,
+            "{role:?}"
+        );
+    }
+    // The same task, switched by someone else who may.
+    let mut own = task();
+    own.requester = "me".into();
+    own.assignee = Some("me".into());
+    assert_eq!(
+        authorize_switch_to_no_code(&caller("own", Person, Role::Owner), &own),
+        Verdict::Allow
+    );
+}

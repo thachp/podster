@@ -609,3 +609,39 @@ fn money_arriving_after_a_close_as_a_failed_debit_is_noticed() {
     ));
     assert_eq!(REVIEW_PAID_AFTER_CLOSE, "paid_after_close");
 }
+
+#[test]
+fn a_lost_dispute_is_refund_accounting_only_when_it_covers_the_whole_charge() {
+    use podster_core::payment_operator::{OutcomeMove, SettleMove, TransferKept};
+    assert!(lost_covers(Some(2500), Some(2500), Some(0), false));
+    assert!(lost_covers(Some(2500), Some(1000), Some(1500), true));
+    assert!(!lost_covers(Some(2500), Some(1000), Some(0), false));
+    assert!(!lost_covers(Some(2500), Some(1000), Some(1500), false));
+    assert!(!lost_covers(None, Some(2500), Some(0), false));
+    assert!(!lost_covers(Some(2500), None, Some(0), false));
+    assert!(!lost_covers(Some(2500), Some(2500), None, false));
+    assert_eq!(
+        lost_in_full(OutcomeMove::Refunded, true),
+        OutcomeMove::Refunded
+    );
+    assert_eq!(
+        lost_in_full(OutcomeMove::Refunded, false),
+        OutcomeMove::Review(REVIEW_DISPUTE_LOST)
+    );
+    assert_eq!(
+        lost_in_full(OutcomeMove::Record, false),
+        OutcomeMove::Record
+    );
+    assert_eq!(
+        settle_in_full(SettleMove::LostDispute, true),
+        SettleMove::LostDispute
+    );
+    assert_eq!(
+        settle_in_full(SettleMove::LostDispute, false),
+        SettleMove::KeepReview(TransferKept::NoneMade)
+    );
+    assert_eq!(
+        settle_in_full(SettleMove::Failed, false),
+        SettleMove::Failed
+    );
+}

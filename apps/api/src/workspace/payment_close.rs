@@ -19,7 +19,7 @@ use super::payments::{
     event, load_by_id, now, owe_ledger_close, record_json, refused, status_of, unavailable,
 };
 use super::*;
-use crate::stripe::{payments_off, Stripe};
+use crate::stripe::{payments_off, Failure, Stripe};
 use podster_core::payment_close::{
     cancel_first, close_finding, close_reason, decide_close, held_for, lost_amount,
     paid_after_close, refunds_settled, CloseFacts, CloseFinding, CloseRead, CloseTransfer,
@@ -205,6 +205,39 @@ pub(super) fn after_close_read(
     super::payment_operator::owe_ledger_reopen(sql, &id, now)?;
     log(&id, "paid_after_close");
     Ok(())
+}
+
+/// Whether the lost disputes on a charge give the payer the whole charge back (`podster_core::payment_close::lost_covers`),
+/// from the charge's answer and the items of its whole dispute list; the charge's refunds are listed only when any of it was
+/// refunded. Shared by the reads' lost-dispute accounting, settling, and a close.
+pub(super) async fn lost_covered(
+    stripe: &Stripe,
+    charge_id: &str,
+    charge: &Value,
+    disputes: &[Value],
+) -> std::result::Result<bool, Failure> {
+    let seen: Vec<(Option<&str>, Option<i64>)> = disputes
+        .iter()
+        .map(|d| (d["status"].as_str(), d["amount"].as_i64()))
+        .collect();
+    let amount_refunded = charge["amount_refunded"].as_i64();
+    let settled = match amount_refunded {
+        Some(amount) if amount > 0 => {
+            let (items, more) = stripe.list(ListKind::RefundsByCharge, charge_id).await?;
+            let refunds: Vec<(Option<&str>, Option<i64>)> = items
+                .iter()
+                .map(|r| (r["status"].as_str(), r["amount"].as_i64()))
+                .collect();
+            refunds_settled(&refunds, more, amount_refunded)
+        }
+        _ => false,
+    };
+    Ok(podster_core::payment_close::lost_covers(
+        charge["amount"].as_i64(),
+        lost_amount(&seen),
+        amount_refunded,
+        settled,
+    ))
 }
 
 fn provider_unavailable() -> ApiError {

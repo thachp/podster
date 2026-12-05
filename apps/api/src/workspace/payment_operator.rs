@@ -144,12 +144,15 @@ pub(super) fn drop_owed_reopen(sql: &SqlStorage, payment: &str) -> R<()> {
 pub(super) struct Noticed {
     pub amount_refunded: Option<i64>,
     pub dispute: Option<DisputeSeen>,
+    /// Whether the lost disputes on the charge cover all of it (slice P8b): a lost dispute for part of a charge is never
+    /// refund accounting.
+    pub lost_covered: bool,
 }
 
 /// After a read's own moves, in its transaction: a dispute that closed, then a charge refunded outside Podster.
 pub(super) fn after_read(sql: &SqlStorage, payment: &str, noticed: Noticed) -> R<()> {
     if let (Some(outcome), Some(row)) = (noticed.dispute, load_by_id(sql, payment)?) {
-        settle_dispute_outcome(sql, &row, outcome)?;
+        settle_dispute_outcome(sql, &row, outcome, noticed.lost_covered)?;
     }
     if let (Some(refunded), Some(row)) = (noticed.amount_refunded, load_by_id(sql, payment)?) {
         let reason = on_outside_refund(
@@ -168,7 +171,12 @@ pub(super) fn after_read(sql: &SqlStorage, payment: &str, noticed: Noticed) -> R
 }
 
 /// What a dispute's outcome does to the record, as `on_dispute_outcome` decides.
-fn settle_dispute_outcome(sql: &SqlStorage, row: &Value, outcome: DisputeSeen) -> R<()> {
+fn settle_dispute_outcome(
+    sql: &SqlStorage,
+    row: &Value,
+    outcome: DisputeSeen,
+    lost_covered: bool,
+) -> R<()> {
     let id = text(&row["id"]).unwrap_or_default();
     // A new dispute on a charge whose earlier one was won: open again, and held as a first one would be.
     if outcome == DisputeSeen::Open && row["dispute_status"].as_str() == Some("won") {
@@ -195,12 +203,17 @@ fn settle_dispute_outcome(sql: &SqlStorage, row: &Value, outcome: DisputeSeen) -
         log(&id, "dispute_reopened");
         return Ok(());
     }
-    let made = on_dispute_outcome(
-        status_of(row)?,
-        row["dispute_status"].as_str(),
-        outcome,
-        transfer_of(sql, &id)?,
-        refund_of(sql, &id)?,
+    // A lost dispute for part of the charge is refund accounting only once the lost amounts cover it (slice P8b);
+    // otherwise the record goes to review for `dispute_lost`, and nothing is refunded.
+    let made = podster_core::payment_close::lost_in_full(
+        on_dispute_outcome(
+            status_of(row)?,
+            row["dispute_status"].as_str(),
+            outcome,
+            transfer_of(sql, &id)?,
+            refund_of(sql, &id)?,
+        ),
+        lost_covered,
     );
     if made == OutcomeMove::Nothing {
         return Ok(());
@@ -456,7 +469,13 @@ fn settle_facts<'a>(
 }
 
 /// Commits what settling found, the rows checked again first.
-fn commit_settle(sql: &SqlStorage, act: &Act, found: Option<&str>, now: i64) -> R<Value> {
+fn commit_settle(
+    sql: &SqlStorage,
+    act: &Act,
+    found: Option<&str>,
+    lost_covered: bool,
+    now: i64,
+) -> R<Value> {
     let row = load_by_id(sql, &act.payment)?.ok_or_else(ApiError::not_found)?;
     decide_settle(&settle_facts(sql, &row, act, now)?).map_err(refused)?;
     let pay = act.payment.as_str();
@@ -480,7 +499,11 @@ fn commit_settle(sql: &SqlStorage, act: &Act, found: Option<&str>, now: i64) -> 
     } else {
         None
     };
-    let made = settle_move(found.is_some(), status, cause.as_deref());
+    // No transfer, held for a lost dispute: refund accounting only when the lost amounts cover the charge (slice P8b).
+    let made = podster_core::payment_close::settle_in_full(
+        settle_move(found.is_some(), status, cause.as_deref()),
+        lost_covered,
+    );
     // What Stripe's list showed is always recorded: the transfer and its attempt's outcome.
     if let Some(transfer) = found {
         exec(
@@ -779,9 +802,35 @@ impl Workspace {
             )
             .await?;
         }
+        // Held for a lost dispute, with no transfer made: whether the lost amounts cover the whole charge decides between
+        // refund accounting and staying in review (slice P8b). Read only then, and whole lists only.
+        let lost_covered = if found.is_none()
+            && cause_of(&sql, &act.payment)?.as_deref()
+                == Some(podster_core::payment_operator::REVIEW_DISPUTE_LOST)
+        {
+            match text(&row["charge_id"]) {
+                Some(charge) => {
+                    let answer = stripe
+                        .read(ReadKind::Charge, &charge)
+                        .await
+                        .map_err(unavailable)?;
+                    let (items, more) = stripe
+                        .list(ListKind::DisputesByCharge, &charge)
+                        .await
+                        .map_err(unavailable)?;
+                    more == Some(false)
+                        && super::payment_close::lost_covered(&stripe, &charge, &answer, &items)
+                            .await
+                            .map_err(unavailable)?
+                }
+                None => false,
+            }
+        } else {
+            false
+        };
         let (store, held) = (sql.clone(), act.clone());
         let answer = in_transaction(&self.state, move || {
-            commit_settle(&store, &held, found.as_deref(), now())
+            commit_settle(&store, &held, found.as_deref(), lost_covered, now())
         })?;
         log(
             &act.payment,

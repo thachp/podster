@@ -790,6 +790,11 @@ async fn read_objects(stripe: &Stripe, due: &Due) -> std::result::Result<Read, F
                 items.iter().map(|d| d["status"].as_str()),
                 more,
             );
+            // A lost one is refund accounting only when the lost amounts cover the whole charge (slice P8b).
+            if read.noticed.dispute == Some(podster_core::payment_operator::DisputeSeen::Lost) {
+                read.noticed.lost_covered =
+                    super::payment_close::lost_covered(stripe, charge, &answer, &items).await?;
+            }
         }
     }
     if let Some(transfer) = &due.transfer {

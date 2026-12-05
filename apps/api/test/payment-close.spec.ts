@@ -546,3 +546,49 @@ describe("money after a close", () => {
     expect((await row(r, a.task)).status).toBe("refunded");
   });
 });
+
+describe("a lost dispute for part of the charge (P8's own accounting)", () => {
+  it("sends a record before any transfer to review for dispute_lost, refunds nothing, and keeps its ledger place", async () => {
+    const r = await room();
+    const f = await funded(r);
+    const dispute = `dp_pc${unique()}`;
+    await script("charge", { id: f.charge, disputed: true, amount: 2500 });
+    await script("dispute", { id: dispute, charge: f.charge, payment_intent: f.intent, status: "needs_response", amount: 1000 });
+    await nudge(dispute, "charge.dispute.created");
+    await alarmPass(stub(r.id));
+    expect((await row(r, f.task)).status).toBe("disputed");
+    await script("dispute", { id: dispute, status: "lost" });
+    await nudge(dispute, "charge.dispute.closed");
+    await alarmPass(stub(r.id));
+    // Only 1000 of 2500 went back to the payer: not refund accounting.
+    expect(await row(r, f.task)).toMatchObject({ status: "needs_review", review_reason: "dispute_lost", dispute_status: "lost" });
+    expect(await refundPosts(f.pay)).toEqual([]);
+    expect(await transferPosts(f.pay)).toEqual([]);
+    await alarmPass(stub(r.id));
+    expect(await ledgerOpen(f.pay)).toBe(1);
+    // It's on the operators' queue, held for the lost dispute.
+    expect((await ours(f.pay))?.payment.review_reason).toBe("dispute_lost");
+  });
+
+  it("keeps a record with no transfer in review when settling finds none, and the lost amount doesn't cover the charge", async () => {
+    const r = await room();
+    const a = await unknownTransfer(r, "status");
+    const dispute = `dp_pc${unique()}`;
+    await script("charge", { id: a.charge, disputed: true, amount: 2500 });
+    await script("dispute", { id: dispute, charge: a.charge, payment_intent: a.intent, status: "lost", amount: 1000 });
+    await nudge(dispute, "charge.dispute.closed");
+    await alarmPass(stub(r.id));
+    const held = await row(r, a.task);
+    expect([held.status, held.review_reason]).toEqual(["needs_review", "transfer_outcome_unknown"]);
+    expect((await ours(a.pay))?.review_cause).toBe("dispute_lost");
+    await quietFor(r, a.pay, 2 * HOUR);
+    const settled = await action(a.pay, "settle-transfer", { version: held.version });
+    expect(settled.status, settled.text).toBe(200);
+    // None made is recorded; the partial lost dispute keeps it in review, never refunded.
+    expect(settled.body).toMatchObject({ status: "needs_review", review_reason: "dispute_lost", transferred_at: null });
+    expect(await transferRow(r, a.pay)).toEqual({ attempt: 1, outcome: "failed" });
+    expect(await refundPosts(a.pay)).toEqual([]);
+    await alarmPass(stub(r.id));
+    expect(await ledgerOpen(a.pay)).toBe(1);
+  });
+});

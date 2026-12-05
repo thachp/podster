@@ -18,8 +18,8 @@
 //!   so a close that was overtaken by a reopen never lands after it.
 
 use crate::payment_operator::{
-    operator_is_party, DisputeSeen, TransferFound, REVIEW_DISPUTE_LOST, REVIEW_REFUNDED_OUTSIDE,
-    SETTLE_WAIT_MS,
+    operator_is_party, DisputeSeen, OutcomeMove, SettleMove, TransferFound, TransferKept,
+    REVIEW_DISPUTE_LOST, REVIEW_REFUNDED_OUTSIDE, SETTLE_WAIT_MS,
 };
 use crate::payment_refunds::{RefundFacts, RefundStage};
 use crate::payment_release::{TransferStage, REVIEW_TRANSFER_UNKNOWN};
@@ -217,19 +217,56 @@ pub fn close_finding(
     }
     // A lost dispute for part of the charge gives the payer only that part back: the lost amounts, with what was refunded
     // (every refund settled), must cover the whole charge.
-    let refunded = match read.amount_refunded {
-        Some(0) => Some(0),
-        Some(amount) if amount > 0 && read.refunds_settled => Some(amount),
-        _ => None,
-    };
-    let covered = match (charge_amount, read.lost_disputed, refunded) {
-        (Some(charge), Some(lost), Some(refunded)) => lost.saturating_add(refunded) >= charge,
-        _ => false,
-    };
+    let covered = lost_covers(
+        read.charge_amount,
+        read.lost_disputed,
+        read.amount_refunded,
+        read.refunds_settled,
+    );
     if read.dispute == Some(DisputeSeen::Lost) && covered {
         return Ok(CloseFinding::DisputeLost);
     }
     Err(PaymentRefusal::Locked)
+}
+
+/// Whether lost disputes give the payer the whole charge back: their amounts (`lost`, [`lost_amount`]) and what was refunded
+/// (`amount_refunded`, counted only when every refund of the charge settled, [`refunds_settled`]) cover the charge's whole
+/// `amount`. Anything Stripe didn't say is not covered. Used by a close and by the reads' own lost-dispute accounting
+/// (`crate::payment_operator::on_dispute_outcome` through [`lost_in_full`]), so a lost dispute for part of a charge never
+/// reads as a full refund.
+pub fn lost_covers(
+    charge_amount: Option<i64>,
+    lost: Option<i64>,
+    amount_refunded: Option<i64>,
+    refunds_settled: bool,
+) -> bool {
+    let refunded = match amount_refunded {
+        Some(0) => Some(0),
+        Some(amount) if amount > 0 && refunds_settled => Some(amount),
+        _ => None,
+    };
+    match (charge_amount.filter(|a| *a > 0), lost, refunded) {
+        (Some(charge), Some(lost), Some(refunded)) => lost.saturating_add(refunded) >= charge,
+        _ => false,
+    }
+}
+
+/// A lost dispute's move, given whether the lost amounts cover the charge ([`lost_covers`]): refund accounting
+/// (`refunded`) only when they do; otherwise the record goes to review for `dispute_lost`, and nothing is refunded.
+pub fn lost_in_full(made: OutcomeMove, covered: bool) -> OutcomeMove {
+    match made {
+        OutcomeMove::Refunded if !covered => OutcomeMove::Review(REVIEW_DISPUTE_LOST),
+        other => other,
+    }
+}
+
+/// Settling a transfer for a record held for a lost dispute, when none was made: refund accounting only when the lost
+/// amounts cover the charge; otherwise what the list showed is recorded and the record stays in review.
+pub fn settle_in_full(made: SettleMove, covered: bool) -> SettleMove {
+    match made {
+        SettleMove::LostDispute if !covered => SettleMove::KeepReview(TransferKept::NoneMade),
+        other => other,
+    }
 }
 
 /// The lost disputes' amounts on a charge, added up from Stripe's list of `(status, amount)`; `None` when a lost one

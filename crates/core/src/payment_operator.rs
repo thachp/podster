@@ -482,6 +482,15 @@ pub enum SettleMove {
     /// `needs_review` with its kept cause as its reason: settling the transfer never clears a refund, a dispute or a
     /// charge in doubt (PR 970's review). Its ledger place keeps counting.
     KeepReview(TransferKept),
+    /// No transfer was made, and the record was held for a lost dispute: the card network gave the payer their money
+    /// back, so it's `refunded` for accounting, its ledger place closing once, as a lost dispute before any transfer is.
+    LostDispute,
+}
+
+/// Whether a cause kept beside `transfer_outcome_unknown` puts the money itself in doubt, so settling the transfer
+/// doesn't end the review: the reasons a record is never resumed for, and a lost dispute.
+pub fn cause_in_doubt(cause: &str) -> bool {
+    NEVER_RESUMED.contains(&cause) || cause == REVIEW_DISPUTE_LOST
 }
 
 /// What [`SettleMove::KeepReview`] records of the transfer.
@@ -492,6 +501,7 @@ pub enum TransferKept {
 }
 
 /// What settling does, from whether Stripe holds the transfer, the record's state, and the cause kept beside its review.
+/// Only a cause that puts the money in doubt ([`cause_in_doubt`]) keeps the review (PR 970's delta review).
 pub fn settle_move(found: bool, status: Status, cause: Option<&str>) -> SettleMove {
     let kept = if found {
         TransferKept::Made
@@ -499,7 +509,9 @@ pub fn settle_move(found: bool, status: Status, cause: Option<&str>) -> SettleMo
         TransferKept::NoneMade
     };
     match (status, cause) {
-        (Status::NeedsReview, Some(_)) => SettleMove::KeepReview(kept),
+        (Status::NeedsReview, Some(REVIEW_DISPUTE_LOST)) if !found => SettleMove::LostDispute,
+        (Status::NeedsReview, Some(cause)) if cause_in_doubt(cause) => SettleMove::KeepReview(kept),
+        // A harmless cause (such as `payee_not_ready` or `dispute_won`) ends with the transfer's settling.
         _ if found => SettleMove::Transferred,
         _ => SettleMove::Failed,
     }

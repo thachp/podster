@@ -630,3 +630,59 @@ describe("PR 970's review", () => {
     expect(await row(r, f.task)).toMatchObject({ status: "needs_review", review_reason: "dispute_won", dispute_status: "won" });
   });
 });
+
+describe("PR 970's delta review", () => {
+  it("settles to transferred a record held for a harmless cause, payee_not_ready, and closes the ledger", async () => {
+    const r = await room();
+    const a = await unknownTransfer(r, "lost");
+    // The payee turns restricted; confirming again repeats the attempt, finds them not ready, and holds it for review.
+    await script("account", { id: r.account, country: "US", transfers: "inactive", currently_due: ["external_account"], past_due: ["external_account"], disabled_reason: "requirements.past_due" });
+    const again = await confirm(a.pay, (await row(r, a.task)).version);
+    expect(again.status, again.text).toBe(200);
+    expect(again.body).toMatchObject({ status: "needs_review", review_reason: "transfer_outcome_unknown" });
+    expect((await ours(a.pay))?.review_cause).toBe("payee_not_ready");
+    await quietFor(r, a.pay, 2 * HOUR);
+    const settled = await action(a.pay, "settle-transfer", { version: (await row(r, a.task)).version });
+    expect(settled.status, settled.text).toBe(200);
+    expect(settled.body).toMatchObject({ status: "transferred", review_reason: null });
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_payment_review_cause WHERE payment_id = ?", a.pay).one().n)).toBe(0);
+    await alarmPass(stub(r.id));
+    expect(await ledgerOpen(a.pay)).toBe(0);
+  });
+
+  it("settles to transferred a record held with the cause dispute_won, and closes the ledger", async () => {
+    const r = await room();
+    const a = await unknownTransfer(r, "lost");
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE task_payment SET status = 'needs_review', review_reason = 'transfer_outcome_unknown', dispute_status = 'won', version = version + 1 WHERE id = ?", a.pay);
+      sql.exec("INSERT INTO task_payment_review_cause (payment_id, cause, set_at) VALUES (?, 'dispute_won', 1)", a.pay);
+    });
+    await quietFor(r, a.pay, 2 * HOUR);
+    const settled = await action(a.pay, "settle-transfer", { version: (await row(r, a.task)).version });
+    expect(settled.status, settled.text).toBe(200);
+    expect(settled.body).toMatchObject({ status: "transferred", review_reason: null });
+    await alarmPass(stub(r.id));
+    expect(await ledgerOpen(a.pay)).toBe(0);
+  });
+
+  it("makes a lost dispute with no transfer refund accounting: refunded, the ledger closed, nothing asked of Stripe", async () => {
+    const r = await room();
+    const a = await unknownTransfer(r, "status");
+    const dispute = `dp_op${unique()}`;
+    await script("charge", { id: a.charge, disputed: true });
+    await script("dispute", { id: dispute, charge: a.charge, payment_intent: a.intent, status: "lost" });
+    await nudge(dispute, "charge.dispute.closed");
+    await alarmPass(stub(r.id));
+    const held = await row(r, a.task);
+    expect([held.status, held.review_reason, held.dispute_status]).toEqual(["needs_review", "transfer_outcome_unknown", "lost"]);
+    expect((await ours(a.pay))?.review_cause).toBe("dispute_lost");
+    await quietFor(r, a.pay, 2 * HOUR);
+    const settled = await action(a.pay, "settle-transfer", { version: held.version });
+    expect(settled.status, settled.text).toBe(200);
+    expect(settled.body).toMatchObject({ status: "refunded", review_reason: null, dispute_status: "lost", transferred_at: null });
+    expect(await transferRow(r, a.pay)).toEqual({ attempt: 1, outcome: "failed" });
+    expect(await refundPosts(a.pay)).toEqual([]);
+    await alarmPass(stub(r.id));
+    expect(await ledgerOpen(a.pay)).toBe(0);
+  });
+});

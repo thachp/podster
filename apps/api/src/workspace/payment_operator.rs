@@ -509,6 +509,26 @@ fn commit_settle(sql: &SqlStorage, act: &Act, found: Option<&str>, now: i64) -> 
             )?;
             clear_cause(sql, pay)?;
         }
+        SettleMove::LostDispute => {
+            // No transfer, and the payer took the money back by a lost dispute: refund accounting only, nothing is refunded
+            // or reversed by Podster, and the ledger place closes once (PR 970's delta review).
+            exec(
+                sql,
+                "UPDATE task_payment SET status = 'refunded', review_reason = NULL, version = version + 1, updated_at = ? WHERE id = ?",
+                vec![now.into(), pay.into()],
+            )?;
+            clear_cause(sql, pay)?;
+            event(
+                sql,
+                REFUNDED,
+                &act.operator,
+                &payer,
+                &task,
+                Some(&payer),
+                now,
+            )?;
+            owe_ledger_close(sql, pay, now)?;
+        }
         SettleMove::KeepReview(_) => {
             // The transfer is settled, the review isn't: its reason becomes the kept cause, and its ledger place keeps
             // counting, which fails closed.

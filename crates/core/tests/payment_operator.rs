@@ -743,23 +743,59 @@ fn settling_never_clears_a_review_kept_for_something_else() {
         settle_move(false, Status::ReleaseConfirmed, None),
         SettleMove::Failed
     );
-    // A kept cause stays the record's reason: the transfer is recorded, the review isn't cleared.
+    // A cause that puts the money in doubt stays the record's reason: the transfer is recorded, the review isn't cleared.
     for cause in [
         REVIEW_REFUNDED_OUTSIDE,
         REVIEW_DISPUTE_LOST,
         REVIEW_PAYMENT_FAILED,
+        REVIEW_AMOUNT_MISMATCH,
+        REVIEW_REFUND_FAILED_LATER,
     ] {
+        assert!(cause_in_doubt(cause), "{cause}");
         assert_eq!(
             settle_move(true, Status::NeedsReview, Some(cause)),
             SettleMove::KeepReview(TransferKept::Made),
             "{cause}"
         );
+    }
+    for cause in [REVIEW_REFUNDED_OUTSIDE, REVIEW_PAYMENT_FAILED] {
         assert_eq!(
             settle_move(false, Status::NeedsReview, Some(cause)),
             SettleMove::KeepReview(TransferKept::NoneMade),
             "{cause}"
         );
     }
+    // A lost dispute with no transfer is refund accounting, as before any transfer.
+    assert_eq!(
+        settle_move(false, Status::NeedsReview, Some(REVIEW_DISPUTE_LOST)),
+        SettleMove::LostDispute
+    );
+    // A harmless cause ends with the transfer's settling (PR 970's delta review).
+    for cause in [
+        REVIEW_PAYEE_NOT_READY,
+        REVIEW_DISPUTE_WON,
+        REVIEW_FUNDED_30_DAYS,
+        "approval_revoked",
+    ] {
+        assert!(!cause_in_doubt(cause), "{cause}");
+        assert_eq!(
+            settle_move(true, Status::NeedsReview, Some(cause)),
+            SettleMove::Transferred,
+            "{cause}"
+        );
+        assert_eq!(
+            settle_move(false, Status::NeedsReview, Some(cause)),
+            SettleMove::Failed,
+            "{cause}"
+        );
+    }
+    // A cause left from an earlier review doesn't count outside review.
+    assert_eq!(
+        settle_move(true, Status::ReleaseConfirmed, Some(REVIEW_PAYMENT_FAILED)),
+        SettleMove::Transferred
+    );
+    // Podster never refunds a charge the payer took back.
+    assert!(podster_core::payment_refunds::NEVER_REFUNDED.contains(&REVIEW_DISPUTE_LOST));
 }
 
 #[test]

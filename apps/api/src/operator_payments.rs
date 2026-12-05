@@ -2,8 +2,9 @@
 //! of a payment's release (slice P6), `POST /v1/operator/payments/{payment}/confirm`, the contract's
 //! `confirmTaskPaymentRelease`; and slice P8's queue, `GET /v1/operator/payments` (`listOperatorPayments`), and actions on
 //! one record from it: settling a transfer whose outcome is unknown (`settleTaskPaymentTransfer`), taking a record from
-//! review back to funded (`resumeTaskPayment`) and a refund (`refundTaskPaymentAsOperator`); and slice P8b's close of a
-//! record held in review by design (`closeTaskPayment`), which moves no money.
+//! review back to funded (`resumeTaskPayment`) and a refund (`refundTaskPaymentAsOperator`); slice P8b's close of a
+//! record held in review by design (`closeTaskPayment`), which moves no money; and slice P8c's refund of what a partly lost
+//! dispute left the payer short (`refundTaskPaymentRemainder`).
 //!
 //! - **The queue asks the rooms that hold money.** The pilot's ledger names the rooms holding a reservation open, or
 //!   closed in the last 90 days; each room answers its own records on the queue, and this merges them oldest first, 50 a
@@ -282,7 +283,8 @@ fn act_body(action: &str, body: Option<&str>) -> R<(i64, Option<String>)> {
     Ok((version, reason))
 }
 
-/// Slice P8's actions on one record, `settle-transfer`, `resume` and `refund`, and slice P8b's `close`.
+/// Slice P8's actions on one record, `settle-transfer`, `resume` and `refund`, slice P8b's `close` and slice P8c's
+/// `refund-remainder`.
 pub async fn act(
     env: &Env,
     caller: &Caller,
@@ -296,6 +298,7 @@ pub async fn act(
         "resume" => "resume",
         "refund" => "refund",
         "close" => "close",
+        "refund-remainder" => "refund_remainder",
         _ => return Err(ApiError::not_found()),
     };
     gates(env, caller)?;

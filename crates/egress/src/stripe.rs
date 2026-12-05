@@ -476,6 +476,23 @@ pub fn refund_fields(payment_id: &str, intent: &str) -> Option<Vec<(&'static str
     Some(vec![("payment_intent", intent.to_string())])
 }
 
+/// The fields of an operator's refund of a partly lost dispute's remainder (PAID-TASKS.md section 2.4; slice P8c): the task's
+/// PaymentIntent and the remainder in cents, which the room worked out from Stripe's own read of the charge, its disputes
+/// and its refunds. No reason, description or metadata. `None` if either ID isn't of its shape, or the amount isn't
+/// positive.
+pub fn remainder_refund_fields(
+    payment_id: &str,
+    intent: &str,
+    amount_minor: i64,
+) -> Option<Vec<(&'static str, String)>> {
+    let mut fields = refund_fields(payment_id, intent)?;
+    if amount_minor <= 0 {
+        return None;
+    }
+    fields.push(("amount", amount_minor.to_string()));
+    Some(fields)
+}
+
 /// What a refund's answer said, beside its ID, object and mode.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RefundAnswer<'a> {
@@ -640,6 +657,22 @@ mod tests {
         };
         assert!(read_answer_matches(ReadKind::Refund, "re_9", &found));
         assert!(!read_answer_matches(ReadKind::Charge, "re_9", &found));
+    }
+
+    #[test]
+    fn a_remainder_refund_names_its_payment_intent_and_its_amount() {
+        let pay = "pay_0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            remainder_refund_fields(pay, "pi_1", 1500),
+            Some(vec![
+                ("payment_intent", "pi_1".to_string()),
+                ("amount", "1500".to_string())
+            ])
+        );
+        assert_eq!(remainder_refund_fields(pay, "pi_1", 0), None);
+        assert_eq!(remainder_refund_fields(pay, "pi_1", -5), None);
+        assert_eq!(remainder_refund_fields(pay, "ch_1", 1500), None);
+        assert_eq!(remainder_refund_fields("tsk_1", "pi_1", 1500), None);
     }
 
     #[test]

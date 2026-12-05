@@ -40,7 +40,7 @@ use podster_core::payment_refunds::{
 };
 use podster_core::payments::{PaymentRefusal, Status};
 use podster_core::stripe_nudges::READ_RETRY_MS;
-use podster_egress::stripe::{self as policy, Answer, RefundAnswer};
+use podster_egress::stripe::{self as policy, Answer, ReadKind, RefundAnswer};
 
 /// The actor of what Podster itself does: a sweep, a read.
 const PODSTER: &str = "podster";
@@ -71,6 +71,11 @@ pub(super) fn refund_of(sql: &SqlStorage, payment: &str) -> R<RefundStage> {
 
 fn dispute_open(row: &Value) -> bool {
     row["dispute_status"].as_str() == Some("open")
+}
+
+/// Whether a dispute on the record's charge is recorded lost (slice P8c): no full refund then, only the remainder's.
+fn dispute_lost(row: &Value) -> bool {
+    row["dispute_status"].as_str() == Some("lost")
 }
 
 /// Sends a record to `needs_review` with `reason`, or with `transfer_outcome_unknown` once a transfer may exist, and tells
@@ -155,6 +160,7 @@ fn auto_refund(
         status_of(row)?,
         transfer_of(sql, &id)?,
         dispute_open(row),
+        dispute_lost(row),
         refund_of(sql, &id)?,
     ) {
         start_refund(sql, row, cause, by, 1, now)
@@ -300,19 +306,27 @@ pub(super) fn offered_to_payee(sql: &SqlStorage, row: &Value) -> R<bool> {
 
 /// What a read of the record's refund said, for a `refund_pending` record, in the read's transaction: `refunded` on
 /// `succeeded`, closing the ledger's reservation once; `needs_review` on `failed` or `canceled`; otherwise still pending.
+/// `whole` says whether the same read shows the payer whole: always for a full refund, and for a remainder's refund (slice
+/// P8c) only when the charge's lost disputes and settled refunds cover it. A remainder's refund that succeeded while the
+/// read doesn't show that yet stays pending, and is read again.
 pub(super) fn settle_refund_read(
     sql: &SqlStorage,
     row: &Value,
     stripe_status: Option<&str>,
+    whole: bool,
 ) -> R<()> {
     if status_of(row)? != Status::RefundPending {
         // A refund read for a record already refunded, or held for an overdue refund (slice P8).
-        return super::payment_operator::refund_later(sql, row, stripe_status);
+        return super::payment_operator::refund_later(sql, row, stripe_status, whole);
     }
     let id = text(&row["id"]).unwrap_or_default();
     let now = now();
     match observe_refund(stripe_status) {
         RefundRead::Pending => Ok(()),
+        RefundRead::Refunded if !whole => {
+            log(&id, "remainder_not_whole");
+            Ok(())
+        }
         RefundRead::Refunded => {
             exec(
                 sql,
@@ -496,6 +510,7 @@ fn request_refund(
         ever_accepted: ever_accepted(sql, &id)?,
         review_reason: row["review_reason"].as_str(),
         dispute_open: dispute_open(&row),
+        dispute_lost: dispute_lost(&row),
         release_confirmed: row["release_confirmed_at"].is_i64(),
         transfer: transfer_of(sql, &id)?,
         refund: refund_of(sql, &id)?,
@@ -535,6 +550,7 @@ pub(super) fn operator_refund(
         ever_accepted: ever_accepted(sql, &id)?,
         review_reason: row["review_reason"].as_str(),
         dispute_open: dispute_open(row),
+        dispute_lost: dispute_lost(row),
         release_confirmed: row["release_confirmed_at"].is_i64(),
         transfer: transfer_of(sql, &id)?,
         refund: refund_of(sql, &id)?,
@@ -572,6 +588,7 @@ pub(super) fn decide_failed_transfer(
         ever_accepted: ever_accepted(sql, &id)?,
         review_reason: row["review_reason"].as_str(),
         dispute_open: dispute_open(row),
+        dispute_lost: dispute_lost(row),
         release_confirmed: row["release_confirmed_at"].is_i64(),
         transfer: transfer_of(sql, &id)?,
         refund: refund_of(sql, &id)?,
@@ -592,6 +609,36 @@ pub(super) fn start_failed_transfer_refund(
 ) -> R<()> {
     let attempt = decide_failed_transfer(sql, row, operator, version, now)?;
     start_refund(sql, row, RefundCause::Operator, operator, attempt, now)
+}
+
+/// Slice P8c: starts an operator's refund of what a partly lost dispute left the payer short, in the caller's transaction,
+/// as `start_refund` starts any operator's refund, with what Stripe showed and the remainder asked for kept beside the
+/// attempt (`task_payment_remainder`). The call is [`Workspace::refund_calls`]'s, after it, and asks for that amount only.
+pub(super) fn start_remainder_refund(
+    sql: &SqlStorage,
+    row: &Value,
+    operator: &str,
+    attempt: i64,
+    left: &podster_core::payment_remainder::Remainder,
+    now: i64,
+) -> R<()> {
+    start_refund(sql, row, RefundCause::Operator, operator, attempt, now)?;
+    let id = text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
+    exec(
+        sql,
+        "INSERT INTO task_payment_remainder (payment_id, attempt, operator_id, charge_minor, lost_minor, refunded_minor,
+           amount_minor, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        vec![
+            id.as_str().into(),
+            attempt.into(),
+            operator.into(),
+            left.charge.into(),
+            left.lost.into(),
+            left.refunded.into(),
+            left.amount.into(),
+            now.into(),
+        ],
+    )
 }
 
 /// Commits a refund call before it's made: the attempt's first call, and its next try should this one never answer.
@@ -632,6 +679,69 @@ fn begin_call(sql: &SqlStorage, payment: &str, attempt: i64, now: i64) -> R<Call
                 vec![now.into(), payment.into()],
             )?;
             send_to_review(sql, &row, reason, PODSTER, now)?;
+        }
+    }
+    Ok(made)
+}
+
+/// Slice P8c, PR 990's security review: a remainder's refund attempt, the charge read again just before its call. Answers
+/// whether to go on to the call; otherwise the attempt is let go (no call, nothing made, `needs_review` for `refund_failed`)
+/// or, for one whose key was sent before, held (no replay, `needs_review` for `refund_outcome_unknown`).
+fn guard_remainder_call(
+    sql: &SqlStorage,
+    payment: &str,
+    attempt: i64,
+    seen_refunded: i64,
+    now: i64,
+) -> R<podster_core::payment_remainder::RemainderCall> {
+    use podster_core::payment_remainder::{remainder_call, RemainderCall};
+    let found = rows(
+        sql,
+        "SELECT r.first_called_at, r.outcome, m.refunded_minor FROM task_payment_refund r
+           JOIN task_payment_remainder m ON m.payment_id = r.payment_id AND m.attempt = r.attempt
+           WHERE r.payment_id = ? AND r.attempt = ?",
+        vec![payment.into(), attempt.into()],
+    )?;
+    let (Some(found), Some(row)) = (found.first(), load_by_id(sql, payment)?) else {
+        return Ok(RemainderCall::Proceed);
+    };
+    if found["outcome"].as_str() != Some("unknown") || status_of(&row)? != Status::RefundPending {
+        // `begin_call` lets it go.
+        return Ok(RemainderCall::Proceed);
+    }
+    let made = remainder_call(
+        int(&found["refunded_minor"]),
+        seen_refunded,
+        found["first_called_at"].is_i64(),
+    );
+    match made {
+        RemainderCall::Proceed => {}
+        RemainderCall::Drop => {
+            exec(
+                sql,
+                "UPDATE task_payment_refund SET outcome = 'failed', next_call_at = NULL, updated_at = ? WHERE payment_id = ?",
+                vec![now.into(), payment.into()],
+            )?;
+            exec(
+                sql,
+                "UPDATE task_payment SET refund_status = 'failed' WHERE id = ?",
+                vec![payment.into()],
+            )?;
+            send_to_review(sql, &row, REVIEW_REFUND_FAILED, PODSTER, now)?;
+        }
+        RemainderCall::Review => {
+            exec(
+                sql,
+                "UPDATE task_payment_refund SET next_call_at = NULL, updated_at = ? WHERE payment_id = ?",
+                vec![now.into(), payment.into()],
+            )?;
+            send_to_review(
+                sql,
+                &row,
+                podster_core::payment_refunds::REVIEW_REFUND_UNKNOWN,
+                PODSTER,
+                now,
+            )?;
         }
     }
     Ok(made)
@@ -775,19 +885,22 @@ impl Workspace {
             // A refund pending past its deadline goes to review (slice P8).
             super::payment_operator::overdue_pass(&store, at, now())
         })?;
-        self.refund_calls().await
+        self.refund_calls().await.map(|_| ())
     }
 
-    /// Makes the refund calls that are due, a few a pass: each attempt committed before its call, under its own key.
-    pub(super) async fn refund_calls(&self) -> R<()> {
+    /// Makes the refund calls that are due, a few a pass: each attempt committed before its call, under its own key. Answers
+    /// the records whose remainder's attempt was let go before its first call (slice P8c).
+    pub(super) async fn refund_calls(&self) -> R<Vec<String>> {
         let sql = self.state.storage().sql();
+        let mut dropped = Vec::new();
         let Some(stripe) = Stripe::from_env(&self.env) else {
-            return Ok(());
+            return Ok(dropped);
         };
         let due = rows(
             &sql,
-            "SELECT r.payment_id, r.attempt, p.task_id, p.payment_intent_id, p.amount_minor FROM task_payment_refund r
-               JOIN task_payment p ON p.id = r.payment_id
+            "SELECT r.payment_id, r.attempt, p.task_id, p.payment_intent_id, p.charge_id, p.amount_minor, m.amount_minor AS remainder_minor
+               FROM task_payment_refund r JOIN task_payment p ON p.id = r.payment_id
+               LEFT JOIN task_payment_remainder m ON m.payment_id = r.payment_id AND m.attempt = r.attempt
                WHERE r.outcome = 'unknown' AND r.next_call_at IS NOT NULL AND r.next_call_at <= ? ORDER BY r.next_call_at LIMIT ?",
             vec![now().into(), MAX_CALLS_PER_PASS.into()],
         )?;
@@ -797,6 +910,38 @@ impl Workspace {
                 continue;
             };
             let attempt = int(&row["attempt"]);
+            // A remainder's refund (slice P8c): the charge read again just before the call. A refund in Stripe's Dashboard
+            // since the remainder was worked out stops it; a read that fails leaves it for the next pass, uncalled.
+            if row["remainder_minor"].is_i64() {
+                let seen = match text(&row["charge_id"]) {
+                    Some(charge) => stripe
+                        .read(ReadKind::Charge, &charge)
+                        .await
+                        .ok()
+                        .and_then(|answer| answer["amount_refunded"].as_i64()),
+                    None => None,
+                };
+                let Some(seen) = seen else {
+                    log(&payment, "remainder_recheck_unavailable");
+                    continue;
+                };
+                let (store, pay) = (sql.clone(), payment.clone());
+                let guarded = in_transaction(&self.state, move || {
+                    guard_remainder_call(&store, &pay, attempt, seen, now())
+                })?;
+                match guarded {
+                    podster_core::payment_remainder::RemainderCall::Proceed => {}
+                    podster_core::payment_remainder::RemainderCall::Drop => {
+                        log(&payment, "remainder_dropped");
+                        dropped.push(payment);
+                        continue;
+                    }
+                    podster_core::payment_remainder::RemainderCall::Review => {
+                        log(&payment, "remainder_replay_held");
+                        continue;
+                    }
+                }
+            }
             let (store, pay) = (sql.clone(), payment.clone());
             let made = in_transaction(&self.state, move || {
                 begin_call(&store, &pay, attempt, now())
@@ -812,6 +957,7 @@ impl Workspace {
                     attempt,
                     text(&row["payment_intent_id"]).as_deref(),
                     int(&row["amount_minor"]),
+                    row["remainder_minor"].as_i64(),
                 )
                 .await;
             // A refund that was made is indexed so its nudges find the room. The record keeps it whatever the index says.
@@ -836,10 +982,11 @@ impl Workspace {
                 },
             );
         }
-        Ok(())
+        Ok(dropped)
     }
 
-    /// Asks Stripe for the attempt's full refund of the record's PaymentIntent, keyed by the record and the attempt.
+    /// Asks Stripe for the attempt's refund of the record's PaymentIntent, keyed by the record and the attempt: in full, or,
+    /// for an operator's remainder refund (slice P8c, `remainder`), only that amount.
     async fn make_refund(
         &self,
         stripe: &Stripe,
@@ -847,13 +994,19 @@ impl Workspace {
         attempt: i64,
         intent: Option<&str>,
         amount: i64,
+        remainder: Option<i64>,
     ) -> (RefundOutcome, Option<String>) {
         let Some(intent) = intent else {
             return (refund_outcome(false, None, None, false), None);
         };
-        let Some(fields) = policy::refund_fields(payment, intent) else {
+        let fields = match remainder {
+            Some(left) => policy::remainder_refund_fields(payment, intent, left),
+            None => policy::refund_fields(payment, intent),
+        };
+        let Some(fields) = fields else {
             return (refund_outcome(false, None, None, false), None);
         };
+        let amount = remainder.unwrap_or(amount);
         let fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
         let answer = stripe
             .write_taking(

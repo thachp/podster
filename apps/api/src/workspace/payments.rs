@@ -812,8 +812,11 @@ struct Due {
     transfer: Option<String>,
     /// The refund Stripe made for it, read back until it settles (slice P7).
     refund: Option<String>,
-    /// The record's amount, which a refund read back must be for.
+    /// The amount a refund read back must be for: the record's, or the remainder an operator's refund asked for (slice P8c).
     amount: i64,
+    /// Whether the refund is a remainder's (slice P8c), which makes the record `refunded` only once the read shows the payer
+    /// whole.
+    remainder: bool,
     /// Whether a dispute is recorded open, so the disputes on its charge are listed (slice P8).
     dispute_open: bool,
 }
@@ -822,8 +825,9 @@ fn due_records(sql: &SqlStorage, now: i64) -> R<Vec<Due>> {
     let found = rows(
         sql,
         "SELECT p.id, p.task_id, p.due_read_at, p.version, p.status, p.amount_minor, p.checkout_session_id, p.payment_intent_id,
-           p.charge_id, p.transfer_id, p.dispute_status, r.refund_id FROM task_payment p
+           p.charge_id, p.transfer_id, p.dispute_status, r.refund_id, m.amount_minor AS remainder_minor FROM task_payment p
            LEFT JOIN task_payment_refund r ON r.payment_id = p.id AND r.outcome = 'created'
+           LEFT JOIN task_payment_remainder m ON m.payment_id = r.payment_id AND m.attempt = r.attempt
            WHERE p.due_read_at IS NOT NULL AND p.due_read_at <= ? ORDER BY p.due_read_at, p.id LIMIT ?",
         vec![now.into(), (MAX_READS_PER_PASS as i64).into()],
     )?;
@@ -841,7 +845,10 @@ fn due_records(sql: &SqlStorage, now: i64) -> R<Vec<Due>> {
                 charge: text(&row["charge_id"]),
                 transfer: text(&row["transfer_id"]),
                 refund: text(&row["refund_id"]),
-                amount: int(&row["amount_minor"]),
+                amount: row["remainder_minor"]
+                    .as_i64()
+                    .unwrap_or_else(|| int(&row["amount_minor"])),
+                remainder: row["remainder_minor"].is_i64(),
                 dispute_open: row["dispute_status"].as_str() == Some("open"),
             })
         })
@@ -926,7 +933,7 @@ async fn read_objects(stripe: &Stripe, due: &Due) -> std::result::Result<Read, F
     }
     if let (Some(refund), Some(intent)) = (&due.refund, &intent) {
         let answer = stripe.read(ReadKind::Refund, refund).await?;
-        // Only the refund of exactly this record's amount from its own PaymentIntent counts.
+        // Only the refund of exactly this record's amount (or its remainder's, slice P8c) from its own PaymentIntent counts.
         if !super::payment_refunds::refund_answer_ok(&answer, due.amount, intent) {
             return Err(Failure::Unreadable);
         }
@@ -1105,7 +1112,13 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
     // A refund read back (slice P7): only `succeeded` makes the record `refunded`.
     if moved == ReadMove::Stay {
         if let (Some(refund), Some(row)) = (&read.refund_status, load_by_id(sql, id)?) {
-            super::payment_refunds::settle_refund_read(sql, &row, Some(refund))?;
+            // A remainder's refund (slice P8c) ends the record only once this read shows the payer whole.
+            let whole = !due.remainder
+                || podster_core::payment_remainder::remainder_whole(
+                    read.noticed.dispute,
+                    read.noticed.lost_covered,
+                );
+            super::payment_refunds::settle_refund_read(sql, &row, Some(refund), whole)?;
         }
     }
     // A dispute on the charge holds an unreleased payment, and is recorded after release (slice P7), unless every dispute on

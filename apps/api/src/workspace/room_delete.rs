@@ -51,6 +51,16 @@ pub(super) fn is_deleted(sql: &SqlStorage) -> R<bool> {
         .is_some_and(|room| room["status"].as_str() == Some(DELETED)))
 }
 
+/// Whether a deleted room's content was erased, 7 days on, so it can no longer be restored.
+pub(super) fn is_erased(sql: &SqlStorage) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT 1 FROM room_deletion WHERE erased_at IS NOT NULL",
+        vec![],
+    )?
+    .is_empty())
+}
+
 /// The tables of the room's content the erasure empties. What its alarm still needs to finish taking things down — the
 /// release, serve, script, hostname, store and preview records, and the outboxes — is kept, as is `room_track_record`.
 const ERASED: &[&str] = &[
@@ -132,8 +142,9 @@ const ERASED: &[&str] = &[
     // A task's payment record (paid tasks, issue 846): it names the task, so it goes before it, and the erasure never stalls
     // on it. Slice P5 refuses a room's deletion while any record isn't final, so only a final one is ever erased here. Its
     // funding row (step 97), its review and transfer rows (step 98) and its refund, earlier-attempt and acceptance rows
-    // (step 99), its review cause, resumes and refund watch (step 100), its operator's close (step 102) and the agent it's
-    // locked to (step 104) name the record, so they go first. And each agent's controlling person (step 104), by ID.
+    // (step 99), its review cause, resumes and refund watch (step 100), its operator's close (step 102), the agent it's
+    // locked to (step 104) and its remainder refunds (step 105) name the record, so they go first. And each agent's
+    // controlling person (step 104), by ID.
     "task_payment_funding",
     "task_payment_review",
     "task_payment_transfer",
@@ -145,6 +156,7 @@ const ERASED: &[&str] = &[
     "task_payment_refund_watch",
     "task_payment_close",
     "task_payment_agent",
+    "task_payment_remainder",
     "task_payment",
     "agent_controller",
     // The room's "Merge when approved" switch (2026-12-03): who last changed it, by ID.

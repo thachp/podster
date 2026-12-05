@@ -247,17 +247,27 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
       if (fault?.kind === "lost") return json({ error: { type: "api_error" } }, 500);
       return json({ ...made, ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? { object: "charge" } : {}) });
     }
-    // A refund (slice P7): one per idempotency key, of the whole PaymentIntent.
+    // A refund (slice P7): one per idempotency key, of the whole PaymentIntent. From slice P8c one that asks for an `amount`
+    // (an operator's refund of a partly lost dispute's remainder) is for that amount, names its charge, so a list of the
+    // charge's refunds holds it, and adds to the charge's `amount_refunded`, as Stripe's does. A refund with no amount
+    // leaves the charge as a test scripted it, as before.
     if (url.pathname === "/v1/refunds") {
       if (fault?.kind === "declined") return json({ error: { type: "invalid_request_error", code: "charge_already_refunded" } }, 400);
       if (fault?.kind === "idempotency") return json({ error: { type: "idempotency_error" } }, 400);
       const key = call.idempotencyKey ?? "";
       if (!refundsByKey.has(key)) {
-        const intent = new URLSearchParams(call.body).get("payment_intent") ?? "";
+        const asked = new URLSearchParams(call.body);
+        const intent = asked.get("payment_intent") ?? "";
         const id = `re_Fake${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
         const paid = intents.get(intent) ?? {};
-        refunds.set(id, { status: "succeeded", ...(refunds.get(id) ?? {}), id, object: "refund", livemode: false, amount: paid.amount, currency: paid.currency ?? "usd", payment_intent: intent });
+        const part = asked.has("amount") ? Number(asked.get("amount")) : null;
+        const charge = part !== null && paid.latest_charge ? { charge: paid.latest_charge } : {};
+        refunds.set(id, { status: "succeeded", ...(refunds.get(id) ?? {}), id, object: "refund", livemode: false, amount: part ?? paid.amount, currency: paid.currency ?? "usd", payment_intent: intent, ...charge });
         refundsByKey.set(key, id);
+        if (part !== null && paid.latest_charge) {
+          const before = charges.get(paid.latest_charge) ?? {};
+          charges.set(paid.latest_charge, { ...before, amount_refunded: (before.amount_refunded ?? 0) + part });
+        }
       }
       const made = refunds.get(refundsByKey.get(key) ?? "") ?? {};
       return json({ ...made, ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? { object: "charge" } : {}) });

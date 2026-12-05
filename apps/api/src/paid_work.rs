@@ -5,9 +5,14 @@
 //! That index decides nothing: every read asks each entry's room, which answers an entry only while its record's payee is
 //! this person, and the task's key, title and state only if they may read the task there now. A room that refuses, fails or
 //! doesn't answer in time leaves its entries out; one that fails or doesn't answer also makes the answer `incomplete`.
-//! Nothing is logged.
+//!
+//! **Records locked before the index was kept** (slice P8c): until the person's index says it was filled, a read first
+//! asks the pilot's ledger which records named them as payee (routing only, IDs and times) and each of those records' rooms
+//! for the task it pays for, answered only while the record's payee is this person, and hands the rows to the person's
+//! object. A room that fails or doesn't answer in time leaves the index unfilled, to be tried again on the next read, and
+//! makes this answer `incomplete`; nothing it didn't answer is added. Nothing is logged.
 use crate::error::ApiError;
-use crate::principal::paid_work::{call, LIST};
+use crate::principal::paid_work::{call, BACKFILL, LIST};
 use crate::stripe::{key_is_test, payments_off};
 use crate::{caller_header, forward, Caller};
 use futures_util::future::{join_all, select, Either};
@@ -20,6 +25,8 @@ type R<T> = std::result::Result<T, ApiError>;
 
 /// The Workspace's recheck, which only this Worker calls.
 const INTERNAL_PAID_WORK_CHECK: &str = "/internal/paid-work-check";
+/// The Workspace's answer of the tasks its records pay for, for filling the index once (slice P8c).
+const INTERNAL_PAID_WORK_TASKS: &str = "/internal/paid-work-tasks";
 /// How long a room has to answer, past which its entries are left out and the answer says it's incomplete.
 const CHECK_TIMEOUT_MS: u64 = 5_000;
 
@@ -36,11 +43,13 @@ pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
     if !crate::payouts::is_person_id(&caller.id) {
         return Err(ApiError::not_found());
     }
-    let mut answer = call(env, &caller.id, LIST, &json!({ "person": caller.id })).await?;
-    if answer.status_code() != 200 {
-        return Err(ApiError::internal("couldn't read the paid work index"));
+    let mut index = read_index(env, caller).await?;
+    // Records locked before the index was kept (slice P8c): filled once, from the ledger and each record's room.
+    let mut incomplete = false;
+    if index["backfilled"].as_bool() != Some(true) {
+        incomplete = !matches!(backfill(env, caller).await, Ok(true));
+        index = read_index(env, caller).await?;
     }
-    let index: Value = answer.json().await?;
     let entries = index["items"].as_array().cloned().unwrap_or_default();
     let mut by_room: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, entry) in entries.iter().enumerate() {
@@ -56,11 +65,10 @@ pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
             .iter()
             .map(|&i| json!({ "payment_id": entries[i]["payment_id"], "task_id": entries[i]["task_id"] }))
             .collect();
-        ask_room(env, caller, room, asked)
+        ask_room(env, caller, room, INTERNAL_PAID_WORK_CHECK, asked)
     });
     let answers = join_all(asks).await;
     let mut found: Vec<Value> = vec![Value::Null; entries.len()];
-    let mut incomplete = false;
     for ((room, indexes), answer) in by_room.iter().zip(answers) {
         match answer {
             RoomAnswer::Items(items) => {
@@ -81,6 +89,77 @@ pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
     )?)
 }
 
+async fn read_index(env: &Env, caller: &Caller) -> R<Value> {
+    let mut answer = call(env, &caller.id, LIST, &json!({ "person": caller.id })).await?;
+    if answer.status_code() != 200 {
+        return Err(ApiError::internal("couldn't read the paid work index"));
+    }
+    Ok(answer.json().await?)
+}
+
+/// Fills the person's index once with the records the pilot's ledger names them payee of, each with the task its room says
+/// it pays for. Answers whether the pass was whole: every room answered (a room that's gone, or holds no such record for
+/// this person, answers nothing to add), and the person's object took the rows.
+async fn backfill(env: &Env, caller: &Caller) -> R<bool> {
+    let found = crate::principal::payment_ledger::call(
+        env,
+        crate::principal::payment_ledger::LEDGER,
+        crate::principal::payment_ledger::PAYEE,
+        &json!({ "payee": caller.id }),
+    )
+    .await?;
+    let records = found["items"].as_array().cloned().unwrap_or_default();
+    let mut by_room: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, record) in records.iter().enumerate() {
+        let room = record["workspace_id"]
+            .as_str()
+            .filter(|r| crate::valid_id(r));
+        let payment = record["payment_id"].as_str().filter(|p| crate::valid_id(p));
+        if let (Some(room), Some(_)) = (room, payment) {
+            by_room.entry(room.to_string()).or_default().push(i);
+        }
+    }
+    let asks = by_room.iter().map(|(room, indexes)| {
+        let asked: Vec<Value> = indexes
+            .iter()
+            .map(|&i| records[i]["payment_id"].clone())
+            .collect();
+        ask_room(env, caller, room, INTERNAL_PAID_WORK_TASKS, asked)
+    });
+    let answers = join_all(asks).await;
+    let mut rows = Vec::new();
+    let mut complete = true;
+    for ((room, indexes), answer) in by_room.iter().zip(answers) {
+        match answer {
+            RoomAnswer::Items(tasks) => {
+                for (&i, task) in indexes.iter().zip(tasks) {
+                    let Some(task) = task
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .filter(|t| crate::valid_id(t))
+                    else {
+                        continue;
+                    };
+                    rows.push(json!({
+                        "payment_id": records[i]["payment_id"], "workspace_id": room, "task_id": task,
+                        "added_at": records[i]["reserved_at"],
+                    }));
+                }
+            }
+            RoomAnswer::Refused => {}
+            RoomAnswer::Unanswered => complete = false,
+        }
+    }
+    let answer = call(
+        env,
+        &caller.id,
+        BACKFILL,
+        &json!({ "person": caller.id, "items": rows, "complete": complete }),
+    )
+    .await?;
+    Ok(complete && answer.status_code() == 200)
+}
+
 enum RoomAnswer {
     Items(Vec<Option<Value>>),
     /// The room is gone, or answers nothing of it: none of its entries show.
@@ -88,7 +167,13 @@ enum RoomAnswer {
     Unanswered,
 }
 
-async fn ask_room(env: &Env, caller: &Caller, room: &str, items: Vec<Value>) -> RoomAnswer {
+async fn ask_room(
+    env: &Env,
+    caller: &Caller,
+    room: &str,
+    path: &str,
+    items: Vec<Value>,
+) -> RoomAnswer {
     let count = items.len();
     let ask = async {
         let mut caller = caller.clone();
@@ -100,7 +185,7 @@ async fn ask_room(env: &Env, caller: &Caller, room: &str, items: Vec<Value>) -> 
         let body = json!({ "items": items }).to_string();
         let mut response = forward(
             stub,
-            INTERNAL_PAID_WORK_CHECK,
+            path,
             "",
             caller_header(&caller)?,
             Method::Post,

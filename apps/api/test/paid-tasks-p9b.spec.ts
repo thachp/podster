@@ -102,7 +102,7 @@ async function readyPayee(org: string, prefix = "Payee"): Promise<{ who: Who; ac
 type Room = { id: string; owner: Who; admin: Who; member: Who; payee: Who; stranger: Who; account: string };
 /** A private room whose owner an operator approved as a payer, with a human admin, a member, a ready payee, a person who
  * isn't approved for payouts, and an agent. */
-async function room(opts: { maxBudget?: number } = {}): Promise<Room> {
+async function room(opts: { maxBudget?: number; pilotLedger?: boolean } = {}): Promise<Room> {
   const n = unique();
   const org = `org_p9b_${n}`;
   const owner: Who = { id: `per_P9bOwner${n}`, org, adminOrgs: [org] };
@@ -131,8 +131,11 @@ async function room(opts: { maxBudget?: number } = {}): Promise<Room> {
     }
     add(AGENT, "agent", "member");
     grant(AGENT, "all_create");
-    sql.exec("CREATE TABLE test_payment_ledger (name TEXT)");
-    sql.exec("INSERT INTO test_payment_ledger (name) VALUES (?)", ledger);
+    // The pilot's own ledger when a test says so (slice P8c's fill of the paid work index reads it); otherwise the room's own.
+    if (!opts.pilotLedger) {
+      sql.exec("CREATE TABLE test_payment_ledger (name TEXT)");
+      sql.exec("INSERT INTO test_payment_ledger (name) VALUES (?)", ledger);
+    }
     if (opts.maxBudget) {
       sql.exec("CREATE TABLE test_paid_tasks_max_budget (amount INTEGER)");
       sql.exec("INSERT INTO test_paid_tasks_max_budget (amount) VALUES (?)", opts.maxBudget);
@@ -330,6 +333,71 @@ describe("a payee's paid work", () => {
     // Who pays is said only with the task (PR 989's review).
     expect(work.body.payments[0]).toMatchObject({ payment_id: f.pay, status: "funded", task: null, payer_id: null });
     expect(JSON.stringify(work.body)).not.toContain(r.owner.id);
+  });
+});
+
+describe("a payee's paid work from before the index was kept (slice P8c)", () => {
+  const LEDGER = "paid_tasks_ledger";
+  const forget = (who: Who) => inPrincipal(who.id, (sql) => {
+    sql.exec("DELETE FROM paid_work");
+    sql.exec("DROP TABLE IF EXISTS paid_work_backfill");
+  });
+  const indexOf = (who: Who) => inPrincipal(who.id, (sql) => sql.exec("SELECT payment_id, workspace_id, task_id, added_at FROM paid_work ORDER BY payment_id").toArray().map((x: any) => ({ ...x })));
+  const filled = (who: Who) => inPrincipal(who.id, (sql) => sql.exec("SELECT count(*) AS n FROM sqlite_master WHERE name = 'paid_work_backfill'").one().n === 1 && sql.exec("SELECT count(*) AS n FROM paid_work_backfill").one().n === 1);
+
+  it("fills the index once, on the first read, from the pilot's ledger and each record's room, IDs only", async () => {
+    const r = await room({ pilotLedger: true });
+    const f = await funded(r);
+    const reserved = await runInDurableObject(principal(LEDGER), (_: any, state: any) => state.storage.sql.exec("SELECT reserved_at FROM payment_ledger WHERE payment_id = ?", f.pay).one().reserved_at as number);
+    // As a record locked before P9b kept the index: the payee's object holds no row for it, and was never filled.
+    await forget(r.payee);
+    // A reservation naming the payee for a record this room doesn't hold for them: the room answers nothing of it.
+    const stray = `pay_${"5".repeat(32)}`;
+    const res = await principal(LEDGER).fetch("https://principal/internal/payment-ledger-reserve", { method: "POST", body: JSON.stringify({ payment_id: stray, workspace_id: r.id, payer: r.owner.id, payee: r.payee.id, amount_minor: 1000 }) });
+    expect(res.status).toBe(200);
+    const work = await paidWork(r.payee);
+    expect(work.status, work.text).toBe(200);
+    expect(work.body.incomplete).toBe(false);
+    expect(work.body.payments.map((p: any) => [p.payment_id, p.status])).toEqual([[f.pay, "funded"]]);
+    expect(await indexOf(r.payee)).toEqual([{ payment_id: f.pay, workspace_id: r.id, task_id: f.task, added_at: reserved }]);
+    expect(await filled(r.payee)).toBe(true);
+    // Once: an index filled isn't filled again, so a row gone since stays gone.
+    await inPrincipal(r.payee.id, (sql) => sql.exec("DELETE FROM paid_work"));
+    const again = await paidWork(r.payee);
+    expect([again.status, again.body], again.text).toEqual([200, { payments: [], incomplete: false }]);
+    expect(await indexOf(r.payee)).toEqual([]);
+    // The payer, whom the ledger names as payer only, gets nothing of it; nor does an agent.
+    const payer = await paidWork(r.owner);
+    expect([payer.status, payer.body.payments], payer.text).toEqual([200, []]);
+    expect(await indexOf(r.owner)).toEqual([]);
+    expect(refused(await paidWork(AGENT))).toEqual([403, "person_only"]);
+  });
+
+  it("leaves the index unfilled while a record's room is deleted but not yet erased, and says the answer is incomplete", async () => {
+    const r = await room({ pilotLedger: true });
+    const f = await funded(r);
+    await forget(r.payee);
+    // Another room of the payer's, deleted: within its 7 days it may be restored, so it can't say it holds nothing.
+    const gone = await api(r.owner, "POST", "/v1/workspaces", { name: "Old tracker" });
+    expect(gone.status, gone.text).toBe(200);
+    madeRooms.push(gone.body.id);
+    await manualAlarms(stub(gone.body.id));
+    const read = await api(r.owner, "GET", `/v1/workspaces/${gone.body.id}`);
+    const deleted = await api(r.owner, "POST", `/v1/workspaces/${gone.body.id}/delete`, { policy_version: read.body.policy_version, confirm_name: "Old tracker" });
+    expect(deleted.status, deleted.text).toBe(200);
+    const res = await principal(LEDGER).fetch("https://principal/internal/payment-ledger-reserve", { method: "POST", body: JSON.stringify({ payment_id: `pay_${"6".repeat(32)}`, workspace_id: gone.body.id, payer: r.owner.id, payee: r.payee.id, amount_minor: 1000 }) });
+    expect(res.status).toBe(200);
+    const work = await paidWork(r.payee);
+    expect(work.status, work.text).toBe(200);
+    expect(work.body.incomplete).toBe(true);
+    // What the live room answered is added; the index isn't marked filled, so the next read tries again.
+    expect(work.body.payments.map((p: any) => p.payment_id)).toEqual([f.pay]);
+    expect(await filled(r.payee)).toBe(false);
+    expect((await paidWork(r.payee)).body.incomplete).toBe(true);
+    // Once the deleted room is erased it holds no record, and the fill completes.
+    await inRoom(gone.body.id, (sql) => sql.exec("UPDATE room_deletion SET erased_at = ?", Date.now()));
+    expect((await paidWork(r.payee)).body.incomplete).toBe(false);
+    expect(await filled(r.payee)).toBe(true);
   });
 });
 

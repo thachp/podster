@@ -2133,6 +2133,7 @@ impl Principal {
             let (store, now) = (sql.clone(), now_ms());
             return self.in_transaction(move || match path.as_str() {
                 paid_work::ADD => paid_work::add(&store, &body, now),
+                paid_work::BACKFILL => paid_work::backfill(&store, &body, now),
                 _ => paid_work::list(&store, &body),
             });
         }
@@ -2146,6 +2147,7 @@ impl Principal {
                 payment_ledger::REOPEN => payment_ledger::reopen(&store, &body),
                 payment_ledger::ROOMS => payment_ledger::rooms(&store, now),
                 payment_ledger::FIND => payment_ledger::find(&store, &body),
+                payment_ledger::PAYEE => payment_ledger::payee(&store, &body),
                 _ => payment_ledger::close(&store, &body, now),
             });
         }

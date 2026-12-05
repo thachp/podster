@@ -9,10 +9,15 @@
 //!   room answers an entry only while its record's payee is this person.
 //! - **Persons only, made when first needed**, as this object's other tables are, so it has no numbered step. An agent's
 //!   object, which holds a connection, refuses. At most [`CAPACITY`] rows; past that, the oldest goes first.
+//! - **Filled once for records locked before it was kept** (slice P8c, [`backfill`]): on the person's first read, the
+//!   Worker asks the pilot's ledger which records named them as payee and each record's room for its task, then hands the
+//!   rows here with whether every room answered. Only a whole pass marks the index filled (`paid_work_backfill`); one that
+//!   isn't is tried again on the next read. The rows are routing as any other: the read still asks each room.
 use super::*;
 
 pub(crate) const ADD: &str = "/internal/paid-work-add";
 pub(crate) const LIST: &str = "/internal/paid-work-list";
+pub(crate) const BACKFILL: &str = "/internal/paid-work-backfill";
 
 /// Rows kept at most. The pilot allows 3 open funded tasks per payee, so this is years of work.
 const CAPACITY: i64 = 500;
@@ -27,10 +32,12 @@ CREATE TABLE IF NOT EXISTS paid_work (payment_id TEXT PRIMARY KEY CHECK (length(
   task_id TEXT NOT NULL CHECK (length(task_id) BETWEEN 1 AND 128),
   added_at INTEGER NOT NULL CHECK (typeof(added_at) = 'integer')) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS paid_work_added ON paid_work (added_at);
+CREATE TABLE IF NOT EXISTS paid_work_backfill (id INTEGER PRIMARY KEY CHECK (id = 1),
+  done_at INTEGER NOT NULL CHECK (typeof(done_at) = 'integer'));
 ";
 
 pub(super) fn handles(path: &str) -> bool {
-    matches!(path, ADD | LIST)
+    matches!(path, ADD | LIST | BACKFILL)
 }
 
 /// Calls the person's own object.
@@ -91,17 +98,76 @@ pub(super) fn add(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     Ok(json!({ "added": true }))
 }
 
-/// The newest rows, at most [`READ_MAX`]. A person with none, or no table yet, gets none, and nothing is made.
+/// The newest rows, at most [`READ_MAX`], and whether the index was filled for records locked before it was kept. A person
+/// with none, or no table yet, gets none, and nothing is made.
 pub(super) fn list(sql: &SqlStorage, body: &Value) -> R<Value> {
     let person = body["person"].as_str().unwrap_or_default();
     owner_allowed(sql, person)?;
+    let backfilled = has_table(sql, "paid_work_backfill")?
+        && !rows(sql, "SELECT 1 FROM paid_work_backfill", vec![])?.is_empty();
     if !has_table(sql, "paid_work")? {
-        return Ok(json!({ "items": [] }));
+        return Ok(json!({ "items": [], "backfilled": backfilled }));
     }
     let found = rows(
         sql,
         "SELECT payment_id, workspace_id, task_id FROM paid_work ORDER BY added_at DESC, payment_id DESC LIMIT ?",
         vec![READ_MAX.into()],
     )?;
-    Ok(json!({ "items": found }))
+    Ok(json!({ "items": found, "backfilled": backfilled }))
+}
+
+/// Slice P8c: the rows of records locked before this index was kept, as the Worker found them through the pilot's ledger and
+/// each record's room, each added once at the time its record was reserved (a row already there keeps its own), the oldest
+/// trimmed past [`CAPACITY`] as ever. `complete` says every room answered: only then is the index marked filled, so a pass
+/// that missed a room is made again on the next read. At most [`CAPACITY`] rows a call.
+pub(super) fn backfill(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
+    let person = body["person"].as_str().unwrap_or_default();
+    owner_allowed(sql, person)?;
+    let items = body["items"]
+        .as_array()
+        .filter(|items| items.len() as i64 <= CAPACITY)
+        .ok_or_else(ApiError::invalid_argument)?;
+    let complete = body["complete"]
+        .as_bool()
+        .ok_or_else(ApiError::invalid_argument)?;
+    let mut checked = Vec::with_capacity(items.len());
+    for item in items {
+        let payment = id(item, "payment_id")?;
+        let room = id(item, "workspace_id")?;
+        let task = id(item, "task_id")?;
+        if !payment.starts_with("pay_") || payment.len() != 36 {
+            return Err(ApiError::invalid_argument());
+        }
+        let at = item["added_at"]
+            .as_i64()
+            .filter(|at| *at >= 0 && *at <= now)
+            .ok_or_else(ApiError::invalid_argument)?;
+        checked.push((payment, room, task, at));
+    }
+    exec(sql, SCHEMA, vec![])?;
+    exec(
+        sql,
+        "INSERT OR IGNORE INTO paid_work_owner (id, person_id) VALUES (1, ?)",
+        vec![person.into()],
+    )?;
+    for (payment, room, task, at) in checked {
+        exec(
+            sql,
+            "INSERT OR IGNORE INTO paid_work (payment_id, workspace_id, task_id, added_at) VALUES (?, ?, ?, ?)",
+            vec![payment.into(), room.into(), task.into(), at.into()],
+        )?;
+    }
+    exec(
+        sql,
+        "DELETE FROM paid_work WHERE payment_id IN (SELECT payment_id FROM paid_work ORDER BY added_at DESC, payment_id DESC LIMIT -1 OFFSET ?)",
+        vec![CAPACITY.into()],
+    )?;
+    if complete {
+        exec(
+            sql,
+            "INSERT OR IGNORE INTO paid_work_backfill (id, done_at) VALUES (1, ?)",
+            vec![now.into()],
+        )?;
+    }
+    Ok(json!({ "backfilled": complete }))
 }

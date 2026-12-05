@@ -22,7 +22,7 @@ Each slice is its own PR, behind `APP_SERVICES` (exactly `true`; unset everywher
 
 ## 3. Data, routes and contracts
 
-### Room state (step 103; slice 2's `release_services` is step 105)
+### Room state (step 103; slice 2's `release_services` is step 106)
 
 | Table | One row per | Holds |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ Each slice is its own PR, behind `APP_SERVICES` (exactly `true`; unset everywher
 | `app_service_change` | Change | When, for the 20 a rolling day |
 | `app_service_resource` | Service and environment | The random name drawn before any create (`podster-svc-` and 32 hex digits), D1's ID once made, `creating`, `made` or `failed`, a failure code, when the create was sent. No foreign key, so the room's erasure keeps it |
 
-Slice 2 adds `release_services` (step 105): the services version a release or preview was asked under, and, from its upload, the binding name, kind, service ID and D1 ID it was bound to. Never in a read.
+Slice 2 adds `release_services` (step 106): the services version a release or preview was asked under, and, from its upload, the binding name, kind, service ID and D1 ID it was bound to. Never in a read.
 
 ### Deployment state
 
@@ -119,7 +119,7 @@ Verified locally: `cargo fmt`, `cargo clippy` and `cargo test` for the workspace
 
 ## 11. Slice 2 as built
 
-Built 2026-12-05 for issue 892, behind `APP_SERVICES` (still set nowhere) and tested against D1's stand-in only. **Room step 105** (`release_services`); renumber it if another step merges first.
+Built 2026-12-05 for issue 892, behind `APP_SERVICES` (still set nowhere) and tested against D1's stand-in only. **Room step 106** (`release_services`), after P8c's step 105.
 
 **What it does.**
 

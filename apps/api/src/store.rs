@@ -1651,7 +1651,27 @@ CREATE TABLE IF NOT EXISTS task_payment_agent (payment_id TEXT PRIMARY KEY REFER
   locked_at INTEGER NOT NULL CHECK (typeof(locked_at) = 'integer'),
   control_changed_at INTEGER CHECK (control_changed_at IS NULL OR typeof(control_changed_at) = 'integer')) WITHOUT ROWID;
 ",
-// Step 105 (issue 892, slice 2 of docs/spec/MANAGED-SERVICES-BUILD.md; decision 279): `release_services` is what a release
+// Step 105 (issue 846, slice P8c; PAID-TASKS.md section 2.4): an operator's refund of what a partly lost dispute left the
+// payer short, on a record with no transfer. `task_payment_remainder` is one row a refund attempt that asked Stripe for
+// less than the record's amount: the operator's ID, the attempt (whose Stripe idempotency key is step 99's `refund_<n>`),
+// and what Stripe showed when it was asked for, in cents: the charge, what its lost disputes took back, what was refunded
+// before, and the remainder asked for, which add up. The attempt's call and its read back take their amount from here; an
+// attempt with no row is a full refund, as every one before this step. No record's remainder was refunded before this
+// step, so nothing needs a backfill. A new table, so the step runs again safely; the room's erasure empties it before
+// `task_payment`. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS task_payment_remainder (payment_id TEXT NOT NULL REFERENCES task_payment (id),
+  attempt INTEGER NOT NULL CHECK (typeof(attempt) = 'integer' AND attempt >= 1),
+  operator_id TEXT NOT NULL CHECK (length(operator_id) BETWEEN 1 AND 128),
+  charge_minor INTEGER NOT NULL CHECK (typeof(charge_minor) = 'integer' AND charge_minor > 0),
+  lost_minor INTEGER NOT NULL CHECK (typeof(lost_minor) = 'integer' AND lost_minor > 0),
+  refunded_minor INTEGER NOT NULL CHECK (typeof(refunded_minor) = 'integer' AND refunded_minor >= 0),
+  amount_minor INTEGER NOT NULL CHECK (typeof(amount_minor) = 'integer' AND amount_minor > 0),
+  requested_at INTEGER NOT NULL CHECK (typeof(requested_at) = 'integer'),
+  CHECK (lost_minor + refunded_minor + amount_minor = charge_minor),
+  PRIMARY KEY (payment_id, attempt)) WITHOUT ROWID;
+",
+// Step 106 (issue 892, slice 2 of docs/spec/MANAGED-SERVICES-BUILD.md; decision 279): `release_services` is what a release
 // or preview was asked under, the managed services' version (`app_service_state`), written with the release, and, from
 // its upload's write check, each service database its script was bound to: binding name, kind, the service's ID and D1's
 // ID (`podster_core::app_services::ServiceBinding`). Rule 3(b) judges a script by its own release's record, and a

@@ -166,6 +166,7 @@ recoverOwner POST /v1/workspaces/{ws}/owner/recover
 redeemPairing POST /v1/pairing/{agent}/redeem
 refundTaskPayment POST /v1/workspaces/{ws}/tasks/{t}/payment/refund
 refundTaskPaymentAsOperator POST /v1/operator/payments/{payment}/refund
+refundTaskPaymentRemainder POST /v1/operator/payments/{payment}/refund-remainder
 registerAgent PUT /v1/agents/{agent}
 rejectIdea POST /v1/workspaces/{ws}/ideas/{idea}/reject
 releaseRole POST /v1/workspaces/{ws}/roles/{role}/release

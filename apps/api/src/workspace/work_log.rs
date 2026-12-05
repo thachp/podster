@@ -11,8 +11,8 @@
 //! or stored replay answer carries it. Every answer of the attach is IDs, a state and a version.
 use super::*;
 use podster_core::work_log::{
-    check, decide_attach, draft_expired, AttachFacts, LogBody, Reported, WorkLogError,
-    WorkLogSource, WorkLogState,
+    check, decide_attach, draft_expired, recorded_commit, AttachFacts, LogBody, Reported,
+    WorkLogError, WorkLogSource, WorkLogState,
 };
 use podster_policy::work_log::{may_attach, reads_log, LogFacts};
 
@@ -153,9 +153,8 @@ pub(super) fn handle_attach(
             task_id.into(),
             number.into(),
             WorkLogSource::Mcp.name().into(),
-            submission["commit_sha"]
-                .as_str()
-                .map_or(V::Null, V::from),
+            // Only a full commit ID is copied, as the table holds it; anything else is left out, never an error.
+            recorded_commit(submission["commit_sha"].as_str()).map_or(V::Null, V::from),
             reported_json(&log.reported).into(),
             controller.into(),
             caller.id.as_str().into(),
@@ -197,12 +196,16 @@ pub(super) fn erase_ended_drafts(sql: &SqlStorage, task: &Task, now: i64) -> R<(
 /// `GET …/tasks/{t}/submissions/{n}/work-log`: the log as the caller may read it, or `work_log_not_found`. The Recorded by
 /// Podster part is the submission's own row, read now, never anything a client sent. A draft past its week, or whose
 /// submission was reviewed, reads as none: a read writes nothing, and the next write erases it.
+///
+/// `oversight` is an organization admin reading as its own agent (decision 7): they read what the agent may, but never a
+/// draft or an omitted log.
 pub(super) fn read(
     sql: &SqlStorage,
     who: &Participant,
     task_id: &str,
     number: &str,
     now: i64,
+    oversight: bool,
 ) -> R<Value> {
     let number = submission_no(number)?;
     let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
@@ -229,7 +232,7 @@ pub(super) fn read(
         attached_by: row["attached_by"].as_str().unwrap_or_default(),
         controller: row["controller_id"].as_str().unwrap_or_default(),
         reads_submission,
-        oversight: false,
+        oversight,
     };
     if !reads_log(&who.caller, &facts) {
         return Err(not_found());

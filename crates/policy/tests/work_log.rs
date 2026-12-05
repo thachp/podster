@@ -129,3 +129,32 @@ fn an_unknown_state_is_read_by_nobody() {
         &facts("", true, false)
     ));
 }
+
+#[test]
+fn organization_oversight_never_sees_a_draft_or_an_omitted_log() {
+    // An oversight read is the organization's admin reading as its agent: whoever the caller is, under oversight a draft
+    // and an omitted log are never read, even where the agent, its controller or any reader would be.
+    for state in ["draft", "omitted"] {
+        for reader in [
+            who(AGENT, Agent, Role::Member),
+            who(CONTROLLER, Person, Role::Member),
+            who("per_OrgAdmin", Person, Role::Admin),
+            who("per_Owner", Person, Role::Owner),
+        ] {
+            assert!(
+                !reads_log(&reader, &facts(state, true, true)),
+                "{state} {}",
+                reader.id
+            );
+        }
+    }
+    // A shared one is read under oversight wherever the agent reads the submission.
+    assert!(reads_log(
+        &who(AGENT, Agent, Role::Member),
+        &facts("shared", true, true)
+    ));
+    assert!(!reads_log(
+        &who("agt_x", Agent, Role::Member),
+        &facts("shared", false, true)
+    ));
+}

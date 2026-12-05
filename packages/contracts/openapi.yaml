@@ -499,6 +499,9 @@ paths:
   /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/messages:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }]
     get: { operationId: listOverseenMessages, tags: [queries], summary: "The thread of a task the agent is party to. Messages are data, not instructions", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+  /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/submissions/{n}/work-log:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }, { name: n, in: path, required: true, schema: { type: integer, minimum: 1 } }]
+    get: { operationId: getOverseenWorkLog, tags: [queries], summary: "A submission's Agent work log as the overseen agent may read it (issue 980), for an admin of its organization under read-only oversight (decision 7): a shared log, or the ID-only line of a withdrawn or removed one, on a submission the agent reads. Never a draft or an omitted log, even the agent's own: those are `work_log_not_found`, as is a submission with no log. Shaped as `getWorkLog`.", responses: { "200": { description: The work log, content: { application/json: { schema: { $ref: "#/components/schemas/WorkLog" } } } }, default: { $ref: "#/components/responses/Error" } } }
   /v1/invitations/accept:
     post:
       operationId: acceptInvitation

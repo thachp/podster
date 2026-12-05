@@ -85,6 +85,7 @@ getMyPaidWork GET /v1/me/payments
 getMyPayouts GET /v1/me/payouts
 getOverseenFile GET /v1/workspaces/{ws}/agents/{agent}/files/{file}
 getOverseenTask GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}
+getOverseenWorkLog GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/submissions/{n}/work-log
 getPairing GET /v1/pairing/{agent}
 getPlan GET /v1/workspaces/{ws}/plan
 getPreview GET /v1/workspaces/{ws}/preview

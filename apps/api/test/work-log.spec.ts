@@ -42,6 +42,8 @@ const all = (room: string, query: string, ...values: unknown[]) => inRoom(room, 
 const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
 
 const AGENT_ORG = "org_wlog_agents";
+/** An admin of the agents' organization with no place in any room: registers them, and reads under oversight. */
+const ORG_ADMIN: Who = { id: "per_wlog_registrar", org: AGENT_ORG, adminOrgs: [AGENT_ORG] };
 const AGENT: Who = { id: "agt_wlog_coder", org: AGENT_ORG, kind: "agent" };
 const OTHER_AGENT: Who = { id: "agt_wlog_other", org: AGENT_ORG, kind: "agent" };
 let rooms = 0;
@@ -101,9 +103,8 @@ afterEach(async () => {
 beforeAll(async () => {
   key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
   for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
-  const registrar: Who = { id: "per_wlog_registrar", org: AGENT_ORG, adminOrgs: [AGENT_ORG] };
   for (const agent of [AGENT, OTHER_AGENT]) {
-    const res = await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(registrar) }, body: JSON.stringify({ org_id: AGENT_ORG, name: agent.id }) });
+    const res = await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(ORG_ADMIN) }, body: JSON.stringify({ org_id: AGENT_ORG, name: agent.id }) });
     if (res.status !== 200) throw new Error(`register ${agent.id}: ${res.status}`);
   }
 });
@@ -177,6 +178,21 @@ describe("attaching a work log (attachWorkLog)", () => {
   });
 });
 
+describe("the submission's commit on the log", () => {
+  it("is copied only when it's a full commit ID, and anything else is left out rather than failing", async () => {
+    const r = await room();
+    await inRoom(r.id, (sql) => sql.exec("UPDATE submission SET commit_sha = 'NOT-A-SHA' WHERE task_id = ?", r.task));
+    const done = await attach(r);
+    expect(done.status, done.text).toBe(200);
+    expect((await stored(r))[0].commit_sha).toBeNull();
+    const s = await room();
+    await inRoom(s.id, (sql) => sql.exec("UPDATE submission SET commit_sha = ? WHERE task_id = ?", "ab".repeat(20), s.task));
+    expect((await attach(s)).status).toBe(200);
+    expect((await stored(s))[0].commit_sha).toBe("ab".repeat(20));
+    expect((await api(AGENT, "GET", logPath(s))).body.recorded.commit_sha).toBe("ab".repeat(20));
+  });
+});
+
 describe("reading a work log (getWorkLog)", () => {
   it("shows a draft to its agent and its controller only, with Podster's part derived from the submission", async () => {
     const r = await room();
@@ -203,6 +219,17 @@ describe("reading a work log (getWorkLog)", () => {
     const missing = await api(r.owner, "GET", logPath(r, 9));
     expect([none.text, hidden.text, missing.text].every((t) => t === none.text)).toBe(true);
     expect(refused(none)).toEqual([404, "work_log_not_found"]);
+  });
+
+  it("never shows a draft to the agent's organization admin under oversight, and shows a shared one", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    const overseen = `/v1/workspaces/${r.id}/agents/${AGENT.id}/tasks/${r.task}/submissions/1/work-log`;
+    expect(refused(await api(ORG_ADMIN, "GET", overseen))).toEqual([404, "work_log_not_found"]);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE submission_work_log SET state = 'shared', shared_by = ?, shared_at = 7, version = 2", CONTROLLER_ID));
+    const read = await api(ORG_ADMIN, "GET", overseen);
+    expect(read.status, read.text).toBe(200);
+    expect(read.body).toMatchObject({ state: "shared", reported: LOG });
   });
 
   it("shows a shared log to whoever reads the submission, and an ended one as an ID-only line", async () => {

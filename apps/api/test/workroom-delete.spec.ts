@@ -299,11 +299,11 @@ describe("a deleted workroom", () => {
   const RELEASE_BRANCH_TABLES = ["release_branch_move", "release_branches", "release_promotion", "release_candidate", "release_branch_setup"];
   // A task's payment record (issue 846), which names the kept task: erased before it. And its funding row (step 97), which
   // names the record: erased before that, as are its review and transfer rows (step 98) and its refund, earlier-attempt and acceptance rows (step 99).
-  // And its review cause, resumes and refund watch (step 100).
-  const PAYMENT_TABLES = ["task_payment", "task_payment_funding", "task_payment_review", "task_payment_transfer", "task_payment_refund", "task_payment_refund_earlier", "task_payment_acceptance", "task_payment_review_cause", "task_payment_resume", "task_payment_refund_watch"];
+  // And its review cause, resumes and refund watch (step 100), and an operator's close (step 102).
+  const PAYMENT_TABLES = ["task_payment", "task_payment_funding", "task_payment_review", "task_payment_transfer", "task_payment_refund", "task_payment_refund_earlier", "task_payment_acceptance", "task_payment_review_cause", "task_payment_resume", "task_payment_refund_watch", "task_payment_close"];
   // The room's Ship switch (issue 891, step 91), which names who last changed it.
   const SHIP_TABLES = ["ship_setting"];
-  // The room's managed services (issue 892, step 101): binding names and who added them. Each database's record is kept.
+  // The room's managed services (issue 892, step 103): binding names and who added them. Each database's record is kept.
   const SERVICE_TABLES = ["app_service", "app_service_state", "app_service_change"];
   // The room's Ideas (IDEAS.md, section 10; step 93): a link naming the kept task, a file, a status change, a block and the
   // switch, one row each. Two ideas, one a duplicate of the other, so the erasure must clear an idea that names another.
@@ -358,6 +358,7 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO task_payment_review_cause (payment_id, cause, set_at) VALUES (?, 'payment_failed_after_funding', 3)", `pay_${"de".repeat(16)}`);
       sql.exec("INSERT INTO task_payment_resume (payment_id, seq, operator_id, reason, ended_review, at) VALUES (?, 1, ?, 'reviewed', 'funded_thirty_days', 3)", `pay_${"de".repeat(16)}`, ADMIN.id);
       sql.exec("INSERT INTO task_payment_refund_watch (payment_id, refunded_at, watch_until) VALUES (?, 3, 4)", `pay_${"de".repeat(16)}`);
+      sql.exec("INSERT INTO task_payment_close (payment_id, operator_id, reason, ended_review, finding, transfer, closed_at) VALUES (?, ?, 'reviewed', 'refunded_outside_podster', 'charge_refunded', 'made', 6)", `pay_${"de".repeat(16)}`, ADMIN.id);
       sql.exec("INSERT INTO idea_settings (singleton, enabled, monthly_limit, changed_by, changed_at) VALUES (1, 1, 3, ?, 1)", OWNER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, task_id, version, created_at, updated_at) VALUES ('idea_del_1', 1, 'SECRET idea', 'SECRET description', 'accepted', ?, 'tsk_del_kept', 2, 1, 1)", MEMBER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, duplicate_of_idea, version, created_at, updated_at) VALUES ('idea_del_2', 2, 'SECRET again', 'SECRET', 'duplicate', ?, 'idea_del_1', 2, 1, 1)", MEMBER.id);

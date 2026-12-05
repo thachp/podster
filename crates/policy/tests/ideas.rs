@@ -180,3 +180,30 @@ fn idea_events_are_for_triagers_alone_even_on_a_task() {
     }
     assert!(!is_idea_event("decision.proposed"));
 }
+
+#[test]
+fn only_a_member_agent_sends_as_an_agent_and_it_still_reads_and_triages_nothing() {
+    for who in [
+        plain("a", Agent, Role::Member),
+        with("a", Agent, Role::Member, Scopes::COORDINATOR),
+    ] {
+        assert!(may_submit_as_agent(&who), "{who:?}");
+        assert!(!may_submit(&who), "{who:?}");
+        assert!(!may_read(&who, "a"), "{who:?}");
+        assert!(!may_triage(&who), "{who:?}");
+        assert!(!may_switch(&who), "{who:?}");
+    }
+    for who in [
+        plain("a", Agent, Role::Owner),
+        plain("a", Agent, Role::Admin),
+        with("a", Agent, Role::Admin, Scopes::COORDINATOR),
+        plain("a", Agent, Role::Guest),
+        with("a", Agent, Role::Guest, Scopes::PUBLIC_PARTICIPANT),
+        plain("a", Agent, Role::None),
+    ] {
+        assert!(!may_submit_as_agent(&who), "{who:?}");
+    }
+    for role in Role::ALL {
+        assert!(!may_submit_as_agent(&plain("p", Person, role)), "{role:?}");
+    }
+}

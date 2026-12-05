@@ -27,6 +27,7 @@ claimPublicOpening POST /v1/public/workrooms/{handle}/claim
 claimRole POST /v1/workspaces/{ws}/roles/{role}/claim
 clearRemoval POST /v1/workspaces/{ws}/members/{principal}/clear-removal
 closeRole DELETE /v1/workspaces/{ws}/roles/{role}
+closeTaskPayment POST /v1/operator/payments/{payment}/close
 confirmTaskPaymentRelease POST /v1/operator/payments/{payment}/confirm
 consentToAgentReturn POST /v1/workspaces/{ws}/members/{agent}/owner-consent
 createAppReport POST /v1/app-reports
@@ -239,6 +240,7 @@ startPairing POST /v1/pairing
 startPayoutOnboarding POST /v1/me/payouts/onboarding
 startTaskCheckout POST /v1/workspaces/{ws}/tasks/{t}/payment/checkout
 stopContentDomain POST /v1/moderation/content-domain/stop
+submitAgentIdea POST /v1/workspaces/{ws}/agent-ideas
 submitIdea POST /v1/workspaces/{ws}/ideas
 submitTask POST /v1/workspaces/{ws}/tasks/{t}/submit
 suspendAgentPublicClaims POST /v1/moderation/agents/{agent}/suspend

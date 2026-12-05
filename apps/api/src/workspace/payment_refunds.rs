@@ -541,6 +541,52 @@ pub(super) fn operator_refund(
     start_refund(sql, row, cause, operator, attempt, now)
 }
 
+/// Slice P8b: an operator's refund of a `transfer_failed` record, by P7's rules, as
+/// `podster_core::payment_close::decide_failed_transfer_refund` decides from the room's rows. Answers the attempt to make.
+/// The caller lists Stripe's transfers for the record between this check and [`start_failed_transfer_refund`].
+pub(super) fn decide_failed_transfer(
+    sql: &SqlStorage,
+    row: &Value,
+    operator: &str,
+    version: i64,
+    now: i64,
+) -> R<i64> {
+    let id = text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
+    let task = load_task(sql, row["task_id"].as_str().unwrap_or_default())?
+        .ok_or_else(ApiError::not_found)?;
+    let facts = RefundFacts {
+        status: status_of(row)?,
+        version: int(&row["version"]),
+        expected_version: version,
+        payer: row["payer_person_id"].as_str().unwrap_or_default(),
+        caller: operator,
+        operator: true,
+        task_status: task.status,
+        ever_accepted: ever_accepted(sql, &id)?,
+        review_reason: row["review_reason"].as_str(),
+        dispute_open: dispute_open(row),
+        release_confirmed: row["release_confirmed_at"].is_i64(),
+        transfer: transfer_of(sql, &id)?,
+        refund: refund_of(sql, &id)?,
+    };
+    let last_called = super::payment_operator::last_called(sql, &id)?;
+    podster_core::payment_close::decide_failed_transfer_refund(&facts, last_called, now)
+        .map_err(refused)
+}
+
+/// Starts the refund [`decide_failed_transfer`] allows, the rows checked again, in the caller's transaction. The call is
+/// [`Workspace::refund_calls`]'s, after it, as any refund's is.
+pub(super) fn start_failed_transfer_refund(
+    sql: &SqlStorage,
+    row: &Value,
+    operator: &str,
+    version: i64,
+    now: i64,
+) -> R<()> {
+    let attempt = decide_failed_transfer(sql, row, operator, version, now)?;
+    start_refund(sql, row, RefundCause::Operator, operator, attempt, now)
+}
+
 /// Commits a refund call before it's made: the attempt's first call, and its next try should this one never answer.
 /// Answers whether to call, having sent the record to review, or let the attempt go, when not.
 fn begin_call(sql: &SqlStorage, payment: &str, attempt: i64, now: i64) -> R<CallMove> {

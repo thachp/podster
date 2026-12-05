@@ -58,6 +58,8 @@ export const EVENT_LABELS = {
   // Stripe says was won or lost. IDs only.
   "payment.resumed": "took a task's payment back from operator review",
   "payment.dispute_closed": "recorded that a dispute on a task's payment closed",
+  // Slice P8b: an operator closed a payment held in review, recording how its payer got the money back.
+  "payment.closed": "closed a task's payment held in operator review",
 
   // Files.
   "object.upload_created": "started uploading a file",

@@ -52,6 +52,16 @@ describe("Ideas, for someone who triages", () => {
     expect(screen.getByRole("button", { name: "Send an idea" })).toBeInTheDocument();
   });
 
+  it("labels an agent's idea as an agent's, through MCP (issue 952)", async () => {
+    room = { ...room, members: [...(room.members as object[]), { principal_id: "agt_coder", kind: "agent", org_id: "org_a", role: "member" }] };
+    replies.set("/api/agents", { ok: true, data: { agents: [{ id: "agt_coder", name: "Coding Agent" }] } });
+    replies.set(`${BASE}/settings`, settings());
+    replies.set(`${BASE}?view=inbox&limit=100`, list([summary(4, { submitter_id: "agt_coder", submitter_kind: "agent" })]));
+    await show();
+    const rows = within(screen.getByRole("list", { name: "Ideas" })).getAllByRole("link");
+    expect(rows[0]).toHaveTextContent("Coding Agent · agent, through MCP · sent 2026-11-04");
+  });
+
   it("reads the archived ones only when asked, and lists who's blocked with Unblock", async () => {
     replies.set(`${BASE}/settings`, settings({ blocks: [{ person_id: "per_Rosa", blocked_by: "per_Owner", blocked_at: 1 }] }));
     replies.set(`${BASE}?view=archived&limit=100`, list([summary(3, { status: "rejected", archived_at: 5 })]));

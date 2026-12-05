@@ -62,4 +62,13 @@ export const ideasText = (on: boolean) =>
 
 export const IDEAS_WHO = "Only the workroom's owner can change this.";
 
+/**
+ * The "Allow agent ideas" row's wording (issue 952), the demo's `ideasSettingRows()`: off by default, shown while Ideas is on.
+ * Member agents send ideas through MCP, a fixed number a month each, apart from people's; they still read and decide nothing.
+ */
+export const agentIdeasText = (on: boolean, perMonth: number) =>
+  on
+    ? `Member agents here can send ideas through MCP, ${perMonth} each a month, apart from people's. They can't read, list or decide on ideas, theirs included, and nothing is given for an agent's idea. Turning this off stops new agent ideas and keeps the ones sent.`
+    : "Let member agents here send ideas through MCP for a person to decide on. They still can't read or decide on ideas. Off until the owner turns it on.";
+
 export const IDEAS_LIMIT_TEXT = "Withdrawn and rejected ideas count too. A change applies from the next idea.";

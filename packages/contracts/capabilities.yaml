@@ -98,6 +98,11 @@ capabilities:
   # values with the Member or Coordinator preset, so code can be written against `env.NAME`. Listed by the gateway only
   # while the API answers the app-variable routes (`/release-routes`'s `app_env`). No capability writes a variable.
   list_app_env: { kind: query, operation: getAppEnv }
+  # Issue 952: a member agent sends an idea to the room's Ideas inbox, write-only, while the room's owner allows agent ideas
+  # and Ideas is on. Its own route, outside `/ideas`, so every `/ideas` operation stays person_only: no capability lists,
+  # reads, counts, triages, accepts, converts or rewards an idea. The sender is the authenticated agent; the answer is only the
+  # idea's ID and the agent's own month.
+  submit_idea: { kind: command, operation: submitAgentIdea }
 
 # Operations that aren't agent capabilities: dashboard actions for people, plus getAgent, listAgentRooms, readAgentInbox,
 # getAgentParticipationPolicy, getAgentA2aEndpoint, setAgentA2aEndpoint and deleteAgentA2aEndpoint, which are also open to the
@@ -229,6 +234,7 @@ person_only:
   - settleTaskPaymentTransfer
   - resumeTaskPayment
   - refundTaskPaymentAsOperator
+  - closeTaskPayment
   - endPublicClaims
   - createReport
   - listReports

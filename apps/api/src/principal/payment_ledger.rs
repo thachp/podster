@@ -10,12 +10,17 @@
 //!   close it on a refund or a payout. A close that never arrives leaves the reservation counting, which fails closed.
 //!   **Reopened** (slice P8) when a refund read as succeeded later reads as failed: the money is Podster's again, so it
 //!   counts again, whatever the limits say now.
+//! - **In the order the room made them** (slice P8b): each reserve, close and reopen carries the record's next number from
+//!   its room, and one is applied only if no later one for the record was (`podster_core::payment_close::ledger_applies`).
+//!   A close the room sent before a reopen, that reaches the ledger after it, is answered as overtaken and changes nothing,
+//!   so overlapping passes of the room's owed calls never leave the reservation closed while Podster holds the money.
 //! - **Where the money is** (slice P8): the rooms holding a reservation open, or closed in the last 90 days, are the rooms
 //!   the operators' queue asks, and a record's own row names its room for an operator's action from outside it. That's
 //!   routing only: each room decides from its own record what's on the queue and what an operator may do.
 //! - **IDs, amounts in cents and times only.** It's an authority for the limits alone, never for who pays or is paid, which
 //!   the room decides from its own record.
 use super::*;
+use podster_core::payment_close::{ledger_applies, LedgerOp};
 
 /// The ledger's object, by name. Not a person's or an agent's ID, so no other route reaches it.
 pub(crate) const LEDGER: &str = "paid_tasks_ledger";
@@ -40,7 +45,46 @@ CREATE TABLE IF NOT EXISTS payment_ledger (payment_id TEXT PRIMARY KEY CHECK (le
   reserved_at INTEGER NOT NULL, closed_at INTEGER) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS payment_ledger_payer ON payment_ledger (payer_person_id, reserved_at);
 CREATE INDEX IF NOT EXISTS payment_ledger_payee ON payment_ledger (payee_person_id) WHERE open = 1;
+CREATE TABLE IF NOT EXISTS payment_ledger_seq (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
+  seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq >= 1)) WITHOUT ROWID;
 ";
+
+/// The call's own number, if it carries one. Anything there that isn't a whole number from 1 is refused.
+fn seq_of(body: &Value) -> R<Option<i64>> {
+    match &body["seq"] {
+        Value::Null => Ok(None),
+        seq => seq
+            .as_i64()
+            .filter(|n| *n >= 1)
+            .map(Some)
+            .ok_or_else(ApiError::invalid_argument),
+    }
+}
+
+/// Whether the call applies in the record's order (slice P8b): no later call for the record was applied.
+fn in_order(sql: &SqlStorage, payment: &str, op: LedgerOp, seq: Option<i64>) -> R<bool> {
+    let stored = rows(
+        sql,
+        "SELECT seq FROM payment_ledger_seq WHERE payment_id = ?",
+        vec![payment.into()],
+    )?
+    .first()
+    .and_then(|r| r["seq"].as_i64());
+    Ok(ledger_applies(op, stored, seq))
+}
+
+/// Keeps the number of a call that applied, as the record's latest.
+fn applied(sql: &SqlStorage, payment: &str, seq: Option<i64>) -> R<()> {
+    if let Some(seq) = seq {
+        exec(
+            sql,
+            "INSERT INTO payment_ledger_seq (payment_id, seq) VALUES (?, ?)
+               ON CONFLICT (payment_id) DO UPDATE SET seq = max(seq, excluded.seq)",
+            vec![payment.into(), seq.into()],
+        )?;
+    }
+    Ok(())
+}
 
 pub(super) fn handles(path: &str) -> bool {
     matches!(path, RESERVE | CLOSE | REOPEN | ROOMS | FIND)
@@ -64,6 +108,11 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         .as_i64()
         .filter(|a| *a > 0)
         .ok_or_else(ApiError::invalid_argument)?;
+    let seq = seq_of(body)?;
+    // A reserve overtaken by a later call for the record is refused, which fails closed.
+    if !in_order(sql, payment, LedgerOp::Reserve, seq)? {
+        return Ok(json!({ "reserved": false }));
+    }
     let held = rows(
         sql,
         "SELECT payer_person_id, payee_person_id, amount_minor, open, reserved_at FROM payment_ledger WHERE payment_id = ?",
@@ -77,6 +126,7 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
             && int(&h["amount_minor"]) == amount
     });
     if same {
+        applied(sql, payment, seq)?;
         return Ok(json!({ "reserved": true }));
     }
     let count = |query: &str, bindings: Vec<worker::SqlStorageValue>| -> R<i64> {
@@ -120,13 +170,20 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
             reserved_at.into(),
         ],
     )?;
+    applied(sql, payment, seq)?;
     Ok(json!({ "reserved": true }))
 }
 
-/// Closes the record's reservation, if it holds one. Closing twice is closing once.
+/// Closes the record's reservation, if it holds one. Closing twice is closing once. A close overtaken by a later call for
+/// the record changes nothing and says so (`overtaken`): the room has nothing more to send for it.
 pub(super) fn close(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     exec(sql, SCHEMA, vec![])?;
     let payment = field(body, "payment_id")?;
+    let seq = seq_of(body)?;
+    if !in_order(sql, payment, LedgerOp::Close, seq)? {
+        return Ok(json!({ "closed": false, "overtaken": true }));
+    }
+    applied(sql, payment, seq)?;
     exec(
         sql,
         "UPDATE payment_ledger SET open = 0, closed_at = ? WHERE payment_id = ? AND open = 1",
@@ -140,6 +197,11 @@ pub(super) fn close(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
 pub(super) fn reopen(sql: &SqlStorage, body: &Value) -> R<Value> {
     exec(sql, SCHEMA, vec![])?;
     let payment = field(body, "payment_id")?;
+    let seq = seq_of(body)?;
+    if !in_order(sql, payment, LedgerOp::Reopen, seq)? {
+        return Ok(json!({ "reopened": false, "overtaken": true }));
+    }
+    applied(sql, payment, seq)?;
     exec(
         sql,
         "UPDATE payment_ledger SET open = 1, closed_at = NULL WHERE payment_id = ?",

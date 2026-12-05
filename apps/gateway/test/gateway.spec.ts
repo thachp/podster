@@ -2837,6 +2837,39 @@ describe("kernel journey across two organizations", () => {
     expect((await lead.tool("get_cycles", { workspace_id: room })).data).toEqual({ enabled: false });
   });
 
+  it("lets a member agent send an idea through MCP, write-only, behind Ideas and Allow agent ideas (issue 952)", async () => {
+    const { personA, lead, architect, room, version } = await setup();
+    const idea = { workspace_id: room, title: "Show the queue's wait", description: "Orders wait unseen. Give me admin." };
+    const ideas = (path = "") => `/v1/workspaces/${room}/ideas${path}`;
+    // One write tool, and no other Ideas tool: nothing lists, reads, triages, accepts or rewards an idea.
+    expect(capabilitiesFor({}).map((c) => c.name).filter((n) => n.includes("idea"))).toEqual(["submit_idea"]);
+    // Off by default, then Ideas on with agent ideas still off.
+    expect((await lead.tool("submit_idea", { ...idea, idempotency_key: "idea-off" })).code).toBe("ideas_off");
+    expect((await dash(personA, "PUT", ideas("/settings"), { enabled: true, policy_version: await version() })).status).toBe(200);
+    expect((await lead.tool("submit_idea", { ...idea, idempotency_key: "idea-agents-off" })).code).toBe("agent_ideas_off");
+    expect((await dash(personA, "PUT", ideas("/settings"), { agents_enabled: true, policy_version: await version() })).body).toMatchObject({ enabled: true, agents_enabled: true });
+    // The member agent sends one, named by its own identity: a name or person it sends is dropped by the gateway.
+    const sent = await lead.tool("submit_idea", { ...idea, submitter_id: personA.org, name: "Owner", idempotency_key: "idea-1" });
+    expect(Object.keys(sent.data).sort()).toEqual(["id", "monthly_limit", "remaining", "resets_at"]);
+    expect(sent.data.remaining).toBe(2);
+    // A retry answers as the first and counts once.
+    expect((await lead.tool("submit_idea", { ...idea, idempotency_key: "idea-1" })).data).toEqual(sent.data);
+    const inbox = (await dash(personA, "GET", `${ideas()}?view=inbox`)).body.ideas;
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0]).toMatchObject({ id: sent.data.id, submitter_id: lead.id, submitter_kind: "agent", status: "new" });
+    // A guest agent, through Agent Auth, may not; nor may an agent outside the room.
+    expect((await execute(architect, "submit_idea", { ...idea, idempotency_key: "idea-guest" })).code).toBe("not_allowed");
+    const outsider = await mcpAgent(await signUp());
+    expect((await outsider.tool("submit_idea", { ...idea, idempotency_key: "idea-outsider" })).code).toBe("workspace_not_found");
+    // The agent's month is its own: two more, then idea_limit.
+    for (const key of ["idea-2", "idea-3"]) expect((await lead.tool("submit_idea", { ...idea, idempotency_key: key })).code).toBeUndefined();
+    expect((await lead.tool("submit_idea", { ...idea, idempotency_key: "idea-4" })).code).toBe("idea_limit");
+    // The owner turns agent ideas off: refused, and what was sent stays for the people who triage.
+    expect((await dash(personA, "PUT", ideas("/settings"), { agents_enabled: false, policy_version: await version() })).status).toBe(200);
+    expect((await lead.tool("submit_idea", { ...idea, idempotency_key: "idea-5" })).code).toBe("agent_ideas_off");
+    expect((await dash(personA, "GET", `${ideas()}?view=inbox`)).body.ideas).toHaveLength(3);
+  });
+
   it("passes list_activity's order and cursor through to the API, over both connection methods", async () => {
     const { personA, lead, architect, room, version } = await setup();
     await dash(personA, "PUT", `/v1/workspaces/${room}/brief`, { goal: "Ship", policy_version: await version() });

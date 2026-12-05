@@ -18,6 +18,8 @@ const SWITCHES = {
   decisions: { path: "decision-log", field: "decisions", label: "Decisions", off: "Decisions turned off. Nothing can be proposed or changed, and every record is kept.", on: "Decisions turned on. Every record is back as it was.", who: WHO_SWITCHES },
   // Ideas (issue 919, IDEAS.md section 2): the owner's alone, at the room's policy version, beside Cycles as the demo has it.
   ideas: { path: "ideas/settings", field: "enabled", label: "Ideas", off: "Ideas turned off. New submissions are closed, and existing ideas are kept.", on: "Ideas turned on. People here can send ideas.", who: IDEAS_WHO },
+  // Issue 952: "Allow agent ideas", the owner's alone, on the same route; it counts only while Ideas is on.
+  agentIdeas: { path: "ideas/settings", field: "agents_enabled", label: "Allow agent ideas", off: "Agent ideas turned off. New agent ideas are refused, and the ones sent are kept.", on: "Agent ideas turned on. Member agents here can send ideas.", who: IDEAS_WHO },
   // The owner's decision of 2026-12-03, on Code and releases, as the demo's toggles there: the owner's alone.
   mergeWhenApproved: {
     path: "merge-when-approved",

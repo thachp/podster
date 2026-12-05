@@ -234,8 +234,8 @@ describe("Features (issue 958)", () => {
     state.ideas = ideasOn;
     await show();
     const features = screen.getByRole("region", { name: "Features" });
-    expect(within(features).getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual(["Cycles", "Ideas", "Decisions", "Ship"]);
-    for (const name of ["Cycles", "Ideas", "Decisions", "Ship"]) expect(screen.getAllByRole("switch", { name })).toHaveLength(1);
+    expect(within(features).getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual(["Cycles", "Ideas", "Allow agent ideas", "Decisions", "Ship"]);
+    for (const name of ["Cycles", "Ideas", "Allow agent ideas", "Decisions", "Ship"]) expect(screen.getAllByRole("switch", { name })).toHaveLength(1);
     expect(screen.queryByRole("region", { name: "Planning" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Shipping" })).toBeNull();
     expect(toast()).toHaveAttribute("aria-live", "polite");
@@ -543,6 +543,28 @@ describe("Features' Ship switch (issue 891, ruling 23)", () => {
 
 describe("General's Ideas rows (issue 919)", () => {
   const ideas = (over: Record<string, unknown> = {}, can: Record<string, boolean> = {}) => ({ ok: true, data: { enabled: false, monthly_limit: 3, sent_this_month: 0, remaining: 3, resets_at: 0, blocked: false, policy_version: 3, blocks: [], ...over, can: { submit: false, triage: true, switch: true, block: true, ...can } } });
+
+  it("shows the owner's Allow agent ideas switch while Ideas is on, off by default, between Ideas and the limit (issue 952)", async () => {
+    state.ideas = ideas({ enabled: true, agent_monthly_limit: 3 });
+    await show();
+    const agentRow = row("Allow agent ideas");
+    expect(within(agentRow).getByRole("switch", { name: "Allow agent ideas" })).toHaveAttribute("aria-checked", "false");
+    expect(agentRow).toHaveTextContent("Let member agents here send ideas through MCP for a person to decide on.");
+    const labels = [...document.querySelectorAll('[data-slot="compact-row"] h2')].map((heading) => heading.textContent);
+    expect(labels.indexOf("Allow agent ideas")).toBe(labels.indexOf("Ideas") + 1);
+    expect(labels.indexOf("Ideas per person each month")).toBe(labels.indexOf("Allow agent ideas") + 1);
+  });
+
+  it("says what agents may do once the owner allows agent ideas, and hides the row while Ideas is off", async () => {
+    state.ideas = ideas({ enabled: true, agents_enabled: true, agent_monthly_limit: 3 });
+    const { unmount } = await show();
+    expect(within(row("Allow agent ideas")).getByRole("switch", { name: "Allow agent ideas" })).toHaveAttribute("aria-checked", "true");
+    expect(row("Allow agent ideas")).toHaveTextContent("3 each a month, apart from people's");
+    unmount();
+    state.ideas = ideas({ enabled: false, agents_enabled: true });
+    await show();
+    expect(screen.queryByRole("region", { name: "Allow agent ideas" })).toBeNull();
+  });
 
   it("gives the owner the Ideas switch beside Cycles, off by default, with no monthly limit while it's off", async () => {
     state.ideas = ideas();

@@ -194,8 +194,20 @@ fn erasing_works_once_in_any_state_and_withdraws_a_new_idea() {
 
 #[test]
 fn a_triager_never_triages_their_own_idea() {
-    assert_eq!(check_not_own("per_a", "per_a"), Err(IdeaError::SelfTriage));
-    assert!(check_not_own("per_a", "per_b").is_ok());
+    for archiving in [false, true] {
+        assert_eq!(
+            check_not_own("per_a", None, "per_a", archiving),
+            Err(IdeaError::SelfTriage)
+        );
+        assert!(check_not_own("per_a", None, "per_b", archiving).is_ok());
+        assert!(check_not_own("agt_a", Some("per_c"), "per_b", archiving).is_ok());
+    }
+    // Issue 952: nor one the triager's own agent sent, except to archive or restore it (PR 973's review).
+    assert_eq!(
+        check_not_own("agt_a", Some("per_b"), "per_b", false),
+        Err(IdeaError::SelfTriage)
+    );
+    assert!(check_not_own("agt_a", Some("per_b"), "per_b", true).is_ok());
     assert!(IdeaMove::Accept.is_triage() && IdeaMove::Reopen.is_triage());
     assert!(!IdeaMove::Withdraw.is_triage());
 }
@@ -307,4 +319,95 @@ fn an_idea_carries_at_most_three_files_of_100_mb_together() {
         check_attachment(0, u64::MAX, 1),
         Err(IdeaError::AttachmentsFull)
     );
+}
+
+fn agent_facts() -> AgentSubmitFacts {
+    AgentSubmitFacts {
+        on: true,
+        agents_on: true,
+        sent_this_month: 0,
+        agents_last_hour: 0,
+        agents_new: 0,
+        room_last_hour: 0,
+        room_new: 0,
+        room_total: 0,
+        now: DEC_4,
+    }
+}
+
+#[test]
+fn an_agent_sends_only_while_ideas_and_the_agent_switch_are_both_on() {
+    assert_eq!(check_agent_submit(&agent_facts()), Ok(()));
+    let off = AgentSubmitFacts {
+        on: false,
+        ..agent_facts()
+    };
+    assert_eq!(check_agent_submit(&off), Err(IdeaError::Off));
+    // Ideas off wins over the agent switch: the agent switch counts only while Ideas is on.
+    let both_off = AgentSubmitFacts {
+        on: false,
+        agents_on: false,
+        ..agent_facts()
+    };
+    assert_eq!(check_agent_submit(&both_off), Err(IdeaError::Off));
+    let agents_off = AgentSubmitFacts {
+        agents_on: false,
+        ..agent_facts()
+    };
+    assert_eq!(check_agent_submit(&agents_off), Err(IdeaError::AgentsOff));
+}
+
+#[test]
+fn an_agents_month_is_its_own_fixed_allowance() {
+    let at = |sent| AgentSubmitFacts {
+        sent_this_month: sent,
+        ..agent_facts()
+    };
+    assert_eq!(check_agent_submit(&at(AGENT_MONTHLY_LIMIT - 1)), Ok(()));
+    assert_eq!(
+        check_agent_submit(&at(AGENT_MONTHLY_LIMIT)),
+        Err(IdeaError::Limit { resets_at: JAN_1 })
+    );
+    assert_eq!(agent_remaining(0), AGENT_MONTHLY_LIMIT);
+    assert_eq!(agent_remaining(AGENT_MONTHLY_LIMIT + 4), 0);
+}
+
+#[test]
+fn agents_take_a_smaller_share_of_what_the_room_takes() {
+    const _: () = assert!(AGENT_ROOM_HOURLY < ROOM_HOURLY && AGENT_MAX_NEW < MAX_NEW);
+    for full in [
+        AgentSubmitFacts {
+            agents_last_hour: AGENT_ROOM_HOURLY,
+            ..agent_facts()
+        },
+        AgentSubmitFacts {
+            agents_new: AGENT_MAX_NEW,
+            ..agent_facts()
+        },
+        AgentSubmitFacts {
+            room_last_hour: ROOM_HOURLY,
+            ..agent_facts()
+        },
+        AgentSubmitFacts {
+            room_new: MAX_NEW,
+            ..agent_facts()
+        },
+        AgentSubmitFacts {
+            room_total: MAX_IDEAS,
+            ..agent_facts()
+        },
+    ] {
+        assert_eq!(check_agent_submit(&full), Err(IdeaError::Full));
+    }
+}
+
+#[test]
+fn only_a_persons_idea_may_carry_a_reward() {
+    assert!(reward_eligible(false));
+}
+
+#[test]
+fn an_agents_idea_is_never_eligible_for_a_reward() {
+    // Pinned (issue 952; rulings 44 and 51): the rewards slices rely on this being false for every agent idea.
+    assert!(!reward_eligible(true));
 }

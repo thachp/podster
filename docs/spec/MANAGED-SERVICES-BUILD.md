@@ -14,7 +14,7 @@ Each slice is its own PR, behind `APP_SERVICES` (exactly `true`; unset everywher
 
 | # | Slice | What it holds | Needs first |
 | --- | --- | --- | --- |
-| 1 | **State, policy, contracts, provisioning behind the switch** (this PR) | Routes to read, add, disconnect and reconnect; `crates/policy` and `crates/core` rules; room step 101; the deployment's ledger with the ceiling; one step of making a database, reached only from a test build, against a fake Cloudflare | Nothing outside the repository |
+| 1 | **State, policy, contracts, provisioning behind the switch** (this PR) | Routes to read, add, disconnect and reconnect; `crates/policy` and `crates/core` rules; room step 103; the deployment's ledger with the ceiling; one step of making a database, reached only from a test build, against a fake Cloudflare | Nothing outside the repository |
 | 2 | **Bind at upload and promote** | Call the make step from the preview upload (preview database) and from the approved release's upload write check (production database); write `d1` bindings from the room's rows; record `release_services`; `services_version` on `Release` and `approveRelease`, and `release_services_changed`; rule 3(b) widened exactly; the rollback rule | Slice 1; F-4 and spike S |
 | 3 | **Delete and lifecycle** | `deleteAppService` (typed binding name, refused `service_still_bound`), the operator's delete, the confirmed delete job (two not-found reads ten minutes apart), label retirement, room deletion owing deletion, the orphan reconcile for `podster-svc-` names, the ledger's place given back on a confirmed delete. **Before deleting anything, the job settles every record still `creating` whose create was sent, by a whole list read by its name (found: recorded made, then deleted as any), and gives the ledger back the place of every record whose create was never sent** | Slice 2; D1's undelete window re-read (item 7 of the design's checklist) |
 | 4 | **Storage cap and web** | The content Worker's `app_storage_full` from the reconcile's size read (deployed only by the owner through `scripts/deploy-content`); Ship · Infrastructure in `apps/web` per the demo, within the design's section 9 corrections; `list_app_services` for agents | Slice 3; spike S's size read |
@@ -22,7 +22,7 @@ Each slice is its own PR, behind `APP_SERVICES` (exactly `true`; unset everywher
 
 ## 3. Data, routes and contracts
 
-### Room state (step 101; renumbers if another room step merges first)
+### Room state (step 103)
 
 | Table | One row per | Holds |
 | --- | --- | --- |

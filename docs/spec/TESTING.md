@@ -184,6 +184,12 @@ Built and reviewed against the [lifecycle checklist](../security/lifecycle-check
 | **T6 web** | `apps/web` screens following T0 | T5, T0 |
 | **T7 staging acceptance** | Below, against staging; report under `docs/` | T6 |
 
+**T4 must** (from the review of the T1 contract and room step, PR #1003). The tables are `qa_report`, `qa_report_item`, `qa_report_evidence` and `qa_report_task`, not `test_report*`: a `test_` name in the API's source is a test-only table's.
+
+- **Erase** sets the report's notes, tool label and run link to null, sets every `qa_report_item.note` to null, deletes the report's `qa_report_evidence` rows (purging its files as the upload policy purges), and scrubs the report's text from every kept idempotency answer, in the erase's transaction. Its results, target, reporter and links to tasks stay.
+- **Empty criteria are stored as NULL**: a task whose acceptance criteria are absent or blank writes `criteria_text` NULL, with the empty text's SHA-256, never an empty string (the column refuses one).
+- **`createTask`'s `from_report`** checks that the caller may read the named report now, under its task's read rule, and that it is a report on the task `follow_up_of` names. Otherwise it answers `report_not_found`, and makes no task. Until T4 the room ignores the field and links nothing.
+
 **Acceptance checks** (from the issue, none run). The Hello World room's localization change, on one served preview build:
 
 | ID | Scenario | Required result |

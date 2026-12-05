@@ -191,6 +191,9 @@ pub struct BeforeTransfer<'a> {
     pub payee_ready: bool,
     /// Whether the account that read is the one locked on the record at funding.
     pub same_account: bool,
+    /// Whether Stripe says any of the charge was refunded, by anyone (slice P8): a refund made in Stripe's Dashboard
+    /// means the money a transfer would be made from may be gone.
+    pub charge_refunded: bool,
 }
 
 /// What the reads before a transfer allow.
@@ -205,7 +208,8 @@ pub enum TransferGate {
 }
 
 /// Whether the transfer may be made: only from a charge that succeeded for exactly the record's amount (ruling 43), to the
-/// payee locked at funding, approved and ready now on that same account (section 3.5, rule 6).
+/// payee locked at funding, approved and ready now on that same account (section 3.5, rule 6), and from a charge none of
+/// which was refunded (slice P8).
 pub fn gate_transfer(read: &BeforeTransfer<'_>) -> TransferGate {
     match read.intent {
         Some("requires_payment_method" | "canceled") => {
@@ -219,6 +223,9 @@ pub fn gate_transfer(read: &BeforeTransfer<'_>) -> TransferGate {
     }
     if !read.charge_known {
         return TransferGate::Hold;
+    }
+    if read.charge_refunded {
+        return TransferGate::Review(crate::payment_operator::REVIEW_REFUNDED_OUTSIDE);
     }
     if !read.payee_ready || !read.same_account {
         return TransferGate::Review(REVIEW_PAYEE_NOT_READY);

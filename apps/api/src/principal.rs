@@ -2131,6 +2131,9 @@ impl Principal {
             let (store, now) = (sql.clone(), now_ms());
             return self.in_transaction(move || match path.as_str() {
                 payment_ledger::RESERVE => payment_ledger::reserve(&store, &body, now),
+                payment_ledger::REOPEN => payment_ledger::reopen(&store, &body),
+                payment_ledger::ROOMS => payment_ledger::rooms(&store, now),
+                payment_ledger::FIND => payment_ledger::find(&store, &body),
                 _ => payment_ledger::close(&store, &body, now),
             });
         }

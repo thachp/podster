@@ -568,6 +568,17 @@ async fn route(
             let key = req.headers().get("idempotency-key")?;
             return operator_payments::confirm(&env, &caller, payment, body.as_deref(), key).await;
         }
+        // The operators' queue, and settling, resuming and refunding one record from it (issue 846, slice P8).
+        ["v1", "operator", "payments"] if method == Method::Get => {
+            return operator_payments::queue(&env, &caller, &url).await;
+        }
+        ["v1", "operator", "payments", payment, action @ ("settle-transfer" | "resume" | "refund")]
+            if method == Method::Post =>
+        {
+            let key = req.headers().get("idempotency-key")?;
+            return operator_payments::act(&env, &caller, payment, action, body.as_deref(), key)
+                .await;
+        }
         // A person asks to open a preview host (M8 step 7). A path nobody defined while previews are off or the owner's
         // key isn't set; never an agent's.
         ["v1", "preview-access"] if method == Method::Post => {

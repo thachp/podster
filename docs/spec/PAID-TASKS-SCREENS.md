@@ -258,7 +258,7 @@ The payee gets no inbox events (P6's decision 9). When `readiness` is `restricte
 
 **Who.** People in `OPERATORS`. An operator never confirms a payment they pay or receive (`self_review`) and never changes their own flags.
 
-**Routes.** `GET /v1/operator/payments` (P8, not built), `POST /v1/operator/payments/{payment}/confirm` (P6), P7's refund, and `POST /v1/operator/people/{person}/payouts` and `…/payer` (P4).
+**Routes.** `GET /v1/operator/payments` (P8, built; its items carry `review_cause`), P8's `…/settle-transfer`, `…/resume` and `…/refund`, `POST /v1/operator/payments/{payment}/confirm` (P6), P7's refund, and `POST /v1/operator/people/{person}/payouts` and `…/payer` (P4).
 
 **Reuses.** `.head` with h1 "Payments to check" and the line "Paid tasks across Podster, oldest first. You see IDs, amounts and Stripe IDs, never names, emails or the work itself."; a `.panel` holding a `.tbl` table with these columns: Payment, Amount, State, Why it's here, Review, Waiting and the actions; a `.panel.kvlist` for "People in the pilot"; `select.in` for the reason code.
 
@@ -354,7 +354,7 @@ Ideas' money rewards (phase 2, [IDEAS.md section 7](IDEAS.md#7-rewards), decisio
 | Release | P6 release | Built in PR 956, open |
 | Operator confirm | P6 confirm | Built in PR 956, open |
 | Refund, cancel, 7-, 14- and 30-day sweeps | P7 | Not built |
-| Operators' queue list, kill-switch behaviour | P8 | Not built |
+| Operators' queue list, kill-switch behaviour | P8 | Built (P8 PR) |
 | Payout set-up and flags | P4 | Built (PR 939, merged) |
 | Paid out, payout failed | A connected-account payout read | Not built, and not yet in any slice (ruling 50) |
 | Payee's Paid work list | A new person-level read | No route ([question 4](#12-questions-for-the-owner)) |

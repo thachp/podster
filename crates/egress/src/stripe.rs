@@ -76,6 +76,8 @@ pub enum ReadKind {
     Refund,
     /// A task's charge (slice P7), read for a dispute: a card's `ch_`, an ACH debit's `py_`.
     Charge,
+    /// A dispute a nudge named (slice P8), read only for the charge and PaymentIntent it's on, so the nudge can be routed.
+    Dispute,
 }
 
 impl ReadKind {
@@ -88,6 +90,7 @@ impl ReadKind {
             ReadKind::Account => "acct",
             ReadKind::Refund => "re",
             ReadKind::Charge => "ch",
+            ReadKind::Dispute => "dp",
         }
     }
 
@@ -100,6 +103,7 @@ impl ReadKind {
             ReadKind::Account => "account",
             ReadKind::Refund => "refund",
             ReadKind::Charge => "charge",
+            ReadKind::Dispute => "dispute",
         }
     }
 
@@ -120,8 +124,65 @@ impl ReadKind {
             ReadKind::Account => format!("/v1/accounts/{id}"),
             ReadKind::Refund => format!("/v1/refunds/{id}"),
             ReadKind::Charge => format!("/v1/charges/{id}"),
+            ReadKind::Dispute => format!("/v1/disputes/{id}"),
         })
     }
+}
+
+/// The lists a room reads for a task's payment record (slice P8): the transfers Stripe holds for its `transfer_group`
+/// (the record's own ID), to settle a transfer whose outcome is unknown, and the disputes on its charge, to tell an open
+/// dispute from one won or lost. Each is filtered by one ID of a fixed shape, and at most [`LIST_LIMIT`] long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    TransfersByGroup,
+    DisputesByCharge,
+}
+
+/// The most items a list asks for. More than one transfer or a handful of disputes is already a case for an operator.
+pub const LIST_LIMIT: u32 = 10;
+
+impl ListKind {
+    /// The path and query that list this kind for `id`, or `None` if the ID isn't the shape the filter takes.
+    pub fn path(self, id: &str) -> Option<String> {
+        match self {
+            ListKind::TransfersByGroup => is_id_with(id, "pay")
+                .then(|| format!("/v1/transfers?transfer_group={id}&limit={LIST_LIMIT}")),
+            ListKind::DisputesByCharge => (is_id_with(id, "ch") || is_id_with(id, "py"))
+                .then(|| format!("/v1/disputes?charge={id}&limit={LIST_LIMIT}")),
+        }
+    }
+
+    /// The `object` each item of the list must be.
+    pub fn item_object(self) -> &'static str {
+        match self {
+            ListKind::TransfersByGroup => "transfer",
+            ListKind::DisputesByCharge => "dispute",
+        }
+    }
+}
+
+/// A list's read, or `None` if the key isn't a test key or the ID isn't one the list takes.
+pub fn list(key: Option<&str>, kind: ListKind, id: &str) -> Option<Call> {
+    let key = test_key(key)?;
+    Some(Call {
+        method: "GET",
+        url: format!("{BASE}{}", kind.path(id)?),
+        headers: headers(key),
+        body: None,
+    })
+}
+
+/// Whether one item of a list is of the kind listed and in test mode. A list holding anything else isn't taken.
+pub fn list_item_matches(kind: ListKind, item: &Answer<'_>) -> bool {
+    item.object == Some(kind.item_object())
+        && item.livemode == Some(false)
+        && item.id.is_some_and(|id| {
+            let prefix = match kind {
+                ListKind::TransfersByGroup => "tr",
+                ListKind::DisputesByCharge => "dp",
+            };
+            is_id_with(id, prefix)
+        })
 }
 
 /// Whether a read's answer is the object asked for, of that kind, and in test mode. A live object is never taken.
@@ -1150,6 +1211,79 @@ mod tests {
             2500,
             "acct_1Fake",
             "ch_1Fake"
+        ));
+    }
+
+    #[test]
+    fn a_dispute_is_read_and_lists_are_filtered_by_one_id_of_their_shape() {
+        assert_eq!(
+            read(Some(KEY), ReadKind::Dispute, "dp_9").unwrap().url,
+            "https://api.stripe.com/v1/disputes/dp_9"
+        );
+        assert_eq!(read(Some(KEY), ReadKind::Dispute, "ch_9"), None);
+        assert_eq!(
+            list(Some(KEY), ListKind::TransfersByGroup, "pay_0123abcd")
+                .unwrap()
+                .url,
+            "https://api.stripe.com/v1/transfers?transfer_group=pay_0123abcd&limit=10"
+        );
+        assert_eq!(
+            list(Some(KEY), ListKind::DisputesByCharge, "ch_9")
+                .unwrap()
+                .url,
+            "https://api.stripe.com/v1/disputes?charge=ch_9&limit=10"
+        );
+        assert_eq!(
+            list(Some(KEY), ListKind::DisputesByCharge, "py_9")
+                .unwrap()
+                .url,
+            "https://api.stripe.com/v1/disputes?charge=py_9&limit=10"
+        );
+        let get = list(Some(KEY), ListKind::TransfersByGroup, "pay_1").unwrap();
+        assert_eq!(get.method, "GET");
+        assert_eq!(get.body, None);
+        for (kind, id) in [
+            (ListKind::TransfersByGroup, "ch_9"),
+            (ListKind::TransfersByGroup, "pay_1&limit=100"),
+            (ListKind::TransfersByGroup, "pay_1#x"),
+            (ListKind::DisputesByCharge, "pi_9"),
+            (ListKind::DisputesByCharge, "ch_9&charge=ch_8"),
+        ] {
+            assert_eq!(list(Some(KEY), kind, id), None, "{id}");
+        }
+        assert_eq!(list(None, ListKind::TransfersByGroup, "pay_1"), None);
+        assert_eq!(
+            list(Some("sk_test_x"), ListKind::TransfersByGroup, "pay_1"),
+            None
+        );
+        let item = |id, object, livemode| Answer {
+            id: Some(id),
+            object: Some(object),
+            livemode,
+        };
+        assert!(list_item_matches(
+            ListKind::TransfersByGroup,
+            &item("tr_1", "transfer", Some(false))
+        ));
+        assert!(list_item_matches(
+            ListKind::DisputesByCharge,
+            &item("dp_1", "dispute", Some(false))
+        ));
+        assert!(!list_item_matches(
+            ListKind::TransfersByGroup,
+            &item("tr_1", "transfer", Some(true))
+        ));
+        assert!(!list_item_matches(
+            ListKind::TransfersByGroup,
+            &item("tr_1", "transfer", None)
+        ));
+        assert!(!list_item_matches(
+            ListKind::TransfersByGroup,
+            &item("po_1", "transfer", Some(false))
+        ));
+        assert!(!list_item_matches(
+            ListKind::DisputesByCharge,
+            &item("dp_1", "charge", Some(false))
         ));
     }
 }

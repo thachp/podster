@@ -71,12 +71,15 @@ pub const PAYER_REFUNDABLE: [&str; 3] =
     [REVIEW_PAYEE_DECLINED, REVIEW_PAYEE_LEFT, REVIEW_TASK_MOVED];
 /// The reasons no refund here may follow: no charge to refund, a charge for another amount than the record's (a full
 /// refund of it isn't the record's to make, PR 966's review), or a transfer or refund that may already exist. An operator
-/// settles them in Stripe's Dashboard.
-pub const NEVER_REFUNDED: [&str; 4] = [
+/// settles them in Stripe's Dashboard. Nor a charge already refunded there, or charged back by a lost dispute (slice P8).
+pub const NEVER_REFUNDED: [&str; 6] = [
     REVIEW_PAYMENT_FAILED,
     REVIEW_AMOUNT_MISMATCH,
     REVIEW_TRANSFER_UNKNOWN,
     REVIEW_REFUND_UNKNOWN,
+    crate::payment_operator::REVIEW_REFUNDED_OUTSIDE,
+    // A charge the payer took back by a lost dispute: Podster never refunds it again (PR 970's delta review).
+    crate::payment_operator::REVIEW_DISPUTE_LOST,
 ];
 
 /// Why a refund was asked for. The route's are a person's; the others are Podster's own.

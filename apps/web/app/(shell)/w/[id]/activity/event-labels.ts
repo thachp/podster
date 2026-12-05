@@ -54,6 +54,10 @@ export const EVENT_LABELS = {
   "payment.refund_requested": "asked for a refund of a task's payment",
   "payment.refunded": "recorded a task's payment as refunded",
   "payment.disputed": "recorded a dispute on a task's payment",
+  // Operator controls (issue 846, slice P8): a record taken from review back to funded by an operator, and a dispute
+  // Stripe says was won or lost. IDs only.
+  "payment.resumed": "took a task's payment back from operator review",
+  "payment.dispute_closed": "recorded that a dispute on a task's payment closed",
 
   // Files.
   "object.upload_created": "started uploading a file",

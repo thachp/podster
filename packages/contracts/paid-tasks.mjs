@@ -26,21 +26,24 @@ export const PAYMENTS = {
   confirmTaskPaymentRelease: ["post", "/v1/operator/payments/{payment}/confirm", "P6"],
   refundTaskPayment: ["post", "/v1/workspaces/{ws}/tasks/{t}/payment/refund", "P7"],
   listOperatorPayments: ["get", "/v1/operator/payments", "P8"],
+  settleTaskPaymentTransfer: ["post", "/v1/operator/payments/{payment}/settle-transfer", "P8"],
+  resumeTaskPayment: ["post", "/v1/operator/payments/{payment}/resume", "P8"],
+  refundTaskPaymentAsOperator: ["post", "/v1/operator/payments/{payment}/refund", "P8"],
   receiveStripeNudge: ["post", "/v1/stripe/nudges", "P3"],
 };
 const NUDGE = "receiveStripeNudge";
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer", "getTaskPayment", "setTaskBudget", "removeTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment"];
+const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer", "getTaskPayment", "setTaskBudget", "removeTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment", "listOperatorPayments", "settleTaskPaymentTransfer", "resumeTaskPayment", "refundTaskPaymentAsOperator"];
 /** The kill switch (section 6): these refuse while PAID_TASKS is off; reads, removals, refunds, nudges and operators' flags keep working. */
-const OFF_REFUSES = ["startPayoutOnboarding", "setTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease"];
+const OFF_REFUSES = ["startPayoutOnboarding", "setTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "resumeTaskPayment"];
 /** New money goes in only in a private room; what already exists is never blocked by the room's visibility (ruling M1). */
 const PUBLIC_REFUSES = ["setTaskBudget", "startTaskCheckout"];
-const NEVER_BLOCKED = ["getTaskPayment", "removeTaskBudget", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment"];
+const NEVER_BLOCKED = ["getTaskPayment", "removeTaskBudget", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment", "settleTaskPaymentTransfer", "resumeTaskPayment", "refundTaskPaymentAsOperator"];
 const VISIBILITY = "The room's visibility never blocks it";
 /** Words a capability's name, operation or path may not hold (ruling L3). */
 export const MONEY_WORDS = /pay|charge|transfer|payee|payout|stripe|budget|checkout|refund|fund/i;
 /** Schemas no capability's operation may reach, at any depth (ruling L2). */
-export const PERSON_SCHEMAS = ["TaskPayment", "OperatorPayment", "TaskCheckout", "PayoutOnboarding", "PayoutStanding", "PaidTasksFlag"];
+export const PERSON_SCHEMAS = ["TaskPayment", "OperatorPayment", "TaskCheckout", "PayoutOnboarding", "PayoutStanding", "PaidTasksFlag", "ResumeTaskPayment"];
 /** Exactly what each holds (ruling L1). */
 export const ALLOWED = {
   TaskPayment: ["id", "task_id", "status", "version", "amount_minor", "currency", "fee_minor", "payment_method", "payer_id", "payee_id", "funded_at", "failure_code", "release_approved_by", "release_approved_at", "release_confirmed_by", "release_confirmed_at", "transferred_at", "payout_status", "refund_status", "dispute_status", "review_reason", "created_at", "updated_at"],
@@ -48,9 +51,9 @@ export const ALLOWED = {
   TaskPaymentSummary: ["paid", "funded"],
   StripeNudge: ["event_id", "event_type", "object_id", "account_id"],
 };
-const CLOSED = ["PayoutStanding", "PayoutOnboarding", "OperatorPaidTasksFlag", "PaidTasksFlag", "SetTaskBudget", "PaymentVersion", "TaskCheckout", "TaskPaymentSummary", "TaskPayment", "OperatorPayment", "OperatorPaymentList", "StripeNudge"];
+const CLOSED = ["PayoutStanding", "PayoutOnboarding", "OperatorPaidTasksFlag", "PaidTasksFlag", "SetTaskBudget", "PaymentVersion", "ResumeTaskPayment", "TaskCheckout", "TaskPaymentSummary", "TaskPayment", "OperatorPayment", "OperatorPaymentList", "StripeNudge"];
 const PAYMENT_STATES = "budgeted,checkout_open,funded,release_approved,release_confirmed,transferred,paid_out,refund_pending,refunded,disputed,transfer_failed,needs_review";
-const REASONS = ["payments_off", "payments_open", "payment_not_funded", "payment_locked", "payee_not_ready", "payer_not_approved", "self_payment", "person_only", "release_not_reviewed", "paid_tasks_limit"];
+const REASONS = ["payments_off", "payments_open", "payment_not_funded", "payment_locked", "payee_not_ready", "payer_not_approved", "self_payment", "person_only", "release_not_reviewed", "paid_tasks_limit", "transfer_unclear"];
 
 /** Every operation as `id -> { method, path, op }`. */
 export function operationsOf(api) {
@@ -106,6 +109,9 @@ export function paidTaskProblems(api, classes, text) {
   }
   // Ruling M2: no operator confirms a release they'd be paid by or pay, or sets their own flag.
   if (!operations.get("confirmTaskPaymentRelease")?.op.summary?.includes("An operator who is the record's payer or its payee can't confirm it, `self_review` (403)")) problems.push("confirmTaskPaymentRelease: its summary must refuse an operator who is the payer or the payee, `self_review`");
+  // Slice P8: nor settles a transfer of, or resumes, a payment they pay or are paid by.
+  if (!operations.get("settleTaskPaymentTransfer")?.op.summary?.includes("An operator who is the record's payer or its payee can't settle it, `self_review` (403)")) problems.push("settleTaskPaymentTransfer: its summary must refuse an operator who is the payer or the payee, `self_review`");
+  if (!operations.get("resumeTaskPayment")?.op.summary?.includes("An operator who is the record's payer or its payee can't, `self_review` (403)")) problems.push("resumeTaskPayment: its summary must refuse an operator who is the payer or the payee, `self_review`");
   for (const id of ["setPersonPayoutsApproval", "setPersonPaidTasksPayer"]) if (!operations.get(id)?.op.summary?.includes("a path naming the caller is `not_allowed` (403)")) problems.push(`${id}: its summary must refuse an operator's own flag`);
   if (!operations.get("refundTaskPayment")?.op.summary?.includes("An operator who is the record's payee may refund")) problems.push("refundTaskPayment: its summary must say what an operator who is the payee may do");
   // PR 904's review, N1: in a public room get_task leaves `payment` out for every reader, so the record's own read tells

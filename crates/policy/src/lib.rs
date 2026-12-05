@@ -33,6 +33,7 @@ pub mod ship;
 pub mod specialists;
 pub mod task_archive;
 pub mod testing;
+pub mod workroom_creation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrincipalKind {

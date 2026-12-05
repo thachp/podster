@@ -29,6 +29,7 @@ mod public_claims;
 mod rename;
 pub(crate) mod service_ledger;
 mod specialists;
+mod workroom_creation;
 
 const SCHEMA: &str = "
 CREATE TABLE connection (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -219,6 +220,21 @@ pub async fn check_not_departed(env: &Env, person: &str, org: &str, since: i64) 
 /// Whether a person has left an organization since `since`, in milliseconds, from their own Principal. Unlike
 /// [`check_not_departed`], an answer that isn't a clear yes or no is an error, never a departure, so the caller can refuse to
 /// act without treating an outage as a departure.
+/// The agent's own organization and the organization its workroom-creation grant names, if it holds one (issue 972).
+/// An agent with no connection has neither. An answer that isn't 200 is an error.
+pub async fn workroom_creation_grant(
+    env: &Env,
+    agent: &str,
+) -> R<(Option<String>, Option<String>)> {
+    let mut response =
+        internal(env, agent, "/internal/workroom-creation-grant", &json!({})).await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("workroom creation grant unavailable"));
+    }
+    let answer: Value = response.json().await?;
+    Ok((text(&answer["org_id"]), text(&answer["granted_org"])))
+}
+
 pub async fn departed_since(env: &Env, person: &str, org: &str, since: i64) -> R<bool> {
     let body = json!({ "org": org, "since": since, "person": person });
     let mut response = internal(env, person, "/internal/departed", &body).await?;
@@ -938,6 +954,22 @@ pub async fn register_room(
     Ok(int(&body["generation"]) as u64)
 }
 
+/// Forgets a room an agent's creation recorded and then gave up, so its disconnect doesn't look for it (issue 972). Only
+/// for a room the room itself said will never exist.
+pub async fn forget_room(env: &Env, agent: &str, workspace_id: &str) -> R<()> {
+    let response = internal(
+        env,
+        agent,
+        "/internal/forget-room",
+        &json!({ "workspace_id": workspace_id }),
+    )
+    .await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("couldn't forget a room"));
+    }
+    Ok(())
+}
+
 /// Reserves a public claim on one Principal's count (M4 step 8). `held` is the room's word on whether the agent holds
 /// this claim now: `yes`, `no` or `unknown`. `Ok(Ok(retry))` when reserved, `retry` saying it counted nothing because the
 /// room said the claim is held, or `Ok(Err(..))` with the limit's code and the claims it counted as active, each as its
@@ -1454,11 +1486,43 @@ async fn refused_as_deleted(response: &mut Response) -> bool {
         .is_ok_and(|body| body["error"]["code"].as_str() == Some("organization_deleted"))
 }
 
-/// Gives a slot back when the room wasn't created.
-pub async fn release_org_room(env: &Env, org: &str, workspace: &str) -> R<()> {
+/// Gives a slot back when the room wasn't created. Answers whether it was given back: the organization's object keeps it
+/// for a room that exists now and isn't deleted, or when it can't tell (issue 972), so a room never stands without one.
+pub async fn release_org_room(env: &Env, org: &str, workspace: &str) -> R<bool> {
     let body = json!({ "org": org, "workspace": workspace });
-    internal(env, org, "/internal/org-room-release", &body).await?;
-    Ok(())
+    let mut response = internal(env, org, "/internal/org-room-release", &body).await?;
+    if response.status_code() != 200 {
+        return Ok(false);
+    }
+    Ok(response
+        .json::<Value>()
+        .await
+        .is_ok_and(|answer| answer["released"] == Value::Bool(true)))
+}
+
+/// Whether a room exists now and isn't deleted, from the room itself. An error is an error, never a no.
+async fn room_live(env: &Env, workspace: &str) -> R<bool> {
+    if !crate::valid_id(workspace) {
+        return Ok(false);
+    }
+    let stub = env
+        .durable_object("WORKSPACE")?
+        .id_from_name(workspace)?
+        .get_stub()?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post);
+    let mut response = stub
+        .fetch_with_request(Request::new_with_init(
+            &format!("https://workspace{}", crate::workspace::INTERNAL_ROOM_LIVE),
+            &init,
+        )?)
+        .await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("room liveness unavailable"));
+    }
+    response.json::<Value>().await?["live"]
+        .as_bool()
+        .ok_or_else(|| ApiError::internal("room liveness unavailable"))
 }
 
 /// Hands a departure to the person's Principal, which carries it to their rooms until each has answered.
@@ -1487,6 +1551,8 @@ fn begin_disconnect(sql: &SqlStorage) -> R<()> {
     participation::reset(sql, now_ms())?;
     // And the specialists its Runner advertised (issue 749): a reconnect advertises nothing until it says so again.
     specialists::clear(sql)?;
+    // And its workroom-creation grant (issue 972), which was given for this connection.
+    workroom_creation::reset(sql, now_ms())?;
     Ok(())
 }
 
@@ -2561,6 +2627,12 @@ impl Principal {
             }
             "/internal/org-room-release" => {
                 let body: Value = req.json().await?;
+                // A room that exists now keeps its slot, whoever asks, and so does one this can't tell about (issue 972):
+                // two creations under one key can interleave, and only the room knows which made it.
+                let workspace = body["workspace"].as_str().unwrap_or_default();
+                if !matches!(room_live(&self.env, workspace).await, Ok(false)) {
+                    return Ok(json!({ "released": false }));
+                }
                 exec(&sql, ORG_ROOMS_SCHEMA, vec![])?;
                 exec(
                     &sql,
@@ -2615,6 +2687,18 @@ impl Principal {
                 // The alarm does the rooms, so answering the gateway doesn't depend on how many there are.
                 self.arm_next_sweep().await?;
                 return Ok(json!({ "recorded": true }));
+            }
+            // An agent's workroom creation (issue 972): its organization while it's connected, and what its grant names.
+            "/internal/workroom-creation-grant" => {
+                let org = connection(&sql)?
+                    .filter(|c| c["status"].as_str() == Some(ACTIVE))
+                    .and_then(|c| text(&c["org_id"]));
+                let granted = if org.is_some() {
+                    workroom_creation::granted_org(&sql)?
+                } else {
+                    None
+                };
+                return Ok(json!({ "org_id": org, "granted_org": granted }));
             }
             "/internal/departed" => {
                 let body: Value = req.json().await?;
@@ -2898,6 +2982,17 @@ impl Principal {
                 return self
                     .in_transaction(move || public_claims::set_suspension(&store, &body, now));
             }
+            "/internal/forget-room" => {
+                let body: Value = req.json().await?;
+                if is_initialized(&sql)? {
+                    exec(
+                        &sql,
+                        "DELETE FROM room_registry WHERE workspace_id = ?",
+                        vec![body["workspace_id"].as_str().unwrap_or_default().into()],
+                    )?;
+                }
+                return Ok(json!({ "forgotten": true }));
+            }
             "/internal/register-room" => {
                 let body: Value = req.json().await?;
                 let conn = connection(&sql)?.ok_or_else(ApiError::agent_disconnected)?;
@@ -3082,6 +3177,8 @@ impl Principal {
                 identity["a2a_endpoint"] =
                     a2a_endpoint::status_json(&sql, a2a_endpoint::key(&self.env).as_deref())?;
                 identity["participation_policy"] = participation::json(&sql)?["policy"].clone();
+                // Whether its organization's admins let it create workrooms there (issue 972).
+                identity["workroom_creation"] = workroom_creation::json(&sql)?["allowed"].clone();
                 // What its Runner says it can run (issue 749): a statement, never a grant.
                 identity["specialists"] = specialists::json(&sql)?["specialists"].clone();
                 // Made by a Runner pairing: only its starter's confirmation links a credential to it (M7 step 5(c)).
@@ -3136,6 +3233,45 @@ impl Principal {
                         return Err(ApiError::agent_disconnected());
                     }
                     participation::set(&store, &actor, &body, now)
+                })
+            }
+            // Issue 972: the agent and its organization's admins can read its workroom-creation grant, and the admins see
+            // its history.
+            (Method::Get, Some("workroom-creation")) => {
+                let mut grant = workroom_creation::json(&sql)?;
+                if is_org_admin {
+                    grant["history"] = workroom_creation::audit(&sql)?["entries"].clone();
+                }
+                Ok(grant)
+            }
+            // Only a person who administers the agent's organization gives or takes it back, never the agent itself.
+            (Method::Put, Some("workroom-creation")) => {
+                let kind = if caller.kind == "person" {
+                    podster_policy::PrincipalKind::Person
+                } else {
+                    podster_policy::PrincipalKind::Agent
+                };
+                let administers = caller.admin_orgs.iter().any(|o| o == org);
+                if !podster_policy::workroom_creation::may_set_workroom_creation(kind, administers)
+                {
+                    return Err(ApiError::not_allowed());
+                }
+                // As for the participation policy: the connection is checked again in the transaction that writes, against
+                // the generation seen before the body arrived, so a grant given before a disconnect is never written after it.
+                let body: Value = serde_json::from_str(&req.text().await?)
+                    .map_err(|_| ApiError::invalid_argument())?;
+                let seen_generation = int(&conn["generation"]);
+                let (store, actor, org, now) =
+                    (sql.clone(), caller.id.clone(), org.to_string(), now_ms());
+                self.in_transaction(move || {
+                    let still = connection(&store)?.is_some_and(|c| {
+                        c["status"].as_str() == Some(ACTIVE)
+                            && int(&c["generation"]) == seen_generation
+                    });
+                    if !still {
+                        return Err(ApiError::agent_disconnected());
+                    }
+                    workroom_creation::set(&store, &actor, &org, &body, now)
                 })
             }
             (method @ (Method::Put | Method::Delete), Some("wake")) => {

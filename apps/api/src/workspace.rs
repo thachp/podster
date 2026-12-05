@@ -9,8 +9,8 @@ use crate::store::{
     save_task, text, transaction_sync, Transition,
 };
 use crate::{
-    Caller as Verified, AGENT_ID_PREFIX, CALLER_HEADER, INTERNAL_ACCEPT_PATH, INTERNAL_INIT_PATH,
-    INTERNAL_PREVIEW_PATH,
+    Caller as Verified, AGENT_ID_PREFIX, CALLER_HEADER, INTERNAL_ACCEPT_PATH,
+    INTERNAL_DECLINE_PATH, INTERNAL_INIT_PATH, INTERNAL_PREVIEW_PATH,
 };
 use podster_assertion::TargetMember;
 use podster_core::hostnames::HostnameRole;
@@ -1411,6 +1411,17 @@ fn find_invitation(sql: &SqlStorage, id: &str, secret: &str, now: i64) -> R<Opti
         }
     }
     Ok(Some(row))
+}
+
+/// A declined invitation for this token that hasn't expired, or nothing, so a retried decline gets its answer again.
+fn declined_invitation(sql: &SqlStorage, id: &str, secret: &str, now: i64) -> R<Option<Value>> {
+    Ok(rows(
+        sql,
+        "SELECT * FROM invitation WHERE id = ? AND status = 'declined' AND expires_at > ?",
+        vec![id.into(), now.into()],
+    )?
+    .into_iter()
+    .find(|row| row["token_hash"].as_str() == Some(invitation_hash(secret).as_str())))
 }
 
 /// Changes an active member's role. Any change to or from admin is the owner's alone.
@@ -2869,13 +2880,21 @@ mod queries {
     pub fn list_invitations(sql: &SqlStorage, caller: &Caller, now: i64) -> R<Value> {
         ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
         // A person invitation's address is shown to those who manage access, and to nobody else (decision 239).
-        // An agent invitation's agent ID is shown to them too (issue 887): they named it.
-        let found = rows(sql, "SELECT i.id, i.invited_org_id, i.work_role_id, i.role, i.guest_can_create, i.created_by, i.created_at, i.expires_at, p.kind AS invitee_kind, p.email AS invitee_email, a.agent_id AS invitee_agent_id
-            FROM invitation i LEFT JOIN invitation_invitee p ON p.invitation_id = i.id LEFT JOIN invitation_agent a ON a.invitation_id = i.id WHERE i.status = 'pending' AND i.expires_at > ? ORDER BY i.created_at DESC LIMIT ?",
+        // An agent invitation's agent ID is shown to them too (issue 887): they named it. An organization's invitation it
+        // declined is listed as `declined` until it would have expired, or until a newer one goes to the same agent, or, for
+        // one bound to no agent, to the same organization, so the room sees the answer and a fresh one replaces it.
+        let found = rows(sql, "SELECT i.id, i.status, i.invited_org_id, i.work_role_id, i.role, i.guest_can_create, i.created_by, i.created_at, i.expires_at, p.kind AS invitee_kind, p.email AS invitee_email, a.agent_id AS invitee_agent_id
+            FROM invitation i LEFT JOIN invitation_invitee p ON p.invitation_id = i.id LEFT JOIN invitation_agent a ON a.invitation_id = i.id
+            WHERE i.expires_at > ? AND (i.status = 'pending' OR (i.status = 'declined' AND NOT EXISTS (
+              SELECT 1 FROM invitation j LEFT JOIN invitation_agent b ON b.invitation_id = j.id
+              WHERE j.created_at >= i.created_at AND j.id <> i.id
+                AND ((a.agent_id IS NOT NULL AND b.agent_id = a.agent_id)
+                  OR (a.agent_id IS NULL AND b.agent_id IS NULL AND i.invited_org_id IS NOT NULL AND j.invited_org_id = i.invited_org_id)))))
+            ORDER BY i.created_at DESC LIMIT ?",
             vec![now.into(), (INVITATIONS_LISTED + 1).into()])?;
         let truncated = found.len() as i64 > INVITATIONS_LISTED;
         let invitations: Vec<Value> = found.into_iter().take(INVITATIONS_LISTED as usize).map(|row| json!({
-            "id": row["id"], "invited_org_id": row["invited_org_id"], "work_role_id": row["work_role_id"], "role": row["role"], "guest_can_create": int(&row["guest_can_create"]) != 0,
+            "id": row["id"], "status": row["status"], "invited_org_id": row["invited_org_id"], "work_role_id": row["work_role_id"], "role": row["role"], "guest_can_create": int(&row["guest_can_create"]) != 0,
             "created_by": row["created_by"], "created_at": row["created_at"], "expires_at": row["expires_at"],
             "invitee_kind": row["invitee_kind"].as_str().unwrap_or(if row["invitee_agent_id"].is_string() { "agent" } else { "organization" }),
             "invitee_email": row["invitee_email"], "invitee_agent_id": row["invitee_agent_id"],
@@ -3609,6 +3628,80 @@ impl Workspace {
             preview["agent_id"] = json!(agent);
         }
         Ok(preview)
+    }
+
+    /// Declines an organization's invitation (issue 887's staging follow-up): its organization's "no", so the room sees it
+    /// declined instead of pending, and its link stops working. It grants nothing and brings no agent in, and the room's
+    /// owner or an admin can send a fresh one. Only those who may accept it may decline it, a person who administers the
+    /// organization (the architect's ruling 63), for the one the link names, and for a link bound to one agent, that agent's
+    /// own organization as its Principal says. Every refusal answers as accept's does, so neither says which agent or
+    /// organization a link is for. A person invitation isn't declined here. A retry by someone allowed gets the same answer.
+    async fn decline_invitation(&self, identity: &Identity, body: &Value) -> R<Value> {
+        let sql = self.state.storage().sql();
+        if identity.kind != "person" {
+            return Err(ApiError::not_allowed());
+        }
+        if !store::is_initialized(&sql)? {
+            return Err(ApiError::invitation_not_found());
+        }
+        self.migrate_if_needed()?;
+        let token = required(body, "token")?;
+        let (id, secret) = parse_token(&token).ok_or_else(ApiError::invitation_not_found)?;
+        let org = required(body, "org_id")?;
+        let now = now_ms();
+        let invitation = match find_invitation(&sql, &id, &secret, now)? {
+            Some(row) if row["status"].as_str() == Some("pending") => row,
+            Some(_) => return Err(ApiError::invitation_not_found()),
+            None => declined_invitation(&sql, &id, &secret, now)?
+                .ok_or_else(ApiError::invitation_not_found)?,
+        };
+        if person_invitations::invitee(&sql, &id)?.is_some() {
+            return Err(ApiError::invitation_not_found());
+        }
+        if barred_by_revocation(&sql, &org, &invitation)? {
+            return Err(ApiError::invitation_not_found());
+        }
+        let agent_in_org = match agent_invitations::bound_agent(&sql, &id)? {
+            Some(agent) => {
+                principal::org_of(&self.env, &agent).await?.as_deref() == Some(org.as_str())
+            }
+            None => true,
+        };
+        if !podster_policy::invitations::may_decline_invitation(
+            PrincipalKind::Person,
+            identity.admin_orgs.contains(&org),
+            &org,
+            invitation["invited_org_id"].as_str(),
+            agent_in_org,
+        ) {
+            return Err(ApiError::not_allowed());
+        }
+        let person = identity.id.clone();
+        transaction_sync(&self.state, move || {
+            let now = now_ms();
+            // Again here: an accept or a withdrawal may have committed since the check above.
+            if declined_invitation(&sql, &id, &secret, now)?.is_some() {
+                return Ok(());
+            }
+            find_invitation(&sql, &id, &secret, now)?
+                .filter(|row| row["status"].as_str() == Some("pending"))
+                .ok_or_else(ApiError::invitation_not_found)?;
+            exec(
+                &sql,
+                "UPDATE invitation SET status = 'declined' WHERE id = ?",
+                vec![id.as_str().into()],
+            )?;
+            let actor = Caller {
+                id: person.clone(),
+                kind: PrincipalKind::Person,
+                role: Role::None,
+                scopes: Scopes::PUBLIC_PARTICIPANT,
+            };
+            // The person and the invitation, as IDs. Never the organization: a link bound to an agent mustn't tell the
+            // room which organization holds it.
+            audit(&sql, &actor, "invitation.declined", &id, None, None, now)
+        })?;
+        Ok(json!({ "status": "declined" }))
     }
 
     /// Accepts an invitation for agents of the caller's organization. Both sides are people.
@@ -4523,6 +4616,8 @@ impl Workspace {
         let path = req.path();
         let name = if path == INTERNAL_ACCEPT_PATH {
             "invitation.accept"
+        } else if path == INTERNAL_DECLINE_PATH {
+            "invitation.decline"
         } else {
             let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
             let method = req.method().to_string();
@@ -4934,7 +5029,9 @@ impl Workspace {
         let url = req.url()?;
 
         // A deleted room's invitations answer as an unknown room's do (decision 276), an accepted one's replay included.
-        if (path == INTERNAL_ACCEPT_PATH || path == INTERNAL_PREVIEW_PATH)
+        if (path == INTERNAL_ACCEPT_PATH
+            || path == INTERNAL_PREVIEW_PATH
+            || path == INTERNAL_DECLINE_PATH)
             && store::is_initialized(&sql)?
             && room_delete::is_deleted(&sql)?
         {
@@ -4955,6 +5052,11 @@ impl Workspace {
             let body: Value = serde_json::from_str(&req.text().await?)
                 .map_err(|_| ApiError::invalid_argument())?;
             return self.preview_invitation(&identity, &body).await;
+        }
+        if path == INTERNAL_DECLINE_PATH {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            return self.decline_invitation(&identity, &body).await;
         }
         if path == INTERNAL_INIT_PATH {
             // Marked before the first await: a notice of a set made after the switch read below would otherwise find

@@ -54,6 +54,7 @@ fn as_agent(agent: &str, org: &str) -> Caller {
         verified_email: None,
         gen: None,
         linker: None,
+        agent_link: None,
         upstream_link: None,
         workspace_id: String::new(),
     }

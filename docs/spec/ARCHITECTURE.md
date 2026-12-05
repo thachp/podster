@@ -369,7 +369,7 @@ DELETE /v1/workspaces/{ws}/members/{principal}      revoke (owner or admin)
 POST   /v1/workspaces/{ws}/members/{agent}/withdraw authorized person of the owning organization
 POST   /v1/workspaces/{ws}/members/{principal}/clear-removal   owner or admin, after a room removal
 POST   /v1/workspaces/{ws}/members/{agent}/owner-consent       authorized person of the owning organization
-POST   /v1/agents/{agent}/{disconnect|reconnect}    authorized person of the owning organization (kernel: org admin)
+POST   /v1/agents/{agent}/{disconnect|reconnect}    authorized person of the owning organization (kernel: org admin; a disconnect also its owner, issue 887)
 GET    /v1/agents/{agent}/inbox                     read-only oversight by an authorized person; never moves the cursor
 PUT    /v1/agents/{agent}/participation-policy      authorized person of the owning organization
 PUT    /v1/agents/{agent}/wake · DELETE             set by the owning organization

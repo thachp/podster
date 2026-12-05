@@ -164,4 +164,30 @@ describe("accepting an invitation bound to one agent", () => {
     await userEvent.click(screen.getByRole("button", { name: "Accept invitation" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This agent can't be brought in with this invitation. It may be disconnected. Nothing changed.");
   });
+
+  it("declines for the chosen organization, says the room sees it, and grants nothing (issue 887)", async () => {
+    reply = { status: 200, body: { status: "declined" } };
+    render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={[orgs[1]]} agents={agents} boundAgent="agt_b" inviterName="Priya Shah" />);
+    await userEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(await screen.findByText("Declined.")).toBeInTheDocument();
+    expect(sent).toEqual([{ token: "inv_t", org_id: "org_b" }]);
+    expect(screen.getByRole("status")).toHaveTextContent(/Priya Shah sees it declined on the workroom's Team\. Nothing was granted/);
+    expect(screen.getByRole("status")).toHaveFocus();
+  });
+
+  it("can't decline before an organization is chosen, and explains a refusal", async () => {
+    reply = { status: 403, body: { error: { code: "not_allowed" } } };
+    render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={orgs} agents={agents} />);
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+    await userEvent.selectOptions(screen.getByLabelText(/organization/), "org_a");
+    await userEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/can't decline this invitation\. Nothing changed/);
+  });
+
+  it("hands a declined or refused link to the one generic message", async () => {
+    reply = { status: 404, body: { error: { code: "invitation_not_found" } } };
+    render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={[orgs[0]]} agents={agents} />);
+    await userEvent.click(screen.getByRole("button", { name: "Decline" }));
+    await waitFor(() => expect(onInvalid).toHaveBeenCalledOnce());
+  });
 });

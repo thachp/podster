@@ -3043,7 +3043,20 @@ impl Principal {
         let org = conn["org_id"].as_str().unwrap_or_default();
         let is_org_admin = caller.kind == "person" && caller.admin_orgs.iter().any(|o| o == org);
         let is_self = caller.kind == "agent" && caller.id == agent_id;
-        if !is_org_admin && !is_self {
+        // The agent's owner (issue 887's staging follow-up): the gateway states that this person linked one of its
+        // credentials and when, and they're still in its organization on a membership from before that link. It lets them
+        // disconnect it, and nothing else here.
+        let owns_agent = caller.kind == "person"
+            && caller.agent_link.as_ref().is_some_and(|link| {
+                link.agent == agent_id
+                    && caller.orgs.iter().any(|o| o == org)
+                    && caller
+                        .org_since
+                        .get(org)
+                        .is_some_and(|since| *since <= link.since)
+            });
+        let disconnecting = method == Method::Post && verb.as_deref() == Some("disconnect");
+        if !is_org_admin && !is_self && !(disconnecting && owns_agent) {
             return Err(ApiError::agent_not_found());
         }
         match (method, verb.as_deref()) {
@@ -3151,7 +3164,17 @@ impl Principal {
                 }
                 read_inbox(&sql, &query, now_ms())
             }
-            (Method::Post, Some("disconnect")) if is_org_admin => {
+            (Method::Post, Some("disconnect"))
+                if podster_policy::agent_disconnect::may_disconnect_agent(
+                    if caller.kind == "person" {
+                        podster_policy::PrincipalKind::Person
+                    } else {
+                        podster_policy::PrincipalKind::Agent
+                    },
+                    is_org_admin,
+                    owns_agent,
+                ) =>
+            {
                 if conn["status"].as_str() == Some(ACTIVE) {
                     #[cfg(feature = "failpoints")]
                     if let Some(mode) = req.headers().get("x-test-hold-fan-out")? {

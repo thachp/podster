@@ -268,6 +268,36 @@ fn an_upstream_link_claim_is_read_and_is_optional() {
     }
 }
 
+#[test]
+fn an_agent_link_claim_is_read_and_is_optional() {
+    let without = verify(&sign(&claims()), &keys(), NOW).unwrap();
+    assert_eq!(without.agent_link, None);
+    let mut body = claims();
+    body["agent_link"] = json!({ "agent": "agt_1", "since": 5 });
+    let with = verify(&sign(&body), &keys(), NOW).unwrap();
+    assert_eq!(
+        with.agent_link,
+        Some(AgentLink {
+            agent: "agt_1".into(),
+            since: 5
+        })
+    );
+    // Its shape is exact: a missing field, a wrong type or an extra one is no claim at all.
+    for bad in [
+        json!({ "agent": "agt_1" }),
+        json!({ "agent": 1, "since": 5 }),
+        json!({ "agent": "agt_1", "since": 5, "admin": true }),
+    ] {
+        let mut c = claims();
+        c["agent_link"] = bad.clone();
+        assert_eq!(
+            verify(&sign(&c), &keys(), NOW),
+            Err(AssertionError::Malformed),
+            "{bad}"
+        );
+    }
+}
+
 fn public_claims() -> Value {
     json!({ "iss": ISSUER, "aud": AUDIENCE, "kind": "public", "jti": "p1", "iat": NOW, "exp": NOW + 60 })
 }
@@ -298,6 +328,7 @@ fn a_public_assertion_names_no_one() {
         ("admin_orgs", json!(["org_1"])),
         ("target_member", json!({ "person": "per_1", "orgs": {} })),
         ("linker", json!({ "person": "per_1", "since": 1 })),
+        ("agent_link", json!({ "agent": "agt_1", "since": 1 })),
         ("verified_email", json!("a@example.com")),
         (
             "upstream_link",

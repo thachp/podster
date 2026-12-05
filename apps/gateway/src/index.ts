@@ -10,7 +10,7 @@ import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
 import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
 import { handleRepositoryRecheck } from "./repository-recheck";
-import { mintAssertion, mintHostTokenSpend, type Identity } from "./assertion";
+import { mintAssertion, mintHostTokenSpend, type AgentLink, type Identity } from "./assertion";
 import { CAPABILITIES, capabilitiesFor, InvalidArguments, invalidArgumentsReason, jsonSchema, refusalReason, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
 import { EMAIL_LINK_ROUTE, EMAIL_LINK_SECONDS, EMAIL_VERIFY_ROUTE, emailSignInEnabled, handleEmailLink, handleEmailVerify, linkMustNotReach, linkTokenHash, sendSignInLink, type EmailBinding } from "./email-sign-in";
 import { handleTestSignUp, isTestEmail, TEST_ID_PREFIX, TEST_SESSION_SECONDS, TEST_SIGNUP_ROUTE, testPeopleAdmitted } from "./test-people";
@@ -282,7 +282,7 @@ export function sensitiveRoute(method: string, path: string) {
 }
 
 /** Dashboard commands that create something, or that invite others, and previews, because a preview checks a token. */
-const sensitiveCommand = (method: string, path: string) => method === "POST" && /^\/v1\/(workspaces|workspaces\/[^/]+\/invitations|invitations\/accept|invitations\/preview)$/.test(path);
+const sensitiveCommand = (method: string, path: string) => method === "POST" && /^\/v1\/(workspaces|workspaces\/[^/]+\/invitations|invitations\/accept|invitations\/preview|invitations\/decline)$/.test(path);
 
 const ERROR_NAMES: Record<number, "BAD_REQUEST" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "UNPROCESSABLE_ENTITY" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "INTERNAL_SERVER_ERROR" | "NOT_IMPLEMENTED" | "GATEWAY_TIMEOUT"> = {
   400: "BAD_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CONFLICT", 413: "PAYLOAD_TOO_LARGE", 415: "UNSUPPORTED_MEDIA_TYPE", 422: "UNPROCESSABLE_ENTITY", 500: "INTERNAL_SERVER_ERROR", 501: "NOT_IMPLEMENTED", 504: "GATEWAY_TIMEOUT",
@@ -632,15 +632,22 @@ async function withVerifiedEmail(env: Env, identity: Identity, method: string, p
 
 /**
  * A person invitation's preview, which the API answers only to its addressee, gets the inviter's name from our own rows
- * (decision 241: who invited them). The name only, never an email. It's what that person calls themselves, so the page
- * shows it as untrusted text. Anything else passes through untouched.
+ * (decision 241: who invited them). So does an organization's invitation the API showed only to that organization's people:
+ * one naming an organization, or bound to one agent, whose `invited_org_id` the API filled in (issue 887's staging
+ * follow-up). A link for any organization doesn't, because a forwarded link would show it to anyone. The name only, never
+ * an email, and `invited_by_name` is null when there's none. It's what that person calls themselves, so the page shows it
+ * as untrusted text. Anything else passes through untouched.
  */
-async function withInviterName(env: Env, method: string, path: string, response: Response): Promise<Response | null> {
+export async function withInviterName(env: Pick<Env, "DB">, method: string, path: string, response: Response): Promise<Response | null> {
   if (method !== "POST" || path !== "/v1/invitations/preview" || response.status !== 200) return null;
   const body = await response.json<Record<string, unknown>>().catch(() => null);
   if (!body) return json({ error: { code: "internal_error", message: "internal_error" } }, 502);
+  // Never a value the API sent under this key: only the gateway's own rows name anyone.
+  delete body.invited_by_name;
   const inviter = typeof body.invited_by === "string" && body.invited_by.startsWith("per_") ? body.invited_by.slice("per_".length) : null;
-  if (body.invitee_kind === "person" && inviter) {
+  const forOneOrganization = body.invitee_kind === "person" || typeof body.invited_org_id === "string";
+  body.invited_by_name = null;
+  if (forOneOrganization && inviter) {
     const row = await env.DB.prepare(`SELECT name FROM "user" WHERE id = ?`).bind(inviter).first<{ name: string }>();
     body.invited_by_name = row?.name || null;
   }
@@ -1275,8 +1282,23 @@ export async function revokeCredentials(env: Env, agentId: string, linkedBy = Nu
   await env.DB.prepare(`DELETE FROM identity_link WHERE agent_id = ? AND created_at <= ?`).bind(agentId, linkedBy).run();
 }
 
+/**
+ * The person's own link to this agent, for its disconnect (issue 887's staging follow-up): the newest credential link they
+ * made to it that they still hold, on a membership of the agent's organization from before it, as `resolveAgent` counts a
+ * credential live. A fact from our own rows, never the request's; the agent's Principal checks it again and decides.
+ */
+export async function agentLinkOf(env: Env, person: string, agentId: string): Promise<AgentLink | undefined> {
+  const row = await env.DB.prepare(`SELECT l.agent_id AS agent, MAX(l.created_at) AS since FROM identity_link l JOIN podster_agent a ON a.id = l.agent_id WHERE l.agent_id = ? AND l.person_id = ? AND EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = a.org_id AND m.person_id = l.person_id AND m.created_at <= l.created_at) GROUP BY l.agent_id`).bind(agentId, person).first<{ agent: string; since: number }>();
+  return row && typeof row.agent === "string" && Number.isSafeInteger(row.since) ? { agent: row.agent, since: row.since } : undefined;
+}
+
 /** Disconnect and reconnect. The API decides; the directory follows so new assertions carry the right generation. */
 export async function handleConnection(env: Env, identity: Identity, agentId: string, verb: "disconnect" | "reconnect"): Promise<Response> {
+  // An agent's owner may disconnect it without being an admin (issue 887): the directory says whether this person is one.
+  if (verb === "disconnect" && identity.kind === "person") {
+    const agentLink = await agentLinkOf(env, identity.id, agentId);
+    if (agentLink) identity = { ...identity, agentLink };
+  }
   if (verb === "reconnect") {
     // A disconnect can commit in the API and then lose this gateway's request, so its cleanup finishes here if needed.
     // If its state can't be read, nothing reconnects, because that could bring old credentials back.

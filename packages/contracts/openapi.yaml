@@ -1355,7 +1355,7 @@ paths:
     get:
       operationId: getAppServices
       tags: [queries]
-      summary: "The room's managed app services (issue 892; docs/spec/MANAGED-SERVICES.md, decision 279; slice 1, D1 databases only): each one's ID, binding name (what the app reads on `env`), kind, whether it is connected, who added it and when, and where its preview and production databases stand (`none`, `creating`, `made` or `failed`, with a failure code), plus the set's `version`, which every change names, and the limits. **Never a database's name, ID or provider, and never a table or row count** (decision 267). A person who is the room's owner, an admin or a member, and an agent with a role but a guest's, read it; a guest, anyone here only through a public claim and everyone outside get `not_allowed` (403) or the room's own answer. Nobody's `Principal` is asked: a read grants nothing. Person-only in this slice: no capability lists it yet. **Built behind `APP_SERVICES` and `RELEASES`.** While release or `APP_SERVICES` is switched off, which is every deployment (no environment sets `APP_SERVICES` until the owner's F-2, F-4 and spike S and an independent security review), this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
+      summary: "The room's managed app services (issue 892; docs/spec/MANAGED-SERVICES.md, decision 279; slice 1, D1 databases only): each one's ID, binding name (what the app reads on `env`), kind, whether it is connected, who added it and when, and where its preview and production databases stand (`none`, `creating`, `made` or `failed`, with a failure code), plus the set's `version`, which every change names, and the limits. **Never a database's name, ID or provider, and never a table or row count** (decision 267). A person who is the room's owner, an admin or a member, and an agent with a role but a guest's, read it; a guest, anyone here only through a public claim and everyone outside get `not_allowed` (403) or the room's own answer. Nobody's `Principal` is asked: a read grants nothing. Agents reach it through the `list_app_services` capability (slice 4), listed only while this route is answered; every other managed-services operation stays person-only. **Built behind `APP_SERVICES` and `RELEASES`.** While release or `APP_SERVICES` is switched off, which is every deployment (no environment sets `APP_SERVICES` until the owner's F-2, F-4 and spike S and an independent security review), this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
       responses: { "200": { description: "The room's managed services", content: { application/json: { schema: { $ref: "#/components/schemas/AppServices" } } } }, default: { $ref: "#/components/responses/Error" } }
     post:
       operationId: addAppService
@@ -2925,7 +2925,7 @@ components:
       type: object
       description: "One release awaiting a person's approval (M6 step 10(b)): IDs, a commit and a time only. Nothing an agent wrote is in it."
       additionalProperties: false
-      required: [id, task_id, commit_sha, state, requested_by, requested_at, from_preview, build_id, preview_served_at, storage_warning, preview_replaced, preview_notice, storage_notice, env_version, env_static, env_changes, rollback_env_version, rollback_env, services_version, services_changes]
+      required: [id, task_id, commit_sha, state, requested_by, requested_at, from_preview, build_id, preview_served_at, storage_warning, preview_replaced, preview_notice, storage_notice, env_version, env_static, env_changes, rollback_env_version, rollback_env, services_version, services_changes, services_switch]
       properties:
         id: { type: string, pattern: "^rel_[0-9a-f]{32}$" }
         task_id: { type: [string, "null"], description: "The task whose merged commit it releases, or null if it names none." }
@@ -2946,7 +2946,8 @@ components:
         rollback_env_version: { type: [integer, "null"], minimum: 0, description: "Decision 277. For a rollback, the app variables' version the release it goes back to was asked under: a rollback that switches to the kept script restores that release's values with its code; one that uploads again is given the room's values now." }
         rollback_env: { type: [object, "null"], additionalProperties: false, required: [names, changed_since, removed_since, added_since], description: "Decision 277. For a rollback, what switching to the kept script would serve: the names of the variables that release was given (`names`), and how the room's variables differ from them now, compared by that release's own hash of each value: changed since, removed since (the kept script still has them) and added since (the kept script lacks them). A rollback that uploads again is given the room's values now instead, as `env_changes` says. Null for anything but a rollback, or when that release's record can't be read. Names only, never a value.", properties: { names: { type: array, items: { type: string } }, changed_since: { type: array, items: { type: string } }, removed_since: { type: array, items: { type: string } }, added_since: { type: array, items: { type: string } } } }
         services_version: { type: integer, minimum: 0, description: "Issue 892, slice 2 (decision 279). The managed services' version the release was asked under, which approving must send back (`ApproveRelease.services_version`) while the room has any service; 0 for one asked before services existed." }
-        services_changes: { type: [object, "null"], additionalProperties: false, required: [added, removed], description: "Issue 892, slice 2. Which connected services the room would bind a release that carries code to, by binding name only, never a database's name or ID, that the live release wasn't bound to (`added`), and the other way round (`removed`); a rename is both. Null when the live release's record can't be read.", properties: { added: { type: array, items: { type: string } }, removed: { type: array, items: { type: string } } } }
+        services_changes: { type: [object, "null"], additionalProperties: false, required: [added, removed, repointed], description: "Issue 892, slice 2. Which services what would go live is bound to, by binding name only, never a database's name or ID, that the live release wasn't bound to (`added`), the other way round (`removed`), and which names both are bound to but to a different database (`repointed`, slice 4: databases are compared by ID inside the room, and only names are answered; a rename swap keeps every name and repoints each); a rename is `added` and `removed`. What would go live is, for a release that carries code, the room's connected services now; for a rollback with `services_switch` true (slice 4), what the kept script it switches back to was bound to. Null when a record it compares can't be read.", properties: { added: { type: array, items: { type: string } }, removed: { type: array, items: { type: string } }, repointed: { type: array, items: { type: string } } } }
+        services_switch: { type: boolean, description: "Issue 892, slice 4. True for a rollback that, by the room's rows now, switches back to the kept script with no upload, so `services_changes` compares what that script was bound to with the live release. The job decides again when it starts and at the switch, and a rollback that has to be uploaded again binds the room's connected services instead. False for anything else." }
     ReleaseCandidate:
       type: object
       description: "The room's release candidate as `getReleaseCandidate` reads it: a branch name, commits, IDs, a time and a state. Never anything anyone wrote, and never a provider's message text."
@@ -3107,9 +3108,9 @@ components:
         expected_version: { type: integer, minimum: 0 }
     AppServices:
       type: object
-      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one."
+      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. **An agent's read** (`list_app_services`, slice 4; the architect's ruling on PR 1018, the design's section 3 matrix) has no `deletions`, and each service only its `binding`, `kind`, `state`, `preview` and `production`: never a service's ID, who added it, or a time. People get the whole set, and every command answers it whole."
       additionalProperties: false
-      required: [version, services, deletions, limits]
+      required: [version, services, limits]
       properties:
         version: { type: integer, minimum: 0 }
         services: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/AppService" } }
@@ -3124,9 +3125,9 @@ components:
             changes_per_day: { type: integer, description: "The most changes a room may make in a rolling day: 20." }
     AppService:
       type: object
-      description: "One managed service. Never a database's name or ID."
+      description: "One managed service. Never a database's name or ID. `id`, `added_by`, `added_at` and `updated_at` are given to people only, never in an agent's read."
       additionalProperties: false
-      required: [id, binding, kind, state, added_by, added_at, updated_at, preview, production]
+      required: [binding, kind, state, preview, production]
       properties:
         id: { type: string, pattern: "^svc_[0-9a-f]{32}$" }
         binding: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$", description: "The name the app reads on `env`, shared with the app variables." }

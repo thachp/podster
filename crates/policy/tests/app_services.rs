@@ -72,10 +72,11 @@ fn never_an_agent_whatever_role_is_stored_for_it() {
 }
 
 #[test]
-fn names_for_anyone_with_a_role_but_a_guests_and_nothing_through_a_public_claim() {
+fn all_for_people_names_for_agents_with_a_role_but_a_guests_and_nothing_through_a_public_claim() {
     for kind in [Person, Agent] {
         for role in ROLES {
             let expected = match role {
+                Role::Owner | Role::Admin | Role::Member if kind == Person => ServicesView::Full,
                 Role::Owner | Role::Admin | Role::Member => ServicesView::Names,
                 Role::Guest | Role::None => ServicesView::Nothing,
             };

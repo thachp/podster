@@ -1,6 +1,6 @@
 # Managed services: build plan
 
-Status: **Proposed** build plan for [issue #892](https://github.com/thachp/podster/issues/892), written 2026-12-04 under [decision 279](PRODUCT.md#decisions-needed). The design it builds is [MANAGED-SERVICES.md](MANAGED-SERVICES.md), which the owner accepted on 2026-12-03 ("#892 as recommended"): **D1 only, staging only behind `APP_SERVICES`, a spend ceiling of 25 USD a month first, no KV, R2 or queues.** Where this plan and the design differ, the design wins and the difference is a question below. Slice 1 is built in the PR that adds this file. Nothing else is built, nothing has changed on any Cloudflare account, and `APP_SERVICES` is set in no environment.
+Status: **Proposed** build plan for [issue #892](https://github.com/thachp/podster/issues/892), written 2026-12-04 under [decision 279](PRODUCT.md#decisions-needed). The design it builds is [MANAGED-SERVICES.md](MANAGED-SERVICES.md), which the owner accepted on 2026-12-03 ("#892 as recommended"): **D1 only, staging only behind `APP_SERVICES`, a spend ceiling of 25 USD a month first, no KV, R2 or queues.** Where this plan and the design differ, the design wins and the difference is a question below. Slice 1 is built in the PR that added this file (PR 981), and slice 2 in the PR that adds [section 11](#11-slice-2-as-built). Nothing else is built, nothing has changed on any Cloudflare account, and `APP_SERVICES` is set in no environment.
 
 ## 1. What decision 279 settles, and what this plan adds
 
@@ -15,14 +15,14 @@ Each slice is its own PR, behind `APP_SERVICES` (exactly `true`; unset everywher
 | # | Slice | What it holds | Needs first |
 | --- | --- | --- | --- |
 | 1 | **State, policy, contracts, provisioning behind the switch** (this PR) | Routes to read, add, disconnect and reconnect; `crates/policy` and `crates/core` rules; room step 103; the deployment's ledger with the ceiling; one step of making a database, reached only from a test build, against a fake Cloudflare | Nothing outside the repository |
-| 2 | **Bind at upload and promote** | Call the make step from the preview upload (preview database) and from the approved release's upload write check (production database); write `d1` bindings from the room's rows; record `release_services`; `services_version` on `Release` and `approveRelease`, and `release_services_changed`; rule 3(b) widened exactly; the rollback rule | Slice 1; F-4 and spike S |
+| 2 | **Bind at upload and promote** (built, [section 11](#11-slice-2-as-built)) | Call the make step from the preview upload (preview database) and from the approved release's upload write check (production database); write `d1` bindings from the room's rows; record `release_services`; `services_version` on `Release` and `approveRelease`, and `release_services_changed`; rule 3(b) widened exactly; the rollback rule; renaming a binding (question 7) | Slice 1; F-4 and spike S before it is switched on |
 | 3 | **Delete and lifecycle** | `deleteAppService` (typed binding name, refused `service_still_bound`), the operator's delete, the confirmed delete job (two not-found reads ten minutes apart), label retirement, room deletion owing deletion, the orphan reconcile for `podster-svc-` names, the ledger's place given back on a confirmed delete. **Before deleting anything, the job settles every record still `creating` whose create was sent, by a whole list read by its name (found: recorded made, then deleted as any), and gives the ledger back the place of every record whose create was never sent** | Slice 2; D1's undelete window re-read (item 7 of the design's checklist) |
 | 4 | **Storage cap and web** | The content Worker's `app_storage_full` from the reconcile's size read (deployed only by the owner through `scripts/deploy-content`); Ship · Infrastructure in `apps/web` per the demo, within the design's section 9 corrections; `list_app_services` for agents | Slice 3; spike S's size read |
 | 5 | **Security review and staging run** | An independent review of credential reach, rule 3(b), the preview split, the delete job and the caps; then the owner switches `APP_SERVICES` on for staging and SVC-01 to SVC-10 run there | The owner |
 
 ## 3. Data, routes and contracts
 
-### Room state (step 103)
+### Room state (step 103; slice 2's `release_services` is step 106)
 
 | Table | One row per | Holds |
 | --- | --- | --- |
@@ -31,7 +31,7 @@ Each slice is its own PR, behind `APP_SERVICES` (exactly `true`; unset everywher
 | `app_service_change` | Change | When, for the 20 a rolling day |
 | `app_service_resource` | Service and environment | The random name drawn before any create (`podster-svc-` and 32 hex digits), D1's ID once made, `creating`, `made` or `failed`, a failure code, when the create was sent. No foreign key, so the room's erasure keeps it |
 
-Slice 2 adds `release_services` (binding, kind and resource ID per release, never in a read).
+Slice 2 adds `release_services` (step 106): the services version a release or preview was asked under, and, from its upload, the binding name, kind, service ID and D1 ID it was bound to. Never in a read.
 
 ### Deployment state
 
@@ -116,3 +116,30 @@ Slice 1 builds the make step and its tests against D1's stand-in. Production cod
 ## 10. What slice 1 verified, and what it didn't
 
 Verified locally: `cargo fmt`, `cargo clippy` and `cargo test` for the workspace; the core and policy tests; the contracts suite; the API specs for the routes, the make step against D1's stand-in and the room's erasure; the web's event-label tests. Not verified: anything on a Cloudflare account, the full API, gateway and web suites (CI runs them), and every acceptance test, none of which counts until it runs on staging.
+
+## 11. Slice 2 as built
+
+Built 2026-12-05 for issue 892, behind `APP_SERVICES` (still set nowhere) and tested against D1's stand-in only. **Room step 106** (`release_services`), after P8c's step 105.
+
+**What it does.**
+
+- **Asked.** `requestRelease`, `rollbackRelease` and `requestPreview` record the services version (`release_services`) beside the app variables'. The job's recheck ends a release or preview `release_services_changed` once it moves (core `release::recheck`, after the variables' version). `approveRelease` takes `services_version`, required while the room has any service and exactly the one the release was asked under (`release_services_changed`, 409), as `env_version`. `listReleaseApprovals` answers `services_version` and `services_changes` (connected names the live release lacks, and the other way round; names only).
+- **Made in the upload.** For a release that carries code, after its files are read and its store made and before anything is sent to the provider, each connected service's database for the release's **own environment** is made through slice 1's step (`Workspace::services_before_upload`): a preview's from preview rows, production's from production's. A static release, or a room with no connected service, asks nothing. Approving makes nothing.
+- **Bound from the rows.** In the transaction just before the script is written, after the whole recheck, the room's rows bind each connected service as `{"type":"d1","name":…,"id":…}` after `STORE` and before the plain variables (`podster_core::app_store::script_bindings_with_services`); a disconnected one binds nothing; a connected one with no database made fails the release `service_not_made`. The release records what it was given.
+- **Rule 3(b) widened exactly** (`podster_core::app_bindings::check_with_services`): a `d1` binding under a name other than `STORE` is the app's own only under the name and ID its own release recorded, once. Another ID under a recorded name, or a recorded ID under another name, is `service_changed`; one bound twice is `service_twice`; anything else stays foreign. A room record that can't be read makes such a binding foreign (`services_record_unreadable`, PR 991's review), so the suspension path applies. The reconcile's pre-check, which has no room record, treats a `d1` under another name as undecided, so the room decides it.
+- **The rollback rule** (`podster_core::app_services::kept_services_hold`): a rollback switches back to the kept script only while every service database it was bound to is still connected under the same name to the same production database; otherwise it uploads that commit again under the current services (`rollback_services_changed`).
+- **Rename** (`renameAppService`, `POST …/app-services/{binding}/rename`, `{ binding, expected_version }`), person-only: the service keeps its ID and databases; the version rises, so a waiting release ends `release_services_changed`; event `app_service.renamed`, IDs only.
+
+**Decisions taken in slice 2, each the safer reading** (the architect's to accept):
+
+1. **Retry (question 3).** A failed record is tried again only by a later release's or preview's upload, under the **same name** (back to `creating`, nothing sent, the ledger asked again; it takes a name once), so a retry never leaks a ledger place. Never on a timer, and a release that met the failure has already ended.
+2. **`APP_SERVICES` switched off with services in the room.** No call goes out. A release whose every connected service already has its database made still binds them (as APP-ENV's rows still bind while its switch is off: no new spend); one that would need a create fails `services_off`, and the earlier release keeps serving.
+3. **Holds that won't pass by waiting** (room closed, app suspended, Ship off) and failures for good (`service_quota_exceeded`, `service_create_failed`) **fail the release**; the ledger or list giving no answer, an unsettled create or a missing credential **wait**. A create is never sent twice.
+4. **Ship switched off during an approved release's upload**: the make step holds, so the release fails `ship_off` rather than make a production database while Ship is off. Ruling 32 lets a release already committing finish; one still uploading that needs a database doesn't.
+5. **The rollback rule counts a rename** as a change (the kept script's name no longer matches), and a service added since doesn't block a switch.
+6. **The approval's `services_changes`** names connected services only and doesn't know whether the release will be static, and for a rollback that would switch to the kept script it still compares the room's services now with the live release, not with what the kept script is bound to (PR 991's security review, item 1). Both wait for slice 4, with the dialog's wording.
+7. **The web** gets only what keeps the existing approval dialog working: `approvalBody` sends `services_version` when the answer names it, the refusal's words, the History label for `app_service.renamed` and the failure words for `release_services_changed`. Ship · Infrastructure stays slice 4.
+8. **No content Worker change** in this slice.
+
+**What slice 2 verified, and what it didn't.** Verified locally: `cargo fmt`, `cargo clippy` and the core tests for the workspace; the contracts suite; the API specs for rename, the approval's version, the recheck, the upload's make-and-bind for production and a preview against D1's stand-in (a quota failure and its retry, a D1 refusal, the switch off), rule 3(b) through the reconcile, and the rollback rule. Not verified: anything on a Cloudflare account (three D1 bindings on one dispatch script and `bindings_inherit=strict` are spike S's), and every acceptance test, none of which counts until it runs on staging.
+

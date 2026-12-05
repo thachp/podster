@@ -286,6 +286,7 @@ fn facts() -> MakeFacts {
         app_unsuspended: true,
         ship_on: true,
         record: None,
+        retry_failed: false,
     }
 }
 
@@ -395,6 +396,38 @@ fn a_record_decides_the_step_once_everything_holds() {
         make_step(&with(ResourceState::Failed, None)),
         MakeStep::Hold(MakeHold::Failed)
     );
+    // Slice 2: an upload tries a failed record again, under the same name; nothing else does.
+    let retried = |state, sent| MakeFacts {
+        retry_failed: true,
+        ..with(state, sent)
+    };
+    assert_eq!(
+        make_step(&retried(ResourceState::Failed, Some(1))),
+        MakeStep::Retry
+    );
+    assert_eq!(
+        make_step(&retried(ResourceState::Made, Some(1))),
+        MakeStep::Done
+    );
+    assert_eq!(
+        make_step(&retried(ResourceState::Creating, Some(1))),
+        MakeStep::Settle
+    );
+    // Even for an upload, every hold comes first: nothing is tried again while the switch is off or Ship is off.
+    assert_eq!(
+        make_step(&MakeFacts {
+            switched_on: false,
+            ..retried(ResourceState::Failed, None)
+        }),
+        MakeStep::Hold(MakeHold::ServicesOff)
+    );
+    assert_eq!(
+        make_step(&MakeFacts {
+            ship_on: false,
+            ..retried(ResourceState::Failed, None)
+        }),
+        MakeStep::Hold(MakeHold::ShipOff)
+    );
 }
 
 #[test]
@@ -417,4 +450,285 @@ fn states_and_failures_round_trip() {
         "service_create_failed"
     );
     assert_eq!(MakeHold::ALL.len(), 8);
+}
+
+// --- Slice 2: rename, binding a release's script, the approval and the rollback rule --------------------------------
+
+fn rename<'a>(from: &'a str, to: &'a str) -> Change<'a> {
+    Change::Rename { from, to }
+}
+
+#[test]
+fn a_rename_keeps_the_service_and_is_refused_by_its_own_codes() {
+    let stored = [d1("ORDERS"), d1("AUDIT")];
+    assert_eq!(
+        change(&stored, rename("ORDERS", "SALES")),
+        Ok(Outcome::Renamed)
+    );
+    // A disconnected service may be renamed too.
+    let disconnected = [Service {
+        state: ServiceState::Disconnected,
+        ..d1("ORDERS")
+    }];
+    assert_eq!(
+        change(&disconnected, rename("ORDERS", "SALES")),
+        Ok(Outcome::Renamed)
+    );
+    // To the name it has: nothing to write.
+    assert_eq!(
+        change(&stored, rename("ORDERS", "ORDERS")),
+        Ok(Outcome::Unchanged)
+    );
+    assert_eq!(
+        change(&stored, rename("orders", "SALES")),
+        Err(ServiceRefusal::NameInvalid)
+    );
+    assert_eq!(
+        change(&stored, rename("ORDERS", "sales")),
+        Err(ServiceRefusal::NameInvalid)
+    );
+    for reserved in ["STORE", "ASSETS", "PODSTER_X", "CF_X"] {
+        assert_eq!(
+            change(&stored, rename("ORDERS", reserved)),
+            Err(ServiceRefusal::NameReserved),
+            "{reserved}"
+        );
+    }
+    assert_eq!(
+        change(&stored, rename("NOPE", "SALES")),
+        Err(ServiceRefusal::NotFound)
+    );
+    // Another service's name, or an app variable's: they all share `env`.
+    assert_eq!(
+        change(&stored, rename("ORDERS", "AUDIT")),
+        Err(ServiceRefusal::NameTaken)
+    );
+    assert_eq!(
+        app_service_change(
+            &stored,
+            &["SALES"],
+            4,
+            4,
+            &[],
+            NOW,
+            &rename("ORDERS", "SALES")
+        ),
+        Err(ServiceRefusal::NameTaken)
+    );
+    // The version, before whether the name is held or taken.
+    assert_eq!(
+        app_service_change(&stored, &[], 4, 3, &[], NOW, &rename("NOPE", "AUDIT")),
+        Err(ServiceRefusal::VersionConflict)
+    );
+    // A rename is a change: counted toward the day's 20, never toward the services' limit.
+    let day = vec![NOW - 1; MAX_CHANGES_PER_DAY];
+    assert_eq!(
+        app_service_change(&stored, &[], 4, 4, &day, NOW, &rename("ORDERS", "SALES")),
+        Err(ServiceRefusal::RateLimited)
+    );
+    assert_eq!(
+        app_service_change(&stored, &[], 4, 4, &day, NOW, &rename("ORDERS", "ORDERS")),
+        Ok(Outcome::Unchanged)
+    );
+}
+
+const ID_A: &str = "0123abcd-4567-89ef-0123-456789abcdef";
+const ID_B: &str = "fedcba98-7654-3210-fedc-ba9876543210";
+
+fn up<'a>(binding: &'a str, state: ServiceState, made_id: Option<&'a str>) -> UploadService<'a> {
+    UploadService {
+        binding,
+        state,
+        made_id,
+    }
+}
+
+#[test]
+fn a_script_is_bound_to_every_connected_service_and_nothing_else() {
+    use ServiceState::{Connected, Disconnected};
+    assert_eq!(upload_services(&[]), Ok(vec![]));
+    assert_eq!(
+        upload_services(&[
+            up("ORDERS", Connected, Some(ID_B)),
+            up("AUDIT", Connected, Some(ID_A))
+        ]),
+        Ok(vec![
+            ServiceBinding {
+                name: "AUDIT",
+                id: ID_A
+            },
+            ServiceBinding {
+                name: "ORDERS",
+                id: ID_B
+            }
+        ])
+    );
+    // Disconnected: bound to nothing, made or not.
+    assert_eq!(
+        upload_services(&[
+            up("ORDERS", Disconnected, Some(ID_B)),
+            up("AUDIT", Disconnected, None)
+        ]),
+        Ok(vec![])
+    );
+    // Connected and not made: the release fails, and nothing is bound.
+    assert_eq!(
+        upload_services(&[up("ORDERS", Connected, None)]),
+        Err(UploadServicesRefusal::NotMade)
+    );
+    assert_eq!(UploadServicesRefusal::NotMade.code(), "service_not_made");
+    // Anything not of the room's form binds nothing.
+    for bad in [
+        vec![up("orders", Connected, Some(ID_A))],
+        vec![up("STORE", Connected, Some(ID_A))],
+        vec![up("ORDERS", Connected, Some("not-an-id"))],
+        vec![up("ORDERS", Connected, Some(&ID_A.to_uppercase()))],
+        vec![
+            up("ORDERS", Connected, Some(ID_A)),
+            up("AUDIT", Connected, Some(ID_A)),
+        ],
+        vec![
+            up("ORDERS", Connected, Some(ID_A)),
+            up("ORDERS", Connected, Some(ID_B)),
+        ],
+    ] {
+        assert_eq!(
+            upload_services(&bad),
+            Err(UploadServicesRefusal::Malformed),
+            "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn the_metadata_binds_store_then_services_then_variables_and_no_name_twice() {
+    use podster_core::app_env::EnvBinding;
+    use podster_core::app_store::{
+        script_bindings_json, script_bindings_with_services, Binding, StoreKind,
+    };
+    let store = Binding {
+        kind: StoreKind::D1,
+        id: ID_A.to_owned(),
+    };
+    let orders = ServiceBinding {
+        name: "ORDERS",
+        id: ID_B,
+    };
+    let tz = EnvBinding {
+        name: "TZ",
+        text: "UTC",
+    };
+    assert_eq!(
+        script_bindings_with_services(Some(&store), &[orders], &[tz]).as_deref(),
+        Some(
+            format!(
+                r#"[{{"type":"d1","name":"STORE","id":"{ID_A}"}},{{"type":"d1","name":"ORDERS","id":"{ID_B}"}},{{"type":"plain_text","name":"TZ","text":"UTC"}}]"#
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        script_bindings_with_services(None, &[orders], &[]).as_deref(),
+        Some(format!(r#"[{{"type":"d1","name":"ORDERS","id":"{ID_B}"}}]"#).as_str())
+    );
+    // Without services, exactly as before.
+    for (binding, env) in [
+        (None, vec![]),
+        (Some(&store), vec![]),
+        (None, vec![tz]),
+        (Some(&store), vec![tz]),
+    ] {
+        assert_eq!(
+            script_bindings_with_services(binding, &[], &env),
+            script_bindings_json(binding, &env)
+        );
+    }
+    assert_eq!(
+        script_bindings_with_services(None, &[], &[]).as_deref(),
+        Some("[]")
+    );
+    // A name bound twice across the parts, or the store's database bound again as a service: nothing is sent.
+    let clash = EnvBinding {
+        name: "ORDERS",
+        text: "x",
+    };
+    assert_eq!(
+        script_bindings_with_services(None, &[orders], &[clash]),
+        None
+    );
+    let store_again = ServiceBinding {
+        name: "ORDERS",
+        id: ID_A,
+    };
+    assert_eq!(
+        script_bindings_with_services(Some(&store), &[store_again], &[]),
+        None
+    );
+    assert_eq!(
+        service_entries_json(&[orders, orders]),
+        None,
+        "one service twice"
+    );
+    assert_eq!(
+        service_entries_json(&[ServiceBinding {
+            name: "STORE",
+            id: ID_B
+        }]),
+        None
+    );
+}
+
+#[test]
+fn an_approval_names_the_services_version_it_was_shown() {
+    assert_eq!(approval_services(3, true, Some(3)), Ok(()));
+    assert_eq!(approval_services(3, false, None), Ok(()));
+    assert_eq!(
+        approval_services(3, true, None),
+        Err(ApprovalServicesRefusal::Missing)
+    );
+    assert_eq!(
+        approval_services(3, true, Some(2)),
+        Err(ApprovalServicesRefusal::Changed)
+    );
+    assert_eq!(
+        approval_services(3, false, Some(2)),
+        Err(ApprovalServicesRefusal::Changed)
+    );
+    assert_eq!(ApprovalServicesRefusal::Missing.code(), "invalid_argument");
+    assert_eq!(
+        ApprovalServicesRefusal::Changed.code(),
+        "release_services_changed"
+    );
+}
+
+#[test]
+fn a_rollback_switches_back_only_while_every_kept_binding_still_holds() {
+    let orders = ServiceBinding {
+        name: "ORDERS",
+        id: ID_A,
+    };
+    let audit = ServiceBinding {
+        name: "AUDIT",
+        id: ID_B,
+    };
+    assert!(kept_services_hold(Some(&[]), &[]));
+    assert!(kept_services_hold(Some(&[orders]), &[orders]));
+    // One added since: the kept script never named it.
+    assert!(kept_services_hold(Some(&[orders]), &[orders, audit]));
+    // Disconnected (or deleted) since.
+    assert!(!kept_services_hold(Some(&[orders, audit]), &[orders]));
+    // Renamed since.
+    let renamed = ServiceBinding {
+        name: "SALES",
+        id: ID_A,
+    };
+    assert!(!kept_services_hold(Some(&[orders]), &[renamed]));
+    // Given another database since.
+    let other = ServiceBinding {
+        name: "ORDERS",
+        id: ID_B,
+    };
+    assert!(!kept_services_hold(Some(&[orders]), &[other]));
+    // A record that can't be read never holds.
+    assert!(!kept_services_hold(None, &[]));
 }

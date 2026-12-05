@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 import { appServicesMakeCases } from "./app-services-make.cases";
 import { appStoreDeleteCases } from "./app-store-delete.cases";
-import { appCodeUploadCases, appStoreMakeCases } from "./app-store-make.cases";
+import { appCodeUploadCases, appServicesUploadCases, appStoreMakeCases } from "./app-store-make.cases";
 import { rewindTo } from "./schema-steps.ts";
 
 // M6 stage 1, the first PR of the store plan: the room's record of its app's store, and the client that makes, reads,
@@ -427,3 +427,4 @@ appStoreMakeCases();
 appCodeUploadCases();
 appStoreDeleteCases();
 appServicesMakeCases();
+appServicesUploadCases();

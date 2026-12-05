@@ -163,6 +163,8 @@ async function room(opts: { keptExists?: boolean } = {}): Promise<Room> {
   return { room: id, owner, admin, requester, label, host, old, now, kept: `${label}.${old}`, live: `${label}.${now}` };
 }
 
+/** What a kept release recorded it was bound to: one managed service's database (issue 892, slice 2). */
+const KEPT_SERVICES = JSON.stringify([{ binding: "ORDERS", kind: "d1", service_id: `svc_${"5".repeat(32)}`, resource_id: "0123abcd-4567-89ef-0123-456789abcdef" }]);
 const path = (r: Room, target = r.old) => `/v1/workspaces/${r.room}/releases/${target}/rollback`;
 const rollback = (r: Room, opts: { target?: string; who?: Who; key?: string } = {}) => switchedOn(() => api(opts.who ?? r.requester, "POST", path(r, opts.target), undefined, opts.key));
 const approve = (r: Room, release: string) => switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.room}/releases/${release}/approve`));
@@ -421,6 +423,8 @@ describe("a rollback that can't switch back", () => {
     for (const [why, statement] of [
       ["nothing kept", "UPDATE release_config SET kept_previous = NULL"],
       ["the kept script queued for deletion", "INSERT INTO script_delete (script_name, label, queued_at, next_attempt_at) SELECT kept_previous, (SELECT label FROM app_label WHERE current = 1), 1, 1 FROM release_config"],
+      // Issue 892, slice 2: the kept script was bound to a managed service's database the room no longer binds.
+      ["a service the kept script is bound to since disconnected or gone", `INSERT INTO release_services (release_id, services_version, bindings_json) SELECT substr(kept_previous, -36), 0, '${KEPT_SERVICES}' FROM release_config`],
     ] as const) {
       const r = await room();
       const asked = await rollback(r);
@@ -437,6 +441,8 @@ describe("a rollback that can't switch back", () => {
       ["the kept script queued for deletion", (r: Room) => inRoom(r.room, (s) => void s.exec("INSERT INTO script_delete (script_name, label, queued_at, next_attempt_at) VALUES (?, ?, 1, 1)", r.kept, r.label)), "rollback_script_deleting"],
       ["another script kept", (r: Room) => inRoom(r.room, (s) => void s.exec("UPDATE release_config SET kept_previous = ?", `${r.label}.rel_${"9".repeat(32)}`)), "rollback_not_kept"],
       ["a takedown finding against it", (r: Room) => inModeration((s) => void s.exec("INSERT INTO takedown_finding (code, subject, first_seen_at, last_seen_at) VALUES ('script_without_room', ?, 1, 1)", r.kept)), "rollback_finding_open"],
+      // Issue 892, slice 2: a service the kept script is bound to, disconnected (or renamed, or gone) before the switch.
+      ["a service the kept script is bound to, disconnected", (r: Room) => inRoom(r.room, (s) => void s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 0, ?)", r.old, KEPT_SERVICES)), "rollback_services_changed"],
     ] as const) {
       const { r, id, after } = await atSwitch(change);
       expect(after.outcome, why).toBe("next");

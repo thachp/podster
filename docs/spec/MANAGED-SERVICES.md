@@ -208,7 +208,7 @@ The demo's diagram (a Worker with lines to its bindings) and its "What it uses" 
 
 ## 10. Slice plan
 
-**Build plan (2026-12-04, Proposed):** [MANAGED-SERVICES-BUILD.md](MANAGED-SERVICES-BUILD.md) regroups the slices below for building, with the owner's 25 USD a month enforced in Rust before any create. Its slice 1 (contracts, state, policy, and the make step behind `APP_SERVICES`, tested against a fake Cloudflare) is built; nothing calls the make step outside a test build, and `APP_SERVICES` is set nowhere.
+**Build plan (2026-12-04, Proposed):** [MANAGED-SERVICES-BUILD.md](MANAGED-SERVICES-BUILD.md) regroups the slices below for building, with the owner's 25 USD a month enforced in Rust before any create. Its slice 1 (contracts, state, policy, and the make step behind `APP_SERVICES`, tested against a fake Cloudflare) and slice 2 (the make step called from a release's and a preview's upload, `d1` bindings from the room's rows, `release_services`, `services_version` on approval, rule 3(b) widened, the rollback rule and renaming) are built, tested against a fake Cloudflare only; `APP_SERVICES` is set nowhere, so no upload reaches the make step on any deployment.
 
 **The owner answered [section 11](#11-questions-for-the-owner) on 2026-12-03 (decision 279). Nothing starts before slice 0 and spike S,** whose spike and tokens are still owed. Meanwhile, APP-ENV's secrets slice can be built, since it needs no new resource. Each slice below is its own PR, staging only, behind a new deployment switch `APP_SERVICES`, exactly `true` on staging alone. Contract and migration PRs merge one at a time.
 

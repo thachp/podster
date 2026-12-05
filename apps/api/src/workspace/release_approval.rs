@@ -373,6 +373,7 @@ pub(super) fn approve(
     // The body's form first: nothing, or `{ build }` alone (M8 step 9).
     let sent = super::release_build::approval_body(body)?;
     let sent_env = super::release_build::approval_env_version(body)?;
+    let sent_services = super::release_build::approval_services_version(body)?;
     // Release bookkeeping first, as at the start of every release command: one from before an unpublish is ended.
     end_stale(sql, now)?;
     let caller = &who.caller;
@@ -383,6 +384,8 @@ pub(super) fn approve(
     // **An approval names the app variables' version it was shown** (decision 277): exactly the release's own, required
     // while the room has any variable. Whether it is still the room's is the recheck's, which ends the release.
     super::app_env::approval_check(sql, release_id, sent_env)?;
+    // And the managed services' version it was shown (decision 279), the same way.
+    super::app_services::approval_check(sql, release_id, sent_services)?;
     let requester = text(&release["requested_by"]).unwrap_or_default();
     match judge_as(sql, &release, &reads.recheck, Some(&caller.id), now)? {
         // Nothing that was read fails, and something couldn't be read: nothing is written.

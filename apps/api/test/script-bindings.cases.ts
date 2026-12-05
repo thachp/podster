@@ -157,6 +157,50 @@ export function scriptBindingsCases(h: Helpers) {
       });
     }
 
+    // Issue 892, slice 2 (decision 279): rule 3(b) widened exactly to the service databases the script's own release
+    // recorded, by binding name and D1's ID (`release_services`).
+    const SVC_ID = "aaaaaaaa-1111-2222-3333-444444444444";
+    const serviceBinding = (name: string, id: string) => ({ type: "d1", name, id });
+    async function recordServices(a: App, services: { binding: string; resource_id: string }[] | string) {
+      const release = a.served.split(".")[1];
+      const json = typeof services === "string" ? services : JSON.stringify(services.map((s) => ({ ...s, kind: "d1", service_id: `svc_${"1".repeat(32)}` })));
+      await h.inRoom(a.room, (sql) => sql.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, ?)", release, json));
+    }
+
+    it("leaves an app alone whose script holds the service databases its release recorded, by name and ID", async () => {
+      const a = await bound([storeBinding(OWN_ID), serviceBinding("ORDERS", SVC_ID)]);
+      await recordServices(a, [{ binding: "ORDERS", resource_id: SVC_ID }]);
+      expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 0, findings: 0 });
+      expect(await labelRow(a)).toMatchObject({ suspended: 0 });
+      expect(await h.found()).toEqual([]);
+    });
+
+    for (const [code, list, recorded] of [
+      // Another database, another room's among them, under the recorded name.
+      ["service_changed", [storeBinding(OWN_ID), serviceBinding("ORDERS", OTHER_ID)], true],
+      // The recorded database under another name.
+      ["service_changed", [serviceBinding("SALES", SVC_ID)], true],
+      ["service_twice", [serviceBinding("ORDERS", SVC_ID), serviceBinding("ORDERS", SVC_ID)], true],
+      // Recorded nothing: any D1 under another name is another database, as before slice 2.
+      ["store_foreign", [storeBinding(OWN_ID), serviceBinding("ORDERS", SVC_ID)], false],
+    ] as const) {
+      it(`suspends the app for a service database its release didn't record as it is: ${code}${recorded ? "" : " (none recorded)"}`, async () => {
+        const a = await bound(list);
+        if (recorded) await recordServices(a, [{ binding: "ORDERS", resource_id: SVC_ID }]);
+        expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 1 });
+        expect(await labelRow(a)).toMatchObject({ suspended: 1, suspension_reason: "other" });
+        expect(await lines("script_binding_")).toEqual([`script_binding_foreign ${a.served} ${code}`]);
+      });
+    }
+
+    it("suspends the app for a service database while its release's record can't be read (the review of PR 991)", async () => {
+      const a = await bound([storeBinding(OWN_ID), serviceBinding("ORDERS", SVC_ID)]);
+      await recordServices(a, JSON.stringify({ not: "a list" }));
+      expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 1 });
+      expect(await labelRow(a)).toMatchObject({ suspended: 1, suspension_reason: "other" });
+      expect(await lines("script_binding_")).toEqual([`script_binding_foreign ${a.served} services_record_unreadable`]);
+    });
+
     it("decides nothing on what it couldn't read, and tells operators once for the pass", async () => {
       const unread: [string, () => Promise<unknown>, unknown, number][] = [
         ["no answer", () => h.fault({ op: "script.bindings", times: 2, status: 500 }), [], 2],

@@ -16,7 +16,9 @@ import { alarmQuiet, manualAlarms } from "./alarm";
 //   SVC-03 (part) no read, event or audit carries a database's name or ID: here and in the make cases.
 //   SVC-08 (part) the 3rd service (STORE counted), a reserved name, a name a variable has: here; the deployment ceiling in
 //          the make cases.
-// Left for later slices: SVC-01, SVC-04 to SVC-07, SVC-09, SVC-10.
+// Slice 2 adds `renameAppService` here (who, its codes, what it leaves behind); binding at upload, rule 3(b), the
+// approval's version and the rollback rule are in `app-store-make.cases.ts`, `script-bindings.cases.ts` and
+// `release-approval.spec.ts`. Left for later slices: SVC-06, SVC-09, SVC-10, and every one against staging.
 
 const BINDINGS = env as any;
 let key: any;
@@ -103,6 +105,8 @@ const add = (r: Room, binding: string, expected_version: number, who: Who = r.ow
   switchedOn(() => api(who, "POST", base(r), { binding, kind: "d1", expected_version, ...extra }, idempotencyKey));
 const act = (r: Room, binding: string, action: "disconnect" | "reconnect", expected_version: number, who: Who = r.owner) =>
   switchedOn(() => api(who, "POST", `${base(r)}/${binding}/${action}`, { expected_version }));
+const rename = (r: Room, from: string, to: unknown, expected_version: number, who: Who = r.owner, extra: Record<string, unknown> = {}) =>
+  switchedOn(() => api(who, "POST", `${base(r)}/${from}/rename`, { binding: to, expected_version, ...extra }));
 const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
 const everything = (r: Room) => inRoom(r.room, (sql) => JSON.stringify(["app_service", "app_service_state", "app_service_change", "app_service_resource", "audit_event", "event", "outbox"].map((t) => sql.exec(`SELECT * FROM ${t}`).toArray())));
 const LIMITS = { databases_per_app: 3, store_counted: true, changes_per_day: 20 };
@@ -274,5 +278,83 @@ describe("what a change may be", () => {
     await expect(inRoom(r.room, (sql) => sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, state, updated_at) VALUES (?, 'production', 'my-db', 'creating', 1)", `svc_${"0".repeat(32)}`))).rejects.toThrow();
     await expect(inRoom(r.room, (sql) => sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, state, updated_at) VALUES (?, 'production', ?, 'made', 1)", `svc_${"0".repeat(32)}`, `podster-svc-${"b".repeat(32)}`))).rejects.toThrow();
     expect(await all(r.room, "SELECT count(*) AS n FROM app_service_resource")).toEqual([{ n: 1 }]);
+  });
+});
+
+// Issue 892, slice 2 (the build plan's question 7): renaming a service's binding. The service keeps its ID and its
+// databases; only the name the next release binds them under changes, so the version rises and a release asked under
+// the earlier one ends `release_services_changed`.
+describe("renaming a service", () => {
+  it("keeps the service and its databases under a new name, connected or not, and raises the version", async () => {
+    const r = await room();
+    const added = await add(r, "ORDERS", 0);
+    const id = added.body.services[0].id;
+    await inRoom(r.room, (sql) => void sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, made_at, updated_at) VALUES (?, 'production', ?, ?, 'made', 1, 1)", id, `podster-svc-${"c".repeat(32)}`, "0123abcd-4567-89ef-0123-456789abcdef"));
+    const renamed = await rename(r, "ORDERS", "SALES", 1, r.admin);
+    expect(renamed.status, renamed.text).toBe(200);
+    expect(renamed.body.version).toBe(2);
+    expect(renamed.body.services).toEqual([expect.objectContaining({ id, binding: "SALES", state: "connected", production: { state: "made", failure: null } })]);
+    // To the name it has: written as nothing.
+    expect((await rename(r, "SALES", "SALES", 2)).body.version).toBe(2);
+    await act(r, "SALES", "disconnect", 2);
+    const again = await rename(r, "SALES", "LEDGER", 3);
+    expect(again.body.services).toEqual([expect.objectContaining({ id, binding: "LEDGER", state: "disconnected" })]);
+    expect(await all(r.room, "SELECT count(*) AS n FROM app_service_resource WHERE service_id = ?", id)).toEqual([{ n: 1 }]);
+  });
+
+  it("refuses each by its own code, writing nothing, and never to an agent, a member or a guest", async () => {
+    const r = await room();
+    expect((await switchedOn(() => api(r.owner, "PUT", `/v1/workspaces/${r.room}/app-env/API_BASE`, { kind: "plain", value: "https://example.com", expected_version: 0 }))).status).toBe(200);
+    await add(r, "ORDERS", 0);
+    await add(r, "AUDIT", 1);
+    const before = await everything(r);
+    const cases: [string, unknown, number, Record<string, unknown>, number, string][] = [
+      ["orders", "SALES", 2, {}, 400, "service_name_invalid"],
+      ["ORDERS", "sales", 2, {}, 400, "service_name_invalid"],
+      ["ORDERS", "STORE", 2, {}, 400, "service_name_reserved"],
+      ["ORDERS", "CF_DB", 2, {}, 400, "service_name_reserved"],
+      ["ORDERS", "SALES", 1, {}, 409, "version_conflict"],
+      ["NOPE", "SALES", 2, {}, 404, "not_found"],
+      ["ORDERS", "AUDIT", 2, {}, 409, "service_name_taken"],
+      ["ORDERS", "API_BASE", 2, {}, 409, "service_name_taken"],
+      ["ORDERS", 7, 2, {}, 400, "invalid_argument"],
+      ["ORDERS", "SALES", 2, { kind: "d1" }, 400, "invalid_argument"],
+    ];
+    for (const [from, to, version, extra, status, code] of cases) {
+      expect(refused(await rename(r, from, to, version, r.owner, extra)), `${from} -> ${JSON.stringify(to)}`).toEqual([status, code]);
+    }
+    for (const who of [r.member, r.guest, ...Object.values(agents)]) {
+      expect(refused(await rename(r, "ORDERS", "SALES", 2, who)), who.id).toEqual([403, "not_allowed"]);
+    }
+    await inRoom(r.room, (sql) => void sql.exec("INSERT INTO ship_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", r.owner.id));
+    expect(refused(await rename(r, "ORDERS", "SALES", 2))).toEqual([409, "ship_off"]);
+    expect(await everything(r)).toBe(before);
+    // Behind both switches, as every route here.
+    await inRoom(r.room, (sql) => void sql.exec("DELETE FROM ship_setting"));
+    expect(refused(await switchedOn(() => api(r.owner, "POST", `${base(r)}/ORDERS/rename`, { binding: "SALES", expected_version: 2 }), { services: false }))).toEqual([404, "not_found"]);
+  });
+
+  it("counts toward the day's 20 changes", async () => {
+    const r = await room();
+    await add(r, "ORDERS", 0);
+    await inRoom(r.room, (sql) => { for (let n = 0; n < 19; n++) sql.exec("INSERT INTO app_service_change (at) VALUES (?)", Date.now() - n * 1000); });
+    expect(refused(await rename(r, "ORDERS", "SALES", 1))).toEqual([429, "service_rate_limited"]);
+  });
+
+  it("audits the old and new names and tells the room's people by IDs only", async () => {
+    const r = await room();
+    await add(r, "ORDERS", 0);
+    await rename(r, "ORDERS", "SALES", 1);
+    const [audited] = await all(r.room, "SELECT actor_id, action, prior_json, new_json FROM audit_event WHERE action = 'app_service.renamed'");
+    expect([audited.actor_id, JSON.parse(audited.prior_json), JSON.parse(audited.new_json)]).toEqual([
+      r.owner.id,
+      { binding: "ORDERS", kind: "d1", state: "connected" },
+      { id: expect.stringMatching(/^svc_/), binding: "SALES", kind: "d1", state: "connected", version: 2 },
+    ]);
+    const events = await all(r.room, "SELECT id, type, subject_id, task_id FROM event WHERE type = 'app_service.renamed'");
+    expect(events.map(({ id: _, ...e }: any) => e)).toEqual([{ type: "app_service.renamed", subject_id: null, task_id: null }]);
+    expect((await all(r.room, "SELECT recipient_principal_id AS who FROM outbox WHERE event_id = ?", events[0].id)).map((o: any) => o.who)).toEqual([r.admin.id]);
+    const dump = await inRoom(r.room, (sql) => JSON.stringify(["event", "outbox"].map((t) => sql.exec(`SELECT * FROM ${t}`).toArray())));
+    expect(dump).not.toContain("SALES");
   });
 });

@@ -273,6 +273,8 @@ export function stepAt(release: ReleaseRecord): number {
 const PRODUCTION_FAILURES: Record<string, string> = {
   release_marker_missing: "the new version didn't answer on the app's address in time",
   release_env_changed: "the app's environment variables changed after the release was asked for",
+  // Issue 892, slice 2: one of the app's databases was added, disconnected, reconnected or renamed after it was asked for.
+  release_services_changed: "the app's databases changed after the release was asked for",
   // Issue 835 (RELEASE-BRANCHES.md, 3.5): another merge reached the branch after it was asked for. What was live stayed live.
   release_candidate_stale: "a newer merge reached the repository after it was asked for, so it would have left that work out",
   // Slice R3, the demo's History words: GitHub's word on the release branch, read at approval and as it went live.

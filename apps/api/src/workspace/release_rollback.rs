@@ -126,6 +126,7 @@ struct KeptRows {
     current_label: Option<String>,
     app_suspended: bool,
     queued_for_delete: bool,
+    services_hold: bool,
 }
 
 impl KeptRows {
@@ -158,6 +159,8 @@ impl KeptRows {
             current_label,
             app_suspended: takedown::app_suspended(sql)?,
             queued_for_delete,
+            // Issue 892, slice 2: every service database the kept script is bound to is still bound the same way.
+            services_hold: super::app_services::kept_hold(sql, target)?,
         })
     }
 
@@ -169,6 +172,7 @@ impl KeptRows {
             rollback_label,
             app_suspended: self.app_suspended,
             queued_for_delete: self.queued_for_delete,
+            services_hold: self.services_hold,
         }
     }
 }

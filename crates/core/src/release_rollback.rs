@@ -14,7 +14,8 @@
 //! 1. **the room's own facts** ([`aims_at_kept`]): the target's script is the room's kept script; that script's label is
 //!    the room's current one, and the rollback's own (after an unpublish there is nothing kept, and a new label means a
 //!    new release); no suspension of the app or of its default host, which is the same thing; and the kept script isn't
-//!    queued for deletion, by anything;
+//!    queued for deletion, by anything; and every service database the kept script is bound to is still bound the same
+//!    way (issue 892, slice 2: one disconnected, renamed or given another database since uploads again instead);
 //! 2. **the operators' record** ([`SwitchReads::finding_open`]): no takedown finding open against that script, read at
 //!    the switch;
 //! 3. **Cloudflare's own answer for that script, read at the switch** ([`SwitchReads::script`]): a read answering `200`
@@ -70,6 +71,9 @@ pub struct KeptFacts<'a> {
     pub app_suspended: bool,
     /// The kept script is queued for deletion, whatever queued it, gone or not.
     pub queued_for_delete: bool,
+    /// Every service database the kept script's release was bound to is still bound the same way now
+    /// (`crate::app_services::kept_services_hold`; issue 892, slice 2).
+    pub services_hold: bool,
 }
 
 /// Why a rollback isn't switched back to the kept script, by the room's own facts.
@@ -83,6 +87,9 @@ pub enum KeptRefusal {
     Suspended,
     /// `rollback_script_deleting`: the kept script is queued for deletion.
     Deleting,
+    /// `rollback_services_changed`: a service the kept script is bound to has since been disconnected, renamed or given
+    /// another database (the managed services design's section 4). The rollback uploads that commit again.
+    ServicesChanged,
 }
 
 impl KeptRefusal {
@@ -93,6 +100,7 @@ impl KeptRefusal {
             KeptRefusal::LabelNotCurrent => "rollback_label_not_current",
             KeptRefusal::Suspended => "rollback_suspended",
             KeptRefusal::Deleting => "rollback_script_deleting",
+            KeptRefusal::ServicesChanged => "rollback_services_changed",
         }
     }
 }
@@ -114,6 +122,9 @@ pub fn aims_at_kept<'a>(f: &KeptFacts<'a>) -> Result<&'a str, KeptRefusal> {
     }
     if f.queued_for_delete {
         return Err(KeptRefusal::Deleting);
+    }
+    if !f.services_hold {
+        return Err(KeptRefusal::ServicesChanged);
     }
     Ok(kept)
 }

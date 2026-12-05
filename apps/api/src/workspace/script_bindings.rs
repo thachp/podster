@@ -39,8 +39,9 @@
 //! Logs carry the room's ID and codes only: never a script's name, a store's ID or a binding.
 use super::*;
 use podster_core::app_bindings::{
-    check_with_env, own_store, OwnEnv, Read, ReadBinding, RecordedEnv, Verdict,
+    check_with_services, own_store, OwnEnv, OwnServices, Read, ReadBinding, RecordedEnv, Verdict,
 };
+use podster_core::app_services::ServiceBinding;
 use podster_core::app_store::StoreRecord;
 use podster_core::release::{script_owner, ScriptOwner};
 
@@ -139,11 +140,23 @@ pub(super) fn check_script(sql: &SqlStorage, body: &Value, now: i64) -> R<Option
         },
         None => OwnEnv::Unreadable,
     };
-    let verdict = check_with_env(
+    // The service databases the script's own release recorded it was bound to (decision 279): names and IDs.
+    let services_recorded = super::app_services::recorded(sql, release_id)?;
+    let services: Vec<ServiceBinding<'_>> = services_recorded
+        .iter()
+        .flatten()
+        .map(|(name, id)| ServiceBinding { name, id })
+        .collect();
+    let own_services = match services_recorded {
+        Some(_) => OwnServices::Recorded(&services),
+        None => OwnServices::Unreadable,
+    };
+    let verdict = check_with_services(
         read,
         own_store(record.as_ref()),
         body["serve_entries"].as_str(),
         env,
+        own_services,
     );
     let Verdict::Foreign(found) = verdict else {
         let name = if verdict == Verdict::Clean {

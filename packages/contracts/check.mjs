@@ -512,13 +512,13 @@ for (const schema of ["RoomPreview", "Preview", "PreviewHostnameView", "PreviewR
   if (found?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
   if ((found?.required ?? []).slice().sort().join() !== Object.keys(found?.properties ?? {}).sort().join()) problems.push(`${schema}: must require exactly its properties`);
 }
-// `approveRelease`'s body is optional and closed: the build for a release made from a preview (M8 step 9) and the app
-// variables' version while the room has any (decision 277), each required by the room only when it applies, so neither
-// is required by the schema.
+// `approveRelease`'s body is optional and closed: the build for a release made from a preview (M8 step 9), the app
+// variables' version while the room has any (decision 277) and the managed services' version while the room has any
+// (decision 279, issue 892 slice 2), each required by the room only when it applies, so none is required by the schema.
 {
   const found = api.components.schemas.ApproveRelease;
   if (found?.additionalProperties !== false) problems.push("ApproveRelease: isn't closed");
-  if (Object.keys(found?.properties ?? {}).sort().join() !== "build,env_version" || (found?.required ?? []).length) problems.push("ApproveRelease: must name exactly build and env_version, neither required");
+  if (Object.keys(found?.properties ?? {}).sort().join() !== "build,env_version,services_version" || (found?.required ?? []).length) problems.push("ApproveRelease: must name exactly build, env_version and services_version, none required");
 }
 // Decision 277, stage 1: the app variables are a person's to set and remove, never an agent's; an agent only reads them.
 for (const id of ["setAppEnvVar", "removeAppEnvVar"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);

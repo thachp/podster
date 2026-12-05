@@ -59,6 +59,13 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant) -> R<Value> {
             if let (Some(release), Some(env)) = (release.as_object_mut(), env.as_object()) {
                 release.extend(env.clone());
             }
+            // The managed services it was asked under and which names differ from the live release (decision 279).
+            let services =
+                super::app_services::approval_view(sql, &text(&row["id"]).unwrap_or_default())?;
+            if let (Some(release), Some(services)) = (release.as_object_mut(), services.as_object())
+            {
+                release.extend(services.clone());
+            }
             Ok(release)
         })
         .collect::<R<Vec<Value>>>()?;

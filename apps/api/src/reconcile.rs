@@ -32,8 +32,8 @@ use crate::error::ApiError;
 use crate::forward;
 use crate::store::{exec, int, rows, text};
 use podster_core::app_bindings::{
-    check_with_env as judge_bindings, suspension_permit, unread_told, OwnStore, Read, ReadBinding,
-    SuspensionPermit, Verdict,
+    check_with_services as judge_bindings, suspension_permit, unread_told, OwnServices, OwnStore,
+    Read, ReadBinding, SuspensionPermit, Verdict,
 };
 use podster_core::app_requests::HostKind;
 use podster_core::release::{reconcile_script, RoomClaim, ScriptReconcile};
@@ -800,9 +800,10 @@ fn reserve(sql: &SqlStorage, now: i64) -> R<(i64, i64)> {
     .ok_or_else(|| ApiError::internal("no slot was reserved"))
 }
 
-/// Whether core reads the script's bindings as foreign whatever the room's record of its store says: oversized, or a
-/// binding of another kind, under another name, or naming the write counter. A list whose only store bindings are under
-/// `STORE`, or whose others are plain variables, can't be told without the room's record.
+/// Whether core reads the script's bindings as foreign whatever the room's record of its store says: oversized, a
+/// binding of another kind, or naming the write counter. A list whose only store bindings are under `STORE`, or whose
+/// others are plain variables or D1 databases under other names (a managed service's, issue 892 slice 2), can't be told
+/// without the room's record.
 fn foreign_whatever_recorded(bindings: &Value, oversized: bool, serve_entries: &str) -> bool {
     if oversized {
         return true;
@@ -822,13 +823,14 @@ fn foreign_whatever_recorded(bindings: &Value, oversized: bool, serve_entries: &
         })
         .collect();
     matches!(
-        // A plain variable can only be judged against what the script's release recorded, which only its room has
-        // (decision 277), so it is unknown here and decides nothing.
+        // A plain variable, or a service database under its own name, can only be judged against what the script's
+        // release recorded, which only its room has (decisions 277 and 279), so it is unknown here and decides nothing.
         judge_bindings(
             Read::List(&read),
             OwnStore::Unreadable,
             Some(serve_entries),
             podster_core::app_bindings::OwnEnv::Unreadable,
+            OwnServices::Unknown,
         ),
         Verdict::Foreign(_)
     )

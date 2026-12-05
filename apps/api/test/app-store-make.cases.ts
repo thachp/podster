@@ -850,3 +850,250 @@ export function appCodeUploadCases() {
     });
   });
 }
+
+// --- Issue 892, slice 2: a release's managed services, made in its upload and bound from the room's rows ------------
+//
+// For a release that carries code, once its files are read and its store made and before anything is sent to the
+// provider, each connected service's database for the release's own environment is made against D1's stand-in, the
+// deployment's ledger asked first (a room's own here, `test_service_ledger`); then, just before the script is written,
+// the room's rows bind each by its name after `STORE`, and the release records what it was given. These run here since
+// this file's spec owns D1's stand-in. `APP_SERVICES` is switched on by the D1 table `test_app_services_on`.
+
+const SVC = `svc_${"6e".repeat(16)}`;
+const principalNamed = (name: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(name));
+/** A room's own ledger, so a test fills one without touching another's. */
+async function ownLedger(r: Room) {
+  const ledger = `svc_ledger_up_${crypto.randomUUID()}`;
+  await inRoom(r.room, (sql) => {
+    sql.exec("CREATE TABLE test_service_ledger (name TEXT)");
+    sql.exec("INSERT INTO test_service_ledger (name) VALUES (?)", ledger);
+  });
+  return ledger;
+}
+const fillLedger = (ledger: string, count: number) => runInDurableObject(principalNamed(ledger), (_: any, state: any) => {
+  const sql = state.storage.sql;
+  sql.exec("CREATE TABLE IF NOT EXISTS service_ledger (resource_name TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, reserved_at INTEGER NOT NULL) WITHOUT ROWID");
+  for (let n = 0; n < count; n++) sql.exec("INSERT INTO service_ledger (resource_name, workspace_id, reserved_at) VALUES (?, 'ws_other', 1)", `podster-svc-${n.toString(16).padStart(32, "e")}`);
+});
+const emptyLedger = (ledger: string) => runInDurableObject(principalNamed(ledger), (_: any, state: any) => void state.storage.sql.exec("DELETE FROM service_ledger WHERE workspace_id = 'ws_other'"));
+/** One service, `ORDERS`, as the room's add writes it, at the set's version 1, with the release asked under that version. */
+const withService = (r: Room, state: "connected" | "disconnected" = "connected", release = REL) => inRoom(r.room, (sql) => {
+  sql.exec("INSERT INTO app_service (id, binding, kind, state, added_by, added_at, updated_at) VALUES (?, 'ORDERS', 'd1', ?, ?, 1, 1)", SVC, state, OWNER.id);
+  sql.exec("INSERT INTO app_service_state (singleton, version) VALUES (1, 1)");
+  sql.exec("INSERT INTO release_services (release_id, services_version) VALUES (?, 1)", release);
+});
+const resources = (r: Room) => inRoom(r.room, (sql) => sql.exec("SELECT service_id, environment, resource_name, resource_id, state, failure FROM app_service_resource ORDER BY environment").toArray() as any[]);
+const servicesRecord = (r: Room, release = REL) => inRoom(r.room, (sql) => sql.exec("SELECT services_version, bindings_json FROM release_services WHERE release_id = ?", release).toArray() as any[]);
+async function servicesOn<T>(run: () => Promise<T>): Promise<T> {
+  await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_app_services_on (x INTEGER)").run();
+  try { return await run(); } finally { await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_app_services_on").run(); }
+}
+const SERVICE_NAME = /^podster-svc-[0-9a-f]{32}$/;
+
+export function appServicesUploadCases() {
+  describe("the release job makes and binds a release's managed services (issue 892, slice 2)", () => {
+    beforeAll(async () => {
+      key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+    });
+    beforeEach(async () => {
+      await stores("/reset");
+      await github("/reset", {});
+      await moderation().fetch("https://do/release-reads", { method: "POST", body: JSON.stringify({ release_id: `rel_${"0".repeat(32)}`, reads: 1, owner_key: "room:ws_schema" }) });
+      await inModeration((sql) => { sql.exec("DELETE FROM release_reads"); sql.exec("DELETE FROM release_read_owner"); });
+    });
+    afterEach(async () => { for (const room of made.splice(0)) await alarmQuiet(stub(room)); });
+
+    it("makes production's database before anything is sent, and binds it after STORE by the ID it recorded (SVC-01, production part)", async () => {
+      await github("/seed", repository(codeApp(true)));
+      const r = await uploading();
+      const ledger = await ownLedger(r);
+      const store = "0123abcd-4567-89ef-0123-456789abcdef";
+      await madeRecord(r, store);
+      await withService(r);
+      expect(brief(await servicesOn(() => upload(r.room)))).toEqual([200, "uploading", true, null, null]);
+      const [made] = await resources(r);
+      // Production's alone: a preview's database is a preview upload's, never this one's.
+      expect(made).toMatchObject({ service_id: SVC, environment: "production", state: "made", failure: null });
+      expect(made.resource_name).toMatch(SERVICE_NAME);
+      expect(made.resource_id).toMatch(UUID);
+      expect((await resources(r)).length).toBe(1);
+      // Made with the D1-only credential, once, under the name the room drew.
+      expect((await creates()).map((call) => [call.token, call.key])).toEqual([["store", made.resource_name]]);
+      // The ledger took its place first, for this room.
+      const held = await runInDurableObject(principalNamed(ledger), (_: any, state: any) => state.storage.sql.exec("SELECT resource_name, workspace_id FROM service_ledger").toArray());
+      expect(held).toEqual([{ resource_name: made.resource_name, workspace_id: r.room }]);
+      // The metadata, byte for byte: STORE, then ORDERS by the ID the room recorded, and nothing else.
+      const written = (await providerState(r.script)).written!;
+      expect(written.metadataText).toBe(codeMetadata(written.metadata.assets.jwt,
+        `[{"type":"d1","name":"STORE","id":"${store}"},{"type":"d1","name":"ORDERS","id":"${made.resource_id}"}]`));
+      // The release records what it was given, for rule 3(b) and the rollback rule.
+      const [recorded] = await servicesRecord(r);
+      expect(recorded.services_version).toBe(1);
+      expect(JSON.parse(recorded.bindings_json)).toEqual([{ binding: "ORDERS", kind: "d1", service_id: SVC, resource_id: made.resource_id }]);
+      // No read names the database: the room's own read answers only where it stands.
+      const read = await switchedOn(() => servicesOn(async () => {
+        const res = await SELF.fetch(`https://api.internal/v1/workspaces/${r.room}/app-services`, { headers: { "x-podster-assertion": await assertion(OWNER) } });
+        return { status: res.status, body: (await res.json()) as any };
+      }));
+      expect(read.status).toBe(200);
+      expect(read.body.services[0]).toMatchObject({ binding: "ORDERS", production: { state: "made", failure: null }, preview: { state: "none", failure: null } });
+      expect(JSON.stringify(read.body)).not.toContain(made.resource_id);
+      expect(JSON.stringify(read.body)).not.toContain(made.resource_name);
+    });
+
+    it("makes a preview's own database from preview rows, empty and apart from production's, and binds only it (SVC-01, preview part)", async () => {
+      await github("/seed", repository(codeApp(false)));
+      const r = await uploading();
+      await ownLedger(r);
+      await withService(r);
+      const production = "fedcba98-7654-3210-fedc-ba9876543210";
+      const previewLabel = `${r.label.slice(0, 20)}pv`;
+      const script = `${previewLabel}.${REL}`;
+      await inRoom(r.room, (sql) => {
+        // The release is a preview: under a preview label of its own, and its record says so.
+        sql.exec("INSERT INTO app_label (label, kind, created_at) VALUES (?, 'preview', 1)", previewLabel);
+        sql.exec("INSERT INTO preview_slot (id, label, current, access_epoch, created_at, updated_at) VALUES (?, ?, 1, 0, 1, 1)", `pvw_${"8f".repeat(16)}`, previewLabel);
+        // A preview is a person's who may make one: the room's admin asked for it.
+        sql.exec("UPDATE release SET label = ?, script_name = ?, requested_by = (SELECT principal_id FROM member WHERE role = 'admin' LIMIT 1) WHERE id = ?", previewLabel, script, REL);
+        sql.exec("INSERT INTO release_environment (release_id, environment) VALUES (?, 'preview')", REL);
+        sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, made_at, updated_at) VALUES (?, 'production', ?, ?, 'made', 1, 1)", SVC, `podster-svc-${"d".repeat(32)}`, production);
+      });
+      const answer = await servicesOn(() => upload(r.room));
+      expect(brief(answer)).toEqual([200, "uploading", true, null, null]);
+      const preview = (await resources(r)).find((row) => row.environment === "preview");
+      expect(preview).toMatchObject({ service_id: SVC, state: "made" });
+      expect(preview.resource_id).not.toBe(production);
+      expect((await creates()).map((call) => call.key)).toEqual([preview.resource_name]);
+      const bindings = (await providerState(script)).written!.metadata.bindings;
+      expect(bindings).toEqual([{ type: "d1", name: "ORDERS", id: preview.resource_id }]);
+      expect(JSON.stringify(bindings)).not.toContain(production);
+    });
+
+    it("binds a made database again with no create, binds nothing for a disconnected service, and gives a static release none", async () => {
+      await github("/seed", repository(codeApp(false)));
+      const r = await uploading();
+      await ownLedger(r);
+      await withService(r);
+      const id = "fedcba98-7654-3210-fedc-ba9876543210";
+      await inRoom(r.room, (sql) => sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, made_at, updated_at) VALUES (?, 'production', ?, ?, 'made', 1, 1)", SVC, `podster-svc-${"d".repeat(32)}`, id));
+      expect(brief(await servicesOn(() => upload(r.room)))).toEqual([200, "uploading", true, null, null]);
+      expect((await providerState(r.script)).written!.metadata.bindings).toEqual([{ type: "d1", name: "ORDERS", id }]);
+      expect(await creates()).toEqual([]);
+
+      await github("/reset", {});
+      await github("/seed", repository(codeApp(false)));
+      const off = await uploading();
+      await ownLedger(off);
+      await withService(off, "disconnected");
+      expect(brief(await servicesOn(() => upload(off.room)))).toEqual([200, "uploading", true, null, null]);
+      expect((await providerState(off.script)).written!.metadata.bindings).toEqual([]);
+      expect(await resources(off)).toEqual([]);
+      expect(JSON.parse((await servicesRecord(off))[0].bindings_json)).toEqual([]);
+
+      await github("/reset", {});
+      await github("/seed", repository(STATIC));
+      const flat = await uploading();
+      await ownLedger(flat);
+      await withService(flat);
+      expect(brief(await servicesOn(() => upload(flat.room)))).toEqual([200, "uploading", true, null, null]);
+      expect((await providerState(flat.script)).written!.metadataText).not.toContain("bindings");
+      expect(await resources(flat)).toEqual([]);
+      expect(await creates()).toEqual([]);
+    });
+
+    it("fails the release service_quota_exceeded at the owner's ceiling, sending nothing, and tries again under the same name on a later release", async () => {
+      await github("/seed", repository(codeApp(false)));
+      const r = await uploading();
+      const ledger = await ownLedger(r);
+      await withService(r);
+      // 52 databases at 48 cents are the owner's 25 USD a month.
+      await fillLedger(ledger, 52);
+      const answer = await servicesOn(() => upload(r.room));
+      expect([answer.status, answer.body.state, answer.body.uploaded]).toEqual([200, "failed", false]);
+      expect(await failure(r.room)).toEqual({ state: "failed", failure_code: "service_quota_exceeded" });
+      const [failed] = await resources(r);
+      expect(failed).toMatchObject({ state: "failed", failure: "service_quota_exceeded", resource_id: null });
+      expect(await creates()).toEqual([]);
+      const seen = await providerState(r.script);
+      expect(seen.calls.map((call) => call.op)).not.toContain("session");
+      expect(seen.written).toBeNull();
+      // A place frees, and a later release's upload tries again, under the name drawn first: nothing new is counted.
+      await emptyLedger(ledger);
+      await another(r);
+      await inRoom(r.room, (sql) => sql.exec("INSERT INTO release_services (release_id, services_version) VALUES (?, 1)", NEXT));
+      expect(brief(await servicesOn(() => upload(r.room, NEXT)))).toEqual([200, "uploading", true, null, null]);
+      const [made] = await resources(r);
+      expect(made).toMatchObject({ state: "made", failure: null, resource_name: failed.resource_name });
+      expect((await creates()).map((call) => call.key)).toEqual([failed.resource_name]);
+      expect((await providerState(`${r.label}.${NEXT}`)).written!.metadata.bindings).toEqual([{ type: "d1", name: "ORDERS", id: made.resource_id }]);
+    });
+
+    it("fails the release service_create_failed when D1 says it made nothing, giving the ledger its place back", async () => {
+      await github("/seed", repository(codeApp(false)));
+      const r = await uploading();
+      const ledger = await ownLedger(r);
+      await withService(r);
+      await storeFault("create", "refused");
+      const answer = await servicesOn(() => upload(r.room));
+      expect([answer.status, answer.body.state]).toEqual([200, "failed"]);
+      expect(await failure(r.room)).toEqual({ state: "failed", failure_code: "service_create_failed" });
+      expect(await runInDurableObject(principalNamed(ledger), (_: any, state: any) => state.storage.sql.exec("SELECT count(*) AS n FROM service_ledger").one().n)).toBe(0);
+      expect((await providerState(r.script)).written).toBeNull();
+    });
+
+    it("while APP_SERVICES is off, asks D1 nothing: binds a database already made, and fails services_off for one that needs a create", async () => {
+      await github("/seed", repository(codeApp(false)));
+      const r = await uploading();
+      await ownLedger(r);
+      await withService(r);
+      const answer = await upload(r.room);
+      expect([answer.status, answer.body.state]).toEqual([200, "failed"]);
+      expect(await failure(r.room)).toEqual({ state: "failed", failure_code: "services_off" });
+      expect(await resources(r)).toEqual([]);
+      expect((await storeState()).calls).toEqual([]);
+
+      await github("/reset", {});
+      await github("/seed", repository(codeApp(false)));
+      const kept = await uploading();
+      await withService(kept);
+      const id = "fedcba98-7654-3210-fedc-ba9876543210";
+      await inRoom(kept.room, (sql) => sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, made_at, updated_at) VALUES (?, 'production', ?, ?, 'made', 1, 1)", SVC, `podster-svc-${"d".repeat(32)}`, id));
+      expect(brief(await upload(kept.room))).toEqual([200, "uploading", true, null, null]);
+      expect((await providerState(kept.script)).written!.metadata.bindings).toEqual([{ type: "d1", name: "ORDERS", id }]);
+      expect((await storeState()).calls).toEqual([]);
+    });
+
+    it("fails a release whose services changed after it was asked for, or whose database went missing, read just before the write", async () => {
+      for (const [statement, code] of [
+        ["UPDATE app_service_state SET version = 2", "release_services_changed"],
+        ["UPDATE app_service SET binding = 'SALES'", "release_services_changed"],
+        ["DELETE FROM app_service_resource", "service_not_made"],
+      ] as const) {
+        await github("/reset", {});
+        await github("/seed", repository(codeApp(false)));
+        const r = await uploading();
+        await ownLedger(r);
+        await withService(r);
+        if (code === "release_services_changed" && statement.includes("binding")) {
+          // A rename raises the version in the same transaction; here the row moves alone, so the version is moved too.
+          await beforeCheck(r.room, statement, "UPDATE app_service_state SET version = 2");
+        } else {
+          await beforeCheck(r.room, statement);
+        }
+        const answer = await servicesOn(() => upload(r.room));
+        expect([answer.status, answer.body.state, answer.body.uploaded], statement).toEqual([200, "failed", false]);
+        expect(await failure(r.room), statement).toEqual({ state: "failed", failure_code: code });
+        const seen = await providerState(r.script);
+        expect(seen.calls.map((call) => call.op), statement).not.toContain("script");
+      }
+    });
+
+    it("logs only IDs and codes on the services' path: never a binding name, a database's name or ID", () => {
+      const sources = JSON.parse(BINDINGS.TEST_API_SOURCES) as Record<string, string>;
+      const source = sources["workspace/app_services.rs"];
+      const logs = source.match(/console_(log|error|warn)!\([\s\S]*?\);/g) ?? [];
+      expect(logs.length).toBeGreaterThan(0);
+      for (const line of logs) expect(line).not.toMatch(/binding\s*[,)]|resource_name|resource_id|made_id|\bname\b\s*[,)]/);
+    });
+  });
+}

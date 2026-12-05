@@ -180,6 +180,7 @@ removePlannedRelationship DELETE /v1/workspaces/{ws}/collaboration/planned/{rela
 removePreviewHostname DELETE /v1/workspaces/{ws}/preview-hostname
 removeTaskBudget DELETE /v1/workspaces/{ws}/tasks/{t}/payment
 renameAgent POST /v1/agents/{agent}/rename
+renameAppService POST /v1/workspaces/{ws}/app-services/{binding}/rename
 renameWorkspace PUT /v1/workspaces/{ws}/name
 reopenIdea POST /v1/workspaces/{ws}/ideas/{idea}/reopen
 requestAppHostname PUT /v1/workspaces/{ws}/app-hostname

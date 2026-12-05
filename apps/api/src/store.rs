@@ -1670,6 +1670,18 @@ CREATE TABLE IF NOT EXISTS task_payment_remainder (payment_id TEXT NOT NULL REFE
   requested_at INTEGER NOT NULL CHECK (typeof(requested_at) = 'integer'),
   CHECK (lost_minor + refunded_minor + amount_minor = charge_minor),
   PRIMARY KEY (payment_id, attempt)) WITHOUT ROWID;
+",
+// Step 106 (issue 892, slice 2 of docs/spec/MANAGED-SERVICES-BUILD.md; decision 279): `release_services` is what a release
+// or preview was asked under, the managed services' version (`app_service_state`), written with the release, and, from
+// its upload's write check, each service database its script was bound to: binding name, kind, the service's ID and D1's
+// ID (`podster_core::app_services::ServiceBinding`). Rule 3(b) judges a script by its own release's record, and a
+// rollback switches back only while the kept script's record still holds. **Never in any read.** A release asked before
+// this step has no row, so it reads as asked under version 0 and bound to no service, which every room still is, since
+// `APP_SERVICES` is set nowhere. New table, so the step runs again safely; the room's erasure empties it. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS release_services (release_id TEXT PRIMARY KEY REFERENCES release (id),
+  services_version INTEGER NOT NULL CHECK (typeof(services_version) = 'integer' AND services_version >= 0),
+  bindings_json TEXT CHECK (bindings_json IS NULL OR (json_valid(bindings_json) AND length(bindings_json) <= 4096))) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

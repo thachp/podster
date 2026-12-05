@@ -35,12 +35,21 @@ export type ReleaseApproval = {
   env_changes?: { added: string[]; changed: string[]; removed: string[] } | null;
   rollback_env_version?: number | null;
   rollback_env?: { names: string[]; changed_since: string[]; removed_since: string[]; added_since: string[] } | null;
+  /** Issue 892, slice 2 (decision 279): the managed services' version the release was asked under, which approving sends back. */
+  services_version?: number;
 };
 
-/** What approving sends: the build for a release made from a preview, and the app variables' version where there is one. */
-export function approvalBody(release: ReleaseApproval): { build?: string; env_version?: number } | undefined {
+/**
+ * What approving sends: the build for a release made from a preview, and the app variables' and managed services' versions
+ * where the answer names them.
+ */
+export function approvalBody(release: ReleaseApproval): { build?: string; env_version?: number; services_version?: number } | undefined {
   const build = approvalBuild(release);
-  const body = { ...(build !== null ? { build } : {}), ...(typeof release.env_version === "number" ? { env_version: release.env_version } : {}) };
+  const body = {
+    ...(build !== null ? { build } : {}),
+    ...(typeof release.env_version === "number" ? { env_version: release.env_version } : {}),
+    ...(typeof release.services_version === "number" ? { services_version: release.services_version } : {}),
+  };
   return Object.keys(body).length > 0 ? body : undefined;
 }
 
@@ -99,6 +108,7 @@ const envFieldsFine = (r: Record<string, unknown>) =>
   optional(r.env_changes, (value) => typeof value === "object" && value !== null && ["added", "changed", "removed"].every((key) => isNames((value as Record<string, unknown>)[key]))) &&
   optional(r.rollback_env_version, (value) => typeof value === "number") &&
   optional(r.env_static, isFlag) &&
+  (r.services_version === undefined || (typeof r.services_version === "number" && Number.isInteger(r.services_version) && r.services_version >= 0)) &&
   optional(r.rollback_env, (value) => typeof value === "object" && value !== null && ["names", "changed_since", "removed_since", "added_since"].every((key) => isNames((value as Record<string, unknown>)[key])));
 export type ApprovalItem = { workspace: string; workspaceName: string; release: ReleaseApproval };
 

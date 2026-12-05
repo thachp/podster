@@ -230,6 +230,8 @@ const REPO_ACCESS_REFUSALS = new Set([
 const RELEASE_REFUSALS = new Set([
   "agent_not_connected", "public_participant", "grant_required", "grant_expired", "grant_stale",
   "release_off_for_deployment", "release_not_delegated", "release_needs_public_room", "workspace_archived", "public_surface_suspended", "app_suspended", "repo_not_ready", "release_off",
+  // A merge Podster asked for and hasn't confirmed yet (issue 951): ask again once it has.
+  "merge_not_confirmed",
   "commit_not_releasable", "release_candidate_stale", "release_branch_unexpected", "release_would_discard_live", "reviewer_rule_changed", "no_releaser", "release_pending", "release_limit", "release_not_available",
   // The room has Ship turned off (issue 891): no release is asked for until its owner or an admin turns it on.
   "ship_off",

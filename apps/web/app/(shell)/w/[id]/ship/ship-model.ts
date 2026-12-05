@@ -26,6 +26,8 @@ export type ShipTask = {
   /** When Podster recorded that merge. */
   mergedAt: number | null;
   release: ReleaseRead;
+  /** The merge's state as the read gave it (`requested`, `outcome_unknown`, …), where Ship read one. */
+  mergeState?: string;
 };
 
 /** One finished task's status read, for shape. Anything else is a failed check, never "not merged". */
@@ -36,8 +38,15 @@ export function shipTaskOf(task: { id: string; title: string }, result: GatewayR
   const release = parseTaskRelease(result.data);
   if (release.kind === "malformed") return null;
   const merged = merge.state === "succeeded" && typeof merge.sha === "string" && SHA.test(merge.sha);
-  return { id: task.id, title: task.title, mergeSha: merged ? (merge.sha as string) : null, mergedAt: merged && typeof merge.observed_at === "number" ? merge.observed_at : null, release };
+  return { id: task.id, title: task.title, mergeSha: merged ? (merge.sha as string) : null, mergedAt: merged && typeof merge.observed_at === "number" ? merge.observed_at : null, release, mergeState: merge.state };
 }
+
+/**
+ * Approved work whose merge Podster asked for and hasn't confirmed yet (issue 951): `requested`, or `outcome_unknown` while
+ * Podster reads GitHub again. With "Merge when approved" on, an approval completes the task before the room's job has read
+ * its merge back. None of it can be released until it is confirmed, and then it is the candidate like any merge.
+ */
+export const confirmingMerges = (tasks: ShipTask[]): ShipTask[] => tasks.filter((task) => task.mergeSha === null && (task.mergeState === "requested" || task.mergeState === "outcome_unknown"));
 
 const releaseOf = (task: ShipTask): TaskRelease | null => (task.release.kind === "release" ? task.release.release : null);
 

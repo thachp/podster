@@ -405,6 +405,19 @@ describe("the preview routes (M8 step 6)", () => {
 });
 
 describe("the release job with an environment (M8 step 6, the plan's 3.2 and 3.4)", () => {
+  it("moves no release candidate and starts nothing of production's: a served preview is never a release (issue 951)", async () => {
+    const r = await room();
+    const moves = () => all(r.id, "SELECT * FROM release_branch_move ORDER BY seq");
+    const before = { moves: await moves(), production: await production(r) };
+    // A preview of the older merge, then of the newest: neither writes a branch move, so the candidate stays the room's
+    // newest confirmed merge whatever the preview shows, and production's records are untouched.
+    await served(r, TASK_A, COMMIT_A);
+    expect(await moves()).toEqual(before.moves);
+    await served(r, TASK_B, COMMIT_B);
+    expect(await moves()).toEqual(before.moves);
+    expect(await production(r)).toEqual(before.production);
+  });
+
   it("waits for the preview label's index, then uploads to the preview namespace only, and goes live on the slot alone", async () => {
     const r = await room();
     const before = await production(r);

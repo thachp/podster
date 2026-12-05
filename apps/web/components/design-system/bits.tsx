@@ -65,17 +65,22 @@ export function CommandLine({ command, label }: { command: string; label: string
 
 /**
  * A polite status, ink on the page, at the bottom centre. The live region is always mounted, so the message is announced
- * when it arrives; it clears itself after `ms`.
+ * when it arrives; it clears itself after `ms`. A new `stamp` shows the message again, and restarts its time, even when the
+ * words are the same as the last one's.
  */
-export function Toast({ message, onDone, ms = 4000 }: { message: string | null; onDone?: () => void; ms?: number }) {
+export function Toast({ message, onDone, ms = 4000, stamp }: { message: string | null; onDone?: () => void; ms?: number; stamp?: number }) {
   useEffect(() => {
     if (message === null) return;
     const timer = setTimeout(() => onDone?.(), ms);
     return () => clearTimeout(timer);
-  }, [message, ms, onDone]);
+  }, [message, ms, onDone, stamp]);
   return (
     <div role="status" aria-live="polite" data-slot="toast" className="pointer-events-none fixed bottom-6 left-1/2 z-40 w-max max-w-[calc(100%-32px)] -translate-x-1/2">
-      {message !== null ? <p className="rounded-[10px] bg-primary px-4 py-2.5 font-medium text-primary-foreground shadow-raised">{message}</p> : null}
+      {message !== null ? (
+        <p key={stamp} className="rounded-[10px] bg-primary px-4 py-2.5 font-medium text-primary-foreground shadow-raised">
+          {message}
+        </p>
+      ) : null}
     </div>
   );
 }

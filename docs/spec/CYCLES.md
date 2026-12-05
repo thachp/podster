@@ -7,14 +7,14 @@ Companions: [Task planning](TASK-PLANNING.md#cycles-proposed) · [Design, Settin
 ## 1. What is settled and where it comes from
 
 - **The owner, 2026-11-29: build cycles in the demo.** PR 710 built them. The demo is the source of truth for layout, flow and wording. It isn't the source of truth for authority, data or visibility. Those come from `PRODUCT.md`, `ACCESS-CONTROL.md`, `ARCHITECTURE.md` and the planning rules in `TASK-PLANNING.md`.
-- **The owner, 2026-11-29:** "let's make cycle only available if in room setting. the user want it enabled". Cycles are off for every workroom until someone turns them on in **Settings → General → Planning**. Turning them off hides cycles and keeps each cycle and each task's cycle. Turning them on again brings them back.
+- **The owner, 2026-11-29:** "let's make cycle only available if in room setting. the user want it enabled". Cycles are off for every workroom until someone turns them on in **Settings → General → Features** (the Planning section until issue 958). Turning them off hides cycles and keeps each cycle and each task's cycle. Turning them on again brings them back.
 - **From TASK-PLANNING.md's cycles section:** a cycle has a name, a one-line goal, and start and end dates. A room's cycles never overlap. A task is in one cycle or none. Ending a cycle with unfinished tasks offers to move them to the next cycle or to No cycle, or to leave them, and nothing moves on its own. Dates are information only. Velocity, burndown, capacity, repeating cycles and automatic moves are out.
 
 What the demo shows, which this spec must serve:
 
 | Demo surface | Behaviour |
 | --- | --- |
-| Settings → General → Planning | A **Cycles** switch, off by default. While cycles exist and the switch is off, a note says they come back when it's turned on. The demo says the owner and room admins may flip it (PR 717, 2026-11-29). |
+| Settings → General → Features | A **Cycles** switch, off by default, first of Cycles, Ideas, Decisions and Ship (issue 958). While cycles exist and the switch is off, its description says they come back when it's turned on; a change is confirmed in one toast. The demo says the owner and room admins may flip it (PR 717, 2026-11-29). |
 | Board header | A **Cycle** filter: Current (the default), each cycle by name, "(ended)" after past ones, No cycle, All. It narrows Board, List and Timeline alike. |
 | Cycle strip | Name, dates, goal, "N working days left", "Starts in N working days" or "Ended", "done of total" with a bar, and Edit, End cycle and New cycle. With no current cycle it says "No cycle is running" and when the next one starts. |
 | Ending | End cycle on the current cycle, or a past cycle that still has unfinished tasks and nobody has chosen, shows an offer: "Move N to {next}", "Move N to No cycle", or "Leave them here" ("End it, leave them here" when ending early). Ending early sets the end date to yesterday. |

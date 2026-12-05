@@ -15,6 +15,7 @@ pub mod app_bindings;
 pub mod app_code;
 pub mod app_env;
 pub mod app_requests;
+pub mod app_services;
 pub mod app_store;
 pub mod asset_links;
 pub mod baseline;

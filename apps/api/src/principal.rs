@@ -26,6 +26,7 @@ pub(crate) mod payouts;
 mod presence;
 mod public_claims;
 mod rename;
+pub(crate) mod service_ledger;
 mod specialists;
 
 const SCHEMA: &str = "
@@ -2135,6 +2136,16 @@ impl Principal {
                 payment_ledger::ROOMS => payment_ledger::rooms(&store, now),
                 payment_ledger::FIND => payment_ledger::find(&store, &body),
                 _ => payment_ledger::close(&store, &body, now),
+            });
+        }
+        // The deployment's managed service databases (issue 892, decision 279), in the one object named for them.
+        if service_ledger::handles(&path) {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            let (store, now) = (sql.clone(), now_ms());
+            return self.in_transaction(move || match path.as_str() {
+                service_ledger::RESERVE => service_ledger::reserve(&store, &body, now),
+                _ => service_ledger::release(&store, &body),
             });
         }
         match path.as_str() {

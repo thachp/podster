@@ -228,6 +228,20 @@ impl StoreProvider {
         if !is_store_name(name) {
             return CreateAnswer::Unknown;
         }
+        self.create_named(name).await
+    }
+
+    /// Makes a managed service's database of this name (decision 279; `workspace/app_services.rs`), read exactly as a
+    /// store's create is. A name not of a service database's form (`podster-svc-` and 32 hex digits) is never sent, and
+    /// is unknown. Only the room's making of a service database calls it, behind `APP_SERVICES` and the ledger.
+    pub(crate) async fn create_service(&self, name: &str) -> CreateAnswer {
+        if !podster_core::app_services::is_resource_name(name) {
+            return CreateAnswer::Unknown;
+        }
+        self.create_named(name).await
+    }
+
+    async fn create_named(&self, name: &str) -> CreateAnswer {
         let Some((status, answer)) = call(
             Method::Post,
             self.base(),

@@ -334,6 +334,14 @@ pub(super) fn handle_change(
     if outcome == Outcome::Unchanged {
         return view(sql, EnvView::Values);
     }
+    // A name a managed service binds is taken (issue 892, decision 279): variables and services share `env`.
+    if outcome == Outcome::Added {
+        let services = super::app_services::bindings(sql)?;
+        let services: Vec<&str> = services.iter().map(String::as_str).collect();
+        if !podster_core::app_services::variable_name_free(name, &services) {
+            return Err(ApiError::api(409, "env_name_taken"));
+        }
+    }
     let prior = variables.iter().find(|v| v.name == name).map(record_of);
     match change {
         Change::Remove(_) => exec(sql, "DELETE FROM app_env WHERE name = ?", vec![name.into()])?,

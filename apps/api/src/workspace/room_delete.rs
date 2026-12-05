@@ -389,6 +389,8 @@ pub(super) fn erase_if_due(sql: &SqlStorage, now: i64) -> R<bool> {
     // days a restore may bring the room back, and gone with the rest of its content here, before
     // anything they refer to.
     super::app_env::forget(sql)?;
+    // The room's managed services (issue 892); each database's record is kept, IDs only, for its deletion.
+    super::app_services::forget(sql)?;
     for table in ERASED {
         exec(sql, &format!("DELETE FROM {table}"), vec![])?;
     }

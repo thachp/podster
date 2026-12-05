@@ -973,7 +973,7 @@ console.log('AUTH-OK');
   console.log('INFRA-DATABASES-OK'); }
 // Deliverable (issue 977; docs/spec/DELIVERABLES.md, ruling 81): what a task asks its contributor to hand in. New task asks for it above
 // "How will you know it's done?" with role suggestions the person edits; the task shows it between What you asked for and Done when, and as
-// "Deliverable type" after Work (Not specified for older tasks); review shows it beside the submission; the room's switch is the owner's and
+// "Deliverable" after Work (Not specified for older tasks); review shows it beside the submission; the room's switch is the owner's and
 // human admins' only; a mismatch with No code is a hint and never switches anything; the text stays inert whoever wrote it.
 { const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false; S.trouble.featureFail = false; S.trouble.dlvHw18 = false; S.noCode = {}; S.ncAsk = null;
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
@@ -997,6 +997,9 @@ console.log('AUTH-OK');
   inOrder('new task order', form(), 'What should be done?', '>Deliverable <', 'How will you know it', 'Who should do it?');
   if (!pressed('pull_request') || (form().match(/data-act="dlv-type"/g) || []).length !== 9) fail('nine types, Pull request suggested');
   none('new task no hint', form(), 'class="dlv-hint"');
+  // Let Planner decide leaves Start from a role empty (no role or specialist chosen); Coding Agent's role fills it again.
+  change('nt-who', 'Let Planner decide'); if (S.dlv.nt.role !== '' || S.dlv.nt.types.length || S.dlv.nt.text) fail('Planner preselected a role'); want('planner role', form(), '<option value="" selected>No role</option>');
+  change('nt-who', 'Coding Agent'); if (S.dlv.nt.role !== 'frontend_engineer' || !pressed('pull_request')) fail('Coding Agent role');
   change('dlv-role', 'architect'); if (!pressed('decision') || !pressed('document') || pressed('pull_request') || S.dlv.nt.text.indexOf('Decisions page') < 0) fail('architect suggestion');
   want('mismatch on the form', form(), 'This task is code: handing it in needs a commit and a pull request. The deliverable asks for none.', 'Tick No code');
   click({ act: 'dlv-nc' }); none('no code clears the hint', form(), 'class="dlv-hint"'); if (!S.dlv.nt.nc) fail('no code tick');
@@ -1011,11 +1014,13 @@ console.log('AUTH-OK');
   S.dlv.required = true; click({ act: 'dlv-clear' }); __t.render(); want('required label', form(), 'required in this workroom');
   submit('newtask'); if (S.tasks.length !== n0 || S.modal !== 'newtask') fail('created without a deliverable'); want('required refusal', form(), 'This workroom needs a deliverable on new tasks. Pick at least one type.', 'role="alert"');
   click({ act: 'dlv-type', v: 'other' }); submit('newtask'); if (S.tasks.length !== n0) fail('Other without text'); want('other refusal', form(), 'Say what to hand in when you pick Other.');
-  click({ act: 'dlv-type', v: 'other' }); click({ act: 'dlv-type', v: 'document' }); click({ act: 'dlv-type', v: 'decision' }); input('dlv-text', 'Propose a decision on SSE versus polling.'); input('nt-title', 'Pick how status updates reach customers');
+  // Text with no type is neither state the spec allows: refused, in New task and in an edit (below), even with the switch off.
+  S.dlv.required = false; click({ act: 'dlv-type', v: 'other' }); input('dlv-text', 'Write up the options.'); submit('newtask'); if (S.tasks.length !== n0) fail('text without a type'); want('text-only refusal', form(), 'Pick at least one type for this text, or clear the text.'); input('dlv-text', ''); S.dlv.required = true;
+  click({ act: 'dlv-type', v: 'document' }); click({ act: 'dlv-type', v: 'decision' }); input('dlv-text', 'Propose a decision on SSE versus polling.'); input('nt-title', 'Pick how status updates reach customers');
   submit('newtask'); if (S.tasks.length !== n0 + 1 || S.modal) fail('create');
   const nt = S.tasks[S.tasks.length - 1]; const nd = S.dlv.of[nt.id];
   if (!nd || nd.types.join() !== 'decision,document' || nd.text !== 'Propose a decision on SSE versus polling.' || !S.noCode[nt.id] || nt.title !== 'Pick how status updates reach customers') fail('saved value ' + JSON.stringify(nd));
-  page(nt.id); want('created side panel', props(), 'No code', 'Deliverable type', '>Proposed decision<', '>Document<'); none('created no hint', html, 'class="dlv-hint"');
+  page(nt.id); want('created side panel', props(), 'No code', '<span>Deliverable</span>', '>Proposed decision<', '>Document<'); none('created no hint', html, 'class="dlv-hint"');
   S.tasks.splice(S.tasks.indexOf(nt), 1); delete S.dlv.of[nt.id]; delete S.noCode[nt.id]; S.dlv.required = false;
 
   // 2. Task body: Deliverable between What you asked for and Done when; locked once work starts; editable in place before.
@@ -1025,14 +1030,17 @@ console.log('AUTH-OK');
   click({ act: 'dlv-edit', id: '21' }); want('editor', html, 'data-act="dlv-save"', 'It grants nothing', 'data-act="dlv-type" data-v="pull_request" aria-pressed="true"');
   click({ act: 'dlv-type', v: 'test_report' }); input('dlv-text', 'A pull request with the filter, and a test report on the preview.'); click({ act: 'dlv-save' });
   if (S.dlv.ed || S.dlv.of[21].types.join() !== 'pull_request,test_report' || S.dlv.of[21].by !== 'You') fail('edit saved'); want('edit shown', html, '>Test report<', 'You changed the deliverable'); none('edit by', body(), 'Written by Planner');
+  // Text left with no type is refused in an edit too, switch off.
+  click({ act: 'dlv-edit', id: '21' }); click({ act: 'dlv-type', v: 'pull_request' }); click({ act: 'dlv-type', v: 'test_report' }); click({ act: 'dlv-save' });
+  if (!S.dlv.ed || S.dlv.of[21].types.length !== 2) fail('edit saved text without a type'); want('edit text-only refusal', html, 'Pick at least one type for this text, or clear the text.'); click({ act: 'dlv-cancel' });
   // While required, an edit can't take every type away from a task that has them.
-  S.dlv.required = true; click({ act: 'dlv-edit', id: '21' }); click({ act: 'dlv-type', v: 'pull_request' }); click({ act: 'dlv-type', v: 'test_report' }); click({ act: 'dlv-save' });
+  S.dlv.required = true; click({ act: 'dlv-edit', id: '21' }); click({ act: 'dlv-type', v: 'pull_request' }); click({ act: 'dlv-type', v: 'test_report' }); input('dlv-text', ''); click({ act: 'dlv-save' });
   if (!S.dlv.ed || S.dlv.of[21].types.length !== 2) fail('cleared while required'); want('clear refusal', html, 'keeps at least one type'); click({ act: 'dlv-cancel' }); S.dlv.required = false;
   S.as = 'marco'; page(21); none('member edit', html, 'data-act="dlv-edit"'); want('member reads', body(), 'class="dlv-tag">Pull request<'); S.as = 'elena';
 
-  // 3. Side panel: "Deliverable type" right after Work; Not specified for a task made before deliverables, which still offers to add one only while open.
-  page(18); inOrder('side order', props(), '<span>Work</span>', '<span>Deliverable type</span>', '<span>Assigned to</span>'); want('side labels', props(), 'class="dlv-tag">Pull request<');
-  page(14); want('older task', props(), '<span>Deliverable type</span><span><span class="faint">Not specified</span>'); want('older body', body(), 'Not specified'); none('older done task', html, 'Add a deliverable');
+  // 3. Side panel: "Deliverable" right after Work; Not specified for a task made before deliverables, which still offers to add one only while open.
+  page(18); inOrder('side order', props(), '<span>Work</span>', '<span>Deliverable</span>', '<span>Assigned to</span>'); want('side labels', props(), 'class="dlv-tag">Pull request<');
+  page(14); want('older task', props(), '<span>Deliverable</span><span><span class="faint">Not specified</span>'); want('older body', body(), 'Not specified'); none('older done task', html, 'Add a deliverable');
   page(22); want('older open task', body(), 'Not specified', 'data-act="dlv-edit" data-id="22">Add a deliverable');
 
   // 4. Review: the deliverable beside the submission; Podster doesn't check one against the other.
@@ -1053,21 +1061,31 @@ console.log('AUTH-OK');
   // 6. HW-18: a design task labelled Proposed decision and Document, still code: the hint beside Work, then Switch to no code clears it.
   S.modal = 'trouble'; __t.render(); want('trouble row', html, 'A design task is still a code task', 'data-k="dlvHw18"');
   click({ act: 'trouble-set', k: 'dlvHw18' }); S.modal = null; location.hash = '#task'; __t.fromHash();
-  if (S.taskId !== 25) fail('HW-18 task');
-  want('HW-18 side', props(), 'class="dlv-tag">Proposed decision<', 'class="dlv-tag">Document<', 'data-act="nc-ask" data-id="25"', 'This task is code: handing it in needs a commit and a pull request. The deliverable asks for none.');
-  inOrder('hint beside Work', props(), '<span>Work</span>', 'class="dlv-hint"', '<span>Deliverable type</span>');
+  const hw = S.taskId; if (hw !== 90 || !S.tasks.find((t) => t.id === 90).hw18) fail('HW-18 task');
+  want('HW-18 side', props(), 'class="dlv-tag">Proposed decision<', 'class="dlv-tag">Document<', 'data-act="nc-ask" data-id="90"', 'This task is code: handing it in needs a commit and a pull request. The deliverable asks for none.');
+  inOrder('hint beside Work', props(), '<span>Work</span>', 'class="dlv-hint"', '<span>Deliverable</span>');
   want('HW-18 body', body(), 'Propose an Architecture decision on the Decisions page and link a design note in the Brief. No pull request.', 'Written by Planner');
   // Agent-written text is inert: its link shows its address and isn't clickable.
   none('inert link', html, 'href="https://github.com/podsterdev/customer-order-tracker/blob/main/docs/notes/TEMPLATE.md"'); want('inert link text', body(), 'the note template <span class="faint">(https://github.com/podsterdev/customer-order-tracker/blob/main/docs/notes/TEMPLATE.md)</span>');
-  S.as = 'marco'; page(25); want('member hint', props(), 'class="dlv-hint"'); none('member switch', html, 'data-act="nc-ask"'); S.as = 'elena'; page(25);
-  click({ act: 'nc-ask', id: '25' }); click({ act: 'nc-go', id: '25' });
-  if (!S.noCode[25]) fail('switch'); none('switched', props(), 'class="dlv-hint"', 'data-act="nc-ask"'); want('switched', props(), 'No code', '>Proposed decision<');
-  if (S.dlv.of[25].types.join() !== 'decision,document') fail('switching changed the deliverable');
+  S.as = 'marco'; page(hw); want('member hint', props(), 'class="dlv-hint"'); none('member switch', html, 'data-act="nc-ask"'); S.as = 'elena'; page(hw);
+  click({ act: 'nc-ask', id: '90' }); click({ act: 'nc-go', id: '90' });
+  if (!S.noCode[hw]) fail('switch'); none('switched', props(), 'class="dlv-hint"', 'data-act="nc-ask"'); want('switched', props(), 'No code', '>Proposed decision<');
+  if (S.dlv.of[hw].types.join() !== 'decision,document') fail('switching changed the deliverable');
   // The opposite: a no-code task asking for a pull request says so too.
   S.noCode[19] = true; page(19); want('opposite hint', props(), 'This task is no code: it\'s handed in without a commit or pull request. The deliverable asks for a pull request.'); delete S.noCode[19];
   // Markup in a deliverable's text stays text.
-  const keep25 = S.dlv.of[25].text; S.dlv.of[25].text = '<img src=x onerror=alert(1)> **bold**'; page(25); none('escaped', html, '<img src=x'); want('escaped', body(), '&lt;img src=x onerror=alert(1)&gt;', '<strong>bold</strong>'); S.dlv.of[25].text = keep25;
-  S.modal = 'trouble'; click({ act: 'trouble-set', k: 'dlvHw18' }); S.modal = null; if (S.tasks.some((t) => t.id === 25) || S.dlv.of[25] || S.taskId === 25) fail('HW-18 off');
+  const keep25 = S.dlv.of[hw].text; S.dlv.of[hw].text = '<img src=x onerror=alert(1)> **bold**'; page(hw); none('escaped', html, '<img src=x'); want('escaped', body(), '&lt;img src=x onerror=alert(1)&gt;', '<strong>bold</strong>'); S.dlv.of[hw].text = keep25;
+  // A task someone makes while it's on never gets its id, and turning it off removes only its own task.
+  S.modal = 'newtask'; __t.render(); input('nt-title', 'Made while HW-18 is shown'); submit('newtask'); const mine = S.tasks[S.tasks.length - 1];
+  if (mine.title !== 'Made while HW-18 is shown' || mine.id === 90 || mine.hw18 || S.tasks.filter((t) => t.id === mine.id).length !== 1) fail('created id ' + mine.id);
+  S.modal = 'trouble'; click({ act: 'trouble-set', k: 'dlvHw18' }); S.modal = null; if (S.tasks.some((t) => t.hw18 || t.id === 90) || S.dlv.of[90] || S.taskId === 90) fail('HW-18 off');
+  if (!S.tasks.includes(mine)) fail('HW-18 off removed a task someone made');
+  // Even when New task has counted up to 89, the next one skips 90; and if 90 is taken, HW-18 takes a free id and still removes only itself.
+  const filler = { id: 89, title: 'Filler', stage: 'planned', who: 'Nobody yet', av: '?', when: 'now', ask: 'x', done: [] }; S.tasks.push(filler);
+  S.modal = 'newtask'; __t.render(); submit('newtask'); const next = S.tasks[S.tasks.length - 1]; if (next.id !== 91) fail('skips 90: ' + next.id);
+  next.id = 90; S.modal = 'trouble'; click({ act: 'trouble-set', k: 'dlvHw18' }); const hw2 = S.tasks.find((t) => t.hw18); if (!hw2 || hw2.id === 90 || S.tasks.filter((t) => t.id === hw2.id).length !== 1) fail('HW-18 on a taken id');
+  click({ act: 'trouble-set', k: 'dlvHw18' }); S.modal = null; if (S.tasks.some((t) => t.hw18) || !S.tasks.includes(next)) fail('HW-18 off with 90 taken');
+  for (const x of [mine, filler, next]) { S.tasks.splice(S.tasks.indexOf(x), 1); delete S.dlv.of[x.id]; }
   for (const v of views) { location.hash = '#' + v; __t.fromHash(); }
   t19.stage = kept19; t18.stage = kept18; S.noCode = {}; S.toast = ''; console.log('DELIVERABLE-OK'); }
 process.exit(0);

@@ -1180,6 +1180,7 @@ function dlvNewForm() {
 /* What a save would refuse, as the server would: Other needs the text; while the room requires a deliverable, a new task needs a type and an
    edit can't take away the types a task has. */
 function dlvRefuse(F, had) {
+  if (!F.types.length && F.text.trim()) return 'Pick at least one type for this text, or clear the text. A deliverable is a type with optional words, or nothing.';
   if (F.types.indexOf('other') >= 0 && !F.text.trim()) return 'Say what to hand in when you pick Other.';
   if (S.dlv.required && !F.types.length && (had === undefined || had)) return had === undefined ? 'This workroom needs a deliverable on new tasks. Pick at least one type.' : 'This workroom needs a deliverable, so a task that has one keeps at least one type.';
   return '';
@@ -1226,7 +1227,7 @@ function dlvSettingRow() {
     : 'New tasks may leave the deliverable out. Off in workrooms made before deliverables; new workrooms start with it on. A deliverable grants nothing either way.') + ' The owner and human admins can change this.', 'dlv-req-toggle', on);
 }
 /* HW-18 ("What can go wrong"): a design task labelled Proposed decision and Document, still a code task until someone switches it. */
-const DLV_HW18 = { id: 25, title: 'Choose how order status reaches the customer page', stage: 'planned', who: 'Coding Agent', av: '</>', when: 'assigned 10 min ago',
+const DLV_HW18 = { id: 90, title: 'Choose how order status reaches the customer page', stage: 'planned', who: 'Coding Agent', av: '</>', when: 'assigned 10 min ago',
   ask: 'Polling every 30 seconds, or server-sent events from the Worker? Weigh cost, phones on the shop\'s Wi-Fi, and what we already run.', done: ['A proposed decision on the Decisions page, linked to this task', 'A design note linked from the Brief'] };
 const DLV_HW18_D = { types: ['decision', 'document'], text: 'Propose an Architecture decision on the Decisions page and link a design note in the Brief. No pull request.\n\nStart from [the note template](https://github.com/podsterdev/customer-order-tracker/blob/main/docs/notes/TEMPLATE.md).', by: 'Planner' };
 
@@ -1326,7 +1327,7 @@ function taskPage(sheet) {
     prop('Work', workProp(t)) +
     (t.stage === 'planned' || t.stage === 'building' ? dlvMismatch((dlvOf(t) || {}).types, noCode(t), 'task') : '') +
     noCodeConfirm(t) +
-    prop('Deliverable type', dlvProp(t)) +
+    prop('Deliverable', dlvProp(t)) +
     prop('Assigned to', assignee) +
     specProp(t) +
     prop('Reviewer', reviewerPicker(t)) +
@@ -3346,7 +3347,7 @@ function overlays() {
       ['ideaRace', 'Two people decide on the same idea', 'Ana rejects an idea a moment before you decide on it. Your decision is refused, no task is made, and the idea shows what happened.', 'ideas', 'Try it in Ideas'],
       ['wlogNone', 'An agent sends no work log', 'Coding Agent\'s submission on #18 has no work log, as with older submissions and agents that can\'t send one. Review shows \u201cNot provided\u201d and works as before.', 'review', 'Try it in Review'],
       ['wlogWithdrawn', 'Sam withdraws a shared work log', 'The log on #18 is erased. Review shows only that its owner withdrew it.', 'review', 'Try it in Review'],
-      ['dlvHw18', 'A design task is still a code task', '#25 asks for a proposed decision and a design note, but it was made as code, so handing it in would need a commit and a pull request. The task says so beside Work, with Switch to no code. Nothing switches by itself.', 'task', 'See #25'],
+      ['dlvHw18', 'A design task is still a code task', '#90 asks for a proposed decision and a design note, but it was made as code, so handing it in would need a commit and a pull request. The task says so beside Work, with Switch to no code. Nothing switches by itself.', 'task', 'See #90'],
       ['specGone', 'Sam stops offering a specialist', 'Sam turns Full-stack engineer off on his machine. Team \u203a Coding Agent says so, no new task can use it, and #19\'s next run stops and comes back to you.', 'agent', 'See it in Team']
     ];
     h += '<div class="scrim" data-act="close"></div><div class="modal" role="dialog" aria-label="What can go wrong"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">What can go wrong</h2><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div><p class="muted">Demo switches. Turn one on, then try the flow to see how Podster handles it.</p><div class="kvlist">' +
@@ -4570,7 +4571,9 @@ document.addEventListener('click', (e) => {
       const k2 = el.dataset.k; S.trouble[k2] = !S.trouble[k2];
       if (k2 === 'paused') { const t = T(19); if (S.trouble.paused) { t.blocked = 'Coding Agent is paused'; t.blockedWhy = 'Sam Rivera paused it 2 days ago. The task waits until Sam resumes it, or you take it back and offer it again.'; } else { delete t.blocked; } }
       if (k2 === 'check') S.rv.failed = false;
-      if (k2 === 'dlvHw18') { const i = S.tasks.findIndex((t) => t.id === DLV_HW18.id); if (i >= 0) S.tasks.splice(i, 1); delete S.dlv.of[DLV_HW18.id]; delete (S.noCode || {})[DLV_HW18.id]; delete EVENTS[DLV_HW18.id]; if (S.trouble.dlvHw18) { S.tasks.push(Object.assign({}, DLV_HW18, { done: DLV_HW18.done.slice() })); S.dlv.of[DLV_HW18.id] = Object.assign({}, DLV_HW18_D, { types: DLV_HW18_D.types.slice() }); EVENTS[DLV_HW18.id] = [['PM', 'Planner created this task', '1 hr ago'], ['EL', 'You assigned it to Coding Agent', '10 min ago']]; S.taskId = DLV_HW18.id; } else if (S.taskId === DLV_HW18.id) S.taskId = 18; }
+      if (k2 === 'dlvHw18') { // Only the task this switch made is ever removed: it's marked, and made with id 90 unless that id is taken.
+        const mine = S.tasks.find((t) => t.hw18); if (mine) { S.tasks.splice(S.tasks.indexOf(mine), 1); delete S.dlv.of[mine.id]; delete (S.noCode || {})[mine.id]; delete EVENTS[mine.id]; if (S.taskId === mine.id) S.taskId = 18; }
+        if (S.trouble.dlvHw18) { const id = T(DLV_HW18.id) ? Math.max(...S.tasks.map((t) => t.id)) + 1 : DLV_HW18.id; S.tasks.push(Object.assign({}, DLV_HW18, { id, hw18: true, done: DLV_HW18.done.slice() })); S.dlv.of[id] = Object.assign({}, DLV_HW18_D, { types: DLV_HW18_D.types.slice() }); EVENTS[id] = [['PM', 'Planner created this task', '1 hr ago'], ['EL', 'You assigned it to Coding Agent', '10 min ago']]; S.taskId = id; } }
       if (k2 === 'ownerOnly') S.ownDisc = null;
       const MACH = { offline: 'offline', nodocker: 'docker', update: 'update' };
       if (MACH[k2]) { Object.keys(MACH).forEach((m) => { if (m !== k2) S.trouble[m] = false; }); S.machine = S.trouble[k2] ? MACH[k2] : 'ok'; T(19).offline = S.trouble.offline; }
@@ -4636,7 +4639,7 @@ document.addEventListener('submit', (e) => {
   if (k === 'newtask') {
     const F = S.dlv.nt || dlvNewForm(); const refused = dlvRefuse(F); if (refused) { F.err = refused; render(); return; }
     const title = F.title.trim() || 'New task'; const who = F.who;
-    const nid = Math.max(...S.tasks.map((t) => t.id)) + 1;
+    let nid = Math.max(...S.tasks.filter((t) => !t.hw18).map((t) => t.id)) + 1; while (T(nid) || nid === DLV_HW18.id) nid += 1; // never the HW-18 demo task's id, never a taken one
     S.tasks.push({ id: nid, title: title, stage: who === 'Coding Agent' ? 'building' : 'planned', who: who === 'Coding Agent' ? 'Coding Agent' : 'Planner', av: who === 'Coding Agent' ? '</>' : 'PM', when: 'created just now', ask: title + '.', done: F.done.split('\n').map((x) => x.trim()).filter(Boolean) });
     if (F.types.length || F.text.trim()) S.dlv.of[nid] = { types: dlvSort(F.types), text: F.text.trim(), by: 'You' };
     if (F.nc) (S.noCode = S.noCode || {})[nid] = true;
@@ -4684,7 +4687,7 @@ document.addEventListener('change', (e) => {
   if (c === 'idea-f') { S.ideas.f = e.target.value; render(); }
   if (c === 'tst-f') { S.testing.f = e.target.value; render(); }
   if (c === 'dlv-role') { const F = S.dlv.ed || S.dlv.nt; const r = DLV_ROLES.find((x) => x[0] === e.target.value); if (F) { F.role = e.target.value; if (!F.touched) { F.types = r ? r[2].slice() : []; F.text = r ? r[3] : ''; } F.err = ''; } render(); }
-  if (c === 'nt-who' && S.dlv.nt) { const F = S.dlv.nt; F.who = e.target.value; if (!F.touched) { const r = DLV_ROLES.find((x) => x[0] === (F.who === 'Let Planner decide' ? 'product_manager' : F.who === 'Coding Agent' ? 'frontend_engineer' : '')); F.role = r ? r[0] : ''; F.types = r ? r[2].slice() : []; F.text = r ? r[3] : ''; } render(); }
+  if (c === 'nt-who' && S.dlv.nt) { const F = S.dlv.nt; F.who = e.target.value; if (!F.touched) { const r = DLV_ROLES.find((x) => x[0] === (F.who === 'Coding Agent' ? 'frontend_engineer' : '')); F.role = r ? r[0] : ''; F.types = r ? r[2].slice() : []; F.text = r ? r[3] : ''; } render(); }
   if (c === 'tst-link-t') S.testing.linkT = Number(e.target.value);
   if (c === 'idea-limit' && !member()) { S.ideas.limit = Number(e.target.value); toast('From the next idea, each person can send ' + S.ideas.limit + ' a month.'); render(); }
   if (c === 'idea-acc-task' && S.ideas.acc) { S.ideas.acc.task = Number(e.target.value); render(); }

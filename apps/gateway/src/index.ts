@@ -678,13 +678,15 @@ const MAX_LISTED_AGENTS = 500;
 
 /**
  * Agents the person's organizations own. The directory is the gateway's own, and this reads only their memberships.
- * `credentials_owner_left` counts credentials that stopped working because whoever connected them left.
+ * `credentials_owner_left` counts credentials that stopped working because whoever connected them left. `linked_by_you`
+ * (ruling 69) is `agentLinkOf`'s rule for this person: display only, so the web can offer Disconnect to the agent's owner. It
+ * authorizes nothing; the disconnect route states the link again and the agent's Principal decides.
  */
-async function listAgents(env: Env, orgs: string[]): Promise<Response> {
+async function listAgents(env: Env, person: string, orgs: string[]): Promise<Response> {
   const placeholders = orgs.map(() => "?").join(",");
-  const { results } = await env.DB.prepare(`SELECT a.id, a.org_id, a.name, a.description, a.created_at, a.revoked_at, a.archived_at, (SELECT COUNT(*) FROM identity_link l WHERE l.agent_id = a.id AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = a.org_id AND m.person_id = l.person_id AND m.created_at <= l.created_at)) AS credentials_owner_left FROM podster_agent a WHERE a.org_id IN (${placeholders}) ORDER BY a.created_at DESC LIMIT ?`).bind(...orgs, MAX_LISTED_AGENTS + 1).all();
+  const { results } = await env.DB.prepare(`SELECT a.id, a.org_id, a.name, a.description, a.created_at, a.revoked_at, a.archived_at, (SELECT COUNT(*) FROM identity_link l WHERE l.agent_id = a.id AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = a.org_id AND m.person_id = l.person_id AND m.created_at <= l.created_at)) AS credentials_owner_left, EXISTS (SELECT 1 FROM identity_link l WHERE l.agent_id = a.id AND l.person_id = ? AND EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = a.org_id AND m.person_id = l.person_id AND m.created_at <= l.created_at)) AS linked_by_you FROM podster_agent a WHERE a.org_id IN (${placeholders}) ORDER BY a.created_at DESC LIMIT ?`).bind(person, ...orgs, MAX_LISTED_AGENTS + 1).all<Record<string, unknown>>();
   // Newest first. There's no paging yet, so a longer list says it was cut.
-  return json({ agents: results.slice(0, MAX_LISTED_AGENTS), truncated: results.length > MAX_LISTED_AGENTS });
+  return json({ agents: results.slice(0, MAX_LISTED_AGENTS).map((row) => ({ ...row, linked_by_you: row.linked_by_you === 1 })), truncated: results.length > MAX_LISTED_AGENTS });
 }
 
 async function registerWithApi(env: Env, identity: Identity, agentId: string, org: string, name: string) {
@@ -1513,7 +1515,7 @@ const appHandler = {
     // Rename (issue 847): decided by the agent's Principal; the directory copies the name for display.
     const rename = url.pathname.match(/^\/api\/agents\/([\w-]+)\/rename$/);
     if (rename && request.method === "POST") return handleRename(env, identity, rename[1], request);
-    if (url.pathname === "/api/agents" && request.method === "GET") return listAgents(env, (await memberships(env, person)).orgs);
+    if (url.pathname === "/api/agents" && request.method === "GET") return listAgents(env, person, (await memberships(env, person)).orgs);
     // An agent's A2A endpoint, for its organization's admins (decision 119). The API checks who may, and never returns the
     // token or, outside a set, the signing secret.
     // M7 step 13: the endpoint's challenge, and the owner's nudge switch with its audit. The API decides who may.

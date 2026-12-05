@@ -86,6 +86,11 @@ describe("an agent's owner who is no longer an admin", () => {
 
     // Another member, who linked nothing, gets what anyone outside would.
     const bystander = await joined(admin, org, "member", "Bystander");
+    // The directory's display-only flag (ruling 69) says the same, to each person about themselves only.
+    const linked = async (who: Person) => ((await (await call("/api/agents", { headers: { cookie: who.cookie } })).json<any>()).agents as { id: string; linked_by_you: unknown }[]).find((row) => row.id === agent)?.linked_by_you;
+    expect(await linked(ownerOf)).toBe(true);
+    expect(await linked(admin)).toBe(false);
+    expect(await linked(bystander)).toBe(false);
     expect((await dash(bystander, "POST", `/agents/${agent}/disconnect`)).code).toBe("agent_not_found");
     // The owner still can't read it or reconnect it: only the disconnect is theirs.
     expect((await dash(ownerOf, "GET", `/agents/${agent}`)).code).toBe("agent_not_found");
@@ -98,6 +103,8 @@ describe("an agent's owner who is no longer an admin", () => {
     expect(await revokedAt(agent)).not.toBeNull();
     expect((await dash(ownerOf, "POST", `/agents/${agent}/reconnect`)).code).toBe("agent_not_found");
     expect((await dash(admin, "GET", `/agents/${agent}`)).body.status).toBe("disconnected");
+    // Disconnecting ends the link, so the flag goes with it.
+    expect(await linked(ownerOf)).toBe(false);
   });
 
   it("can't disconnect it after leaving the organization", async () => {

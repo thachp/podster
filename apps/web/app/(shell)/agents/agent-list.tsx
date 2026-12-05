@@ -11,6 +11,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clientQuery } from "@/lib/gateway/client";
 import { ConnectionBadge, LastSeen } from "./connection-badge";
+import { OwnerDisconnect } from "./owner-disconnect";
 import { initialsOf, isArchived, onStatusAnnounced, seenOf, type AgentConnection, type ConnectionStatus, type DirectoryAgent, type Seen } from "./model";
 
 export type AgentRow = {
@@ -18,6 +19,8 @@ export type AgentRow = {
   organization: string | undefined;
   /** Whether the viewer administers this agent's organization. The server decides again on every read and command. */
   canOpen: boolean;
+  /** Whether the viewer linked it, from the directory (ruling 69). Display only: it offers an owner who isn't an admin Disconnect. */
+  linkedByYou?: boolean;
 };
 
 /** Connection state takes one read per row, so a long list can't spend the person's rate limit. */
@@ -140,6 +143,12 @@ export function isDisconnected(row: AgentRow, status: ConnectionStatus | null | 
 
 export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; truncated: boolean; canConnect: boolean }) {
   const { statusOf, archivedOf, seenOf: seenOfRow } = useStatuses(rows);
+  /**
+   * Agents this owner disconnected here (ruling 69). The disconnect ends their link, so a later directory read says
+   * `linked_by_you: false`; this keeps the row's done state for as long as the list is on screen. Display only.
+   */
+  const [ownerOff, setOwnerOff] = useState<string[]>([]);
+  const owner: OwnerState = { off: ownerOff, onOff: (id) => setOwnerOff((now) => (now.includes(id) ? now : [...now, id])) };
   if (rows.length === 0) {
     return <EmptyState>{canConnect ? "Your organizations have no agents yet. Add one to give it an identity here." : "Your organizations have no agents yet. An organization admin can add one."}</EmptyState>;
   }
@@ -152,20 +161,20 @@ export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; t
     <>
       {listed.length > 0 ? (
         <Panel>
-          <Rows rows={listed} statuses={statuses} seen={seen} />
+          <Rows rows={listed} statuses={statuses} seen={seen} owner={owner} />
         </Panel>
       ) : null}
       {disconnected.length > 0 ? (
         <details className="rounded-[14px] border border-border bg-surface">
           <summary className="min-h-6 w-fit cursor-pointer rounded-sm px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">Access revoked ({disconnected.length})</summary>
-          <Rows rows={disconnected} statuses={statuses} seen={seen} className="border-t border-border" />
+          <Rows rows={disconnected} statuses={statuses} seen={seen} owner={owner} className="border-t border-border" />
         </details>
       ) : null}
       {archived.length > 0 ? (
         <details className="rounded-[14px] border border-border bg-surface">
           <summary className="min-h-6 w-fit cursor-pointer rounded-sm px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">Archived ({archived.length})</summary>
           <p className="border-t border-border px-4 py-3 text-sm text-muted-foreground">Hidden from your list. Their workrooms, tasks and history are kept. Open one to restore it.</p>
-          <Rows rows={archived} statuses={statuses} seen={seen} className="border-t border-border" />
+          <Rows rows={archived} statuses={statuses} seen={seen} owner={owner} className="border-t border-border" />
         </details>
       ) : null}
       {truncated ? <p className="text-sm text-muted-foreground">Showing the newest 500 agents. There are more, and there&apos;s no way to page to them yet.</p> : null}
@@ -181,11 +190,15 @@ export { initialsOf };
  * agent shows when it was last seen instead of its access (issue 841), with no Paired badge: its access is in its Sheet. One
  * whose access was revoked, or is being, shows that.
  */
-function Rows({ rows, statuses, seen, className }: { rows: AgentRow[]; statuses: Record<string, ConnectionStatus | null | undefined>; seen: Record<string, Seen | null>; className?: string }) {
+type OwnerState = { off: string[]; onOff: (id: string) => void };
+
+function Rows({ rows, statuses, seen, owner, className }: { rows: AgentRow[]; statuses: Record<string, ConnectionStatus | null | undefined>; seen: Record<string, Seen | null>; owner: OwnerState; className?: string }) {
   return (
     <ul className={className}>
-      {rows.map(({ agent, organization, canOpen }) => {
+      {rows.map(({ agent, organization, canOpen, linkedByYou }) => {
         const status = statuses[agent.id];
+        const ownerOff = owner.off.includes(agent.id);
+        const ownerOnly = !canOpen && (linkedByYou === true || ownerOff);
         const author = { name: agent.name, kind: "agent" as const, organization };
         return (
           <li key={agent.id} className="flex min-w-0 items-start gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
@@ -198,10 +211,13 @@ function Rows({ rows, statuses, seen, className }: { rows: AgentRow[]; statuses:
               ) : (
                 <AuthorLine author={author} />
               )}
+              {ownerOnly && !ownerOff ? <p className="text-[13px] text-muted-foreground">You linked this agent. Its organization&apos;s admins manage it; you can disconnect it.</p> : null}
               {agent.description ? <AgentContent author={author} body={agent.description} maxLength={200} /> : null}
             </div>
             <div className="flex-none pt-0.5">
-              {!canOpen ? (
+              {ownerOnly ? (
+                <OwnerDisconnect agentId={agent.id} organization={organization} revoked={agent.revoked_at !== null || ownerOff} onDisconnected={() => owner.onOff(agent.id)} />
+              ) : !canOpen ? (
                 <span className="text-xs text-muted-foreground">Details are for this organization&apos;s admins</span>
               ) : status === undefined ? (
                 <Skeleton aria-hidden className="h-5 w-20" />

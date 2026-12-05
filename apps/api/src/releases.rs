@@ -69,6 +69,8 @@ pub(crate) fn route(method: &Method, parts: &[&str]) -> Option<Audience> {
         ["v1", "moderation", "apps", _, "suspend" | "lift" | "delete-data" | "retire"] if post => {
             Some(Audience::Operator)
         }
+        // An operator deletes an app's managed services (issue 892, slice 3), only while `APP_SERVICES` is on too.
+        ["v1", "moderation", "apps", _, "delete-services"] if post => Some(Audience::Operator),
         ["v1", "moderation", "app-hosts", _, "suspend" | "lift"] if post => {
             Some(Audience::Operator)
         }
@@ -263,6 +265,38 @@ async fn app_data_delete(
     .await
 }
 
+/// An operator deletes an app's managed services, by its label (issue 892, slice 3). The operator was checked before
+/// this. For the room's current label the room suspends the app, then owes every service's databases a deletion, and its
+/// own job deletes them. Recorded in the operators' log as the action `delete_services`, intent first and outcome after.
+/// An unknown label is `not_found`, and so is one the lookup table names for a room that says it isn't its own.
+async fn app_services_delete(
+    env: &Env,
+    caller: &Caller,
+    label: &str,
+    body: Option<&str>,
+) -> R<std::result::Result<Value, Response>> {
+    let reason = moderation::reason_of(body)?;
+    if !is_label(label) {
+        return Err(ApiError::not_found());
+    }
+    let Some(workspace) = room_for_label(env, label).await? else {
+        return Err(ApiError::not_found());
+    };
+    let request = json!({ "label": label, "reason": reason.name() });
+    moderation::room_action_named(
+        env,
+        &caller.id,
+        &workspace,
+        crate::workspace::INTERNAL_APP_SERVICES_DELETE,
+        request,
+        "app",
+        label,
+        "delete_services",
+        reason,
+    )
+    .await
+}
+
 /// An operator retires a room's current label that another room's lookup row holds (M6 step 6, 6f's open item 3),
 /// `{ reason, room }`. The lookup table names the other room, so the operator names this one, by the ID the finding
 /// `app_label_taken` carries in its `detail`; the room acts only if the label is its own, current, never approved, and
@@ -420,6 +454,14 @@ pub(crate) async fn answer(
         // An operator deletes an app's data (S4 of the store plan), which suspends it first.
         ["v1", "moderation", "apps", label, "delete-data"] => {
             app_data_delete(env, caller, label, body).await?
+        }
+        // An operator deletes an app's managed services (issue 892, slice 3), which suspends a current app first. While
+        // `APP_SERVICES` is off, which is every deployment, it is answered as an unknown path.
+        ["v1", "moderation", "apps", label, "delete-services"] => {
+            if !crate::app_services::switched_on(env).await {
+                return Err(ApiError::not_found());
+            }
+            app_services_delete(env, caller, label, body).await?
         }
         // An operator retires a room's label another room's lookup row holds (6f's open item 3).
         ["v1", "moderation", "apps", label, "retire"] => {

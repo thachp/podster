@@ -210,6 +210,12 @@ fn a_podster_named_store_is_any_name_with_the_prefix() {
     // Malformed after the prefix: no room can record it, so it is still Podster-named, never Podster's own.
     assert!(podster_named("podster-store-xyz"));
     assert!(!podster_named("podster-storex"));
+    // A managed service's database (issue 892, slice 3) is Podster-named too, so one no room records is an orphan.
+    assert!(podster_named(
+        "podster-svc-00112233445566778899aabbccddeeff"
+    ));
+    assert!(podster_named("podster-svc-xyz"));
+    assert!(!podster_named("podster-svcx"));
     assert!(!podster_named("app-db"));
     assert!(!podster_named(
         "Podster-store-00112233445566778899aabbccddeeff"

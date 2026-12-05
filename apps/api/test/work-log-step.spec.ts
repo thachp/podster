@@ -3,7 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
 
-// Room step 108 (issue 980, AGENT-WORK-LOG.md section 9.1): `submission_work_log` keeps one log a submission, names the
+// Room step 109 (issue 980, AGENT-WORK-LOG.md section 9.1): `submission_work_log` keeps one log a submission, names the
 // submission it belongs to, holds text only while `draft` or `shared`, and keeps an ID-only row once a log is omitted,
 // withdrawn or removed. No route writes it yet; these hold the table's own checks, which every later slice relies on.
 
@@ -68,7 +68,7 @@ const insert = (id: string, row: Row) =>
     }
   });
 
-describe("room step 108: submission_work_log", () => {
+describe("room step 109: submission_work_log", () => {
   it("takes one draft a submission, for a submission that exists", async () => {
     const id = await room();
     expect(await insert(id, DRAFT)).toBe(true);

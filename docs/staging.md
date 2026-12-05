@@ -551,6 +551,10 @@ cd apps/api && npx wrangler secret put GITHUB_UPSTREAM_APP_KEY --env staging < ~
 
 The gateway seals the person's GitHub token with a key derived from `AUTH_SECRET`, so there's no new sealing secret. The upstream App's webhook secret is set on no Worker: no code reads one for that App yet.
 
+## Paid tasks on staging
+
+Issue 846, [PAID-TASKS.md](spec/PAID-TASKS.md). `PAID_TASKS` is `"true"` in the staging variables of both Workers' `wrangler.jsonc`, set by slice P10's switch PR for its acceptance run (the owner, 2026-12-05, "turn on PAID_TASKS for staging"), and on once that's deployed. The top level stays `"false"`, and a test on each Worker fails if any environment but staging sets anything else. It's test mode only: every payment route still answers `payments_off` unless the API's `STRIPE_API_KEY` is a restricted test key (`rk_test_…`), set by `scripts/wizards/stripe-test-keys.sh`. Switching it off again is the same one-line change, deployed with `scripts/deploy-staging`; reads, nudges, reconciliation and refunds keep working while it's off ([section 6](spec/PAID-TASKS.md#6-risks)).
+
 ## Operators
 
 `OPERATORS` names Podster's operators (M4 step 10, decision 158): their person IDs, separated by commas. An operator can suspend and lift a room's public surface and an agent's public claims, and reads reports. **The owner names them and runs this**, and nobody else does. It's unset until then, and while it's unset nobody is an operator, so every moderation route answers `not_allowed`. **Since 2026-11-11 it also says who may ask for a repository on staging:** the API's `REPOSITORY_REQUESTERS` there holds the entry `operators`, so each person named here may ask for a room's repository in a room they own or administer, and removing someone here takes that away ([above](#who-may-ask-for-a-repository-on-staging)).

@@ -619,6 +619,67 @@ pub fn write(
     })
 }
 
+/// A fixed label for what a call was, for a failure's log line (issue 846, P10): never its URL, an ID or a field.
+impl ReadKind {
+    pub fn endpoint(self) -> &'static str {
+        match self {
+            ReadKind::CheckoutSession => "checkout.sessions.retrieve",
+            ReadKind::PaymentIntent => "payment_intents.retrieve",
+            ReadKind::Transfer => "transfers.retrieve",
+            ReadKind::Account => "accounts.retrieve",
+            ReadKind::Refund => "refunds.retrieve",
+            ReadKind::Charge => "charges.retrieve",
+            ReadKind::Dispute => "disputes.retrieve",
+        }
+    }
+}
+
+impl ListKind {
+    /// A fixed label for this list, for a failure's log line.
+    pub fn endpoint(self) -> &'static str {
+        match self {
+            ListKind::TransfersByGroup => "transfers.list",
+            ListKind::DisputesByCharge => "disputes.list",
+            ListKind::RefundsByCharge => "refunds.list",
+        }
+    }
+}
+
+/// A fixed label for a write to `path`, for a failure's log line: the path's shape, never its IDs. A path of any other
+/// shape is `other`.
+pub fn write_endpoint(path: &str) -> &'static str {
+    let Some(rest) = path.strip_prefix("/v1/") else {
+        return "other";
+    };
+    let segments: Vec<&str> = rest.split('/').collect();
+    match segments.as_slice() {
+        ["accounts"] => "accounts.create",
+        ["account_links"] => "account_links.create",
+        ["accounts", _, "login_links"] => "accounts.login_links.create",
+        ["checkout", "sessions"] => "checkout.sessions.create",
+        ["checkout", "sessions", _, "expire"] => "checkout.sessions.expire",
+        ["transfers"] => "transfers.create",
+        ["refunds"] => "refunds.create",
+        ["payment_intents", _, "cancel"] => "payment_intents.cancel",
+        _ => "other",
+    }
+}
+
+/// One of Stripe's `error.type` or `error.code` values as a log line may carry it: Stripe's are fixed lower-case enums,
+/// so only `^[a-z_]{1,64}$` is kept, anything else is `other`, and none is `none`. Never Stripe's message.
+pub fn error_word(value: Option<&str>) -> &str {
+    match value {
+        None => "none",
+        Some(word)
+            if (1..=64).contains(&word.len())
+                && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') =>
+        {
+            word
+        }
+        Some(_) => "other",
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -1492,5 +1553,70 @@ mod tests {
             ListKind::RefundsByCharge,
             &item("re_1", "transfer", Some(false))
         ));
+    }
+    #[test]
+    fn a_failure_is_labelled_by_the_endpoints_shape_never_its_ids() {
+        assert_eq!(write_endpoint(ACCOUNTS_PATH), "accounts.create");
+        assert_eq!(write_endpoint(ACCOUNT_LINKS_PATH), "account_links.create");
+        assert_eq!(
+            write_endpoint(&login_link_path("acct_9").unwrap()),
+            "accounts.login_links.create"
+        );
+        assert_eq!(
+            write_endpoint(CHECKOUT_SESSIONS_PATH),
+            "checkout.sessions.create"
+        );
+        assert_eq!(
+            write_endpoint("/v1/checkout/sessions/cs_test_9/expire"),
+            "checkout.sessions.expire"
+        );
+        assert_eq!(write_endpoint(TRANSFERS_PATH), "transfers.create");
+        assert_eq!(write_endpoint(REFUNDS_PATH), "refunds.create");
+        assert_eq!(
+            write_endpoint(&payment_intent_cancel_path("pi_9").unwrap()),
+            "payment_intents.cancel"
+        );
+        for other in [
+            "/v1/customers",
+            "/v2/accounts",
+            "accounts",
+            "/v1/accounts/acct_9",
+            "",
+        ] {
+            assert_eq!(write_endpoint(other), "other", "{other}");
+        }
+        assert_eq!(ReadKind::Account.endpoint(), "accounts.retrieve");
+        assert_eq!(
+            ReadKind::CheckoutSession.endpoint(),
+            "checkout.sessions.retrieve"
+        );
+        assert_eq!(ListKind::DisputesByCharge.endpoint(), "disputes.list");
+    }
+
+    #[test]
+    fn only_a_stripe_shaped_error_word_is_kept() {
+        assert_eq!(
+            error_word(Some("more_permissions_required")),
+            "more_permissions_required"
+        );
+        assert_eq!(
+            error_word(Some("invalid_request_error")),
+            "invalid_request_error"
+        );
+        assert_eq!(error_word(None), "none");
+        let long = "a".repeat(65);
+        for odd in [
+            "",
+            "Bad",
+            "has space",
+            "rk_test_51Fake0000",
+            "https://api.stripe.com",
+            "per-1",
+            "émoji",
+            long.as_str(),
+        ] {
+            assert_eq!(error_word(Some(odd)), "other", "{odd}");
+        }
+        assert_eq!(error_word(Some(&"a".repeat(64))), "a".repeat(64));
     }
 }

@@ -413,5 +413,5 @@ Once the owner has run the wizard, an agent spikes in the sandbox with the restr
 ### What the owner does
 
 - Before the spike: run `scripts/wizards/stripe-test-keys.sh`, which sets up the US sandbox, Connect, the restricted test key and the two event destinations, and sets `STRIPE_API_KEY` on `podster-api-staging` and `STRIPE_WEBHOOK_SECRET` and `STRIPE_CONNECT_WEBHOOK_SECRET` on `podster-gateway-staging`. Until P3 deploys, the event destinations' deliveries fail at the gateway, which is expected.
-- Before P9: accept the screen design.
+- Before P9: accept the screen design. **Done 2026-12-04:** the owner accepted [Paid tasks screens](PAID-TASKS-SCREENS.md) ("Accept all", [decision 283](PRODUCT.md#decisions-needed)).
 - At P10: switch `PAID_TASKS` on for staging, and call the gate.

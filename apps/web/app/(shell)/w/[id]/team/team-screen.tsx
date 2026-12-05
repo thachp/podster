@@ -374,12 +374,14 @@ function PendingInvitations({ openings, base, room, archived, invitations, orgLa
               <div id={invitation.id} className="min-w-0 flex-1 basis-56 space-y-0.5">
                 <p className="flex flex-wrap items-center gap-2">
                   <span className="break-all font-medium">{invitation.id}</span>
-                  <Badge variant="outline">{archived ? "Paused" : "Pending"}</Badge>
+                  <Badge variant="outline">{invitation.declined ? "Declined" : archived ? "Paused" : "Pending"}</Badge>
                 </p>
+                {invitation.declined ? <p className="break-words">Its organization declined this invitation. It gave no access, and its link no longer works. You can send a new one.</p> : null}
                 <p className="break-words text-muted-foreground">
                   {roleLabel(invitation.role)} · {invitation.workRole ? `Opening: ${openingName(invitation.workRole)} · ` : ""}{invitation.email ? `Person: ${invitation.email}` : invitation.agent ? `Only the agent ${plainName(label(invitation.agent))}${invitation.invitedOrg ? ` of ${plainName(orgLabel(invitation.invitedOrg))}` : ""}` : invitation.invitedOrg ? `Only ${plainName(orgLabel(invitation.invitedOrg))}` : "Any organization"} · Created by {label(invitation.createdBy)} · Expires {new Date(invitation.expiresAt).toUTCString()}
                 </p>
               </div>
+              {invitation.declined ? null : (
               <ConfirmAction
                 label="Withdraw"
                 describedBy={invitation.id}
@@ -390,6 +392,7 @@ function PendingInvitations({ openings, base, room, archived, invitations, orgLa
                 focusAfter={focusAfter}
                 action={() => send(`${base}/invitations/${encodeURIComponent(invitation.id)}`, {}, "Invitation withdrawn. Its link no longer works.", { method: "DELETE" })}
               />
+              )}
             </li>
           ))}
         </ul>

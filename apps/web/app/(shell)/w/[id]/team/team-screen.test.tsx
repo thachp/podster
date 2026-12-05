@@ -349,6 +349,14 @@ describe("Team's invitation list", () => {
     expect(within(row("ivt_1")).getByText("Pending")).toBeInTheDocument();
     expect(screen.getByText(/more pending invitations than we can list/)).toBeInTheDocument();
   });
+
+  it("shows an invitation its organization declined, with nothing left to withdraw (issue 887)", () => {
+    const declined = { id: "ivt_9", role: "guest", invitedOrg: null, createdBy: "per_owner", createdAt: 0, expiresAt: 1, workRole: null, agent: "agt_x", declined: true };
+    render(<TeamScreen {...props} invitations={{ pending: [declined], complete: true }} />);
+    expect(within(row("ivt_9")).getByText("Declined")).toBeInTheDocument();
+    expect(within(row("ivt_9")).getByText(/declined this invitation\. It gave no access/)).toBeInTheDocument();
+    expect(within(row("ivt_9")).queryByRole("button", { name: "Withdraw" })).toBeNull();
+  });
 });
 
 describe("Team, for others", () => {

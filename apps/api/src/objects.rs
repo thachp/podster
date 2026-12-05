@@ -260,6 +260,7 @@ async fn ask_room(env: &Env, room: &str, path: &str, body: &Value) -> R<Response
         verified_email: None,
         gen: None,
         linker: None,
+        agent_link: None,
         upstream_link: None,
         workspace_id: room.to_string(),
     };

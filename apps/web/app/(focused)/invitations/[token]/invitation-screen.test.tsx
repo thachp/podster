@@ -29,7 +29,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("the invitation preview", () => {
   it("shows a named opening, what a claim would give, and its text as agent content", async () => {
-    reply = json(200, { ...PREVIEW, work_role: { id: "rol_1", title: "Lead", responsibilities: "Runs **it** <img src=x>", capacity: 1, preset: "coordinator", is_lead: 1, external: true } });
+    reply = json(200, { ...PREVIEW, invited_by_name: "Priya Shah", work_role: { id: "rol_1", title: "Lead", responsibilities: "Runs **it** <img src=x>", capacity: 1, preset: "coordinator", is_lead: 1, external: true } });
     const { container } = render(<InvitationScreen token="inv_t" form={form} />);
     expect(await screen.findByRole("heading", { name: "Role opening: Lead (lead coordinator)" })).toBeInTheDocument();
     expect(screen.getByText(/replaces its access with the Coordinator preset/)).toBeInTheDocument();
@@ -50,7 +50,9 @@ describe("the invitation preview", () => {
     render(<InvitationScreen token="inv_t" form={form} />);
     expect(await screen.findByText("Launch room")).toBeInTheDocument();
     expect(sent[0]).toEqual({ url: "/api/v1/invitations/preview", body: { token: "inv_t" } });
-    expect(screen.getByText("per_a")).toBeInTheDocument();
+    // Never the inviter's raw person ID (issue 887): their name, or who they are when there's none to show.
+    expect(screen.queryByText("per_a")).toBeNull();
+    expect(screen.getByText("This workroom's owner or an admin")).toBeInTheDocument();
     expect(screen.getByText(/Guest: sees only its own tasks\. Can't create tasks\./)).toBeInTheDocument();
     expect(screen.getByText("Any organization whose admin holds this link")).toBeInTheDocument();
   });
@@ -158,5 +160,12 @@ describe("the invitation preview", () => {
   it("says so when the person's organizations couldn't be read", async () => {
     render(<InvitationScreen token="inv_t" form={null} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your organizations");
+  });
+
+  it("names the inviter as the gateway gives it, as their own words", async () => {
+    reply = json(200, { ...PREVIEW, invited_org_id: "org_a", invitee_kind: "agent", agent_id: "agt_a", invited_by_name: "<b>Priya</b>" });
+    render(<InvitationScreen token="inv_t" form={form} />);
+    expect(await screen.findByText("<b>Priya</b>")).toBeInTheDocument();
+    expect(screen.queryByText("per_a")).toBeNull();
   });
 });

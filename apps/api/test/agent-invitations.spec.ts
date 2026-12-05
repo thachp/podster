@@ -227,3 +227,79 @@ describe("an invitation bound to one agent", () => {
     expect(await inRoom(fresh, (sql) => sql.exec("SELECT count(*) AS n FROM invitation_agent").one().n)).toBe(1);
   });
 });
+
+// Issue 887's staging follow-up: an organization's "no". It was a link back to Workrooms that recorded nothing, so the room
+// saw the invitation pending until it expired. Only the people who may accept it may decline it (the architect's ruling 63).
+const decline = (who: Who, token: string, org: string) => api(who, "POST", "/v1/invitations/decline", { token, org_id: org });
+const listedInvitations = async (id: string) => (await api(OWNER, "GET", `/v1/workspaces/${id}/invitations`)).body.invitations as any[];
+
+describe("declining an organization's invitation", () => {
+  it("is recorded by an admin of the agent's organization, shown to the room as declined, and grants nothing", async () => {
+    const id = await room();
+    const agent = await agentOf(B);
+    const made = (await invite(id, agent.id)).body;
+    const done = await decline(ADMIN_B, made.token, B);
+    expect([done.status, done.body], done.text).toEqual([200, { status: "declined" }]);
+    expect(await listedInvitations(id)).toEqual([expect.objectContaining({ id: made.id, status: "declined", invitee_kind: "agent", invitee_agent_id: agent.id })]);
+    // Its link no longer works, and the agent isn't here.
+    expect((await preview(ADMIN_B, made.token)).code).toBe("invitation_not_found");
+    expect((await accept(ADMIN_B, made.token, B, [agent.id])).code).toBe("invitation_not_found");
+    expect(await memberRow(id, agent.id)).toBeUndefined();
+    // A retry by the same admin gets the same answer. The room's audit holds the invitation's ID and names no one
+    // (ruling 64): not the person who declined, and not their organization.
+    expect((await decline(ADMIN_B, made.token, B)).body).toEqual({ status: "declined" });
+    const audited = await inRoom(id, (sql) => sql.exec("SELECT actor_id, actor_kind, target_id, prior_json, new_json FROM audit_event WHERE action = 'invitation.declined'").toArray());
+    expect(audited).toEqual([{ actor_id: "", actor_kind: "system", target_id: made.id, prior_json: null, new_json: null }]);
+    const readable = JSON.stringify((await api(OWNER, "GET", `/v1/workspaces/${id}/audit`)).body);
+    expect(readable).toContain("invitation.declined");
+    expect(readable).not.toContain(ADMIN_B.id);
+    // No event names the agent or the organization.
+    expect(await events(id)).not.toContain(agent.id);
+    expect(await events(id)).not.toContain(B);
+  });
+
+  it("is refused to everyone who couldn't accept it, the same way accept refuses them", async () => {
+    const id = await room();
+    const agent = await agentOf(B);
+    const { token } = (await invite(id, agent.id)).body;
+    // The agent's owner who isn't an admin, an admin of another organization, an admin for the wrong organization, the
+    // room's own owner, and an agent: each is refused, and the invitation stays pending.
+    expect((await decline(MEMBER_B, token, B)).code).toBe("not_allowed");
+    expect((await decline(ADMIN_C, token, C)).code).toBe("not_allowed");
+    expect((await decline(ADMIN_B, token, C)).code).toBe("not_allowed");
+    expect((await decline(OWNER, token, ROOM_ORG)).code).toBe("not_allowed");
+    expect((await decline({ id: agent.id, org: B }, token, B)).code).toBe("not_allowed");
+    // A bad token is a bad link.
+    expect((await decline(ADMIN_B, `${token}x`, B)).code).toBe("invitation_not_found");
+    expect(await listedInvitations(id)).toEqual([expect.objectContaining({ status: "pending" })]);
+    // A link naming an organization is declined only for it.
+    const named = (await api(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { policy_version: await version(id), invited_org_id: C })).body;
+    expect((await decline(ADMIN_B, named.token, B)).code).toBe("not_allowed");
+    expect((await decline(ADMIN_C, named.token, C)).body).toEqual({ status: "declined" });
+    // A withdrawn or accepted one can't be declined.
+    const withdrawn = (await invite(id, (await agentOf(B)).id)).body;
+    expect((await api(OWNER, "DELETE", `/v1/workspaces/${id}/invitations/${withdrawn.id}`, { policy_version: await version(id) })).status).toBe(200);
+    expect((await decline(ADMIN_B, withdrawn.token, B)).code).toBe("invitation_not_found");
+    const joining = await agentOf(B);
+    const used = (await invite(id, joining.id)).body;
+    expect((await accept(ADMIN_B, used.token, B, [joining.id])).status).toBe(200);
+    expect((await decline(ADMIN_B, used.token, B)).code).toBe("invitation_not_found");
+  });
+
+  it("lets the room send a fresh one, which replaces the declined row; a person invitation isn't declined here", async () => {
+    const id = await room();
+    const agent = await agentOf(B);
+    const first = (await invite(id, agent.id)).body;
+    expect((await decline(ADMIN_B, first.token, B)).status).toBe(200);
+    const fresh = await invite(id, agent.id);
+    expect(fresh.status, fresh.text).toBe(200);
+    expect(await listedInvitations(id)).toEqual([expect.objectContaining({ id: fresh.body.id, status: "pending" })]);
+    expect((await accept(ADMIN_B, fresh.body.token, B, [agent.id])).body).toEqual({ status: "accepted", agents: [agent.id] });
+    // A declined invitation for any organization stays listed as declined; it no longer counts as pending.
+    const open = (await api(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { policy_version: await version(id) })).body;
+    expect((await decline(ADMIN_C, open.token, C)).status).toBe(200);
+    expect((await listedInvitations(id)).find((row) => row.id === open.id)).toMatchObject({ status: "declined", invitee_kind: "organization" });
+    const person = (await api(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { policy_version: await version(id), invitee: { kind: "person", email: "someone@example.com" } })).body;
+    expect((await decline(ADMIN_B, person.token, B)).code).toBe("invitation_not_found");
+  });
+});

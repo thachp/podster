@@ -28,6 +28,22 @@ pub fn may_accept_for_agents(
     kind == PrincipalKind::Person && administers_org && org_matches && agents_match
 }
 
+/// Whether a caller may decline an organization's invitation for organization `org` (issue 887's staging follow-up), so the
+/// room sees it declined and it can't be used. The same people who may accept it, as the architect's ruling 63 keeps it:
+/// a person who administers `org`, for the organization the link names, if any. `agent_in_org` is whether the one agent a
+/// bound link names belongs to `org`, as its own Principal says; for a link bound to no agent it's `true`. Declining grants
+/// nothing and brings no agent in.
+pub fn may_decline_invitation(
+    kind: PrincipalKind,
+    administers_org: bool,
+    org: &str,
+    invited_org: Option<&str>,
+    agent_in_org: bool,
+) -> bool {
+    let org_matches = invited_org.is_none_or(|invited| invited == org);
+    kind == PrincipalKind::Person && administers_org && org_matches && agent_in_org
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +174,55 @@ mod tests {
             None,
             Some(AGENT),
             &ids(&[AGENT])
+        ));
+    }
+
+    #[test]
+    fn only_an_admin_of_the_organization_declines() {
+        // An admin, for any organization's link, for the one it names, and for a bound agent's own organization.
+        assert!(may_decline_invitation(
+            PrincipalKind::Person,
+            true,
+            ORG,
+            None,
+            true
+        ));
+        assert!(may_decline_invitation(
+            PrincipalKind::Person,
+            true,
+            ORG,
+            Some(ORG),
+            true
+        ));
+        // Not an agent's owner who isn't an admin, not an agent, not for another organization, and not for an agent
+        // that isn't this organization's.
+        assert!(!may_decline_invitation(
+            PrincipalKind::Person,
+            false,
+            ORG,
+            None,
+            true
+        ));
+        assert!(!may_decline_invitation(
+            PrincipalKind::Agent,
+            true,
+            ORG,
+            None,
+            true
+        ));
+        assert!(!may_decline_invitation(
+            PrincipalKind::Person,
+            true,
+            ORG,
+            Some("org_c"),
+            true
+        ));
+        assert!(!may_decline_invitation(
+            PrincipalKind::Person,
+            true,
+            ORG,
+            None,
+            false
         ));
     }
 }

@@ -64,6 +64,18 @@ pub struct Linker {
     pub since: i64,
 }
 
+/// A fact from the gateway's directory (issue 887's staging follow-up): the person this assertion is for holds a credential
+/// link to this agent, made at `since`, in milliseconds. Only the gateway's own disconnect route sets it, never the
+/// dashboard's forwarding. It grants nothing by itself: the agent's Principal checks it names that agent, and that the
+/// person is still in the agent's organization on a membership from before the link, and decides
+/// (`podster_policy::agent_disconnect`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLink {
+    pub agent: String,
+    pub since: i64,
+}
+
 /// Facts from the gateway's own read with the person's GitHub token (issue 741, EXISTING-REPO.md section 9): the upstream
 /// App's installation `GET /user/installations` listed for them, and the repository that installation's list for them
 /// holds. Only the gateway's link handler sets it, on its call to the link command, never the dashboard's forwarding. It
@@ -112,6 +124,9 @@ pub struct Identity {
     /// For an agent, who linked the credential this request came with.
     #[serde(default)]
     pub linker: Option<Linker>,
+    /// For a person, present only on the gateway's own disconnect of an agent they linked.
+    #[serde(default)]
+    pub agent_link: Option<AgentLink>,
     /// An agent token this request spends, so it can't be replayed. Absent for callers without one, such as MCP.
     #[serde(default)]
     pub agent_jti: Option<String>,

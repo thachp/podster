@@ -21,7 +21,7 @@ export const FAKE_STRIPE = {
 };
 
 /** How a read of one ID, or a write under one idempotency key, misbehaves, for its next `times` calls. */
-type Fault = { id: string; times: number; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" | "lost" };
+type Fault = { id: string; times: number; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" | "lost" | "more" };
 type Call = { method: string; path: string; id: string | null; version: string | null; keyed: boolean; idempotencyKey: string | null; contentType: string | null; body: string };
 
 const calls: Call[] = [];
@@ -183,7 +183,7 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
     return written(call, url, fault);
   }
   // A list (slice P8): the transfers of one `transfer_group`, or the disputes on one charge. A fault is scripted by the
-  // filter's ID.
+  // filter's ID; a `more` fault answers the same page saying there are more.
   if (request.method === "GET" && !read && (url.pathname === "/v1/transfers" || url.pathname === "/v1/disputes")) {
     const by = url.pathname === "/v1/transfers" ? url.searchParams.get("transfer_group") : url.searchParams.get("charge");
     const fault = faults.find((f) => f.id === by && f.times > 0);
@@ -192,7 +192,7 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
     const data = url.pathname === "/v1/transfers"
       ? [...transfers.values()].filter((t) => t.transfer_group === by)
       : [...disputes.entries()].filter(([, d]) => d.charge === by).map(([id, d]) => ({ id, object: "dispute", livemode: false, ...d }));
-    return json({ object: "list", data: fault?.kind === "live" ? data.map((d) => ({ ...d, livemode: true })) : data, has_more: false, url: url.pathname });
+    return json({ object: "list", data: fault?.kind === "live" ? data.map((d) => ({ ...d, livemode: true })) : data, has_more: fault?.kind === "more", url: url.pathname });
   }
   if (request.method !== "GET" || !read) return json({ error: { type: "invalid_request_error" } }, 404);
   const [, kind, id] = read;

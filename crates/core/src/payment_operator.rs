@@ -131,20 +131,22 @@ pub struct SettleFacts<'a> {
     pub now: i64,
 }
 
-/// Settling an unknown transfer: never the record's payer or payee (`self_review`); only a record whose attempt may have
-/// made a transfer, `needs_review` or `release_confirmed` (`payment_locked`); the current version; and only once the
+/// Settling an unknown transfer: never the record's payer or payee (`self_review`); only a record whose attempt's outcome
+/// is unknown, `needs_review` or `release_confirmed` (`payment_locked`); the current version; and only once the
 /// attempt's last call is [`SETTLE_WAIT_MS`] old, so no call still under way can make one after the listing
 /// (`transfer_unclear`). `Ok` means list Stripe's transfers for the record.
 pub fn decide_settle(facts: &SettleFacts<'_>) -> Result<(), PaymentRefusal> {
     if operator_is_party(facts.operator, facts.payer, facts.payee) {
         return Err(PaymentRefusal::SelfReview);
     }
+    // Only an attempt whose outcome isn't known: a transfer already recorded is known, and what's in doubt about such a
+    // record (a refund, a dispute, a charge) isn't the transfer's to settle (PR 970's review).
     let settles = matches!(
         (facts.status, facts.transfer),
         (
-            Status::NeedsReview,
-            TransferStage::Unknown { .. } | TransferStage::Created
-        ) | (Status::ReleaseConfirmed, TransferStage::Unknown { .. })
+            Status::NeedsReview | Status::ReleaseConfirmed,
+            TransferStage::Unknown { .. }
+        )
     );
     if !settles {
         return Err(PaymentRefusal::Locked);
@@ -246,6 +248,18 @@ impl DisputeSeen {
             DisputeSeen::Lost => "lost",
         }
     }
+}
+
+/// What one page of Stripe's disputes on a charge adds up to, given the list's own `has_more`: a page that doesn't say
+/// it's the whole list is open, whatever it holds (PR 970's review), as [`classify_transfers`] takes only a whole list.
+pub fn dispute_from_list<'a>(
+    statuses: impl IntoIterator<Item = Option<&'a str>>,
+    has_more: Option<bool>,
+) -> Option<DisputeSeen> {
+    if has_more != Some(false) {
+        return Some(DisputeSeen::Open);
+    }
+    dispute_from_statuses(statuses)
 }
 
 /// What Stripe's disputes on a charge add up to: none is `None`; any still open is open; otherwise any lost is lost; and
@@ -454,6 +468,41 @@ pub fn refund_overdue(status: Status, requested_at: Option<i64>, now: i64) -> bo
 /// When a refunded record's watch ends, from when it was refunded.
 pub fn watch_until(refunded_at: i64) -> i64 {
     refunded_at.saturating_add(REFUND_WATCH_MS)
+}
+
+/// What settling does once Stripe's list is read, given the cause kept beside `transfer_outcome_unknown` (if the record is
+/// in review for one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettleMove {
+    /// The transfer was made, and nothing else is in doubt: `transferred`, closing the record's ledger place once.
+    Transferred,
+    /// No transfer exists, and nothing else is in doubt: `transfer_failed`, so a confirm tries again as a new attempt.
+    Failed,
+    /// What Stripe's list showed is recorded (the transfer, or that none was made), and the record stays in
+    /// `needs_review` with its kept cause as its reason: settling the transfer never clears a refund, a dispute or a
+    /// charge in doubt (PR 970's review). Its ledger place keeps counting.
+    KeepReview(TransferKept),
+}
+
+/// What [`SettleMove::KeepReview`] records of the transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferKept {
+    Made,
+    NoneMade,
+}
+
+/// What settling does, from whether Stripe holds the transfer, the record's state, and the cause kept beside its review.
+pub fn settle_move(found: bool, status: Status, cause: Option<&str>) -> SettleMove {
+    let kept = if found {
+        TransferKept::Made
+    } else {
+        TransferKept::NoneMade
+    };
+    match (status, cause) {
+        (Status::NeedsReview, Some(_)) => SettleMove::KeepReview(kept),
+        _ if found => SettleMove::Transferred,
+        _ => SettleMove::Failed,
+    }
 }
 
 /// The cause to keep beside a review reason: the reason asked for, when the record's transfer made it

@@ -637,12 +637,13 @@ impl Workspace {
             // on only if Stripe still says every dispute on the charge is won.
             let disputed = match read["disputed"].as_bool() {
                 Some(true) if row["dispute_status"].as_str() == Some("won") => {
-                    let (items, _) = stripe
+                    let (items, more) = stripe
                         .list(ListKind::DisputesByCharge, charge)
                         .await
                         .map_err(unavailable)?;
-                    let seen = podster_core::payment_operator::dispute_from_statuses(
+                    let seen = podster_core::payment_operator::dispute_from_list(
                         items.iter().map(|d| d["status"].as_str()),
+                        more,
                     );
                     Some(seen != Some(podster_core::payment_operator::DisputeSeen::Won))
                 }

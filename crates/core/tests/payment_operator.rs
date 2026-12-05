@@ -102,13 +102,6 @@ fn settling_is_for_a_record_whose_transfer_may_exist_and_only_once_its_last_call
     assert_eq!(decide_settle(&settle()), Ok(()));
     assert_eq!(
         decide_settle(&SettleFacts {
-            transfer: TransferStage::Created,
-            ..settle()
-        }),
-        Ok(())
-    );
-    assert_eq!(
-        decide_settle(&SettleFacts {
             status: Status::ReleaseConfirmed,
             ..settle()
         }),
@@ -126,6 +119,8 @@ fn settling_is_for_a_record_whose_transfer_may_exist_and_only_once_its_last_call
     for (status, transfer) in [
         (Status::NeedsReview, TransferStage::None),
         (Status::NeedsReview, TransferStage::Failed { attempt: 1 }),
+        // A transfer already recorded is known: what keeps such a record in review isn't the transfer's to settle.
+        (Status::NeedsReview, TransferStage::Created),
         (Status::ReleaseConfirmed, TransferStage::Created),
         (Status::TransferFailed, TransferStage::Failed { attempt: 1 }),
         (Status::Transferred, TransferStage::Created),
@@ -727,4 +722,66 @@ fn a_cause_is_kept_only_when_the_transfer_changed_the_reason() {
     assert!(operator_is_party(PAYER, PAYER, Some(PAYEE)));
     assert!(operator_is_party(PAYEE, PAYER, Some(PAYEE)));
     assert!(!operator_is_party(OPERATOR, PAYER, Some(PAYEE)));
+}
+
+#[test]
+fn settling_never_clears_a_review_kept_for_something_else() {
+    // A record in review only for the transfer: settled either way.
+    assert_eq!(
+        settle_move(true, Status::NeedsReview, None),
+        SettleMove::Transferred
+    );
+    assert_eq!(
+        settle_move(false, Status::NeedsReview, None),
+        SettleMove::Failed
+    );
+    assert_eq!(
+        settle_move(true, Status::ReleaseConfirmed, None),
+        SettleMove::Transferred
+    );
+    assert_eq!(
+        settle_move(false, Status::ReleaseConfirmed, None),
+        SettleMove::Failed
+    );
+    // A kept cause stays the record's reason: the transfer is recorded, the review isn't cleared.
+    for cause in [
+        REVIEW_REFUNDED_OUTSIDE,
+        REVIEW_DISPUTE_LOST,
+        REVIEW_PAYMENT_FAILED,
+    ] {
+        assert_eq!(
+            settle_move(true, Status::NeedsReview, Some(cause)),
+            SettleMove::KeepReview(TransferKept::Made),
+            "{cause}"
+        );
+        assert_eq!(
+            settle_move(false, Status::NeedsReview, Some(cause)),
+            SettleMove::KeepReview(TransferKept::NoneMade),
+            "{cause}"
+        );
+    }
+}
+
+#[test]
+fn a_page_of_disputes_that_isnt_the_whole_list_is_open() {
+    assert_eq!(
+        dispute_from_list([Some("won")], Some(false)),
+        Some(DisputeSeen::Won)
+    );
+    assert_eq!(
+        dispute_from_list([Some("lost")], Some(false)),
+        Some(DisputeSeen::Lost)
+    );
+    assert_eq!(dispute_from_list([], Some(false)), None);
+    for more in [Some(true), None] {
+        assert_eq!(
+            dispute_from_list([Some("won")], more),
+            Some(DisputeSeen::Open)
+        );
+        assert_eq!(
+            dispute_from_list([Some("lost")], more),
+            Some(DisputeSeen::Open)
+        );
+        assert_eq!(dispute_from_list([], more), Some(DisputeSeen::Open));
+    }
 }

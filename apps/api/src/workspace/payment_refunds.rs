@@ -106,6 +106,8 @@ fn start_refund(
     now: i64,
 ) -> R<()> {
     let id = text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
+    // The record leaves review, if it was in it, so the cause kept beside its reason goes too (slice P8).
+    super::payment_operator::clear_cause(sql, &id)?;
     exec(
         sql,
         "UPDATE task_payment SET status = 'refund_pending', refund_status = 'pending', review_reason = NULL, version = version + 1,

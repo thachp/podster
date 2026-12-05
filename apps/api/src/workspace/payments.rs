@@ -690,9 +690,11 @@ async fn read_objects(stripe: &Stripe, due: &Due) -> std::result::Result<Read, F
         // A charge stays `disputed` after its dispute is won, so only the disputes themselves say whether one closed
         // (slice P8).
         if read.charge_disputed == Some(true) || due.dispute_open {
-            let (items, _) = stripe.list(ListKind::DisputesByCharge, charge).await?;
-            read.noticed.dispute = podster_core::payment_operator::dispute_from_statuses(
+            let (items, more) = stripe.list(ListKind::DisputesByCharge, charge).await?;
+            // A page that isn't the whole list reads as open (PR 970's review).
+            read.noticed.dispute = podster_core::payment_operator::dispute_from_list(
                 items.iter().map(|d| d["status"].as_str()),
+                more,
             );
         }
     }

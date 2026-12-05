@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setUrl } from "@/test/next-navigation";
+import { routerCalls, setUrl } from "@/test/next-navigation";
 import { AgentList, type AgentRow } from "./agent-list";
 
 const agent = { id: "agt_1", org_id: "org_1", name: "Code Agent", description: null, created_at: 1, revoked_at: null, archived_at: null };
@@ -59,7 +59,11 @@ describe("an owner who isn't an admin, on Your agents", () => {
     expect(sent[0]).toMatchObject({ url: "/api/agents/agt_1/disconnect", method: "POST" });
     expect(sent[0].key).toBeTruthy();
     release(Response.json({ id: "agt_1", status: "disconnected", generation: 2 }));
-    expect(await screen.findByText("Disconnected from every workroom. Only an admin of Acme can reconnect it.")).toBeInTheDocument();
+    // The demo's done state, kept by the list: no refresh, which would read the link as gone.
+    expect(await screen.findByText("Access revoked. Only an admin of Acme can reconnect it.")).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText(/You linked this agent/)).toBeNull();
+    expect(routerCalls.refresh).toBe(0);
   });
 
   it("Keep connected sends nothing", async () => {

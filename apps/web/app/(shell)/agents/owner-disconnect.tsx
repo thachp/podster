@@ -17,22 +17,32 @@ export function explainOwnerDisconnectRefusal(code: string, status: number) {
  * else, no reconnect, rename, archive or details. `linked_by_you` only says to offer it; the agent's Principal decides. The
  * confirm never quotes the agent's name.
  */
-export function OwnerDisconnect({ agentId, organization, revoked }: { agentId: string; organization: string | undefined; revoked: boolean }) {
+export function OwnerDisconnect({ agentId, organization, revoked, onDisconnected }: { agentId: string; organization: string | undefined; revoked: boolean; onDisconnected: () => void }) {
   const commands = useCommands(null);
   const [asking, setAsking] = useState(false);
   // A command in flight: the buttons wait for its answer, so a double click can't send twice.
   const [busy, setBusy] = useState(false);
   const admins = organization ? `an admin of ${organization}` : "an admin of its organization";
 
-  if (revoked) return <p className="text-xs text-muted-foreground">Access revoked. Only {admins} can reconnect it.</p>;
+  if (revoked)
+    return (
+      <p role="status" className="max-w-[260px] text-right text-xs text-muted-foreground">
+        Access revoked. Only {admins} can reconnect it.
+      </p>
+    );
 
   const send = () => {
     if (busy) return;
     setBusy(true);
-    void commands.send(`/api/agents/${encodeURIComponent(agentId)}/disconnect`, {}, `Disconnected from every workroom. Only ${admins} can reconnect it.`, {
+    // No refresh: the disconnect ends the link, so a fresh directory read no longer says this person linked it. The list keeps
+    // the row's done state instead, and the directory catches up on the next visit.
+    void commands.send(`/api/agents/${encodeURIComponent(agentId)}/disconnect`, {}, () => null, {
       explain: explainOwnerDisconnectRefusal,
-      focus: true,
-      onOk: () => setAsking(false),
+      refresh: false,
+      onOk: () => {
+        setAsking(false);
+        onDisconnected();
+      },
       onDone: () => setBusy(false),
     });
   };

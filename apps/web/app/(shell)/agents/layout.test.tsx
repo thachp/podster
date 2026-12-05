@@ -1,7 +1,8 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { setUrl } from "@/test/next-navigation";
+import { routerCalls, setUrl } from "@/test/next-navigation";
 
 const reads = vi.hoisted(() => ({ identity: null as unknown, directory: null as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
@@ -46,6 +47,22 @@ describe("the agents layout", () => {
     expect(screen.getAllByRole("button", { name: "Disconnect…" })).toHaveLength(1);
     expect(screen.getByText("Details are for this organization's admins")).toBeInTheDocument();
     expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  it("keeps an owner's disconnect done through a refresh, which no longer says they linked it", async () => {
+    reads.identity = { ok: true, data: { id: "per_1", org_id: "org_1", orgs: ["org_1"], admin_orgs: [], inbox_unread: 0 } };
+    reads.directory = { ok: true, data: { agents: [{ ...AGENT, archived_at: null, linked_by_you: true }], truncated: false } };
+    const { rerender } = await show();
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(screen.getByText("Access revoked. Only an admin of Acme can reconnect it.")).toBeInTheDocument());
+    expect(routerCalls.refresh).toBe(0);
+    // The directory after the disconnect, as any later render reads it: the link is gone and the agent is revoked.
+    reads.directory = { ok: true, data: { agents: [{ ...AGENT, archived_at: null, revoked_at: 5, linked_by_you: false }], truncated: false } };
+    rerender((await AgentsLayout({ children: null })) as ReactElement);
+    expect(screen.getByText("Access revoked. Only an admin of Acme can reconnect it.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Disconnect…" })).toBeNull();
+    expect(screen.queryByText("Details are for this organization's admins")).toBeNull();
   });
 
   it("an admin who linked it gets the admin's link, not the owner's control", async () => {

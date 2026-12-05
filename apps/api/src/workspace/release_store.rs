@@ -622,7 +622,9 @@ impl Workspace {
             Some(Recorded::Outcome(outcome)) => return Ok(outcome),
             None => return Err(ApiError::internal("a store's record that answered nothing")),
         };
-        // Recorded: only now is the create sent.
+        // Recorded: counted in the deployment's ledger while managed services are on (issue 892, slice 3), then the
+        // create is sent. The ledger never refuses or holds a store.
+        self.store_in_ledger(&name, false).await;
         match provider.create(&name).await {
             CreateAnswer::Made(store_id) => {
                 self.record_made(label, &name, &store_id)?;

@@ -113,14 +113,14 @@ async function pass(r: Room, now: number, { services = true } = {}) {
   await switchedOn(() => alarmPass(stub(r.id)), { services });
 }
 const RELEASE = (n: number) => `rel_${n.toString(16).padStart(32, "a")}`;
-/** A release of the room's label, in `state`, whose record binds the room's `ORDERS` production database. */
-async function boundRelease(r: Room, state: string, n = 1) {
+/** A release of `label` (the room's, unless named), in `state`, whose record binds the room's `ORDERS` production database. */
+async function boundRelease(r: Room, state: string, n = 1, label = r.label) {
   const [service] = await all(r.id, "SELECT id FROM app_service WHERE binding = 'ORDERS'");
   const [db] = await all(r.id, "SELECT resource_id FROM app_service_resource WHERE environment = 'production'");
   const id = RELEASE(n);
   await inRoom(r.id, (sql) => {
     sql.exec("INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, updated_at) VALUES (?, ?, ?, ?, 1, 0, ?, ?, 'per_x', 1, 'per_x', 1, 1)",
-      id, "ab".repeat(20), state, r.label, `${r.label}.${id}`, id);
+      id, "ab".repeat(20), state, label, `${label}.${id}`, id);
     sql.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, ?)", id,
       JSON.stringify([{ binding: "ORDERS", kind: "d1", service_id: service.id, resource_id: db.resource_id }]));
   });
@@ -297,6 +297,52 @@ export function appServicesDeleteCases() {
         await inRoom(r.id, (sql) => sql.exec("UPDATE serve_state SET label = NULL, label_current = NULL, release_id = NULL, script_name = NULL"));
         await pass(r, T + 5_000);
         expect((await calls()).map(([op]) => op)).toEqual(["delete", "read"]);
+      });
+    });
+
+    describe("the job matches a release's record by the database, not the service (PR 994's review, item 1)", () => {
+      /** Owes the room's `environment` database as a retired label does, by the room's own transaction's move. */
+      const retire = (r: Room, environment: string) => inRoom(r.id, (sql) => {
+        sql.exec("INSERT INTO app_service_deletion (resource_name, service_id, environment, resource_id, create_sent_at, cause, owed_at, attempts, next_at, updated_at) SELECT resource_name, service_id, environment, resource_id, create_sent_at, 'label_retired', ?1, 0, ?1, ?1 FROM app_service_resource WHERE environment = ?2", T, environment);
+        sql.exec("DELETE FROM app_service_resource WHERE environment = ?", environment);
+      });
+
+      it("deletes a deleted preview's database while production's, of the same service, is live", async () => {
+        const r = await room();
+        expect(await make(r, "preview")).toEqual({ code: "made" });
+        expect(await make(r, "production")).toEqual({ code: "made" });
+        const [preview, production] = await resources(r);
+        await boundRelease(r, "served");
+        await retire(r, "preview");
+        await pass(r, T);
+        expect(await calls()).toEqual([["delete", preview.resource_id], ["read", preview.resource_id]]);
+        await pass(r, T + SPAN);
+        expect((await owed(r))[0]).toMatchObject({ gone_at: T + SPAN, place_released_at: T + SPAN });
+        // Production's, still served, is untouched.
+        expect((await storeState()).databases.map((db) => db.uuid)).toEqual([production.resource_id]);
+      });
+
+      it("deletes the old production database once the app is republished under a new label with a new one", async () => {
+        const r = await room();
+        expect(await make(r, "production")).toEqual({ code: "made" });
+        const [old] = await resources(r);
+        // Unpublished for good: the label retires and its production database is owed.
+        await boundRelease(r, "unpublished");
+        await retire(r, "production");
+        const label = `${r.label.slice(0, 20)}n`;
+        await inRoom(r.id, (sql) => {
+          sql.exec("UPDATE app_label SET current = NULL, retired_at = 2 WHERE label = ?", r.label);
+          sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 3)", label);
+        });
+        // Republished: the next release makes a new database for the same service and serves it.
+        expect(await make(r, "production")).toEqual({ code: "made" });
+        const [fresh] = await resources(r);
+        await boundRelease(r, "served", 2, label);
+        await pass(r, T);
+        expect(await calls()).toEqual([["delete", old.resource_id], ["read", old.resource_id]]);
+        await pass(r, T + SPAN);
+        expect((await owed(r))[0]).toMatchObject({ resource_id: old.resource_id, gone_at: T + SPAN });
+        expect((await storeState()).databases.map((db) => db.uuid)).toEqual([fresh.resource_id]);
       });
     });
 

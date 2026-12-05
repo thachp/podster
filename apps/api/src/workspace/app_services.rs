@@ -389,20 +389,26 @@ fn record_of(service: &Service<'_>) -> Value {
     json!({ "binding": service.binding, "kind": service.kind.name(), "state": service.state.name() })
 }
 
-/// The room's services, the day's changes and every release's record of its services, gone at a deleted room's erasure,
-/// in its transaction. **Each database's record (`app_service_resource`, and `app_service_deletion` since slice 3) is
-/// kept,** IDs only, so a billed database is never forgotten: the room's delete owed every one of them at once
-/// (`service_delete::on_room_deleted`), and the deletion job deletes them after the erasure as before it.
+/// The room's services and the day's changes, gone at a deleted room's erasure, in its transaction. **Each database's
+/// record (`app_service_resource`, and `app_service_deletion` since slice 3) is kept,** IDs only, so a billed database is
+/// never forgotten: the room's delete owed every one of them at once (`service_delete::on_room_deleted`), and the deletion
+/// job deletes them after the erasure as before it.
+///
+/// **Every release's record of what it was bound to is kept too, without its binding names** (PR 994's review, item 3):
+/// the room's text goes, but each entry's service ID and D1 ID stay, so the deletion job still holds a database while any
+/// host, flight, kept script or preview the erasure leaves in place names a release bound to it
+/// (`service_delete::reachable`). A record that isn't of the room's form is left as it is, and so still counts as binding.
 pub(super) fn forget(sql: &SqlStorage) -> R<()> {
-    for table in [
-        "app_service",
-        "app_service_state",
-        "app_service_change",
-        "release_services",
-    ] {
+    for table in ["app_service", "app_service_state", "app_service_change"] {
         exec(sql, &format!("DELETE FROM {table}"), vec![])?;
     }
-    Ok(())
+    exec(
+        sql,
+        "UPDATE release_services SET bindings_json = (
+             SELECT json_group_array(json_remove(value, '$.binding')) FROM json_each(release_services.bindings_json))
+           WHERE bindings_json IS NOT NULL AND json_valid(bindings_json) AND json_type(bindings_json) = 'array'",
+        vec![],
+    )
 }
 
 // --- Releases (slice 2) ---------------------------------------------------------------------------------------------

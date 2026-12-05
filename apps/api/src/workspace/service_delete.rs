@@ -217,6 +217,16 @@ fn owe(
     if moved == 0 {
         return Ok(0);
     }
+    let count = || -> R<usize> {
+        Ok(rows(
+            sql,
+            "SELECT count(*) AS n FROM app_service_deletion",
+            vec![],
+        )?
+        .first()
+        .map_or(0, |row| int(&row["n"]).max(0) as usize))
+    };
+    let before = count()?;
     let mut bind = keys();
     bind.extend([V::from(cause.code()), V::from(now)]);
     exec(
@@ -234,7 +244,8 @@ fn owe(
         &format!("DELETE FROM app_service_resource WHERE {filter} AND resource_name IN (SELECT resource_name FROM app_service_deletion)"),
         keys(),
     )?;
-    Ok(moved)
+    // Only the rows this call inserted: a record already owed keeps its first cause and isn't counted again.
+    Ok(count()?.saturating_sub(before))
 }
 
 /// A label retired (an unpublish for good, or a preview deleted), in its transaction: its environment's databases are
@@ -472,7 +483,6 @@ pub(super) fn deletions_view(sql: &SqlStorage) -> R<Value> {
 struct Owed {
     name: String,
     id: Option<String>,
-    service_id: String,
     create_sent_at: Option<i64>,
     first_gone_at: Option<i64>,
     gone_at: Option<i64>,
@@ -497,7 +507,6 @@ fn owed_row(row: &Value) -> Owed {
     Owed {
         name: text(&row["resource_name"]).unwrap_or_default(),
         id: text(&row["resource_id"]),
-        service_id: text(&row["service_id"]).unwrap_or_default(),
         create_sent_at: row["create_sent_at"].as_i64(),
         first_gone_at: row["first_gone_at"].as_i64(),
         gone_at: row["gone_at"].as_i64(),
@@ -506,7 +515,7 @@ fn owed_row(row: &Value) -> Owed {
     }
 }
 
-const OWED_COLUMNS: &str = "resource_name, resource_id, service_id, create_sent_at, first_gone_at, gone_at, place_released_at, attempts";
+const OWED_COLUMNS: &str = "resource_name, resource_id, create_sent_at, first_gone_at, gone_at, place_released_at, attempts";
 
 fn owed_now(sql: &SqlStorage, name: &str) -> R<Option<Owed>> {
     Ok(rows(
@@ -640,6 +649,34 @@ impl Workspace {
         Ok(crate::principal::service_ledger::LEDGER.to_string())
     }
 
+    /// **A store in the deployment's ledger, from the room** (PR 994's review, item 2): noted when its create is about to
+    /// be sent, as a service database is reserved before its create, and dropped once its deletion counted it gone, while
+    /// `APP_SERVICES` is on. Best effort: the store's own path is never refused or held by it, and the store reconcile's
+    /// hourly walk notes and drops the same names again, so an answer lost here is made right within a walk.
+    pub(super) async fn store_in_ledger(&self, name: &str, gone: bool) {
+        if !podster_core::app_store::is_store_name(name)
+            || !crate::app_services::switched_on(&self.env).await
+        {
+            return;
+        }
+        let sql = self.state.storage().sql();
+        let (Ok(ledger), Ok(room)) = (self.service_ledger_name(&sql), self.room_id()) else {
+            return;
+        };
+        let path = if gone {
+            crate::principal::service_ledger::RELEASE
+        } else {
+            crate::principal::service_ledger::NOTE_STORE
+        };
+        let _ = crate::principal::service_ledger::call(
+            &self.env,
+            &ledger,
+            path,
+            &json!({ "resource_name": name, "workspace_id": room }),
+        )
+        .await;
+    }
+
     /// Gives the ledger the place back for a record gone, and records that it answered. No answer: tried again later.
     async fn give_back_place(&self, sql: &SqlStorage, owed: &Owed) -> R<&'static str> {
         let ledger = self.service_ledger_name(sql)?;
@@ -735,7 +772,10 @@ impl Workspace {
             }
             DeletionStep::Delete(id) | DeletionStep::Read(id) => {
                 let ids = vec![id.clone()];
-                if reachable(sql, Some(&owed.service_id), &ids)? {
+                // By the database's own ID only (PR 994's review, item 1): the service's ID would also match a release
+                // bound to the service's other database, or to the new one a later label made, and hold this one for good.
+                // Only `deleteAppService`'s pre-check matches by the service, since it deletes them all.
+                if reachable(sql, None, &ids)? {
                     // Held, whatever the cause: never deleted while anything may still reach it.
                     write(sql, &owed, &Write::Retry, now)?;
                     "service_delete_held"

@@ -344,6 +344,8 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO app_service_state (singleton, version) VALUES (1, 1)");
       sql.exec("INSERT INTO app_service_change (at) VALUES (1)");
       sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, state, updated_at) VALUES (?, 'preview', ?, 'creating', 1)", `svc_${"d".repeat(32)}`, `podster-svc-${"d".repeat(32)}`);
+      sql.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, ?)", ENV_REL,
+        JSON.stringify([{ binding: "SECRET_DB", kind: "d1", service_id: `svc_${"d".repeat(32)}`, resource_id: "dddddddd-0000-4000-8000-dddddddddddd" }]));
       sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_del_kept', 1)", "c".repeat(40));
       sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'SECRET-branch', 'ready', ?, 1)", OWNER.id);
       sql.exec("INSERT INTO release_promotion (id, expected_sha, merge_sha, state, requested_by, requested_at, updated_at) VALUES ('prm_del_1', ?, ?, 'merged', ?, 1, 1)", "c".repeat(40), "d".repeat(40), OWNER.id);
@@ -404,6 +406,11 @@ describe("a deleted workroom", () => {
     for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
+    // A release's record of what it was bound to keeps its IDs and loses its binding names, so the deletion job still holds a
+    // database a script the erasure left could reach (PR 994's review, item 3).
+    expect((await all(id, "SELECT bindings_json FROM release_services")).map((row: any) => JSON.parse(row.bindings_json))).toEqual([
+      [{ kind: "d1", service_id: `svc_${"d".repeat(32)}`, resource_id: "dddddddd-0000-4000-8000-dddddddddddd" }],
+    ]);
     // A billed database is never forgotten: its record, IDs only, stays through the erasure for the deletion job (issue 892).
     expect(await all(id, "SELECT service_id, environment, cause FROM app_service_deletion")).toEqual([{ service_id: `svc_${"d".repeat(32)}`, environment: "preview", cause: "room_deleted" }]);
     expect(await all(id, "SELECT name, goal, context, status FROM workspace")).toEqual([{ name: "", goal: null, context: null, status: "deleted" }]);

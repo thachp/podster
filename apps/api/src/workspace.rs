@@ -102,6 +102,7 @@ mod payment_operator;
 mod payment_reads;
 mod payment_refunds;
 mod payment_release;
+mod payment_remainder;
 mod payments;
 use payments::PaymentRoute;
 mod person_invitations;
@@ -5156,6 +5157,17 @@ impl Workspace {
             let test_fail =
                 cfg!(feature = "failpoints") && req.headers().get("x-test-fail")?.is_some();
             return self.delete_room(&identity, key, hash, body, test_fail);
+        }
+        // The tasks of a payee's records here, by ID, when their index of paid work is filled once (issue 846, slice P8c).
+        // A deleted room may still be restored for 7 days, so until it's erased it answers `room_unavailable` and the
+        // index isn't marked filled (PR 990's security review); once erased it holds no record to answer.
+        if path == payment_reads::INTERNAL_PAID_WORK_TASKS && method == Method::Post {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            if room_delete::is_deleted(&sql)? && !room_delete::is_erased(&sql)? {
+                return Err(ApiError::api(503, "room_unavailable"));
+            }
+            return payment_reads::paid_work_tasks(&sql, &identity, &body);
         }
         // Everything else a deleted room answers as a missing room: invitations, uploads, an agent's owner, recovery and
         // oversight included. Its alarm's own work doesn't come through here.

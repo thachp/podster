@@ -17,6 +17,10 @@ use podster_core::payments::Status;
 pub(super) const INTERNAL_PAID_WORK_CHECK: &str = "/internal/paid-work-check";
 /// Entries one check may ask about: the index's page.
 const MAX_CHECKED: usize = 50;
+/// The Worker's call when a person's index of their paid work is filled for records locked before it was kept (slice P8c).
+pub(super) const INTERNAL_PAID_WORK_TASKS: &str = "/internal/paid-work-tasks";
+/// Records one fill may ask about: the most the payee's index keeps.
+const MAX_FILLED: usize = 500;
 
 /// `listTasks`' `payment` on each task, as `get_task` gives it, for anyone who may see the task, an agent included. Absent in a
 /// public room, for every reader.
@@ -99,6 +103,35 @@ pub(super) fn paid_work_check(sql: &SqlStorage, identity: &Identity, body: &Valu
             "funded_at": row["funded_at"], "transferred_at": row["transferred_at"], "payout_status": row["payout_status"],
             "task": task,
         }));
+    }
+    Ok(json!({ "items": answers }))
+}
+
+/// Slice P8c: the room's side of filling a person's index of their paid work once. For each record ID the pilot's ledger
+/// named here, in order, the task it pays for, or null when this room holds no such record or its payee isn't the verified
+/// person. IDs only: never an amount, a state or a title, which the person's reads ask for as ever. The person needn't hold
+/// a place here.
+pub(super) fn paid_work_tasks(sql: &SqlStorage, identity: &Identity, body: &Value) -> R<Value> {
+    let items = body["items"]
+        .as_array()
+        .filter(|items| items.len() <= MAX_FILLED)
+        .ok_or_else(ApiError::invalid_argument)?;
+    if parse_kind(&identity.kind) != PrincipalKind::Person {
+        return Err(ApiError::not_allowed());
+    }
+    let person = identity.id.as_str();
+    let mut answers = Vec::with_capacity(items.len());
+    for item in items {
+        let task = match item.as_str() {
+            Some(payment) => match load_by_id(sql, payment)? {
+                Some(row) if row["payee_person_id"].as_str() == Some(person) => {
+                    row["task_id"].clone()
+                }
+                _ => Value::Null,
+            },
+            None => Value::Null,
+        };
+        answers.push(task);
     }
     Ok(json!({ "items": answers }))
 }

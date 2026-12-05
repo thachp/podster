@@ -235,6 +235,8 @@ person_only:
   - resumeTaskPayment
   - refundTaskPaymentAsOperator
   - closeTaskPayment
+  # Slice P8c: an operator's refund of what a partly lost dispute left, people's alone too.
+  - refundTaskPaymentRemainder
   # Slice P9b: the panel's up-front facts, a payee's paid work and their Express Dashboard link, people's alone too.
   - getTaskPaymentReadiness
   - getMyPaidWork

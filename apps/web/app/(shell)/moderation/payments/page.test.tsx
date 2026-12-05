@@ -180,6 +180,11 @@ describe("what a row offers", () => {
     expect(offersFor(item({ status: "transfer_failed" }), OPERATOR).map((offer) => offer.label)).toEqual(["Retry transfer", "Refund"]);
     expect(offersFor(item({ status: "release_confirmed" }), OPERATOR).map((offer) => offer.label)).toEqual(["Confirm again", "Settle from Stripe"]);
     expect(offersFor(item({ status: "disputed" }), OPERATOR)).toEqual([]);
+    // A dispute recorded lost (slice P8c): no refund in full, which the API refuses, and no remainder control until the demo
+    // has one. A lost dispute is still the close's.
+    expect(offersFor(item({ status: "needs_review", review_reason: "refund_failed", dispute_status: "lost" }), OPERATOR)).toEqual([]);
+    expect(offersFor(item({ status: "needs_review", review_reason: "refund_failed" }), OPERATOR).map((offer) => offer.action)).toEqual(["refund"]);
+    expect(offersFor(item({ status: "needs_review", review_reason: "dispute_lost", dispute_status: "lost" }), OPERATOR).map((offer) => offer.action)).toEqual(["close"]);
   });
 
   it("says how long it's waited", () => {

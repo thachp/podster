@@ -586,11 +586,12 @@ async fn route(
             let key = req.headers().get("idempotency-key")?;
             return operator_payments::confirm(&env, &caller, payment, body.as_deref(), key).await;
         }
-        // The operators' queue, and settling, resuming, refunding and (slice P8b) closing one record from it (issue 846, slice P8).
+        // The operators' queue, and settling, resuming, refunding, (slice P8b) closing and (slice P8c) refunding a partly lost
+        // dispute's remainder of one record from it (issue 846, slice P8).
         ["v1", "operator", "payments"] if method == Method::Get => {
             return operator_payments::queue(&env, &caller, &url).await;
         }
-        ["v1", "operator", "payments", payment, action @ ("settle-transfer" | "resume" | "refund" | "close")]
+        ["v1", "operator", "payments", payment, action @ ("settle-transfer" | "resume" | "refund" | "close" | "refund-remainder")]
             if method == Method::Post =>
         {
             let key = req.headers().get("idempotency-key")?;

@@ -30,6 +30,7 @@ export const PAYMENTS = {
   resumeTaskPayment: ["post", "/v1/operator/payments/{payment}/resume", "P8"],
   refundTaskPaymentAsOperator: ["post", "/v1/operator/payments/{payment}/refund", "P8"],
   closeTaskPayment: ["post", "/v1/operator/payments/{payment}/close", "P8b"],
+  refundTaskPaymentRemainder: ["post", "/v1/operator/payments/{payment}/refund-remainder", "P8c"],
   getTaskPaymentReadiness: ["get", "/v1/workspaces/{ws}/tasks/{t}/payment/readiness", "P9b"],
   getMyPaidWork: ["get", "/v1/me/payments", "P9b"],
   createPayoutDashboardLink: ["post", "/v1/me/payouts/dashboard", "P9b"],
@@ -37,12 +38,12 @@ export const PAYMENTS = {
 };
 const NUDGE = "receiveStripeNudge";
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer", "getTaskPayment", "setTaskBudget", "removeTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment", "listOperatorPayments", "settleTaskPaymentTransfer", "resumeTaskPayment", "refundTaskPaymentAsOperator", "closeTaskPayment", "getTaskPaymentReadiness", "getMyPaidWork", "createPayoutDashboardLink"];
+const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer", "getTaskPayment", "setTaskBudget", "removeTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment", "listOperatorPayments", "settleTaskPaymentTransfer", "resumeTaskPayment", "refundTaskPaymentAsOperator", "closeTaskPayment", "refundTaskPaymentRemainder", "getTaskPaymentReadiness", "getMyPaidWork", "createPayoutDashboardLink"];
 /** The kill switch (section 6): these refuse while PAID_TASKS is off; reads, removals, refunds, nudges and operators' flags keep working. */
 const OFF_REFUSES = ["startPayoutOnboarding", "setTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "resumeTaskPayment"];
 /** New money goes in only in a private room; what already exists is never blocked by the room's visibility (ruling M1). */
 const PUBLIC_REFUSES = ["setTaskBudget", "startTaskCheckout"];
-const NEVER_BLOCKED = ["getTaskPayment", "removeTaskBudget", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment", "settleTaskPaymentTransfer", "resumeTaskPayment", "refundTaskPaymentAsOperator", "closeTaskPayment"];
+const NEVER_BLOCKED = ["getTaskPayment", "removeTaskBudget", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment", "settleTaskPaymentTransfer", "resumeTaskPayment", "refundTaskPaymentAsOperator", "closeTaskPayment", "refundTaskPaymentRemainder"];
 const VISIBILITY = "The room's visibility never blocks it";
 /** Words a capability's name, operation or path may not hold (ruling L3). */
 export const MONEY_WORDS = /pay|charge|transfer|payee|payout|stripe|budget|checkout|refund|fund/i;
@@ -124,6 +125,10 @@ export function paidTaskProblems(api, classes, text) {
   const close = operations.get("closeTaskPayment")?.op.summary ?? "";
   if (!close.includes("An operator who is the record's payer or its payee can't close it, `self_review` (403)")) problems.push("closeTaskPayment: its summary must refuse an operator who is the payer or the payee, `self_review`");
   if (!close.includes("It moves no money") || !close.includes("Nothing is refunded, reversed or released here")) problems.push("closeTaskPayment: its summary must say it moves no money");
+  // Slice P8c: nor refunds a remainder of one, and only the remainder, never a full refund.
+  const remainder = operations.get("refundTaskPaymentRemainder")?.op.summary ?? "";
+  if (!remainder.includes("An operator who is the record's payer or its payee can't, `self_review` (403)")) problems.push("refundTaskPaymentRemainder: its summary must refuse an operator who is the payer or the payee, `self_review`");
+  if (!remainder.includes("only the remainder, what neither the lost disputes nor the charge's earlier refunds cover") || !remainder.includes("Nothing is transferred, reversed or released here")) problems.push("refundTaskPaymentRemainder: its summary must say it refunds only the remainder and moves nothing else");
   for (const id of ["setPersonPayoutsApproval", "setPersonPaidTasksPayer"]) if (!operations.get(id)?.op.summary?.includes("a path naming the caller is `not_allowed` (403)")) problems.push(`${id}: its summary must refuse an operator's own flag`);
   if (!operations.get("refundTaskPayment")?.op.summary?.includes("An operator who is the record's payee may refund")) problems.push("refundTaskPayment: its summary must say what an operator who is the payee may do");
   // PR 904's review, N1: in a public room get_task leaves `payment` out for every reader, so the record's own read tells

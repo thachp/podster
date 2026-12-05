@@ -521,6 +521,8 @@ pub(super) fn delete_for(
         moderation::PODSTER_KIND,
         now,
     )?;
+    // The managed services' preview databases too (issue 892, slice 3): the next preview starts with new, empty ones.
+    super::service_delete::owe_environment(sql, podster_core::preview::Environment::Preview, now)?;
     let code = trigger.code();
     for release in rows(
         sql,

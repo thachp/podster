@@ -284,8 +284,34 @@ impl StoreProvider {
         )
     }
 
+    /// Reads a managed service's database with this ID, which the room recorded under this name (decision 279, slice 3):
+    /// the room's service deletion job's read after its delete, read exactly as a store's is. A name not of a service
+    /// database's form is never read, and is unknown.
+    pub(crate) async fn read_service(&self, id: &str, name: &str) -> StoreRead {
+        if !d1_id_form(id) || !podster_core::app_services::is_resource_name(name) {
+            return StoreRead::Unknown;
+        }
+        let Some((status, answer)) = call(
+            Method::Get,
+            format!("{}/{id}", self.base()),
+            &self.token,
+            None,
+        )
+        .await
+        else {
+            return StoreRead::Unknown;
+        };
+        podster_core::app_store::read_service(
+            &envelope(status, &answer),
+            &described(&answer["result"]),
+            id,
+            name,
+        )
+    }
+
     /// Deletes the database with this ID. Its answer isn't trusted: only a read says gone. The room's deletion job
-    /// (`workspace/store_delete.rs`, S4 of the store plan) is the only caller but the test-only route.
+    /// (`workspace/store_delete.rs`, S4 of the store plan) and, for a managed service's database, the room's service deletion
+    /// job (`workspace/service_delete.rs`, issue 892's slice 3) are the only callers but the test-only route.
     pub(crate) async fn delete(&self, id: &str) {
         if !d1_id_form(id) {
             return;

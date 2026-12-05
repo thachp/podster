@@ -704,3 +704,191 @@ pub fn approval_services(
 pub fn kept_services_hold(kept: Option<&[ServiceBinding<'_>]>, now: &[ServiceBinding<'_>]) -> bool {
     kept.is_some_and(|kept| kept.iter().all(|bound| now.contains(bound)))
 }
+
+// --- Deleting a service and its databases (slice 3) -----------------------------------------------------------------
+
+/// Why `deleteAppService` is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteRefusal {
+    /// `service_name_invalid`: the binding name in the path isn't of a binding's form.
+    NameInvalid,
+    /// `invalid_argument`: the typed `confirm` isn't exactly the binding name.
+    ConfirmMismatch,
+    /// `version_conflict`: the set's version isn't the one the caller read.
+    VersionConflict,
+    /// `not_found`: the room has no service of that name.
+    NotFound,
+    /// `service_still_bound`: a live, kept, in-flight or preview script, or a release under way, is bound to one of its
+    /// databases, or the room can't tell that none is.
+    StillBound,
+}
+
+impl DeleteRefusal {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            DeleteRefusal::NameInvalid => "service_name_invalid",
+            DeleteRefusal::ConfirmMismatch => "invalid_argument",
+            DeleteRefusal::VersionConflict => "version_conflict",
+            DeleteRefusal::NotFound => "not_found",
+            DeleteRefusal::StillBound => "service_still_bound",
+        }
+    }
+
+    /// The HTTP status the code is answered with.
+    pub fn status(self) -> u16 {
+        match self {
+            DeleteRefusal::NameInvalid | DeleteRefusal::ConfirmMismatch => 400,
+            DeleteRefusal::NotFound => 404,
+            DeleteRefusal::VersionConflict | DeleteRefusal::StillBound => 409,
+        }
+    }
+}
+
+/// **Whether a person may delete a service** (the design's section 8): the binding name's form, then the name typed
+/// again exactly (`confirm`, compared with the name as stored, never folded), then the version, then whether the room
+/// has it, then whether anything can still reach one of its databases (`bound`, which the room reads from what its hosts,
+/// kept scripts, flights, previews and releases under way name, and answers true when it can't tell). Deleting only takes
+/// away, so the day's count doesn't refuse it; it is counted all the same.
+pub fn app_service_delete(
+    stored: &[Service<'_>],
+    binding: &str,
+    confirm: &str,
+    version_now: u64,
+    expected_version: u64,
+    bound: bool,
+) -> Result<(), DeleteRefusal> {
+    if !name_form(binding) {
+        return Err(DeleteRefusal::NameInvalid);
+    }
+    if confirm != binding {
+        return Err(DeleteRefusal::ConfirmMismatch);
+    }
+    if expected_version != version_now {
+        return Err(DeleteRefusal::VersionConflict);
+    }
+    if !stored.iter().any(|s| s.binding == binding) {
+        return Err(DeleteRefusal::NotFound);
+    }
+    if bound {
+        return Err(DeleteRefusal::StillBound);
+    }
+    Ok(())
+}
+
+/// Why a service database is owed its deletion: the closed set the room's `app_service_deletion.cause` holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeletionCause {
+    /// The room's owner or an admin deleted the service (`deleteAppService`).
+    OwnerDeleted,
+    /// A Podster operator deleted the app's services (`deleteAppServicesAsOperator`), which suspends a current app first.
+    OperatorTakedown,
+    /// The label its environment's databases were made under was retired (an unpublish for good, or a preview deleted).
+    LabelRetired,
+    /// The room was deleted (decision 276): every service's databases, at once.
+    RoomDeleted,
+}
+
+impl DeletionCause {
+    pub const ALL: [DeletionCause; 4] = [
+        DeletionCause::OwnerDeleted,
+        DeletionCause::OperatorTakedown,
+        DeletionCause::LabelRetired,
+        DeletionCause::RoomDeleted,
+    ];
+
+    // codes: reasons
+    pub fn code(self) -> &'static str {
+        match self {
+            DeletionCause::OwnerDeleted => "owner_deleted",
+            DeletionCause::OperatorTakedown => "operator_takedown",
+            DeletionCause::LabelRetired => "label_retired",
+            DeletionCause::RoomDeleted => "room_deleted",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<DeletionCause> {
+        DeletionCause::ALL.into_iter().find(|c| c.code() == value)
+    }
+}
+
+/// One service database owed its deletion, as the room's `app_service_deletion` row holds it. A record is moved there
+/// from `app_service_resource` in the transaction that owes it, so no upload can bind or make it again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeletionRecord<'a> {
+    /// The random name Podster drew for it.
+    pub name: &'a str,
+    /// D1's ID, once made, or once a whole list found it by its name.
+    pub id: Option<&'a str>,
+    /// When a create under the name was sent, if one was. A record never sent a create was never made.
+    pub create_sent_at: Option<i64>,
+    /// The first of the two reads of D1's own not-found, if one counted.
+    pub first_gone_at: Option<i64>,
+    /// When it counted gone.
+    pub gone_at: Option<i64>,
+    /// Whether the deployment's ledger has answered the place's release.
+    pub place_released: bool,
+}
+
+/// What the deletion job does next for one record. **Settle first:** a record with no ID is settled ([`DeletionStep::List`],
+/// [`DeletionStep::NeverSent`]) in a pass before any record is deleted ([`DeletionStep::Delete`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeletionStep {
+    /// Gone, and its place given back: nothing more.
+    Nothing,
+    /// Gone, and the ledger hasn't answered its place's release yet: ask again.
+    GiveBackPlace,
+    /// No create was ever sent under the name (the ledger may have taken it, then the step was held): nothing was made,
+    /// so it is gone at once and the ledger's place given back.
+    NeverSent,
+    /// A create was sent and its answer never settled: a whole list read by the name. Listed, its ID is recorded and it is
+    /// deleted as any; not listed on two whole lists ten minutes apart, the first no sooner than ten minutes after the
+    /// create, it was never made.
+    List,
+    /// Send the delete for this ID, whose answer isn't trusted, then read it.
+    Delete(String),
+    /// Read this ID only: D1 already said gone once, so only a second read counts now.
+    Read(String),
+    /// Not of the room's form: nothing is sent, and it waits for an operator.
+    Malformed,
+}
+
+impl DeletionStep {
+    /// Whether the step belongs to the pass's first part, which settles before anything is deleted.
+    pub fn settles(&self) -> bool {
+        matches!(self, DeletionStep::List | DeletionStep::NeverSent)
+    }
+}
+
+/// The deletion job's next step for one record. A name is looked up, and an ID sent, only when of a service database's
+/// form ([`is_resource_name`], D1's ID form); anything else is [`DeletionStep::Malformed`]. **Only a name and ID the
+/// room's own record holds are ever acted on,** so a database the room never recorded is never this job's.
+pub fn deletion_step(record: &DeletionRecord<'_>) -> DeletionStep {
+    if record.gone_at.is_some() {
+        return if record.place_released {
+            DeletionStep::Nothing
+        } else {
+            DeletionStep::GiveBackPlace
+        };
+    }
+    if !is_resource_name(record.name) {
+        return DeletionStep::Malformed;
+    }
+    match (record.id, record.create_sent_at) {
+        (Some(id), _) if !crate::app_store::d1_id_form(id) => DeletionStep::Malformed,
+        (Some(id), _) if record.first_gone_at.is_some() => DeletionStep::Read(id.to_owned()),
+        (Some(id), _) => DeletionStep::Delete(id.to_owned()),
+        (None, Some(_)) => DeletionStep::List,
+        (None, None) => DeletionStep::NeverSent,
+    }
+}
+
+// --- STORE databases in the deployment's ledger (slice 3) -----------------------------------------------------------
+
+/// **Whether the ledger may take one more service database,** with `services` service databases and `stores` app stores
+/// (`podster-store-…`) held across the deployment. Since slice 3 a store counts toward [`DEPLOYMENT_DATABASES`] and the
+/// owner's ceiling as a service database does (the build plan's question 4): it costs the same. A store is never refused
+/// by the ledger, which only notes it, so stores past either limit leave no place for a service.
+pub fn ledger_allows_with_stores(services: u64, stores: u64) -> Result<(), LedgerRefusal> {
+    ledger_allows(services.saturating_add(stores))
+}

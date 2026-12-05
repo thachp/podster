@@ -62,6 +62,7 @@ const REPO_ID = 987650311;
 const TASK = "tsk_ul_1";
 const T = 1_800_000_000_000;
 const STORE_ID = "0b1c2d3e-4f50-4617-8899-aabbccddeeff";
+const SERVICE = `svc_${"5e".repeat(16)}`;
 let rooms = 0;
 /** Every room a test made, quieted after each test. */
 const made: string[] = [];
@@ -111,6 +112,12 @@ async function room(): Promise<Room> {
     sql.exec("CREATE TABLE test_app_store_provider_off (x INTEGER)");
     sql.exec("INSERT INTO app_store (label, kind, store_name, store_id, recorded_at, create_sent_at, made_at, updated_at) VALUES (?, 'd1', ?, ?, 1, 1, 1, 1)",
       label, `podster-store-${"5e".repeat(16)}`, STORE_ID);
+    // A managed service with both its databases made (issue 892, slice 3): production's goes with the label.
+    sql.exec("INSERT INTO app_service (id, binding, kind, state, added_by, added_at, updated_at) VALUES (?, 'ORDERS', 'd1', 'connected', ?, 1, 1)", SERVICE, owner.id);
+    for (const [environment, n] of [["preview", "1"], ["production", "2"]]) {
+      sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, create_sent_at, made_at, updated_at) VALUES (?, ?, ?, ?, 'made', 1, 1, 1)",
+        SERVICE, environment, `podster-svc-${n.repeat(32)}`, `${n.repeat(8)}-0000-4000-8000-${n.repeat(12)}`);
+    }
   });
   await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
@@ -128,8 +135,17 @@ const owedTrail = (r: Room) => inRoom(r.room, (sql) => ({
   events: sql.exec("SELECT actor_id, reason FROM event WHERE type = 'app_data.delete_owed' ORDER BY seq").toArray(),
 }));
 
+/** Where the room's managed service databases are: kept for the next release, or owed a deletion, and why. */
+const services = async (r: Room) => ({
+  kept: (await all(r.room, "SELECT environment FROM app_service_resource ORDER BY environment")).map((row: any) => row.environment),
+  owed: (await all(r.room, "SELECT environment, cause FROM app_service_deletion ORDER BY environment")).map((row: any) => [row.environment, row.cause]),
+});
+
 /** The room's label as an unpublish for good leaves it: retired, no label current, and its store owed a deletion. */
 async function expectRetired(r: Room, what: string) {
+  // Its production database too, exactly as its store (issue 892, slice 3); the preview's and the service stay.
+  expect(await services(r), what).toEqual({ kept: ["preview"], owed: [["production", "label_retired"]] });
+  expect(await all(r.room, "SELECT count(*) AS n FROM app_service"), what).toEqual([{ n: 1 }]);
   expect(await labels(r), what).toEqual([{ label: r.label, current: null, retired: 1 }]);
   expect(await store(r), what).toEqual([{ owed: 1, delete_cause: "label_retired", gone_at: null }]);
   expect(await owedTrail(r), what).toEqual({ audit: [["podster", { cause: "label_retired" }]], events: [{ actor_id: "podster", reason: "label_retired" }] });
@@ -137,6 +153,7 @@ async function expectRetired(r: Room, what: string) {
 
 /** The room's label as it was: current, its store owed nothing. */
 async function expectKept(r: Room, what: string) {
+  expect(await services(r), what).toEqual({ kept: ["preview", "production"], owed: [] });
   expect(await labels(r), what).toEqual([{ label: r.label, current: 1, retired: 0 }]);
   expect(await store(r), what).toEqual([{ owed: 0, delete_cause: null, gone_at: null }]);
   expect(await owedTrail(r), what).toEqual({ audit: [], events: [] });

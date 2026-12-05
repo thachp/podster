@@ -163,6 +163,8 @@ person_only:
   - reconnectAppService
   # Issue 892, slice 2: renaming a service's binding is a person's too, never an agent's.
   - renameAppService
+  # Issue 892, slice 3: deleting a service is a person's too, and an operator's, never an agent's.
+  - deleteAppService
   - setReleaseConfig
   # M6 step 10(b): the room's releases awaiting approval, for a person's Needs attention. Person-only, as approving is.
   - listReleaseApprovals
@@ -193,6 +195,7 @@ person_only:
   - suspendApp
   - liftAppSuspension
   - deleteAppDataAsOperator
+  - deleteAppServicesAsOperator
   # M6 step 6, 6f's open item 3: an operator retires a room's label another room's lookup row holds.
   - retireAppLabel
   # M8 step 3 (the preview plan's 9.1 and 9.2; decision 253): previews are people's only in this pass. No capability

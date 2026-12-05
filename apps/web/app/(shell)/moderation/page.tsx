@@ -6,6 +6,8 @@ import { visibleText } from "@/lib/public/visible-text";
 import { Time } from "../w/[id]/activity/time";
 import { HANDLE, reasonLabel, viewOf, type QueuedReport } from "./model";
 import { AppActions, OperatorActions, RepositoryRecheck } from "./operator-actions";
+import { UnderlineLinks } from "@/components/design-system/controls";
+import { operatorTabs } from "./payments/payments-model";
 
 /**
  * The operators' queue (M4 step 11(c), decision 158). Only Podster's operators, named in the API's configuration and checked
@@ -22,6 +24,8 @@ export default async function Moderation({ searchParams }: { searchParams?: Prom
   const hasApp = read.data.reports.some((report) => viewOf(report).kind === "app");
   return (
     <section className="space-y-4">
+      {/* Payments to check sits beside Reports (decision 283, question 7). Its page has the same not-found gate. */}
+      <UnderlineLinks label="Operators" items={operatorTabs("reports")} />
       <h1 className="text-2xl font-semibold">Reports</h1>
       <p className="max-w-3xl text-sm text-muted-foreground">
         {hasApp

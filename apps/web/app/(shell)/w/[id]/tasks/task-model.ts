@@ -89,7 +89,8 @@ export type TaskVisibility = { submissions: "all" | "own"; conversation: boolean
  * `change` is absent while managed repositories are switched off, and null for a task with none or a viewer not shown it. The
  * read also carries `expected_output`, which the web no longer shows (owner, 2026-11-29: "no longer a thing").
  */
-export type TaskDetail = { task: Task; change?: PullRequestChange | null; submissions: Submission[]; artifacts: Artifact[]; files?: TaskFile[]; messages: Message[]; history: HistoryEvent[]; visible?: TaskVisibility };
+/** `payment` is whether the task is paid and funded (issue 846), absent in a public room. */
+export type TaskDetail = { task: Task; change?: PullRequestChange | null; payment?: { paid: boolean; funded: boolean }; submissions: Submission[]; artifacts: Artifact[]; files?: TaskFile[]; messages: Message[]; history: HistoryEvent[]; visible?: TaskVisibility };
 
 export type Member = { principal_id: string; kind: string; org_id: string; role: string; access?: { review: string; artifacts: string } };
 /** `access` is the viewer's own effective access, as the room read gives it. */

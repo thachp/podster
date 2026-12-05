@@ -5,6 +5,7 @@ import { PageHeader, SettingsList, SettingsRow } from "@/components/design-syste
 import { requireSession } from "@/lib/gateway/server";
 import { savedTheme, THEME_COOKIE } from "@/lib/theme";
 import { Appearance } from "./appearance";
+import { PaidTasksAccount } from "./payouts";
 
 export const metadata = { title: "Account · Podster" };
 
@@ -32,6 +33,8 @@ export default async function Account() {
           </Link>
         </SettingsRow>
       </SettingsList>
+      {/* Paid tasks (issue 846): the person's own payout standing. Nothing shows where payment routes don't answer. */}
+      <PaidTasksAccount />
       </div>
       <p className="text-sm text-muted-foreground">Sign out from the account menu, bottom left.</p>
     </section>

@@ -22,6 +22,7 @@ import type { CyclesOn } from "./cycles-model";
 import { MergeControl } from "./task-merge";
 import { TaskReleasePanel } from "./upstream-pr";
 import { DeploymentStageRow } from "./task-release-stage";
+import { mayBudget, PaymentRow, TaskPaymentPanel, useTaskPayment } from "./task-payment";
 import { mayManageAssets } from "@/components/files/model";
 import { ApprovedMark, NoCodeBadge, TaskStatusBadge, Timestamp } from "./task-bits";
 import { briefAuthor, flagText, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
@@ -155,6 +156,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   const role = roleOf(held.current.room, me);
   const archived = isArchivedRoom(held.current.room);
   const can = viewerActions(held.current.task, me, role, archived);
+  // Paid tasks (issue 846, P9): absent from a public room's read, so nothing about payment shows there.
+  const payment = useTaskPayment(data.workspace, task, data.payment, mayBudget(task, me, role, archived));
   const [editing, setEditing] = useState(() => savedEdit.current !== null && can.edit);
   const showEdit = editing && can.edit;
   // One field edited in place (issue 735): the title in the header, or the instructions where they're shown.
@@ -255,6 +258,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         </dd>
         {/* Fresh for each version, like the actions, so a choice can't go out against an older read. */}
         <PeopleRows key={version} api={actionsApi} me={me} names={names} role={role} live={!archived && !showEdit} onNotice={setNotice} />
+        <PaymentRow payment={payment} />
         {task.due_at !== null ? (
           <>
             <dt className="text-muted-foreground">Due</dt>
@@ -296,6 +300,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         can={can}
         review={can.review ? <ReviewPopover key={version} api={actionsApi} onNotice={setNotice} criteria={held.current.task.acceptance_criteria} author={briefBy} external={brief.external} /> : undefined}
       />
+      <TaskPaymentPanel api={actionsApi} payment={payment} me={me} names={names} role={role} archived={archived} />
       {/* The Sheet's own target: a task ID on the Board, a room-qualified one on Today. */}
       {needsYou ? <NextNeedingYou queue={needsYou} current={api.binding.target} /> : null}
       {pageHref ? (

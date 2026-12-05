@@ -12,7 +12,7 @@ import { CompactRow } from "./compact-row";
 import { FeatureToasts } from "./feature-toasts";
 import { availability, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
-import { decisionsText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText } from "./planning-text";
+import { agentIdeasText, decisionsText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText } from "./planning-text";
 import { IdeasLimit } from "./ideas-limit";
 import type { IdeaSettings } from "../ideas/model";
 import { ShipSwitch } from "./ship-switch";
@@ -173,6 +173,12 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
           {ideas || ideasOutage ? (
             <CompactRow label="Ideas" description={ideasText(ideas?.enabled === true)}>
               {ideas ? <PlanningSwitch setting="ideas" roomId={id} on={ideas.enabled} policyVersion={ideas.policy_version ?? null} manages={ideas.can.switch && ideas.policy_version !== undefined} archived={archived} /> : <ReadFailure />}
+            </CompactRow>
+          ) : null}
+          {/* Allow agent ideas (issue 952, the demo's row): off by default, the owner's alone, and shown while Ideas is on. */}
+          {ideas?.enabled ? (
+            <CompactRow label="Allow agent ideas" description={agentIdeasText(ideas.agents_enabled === true, ideas.agent_monthly_limit ?? 3)}>
+              <PlanningSwitch setting="agentIdeas" roomId={id} on={ideas.agents_enabled === true} policyVersion={ideas.policy_version ?? null} manages={ideas.can.switch && ideas.policy_version !== undefined} archived={archived} />
             </CompactRow>
           ) : null}
           {ideas?.enabled ? (

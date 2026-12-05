@@ -299,7 +299,7 @@ describe("a deleted workroom", () => {
   const RELEASE_BRANCH_TABLES = ["release_branch_move", "release_branches", "release_promotion", "release_candidate", "release_branch_setup"];
   // A task's payment record (issue 846), which names the kept task: erased before it. And its funding row (step 97), which
   // names the record: erased before that, as are its review and transfer rows (step 98) and its refund, earlier-attempt and acceptance rows (step 99).
-  // And its review cause, resumes and refund watch (step 100), and an operator's close (step 101).
+  // And its review cause, resumes and refund watch (step 100), and an operator's close (step 102).
   const PAYMENT_TABLES = ["task_payment", "task_payment_funding", "task_payment_review", "task_payment_transfer", "task_payment_refund", "task_payment_refund_earlier", "task_payment_acceptance", "task_payment_review_cause", "task_payment_resume", "task_payment_refund_watch", "task_payment_close"];
   // The room's Ship switch (issue 891, step 91), which names who last changed it.
   const SHIP_TABLES = ["ship_setting"];

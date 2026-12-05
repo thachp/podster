@@ -16,6 +16,8 @@ export type IdeaSummary = {
   title: string | null;
   status: IdeaStatus;
   submitter_id: string;
+  /** Whether a person or, through MCP, a member agent sent it (issue 952). From the server's authenticated sender. */
+  submitter_kind?: "person" | "agent";
   version: number;
   created_at: number;
   updated_at: number;
@@ -32,6 +34,8 @@ export type IdeaChange = { from: IdeaStatus | null; to: IdeaStatus; at: number; 
 export type IdeaCan = { edit: boolean; withdraw: boolean; erase: boolean; triage: boolean; reopen: boolean; archive: boolean };
 
 export type Idea = IdeaSummary & {
+  /** The caller controls the agent that sent it (issue 952): they may only withdraw it, then archive it. Display only. */
+  sent_by_your_agent?: boolean;
   description: string | null;
   reject_reason: string | null;
   erased_at: number | null;
@@ -48,6 +52,10 @@ export type IdeaBlock = { person_id: string; blocked_by: string; blocked_at: num
 
 export type IdeaSettings = {
   enabled: boolean;
+  /** "Allow agent ideas" (issue 952): off by default, and counted only while `enabled`. */
+  agents_enabled?: boolean;
+  /** Ideas each member agent may send here a month, fixed by the server. */
+  agent_monthly_limit?: number;
   monthly_limit: number;
   sent_this_month: number;
   remaining: number;
@@ -150,9 +158,14 @@ export function historyLine(change: IdeaChange, actor: string | null): string {
 
 /**
  * What a new task starts from when a triager accepts an idea: the idea's title and description, for the triager to change.
- * The server copies nothing (IDEAS.md 11.4), so the idea's text reaches a task only through what a person sends here.
+ * The server copies nothing (IDEAS.md 11.4), so the idea's text reaches a task only through what a person sends here. An
+ * agent's idea (issue 952) prefills the title only: its description is never offered as a task's instructions, so the
+ * triager writes them, and an agent's words never reach another agent's task as instructions without a person writing them.
  */
-export const acceptPrefill = (idea: Pick<Idea, "title" | "description">) => ({ title: (idea.title ?? "").slice(0, TITLE_MAX), instructions: idea.description ?? "" });
+export const acceptPrefill = (idea: Pick<Idea, "title" | "description" | "submitter_kind">) => ({ title: (idea.title ?? "").slice(0, TITLE_MAX), instructions: fromAgent(idea) ? "" : (idea.description ?? "") });
+
+/** The accept sheet's note on an agent's idea (issue 952): nothing it wrote becomes the task's instructions. */
+export const AGENT_ACCEPT_NOTE = "This idea came from an agent, so its description isn't copied into the task. Write the instructions yourself.";
 
 /** The demo's race case: someone else decided first. Nothing the triager did was saved and no task was made. */
 export const DECIDED_FIRST = "Someone decided on this idea while you were looking. What you did wasn't saved and no task was made. Here's where it stands now.";
@@ -197,6 +210,12 @@ export function formProblems(draft: { title: string; description: string }): { t
   else if (bytes > DESCRIPTION_MAX_BYTES) problems.description = "That's too long. Keep it under 8 KB.";
   return problems;
 }
+
+/** Whether an idea came from an agent, as the server says (issue 952). Display only. */
+export const fromAgent = (idea: Pick<IdeaSummary, "submitter_kind">) => idea.submitter_kind === "agent";
+
+/** How the inbox names an agent's idea's sender's role, the demo's "agent, through MCP". */
+export const AGENT_SENDER = "agent, through MCP";
 
 /** A person's role in the room, as the demo's rows name a sender: owner, or their member role. Display only. */
 export function roleIn(room: Pick<Workroom, "owner" | "members">, person: string): string {

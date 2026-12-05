@@ -14,10 +14,10 @@ import { rewindTo } from "./schema-steps.ts";
 //   review as `refunded` (final), closes the ledger place once, and refuses whatever Stripe's read doesn't support.
 // - An operator's refund of a `transfer_failed` record, once Stripe's whole list of its transfers shows none.
 // - The ledger applies a record's calls in the room's order: a close overtaken by a reopen changes nothing there.
-// - P10's gate: no funded or reviewed record whose task was accepted lacks the acceptance fact (step 101's backfill).
+// - P10's gate: no funded or reviewed record whose task was accepted lacks the acceptance fact (step 102's backfill).
 
-/** Room step 101 (apps/api/src/store.rs): the step this slice adds. */
-const P8B_STEP = 101;
+/** Room step 102 (apps/api/src/store.rs): the step this slice adds. */
+const P8B_STEP = 102;
 //   past its deadline each go to review.
 
 const BINDINGS = env as any;

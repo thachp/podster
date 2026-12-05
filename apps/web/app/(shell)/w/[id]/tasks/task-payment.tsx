@@ -75,6 +75,8 @@ export function goToStripe(tab: Window | null, url: unknown, allowed: RegExp) {
   return true;
 }
 
+export const NOT_OPENED = "Couldn't open Stripe's page. Nothing was paid.";
+
 export const closeTab = (tab: Window | null) => {
   if (tab && !tab.closed) tab.close();
 };
@@ -253,6 +255,9 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
   const [draft, setDraft] = useState("");
   const [reason, setReason] = useState("");
   const [stripeDown, setStripeDown] = useState(false);
+  // A command in flight: money buttons wait for its answer, so a double click can't send twice.
+  const [busy, setBusy] = useState(false);
+  const [notOpened, setNotOpened] = useState(false);
   const commands = useCommands(null);
   const tab = useRef<Window | null>(null);
   const inputId = useId();
@@ -269,6 +274,7 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
   const amountOutOfRange = draft !== "" && !inRange(cents);
 
   const settle = (outcome: Outcome<unknown>) => {
+    setBusy(false);
     closeTabIfOpen(outcome);
     setStripeDown(false);
     if (outcome.kind === "refused" && LEARNED[outcome.code]) {
@@ -296,6 +302,11 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
     payment.reload();
     api.refresh();
   };
+  const send: typeof commands.send = (...args) => {
+    setBusy(true);
+    setNotOpened(false);
+    return commands.send(...args);
+  };
   const options = { refresh: false, explain, conflict: VERSION_CONFLICT, onDone: settle } as const;
   const review = () => {
     commands.clear();
@@ -305,11 +316,11 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
   };
 
   const setBudget = () => {
-    if (cents === null || !inRange(cents)) return;
-    void commands.send<TaskPayment>(`${base}/payment`, { amount_minor: cents, currency: "usd", version: record?.version ?? null }, `Budget set: ${usd(cents)}. Nothing is paid until you fund it.`, { ...options, method: "PUT", onOk: done });
+    if (busy || cents === null || !inRange(cents)) return;
+    void send<TaskPayment>(`${base}/payment`, { amount_minor: cents, currency: "usd", version: record?.version ?? null }, `Budget set: ${usd(cents)}. Nothing is paid until you fund it.`, { ...options, method: "PUT", onOk: done });
   };
   const act = (action: PanelAction) => {
-    if (!record && action !== "add") return;
+    if (busy || (!record && action !== "add")) return;
     switch (action) {
       case "add":
       case "change":
@@ -336,27 +347,31 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
         return;
       case "checkout":
         tab.current = openStripeTab();
-        void commands.send<{ url: string; payment: TaskPayment }>(`${base}/payment/checkout`, { version: record!.version }, "Stripe Checkout opened in a new tab, in test mode. Podster never sees your card or bank details.", {
+        void send<{ url: string; payment: TaskPayment }>(`${base}/payment/checkout`, { version: record!.version }, (data) => {
+          // Only an address the contract allows is followed; anything else opens nothing and says so.
+          const opened = goToStripe(tab.current, data.url, CHECKOUT_URL);
+          tab.current = null;
+          if (!opened) setNotOpened(true);
+          return opened ? "Stripe Checkout opened in a new tab, in test mode. Podster never sees your card or bank details." : null;
+        }, {
           ...options,
           onOk: (data) => {
-            goToStripe(tab.current, data.url, CHECKOUT_URL);
-            tab.current = null;
             done(isRecord(data.payment) ? data.payment : null);
           },
         });
         return;
       case "confirm-remove":
-        void commands.send<TaskPaymentSummary>(`${base}/payment`, { version: record!.version }, "Budget removed. Nothing was paid.", { ...options, method: "DELETE", onOk: () => done(null) });
+        void send<TaskPaymentSummary>(`${base}/payment`, { version: record!.version }, "Budget removed. Nothing was paid.", { ...options, method: "DELETE", onOk: () => done(null) });
         return;
       case "confirm-refund":
-        void commands.send<TaskPayment>(`${base}/payment/refund`, { version: record!.version }, "Refund asked for. It shows Refunded once Stripe confirms.", { ...options, onOk: done });
+        void send<TaskPayment>(`${base}/payment/refund`, { version: record!.version }, "Refund asked for. It shows Refunded once Stripe confirms.", { ...options, onOk: done });
         return;
       case "confirm-cancel":
         // The task's own cancel, which needs a reason on its history; the room sends the payment to Podster's operators.
-        void commands.send<unknown>(`${base}/cancel`, { version: task.version, reason: reason.trim() }, "Cancelled. Podster's operators decide what happens to the payment.", { ...options, onOk: () => done(null) });
+        void send<unknown>(`${base}/cancel`, { version: task.version, reason: reason.trim() }, "Cancelled. Podster's operators decide what happens to the payment.", { ...options, onOk: () => done(null) });
         return;
       case "confirm-release":
-        void commands.send<TaskPayment>(`${base}/payment/release`, { version: record!.version }, (data) => (data.status === "release_approved" ? "Released. A Podster operator confirms it next." : "Not released. Podster's operators review it, and nothing moved."), { ...options, onOk: done });
+        void send<TaskPayment>(`${base}/payment/release`, { version: record!.version }, (data) => (data.status === "release_approved" ? "Released. A Podster operator confirms it next." : "Not released. Podster's operators review it, and nothing moved."), { ...options, onOk: done });
         return;
     }
   };
@@ -364,10 +379,15 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
   const notice = (
     <>
       <CommandNotice commands={{ ...commands, review }} />
+      {notOpened ? (
+        <Notice tone="warning" role="alert">
+          {NOT_OPENED}
+        </Notice>
+      ) : null}
       {stripeDown ? (
         <Notice tone="warning" role="alert">
           {PROVIDER_UNAVAILABLE}{" "}
-          <Button kind="ghost" size="sm" className="h-auto p-0 text-foreground underline" disabled={commands.retrying} onClick={() => void commands.tryAgain()}>
+          <Button kind="ghost" size="sm" className="h-auto p-0 text-foreground underline" disabled={busy || commands.retrying} onClick={() => void commands.tryAgain()}>
             Try again
           </Button>
         </Notice>
@@ -388,7 +408,7 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
         <p className="text-muted-foreground">{off ? SWITCHED_OFF : payment.standing?.paid_tasks_payer ? "Put a fixed price on this task. You pay it by card on Stripe's page before work starts, and release it after you approve the work. Podster adds no fee." : INVITE_ONLY_PAYER}</p>
         {!off && payment.standing?.paid_tasks_payer ? (
           <div className="flex flex-wrap gap-2">
-            <Button kind="plain" onClick={() => act("add")}>
+            <Button kind="plain" disabled={busy} onClick={() => act("add")}>
               Add a budget
             </Button>
           </div>
@@ -426,11 +446,11 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
         <div className="flex flex-wrap gap-2">
           {view.actions.map((item) =>
             item.kind === "need" ? (
-              <Button key={item.action} kind="need" needsYou={isPayer} disabled={item.action === "confirm-cancel" && reason.trim() === ""} onClick={() => act(item.action)}>
+              <Button key={item.action} kind="need" needsYou={isPayer} disabled={busy || (item.action === "confirm-cancel" && reason.trim() === "")} onClick={() => act(item.action)}>
                 {item.label}
               </Button>
             ) : (
-              <Button key={item.action} kind={item.kind} onClick={() => act(item.action)}>
+              <Button key={item.action} kind={item.kind} disabled={busy} onClick={() => act(item.action)}>
                 {item.label}
               </Button>
             ),
@@ -468,7 +488,7 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
           <Amounts amount={inRange(cents) ? cents! : 0} payer={null} payee={n.payee} />
           <Fine>{n.payee ? "Locked when you fund it, before work starts." : "They're whoever does it: the person you assign, or the person who runs the agent you assign."}</Fine>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" kind="ink" disabled={!inRange(cents)}>
+            <Button type="submit" kind="ink" disabled={busy || !inRange(cents)}>
               {record ? "Save budget" : "Set budget"}
             </Button>
             <Button type="button" kind="ghost" onClick={() => setAsk(null)}>

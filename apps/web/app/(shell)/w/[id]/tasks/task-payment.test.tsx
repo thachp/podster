@@ -142,6 +142,22 @@ describe("the task's payment panel", () => {
     await userEvent.click(within(await panel()).getByRole("button", { name: "Continue to Stripe Checkout ↗" }));
     await waitFor(() => expect(tab.close).toHaveBeenCalled());
     expect(tab.location.replace).not.toHaveBeenCalled();
+    expect(await screen.findByText("Couldn't open Stripe's page. Nothing was paid.")).toBeInTheDocument();
+    expect(screen.queryByText(/opened in a new tab/)).toBeNull();
+  });
+
+  it("disables the money buttons while a send is in flight, so a double click sends once", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    reads.command = () => new Promise<Response>((resolve) => (answer = resolve)) as unknown as Response;
+    await open();
+    await userEvent.click(within(await panel()).getByRole("button", { name: "Remove" }));
+    const remove = within(await panel()).getByRole("button", { name: "Remove budget" });
+    await userEvent.dblClick(remove);
+    expect(remove).toBeDisabled();
+    expect(within(await panel()).getByRole("button", { name: "Keep it" })).toBeDisabled();
+    expect(commands()).toHaveLength(1);
+    answer(json(200, { paid: false, funded: false }));
+    await waitFor(() => expect(screen.getByText("Budget removed. Nothing was paid.")).toBeInTheDocument());
   });
 
   it("when Checkout says the payee isn't ready, closes the tab, says why and stops offering Fund", async () => {

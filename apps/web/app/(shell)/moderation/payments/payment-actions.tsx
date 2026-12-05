@@ -38,17 +38,25 @@ export function PaymentActions({ payment, offers }: { payment: Pick<TaskPayment,
   const stripe = useStripeDown(commands);
   const [asking, setAsking] = useState<OperatorAction | null>(null);
   const [reason, setReason] = useState("");
+  // A command in flight: the buttons wait for its answer, so a double click can't send twice.
+  const [busy, setBusy] = useState(false);
   const id = useId();
   if (offers.length === 0) return null;
   const reasons = asking === "resume" ? RESUME_REASONS : asking === "close" ? CLOSE_REASONS : null;
 
-  const send = (action: OperatorAction) =>
+  const send = (action: OperatorAction) => {
+    if (busy) return;
+    setBusy(true);
     void commands.send<TaskPayment>(`/api/v1/operator/payments/${encodeURIComponent(payment.id)}/${PATH[action]}`, { version: payment.version, ...(reasons ? { reason } : {}) }, (record) => saidAfter(action, record), {
       explain: explainOperatorPaymentRefusal,
       conflict: "This payment changed while you were looking. Nothing was done.",
       onOk: () => setAsking(null),
-      onDone: stripe.onDone,
+      onDone: (outcome) => {
+        setBusy(false);
+        stripe.onDone(outcome);
+      },
     });
+  };
 
   return (
     <div className="flex flex-col items-end gap-2">
@@ -71,10 +79,10 @@ export function PaymentActions({ payment, offers }: { payment: Pick<TaskPayment,
             </span>
           ) : null}
           <span className="flex flex-wrap justify-end gap-1.5">
-            <Button kind="ink" size="sm" disabled={commands.retrying || (reasons !== null && reason === "")} onClick={() => send(asking)}>
+            <Button kind="ink" size="sm" disabled={busy || commands.retrying || (reasons !== null && reason === "")} onClick={() => send(asking)}>
               {CONFIRM_BUTTON[asking]}
             </Button>
-            <Button kind="ghost" size="sm" onClick={() => setAsking(null)}>
+            <Button kind="ghost" size="sm" disabled={busy} onClick={() => setAsking(null)}>
               Cancel
             </Button>
           </span>
@@ -86,6 +94,7 @@ export function PaymentActions({ payment, offers }: { payment: Pick<TaskPayment,
               key={offer.action}
               kind={offer.primary ? "ink" : "plain"}
               size="sm"
+              disabled={busy || commands.retrying}
               onClick={() => {
                 commands.clear();
                 setReason("");
@@ -111,12 +120,17 @@ function PilotPerson({ person, me }: { person: string; me: string }) {
   const commands = useCommands(null);
   const [reason, setReason] = useState<Record<Flag["kind"], string>>({ payouts: "", payer: "" });
   const id = useId();
-  const set = (kind: Flag["kind"], approved: boolean) =>
+  const [busy, setBusy] = useState(false);
+  const set = (kind: Flag["kind"], approved: boolean) => {
+    if (busy) return;
+    setBusy(true);
     void commands.send<{ approved: boolean }>(`/api/v1/operator/people/${encodeURIComponent(person)}/${kind}`, { approved, reason: reason[kind] }, (flag) => `${kind === "payouts" ? "Payouts" : "Funds tasks"}: ${flag.approved ? "approved" : "not approved"}. Recorded with your ID and the reason.`, {
       explain: explainOperatorPaymentRefusal,
       refresh: false,
       onOk: (flag) => setFlags((now) => ({ ...now, [kind]: flag.approved })),
+      onDone: () => setBusy(false),
     });
+  };
   const word = (value: boolean | null) => (value === null ? "not changed here" : value ? "approved" : "not approved");
   return (
     <li className="flex flex-col gap-2 border-b border-border px-4 py-3 last:border-b-0">
@@ -140,10 +154,10 @@ function PilotPerson({ person, me }: { person: string; me: string }) {
                 </option>
               ))}
             </select>
-            <Button kind="plain" size="sm" disabled={reason[kind] === ""} onClick={() => set(kind, true)}>
+            <Button kind="plain" size="sm" disabled={busy || reason[kind] === ""} onClick={() => set(kind, true)}>
               Approve
             </Button>
-            <Button kind="ghost" size="sm" disabled={reason[kind] === ""} onClick={() => set(kind, false)}>
+            <Button kind="ghost" size="sm" disabled={busy || reason[kind] === ""} onClick={() => set(kind, false)}>
               Clear
             </Button>
           </span>

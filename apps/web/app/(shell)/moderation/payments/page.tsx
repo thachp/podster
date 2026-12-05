@@ -20,7 +20,9 @@ export default async function PaymentsToCheck({ searchParams }: { searchParams?:
   const [read, identity] = await Promise.all([gatewayQuery<OperatorPaymentList>(`/api/v1/operator/payments${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`), getIdentity()]);
   // Only a successful read proves the person is an operator, so anything else looks like a page that isn't there.
   if (!read.ok) notFound();
-  const me = identity.ok ? identity.data.id : "";
+  // Without the operator's own ID the page can't tell their own records or flags from others', so it offers nothing.
+  if (!identity.ok) notFound();
+  const me = identity.data.id;
   const now = Date.now();
   const rows = read.data.payments;
   return (

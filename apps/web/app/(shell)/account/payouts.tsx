@@ -8,10 +8,12 @@ import { Status } from "@/components/design-system/status";
 import { clientQuery } from "@/lib/gateway/client";
 import { CommandNotice, useCommands, type Outcome } from "../w/[id]/team/commands";
 import { ONBOARDING_URL, PROVIDER_UNAVAILABLE, type PayoutStanding } from "../w/[id]/tasks/payment-model";
-import { goToStripe, openStripeTab, closeTab, TestModeTag } from "../w/[id]/tasks/task-payment";
+import { goToStripe, NOT_OPENED, openStripeTab, closeTab, TestModeTag } from "../w/[id]/tasks/task-payment";
 
 /** P4's limit on reading a payout account again, which is also how often this page asks while Stripe is still checking. */
 const POLL_MS = 15_000;
+/** At most this many reads again after the first, about ten minutes at 15 seconds, so a page left open stops asking. */
+export const MAX_REREADS = 40;
 
 export const PAYOUT_TEXT = {
   uninvited: "Paid tasks are invite-only while Podster tries them. A Podster operator turns payouts on for you. Until then you can still take unpaid work.",
@@ -60,6 +62,10 @@ export function PaidTasksAccount() {
   const [off, setOff] = useState(false);
   const [expired, setExpired] = useState(back === "refresh");
   const [stripeDown, setStripeDown] = useState(false);
+  const [notOpened, setNotOpened] = useState(false);
+  // A command in flight: set-up waits for its answer, so a double click can't ask twice.
+  const [busy, setBusy] = useState(false);
+  const rereads = useRef(0);
   const commands = useCommands(null);
   const tab = useRef<Window | null>(null);
   const lastRead = useRef(0);
@@ -89,14 +95,22 @@ export function PaidTasksAccount() {
 
   // While Stripe is still checking: read again when the person comes back to this tab, and every 15 seconds while it's
   // visible after a return from Stripe. Never more often, and never while hidden.
-  const pending = standing?.readiness === "pending" || standing?.readiness === "none";
+  const pending = state === "ok" && (standing?.readiness === "pending" || standing?.readiness === "none");
   useEffect(() => {
     if (!pending) return;
+    let timer: ReturnType<typeof setInterval> | undefined;
     const again = () => {
-      if (document.visibilityState === "visible" && Date.now() - lastRead.current >= POLL_MS) void read();
+      if (rereads.current >= MAX_REREADS) {
+        if (timer) clearInterval(timer);
+        return;
+      }
+      if (document.visibilityState === "visible" && Date.now() - lastRead.current >= POLL_MS) {
+        rereads.current += 1;
+        void read();
+      }
     };
     document.addEventListener("visibilitychange", again);
-    const timer = back === "return" ? setInterval(again, POLL_MS) : undefined;
+    if (back === "return") timer = setInterval(again, POLL_MS);
     return () => {
       document.removeEventListener("visibilitychange", again);
       if (timer) clearInterval(timer);
@@ -113,6 +127,7 @@ export function PaidTasksAccount() {
   }
 
   const onDone = (outcome: Outcome<unknown>) => {
+    setBusy(false);
     if (outcome.kind !== "ok") closeTab(tab.current);
     tab.current = null;
     const unreachable = outcome.kind === "unknown" && outcome.code === "provider_unavailable";
@@ -124,15 +139,21 @@ export function PaidTasksAccount() {
     }
   };
   const setUp = () => {
+    if (busy) return;
+    setBusy(true);
+    setNotOpened(false);
     tab.current = openStripeTab();
-    void commands.send<{ url: string }>("/api/v1/me/payouts/onboarding", {}, "Stripe's payout set-up opened in a new tab, in test mode. Podster never sees your ID or bank details.", {
+    const said = (data: { url: string }) => {
+      // Only an address the contract allows is followed; anything else opens nothing and says so.
+      const opened = goToStripe(tab.current, data.url, ONBOARDING_URL);
+      tab.current = null;
+      if (!opened) setNotOpened(true);
+      return opened ? "Stripe's payout set-up opened in a new tab, in test mode. Podster never sees your ID or bank details." : null;
+    };
+    void commands.send<{ url: string }>("/api/v1/me/payouts/onboarding", {}, said, {
       refresh: false,
       explain: explainOnboardingRefusal,
-      onOk: (data) => {
-        goToStripe(tab.current, data.url, ONBOARDING_URL);
-        tab.current = null;
-        setExpired(false);
-      },
+      onOk: () => setExpired(false),
       onDone,
     });
   };
@@ -141,11 +162,11 @@ export function PaidTasksAccount() {
   const onStripe = (label: string, kind: "ink" | "plain" | "need") => (
     <div className="flex flex-wrap gap-2">
       {kind === "need" ? (
-        <Button kind="need" needsYou onClick={setUp} disabled={commands.retrying}>
+        <Button kind="need" needsYou onClick={setUp} disabled={busy || commands.retrying}>
           {label}
         </Button>
       ) : (
-        <Button kind={kind} onClick={setUp} disabled={commands.retrying}>
+        <Button kind={kind} onClick={setUp} disabled={busy || commands.retrying}>
           {label}
         </Button>
       )}
@@ -199,6 +220,11 @@ export function PaidTasksAccount() {
       <Panel title="Payouts">
         {body}
         <CommandNotice commands={commands} />
+        {notOpened ? (
+          <Notice tone="warning" role="alert">
+            {NOT_OPENED}
+          </Notice>
+        ) : null}
         {stripeDown ? (
           <Notice tone="warning" role="alert">
             {PROVIDER_UNAVAILABLE}{" "}

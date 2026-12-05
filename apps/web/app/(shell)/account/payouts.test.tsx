@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
-import { PAYOUT_TEXT, PaidTasksAccount } from "./payouts";
+import { MAX_REREADS, PAYOUT_TEXT, PaidTasksAccount } from "./payouts";
 
 type Call = { url: string; method: string; key: string | null };
 let calls: Call[];
@@ -64,6 +64,45 @@ describe("Account's payouts", () => {
     await userEvent.click(within(await payouts()).getByRole("button", { name: "Set up payouts on Stripe ↗" }));
     await waitFor(() => expect(tab.close).toHaveBeenCalled());
     expect(tab.location.replace).not.toHaveBeenCalled();
+    expect(await screen.findByText("Couldn't open Stripe's page. Nothing was paid.")).toBeInTheDocument();
+    expect(screen.queryByText(/opened in a new tab/)).toBeNull();
+  });
+
+  it("sends set-up once on a double click", async () => {
+    vi.stubGlobal("open", vi.fn(() => null));
+    let answer: (response: Response) => void = () => undefined;
+    onboarding = () => new Promise<Response>((resolve) => (answer = resolve)) as unknown as Response;
+    render(<PaidTasksAccount />);
+    const button = within(await payouts()).getByRole("button", { name: "Set up payouts on Stripe ↗" });
+    await userEvent.dblClick(button);
+    expect(button).toBeDisabled();
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+    answer(refused(404, "payments_off"));
+    expect(await payouts()).toHaveTextContent(PAYOUT_TEXT.off);
+  });
+
+  it("stops reading again after 40 rereads, and when the standing stops answering", async () => {
+    setUrl("/account?payouts=return");
+    standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "pending" });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<PaidTasksAccount />);
+    expect(await screen.findByText(PAYOUT_TEXT.stillChecking)).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(15_000 * (MAX_REREADS + 5));
+    expect(calls).toHaveLength(1 + MAX_REREADS);
+  });
+
+  it("stops reading again once the standing is gone", async () => {
+    setUrl("/account?payouts=return");
+    let reads = 0;
+    standing = () => (++reads === 1 ? json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "pending" }) : refused(404, "payments_off"));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<PaidTasksAccount />);
+    expect(await screen.findByText(PAYOUT_TEXT.stillChecking)).toBeInTheDocument();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Payouts" })).toBeNull());
+    const settled = calls.length;
+    await vi.advanceTimersByTimeAsync(15_000 * 5);
+    expect(calls).toHaveLength(settled);
   });
 
   it("says Stripe couldn't be reached on a 502, and Try again keeps the key", async () => {

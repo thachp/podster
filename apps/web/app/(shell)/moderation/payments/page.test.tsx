@@ -8,13 +8,13 @@ import type { TaskPayment } from "../../w/[id]/tasks/payment-model";
 import { offersFor, waitingFor, type OperatorPayment } from "./payments-model";
 
 const OPERATOR = "per_Op";
-const state = vi.hoisted(() => ({ reply: null as unknown, asked: [] as string[] }));
+const state = vi.hoisted(() => ({ reply: null as unknown, asked: [] as string[], identity: true }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
     state.asked.push(path);
     return state.reply;
   },
-  getIdentity: async () => ({ ok: true, data: { id: "per_Op", org_id: "org_o", orgs: [], admin_orgs: [], inbox_unread: 0 } }),
+  getIdentity: async () => (state.identity ? { ok: true, data: { id: "per_Op", org_id: "org_o", orgs: [], admin_orgs: [], inbox_unread: 0 } } : { ok: false, status: 500, code: "gateway_unavailable" }),
 }));
 
 const { default: PaymentsToCheck } = await import("./page");
@@ -31,6 +31,7 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 beforeEach(() => {
   setUrl("/moderation/payments");
   state.asked.length = 0;
+  state.identity = true;
   state.reply = { ok: true, data: { payments: [item()], next_cursor: null } };
   sent = [];
   answer = () => json(200, payment({ status: "transferred", version: 8 }));
@@ -45,6 +46,26 @@ describe("Payments to check", () => {
   it.each([404, 403, 401, 500])("isn't there unless the read proved an operator, so a %i is not found too", async (status) => {
     state.reply = { ok: false, status, code: "not_found" };
     await expect(PaymentsToCheck({ searchParams: Promise.resolve({}) })).rejects.toBeInstanceOf(NotFoundSignal);
+  });
+
+  it("isn't there when the operator's own ID can't be read, so it never offers their own records", async () => {
+    state.identity = false;
+    await expect(PaymentsToCheck({ searchParams: Promise.resolve({}) })).rejects.toBeInstanceOf(NotFoundSignal);
+  });
+
+  it("disables the row's buttons while a send is in flight, so a double click transfers once", async () => {
+    let release: (response: Response) => void = () => undefined;
+    answer = () => new Promise<Response>((resolve) => (release = resolve)) as unknown as Response;
+    await show();
+    const row = screen.getAllByRole("row")[1];
+    await userEvent.click(within(row).getByRole("button", { name: "Confirm release" }));
+    const confirm = within(row).getByRole("button", { name: "Confirm and transfer" });
+    await userEvent.dblClick(confirm);
+    expect(confirm).toBeDisabled();
+    expect(within(row).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(sent).toHaveLength(1);
+    release(json(200, payment({ status: "transferred" })));
+    expect(await within(row).findByText("Confirmed. Podster created the transfer.")).toBeInTheDocument();
   });
 
   it("sits beside Reports, and lists each payment by ID, amount and Stripe ID only", async () => {

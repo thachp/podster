@@ -601,29 +601,45 @@ pub(super) fn kept_hold(sql: &SqlStorage, target: &str) -> R<bool> {
 }
 
 /// **The approval dialog's part,** names only, never an ID: `services_version`, the set's version the release was asked
-/// under, which approving sends back; and `services_changes`, which connected services' names the room would bind a
-/// release that carries code to that the live release wasn't bound to (`added`), and the other way round (`removed`):
-/// a rename is both. Null when the live release's record can't be read.
+/// under, which approving sends back; and `services_changes`, which services' names what would go live is bound to that
+/// the live release wasn't bound to (`added`), and the other way round (`removed`): a rename is both. Null when a record
+/// it compares can't be read.
+///
+/// What would go live is, for a release that carries code, the room's connected services now; **for a rollback that, by
+/// the room's rows now, switches back to the kept script** (`services_switch` true; slice 4, owed from PR 991's security
+/// review, item 1), what that kept script's release recorded it was bound to, since the switch uploads nothing and binds
+/// nothing new. A rollback that has to be uploaded again gets the room's connected services, as any release.
 pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
-    let mut now: Vec<String> = stored(sql)?
-        .into_iter()
-        .filter(|row| row.state == ServiceState::Connected)
-        .map(|row| row.binding)
-        .collect();
-    now.sort();
+    let switch = super::release_rollback::switch_target(sql, release_id)?;
+    let after: Option<Vec<String>> = match &switch {
+        Some(target) => {
+            recorded(sql, target)?.map(|kept| kept.into_iter().map(|(n, _)| n).collect())
+        }
+        None => Some(
+            stored(sql)?
+                .into_iter()
+                .filter(|row| row.state == ServiceState::Connected)
+                .map(|row| row.binding)
+                .collect(),
+        ),
+    };
     let live: Option<Vec<String>> = match live_release(sql)? {
         Some(live) => recorded(sql, &live)?.map(|kept| kept.into_iter().map(|(n, _)| n).collect()),
         None => Some(vec![]),
     };
-    let changes = live.map(|live| {
-        let added: Vec<&String> = now.iter().filter(|n| !live.contains(n)).collect();
-        let mut removed: Vec<&String> = live.iter().filter(|n| !now.contains(n)).collect();
+    let changes = after.zip(live).map(|(mut after, live)| {
+        after.sort();
+        after.dedup();
+        let added: Vec<&String> = after.iter().filter(|n| !live.contains(n)).collect();
+        let mut removed: Vec<&String> = live.iter().filter(|n| !after.contains(n)).collect();
         removed.sort();
+        removed.dedup();
         json!({ "added": added, "removed": removed })
     });
     Ok(json!({
         "services_version": asked(sql, release_id)?,
         "services_changes": changes,
+        "services_switch": switch.is_some(),
     }))
 }
 

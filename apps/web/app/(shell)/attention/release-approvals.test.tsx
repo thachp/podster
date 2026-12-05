@@ -288,3 +288,35 @@ describe("the app's variables on an approval", () => {
     expect(parseApprovals({ releases: [{ ...base, env_version: 2, env_changes: { added: [1], changed: [], removed: [] } }], more: false })).toBeNull();
   });
 });
+
+// Issue 892, slice 4 (decision 279): the approval says which databases the release connects and disconnects, by binding
+// name only, and a rollback that switches back to the kept script says it binds what that release had.
+describe("the app's databases on an approval", () => {
+  it("says which databases a release connects and disconnects, in the card and the dialog", async () => {
+    const user = userEvent.setup();
+    show(read([item({ env_version: 0, env_static: false, services_version: 2, services_changes: { added: ["ORDERS"], removed: ["SESSIONS"] }, services_switch: false })]));
+    const words = "Databases: this release connects ORDERS; disconnects SESSIONS.";
+    expect(screen.getByText(words)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve release of commit a1b2c3d4e5f6" }));
+    expect(within(await screen.findByRole("alertdialog")).getByText(words)).toBeInTheDocument();
+  });
+
+  it("says a release of unknown kind binds them only if it carries code", () => {
+    show(read([item({ services_version: 1, services_changes: { added: ["ORDERS"], removed: [] }, services_switch: false })]));
+    expect(screen.getByText("Databases: this release connects ORDERS, if it carries code; a static site gets none.")).toBeInTheDocument();
+  });
+
+  it("describes a rollback that switches back by what the kept script had, and today's if it's uploaded again", () => {
+    show(read([item({ env_version: 0, env_static: false, services_version: 2, services_changes: { added: ["ORDERS"], removed: [] }, services_switch: true })]));
+    expect(screen.getByText("Databases: going back connects ORDERS, to bind what that release had. If Podster has to upload it again, it binds today's databases instead.")).toBeInTheDocument();
+  });
+
+  it("says nothing of databases when nothing changes, and reads their fields for shape", () => {
+    show(read([item({ services_version: 0, services_changes: { added: [], removed: [] }, services_switch: false })]));
+    expect(screen.queryByText(/Databases:/)).toBeNull();
+    const base = { id: REL, task_id: "tsk_1", commit_sha: SHA, state: "awaiting_approval", requested_by: "per_r", requested_at: 1 };
+    expect(parseApprovals({ releases: [{ ...base, services_version: 1, services_changes: null, services_switch: false }], more: false })?.releases).toHaveLength(1);
+    expect(parseApprovals({ releases: [{ ...base, services_changes: { added: [1], removed: [] } }], more: false })).toBeNull();
+    expect(parseApprovals({ releases: [{ ...base, services_switch: "yes" }], more: false })).toBeNull();
+  });
+});

@@ -383,10 +383,11 @@ export async function spendHostToken(env: Pick<Env, "API" | "ASSERTION_SIGNING_J
 /**
  * `testPeople` is only for the test sign-up, once it has checked everything. Requests never get this instance.
  * `releases` is whether the API said it answers the release routes now, read for the agent's own routes only: it lists
- * `deploy_release` (M6 step 6, 6g), and `appEnv` whether it answers the app-variable routes too: it lists `list_app_env`
+ * `deploy_release` (M6 step 6, 6g), `appServices` whether it answers the managed-services routes too: it lists
+ * `list_app_services` (decision 279, slice 4), and `appEnv` whether it answers the app-variable routes too: it lists `list_app_env`
  * (decision 277). Every other instance lists no release capability.
  */
-export function createAuth(env: Env, { testPeople = false, releases = false, appEnv = false } = {}) {
+export function createAuth(env: Env, { testPeople = false, releases = false, appEnv = false, appServices = false } = {}) {
   // Better Auth falls back to a public default outside production, and Workers don't set NODE_ENV.
   if (!env.AUTH_SECRET) throw new Error("AUTH_SECRET is not set");
   const social: Record<string, { clientId: string; clientSecret: string }> = {};
@@ -450,9 +451,9 @@ export function createAuth(env: Env, { testPeople = false, releases = false, app
         absoluteLifetime: 0,
         // Claiming is an explicit action on a signed-in session, so an older session is fine.
         freshSessionWindow: 0,
-        capabilities: capabilitiesFor(env, { releases, appEnv }).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
+        capabilities: capabilitiesFor(env, { releases, appEnv, appServices }).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
         onExecute: async ({ ctx, capability, arguments: args, agentSession }) => {
-          const definition = capabilitiesFor(env, { releases, appEnv }).find((c) => c.name === capability);
+          const definition = capabilitiesFor(env, { releases, appEnv, appServices }).find((c) => c.name === capability);
           if (!definition) throw new APIError("BAD_REQUEST", { message: "unknown_capability" });
           // A download reaches here only once the plugin has checked the agent's get_asset_link grant, as for any call of it.
           const download = ctx.request ? DOWNLOADS.get(ctx.request) : undefined;

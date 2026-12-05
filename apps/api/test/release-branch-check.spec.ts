@@ -268,7 +268,7 @@ describe("the release candidate read (getReleaseCandidate)", () => {
     const read = await candidate(r);
     expect(read.status, read.text).toBe(200);
     expect(read.body).toEqual({
-      branch: "main", sha: KHMER, preview_sha: KHMER, task_id: "tsk_rb_khmer", task_ids_since_live: ["tsk_rb_khmer"], live_release_id: `rel_${"9d".repeat(16)}`,
+      branch: "main", sha: KHMER, preview_sha: KHMER, task_id: "tsk_rb_khmer", task_ids_since_live: ["tsk_rb_khmer"], live_task_ids: ["tsk_rb_spanish"], live_release_id: `rel_${"9d".repeat(16)}`,
       verified_at: expect.any(Number), state: "ready",
     });
     // Kept a while for the room: a second read asks GitHub nothing more.
@@ -534,6 +534,15 @@ describe("a release of an approved merge, confirmed or not yet (issue 951)", () 
     const promoted = await switchedOn(() => api(r.requester, "POST", `/v1/workspaces/${r.room}/releases`, { candidate: "release_branch_head", expected_sha: PROMOTED }));
     expect(promoted.status, promoted.text).toBe(200);
     expect(promoted.body.state).toBe("awaiting_approval");
+
+    // What's live carries, for Ship's step 1 (issue 951's staging check): once the promotion that took French in is live,
+    // French, Khmer and Spanish; with the branch's start live instead, French, merged on the Preview branch after it and
+    // not promoted, isn't carried.
+    expect((await candidate(r)).body.live_task_ids).toEqual([]);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE release SET state = 'served', script_name = label || '.' || id, script_release_id = id, approved_by = ?, approved_at = 6 WHERE id = ?", r.owner.id, promoted.body.id));
+    expect((await candidate(r)).body.live_task_ids).toEqual(["tsk_rb_french", "tsk_rb_khmer", "tsk_rb_spanish"]);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE release SET commit_sha = ? WHERE id = ?", KHMER, promoted.body.id));
+    expect((await candidate(r)).body.live_task_ids).toEqual(["tsk_rb_khmer", "tsk_rb_spanish"]);
   });
 
   it("says head_unknown, naming no candidate, while the room's newest move names no head", async () => {

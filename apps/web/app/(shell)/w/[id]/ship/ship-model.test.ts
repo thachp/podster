@@ -250,4 +250,14 @@ describe("step 1: work already in what customers have isn't listed as not live",
     expect(inLive({ ...task("x", "c", 10), mergeSha: null }, { commitSha: sha("d"), serving: compared(["c"]) })).toBe(false);
     expect(inLive(task("d", "d", 400), { commitSha: sha("d"), serving: null })).toBe(true);
   });
+
+  it("leaves out work the server says the live release carries, as a promotion to a separate Release branch does (issue 951's staging check)", () => {
+    // r2 is a promotion's merge commit p, which no task names and no preview serves; a, b and c were merged before it was
+    // promoted, and e after. Only the room's record knows which the promotion carried.
+    const live = { commitSha: sha("p"), serving: serving({ commit_sha: sha("e"), task_id: "e" }), carried: ["c", "b", "a"] };
+    expect(approvedWork([...tasks.slice(1), task("e", "e", 500)], live).map((t) => t.id)).toEqual(["e"]);
+    // Without it, every one of them is shown, never hidden on a guess.
+    expect(approvedWork([...tasks.slice(1), task("e", "e", 500)], { ...live, carried: undefined }).map((t) => t.id)).toEqual(["e", "c", "b", "a"]);
+    expect(inLive({ ...task("x", "c", 10), mergeSha: null }, live)).toBe(false);
+  });
 });

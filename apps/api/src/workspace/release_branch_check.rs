@@ -253,9 +253,9 @@ fn recorded_compare(sql: &SqlStorage, live: &str, candidate: &str) -> R<Option<L
 }
 
 /// `getReleaseCandidate`: the Release branch's head, as the room and GitHub know it, for a person in the room who isn't
-/// a guest. `{ branch, sha, preview_sha, task_id, task_ids_since_live, live_release_id, verified_at, state }`. `state` is `ready`,
-/// `unverified` (GitHub didn't answer, or the room's record names no head), `unexpected` or `would_discard_live`. Only
-/// tasks the caller may see are named.
+/// a guest. `{ branch, sha, preview_sha, task_id, task_ids_since_live, live_task_ids, live_release_id, verified_at, state }`.
+/// `state` is `ready`, `unverified` (GitHub didn't answer, or the room's record names no head), `unexpected` or
+/// `would_discard_live`. Only tasks the caller may see are named.
 pub(super) fn candidate_view(
     sql: &SqlStorage,
     who: &Participant,
@@ -347,6 +347,37 @@ pub(super) fn candidate_view(
             }
         }
     }
+    // The tasks what's live carries (issue 951's staging check), for Ship's "Approved, not live yet": the Preview branch's
+    // merges up to the one what's live came from, newest first, at most 50, each one the caller is shown. Every task
+    // merge is a Preview branch move, on one branch or two, and under the rulesets each is on top of the one before, so
+    // the move what's live came from holds every merge recorded before it. Only plain merges count: an `ambiguous` move,
+    // or a merge the record misses, is left out, so a reader shows it as not live yet rather than hide work customers
+    // don't have. Nothing live, or a live commit the record can't place, lists none.
+    let mut live_task_ids = Vec::new();
+    let live_from = match &live {
+        Some((_, commit)) => rows(
+            sql,
+            "SELECT max(seq) AS seq FROM release_branch_move WHERE branch_role = 'preview' AND kind <> 'ambiguous' AND sha = ?",
+            vec![super::release_promotion::source_of(sql, commit)?.as_str().into()],
+        )?
+        .first()
+        .and_then(|row| row["seq"].as_i64()),
+        None => None,
+    };
+    if let Some(upto) = live_from {
+        for row in rows(
+            sql,
+            "SELECT DISTINCT task_id FROM release_branch_move
+              WHERE branch_role = 'preview' AND kind = 'merge' AND seq <= ? AND task_id IS NOT NULL ORDER BY seq DESC LIMIT 50",
+            vec![upto.into()],
+        )? {
+            if let Some(task) = text(&row["task_id"]) {
+                if visible(&task)? {
+                    live_task_ids.push(task);
+                }
+            }
+        }
+    }
     // The head's own task, when the head is a merge the caller may see: what a request names.
     let head_task = match &head {
         Some(sha) => rows(
@@ -371,6 +402,7 @@ pub(super) fn candidate_view(
         "preview_sha": super::release_moves::preview_head(sql)?,
         "task_id": head_task,
         "task_ids_since_live": task_ids,
+        "live_task_ids": live_task_ids,
         "live_release_id": live_shown,
         "verified_at": verified_at,
         "state": state,

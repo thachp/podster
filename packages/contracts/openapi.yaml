@@ -1295,7 +1295,7 @@ paths:
     get:
       operationId: getReleaseCandidate
       tags: [queries]
-      summary: "The room's release candidate (issue 835, slice R3; docs/spec/RELEASE-BRANCHES.md 3.1 and 4.2): the head of the branch releases come from, as the room recorded it and as GitHub has it, for Ship's release card. `branch` is that branch's name (`releasing_branch`, else the repository's default branch), for a person only; `sha` the head the room recorded, null when its record names none; `task_id` the head's own task when the head is a merge the caller is shown, which is what `requestRelease` names; `task_ids_since_live` the tasks merged on the branch since the live release's commit, newest first, at most 50, only those whose change the caller is shown; `live_release_id` the live production release when the caller would be shown it in `listReleases`; `verified_at` when GitHub was last read for it, null when it couldn't be; and `state`: `ready` (GitHub's head is the room's, and it holds what is live), `unexpected` (GitHub's head is elsewhere, or the branch is gone, with no merge of the room's in flight), `would_discard_live` (its history doesn't hold the live release's commit) or `unverified` (GitHub couldn't be read, the read wasn't reserved, or the room's record names no head). GitHub is read with the release App's read-only token, reserved from the deployment's release read budget, at most once in 30 seconds a room while the room's head and live release stay the same. For a person in the room who isn't a guest, as `listReleases`: anyone else in the room gets `not_allowed` (403), and every agent too, before anything is read. A read: nothing is written in the room, though operators are told of an unexpected head. **Built in slice R3, behind the switch.** While release is switched off, this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)."
+      summary: "The room's release candidate (issue 835, slice R3; docs/spec/RELEASE-BRANCHES.md 3.1 and 4.2): the head of the branch releases come from, as the room recorded it and as GitHub has it, for Ship's release card. `branch` is that branch's name (`releasing_branch`, else the repository's default branch), for a person only; `sha` the head the room recorded, null when its record names none; `task_id` the head's own task when the head is a merge the caller is shown, which is what `requestRelease` names; `task_ids_since_live` the tasks merged on the branch since the live release's commit, newest first, at most 50, only those whose change the caller is shown; `live_task_ids` the tasks the live release carries, by the room's own record of the Preview branch's merges, newest first, at most 50, only those whose change the caller is shown; `live_release_id` the live production release when the caller would be shown it in `listReleases`; `verified_at` when GitHub was last read for it, null when it couldn't be; and `state`: `ready` (GitHub's head is the room's, and it holds what is live), `unexpected` (GitHub's head is elsewhere, or the branch is gone, with no merge of the room's in flight), `would_discard_live` (its history doesn't hold the live release's commit) or `unverified` (GitHub couldn't be read, the read wasn't reserved, or the room's record names no head). GitHub is read with the release App's read-only token, reserved from the deployment's release read budget, at most once in 30 seconds a room while the room's head and live release stay the same. For a person in the room who isn't a guest, as `listReleases`: anyone else in the room gets `not_allowed` (403), and every agent too, before anything is read. A read: nothing is written in the room, though operators are told of an unexpected head. **Built in slice R3, behind the switch.** While release is switched off, this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)."
       responses: { "200": { description: "The room's release candidate", content: { application/json: { schema: { $ref: "#/components/schemas/ReleaseCandidate" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/release-candidate/preview:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -2789,13 +2789,14 @@ components:
       type: object
       description: "The room's release candidate as `getReleaseCandidate` reads it: a branch name, commits, IDs, a time and a state. Never anything anyone wrote, and never a provider's message text."
       additionalProperties: false
-      required: [branch, sha, preview_sha, task_id, task_ids_since_live, live_release_id, verified_at, state]
+      required: [branch, sha, preview_sha, task_id, task_ids_since_live, live_task_ids, live_release_id, verified_at, state]
       properties:
         branch: { type: [string, "null"], maxLength: 255, description: "The branch releases come from. Null with no repository linked. Shown to people only." }
         sha: { type: [string, "null"], pattern: "^[0-9a-f]{40}$", description: "The branch's head as the room recorded it; null when its record names none." }
         preview_sha: { type: [string, "null"], pattern: "^[0-9a-f]{40}$", description: "Issue 835, slice R5: the Preview branch's head as the room recorded it, what `promoteRelease` names; null when its record names none. The same as `sha` while both branches are one, until a merge is recorded on it and not yet on a separate Release branch." }
         task_id: { type: [string, "null"], description: "The head's own task, when the head is a task's merge the caller is shown." }
         task_ids_since_live: { type: array, maxItems: 50, items: { type: string }, description: "Tasks merged on the branch since the live release's commit, newest first, each one the caller is shown." }
+        live_task_ids: { type: array, maxItems: 50, items: { type: string }, description: "Issue 951's staging check: the tasks the live release carries, newest first, at most 50, each one the caller is shown. The Preview branch's merges the room recorded up to the one the live release came from (through a promotion, with a separate Release branch). A merge whose order the record can't be sure of is left out, so a task missing here may still be live; empty with nothing live." }
         live_release_id: { type: [string, "null"], pattern: "^rel_[0-9a-f]{32}$" }
         verified_at: { type: [integer, "null"], description: "When GitHub was last read for this head; null when it couldn't be." }
         state: { type: string, enum: [ready, unverified, unexpected, would_discard_live] }
@@ -2845,7 +2846,7 @@ components:
       type: object
       description: "One of the room's production releases as `listReleases` lists it: IDs, a commit, codes and times, and nothing anyone wrote."
       additionalProperties: false
-      required: [id, number, task_id, commit_sha, state, served, requested_at, approved_at, finished_at, rollback_to, failure_code]
+      required: [id, number, task_id, commit_sha, state, served, requested_at, approved_at, served_at, finished_at, rollback_to, failure_code]
       properties:
         id: { type: string, pattern: "^rel_[0-9a-f]{32}$" }
         number: { type: [integer, "null"], minimum: 1, description: "Its place in the room's own order of production releases, 1 for the first; null unless the caller sees the whole room." }
@@ -2855,7 +2856,8 @@ components:
         served: { type: boolean, description: "Whether it is what the room's default host serves now, by `getTaskReleaseStatus`'s rule for one release." }
         requested_at: { type: integer }
         approved_at: { type: [integer, "null"] }
-        finished_at: { type: [integer, "null"] }
+        served_at: { type: [integer, "null"], description: "When Podster saw it served on the app's address, so when it went live; kept once it is replaced or taken off. Null for a release that never went live." }
+        finished_at: { type: [integer, "null"], description: "When it ended: replaced, taken off, failed or declined. Null while it is on its way, waiting or live." }
         rollback_to: { type: [string, "null"], pattern: "^rel_[0-9a-f]{32}$", description: "For a rollback, the earlier release it rolls back to; null for any other release." }
         failure_code: { type: [string, "null"], description: "A reason code while `failed`, and null in every other state. Never a provider's message text." }
     RoomApp:

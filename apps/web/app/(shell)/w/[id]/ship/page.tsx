@@ -109,9 +109,10 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         // The preview's custom hostname, whole (M8 step 10): the owner's and admins' only, while previews are on, as its
         // read answers them. Everyone else sees its name and status on the preview read.
         manages && (read.kind === "read" || read.kind === "failed") ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/preview-hostname`)) : null,
-        // The release candidate (issue 835, slice R3): where a release comes from, as the room and GitHub know it. Only
-        // where release is on; the server answers whoever may list releases and refuses a guest.
-        releaseAnswer.kind === "on" ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/release-candidate`)) : null,
+        // The release candidate (issue 835, slice R3): where a release comes from, as the room and GitHub know it, and what
+        // the live release carries, for step 1. Wherever release isn't off; the server answers whoever may list releases,
+        // a member included, and refuses a guest.
+        releaseAnswer.kind !== "off" ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/release-candidate`)) : null,
       ])
     : [null, null, null, null, null, null, null, null, null, null, null];
 
@@ -171,12 +172,17 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const now = nowRead ?? NOTHING;
   // What customers have: the room's live release, or else a checked task's served one, with the preview the server compared.
   const liveCommit = now.live?.release.commitSha ?? liveNow(shipTasks)?.release.commit_sha ?? null;
-  const live = liveCommit ? { commitSha: liveCommit, serving } : null;
+  // The tasks the live release carries, by the room's record (issue 951's staging check), only where the candidate read named
+  // the very release Ship shows live: a member can't read promotions, so this is how step 1 knows a promotion carried work.
+  const candidateRead = candidateOf(candidateAnswer);
+  const carried = candidateRead?.liveReleaseId && candidateRead.liveReleaseId === now.live?.release.id ? candidateRead.liveTasks : undefined;
+  const live = liveCommit ? { commitSha: liveCommit, serving, carried } : null;
   const taskPlan = guarded(id, "plan", () => releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived, env: envRead, live }), { kind: "unknown" });
   // A separate Release branch releases (issue 835, slice R5): a release is of its head, the candidate, never a task's merge.
   const plan: ReleasePlan = promoting ? guarded(id, "plan", () => candidatePlan(taskPlan, candidateHeads(candidateAnswer)?.sha ?? null, liveCommit, read), { kind: "unknown" }) : taskPlan;
   const mayGoBack = mayRelease && isPublic !== false && !archived;
-  const candidate = candidateOf(candidateAnswer);
+  // Where a release comes from, on step 3, as before: only for the owner and admins, whose configuration read answers.
+  const candidate = releaseAnswer.kind === "on" ? candidateRead : null;
   // The live release's name in History ("r12", as the demo says it), only where the server numbered it for this viewer.
   const liveRecord = candidate?.liveReleaseId && history && history.kind !== "failed" ? history.records.find((record) => record.id === candidate.liveReleaseId) : undefined;
   const liveName = liveRecord && liveRecord.number !== null ? `r${liveRecord.number}` : null;

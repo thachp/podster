@@ -133,7 +133,7 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant, url: &Url, stop: StopSee
     // Narrowed to the caller's own tasks when they don't see the whole room, and checked again row by row.
     let query = format!(
         "SELECT -r.seq AS position, r.id, r.task_id, r.commit_sha, r.state, r.script_name, r.requested_at, r.approved_at,
-                r.finished_at, r.failure_code,
+                r.served_at, r.finished_at, r.failure_code,
                 b.rollback_to, (SELECT task_id FROM release WHERE id = b.rollback_to) AS rollback_task,
                 (SELECT COUNT(*) FROM release p WHERE p.seq <= r.seq
                     AND p.id NOT IN (SELECT release_id FROM release_environment WHERE environment = 'preview')) AS number
@@ -186,6 +186,9 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant, url: &Url, stop: StopSee
                 "served": served,
                 "requested_at": int(&row["requested_at"]),
                 "approved_at": row["approved_at"].as_i64(),
+                // When Podster saw it served, its marker back on the app's address: when it went live. Kept after it is
+                // replaced or taken off, whose time is `finished_at`.
+                "served_at": row["served_at"].as_i64(),
                 "finished_at": row["finished_at"].as_i64(),
                 "rollback_to": rollback_to,
                 "failure_code": text(&row["failure_code"]).filter(|_| state == ReleaseState::Failed),

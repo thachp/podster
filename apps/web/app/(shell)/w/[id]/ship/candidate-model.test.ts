@@ -9,9 +9,11 @@ const wire = { branch: "main", sha: SHA, task_id: "tsk_k", task_ids_since_live: 
 
 describe("the release candidate read", () => {
   it("parses the contract's shape, and nothing else", () => {
-    expect(candidateOf({ ok: true, data: wire })).toEqual({ branch: "main", sha: SHA, taskId: "tsk_k", tasksSinceLive: ["tsk_k", "tsk_s"], liveReleaseId: LIVE, state: "ready" });
+    expect(candidateOf({ ok: true, data: wire })).toEqual({ branch: "main", sha: SHA, taskId: "tsk_k", tasksSinceLive: ["tsk_k", "tsk_s"], liveTasks: [], liveReleaseId: LIVE, state: "ready" });
+    // What the live release carries (issue 951's staging check); a server from before the field leaves it out, read as none.
+    expect(candidateOf({ ok: true, data: { ...wire, live_task_ids: ["tsk_p", "tsk_o"] } })?.liveTasks).toEqual(["tsk_p", "tsk_o"]);
     expect(candidateOf({ ok: true, data: { ...wire, sha: null, task_id: null, live_release_id: null, state: "unverified" } })).toMatchObject({ sha: null, taskId: null, liveReleaseId: null, state: "unverified" });
-    for (const odd of [{ ...wire, state: "stale" }, { ...wire, sha: "ABC" }, { ...wire, branch: "" }, { ...wire, task_ids_since_live: [1] }, [], null, "x"]) expect(candidateOf({ ok: true, data: odd })).toBeNull();
+    for (const odd of [{ ...wire, state: "stale" }, { ...wire, sha: "ABC" }, { ...wire, branch: "" }, { ...wire, task_ids_since_live: [1] }, { ...wire, live_task_ids: null }, { ...wire, live_task_ids: [2] }, [], null, "x"]) expect(candidateOf({ ok: true, data: odd })).toBeNull();
     expect(candidateOf({ ok: false })).toBeNull();
     expect(candidateOf(null)).toBeNull();
   });

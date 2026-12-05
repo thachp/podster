@@ -16,7 +16,7 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { CommitRef } from "./preview-section";
 import type { EnvPending } from "./env-model";
 import { includesLine, isNotPublished, notPublished, staleReason, type Candidate, type NotPublishedCode, type StaleReason } from "./candidate-model";
-import { canGoBack, HISTORY_WORDS, historyAt, historyTime, releaseName, type HistoryRead } from "./release-history";
+import { canGoBack, HISTORY_WORDS, historyAt, historyTime, leftAt, releaseName, type HistoryRead } from "./release-history";
 
 export const RELEASE_UNAVAILABLE_HERE = "Release isn't available on this Podster deployment, so nothing goes to customers from here.";
 export const PRIVATE_CANT_RELEASE = "Only a public workroom can release. This workroom is private, so nothing in it goes live, and Ship offers no release. Its owner can make it public on Brief.";
@@ -517,6 +517,7 @@ export function ReleaseHistory({ roomId, history, titles, mayGoBack, repository 
               const words = row.kind === "going" ? null : HISTORY_WORDS[row.kind];
               const name = names[row.release.id];
               const at = historyAt(row.release);
+              const left = leftAt(row);
               const title = row.release.taskId ? titles[row.release.taskId] : undefined;
               const back = row.release.rollbackTo ? names[row.release.rollbackTo] : null;
               return (
@@ -527,6 +528,12 @@ export function ReleaseHistory({ roomId, history, titles, mayGoBack, repository 
                   </span>
                   <span className="min-w-40 flex-1 break-words">
                     <time dateTime={new Date(at).toISOString()}>{historyTime(at)}</time>
+                    {left !== null ? (
+                      <span className="text-muted-foreground">
+                        {" "}
+                        · {row.kind === "replaced" ? "replaced" : "taken off"} <time dateTime={new Date(left).toISOString()}>{historyTime(left)}</time>
+                      </span>
+                    ) : null}
                     {title ? <span className="text-muted-foreground"> · {plainName(title)}</span> : null}
                     {row.release.rollbackTo ? <span className="text-muted-foreground"> · went back to {back ?? "an earlier release"}</span> : null}
                   </span>

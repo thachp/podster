@@ -410,6 +410,44 @@ describe("a promotion into the separate Release branch (issue 835, slice R5)", (
     expect(await liveTokens()).toBe(0);
   });
 
+  /** A promotion whose merge was called and whose job gave up reading it: `outcome_unknown`, nothing owed. Its ID. */
+  const strand = async (r: Room) => {
+    await fake("/agent-repo", { id: REPO_ID, refs: { main: NEWER, release: START }, merge: "lost", commitRead: 503 });
+    const asked = await promote(r);
+    expect(asked.status).toBe(200);
+    for (let pass = 0; pass < 12 && (await promotion(r)).owed; pass++) await jobPass(r);
+    expect(await promotion(r)).toMatchObject({ state: "outcome_unknown", called: 1, owed: 0 });
+    return asked.body.id as string;
+  };
+  const recheckOf = (r: Room, id: string) => switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.room}/release-promotions/${id}/recheck`, {}));
+
+  it("refuses a recheck while another promotion is on its way, reviving nothing (965 review)", async () => {
+    const r = await room();
+    const id = await strand(r);
+    // The stranded one isn't on its way, so another may be asked for; while it is pending, the stranded one stays as it is.
+    const other = await promote(r);
+    expect(other.status, other.text).toBe(200);
+    const refused = await recheckOf(r, id);
+    expect([refused.status, refused.code]).toEqual([409, "promotion_in_flight"]);
+    expect(await all(r.room, "SELECT state, j.next_at IS NULL AS idle FROM release_promotion p JOIN release_promotion_job j ON j.promotion_id = p.id WHERE p.id = ?", id)).toEqual([{ state: "outcome_unknown", idle: 1 }]);
+    expect(await all(r.room, "SELECT count(*) AS n FROM audit_event WHERE action = 'release_promotion.rechecked'")).toEqual([{ n: 0 }]);
+  });
+
+  it("ends a stranded promotion release_config_changed instead of reading it again when the configuration moved (965 review)", async () => {
+    const r = await room();
+    const id = await strand(r);
+    await fake("/agent-repo", { id: REPO_ID, commitRead: 200 });
+    await inRoom(r.room, (sql) => sql.exec("UPDATE release_config SET version = version + 1"));
+    const reads = (await mergeCalls()).calls.length;
+    const ended = await recheckOf(r, id);
+    expect([ended.status, ended.body.state, ended.body.reason]).toEqual([200, "failed", "release_config_changed"]);
+    expect(await promotion(r)).toMatchObject({ state: "failed", reason: "release_config_changed", owed: 0 });
+    await jobPass(r);
+    expect((await mergeCalls()).calls.length).toBe(reads);
+    expect((await releaseMoves(r)).at(-1)).toEqual({ sha: START, kind: "start", promoted: 0 });
+    expect((await events(r)).map((e: any) => [e.type, e.reason])).toEqual([["release_promotion.requested", null], ["release_promotion.failed", "release_config_changed"]]);
+  });
+
   it("waits while GitHub can't answer, and ends promotion_unavailable after the last pass, calling nothing", async () => {
     const r = await room();
     await fake("/agent-repo", { id: REPO_ID, refs: { main: NEWER, release: START }, refRead: 503 });

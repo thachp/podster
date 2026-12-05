@@ -376,8 +376,10 @@ pub(super) fn handle(
 /// called on GitHub again, and only a read that shows the merge commit as the Release branch's head, with the recorded
 /// head and `expected_sha` as its parents, records it merged ([`decide_landed`]); a definite answer otherwise ends it
 /// `failed`, and a read that settles nothing leaves it `outcome_unknown`, given up again. So it fails closed as before.
-/// The body is `{}`. Refusals: who as [`handle`], then `not_found` for a promotion the room hasn't, and
-/// `promotion_not_unknown` (409) for one that isn't `outcome_unknown` with its reads given up. Ship off doesn't refuse
+/// The body is `{}`. Refusals: who as [`handle`], then `not_found` for a promotion the room hasn't,
+/// `promotion_not_unknown` (409) for one that isn't `outcome_unknown` with its reads given up, and
+/// `promotion_in_flight` (409) while another promotion is on its way. One asked for under an earlier configuration
+/// version is ended `release_config_changed` instead of being read again. Ship off doesn't refuse
 /// it: it publishes nothing and changes nothing customers get, it only records what GitHub already shows. Writes the
 /// job's next read and an audit entry, by the caller; no event.
 pub(super) fn recheck(
@@ -396,9 +398,9 @@ pub(super) fn recheck(
     let holds = caller_holds(sql, reads, &caller.id)?;
     let room = on_room(sql, reads)?;
     authorize_promotion(caller, holds, &room).map_err(super::release_config::denial)?;
-    if job(sql, id)?.is_none() {
+    let Some(stuck) = job(sql, id)? else {
         return Err(ApiError::not_found());
-    }
+    };
     // Only one the job gave up on: called, never settled, and no read left owed. One still being read is the job's.
     let stranded = !rows(
         sql,
@@ -411,6 +413,23 @@ pub(super) fn recheck(
     if !stranded {
         // error-codes: promotion_not_unknown
         return Err(ApiError::api(409, "promotion_not_unknown"));
+    }
+    // One promotion on its way at a time (the 965 review): another one pending, or still being read, refuses this. The
+    // stranded one isn't on its way itself, since no read of it is owed.
+    if in_flight(sql)? {
+        return Err(refused(
+            podster_core::release_promotion::PromotionRefusal::InFlight,
+        ));
+    }
+    // The configuration moved since it was asked for (the 965 review): the Release branch may be another, so the read
+    // would be against the wrong branch. It ends `release_config_changed`, as the job's own rows check ends a pending one,
+    // and the room's candidate stays where it was. Answered as it now is.
+    let version = rows(sql, "SELECT version FROM release_config", vec![])?
+        .first()
+        .map_or(-1, |row| int(&row["version"]));
+    if version != stuck.config_version {
+        fail(sql, id, PromotionFailure::ConfigChanged, now)?;
+        return one(sql, id);
     }
     // One read: the job's pass counts it, reads at one short of the cap, and gives up again if it settles nothing.
     exec(

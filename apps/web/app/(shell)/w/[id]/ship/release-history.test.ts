@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canGoBack, failedStep, historyAt, leftAt, historyRead, historyTime, liveHeading, parseReleaseList, releaseFailureWords, releaseHistory, releaseNow, stepAt, stillLive, taskHistory, type ReleaseRecord } from "./release-history";
+import { canGoBack, failedStep, historyAt, historyRead, historyTime, liveHeading, parseReleaseList, releaseFailureWords, releaseHistory, releaseNow, stepAt, stillLive, taskHistory, type ReleaseRecord } from "./release-history";
 import { shipTaskOf, type ShipTask } from "./ship-model";
 
 // `listReleases` (2026-11-29), read for shape, and History's rows from it.
@@ -58,10 +58,9 @@ describe("releaseHistory", () => {
     // Issue 951's staging check: a release that went live is timed by that, never by when it was asked for or replaced.
     const [live, replaced, off] = releaseHistory(records(wire(3, "served", true, { approved_at: 20, served_at: 25 }), wire(2, "replaced", false, { approved_at: 10, served_at: 12, finished_at: 25 }), wire(1, "unpublished", false, { served_at: 5, finished_at: 8 })));
     expect([historyAt(live.release), historyAt(replaced.release), historyAt(off.release)]).toEqual([25, 12, 5]);
-    expect([leftAt(live), leftAt(replaced), leftAt(off)]).toEqual([null, 25, 8]);
-    // A server from before `served_at`: the end is the row's own time, and isn't said twice.
+    // A server from before `served_at`: the end is the row's own time.
     const [old] = releaseHistory(records(wire(1, "replaced", false, { finished_at: 8 })));
-    expect([historyAt(old.release), leftAt(old)]).toEqual([8, null]);
+    expect(historyAt(old.release)).toBe(8);
     expect(historyTime(Date.UTC(2026, 0, 3, 9, 5))).toBe("Jan 3, 9:05 AM UTC");
   });
 });

@@ -412,13 +412,14 @@ describe("a member in a room with a separate Release branch (issue 951's staging
     expect(approved()).toHaveLength(3);
   });
 
-  it("times each History row by when it went live, and a replaced one by when it was replaced too", async () => {
+  it("times each History row by when it went live, as the demo's rows do", async () => {
     member({ live_task_ids: ["tsk_b", "tsk_a"] });
     await show();
     const [live, replaced] = within(screen.getByRole("list", { name: "Release history" })).getAllByRole("listitem");
     expect(live.textContent).toMatch(/^r2ddddddd.*Dec 5, 6:31 AM UTC.*Live$/);
     expect(live).not.toHaveTextContent("5:36 AM");
-    expect(replaced.textContent).toMatch(/^r1aaaaaaa.*Dec 5, 5:04 AM UTC · replaced Dec 5, 6:31 AM UTC.*Replaced by a later release/);
+    expect(replaced.textContent).toMatch(/^r1aaaaaaa.*Dec 5, 5:04 AM UTC.*Replaced by a later release/);
+    expect(replaced).not.toHaveTextContent("6:31 AM");
     expect(screen.getByRole("region", { name: "Release 2 is live" })).toHaveTextContent("since Dec 5, 6:31 AM UTC");
   });
 });

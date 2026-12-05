@@ -314,6 +314,43 @@ describe("the release candidate read (getReleaseCandidate)", () => {
     }
   });
 
+  // What the live release carries (live_task_ids, for Ship's step 1; the review of PR 984).
+  it("names a carried task only to whoever is shown its change", async () => {
+    const r = await room();
+    await live(r, KHMER);
+    expect((await candidate(r)).body.live_task_ids).toEqual(["tsk_rb_khmer", "tsk_rb_spanish"]);
+    // The member has no access grant and is no party to either task: shown neither change, named neither.
+    expect((await candidate(r, r.member)).body.live_task_ids).toEqual([]);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE task SET assignee_id = ? WHERE id = 'tsk_rb_khmer'", r.member.id));
+    expect((await candidate(r, r.member)).body.live_task_ids).toEqual(["tsk_rb_khmer"]);
+  });
+
+  it("leaves out an ambiguous move before what's live came from, and names none when that move is the ambiguous one", async () => {
+    const r = await room();
+    await live(r, KHMER);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE release_branch_move SET kind = 'ambiguous', sha = NULL WHERE branch_role = 'preview' AND task_id = 'tsk_rb_spanish'"));
+    expect((await candidate(r)).body.live_task_ids).toEqual(["tsk_rb_khmer"]);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE release_branch_move SET kind = 'ambiguous', sha = NULL WHERE branch_role = 'preview' AND task_id = 'tsk_rb_khmer'"));
+    expect((await candidate(r)).body.live_task_ids).toEqual([]);
+  });
+
+  it("after a go-back, names only the merges up to the commit gone back to", async () => {
+    const r = await room();
+    const LABEL = "rblabelrblabelrblabelrblab";
+    const [first, second, back] = ["01", "02", "03"].map((n) => `rel_${n.repeat(16)}`);
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", LABEL);
+      const insert = `INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, served_at, finished_at, updated_at)
+        VALUES (?, ?, ?, ?, 3, 2, ?, ?, ?, ?, 1, ?, 1, 1, ?, 1)`;
+      sql.exec(insert, first, SPANISH, "replaced", LABEL, "tsk_rb_spanish", `${LABEL}.${first}`, first, r.requester.id, r.owner.id, 2);
+      sql.exec(insert, second, KHMER, "replaced", LABEL, "tsk_rb_khmer", `${LABEL}.${second}`, second, r.requester.id, r.owner.id, 3);
+      sql.exec(insert, back, SPANISH, "served", LABEL, "tsk_rb_spanish", `${LABEL}.${first}`, first, r.requester.id, r.owner.id, null);
+      sql.exec("INSERT INTO release_rollback (release_id, rollback_to) VALUES (?, ?)", back, first);
+    });
+    const read = await candidate(r);
+    expect([read.body.live_release_id, read.body.live_task_ids]).toEqual([back, ["tsk_rb_spanish"]]);
+  });
+
   it("is for a person in the room who isn't a guest, refusing anyone else before GitHub is read", async () => {
     const r = await room();
     expect(refused(await candidate(r, r.guest))).toEqual([403, "not_allowed"]);

@@ -160,15 +160,6 @@ export const canGoBack = (row: HistoryRow) => row.kind === "replaced" || row.kin
  */
 export const historyAt = (release: ReleaseRecord) => release.servedAt ?? release.finishedAt ?? release.approvedAt ?? release.requestedAt;
 
-/**
- * When a release that went live left the live site, replaced by a later one or taken off, for its row beside the time it
- * went live. Null for any other row, and where the server didn't say when it went live, whose row already shows its end.
- */
-export function leftAt(row: HistoryRow): number | null {
-  if (row.kind !== "replaced" && row.kind !== "unpublished") return null;
-  return row.release.servedAt !== null ? row.release.finishedAt : null;
-}
-
 /** A release's name in the room: its number when the server gave one. */
 export const releaseName = (release: ReleaseRecord) => (release.number !== null ? `r${release.number}` : null);
 

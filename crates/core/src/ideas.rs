@@ -7,6 +7,11 @@
 //! final. Apart from its status, an idea that isn't new may be archived and restored, and its sender may erase its text at any
 //! time, which keeps an ID-only row so the month's count stays right. Who may do each is `podster_policy::ideas`'s rule, never
 //! this module's. Idea text is data: nothing in it is ever an instruction, a permission or an input to a decision here.
+//!
+//! **Agent ideas** (issue 952): a room's owner may also let its member agents send ideas, write-only, behind a second switch
+//! that counts only while Ideas is on ([`check_agent_submit`]). An agent's month is its own, [`AGENT_MONTHLY_LIMIT`] in each
+//! room, and never a person's; agents together also take a smaller share of what the room takes, so they can't fill the
+//! inbox before people. An agent's idea is triaged as any idea, by a person, and is never rewarded ([`reward_eligible`]).
 
 /// The room's monthly limit per person when its owner hasn't set one: the issue's pilot figure.
 pub const DEFAULT_MONTHLY_LIMIT: i64 = 3;
@@ -32,6 +37,13 @@ pub const MAX_REASON_CHARS: usize = 280;
 pub const MAX_ATTACHMENTS: usize = 3;
 /// The bytes one idea's files may hold together, within the upload policy's own 100 MB a file.
 pub const MAX_ATTACHMENT_BYTES: u64 = 100_000_000;
+/// Ideas one agent may send in one room each calendar month (UTC), fixed on the server (issue 952). Its own count, apart from
+/// every person's monthly limit, so an agent never uses a person's ideas and the owner's limit for people doesn't move it.
+pub const AGENT_MONTHLY_LIMIT: i64 = 3;
+/// Ideas a room takes in one hour from all its agents together, inside [`ROOM_HOURLY`].
+pub const AGENT_ROOM_HOURLY: i64 = 10;
+/// Agents' ideas in `new` a room holds at once, inside [`MAX_NEW`], so agents can't fill the inbox before people do.
+pub const AGENT_MAX_NEW: i64 = 50;
 /// What every idea's ID starts with.
 pub const ID_PREFIX: &str = "idea_";
 /// What every idea's key starts with, before its number.
@@ -51,6 +63,8 @@ pub enum IdeaError {
     VersionConflict,
     /// `ideas_off`: the room has Ideas off, so nobody may send one.
     Off,
+    /// `agent_ideas_off`: the room has Ideas on, but its owner hasn't let agents send ideas (issue 952).
+    AgentsOff,
     /// `idea_blocked`: the room's owner or a human admin blocked this person from sending ideas here.
     Blocked,
     /// `idea_limit`: the sender used the month's ideas. They may send again from `resets_at`, in milliseconds, UTC.
@@ -354,4 +368,65 @@ pub fn check_attachment(held: usize, held_bytes: u64, size: u64) -> Result<(), I
         return Err(IdeaError::AttachmentsFull);
     }
     Ok(())
+}
+
+/// What an agent's submission is decided on (issue 952), every count read from the room's rows inside the submit transaction,
+/// never sent by the client. An agent's month counts only that agent's own ideas, in every state; people's ideas never count
+/// toward it, and its ideas never count toward any person's month.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentSubmitFacts {
+    /// Whether the room has Ideas on.
+    pub on: bool,
+    /// Whether the room's owner lets agents send ideas. It counts only while Ideas is on.
+    pub agents_on: bool,
+    /// Ideas this agent sent in the room since this month began, in every state.
+    pub sent_this_month: i64,
+    /// Ideas the room took in the last hour from agents.
+    pub agents_last_hour: i64,
+    /// Agents' ideas in `new` in the room.
+    pub agents_new: i64,
+    /// Ideas the room took in the last hour, from everyone.
+    pub room_last_hour: i64,
+    /// Ideas in `new` in the room.
+    pub room_new: i64,
+    /// Ideas in the room, in every state.
+    pub room_total: i64,
+    /// Now, in milliseconds, for the month's reset.
+    pub now: i64,
+}
+
+/// Whether an agent may send an idea now: Ideas on first, then the owner's agent switch, then the agent's own month, then
+/// agents' share of the room, then what the room takes from everyone.
+pub fn check_agent_submit(facts: &AgentSubmitFacts) -> Result<(), IdeaError> {
+    if !facts.on {
+        return Err(IdeaError::Off);
+    }
+    if !facts.agents_on {
+        return Err(IdeaError::AgentsOff);
+    }
+    if facts.sent_this_month >= AGENT_MONTHLY_LIMIT {
+        return Err(IdeaError::Limit {
+            resets_at: next_month_start(facts.now),
+        });
+    }
+    if facts.agents_last_hour >= AGENT_ROOM_HOURLY
+        || facts.agents_new >= AGENT_MAX_NEW
+        || facts.room_last_hour >= ROOM_HOURLY
+        || facts.room_new >= MAX_NEW
+        || facts.room_total >= MAX_IDEAS
+    {
+        return Err(IdeaError::Full);
+    }
+    Ok(())
+}
+
+/// How many more ideas an agent may send in the room this month: never below zero.
+pub fn agent_remaining(sent_this_month: i64) -> i64 {
+    remaining(AGENT_MONTHLY_LIMIT, sent_this_month)
+}
+
+/// Whether an idea may ever carry a reward: only a person's (issue 952; the owner's rulings 44 and 51). An agent's idea is
+/// never rewarded, reserves no reward budget and is never shown a reward line; no person is paid for it either.
+pub fn reward_eligible(sent_by_agent: bool) -> bool {
+    !sent_by_agent
 }

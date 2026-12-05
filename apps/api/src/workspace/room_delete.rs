@@ -155,6 +155,7 @@ const ERASED: &[&str] = &[
     "idea",
     "idea_block",
     "idea_settings",
+    "idea_agent_settings",
     "task",
 ];
 

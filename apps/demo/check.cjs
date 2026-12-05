@@ -615,6 +615,18 @@ console.log('AUTH-OK');
   c = page('agent'); want('agent', c, 'What Coding Agent gets from Ideas'); none('agent', c, 'IDEA-0', 'Rosa Kim', 'data-act="idea-new"');
   S.ideas.sel = 'IDEA-0004'; S.modal = 'idea'; __t.render(); if (sheet()) throw new Error('ideas: agent opens an idea'); S.modal = null;
 
+  // Agent ideas (issue 952): Elena's switch, off by default and owner-only; on, Coding Agent sends one through MCP, labelled an
+  // agent's and decided on by a person; it can't be blocked here, isn't told the outcome, and reads nothing back.
+  location.hash = '#settings'; __t.fromHash(); want('agent switch off', html, 'aria-label="Allow agent ideas" aria-checked="false" data-act="ideas-agents-toggle"'); noMoney('agent switch', content());
+  S.as = 'marco'; __t.render(); want('agent switch member', html, 'title="Only Elena can do this" data-act="ideas-agents-toggle"'); S.as = 'elena';
+  location.hash = '#settings'; __t.fromHash(); click({ act: 'ideas-agents-toggle' }); want('agent switch on', html, 'aria-label="Allow agent ideas" aria-checked="true"', '3 each a month'); noMoney('agent switch on', content());
+  c = page('elena'); want('agent idea row', c, 'IDEA-0007', 'Coding Agent · agent, through MCP');
+  sh = open('IDEA-0007'); want('agent idea sheet', sh, 'an idea from Coding Agent, an agent', 'can\'t be blocked here', 'href="#agent">Coding Agent'); none('agent idea sheet', sh, 'data-v="block"', 'Block Coding');
+  click({ act: 'idea-act', v: 'accept' }); want('agent accept', sheet(), 'Coding Agent isn\'t told'); noMoney('agent accept', sheet()); click({ act: 'idea-act', v: '' }); S.modal = null;
+  c = page('agent'); want('agent on', c, 'submit_idea', 'One way to send, nothing to read'); none('agent on', c, 'IDEA-0', 'Warn before two orders');
+  location.hash = '#settings'; __t.fromHash(); click({ act: 'ideas-agents-toggle' }); want('agent switch off again', html, 'aria-label="Allow agent ideas" aria-checked="false"');
+  c = page('elena'); want('agent idea stays', c, 'IDEA-0007');
+
   // Recognition: the profile says an idea was accepted, never what it said.
   page('elena'); click({ act: 'idea-person', p: 'rosa' }); location.hash = '#person'; __t.fromHash(); c = content(); noMoney('profile', c);
   if ((c.match(/Idea accepted in Customer order tracker/g) || []).length !== 2) throw new Error('ideas: profile recognition'); none('profile', c, 'Search orders by customer name', 'Text the customer');
@@ -626,6 +638,6 @@ console.log('AUTH-OK');
 
   // Reset.
   S.tasks = S.tasks.filter((t) => !t.fromIdea || t.id <= 22); S.tasks.forEach((t) => { delete t.fromIdea; });
-  S.ideas = { on: false, ever: false, limit: 3, as: 'elena', tab: 'inbox', f: 'new', list: [], blocked: [], sel: null, act: null, acc: null, rej: '', dup: '', ask: null, race: null, form: null }; S.as = 'elena'; S.modal = null; S.trouble.ideaRace = false;
+  S.ideas = { on: false, ever: false, agents: false, agentsEver: false, limit: 3, as: 'elena', tab: 'inbox', f: 'new', list: [], blocked: [], sel: null, act: null, acc: null, rej: '', dup: '', ask: null, race: null, form: null }; S.as = 'elena'; S.modal = null; S.trouble.ideaRace = false;
   console.log('IDEAS-OK'); }
 process.exit(0);

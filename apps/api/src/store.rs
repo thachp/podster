@@ -1519,6 +1519,17 @@ CREATE TABLE IF NOT EXISTS task_payment_refund_earlier (payment_id TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS task_payment_refund_earlier_id ON task_payment_refund_earlier (refund_id) WHERE refund_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS task_payment_acceptance (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
   accepted_at INTEGER NOT NULL CHECK (typeof(accepted_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 100 (issue 952; IDEAS.md section 3.1): the room owner's "Allow agent ideas" switch, one row once the owner changed it,
+// beside step 93's `idea_settings`: whether member agents may send ideas, with who changed it and when, an ID and a time. A
+// room with no row has it off, so no room needs a backfill. It counts only while Ideas itself is on. An agent's idea is an
+// ordinary `idea` row whose `submitter_id` is the agent's ID, so nothing else changes. A new table, so the step runs again
+// safely; the room's erasure empties it. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS idea_agent_settings (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

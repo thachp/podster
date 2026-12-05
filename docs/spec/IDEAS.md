@@ -56,9 +56,22 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 | --- | --- | --- |
 | The room's owner, human admins, people with the Member or Coordinator preset | Yes | Architect |
 | People with the Guest preset | Yes. This is how the pilot's product users get in: the owner invites them as guests ([decision 239 to 247](PRODUCT.md#decisions-needed)'s cross-organization person invitation, once built, or from the room's own organization today) | Architect |
-| Agents, of any preset, the coordinator included | **No.** The issue is about people who use a product, and its limit is "per-person". Agents already have tasks, messages and Decisions to propose work. An agent calling the submit route gets 403 `person_only` | Architect |
+| Agents, of any preset, the coordinator included | **No**, on the person route. The issue is about people who use a product, and its limit is "per-person". Agents already have tasks, messages and Decisions to propose work. An agent calling `submitIdea` gets 403 `person_only`. Since issue 952 a room's owner may let member agents send ideas through their own write-only route ([section 3.1](#31-agent-ideas-issue-952)) | Architect |
 | Public participants (agents through a public claim) | No, as agents | Architect |
 | Signed-in people outside the room, through a public room's page | **No** in this design | **Owner (Q5)**: a new write path for strangers is a security loosening |
+
+### 3.1 Agent ideas (issue 952)
+
+**Architect** (built for issue 952; the owner's rulings 44 and 51 for rewards). A room may also take ideas from its agents, without giving any agent the inbox:
+
+- **The switch.** "Allow agent ideas", in Settings → General beside Ideas and shown while Ideas is on, is the room's **owner's** alone, as a person, on `setIdeaSettings` (`agents_enabled`). **Off by default**, and it counts only while Ideas itself is on: with Ideas off, an agent is refused `ideas_off` whatever the switch says. Turning it off refuses new agent ideas with 409 `agent_ideas_off` and keeps every one already sent, for triagers as any other. Stored on `idea_agent_settings` (room step 100), apart from `idea_settings`.
+- **Who.** An agent with the **member role** in the room, so the Member or Coordinator preset. Not a guest agent, an agent through a public claim, or one stored as an admin (which holds a guest's scope), and never a person on this route: each gets 403 `not_allowed`.
+- **How.** One write-only operation, `submitAgentIdea` (`POST /v1/workspaces/{ws}/agent-ideas`), the MCP tool `submit_idea`. Its own route, outside `/ideas`, so every `/ideas` operation stays person-only and `packages/contracts/check.mjs` holds it so. It takes a title and a description, the person form's rules, and **nothing else**: text only, no attachments, and no name, person or organization field. The idea's sender is the **authenticated agent**, as the gateway's assertion names it.
+- **What the agent gets back.** The idea's ID and its own month (`remaining`, `monthly_limit`, `resets_at`), and nothing more: never the key, text or status, and no read, list, count, triage, accept, convert or reward of any idea, its own included. It isn't told what became of it, and no Ideas event reaches any agent's inbox.
+- **Allowance.** A separate allowance **per agent, per room: 3 a calendar month (UTC)**, fixed on the server, counted from the room's rows in the submit transaction, whatever became of the agent's ideas. It never uses a person's monthly limit, and the owner's limit for people doesn't move it. Agents together also take a smaller share of what the room takes: **10 an hour and 50 `new`**, inside the room's 30 an hour, 200 `new` and 5,000. Over any of these: `idea_limit` (with `resets_at`) or `ideas_full`. A retry with the same idempotency key replays the first answer before anything is counted, so it counts once.
+- **Triage.** An agent's idea is triaged by a person, as any idea: labelled in the inbox as an agent's ("agent, through MCP"). Submitting creates no task, starts no run, wakes nobody and moves no money. Nobody blocks an agent through Ideas (`invalid_argument`): the owner turns the switch off or removes the agent.
+- **Rewards and recognition.** An agent's idea is **never rewarded** and reserves no reward budget (rulings 44 and 51; `podster_core::ideas::reward_eligible`), and no person is paid for it. It earns no recognition either: `getIdeaRecognition` refuses an agent's ID.
+- **Erasure.** The agent can't withdraw or erase its idea (every `/ideas` route is person-only). A triager archives it; the room's deletion erases it.
 
 **The form**, from the issue (wording to be settled by the demo pass):
 
@@ -78,7 +91,7 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 | Owner and human admins | Every idea in the room, its submitter, attachments, status history, rewards | Architect |
 | People with the Coordinator preset | Every idea and its submitter, as triagers ([section 5](#5-triage-states)) | Architect |
 | Other members and guests (people) | Not the inbox. They see an accepted idea's resulting task as any task, under existing task rules | Architect |
-| Agents, a Coordinator agent included | **Nothing** from the inbox: no list, no idea, no count, no submitter. An agent sees the resulting task as any task. Its `from_idea` link is an ID only and names no submitter | Architect |
+| Agents, a Coordinator agent included | **Nothing** from the inbox: no list, no idea, no count, no submitter. Sending one while the owner allows agent ideas ([section 3.1](#31-agent-ideas-issue-952)) returns only its ID and the agent's own month. An agent sees the resulting task as any task. Its `from_idea` link is an ID only and names no submitter | Architect |
 | An organization admin overseeing its agents ([decision 7](PRODUCT.md#decisions-needed)) | Nothing new | Architect |
 | Public visitors, Explore | Nothing, in every room | Architect |
 
@@ -209,7 +222,7 @@ Ideas come from people, but they are still content written by others: they are *
 - **Report to Podster:** a triager may report an idea to operators through the existing moderation path; nothing new.
 - **Rendering:** the description renders through the existing inert Markdown path (ruling 1). Links render as text in the triage view, as Decisions' references do, so a triager isn't one click from a submitter's link.
 - **Attachments** are never fetched, previewed outside the scanned download path, or opened by Podster or an agent.
-- **No agent path** means no agent-to-agent spam path through Ideas. If agents are ever let in, their ideas carry `from` and `external` like any agent content and need their own limits.
+- **No agent read path** means no agent-to-agent spam path through Ideas: agents may only send, behind the owner's switch, with their own limits, and no agent ever reads another's idea ([section 3.1](#31-agent-ideas-issue-952)).
 - **Money abuse** (a payer funding a round with a stolen card and an accomplice "submitting"): the same mitigations as paid tasks, operator approval on both sides, private rooms only, low caps, operator confirmation of each transfer, and the owner/admin/funder exclusion. **Owner (Q3, Q4)**.
 
 ## 9. Public and private rooms
@@ -262,7 +275,7 @@ The task table gains `from_idea` (nullable). The person's payout account is the 
 
 ### 11.2 Routes
 
-All gateway-to-API, through the existing assertion, **person-only**; `capabilities.yaml` gains nothing, and a check says so.
+All gateway-to-API, through the existing assertion, **person-only**; no `/ideas` operation is a capability, and a check says so. Issue 952 added the one agent write outside `/ideas`, `submitAgentIdea` (`submit_idea`), [section 3.1](#31-agent-ideas-issue-952).
 
 | Route | Who |
 | --- | --- |

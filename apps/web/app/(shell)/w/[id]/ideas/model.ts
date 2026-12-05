@@ -16,6 +16,8 @@ export type IdeaSummary = {
   title: string | null;
   status: IdeaStatus;
   submitter_id: string;
+  /** Whether a person or, through MCP, a member agent sent it (issue 952). From the server's authenticated sender. */
+  submitter_kind?: "person" | "agent";
   version: number;
   created_at: number;
   updated_at: number;
@@ -48,6 +50,10 @@ export type IdeaBlock = { person_id: string; blocked_by: string; blocked_at: num
 
 export type IdeaSettings = {
   enabled: boolean;
+  /** "Allow agent ideas" (issue 952): off by default, and counted only while `enabled`. */
+  agents_enabled?: boolean;
+  /** Ideas each member agent may send here a month, fixed by the server. */
+  agent_monthly_limit?: number;
   monthly_limit: number;
   sent_this_month: number;
   remaining: number;
@@ -197,6 +203,12 @@ export function formProblems(draft: { title: string; description: string }): { t
   else if (bytes > DESCRIPTION_MAX_BYTES) problems.description = "That's too long. Keep it under 8 KB.";
   return problems;
 }
+
+/** Whether an idea came from an agent, as the server says (issue 952). Display only. */
+export const fromAgent = (idea: Pick<IdeaSummary, "submitter_kind">) => idea.submitter_kind === "agent";
+
+/** How the inbox names an agent's idea's sender's role, the demo's "agent, through MCP". */
+export const AGENT_SENDER = "agent, through MCP";
 
 /** A person's role in the room, as the demo's rows name a sender: owner, or their member role. Display only. */
 export function roleIn(room: Pick<Workroom, "owner" | "members">, person: string): string {

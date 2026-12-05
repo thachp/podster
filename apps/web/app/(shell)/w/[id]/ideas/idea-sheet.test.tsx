@@ -34,6 +34,36 @@ const context = (over: Over = {}, extra: Partial<IdeaSheetContext> = {}): IdeaSh
 });
 const sheet = (over: Over = {}, extra: Partial<IdeaSheetContext> = {}) => render(<IdeaSheet context={context(over, extra)} closeHref="/w/ws_1/ideas" />);
 
+describe("an agent's idea (issue 952), for someone who triages it", () => {
+  const agentIdea = { submitter_id: "agt_coder", submitter_kind: "agent" as const };
+  const names = { agt_coder: "Coding Agent" };
+
+  it("names the agent as one, links no person profile, and offers no Block", async () => {
+    sheet(agentIdea, { names, senderRole: "member", canBlock: false });
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Needs you · an idea from Coding Agent, an agent/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("link", { name: "Coding Agent" })).toBeNull();
+    expect(within(dialog).getByText(/agent, through MCP/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/What Coding Agent wrote/)).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Block/ })).toBeNull();
+    expect(within(dialog).getByText(/Coding Agent is an agent, so it can't be blocked here/)).toBeInTheDocument();
+  });
+
+  it("says the agent isn't told and is given nothing when a person accepts it", async () => {
+    sheet(agentIdea, { names, canBlock: false });
+    await userEvent.click(await screen.findByRole("button", { name: "Accept…" }));
+    expect(screen.getByText("Accepting is final. Coding Agent isn't told, and nothing is given for an agent's idea.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Accept and create the task" }));
+    expect(await screen.findByText("Accepted. The task is on the Board, unassigned. Coding Agent isn't told.")).toBeInTheDocument();
+  });
+
+  it("tells the triager a reject reason is never shown to the agent", async () => {
+    sheet(agentIdea, { names, canBlock: false });
+    await userEvent.click(await screen.findByRole("button", { name: "Reject…" }));
+    expect(screen.getByText(/for the people who triage; Coding Agent never sees it/)).toBeInTheDocument();
+  });
+});
+
 describe("an idea, for someone who triages it", () => {
   it("shows the sender's text inert, with links as text, and says so", async () => {
     sheet();

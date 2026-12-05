@@ -16,7 +16,7 @@ import { FIELD } from "../team/field";
 import { CommandNotice, useCommands, type Outcome } from "../team/commands";
 import { explainIdea, IdeaForm } from "./idea-form";
 import { IdeaStatusChip } from "./idea-bits";
-import { acceptPrefill, dateOf, DECIDED_FIRST, historyLine, LINKS_AS_TEXT, REASON_MAX, TITLE_MAX, type Idea } from "./model";
+import { acceptPrefill, AGENT_SENDER, dateOf, DECIDED_FIRST, fromAgent, historyLine, LINKS_AS_TEXT, REASON_MAX, TITLE_MAX, type Idea } from "./model";
 
 export type Choice = { id: string; key: string | null; title: string };
 
@@ -47,6 +47,8 @@ const SELECT = "h-9 w-full min-w-0 rounded-md border border-input bg-transparent
 
 const taskName = (task: { key: string | null; id: string; title: string }) => `${task.key ?? task.id} · ${plainLine(task.title)}`;
 const firstName = (name: string) => (name === "You" ? "You" : name.split(" ")[0] || name);
+/** What the sheet tells a triager about the sender being told (issue 952): an agent is never told what became of its idea. */
+const toldOf = (idea: Pick<Idea, "submitter_kind">, first: string) => (fromAgent(idea) ? `${first} isn't told.` : `${first} is told.`);
 
 function Section({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -112,8 +114,10 @@ function IdeaBody({ context, titleRef }: { context: IdeaSheetContext; titleRef: 
   const [pending, setPending] = useState(false);
   const own = idea.submitter_id === me;
   const deciding = triager && !own;
-  const senderName = names[idea.submitter_id] ?? "A person in this workroom";
-  const first = own ? "You" : firstName(senderName);
+  const agent = fromAgent(idea);
+  const senderName = names[idea.submitter_id] ?? (agent ? "An agent in this workroom" : "A person in this workroom");
+  // An agent goes by its whole name, as the demo's "Coding Agent".
+  const first = own ? "You" : agent ? senderName : firstName(senderName);
   const erased = idea.erased || idea.erased_at !== null;
   const busy = pending || commands.retrying;
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas/${encodeURIComponent(idea.id)}`;
@@ -181,6 +185,7 @@ function IdeaBody({ context, titleRef }: { context: IdeaSheetContext; titleRef: 
           {deciding && idea.status === "new" ? (
             <Status meaning="needs-you" needsYou>
               Needs you · an idea from {senderName}
+              {agent ? ", an agent" : ""}
             </Status>
           ) : own ? (
             "Your idea"
@@ -209,10 +214,14 @@ function IdeaBody({ context, titleRef }: { context: IdeaSheetContext; titleRef: 
         {deciding ? (
           <Section label="From">
             <span className="text-sm">
-              <Link href={context.senderProfile} prefetch={false} className="underline">
-                {senderName}
-              </Link>{" "}
-              <span className="text-faint">· {context.senderRole}</span>
+              {agent ? (
+                senderName
+              ) : (
+                <Link href={context.senderProfile} prefetch={false} className="underline">
+                  {senderName}
+                </Link>
+              )}{" "}
+              <span className="text-faint">· {agent ? AGENT_SENDER : context.senderRole}</span>
             </span>
           </Section>
         ) : null}
@@ -221,7 +230,7 @@ function IdeaBody({ context, titleRef }: { context: IdeaSheetContext; titleRef: 
         ) : (
           <Section label={own ? "What you wrote" : `What ${first} wrote`}>
             <div className="rounded-lg bg-sunk p-3 text-sm leading-relaxed">
-              <AgentContent author={{ name: senderName, kind: "person", viewer: own }} body={idea.description ?? ""} bare />
+              <AgentContent author={{ name: senderName, kind: agent ? "agent" : "person", viewer: own }} body={idea.description ?? ""} bare />
             </div>
             {deciding ? <p className="text-[12.5px] text-faint">{LINKS_AS_TEXT}</p> : null}
           </Section>
@@ -268,7 +277,7 @@ function outcomeOf(context: IdeaSheetContext, first: string): React.ReactNode {
       {task.key ?? task.id} {plainLine(task.title ?? "")}
     </Link>
   );
-  const profile = `${own ? "Your profile" : `${first}'s profile`} shows “Idea accepted in ${roomName}”.`;
+  const profile = fromAgent(idea) ? "An agent's idea shows on no profile." : `${own ? "Your profile" : `${first}'s profile`} shows “Idea accepted in ${roomName}”.`;
   switch (idea.status) {
     case "accepted":
       return idea.task ? (
@@ -331,7 +340,7 @@ function Decide({ context, act, setAct, busy, send, base, first }: { context: Id
   let body: React.ReactNode = null;
   if (idea.can.triage) {
     if (act === "accept") body = <AcceptForm context={context} busy={busy} send={send} base={base} first={first} onCancel={() => setAct(null)} />;
-    else if (act === "reject") body = <RejectForm busy={busy} send={send} base={base} version={idea.version} first={first} onCancel={() => setAct(null)} />;
+    else if (act === "reject") body = <RejectForm busy={busy} send={send} base={base} version={idea.version} first={first} agent={fromAgent(idea)} onCancel={() => setAct(null)} />;
     else if (act === "duplicate") body = <DuplicateForm context={context} busy={busy} send={send} base={base} first={first} onCancel={() => setAct(null)} />;
     else
       body = (
@@ -378,7 +387,7 @@ function AcceptForm({ context, busy, send, base, first, onCancel }: { context: I
   const ready = mode === "new" ? title.trim() !== "" && instructions.trim() !== "" : chosen !== undefined;
   const accept = () => {
     if (!ready) return;
-    const success = mode === "new" ? `Accepted. The task is on the Board, unassigned. ${first} is told.` : `Accepted into ${chosen?.key ?? chosen?.id}. ${first} is told.`;
+    const success = mode === "new" ? `Accepted. The task is on the Board, unassigned. ${toldOf(idea, first)}` : `Accepted into ${chosen?.key ?? chosen?.id}. ${toldOf(idea, first)}`;
     void send(`${base}/accept`, mode === "new" ? { version: idea.version, title: title.trim(), instructions: instructions.trim() } : { version: idea.version, task_id: task }, success);
   };
   return (
@@ -439,7 +448,7 @@ function AcceptForm({ context, busy, send, base, first, onCancel }: { context: I
         </>
       )}
       <p className="text-[13px] text-muted-foreground">
-        Accepting is final. {first} is told, and their profile shows “Idea accepted in {roomName}”.
+        {fromAgent(idea) ? `Accepting is final. ${first} isn't told, and nothing is given for an agent's idea.` : `Accepting is final. ${first} is told, and their profile shows “Idea accepted in ${roomName}”.`}
       </p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" disabled={busy || !ready} onClick={accept}>
@@ -453,7 +462,7 @@ function AcceptForm({ context, busy, send, base, first, onCancel }: { context: I
   );
 }
 
-function RejectForm({ busy, send, base, version, first, onCancel }: { busy: boolean; send: SendFn; base: string; version: number; first: string; onCancel: () => void }) {
+function RejectForm({ busy, send, base, version, first, agent, onCancel }: { busy: boolean; send: SendFn; base: string; version: number; first: string; agent: boolean; onCancel: () => void }) {
   const ids = useId();
   const [reason, setReason] = useState("");
   return (
@@ -461,13 +470,13 @@ function RejectForm({ busy, send, base, version, first, onCancel }: { busy: bool
       <p className="font-medium">Reject this idea</p>
       <div className="flex flex-col gap-1.5">
         <label htmlFor={`${ids}-reason`} className={FIELD_LABEL}>
-          Reason <span className="font-normal text-faint">· optional, {first} sees it</span>
+          Reason <span className="font-normal text-faint">· optional, {agent ? `for the people who triage; ${first} never sees it` : `${first} sees it`}</span>
         </label>
         <input id={`${ids}-reason`} className={FIELD} value={reason} maxLength={REASON_MAX} readOnly={busy} placeholder="One line, for example: we're keeping the list simple for now." onChange={(event) => setReason(event.target.value)} />
       </div>
       <p className={HINT}>You or anyone who triages can reopen it later.</p>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" disabled={busy} onClick={() => void send(`${base}/reject`, reason.trim() ? { version, reason: reason.trim() } : { version }, `Rejected. ${first} is told.`)}>
+        <Button type="button" disabled={busy} onClick={() => void send(`${base}/reject`, reason.trim() ? { version, reason: reason.trim() } : { version }, agent ? `Rejected. ${first} isn't told.` : `Rejected. ${first} is told.`)}>
           Reject
         </Button>
         <Button type="button" kind="ghost" disabled={busy} onClick={onCancel}>
@@ -485,7 +494,7 @@ function DuplicateForm({ context, busy, send, base, first, onCancel }: { context
   const mark = () => {
     if (!target) return;
     const [kind, id] = [target.slice(0, 1), target.slice(2)];
-    void send(`${base}/duplicate`, kind === "t" ? { version: idea.version, of_task: id } : { version: idea.version, of_idea: id }, `Marked a duplicate. ${first} is told.`);
+    void send(`${base}/duplicate`, kind === "t" ? { version: idea.version, of_task: id } : { version: idea.version, of_idea: id }, `Marked a duplicate. ${toldOf(idea, first)}`);
   };
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-border p-4">
@@ -594,6 +603,13 @@ function YourIdea({ context, ask, setAsk, busy, send, base, onEdit }: { context:
 function BlockRow({ context, ask, setAsk, busy, send, senderName, first }: { context: IdeaSheetContext; ask: Ask; setAsk: (ask: Ask) => void; busy: boolean; send: SendFn; senderName: string; first: string }) {
   const { roomId, idea, canBlock, senderBlocked } = context;
   const path = `/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas/blocks/${encodeURIComponent(idea.submitter_id)}`;
+  // Issue 952: an agent can't be blocked here. The owner turns Allow agent ideas off instead.
+  if (fromAgent(idea))
+    return (
+      <p className="border-t border-border pt-4 text-[13px] text-muted-foreground">
+        {senderName} is an agent, so it can&apos;t be blocked here. To stop agent ideas, the owner turns off Allow agent ideas in Settings.
+      </p>
+    );
   if (senderBlocked)
     return (
       <div className="flex flex-wrap items-center gap-2.5 border-t border-border pt-4">

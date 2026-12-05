@@ -11,7 +11,7 @@ import { roomPeopleNamesOf } from "../team/model";
 import { IdeaStatusChip } from "./idea-bits";
 import { BlockedList, IdeaComposer, SeedIdeasNav, ShowPicker } from "./ideas-controls";
 import { IdeaSheet, type IdeaSheetContext } from "./idea-sheet";
-import { dateOf, ideasHref, limitLine, pageHref, roleIn, SHOWS, shownBy, unblockable, viewOf, type Idea, type IdeaList, type IdeaSettings, type IdeaSummary } from "./model";
+import { AGENT_SENDER, dateOf, fromAgent, ideasHref, limitLine, pageHref, roleIn, SHOWS, shownBy, unblockable, viewOf, type Idea, type IdeaList, type IdeaSettings, type IdeaSummary } from "./model";
 
 type Search = Record<string, string | string[] | undefined>;
 
@@ -57,7 +57,7 @@ export default async function Ideas({ params, searchParams }: { params: Promise<
   // Names only make it readable: the room's own rows, then the viewer's organizations. A failure leaves IDs.
   const roomNames = roomPeopleNamesOf(room);
   const names = triager ? { ...(await loadNames(gatewayQuery, orgRows(await getOrganizations()))), ...roomNames } : roomNames;
-  const nameOf = (person: string) => (person === me ? "You" : plainName(names[person] ?? "A person in this workroom"));
+  const nameOf = (person: string, agent = false) => (person === me ? "You" : plainName(names[person] ?? (agent ? "An agent in this workroom" : "A person in this workroom")));
   const ownerName = room.owner === me ? "the people who triage" : plainName(room.owner_name ?? "the owner");
 
   const sheet = opened ? await sheetFor(opened.ok ? opened.data : null, opened.ok ? false : opened.status === 0 || opened.status === 429 || opened.status >= 500, { id, base, me, room, roomName, settings, triager, nameOf, closeHref: pageHref(id, { ...view, idea: null }) }) : null;
@@ -74,7 +74,7 @@ export default async function Ideas({ params, searchParams }: { params: Promise<
                 <span className="flex min-w-[200px] flex-1 flex-col">
                   <span className="font-semibold break-words">{idea.erased || idea.title === null ? <span className="font-normal text-faint">Erased at the sender&apos;s request</span> : plainLine(idea.title)}</span>
                   <span className="text-[13px] text-faint">
-                    {showSender && !own ? `${nameOf(idea.submitter_id)} · ${roleIn(room, idea.submitter_id)} · ` : ""}sent {dateOf(idea.created_at)}
+                    {showSender && !own ? `${nameOf(idea.submitter_id, fromAgent(idea))} · ${fromAgent(idea) ? AGENT_SENDER : roleIn(room, idea.submitter_id)} · ` : ""}sent {dateOf(idea.created_at)}
                   </span>
                 </span>
                 <IdeaStatusChip status={idea.status} own={!triager || own} archived={idea.archived_at !== null} />
@@ -207,7 +207,7 @@ async function countNew(read: Awaited<ReturnType<typeof gatewayQuery<IdeaList>>>
   return read.ok ? read.data.ideas.filter((idea) => idea.status === "new").length : 0;
 }
 
-type SheetInputs = { id: string; base: string; me: string; room: Workroom; roomName: string; settings: IdeaSettings; triager: boolean; nameOf: (person: string) => string; closeHref: string };
+type SheetInputs = { id: string; base: string; me: string; room: Workroom; roomName: string; settings: IdeaSettings; triager: boolean; nameOf: (person: string, agent?: boolean) => string; closeHref: string };
 
 /** The opened idea's Sheet, with what its triage needs: open tasks to accept into, and tasks and ideas a duplicate may name. */
 async function sheetFor(idea: Idea | null, failed: boolean, inputs: SheetInputs) {
@@ -224,10 +224,11 @@ async function sheetFor(idea: Idea | null, failed: boolean, inputs: SheetInputs)
     triager,
     archivedRoom: isArchived(room),
     monthlyLimit: settings.monthly_limit,
-    names: Object.fromEntries(actors.map((actor) => [actor, nameOf(actor)])),
+    names: Object.fromEntries(actors.map((actor) => [actor, nameOf(actor, actor === idea.submitter_id && fromAgent(idea))])),
     senderRole: roleIn(room, idea.submitter_id),
     senderProfile: `/profiles/people/${encodeURIComponent(idea.submitter_id)}?room=${encodeURIComponent(id)}`,
-    canBlock: settings.can.block && !unblockable(room, idea.submitter_id),
+    // An agent's idea (issue 952) can't be blocked here: the server refuses it, and the owner turns agent ideas off instead.
+    canBlock: settings.can.block && !fromAgent(idea) && !unblockable(room, idea.submitter_id),
     senderBlocked: (settings.blocks ?? []).some((block) => block.person_id === idea.submitter_id),
     openTasks: tasks?.ok ? tasks.data.tasks.filter((task) => task.status !== "completed" && task.status !== "canceled").map((task) => ({ id: task.id, key: task.key ?? null, title: task.title })) : [],
     allTasks: tasks?.ok ? tasks.data.tasks.map((task) => ({ id: task.id, key: task.key ?? null, title: task.title })) : [],

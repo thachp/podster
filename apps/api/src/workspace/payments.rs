@@ -420,7 +420,101 @@ pub(super) fn owe_ledger_close(sql: &SqlStorage, payment: &str, now: i64) -> R<(
         sql,
         "INSERT OR REPLACE INTO payment_ledger_close_owed (payment_id, ledger, next_attempt_at) VALUES (?, ?, ?)",
         vec![payment.into(), ledger.as_str().into(), now.into()],
+    )?;
+    owe_in_order(sql, payment)
+}
+
+/// The record's next number for a call to the pilot's ledger (slice P8b), kept before the call is sent, so every reserve,
+/// close and reopen the room makes for a record carries a number above the one before it, and the ledger applies them in
+/// that order whichever reaches it first.
+pub(super) fn next_ledger_seq(sql: &SqlStorage, payment: &str) -> R<i64> {
+    exec(
+        sql,
+        "INSERT INTO payment_ledger_order (payment_id, last_seq, owed_seq) VALUES (?, 1, NULL)
+           ON CONFLICT (payment_id) DO UPDATE SET last_seq = last_seq + 1",
+        vec![payment.into()],
+    )?;
+    rows(
+        sql,
+        "SELECT last_seq FROM payment_ledger_order WHERE payment_id = ?",
+        vec![payment.into()],
+    )?
+    .first()
+    .and_then(|r| r["last_seq"].as_i64())
+    .ok_or_else(|| ApiError::internal("a ledger number not kept"))
+}
+
+/// Numbers the close or reopen the room now owes for the record, in the transaction that owes it.
+pub(super) fn owe_in_order(sql: &SqlStorage, payment: &str) -> R<()> {
+    let seq = next_ledger_seq(sql, payment)?;
+    exec(
+        sql,
+        "UPDATE payment_ledger_order SET owed_seq = ? WHERE payment_id = ?",
+        vec![seq.into(), payment.into()],
     )
+}
+
+/// The number the close or reopen still owed for the record carries. One owed before the ledger kept numbers gets one now.
+pub(super) fn owed_seq(state: &State, sql: &SqlStorage, payment: &str) -> R<i64> {
+    let held = rows(
+        sql,
+        "SELECT owed_seq FROM payment_ledger_order WHERE payment_id = ?",
+        vec![payment.into()],
+    )?
+    .first()
+    .and_then(|r| r["owed_seq"].as_i64());
+    if let Some(seq) = held {
+        return Ok(seq);
+    }
+    let (store, pay) = (sql.clone(), payment.to_string());
+    transaction_sync(state, move || owe_in_order(&store, &pay))?;
+    rows(
+        sql,
+        "SELECT owed_seq FROM payment_ledger_order WHERE payment_id = ?",
+        vec![payment.into()],
+    )?
+    .first()
+    .and_then(|r| r["owed_seq"].as_i64())
+    .ok_or_else(|| ApiError::internal("a ledger number not kept"))
+}
+
+/// After the ledger answered an owed call numbered `seq`: the owed row in `table` goes, unless a later call was owed since,
+/// which keeps its own row and number. One the ledger didn't answer is tried again later.
+pub(super) fn settle_owed(
+    sql: &SqlStorage,
+    table: &str,
+    payment: &str,
+    seq: i64,
+    answered: bool,
+    retry_at: i64,
+) -> R<()> {
+    let still = !rows(
+        sql,
+        "SELECT 1 FROM payment_ledger_order WHERE payment_id = ? AND owed_seq = ?",
+        vec![payment.into(), seq.into()],
+    )?
+    .is_empty();
+    if !still {
+        return Ok(());
+    }
+    if answered {
+        exec(
+            sql,
+            &format!("DELETE FROM {table} WHERE payment_id = ?"),
+            vec![payment.into()],
+        )?;
+        exec(
+            sql,
+            "UPDATE payment_ledger_order SET owed_seq = NULL WHERE payment_id = ?",
+            vec![payment.into()],
+        )
+    } else {
+        exec(
+            sql,
+            &format!("UPDATE {table} SET next_attempt_at = ? WHERE payment_id = ?"),
+            vec![retry_at.into(), payment.into()],
+        )
+    }
 }
 
 /// What the row checks found for a checkout, before anything outside the room is asked.
@@ -696,6 +790,11 @@ async fn read_objects(stripe: &Stripe, due: &Due) -> std::result::Result<Read, F
                 items.iter().map(|d| d["status"].as_str()),
                 more,
             );
+            // A lost one is refund accounting only when the lost amounts cover the whole charge (slice P8b).
+            if read.noticed.dispute == Some(podster_core::payment_operator::DisputeSeen::Lost) {
+                read.noticed.lost_covered =
+                    super::payment_close::lost_covered(stripe, charge, &answer, &items).await?;
+            }
         }
     }
     if let Some(transfer) = &due.transfer {
@@ -874,6 +973,10 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
             )?;
         }
     }
+    // Money arriving for a record an operator closed as a failed debit goes back to review (slice P8b).
+    if moved == ReadMove::Stay && status == Status::Refunded {
+        super::payment_close::after_close_read(sql, &row, read.intent_status.as_deref(), now)?;
+    }
     // A refund read back (slice P7): only `succeeded` makes the record `refunded`.
     if moved == ReadMove::Stay {
         if let (Some(refund), Some(row)) = (&read.refund_status, load_by_id(sql, id)?) {
@@ -1007,29 +1110,27 @@ impl Workspace {
             else {
                 continue;
             };
+            // Numbered in the record's order (slice P8b): a close overtaken at the ledger by a later reopen or reserve
+            // changes nothing there, and is done here.
+            let seq = owed_seq(&self.state, &sql, &payment)?;
             let closed = payment_ledger::call(
                 &self.env,
                 &ledger,
                 payment_ledger::CLOSE,
-                &json!({ "payment_id": payment }),
+                &json!({ "payment_id": payment, "seq": seq }),
             )
             .await
             .is_ok();
             let (store, pay) = (sql.clone(), payment.clone());
             transaction_sync(&self.state, move || {
-                if closed {
-                    exec(
-                        &store,
-                        "DELETE FROM payment_ledger_close_owed WHERE payment_id = ?",
-                        vec![pay.as_str().into()],
-                    )
-                } else {
-                    exec(
-                        &store,
-                        "UPDATE payment_ledger_close_owed SET next_attempt_at = ? WHERE payment_id = ?",
-                        vec![(now + podster_core::stripe_nudges::READ_RETRY_MS).into(), pay.as_str().into()],
-                    )
-                }
+                settle_owed(
+                    &store,
+                    "payment_ledger_close_owed",
+                    &pay,
+                    seq,
+                    closed,
+                    now + podster_core::stripe_nudges::READ_RETRY_MS,
+                )
             })?;
             if !closed {
                 console_error!(
@@ -1372,11 +1473,13 @@ impl Workspace {
         let within_limits = if payer_approved && account.is_some() {
             let ledger = ledger_name(sql)?;
             let room = self.room_id()?;
+            // Numbered in the record's order (slice P8b), so a close still owed from an earlier attempt can't land after it.
+            let seq = next_ledger_seq(sql, &plan.payment)?;
             payment_ledger::call(
                 &self.env,
                 &ledger,
                 payment_ledger::RESERVE,
-                &json!({ "payment_id": plan.payment, "workspace_id": room, "payer": plan.payer, "payee": plan.payee, "amount_minor": plan.amount }),
+                &json!({ "payment_id": plan.payment, "workspace_id": room, "payer": plan.payer, "payee": plan.payee, "amount_minor": plan.amount, "seq": seq }),
             )
             .await?["reserved"]
                 .as_bool()

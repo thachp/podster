@@ -74,6 +74,7 @@ mod a2a_out;
 mod a2a_read;
 mod agent_invitations;
 mod app_env;
+mod app_services;
 mod asset_links;
 mod changes;
 mod collaboration;
@@ -94,6 +95,7 @@ mod moderation;
 mod notices;
 mod objects;
 mod outputs;
+mod payment_close;
 mod payment_operator;
 mod payment_refunds;
 mod payment_release;
@@ -4859,6 +4861,20 @@ impl Workspace {
                 .map_err(|_| ApiError::invalid_argument())?;
             return Ok(crate::github::release_read::probe(&self.env, &body).await);
         }
+        // Test builds only: one step of making a managed service's database (issue 892, slice 1), which nothing else
+        // reaches yet. The step itself checks `APP_SERVICES` first.
+        #[cfg(feature = "failpoints")]
+        if req.path() == "/internal/test-app-service-make" {
+            let sql = self.state.storage().sql();
+            if !store::is_initialized(&sql)? {
+                return Err(ApiError::not_found());
+            }
+            self.migrate_if_needed()?;
+            let mut req = req;
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            return self.test_make_service_database(&body).await;
+        }
         #[cfg(feature = "failpoints")]
         if req.path() == INTERNAL_MANAGED_SWITCH {
             let sql = self.state.storage().sql();
@@ -5138,6 +5154,12 @@ impl Workspace {
         let app_env_route_on = matches!(tail, ["app-env"] | ["app-env", _])
             && crate::releases::switched_on(&self.env).await
             && crate::app_env::switched_on(&self.env).await;
+        // The room's managed services (decision 279) are there only while release and `APP_SERVICES` are both on.
+        let app_services_route_on = matches!(
+            tail,
+            ["app-services"] | ["app-services", _, "disconnect" | "reconnect"]
+        ) && crate::releases::switched_on(&self.env).await
+            && crate::app_services::switched_on(&self.env).await;
         // The `deploy` action of the grant route (M6 step 6) is there only while release is switched on, as every M6
         // route. The route itself is M5's, and is there while managed repositories are.
         let deploy_grants_on = matches!(tail, ["repository", "grants"])
@@ -5325,6 +5347,8 @@ impl Workspace {
                 ),
                 // The room's app variables (decision 277): names and kinds, and values for those who may read them.
                 ["app-env"] if app_env_route_on => app_env::read(&sql, &who),
+                // The room's managed services (decision 279): binding names, kinds and states, never a database's name or ID.
+                ["app-services"] if app_services_route_on => app_services::read(&sql, &who),
                 // The room's preview (M8 step 6): whoever may view it, then whether previews are on, after who.
                 ["preview"] if release_route_on => {
                     let previews = crate::previews::setting(&self.env).await;
@@ -5882,6 +5906,27 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| ideas::handle_submit(sql, &who.caller, &body, now),
             ),
+            // Issue 952: a member agent's write-only idea, on its own route, so no agent reaches `/ideas`. Policy and the
+            // owner's switch are asked in the handler, inside the transaction; a retried key replays the first answer.
+            (Method::Post, ["agent-ideas"]) => {
+                let controller = changes::controller_of(&identity);
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        ideas::handle_agent_submit(
+                            sql,
+                            &who.caller,
+                            controller.as_deref(),
+                            &body,
+                            now,
+                        )
+                    },
+                )
+            }
             (asked @ (Method::Put | Method::Delete), ["ideas", "blocks", person]) => {
                 let (person, block) = ((*person).to_string(), matches!(asked, Method::Put));
                 self.command(
@@ -6557,6 +6602,56 @@ impl Workspace {
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
                         app_env::handle_change(sql, who, &name, &body, remove, holds, now)
+                    },
+                )
+            }
+            // The room's managed services (decision 279), as the app variables: who first, by the room's rows, then the
+            // caller's own record, and the transaction checks again. No cloud call is made here.
+            (Method::Post, ["app-services"]) if app_services_route_on => {
+                app_services::may_change(&who)?;
+                let reads = self.config_reads(&identity.id, false).await?;
+                let caller_id = identity.id.clone();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| app_services::may_change(who),
+                    move |sql, who, now| {
+                        let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
+                        app_services::handle_change(
+                            sql,
+                            who,
+                            &app_services::Asked::Add,
+                            &body,
+                            holds,
+                            now,
+                        )
+                    },
+                )
+            }
+            (Method::Post, ["app-services", binding, action @ ("disconnect" | "reconnect")])
+                if app_services_route_on =>
+            {
+                app_services::may_change(&who)?;
+                let reads = self.config_reads(&identity.id, false).await?;
+                let caller_id = identity.id.clone();
+                let asked = if *action == "disconnect" {
+                    app_services::Asked::Disconnect((*binding).to_owned())
+                } else {
+                    app_services::Asked::Reconnect((*binding).to_owned())
+                };
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| app_services::may_change(who),
+                    move |sql, who, now| {
+                        let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
+                        app_services::handle_change(sql, who, &asked, &body, holds, now)
                     },
                 )
             }

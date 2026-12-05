@@ -60,7 +60,7 @@ pub const RESUME_REASONS: [&str; 5] = [
 ];
 
 /// The review reasons that say the money itself is in doubt: a record held for one of them never goes back to `funded`.
-pub const NEVER_RESUMED: [&str; 7] = [
+pub const NEVER_RESUMED: [&str; 8] = [
     REVIEW_PAYMENT_FAILED,
     REVIEW_AMOUNT_MISMATCH,
     REVIEW_TRANSFER_UNKNOWN,
@@ -68,6 +68,8 @@ pub const NEVER_RESUMED: [&str; 7] = [
     REVIEW_REFUND_FAILED,
     REVIEW_REFUNDED_OUTSIDE,
     REVIEW_REFUND_FAILED_LATER,
+    // Money that arrived for a record closed as a failed debit (slice P8b): an operator refunds it, never resumes it.
+    crate::payment_close::REVIEW_PAID_AFTER_CLOSE,
 ];
 
 /// Whether a record in this state is on the operators' queue.

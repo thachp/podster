@@ -392,8 +392,9 @@ describe("disputes", () => {
     const r = await room();
     const f = await funded(r);
     const dispute = `dp_op${unique()}`;
-    await script("charge", { id: f.charge, disputed: true });
-    await script("dispute", { id: dispute, charge: f.charge, payment_intent: f.intent, status: "needs_response" });
+    // For the whole charge: a lost dispute for part of it isn't refund accounting (slice P8b).
+    await script("charge", { id: f.charge, disputed: true, amount: 2500 });
+    await script("dispute", { id: dispute, charge: f.charge, payment_intent: f.intent, status: "needs_response", amount: 2500 });
     await nudge(dispute, "charge.dispute.created");
     await alarmPass(stub(r.id));
     await script("dispute", { id: dispute, status: "lost" });
@@ -669,8 +670,8 @@ describe("PR 970's delta review", () => {
     const r = await room();
     const a = await unknownTransfer(r, "status");
     const dispute = `dp_op${unique()}`;
-    await script("charge", { id: a.charge, disputed: true });
-    await script("dispute", { id: dispute, charge: a.charge, payment_intent: a.intent, status: "lost" });
+    await script("charge", { id: a.charge, disputed: true, amount: 2500 });
+    await script("dispute", { id: dispute, charge: a.charge, payment_intent: a.intent, status: "lost", amount: 2500 });
     await nudge(dispute, "charge.dispute.closed");
     await alarmPass(stub(r.id));
     const held = await row(r, a.task);

@@ -98,6 +98,11 @@ capabilities:
   # values with the Member or Coordinator preset, so code can be written against `env.NAME`. Listed by the gateway only
   # while the API answers the app-variable routes (`/release-routes`'s `app_env`). No capability writes a variable.
   list_app_env: { kind: query, operation: getAppEnv }
+  # Issue 952: a member agent sends an idea to the room's Ideas inbox, write-only, while the room's owner allows agent ideas
+  # and Ideas is on. Its own route, outside `/ideas`, so every `/ideas` operation stays person_only: no capability lists,
+  # reads, counts, triages, accepts, converts or rewards an idea. The sender is the authenticated agent; the answer is only the
+  # idea's ID and the agent's own month.
+  submit_idea: { kind: command, operation: submitAgentIdea }
 
 # Operations that aren't agent capabilities: dashboard actions for people, plus getAgent, listAgentRooms, readAgentInbox,
 # getAgentParticipationPolicy, getAgentA2aEndpoint, setAgentA2aEndpoint and deleteAgentA2aEndpoint, which are also open to the
@@ -149,6 +154,13 @@ person_only:
   # Decision 277: only the room's owner and admins, as people, set or remove an app variable; never an agent.
   - setAppEnvVar
   - removeAppEnvVar
+  # Issue 892, slice 1 (decision 279): the room's managed services, D1 only. Only the room's owner and admins, as people,
+  # add, disconnect or reconnect one; never an agent. The read is person-only in this slice too: `list_app_services`, an
+  # agent's read of binding names, comes with a later slice and its own review.
+  - getAppServices
+  - addAppService
+  - disconnectAppService
+  - reconnectAppService
   - setReleaseConfig
   # M6 step 10(b): the room's releases awaiting approval, for a person's Needs attention. Person-only, as approving is.
   - listReleaseApprovals
@@ -222,6 +234,7 @@ person_only:
   - settleTaskPaymentTransfer
   - resumeTaskPayment
   - refundTaskPaymentAsOperator
+  - closeTaskPayment
   - endPublicClaims
   - createReport
   - listReports

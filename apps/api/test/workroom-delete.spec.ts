@@ -299,10 +299,12 @@ describe("a deleted workroom", () => {
   const RELEASE_BRANCH_TABLES = ["release_branch_move", "release_branches", "release_promotion", "release_candidate", "release_branch_setup"];
   // A task's payment record (issue 846), which names the kept task: erased before it. And its funding row (step 97), which
   // names the record: erased before that, as are its review and transfer rows (step 98) and its refund, earlier-attempt and acceptance rows (step 99).
-  // And its review cause, resumes and refund watch (step 100).
-  const PAYMENT_TABLES = ["task_payment", "task_payment_funding", "task_payment_review", "task_payment_transfer", "task_payment_refund", "task_payment_refund_earlier", "task_payment_acceptance", "task_payment_review_cause", "task_payment_resume", "task_payment_refund_watch"];
+  // And its review cause, resumes and refund watch (step 100), and an operator's close (step 102).
+  const PAYMENT_TABLES = ["task_payment", "task_payment_funding", "task_payment_review", "task_payment_transfer", "task_payment_refund", "task_payment_refund_earlier", "task_payment_acceptance", "task_payment_review_cause", "task_payment_resume", "task_payment_refund_watch", "task_payment_close"];
   // The room's Ship switch (issue 891, step 91), which names who last changed it.
   const SHIP_TABLES = ["ship_setting"];
+  // The room's managed services (issue 892, step 103): binding names and who added them. Each database's record is kept.
+  const SERVICE_TABLES = ["app_service", "app_service_state", "app_service_change"];
   // The room's Ideas (IDEAS.md, section 10; step 93): a link naming the kept task, a file, a status change, a block and the
   // switch, one row each. Two ideas, one a duplicate of the other, so the erasure must clear an idea that names another.
   const IDEA_TABLES = ["task_from_idea", "idea_attachment", "idea_status_change", "idea_block", "idea_settings"];
@@ -337,6 +339,10 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO decision_archive (decision_id, archived_by, archived_at) VALUES ('dec_del_old', ?, 1)", OWNER.id);
       sql.exec("INSERT INTO decision_settings (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", OWNER.id);
       sql.exec("INSERT INTO ship_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", OWNER.id);
+      sql.exec("INSERT INTO app_service (id, binding, kind, state, added_by, added_at, updated_at) VALUES (?, 'SECRET_DB', 'd1', 'connected', ?, 1, 1)", `svc_${"d".repeat(32)}`, OWNER.id);
+      sql.exec("INSERT INTO app_service_state (singleton, version) VALUES (1, 1)");
+      sql.exec("INSERT INTO app_service_change (at) VALUES (1)");
+      sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, state, updated_at) VALUES (?, 'preview', ?, 'creating', 1)", `svc_${"d".repeat(32)}`, `podster-svc-${"d".repeat(32)}`);
       sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_del_kept', 1)", "c".repeat(40));
       sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'SECRET-branch', 'ready', ?, 1)", OWNER.id);
       sql.exec("INSERT INTO release_promotion (id, expected_sha, merge_sha, state, requested_by, requested_at, updated_at) VALUES ('prm_del_1', ?, ?, 'merged', ?, 1, 1)", "c".repeat(40), "d".repeat(40), OWNER.id);
@@ -352,6 +358,7 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO task_payment_review_cause (payment_id, cause, set_at) VALUES (?, 'payment_failed_after_funding', 3)", `pay_${"de".repeat(16)}`);
       sql.exec("INSERT INTO task_payment_resume (payment_id, seq, operator_id, reason, ended_review, at) VALUES (?, 1, ?, 'reviewed', 'funded_thirty_days', 3)", `pay_${"de".repeat(16)}`, ADMIN.id);
       sql.exec("INSERT INTO task_payment_refund_watch (payment_id, refunded_at, watch_until) VALUES (?, 3, 4)", `pay_${"de".repeat(16)}`);
+      sql.exec("INSERT INTO task_payment_close (payment_id, operator_id, reason, ended_review, finding, transfer, closed_at) VALUES (?, ?, 'reviewed', 'refunded_outside_podster', 'charge_refunded', 'made', 6)", `pay_${"de".repeat(16)}`, ADMIN.id);
       sql.exec("INSERT INTO idea_settings (singleton, enabled, monthly_limit, changed_by, changed_at) VALUES (1, 1, 3, ?, 1)", OWNER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, task_id, version, created_at, updated_at) VALUES ('idea_del_1', 1, 'SECRET idea', 'SECRET description', 'accepted', ?, 'tsk_del_kept', 2, 1, 1)", MEMBER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, duplicate_of_idea, version, created_at, updated_at) VALUES ('idea_del_2', 2, 'SECRET again', 'SECRET', 'duplicate', ?, 'idea_del_1', 2, 1, 1)", MEMBER.id);
@@ -380,14 +387,16 @@ describe("a deleted workroom", () => {
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
     expect(await all(id, "SELECT count(*) AS n FROM task")).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM message")).toEqual([{ n: 1 }]);
-    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...IDEA_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
+    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM decision")).toEqual([{ n: 2 }]);
     expect(await all(id, "SELECT count(*) AS n FROM idea")).toEqual([{ n: 2 }]);
     await at(deletedAt + sevenDays);
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
-    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...IDEA_TABLES]) {
+    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
+    // A billed database is never forgotten: its record, IDs only, stays for the deletion job (issue 892).
+    expect(await all(id, "SELECT service_id, environment FROM app_service_resource")).toEqual([{ service_id: `svc_${"d".repeat(32)}`, environment: "preview" }]);
     expect(await all(id, "SELECT name, goal, context, status FROM workspace")).toEqual([{ name: "", goal: null, context: null, status: "deleted" }]);
     expect(await all(id, "SELECT * FROM room_track_record")).toEqual([{ task_id: "tsk_del_kept", contributor_id: MEMBER.id, approved_at: 7 }]);
     const dump = JSON.stringify(await all(id, "SELECT * FROM audit_event")) + JSON.stringify(await all(id, "SELECT * FROM event"));

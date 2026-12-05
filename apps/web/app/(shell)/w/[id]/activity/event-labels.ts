@@ -58,6 +58,8 @@ export const EVENT_LABELS = {
   // Stripe says was won or lost. IDs only.
   "payment.resumed": "took a task's payment back from operator review",
   "payment.dispute_closed": "recorded that a dispute on a task's payment closed",
+  // Slice P8b: an operator closed a payment held in review, recording how its payer got the money back.
+  "payment.closed": "closed a task's payment held in operator review",
 
   // Files.
   "object.upload_created": "started uploading a file",
@@ -206,6 +208,9 @@ export const EVENT_LABELS = {
   "release.failed": "recorded that a release failed",
   "app_env.set": "set one of the app's variables",
   "app_env.removed": "removed one of the app's variables",
+  "app_service.added": "added a database for the app",
+  "app_service.disconnected": "disconnected one of the app's databases, keeping its data",
+  "app_service.reconnected": "reconnected one of the app's databases",
   "app.suspended": "suspended the app",
   "app.suspension_lifted": "lifted the app's suspension",
   "app.held": "held the app, as nobody here can release it",

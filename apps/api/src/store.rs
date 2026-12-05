@@ -1550,6 +1550,82 @@ CREATE TABLE IF NOT EXISTS task_payment_refund_watch (payment_id TEXT PRIMARY KE
 CREATE TABLE IF NOT EXISTS payment_ledger_reopen_owed (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
   ledger TEXT NOT NULL CHECK (length(ledger) BETWEEN 1 AND 128),
   next_attempt_at INTEGER NOT NULL CHECK (typeof(next_attempt_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 101 (issue 952; IDEAS.md section 3.1): the room owner's "Allow agent ideas" switch, one row once the owner changed it,
+// beside step 93's `idea_settings`: whether member agents may send ideas, with who changed it and when, an ID and a time. A
+// room with no row has it off, so no room needs a backfill. It counts only while Ideas itself is on. An agent's idea is an
+// ordinary `idea` row whose `submitter_id` is the agent's ID; `idea_agent_controller` keeps, one row an agent's idea, the
+// person who controlled the agent when it sent it (the linker on its credential, from the gateway's assertion), so that
+// person never triages it. New tables, so the step runs again safely; the room's erasure empties them. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS idea_agent_settings (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+CREATE TABLE IF NOT EXISTS idea_agent_controller (idea_id TEXT PRIMARY KEY REFERENCES idea (id),
+  controller_id TEXT NOT NULL CHECK (length(controller_id) BETWEEN 1 AND 128)) WITHOUT ROWID;
+",
+// Step 102 (issue 846, slice P8b; PAID-TASKS.md sections 2.4 and 2.5): what P10 needs before paid tasks are switched on.
+// `task_payment_close` is an operator's close of a record held in review by design (a transfer made from a charge whose
+// money is in doubt, or a debit that failed after funding with no transfer): the operator's ID, their reason code, what the
+// record was held for, what Stripe showed (how the payer has their money back) and whether a transfer was made, one row a
+// record, so the audit names who, why and on what by ID and code; the record ends `refunded` for accounting. Codes and
+// times only: never an amount, a URL or anything Stripe answered. `payment_ledger_order` numbers the calls the room sends
+// the pilot's ledger for a record (reserve, close, reopen): `last_seq` the latest number given, `owed_seq` the number the
+// close or reopen still owed carries, so the ledger applies a record's calls in the order the room made them and a close
+// overtaken by a reopen never lands after it (PR 970's delta review). IDs and numbers only, kept past a record's removal
+// and not erased with the room, as the owed rows are. And the acceptance fact (step 99) for any record whose task the room's
+// own events show accepted at or after its funding but which holds none, so "before acceptance" never reads a task
+// accepted before step 99 as never accepted (P10's gate): `INSERT OR IGNORE`, so a record keeps the fact it has. New
+// tables and an insert that adds nothing twice, so the step runs again safely; the room's erasure empties the first before
+// `task_payment`. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS task_payment_close (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  operator_id TEXT NOT NULL CHECK (length(operator_id) BETWEEN 1 AND 128),
+  reason TEXT NOT NULL CHECK (reason IN ('reviewed', 'loss_absorbed', 'other')),
+  ended_review TEXT NOT NULL CHECK (length(ended_review) BETWEEN 1 AND 64 AND ended_review NOT GLOB '*[^a-z_]*'),
+  finding TEXT NOT NULL CHECK (finding IN ('payment_failed', 'charge_refunded', 'dispute_lost')),
+  transfer TEXT NOT NULL CHECK (transfer IN ('made', 'none')),
+  closed_at INTEGER NOT NULL CHECK (typeof(closed_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS payment_ledger_order (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
+  last_seq INTEGER NOT NULL CHECK (typeof(last_seq) = 'integer' AND last_seq >= 1),
+  owed_seq INTEGER CHECK (owed_seq IS NULL OR (typeof(owed_seq) = 'integer' AND owed_seq >= 1 AND owed_seq <= last_seq))) WITHOUT ROWID;
+INSERT OR IGNORE INTO task_payment_acceptance (payment_id, accepted_at)
+  SELECT p.id, min(e.created_at) FROM task_payment p JOIN event e ON e.task_id = p.task_id AND e.type = 'task.accepted'
+    AND e.created_at >= p.funded_at WHERE p.funded_at IS NOT NULL GROUP BY p.id;
+",
+// Step 103 (issue 892, slice 1 of docs/spec/MANAGED-SERVICES-BUILD.md; decision 279): a room's managed app services,
+// D1 only. `app_service` is one row a service: its ID, its binding name (the name an app reads on `env`, unique in the
+// room), its kind, whether it is connected, and who added it when, an ID and times only. `app_service_state` is the set's version, which rises on
+// every change; `app_service_change` is when each change was made, for the room's 20 a day. `app_service_resource` is
+// each service's database for one environment: the random name Podster drew before it sent a create (so a lost create is
+// found by it), D1's ID once made, its state and why it failed, a code; never shown in any read. It names its service by
+// ID with no foreign key, so the room's erasure, which empties the first three, keeps every record of a billed database
+// for the deletion job a later slice adds. No room had a service before this step, so nothing needs a backfill. New
+// tables, so the step runs again safely; forward-only.
+"
+CREATE TABLE IF NOT EXISTS app_service (id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'svc_'),
+  binding TEXT NOT NULL UNIQUE CHECK (length(binding) BETWEEN 1 AND 64 AND binding NOT GLOB '*[^A-Z0-9_]*' AND substr(binding, 1, 1) GLOB '[A-Z]'),
+  kind TEXT NOT NULL CHECK (kind IN ('d1')),
+  state TEXT NOT NULL CHECK (state IN ('connected', 'disconnected')),
+  added_by TEXT NOT NULL CHECK (length(added_by) BETWEEN 1 AND 128),
+  added_at INTEGER NOT NULL CHECK (typeof(added_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_service_state (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 0));
+CREATE TABLE IF NOT EXISTS app_service_change (at INTEGER NOT NULL CHECK (typeof(at) = 'integer'));
+CREATE TABLE IF NOT EXISTS app_service_resource (service_id TEXT NOT NULL CHECK (length(service_id) = 36 AND substr(service_id, 1, 4) = 'svc_'),
+  environment TEXT NOT NULL CHECK (environment IN ('preview', 'production')),
+  resource_name TEXT NOT NULL UNIQUE CHECK (length(resource_name) = 44 AND substr(resource_name, 1, 12) = 'podster-svc-' AND substr(resource_name, 13) NOT GLOB '*[^0-9a-f]*'),
+  resource_id TEXT UNIQUE CHECK (resource_id IS NULL OR (length(resource_id) = 36 AND resource_id NOT GLOB '*[^0-9a-f-]*')),
+  state TEXT NOT NULL CHECK (state IN ('creating', 'made', 'failed')),
+  failure TEXT CHECK (failure IS NULL OR failure IN ('service_quota_exceeded', 'service_create_failed')),
+  create_sent_at INTEGER CHECK (create_sent_at IS NULL OR typeof(create_sent_at) = 'integer'),
+  made_at INTEGER CHECK (made_at IS NULL OR typeof(made_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK ((state = 'made') = (resource_id IS NOT NULL AND made_at IS NOT NULL)),
+  CHECK ((state = 'failed') = (failure IS NOT NULL)),
+  PRIMARY KEY (service_id, environment)) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

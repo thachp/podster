@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
+import { appServicesMakeCases } from "./app-services-make.cases";
 import { appStoreDeleteCases } from "./app-store-delete.cases";
 import { appCodeUploadCases, appStoreMakeCases } from "./app-store-make.cases";
 import { rewindTo } from "./schema-steps.ts";
@@ -425,3 +426,4 @@ describe("the room's record of a script's kind", () => {
 appStoreMakeCases();
 appCodeUploadCases();
 appStoreDeleteCases();
+appServicesMakeCases();

@@ -9,6 +9,7 @@ pub mod agent_archive;
 pub mod agent_presence;
 pub mod agent_rename;
 pub mod app_env;
+pub mod app_services;
 pub mod cycles;
 pub mod decisions;
 pub mod files;

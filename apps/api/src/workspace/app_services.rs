@@ -360,7 +360,7 @@ fn log(sql: &SqlStorage, service_id: &str, environment: Environment, code: &str)
         .unwrap_or_default();
     console_log!(
         "{}",
-        json!({ "at": "app_services.make", "workspace": room, "service": service_id, "environment": environment_name(environment), "code": code })
+        json!({ "at": "managed_db.make", "workspace": room, "service": service_id, "environment": environment_name(environment), "code": code })
     );
 }
 

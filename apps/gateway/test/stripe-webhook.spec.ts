@@ -14,7 +14,7 @@ const BASE = "https://gateway.test";
 // whole secret-shaped string for a secret scanner to take for a real one.
 const SECRET = ["whsec", "platformSecretForPodsterTestsOnly0123"].join("_");
 const CONNECT = ["whsec", "connectSecretForPodsterTestsOnly01234"].join("_");
-const e = env as unknown as Env;
+const e = env as unknown as Env & { TEST_WRANGLER: string; PAID_TASKS?: string };
 const NOW = 1_800_000_000;
 // What a payer or payee typed, and what Stripe knows about them. None of it may go any further than the gateway's memory.
 const PRIVATE = ["2500", "payer@example.com", "Secret Payer Name", "https://checkout.stripe.com/c/pay/cs_test_secret", "4242", "SECRET-METADATA"];
@@ -67,6 +67,18 @@ async function deliver(payload: unknown, options: Options = {}) {
 }
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("paid tasks' switch in the Worker's configuration", () => {
+  it("is on for staging alone, for slice P10, and off at the top level, which these tests run on", () => {
+    // The owner, 2026-12-05: "turn on PAID_TASKS for staging". This reads the file: a variable set by hand wouldn't show here.
+    const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.vars?.PAID_TASKS).toBe("false");
+    expect(Object.keys(config.env ?? {})).toContain("staging");
+    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.PAID_TASKS, name).toBe(name === "staging" ? "true" : "false");
+    expect(e.TEST_WRANGLER.match(/"PAID_TASKS"\s*:/g)).toHaveLength(1 + Object.keys(config.env ?? {}).length);
+    expect(e.PAID_TASKS).toBe("false");
+  });
+});
 
 describe("the Stripe webhook route", () => {
   it("leaves every other path alone", async () => {

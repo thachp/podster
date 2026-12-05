@@ -879,7 +879,7 @@ const S = {
   ] },
   q: { state: 'open', answer: '', custom: '' },
   pairing: { step: 1, kind: 'claude', code: 'KX7P-42QD', name: 'Review Agent', key: 'waiting', ask: true, limit: '30', spend: '2', test: 'none', done: false },
-  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false, ideaRace: false, featureFail: false, ownerOnly: false, dlvHw18: false },
+  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false, ideaRace: false, featureFail: false, ownerOnly: false, svcBound: false, svcFail: false, dlvHw18: false },
   notes: [
     { kind: 'Worth fixing', text: 'The status buttons are `24px` tall. On a phone, people need about **44px** to tap them reliably.', fix: 'Make the status buttons at least 44px tall so they are easy to tap on a phone.', st: 'open' },
     { kind: 'Small thing', text: 'With no orders yet, the list shows a blank area. A short \u201cNo orders yet\u201d line would help.', fix: 'Show \u201cNo orders yet\u201d when the list is empty.', st: 'open' }
@@ -900,6 +900,8 @@ const S = {
   notify: { review: true, question: true, live: true, digest: false, run: true, changes: true, claim: true, always: true },
   as: 'elena', delAsk: null, delText: '', roomGone: false, evF: 'all', theme: 'system',
   app: { vars: [{ n: 'SHOP_TIMEZONE', secret: false, live: 'America/New_York', prev: '', at: 'added Mon' }, { n: 'SUPPORT_EMAIL', secret: false, live: 'orders@bakeryonelm.example', prev: 'test-orders@bakeryonelm.example', at: 'added Mon' }, { n: 'EMAIL_API_KEY', secret: true, live: 'x', prev: '', at: 'added Mon' }], form: null, domains: [['orders.bakeryonelm.example', 'ok']], domDraft: '' },
+  // The app's databases (issue 892): binding names and states only. rel: what each release was bound to. SESSIONS was added by Dana Kim, a human admin.
+  svc: { list: [{ b: 'ORDERS', on: true, live: 'made', prev: 'made', by: 'elena', at: 'Dec 2' }, { b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30' }], rel: { 1: [], 2: ['SESSIONS'], 3: ['SESSIONS'] }, ask: null, add: false, addV: '', addErr: '', gone: [], as: 'self' },
   door: 'expired', resendAsked: false, orgInbox: 'all', orgPaused: false, orgCreate: false,
   // Paid tasks (issue 846, Stripe test mode): payment records by task, Elena's budget form, and Sam's payout standing.
   pay: { rec: { 19: { status: 'funded', amt: 8000, payee: 'Sam Rivera', funded: 'Mon', reason: null } }, form: null, ask: null, opsRest: {}, opsClosed: {} },
@@ -1984,7 +1986,7 @@ function releaseStep() {
     const pv = !!sv && sv.cand && sv.commit === pr.sha;
     const src = '<span class="muted">From ' + rb + ' at ' + commitLink(pr.sha) + ' \u00b7 ' + inclLine(inc) + '</span>';
     const unpv = '<span style="color:var(--need)">This build wasn\'t previewed. A promotion makes a new build, so no preview has shown it.</span>';
-    if (sh.confirm) return wrap('<div class="confirm"><b>Release build ' + esc(shortBld(pr.build)) + ' to customers?</b>' + src + (pv ? '<span class="muted">' + PREV_NOTICE + '</span>' : unpv) + '<span class="muted">You can go back to release ' + sh.live + ' afterwards.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="release-go">Release now</button><button class="btn ghost" data-act="release-cancel">Cancel</button></div></div>');
+    if (sh.confirm) return wrap('<div class="confirm"><b>Release build ' + esc(shortBld(pr.build)) + ' to customers?</b>' + src + (pv ? '<span class="muted">' + PREV_NOTICE + '</span>' : unpv) + svcLine() + '<span class="muted">You can go back to release ' + sh.live + ' afterwards.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="release-go">Release now</button><button class="btn ghost" data-act="release-cancel">Cancel</button></div></div>');
     return wrap(src + '<span class="muted">' + (pv ? 'The preview shows this build.' : 'Not previewed yet. A promotion makes a new build, so the preview of ' + brName(DEF_BRANCH) + ' isn\'t it.') + '</span><div style="display:flex;gap:8px;flex-wrap:wrap">' + (pv || !previewsOn() ? '' : '<button class="btn" data-act="cand-preview">Preview the release candidate</button>') + '<button class="btn primary lg" data-act="release-ask">Release to customers</button></div>');
   }
   const off = !previewsOn();
@@ -1998,7 +2000,7 @@ function releaseStep() {
   const n = off ? ready.length : ready.filter(inPreview).length;
   const src = '<span class="muted">From ' + brName(DEF_BRANCH) + ' at ' + commitLink(off ? commitOf(newestApproved().id) : sv.commit) + ' \u00b7 ' + inclLine(off ? ready : ready.filter(inPreview)) + '</span>';
   const what = off ? 'Previews are off on this deployment, so this goes live without one. Customers get build ' + esc(shortBld(build)) + ', made from the approved code.' : 'Customers get build ' + esc(shortBld(build)) + ', exactly what the preview shows: ' + n + ' change' + (n === 1 ? '' : 's') + '.';
-  if (sh.confirm) return wrap('<div class="confirm"><b>Release build ' + esc(shortBld(build)) + ' to customers?</b>' + src + '<span class="muted">' + (off ? '' : PREV_NOTICE + ' ') + 'You can go back to release ' + sh.live + ' afterwards.</span>' + (!off && sv.storage ? '<span style="color:var(--need)">' + PREV_STORAGE + '</span>' : '') + '<div style="display:flex;gap:8px"><button class="btn need" data-act="release-go">Release now</button><button class="btn ghost" data-act="release-cancel">Cancel</button></div></div>');
+  if (sh.confirm) return wrap('<div class="confirm"><b>Release build ' + esc(shortBld(build)) + ' to customers?</b>' + src + svcLine() + '<span class="muted">' + (off ? '' : PREV_NOTICE + ' ') + 'You can go back to release ' + sh.live + ' afterwards.</span>' + (!off && sv.storage ? '<span style="color:var(--need)">' + PREV_STORAGE + '</span>' : '') + '<div style="display:flex;gap:8px"><button class="btn need" data-act="release-go">Release now</button><button class="btn ghost" data-act="release-cancel">Cancel</button></div></div>');
   return wrap(src + '<span class="muted">' + what + '</span><div><button class="btn primary lg" data-act="release-ask">Release to customers</button></div>');
 }
 function pubApproveModal() {
@@ -2008,7 +2010,7 @@ function pubApproveModal() {
   return '<div class="scrim" data-act="close"></div><div class="modal" role="dialog" aria-label="Approve publishing this build"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">Publish this build to customers?</h2><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div>' +
     (replaced ? '<div class="confirm" style="border-color:var(--need-line);background:var(--need-soft)"><b>The preview now shows a different build.</b><span>You are approving ' + esc(r.build) + ', which was tested on ' + esc(r.at) + '.</span></div>' : '') +
     '<div class="kvlist"><div><span>Build</span><span class="mono" style="word-break:break-all">' + esc(r.build) + '</span></div><div><span>From</span><span>' + (r.branch ? brName(r.branch) + ' at ' : 'commit ') + '<span class="mono">' + esc(r.commit.slice(0, 12)) + '</span></span></div><div><span>On the preview</span><span>' + esc(r.at) + '</span></div><div><span>Asked by</span><span>' + esc(r.by) + '</span></div></div>' +
-    '<p class="muted" style="margin:0">' + PREV_NOTICE + '</p>' + (r.storage ? '<p style="margin:0;color:var(--need)">' + PREV_STORAGE + '</p>' : '') +
+    '<p class="muted" style="margin:0">' + PREV_NOTICE + '</p>' + (svcReleaseText() ? '<p class="muted" style="margin:0">' + svcReleaseText() + '</p>' : '') + (r.storage ? '<p style="margin:0;color:var(--need)">' + PREV_STORAGE + '</p>' : '') +
     (stale ? '<div class="confirm" role="status" style="border-color:var(--need-line);background:var(--need-soft)"><b>This isn\'t the newest build on ' + (r.branch ? brName(r.branch) : 'its branch') + ' any more.</b><span>A task merged after it was asked for, so Podster refuses to approve it, and nothing would be published. Decline it, then release the newest from Ship.</span></div>' : '') +
     '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="btn ghost" data-act="close">Cancel</button><button class="btn' + (stale ? ' primary' : '') + '" data-act="pub-decline">Decline</button>' + (stale ? '' : '<button class="btn need" data-act="pub-approve">Approve build ' + esc(shortBld(r.build)) + '</button>') + '</div></div>';
 }
@@ -2097,7 +2099,7 @@ function ship() {
   const stepNames = ['Build', 'Upload', 'Switch customers over', 'Health check'];
   let block = '';
   if (sh.rbAsk) {
-    block = '<div class="confirm"><b>Put release ' + sh.rbAsk + ' back?</b><span class="muted">Customers see release ' + sh.rbAsk + ' again within a minute. What release ' + sh.live + ' added stays in your code: it\'s only taken off the live site, and you can release it again any time.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="rb-go">Go back to release ' + sh.rbAsk + '</button><button class="btn ghost" data-act="rb-cancel">Cancel</button></div></div>';
+    block = '<div class="confirm"><b>Put release ' + sh.rbAsk + ' back?</b><span class="muted">Customers see release ' + sh.rbAsk + ' again within a minute. What release ' + sh.live + ' added stays in your code: it\'s only taken off the live site, and you can release it again any time.</span>' + (svcRollbackText(sh.rbAsk) ? '<span class="muted">' + svcRollbackText(sh.rbAsk) + '</span>' : '') + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="rb-go">Go back to release ' + sh.rbAsk + '</button><button class="btn ghost" data-act="rb-cancel">Cancel</button></div></div>';
   } else if (sh.phase === 'rolling') {
     block = '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>Going back to release ' + sh.rbTarget + '\u2026</b><div class="steps">' + ['Switch customers back', 'Health check'].map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div></div>';
   } else if (sh.rolledFrom && !sh.phase) {
@@ -2972,40 +2974,128 @@ function shipPage(tab) {
   return memberView('<div class="head"><div><h1>Ship</h1><p>Approving puts work in your code. Releasing puts it in front of customers.</p></div>' + seg + '</div>' +
     '<div id="shippanel" aria-label="' + SHIP_TABS.find((x) => x[0] === tab)[1] + '" role="region" style="display:flex;flex-direction:column;gap:22px;min-width:0">' + body + '</div>', SHIP_WHAT[tab]);
 }
-// [kind, short kind, name, binding, what it's for, task that last changed it, outside Cloudflare]
-const INFRA = [
-  ['Database', 'D1', 'orders-db', 'DB', 'Keeps orders, customers and what each order contains.', 15, false],
-  ['Key-value store', 'KV', 'sessions', 'SESSIONS', 'Remembers who is signed in on the shop\'s order page.', 16, false],
-  ['File storage', 'R2', 'receipts', 'RECEIPTS', 'Holds a receipt for each finished order.', 18, false],
-  ['Queue', 'Queue', 'notify-ready', 'NOTIFY_READY', 'Lines up \u201cyour order is ready\u201d texts so none get lost.', 22, false],
-  ['Outside site', 'Reaches', 'api.texting.example', '', 'Sends the texts. The only site outside Cloudflare the app may reach.', 22, true]
-];
-const infraPlanned = (s) => { const t = S.tasks.find((x) => x.id === s[5]); return !!t && t.stage === 'planned'; };
+/* ---------- Ship › Infrastructure: the app's databases (issue 892, decision 279; docs/spec/MANAGED-SERVICES.md §3, §8 and §9) ----------
+   Binding names, kinds and states only. Podster never shows a database's name, ID, tables, rows or row counts, and nothing here
+   comes from a repository file. The owner and human admins add and change databases, as people; members read; guests see nothing. */
+const svcLine = () => svcReleaseText() ? '<span class="muted">' + svcReleaseText() + '</span>' : '';
+const DB_WORDS = { none: 'Not made yet', creating: 'Being made', made: 'Ready', service_quota_exceeded: 'Failed · over the limit', service_create_failed: 'Failed · Cloudflare refused it' };
+const SVC_WORDS = { on: 'Connected', off: 'Disconnected · data kept' };
+const SVC_MAX = 3; // databases per app, its store included
+const svcConnected = () => S.svc.list.filter((s) => s.on).map((s) => s.b);
+const svcGuest = () => S.svc.as === 'rosa';
+const svcAdmin = () => !member() && !svcGuest();
+const svcPrev = (s) => S.trouble.svcFail && s.b === 'ORDERS' ? 'service_quota_exceeded' : s.prev;
+function svcNameErr(v, self) {
+  if (!/^[A-Z][A-Z0-9_]*$/.test(v)) return 'Use capital letters, digits and underscores, starting with a letter.';
+  if (v === 'STORE') return 'STORE is the app\'s own store. Pick another name.';
+  if (S.svc.list.some((s) => s.b === v && s.b !== self)) return 'This app already has a database called ' + v + '. Pick another name.';
+  if (S.app.vars.some((x) => x.n === v)) return v + ' is already one of the app\'s variables. Pick another name.';
+  return '';
+}
+// What a release changes: the databases connected now against what the live release was bound to. Names only.
+function svcReleaseText() {
+  const was = S.svc.rel[S.ship.live] || []; const now = svcConnected();
+  const add = now.filter((b) => was.indexOf(b) < 0); const drop = was.filter((b) => now.indexOf(b) < 0);
+  if (!add.length && !drop.length) return '';
+  const p = []; if (add.length) p.push('connects ' + add.join(' and ')); if (drop.length) p.push('disconnects ' + drop.join(' and '));
+  return 'Databases: this release ' + p.join('; ') + '.';
+}
+// A rollback switches back to the kept release only while every database it was bound to is still connected (the switch
+// holds); otherwise Podster uploads that release again under today's databases, and the words name them.
+function svcRollbackText(r) {
+  const had = S.svc.rel[r] || []; const now = svcConnected();
+  const lost = had.filter((b) => now.indexOf(b) < 0);
+  if (lost.length) return 'Databases: ' + lost.join(' and ') + (lost.length === 1 ? ' is' : ' are') + ' no longer connected, so going back uploads that release again and binds today\'s databases: ' + (now.length ? now.join(', ') : 'none') + '.';
+  if (had.length === now.length) return '';
+  return 'Databases: going back binds what that release had: ' + (had.length ? had.join(', ') : 'no databases') + '. If Podster has to upload it again, it binds today\'s databases instead.';
+}
 function infraDiagram() {
-  const W = { x: 300, y: 118, w: 160, h: 64 };
-  const at = [[30, 30], [30, 216], [580, 30], [580, 216], [290, 262]];
-  const nodes = INFRA.map((s, i) => {
-    const p = at[i]; const nw = i === 4 ? 180 : 150; const cx = p[0] + nw / 2; const cy = p[1] + 27;
-    const fx = i === 4 ? W.x + W.w / 2 : (i < 2 ? W.x : W.x + W.w); const fy = i === 4 ? W.y + W.h : W.y + W.h / 2;
-    const tx = i === 4 ? cx : (i < 2 ? p[0] + nw : p[0]);
-    return '<path class="ln' + (s[6] ? ' out' : '') + (infraPlanned(s) ? ' plan' : '') + '" d="M' + fx + ' ' + fy + ' L' + tx + ' ' + (i === 4 ? p[1] : cy) + '"/>' +
-      '<g class="nd' + (s[6] ? ' out' : '') + (infraPlanned(s) ? ' plan' : '') + '"><rect x="' + p[0] + '" y="' + p[1] + '" width="' + nw + '" height="54" rx="10"/><text class="k" x="' + (p[0] + 14) + '" y="' + (p[1] + 21) + '">' + esc(s[1].toUpperCase()) + '</text><text class="m" x="' + (p[0] + 14) + '" y="' + (p[1] + 40) + '">' + esc(s[2]) + '</text></g>';
+  const W = { x: 300, y: 80, w: 160, h: 64 }; const nw = 150; const nh = 54; const conn = svcConnected();
+  const boxes = [['STORE', 30, 85, true]].concat(conn.map((b, i) => [b, 580, conn.length === 1 ? 85 : 30 + i * 110, false]));
+  const nodes = boxes.map((x) => {
+    const left = x[3]; const cy = x[2] + nh / 2;
+    return '<path class="ln" d="M' + (left ? W.x : W.x + W.w) + ' ' + (W.y + W.h / 2) + ' L' + (left ? x[1] + nw : x[1]) + ' ' + cy + '"/>' +
+      '<g class="nd"><rect x="' + x[1] + '" y="' + x[2] + '" width="' + nw + '" height="' + nh + '" rx="10"/><text class="k" x="' + (x[1] + 14) + '" y="' + (x[2] + 21) + '">D1</text><text class="m" x="' + (x[1] + 14) + '" y="' + (x[2] + 40) + '">' + esc(x[0]) + '</text></g>';
   }).join('');
-  const alt = 'The Worker orders, connected to ' + INFRA.map((s) => s[0].toLowerCase() + ' ' + s[2]).join(', ');
-  return '<svg class="infra-svg" viewBox="0 0 760 326" role="img" aria-label="' + esc(alt) + '">' + nodes +
-    '<g class="nd wk"><rect x="' + W.x + '" y="' + W.y + '" width="' + W.w + '" height="' + W.h + '" rx="12"/><text class="k" x="' + (W.x + 16) + '" y="' + (W.y + 25) + '">WORKER</text><text class="m" x="' + (W.x + 16) + '" y="' + (W.y + 46) + '" style="font-size:15px">orders</text></g></svg>';
+  const alt = 'The app\'s Worker, bound to its store, STORE' + (conn.length ? ', and to ' + conn.map((b) => 'the database ' + b).join(' and ') : '') + '. Disconnected databases aren\'t drawn.';
+  return '<svg class="infra-svg" viewBox="0 0 760 224" role="img" aria-label="' + esc(alt) + '">' + nodes +
+    '<g class="nd wk"><rect x="' + W.x + '" y="' + W.y + '" width="' + W.w + '" height="' + W.h + '" rx="12"/><text class="k" x="' + (W.x + 16) + '" y="' + (W.y + 25) + '">WORKER</text><text x="' + (W.x + 16) + '" y="' + (W.y + 46) + '" style="font-size:15px">Your app</text></g></svg>';
+}
+function svcAsk() {
+  const q = S.svc.ask; if (!q) return '';
+  if (q.k === 'disc') return '<div class="confirm"><b>Disconnect ' + esc(q.b) + '?</b><span class="muted">The next release won\'t bind it. Its databases and data are kept, still count toward the app\'s ' + SVC_MAX + ', and you can reconnect it.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="svc-disc-go">Disconnect</button><button class="btn ghost" data-act="svc-cancel">Cancel</button></div></div>';
+  if (q.k === 'ren') return '<form class="confirm" data-form="svc-ren"><label for="svc-ren-in" style="font-weight:600;font-size:13.5px">New binding name</label><input class="in mono" id="svc-ren-in" data-input="svc-ren" value="' + esc(q.v) + '" autocomplete="off" spellcheck="false" style="max-width:280px"' + (q.err ? ' aria-describedby="svc-ren-err" aria-invalid="true"' : '') + '>' +
+    (q.err ? '<span id="svc-ren-err" role="alert" style="color:var(--need);font-size:13px">' + esc(q.err) + '</span>' : '') +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" type="submit">Rename</button><button class="btn ghost" type="button" data-act="svc-cancel">Cancel</button></div></form>';
+  const ok = q.txt === q.b;
+  return '<div class="confirm" style="border-color:var(--need-line)"><b>Delete ' + esc(q.b) + ' and its data?</b><span class="muted">Both its databases, the live site\'s and the previews\', are deleted with everything in them. Podster can\'t bring them back.</span>' +
+    '<label for="svc-del-in" style="font-weight:600;font-size:13.5px">Type <span class="mono" style="font-weight:500">' + esc(q.b) + '</span> to confirm</label><input class="in mono" id="svc-del-in" data-input="svc-del" value="' + esc(q.txt) + '" autocomplete="off" spellcheck="false" style="max-width:280px">' +
+    (q.refused ? '<span role="status" style="color:var(--need)">A release or preview still uses ' + esc(q.b) + '. Disconnect it, release without it, then delete it. Nothing changed.</span>' : '') +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="svc-del-go"' + (ok ? '' : ' disabled') + '>Delete database</button><button class="btn ghost" data-act="svc-cancel">Cancel</button></div></div>';
+}
+function svcAdd() {
+  const A = S.svc;
+  if (!A.add) return '<div><button class="btn" data-act="svc-add">Add a database</button></div>';
+  return '<form class="confirm" data-form="svc-add"><label for="svc-add-in" style="font-weight:600;font-size:13.5px">Binding name</label><input class="in mono" id="svc-add-in" data-input="svc-add" value="' + esc(A.addV) + '" placeholder="ORDERS" autocomplete="off" spellcheck="false" style="max-width:280px" aria-describedby="svc-add-help' + (A.addErr ? ' svc-add-err' : '') + '"' + (A.addErr ? ' aria-invalid="true"' : '') + '>' +
+    '<span id="svc-add-help" class="faint" style="font-size:13px">The app reads it as <span class="mono">env.NAME</span>. Capital letters, digits and underscores, starting with a letter.</span>' +
+    (A.addErr ? '<span id="svc-add-err" role="alert" style="color:var(--need);font-size:13px">' + esc(A.addErr) + '</span>' : '') +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" type="submit">Add database</button><button class="btn ghost" type="button" data-act="svc-add-cancel">Cancel</button></div></form>';
 }
 function infraTab() {
-  return '<div class="confirm" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap"><span style="flex:1;min-width:240px">This comes from <span class="mono">wrangler.jsonc</span> in the repository. To change it, an agent edits the code in a pull request; it takes effect when you release.</span><a class="btn ghost" href="#" data-act="toast" data-msg="Opens wrangler.jsonc on GitHub.">View wrangler.jsonc</a></div>' +
+  const A = S.svc; const adm = svcAdmin();
+  const as = '<div style="display:flex;justify-content:flex-end"><button class="demo-note" data-act="svc-as">' + (svcGuest() ? 'Demo · back to ' + (member() ? 'Marco' : 'Elena') : 'Demo · see it as Rosa, a guest') + '</button></div>';
+  if (svcGuest()) return as + '<div class="panel" style="padding:14px 18px"><span class="muted">Only people in this workroom, and its member agents, see the app\'s databases.</span></div>';
+  const who = (s) => s.by === 'elena' ? (member() ? 'Elena Lopez' : 'you') : s.by;
+  const rows = A.list.map((s) => '<tr><td class="mono">' + esc(s.b) + '</td><td>' + (s.on ? SVC_WORDS.on : '<span class="faint">' + SVC_WORDS.off + '</span>') + '</td><td>' + DB_WORDS[s.live] + '</td><td>' + DB_WORDS[svcPrev(s)] + '</td><td class="faint">Added by ' + esc(who(s)) + ', ' + esc(s.at) + '</td>' +
+    (adm ? '<td><span style="display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap"><button class="btn ghost" style="height:30px" data-act="svc-ren" data-b="' + esc(s.b) + '" aria-label="Rename ' + esc(s.b) + '">Rename</button>' +
+      (s.on ? '<button class="btn ghost" style="height:30px" data-act="svc-disc" data-b="' + esc(s.b) + '" aria-label="Disconnect ' + esc(s.b) + '">Disconnect</button>' : '<button class="btn ghost" style="height:30px" data-act="svc-recon" data-b="' + esc(s.b) + '" aria-label="Reconnect ' + esc(s.b) + '">Reconnect</button>') +
+      '<button class="btn ghost danger" style="height:30px" data-act="svc-del" data-b="' + esc(s.b) + '" aria-label="Delete ' + esc(s.b) + '">Delete</button></span></td>' : '') + '</tr>').join('');
+  const table = A.list.length ? '<div class="panel" style="overflow-x:auto"><table class="tbl infra-tbl"><thead><tr><th scope="col">Binding</th><th scope="col">State</th><th scope="col">Live site</th><th scope="col">Previews</th><th scope="col">Added</th>' + (adm ? '<th scope="col"><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">Actions</span></th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table></div>'
+    : '<div class="panel" style="padding:14px 18px"><span class="muted">No databases yet. The app has only its store.</span></div>';
+  // A count, never a name: once deleted, Podster keeps a service only by its ID (slice 3), so it can't name it.
+  const nGone = A.gone.length * 2;
+  const gone = nGone ? '<p class="faint" style="font-size:13px;margin:0"><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>Being deleted</span> ' + nGone + ' databases of deleted services are being deleted.</p>' : '';
+  return as + '<div class="panel" style="padding:14px 18px"><span class="muted">Services are added by the room\'s owner or admins here. Changes reach customers with the next release.</span></div>' +
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">How Customer order tracker runs</span><div class="panel" style="padding:18px 20px">' + infraDiagram() + '</div>' +
-    '<p class="faint" style="font-size:13px;margin:0">One Cloudflare Worker, <span class="mono">orders</span>, answers every visit to orders.bakeryonelm.example. Lines show what it\'s allowed to use. Dashed ones are planned, or leave Cloudflare.</p></section>' +
-    '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">What it uses</span><div class="panel" style="overflow-x:auto"><table class="tbl infra-tbl"><thead><tr><th scope="col">Kind</th><th scope="col">Name</th><th scope="col">What it\'s for</th><th scope="col">Binding</th><th scope="col">Last changed</th></tr></thead><tbody>' +
-    INFRA.map((s) => '<tr><td>' + esc(s[0]) + ' <span class="faint">\u00b7 ' + esc(s[1]) + '</span></td><td class="mono">' + esc(s[2]) + '</td><td class="muted">' + esc(s[4]) + '</td><td class="mono">' + (s[3] ? esc(s[3]) : '<span class="faint">\u2014</span>') + '</td><td class="faint">' + (infraPlanned(s) ? 'Planned in <a href="#" data-act="open" data-id="' + s[5] + '">#' + s[5] + '</a> \u00b7 not built yet' : 'In <a href="#" data-act="open" data-id="' + s[5] + '">#' + s[5] + '</a>') + '</td></tr>').join('') +
-    '</tbody></table></div>' +
-    '<p class="faint" style="font-size:13px;margin:0"><span class="mono">orders-db</span> has ' + DB_TABLES.length + ' tables: ' + DB_TABLES.map((t) => '<span class="mono">' + esc(t[0]) + '</span> \u00b7 ' + t[1] + ' rows').join(', ') + '. Podster doesn\'t show their rows. Use Cloudflare\'s dashboard for that.</p></section>';
+    '<p class="faint" style="font-size:13px;margin:0">The app is one Cloudflare Worker that answers every visit to orders.bakeryonelm.example. Lines show the databases it\'s connected to: its store, and each connected database by the name the app reads. A disconnected one isn\'t drawn.</p></section>' +
+    '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="svc-h"><span class="label" id="svc-h">Databases</span>' + table + gone +
+    (adm ? svcAsk() + svcAdd() + '<p class="faint" style="font-size:13px;margin:0">No database is made until a release or preview needs one. An app has at most ' + SVC_MAX + ' databases, its store included, and a workroom can make 20 changes a day.</p>'
+      : '<p class="faint" style="font-size:13px;margin:0">Only this workroom\'s owner and admins change them.</p>') + '</section>';
 }
-// Tables in orders-db, from the code's migrations. Podster shows names and row counts only, never rows.
-const DB_TABLES = [['orders', 214], ['customers', 87], ['order_items', 531]];
+function svcAct(a, el) {
+  const A = S.svc; const b = el.dataset.b; const s = A.list.find((x) => x.b === b);
+  if (a !== 'svc-as' && !svcAdmin()) return;
+  switch (a) {
+    case 'svc-as': A.as = svcGuest() ? 'self' : 'rosa'; A.ask = null; A.add = false; break;
+    case 'svc-add': A.add = true; A.addV = ''; A.addErr = ''; A.ask = null; break;
+    case 'svc-add-cancel': A.add = false; A.addV = ''; A.addErr = ''; break;
+    case 'svc-cancel': A.ask = null; break;
+    case 'svc-ren': A.ask = { k: 'ren', b, v: b, err: '' }; A.add = false; break;
+    case 'svc-disc': A.ask = { k: 'disc', b }; A.add = false; break;
+    case 'svc-del': A.ask = { k: 'del', b, txt: '', refused: false }; A.add = false; break;
+    case 'svc-recon': if (s) { s.on = true; A.ask = null; toast('Reconnected. The next release binds it again. A release waiting for approval has to be asked for again.'); } break;
+    case 'svc-disc-go': { const t = A.list.find((x) => A.ask && x.b === A.ask.b); if (t) { t.on = false; A.ask = null; toast('Disconnected. The next release won\'t bind it. A release waiting for approval has to be asked for again.'); } break; }
+    case 'svc-del-go': {
+      const q = A.ask; if (!q || q.txt !== q.b) break;
+      if (S.trouble.svcBound) { q.refused = true; break; }
+      A.list = A.list.filter((x) => x.b !== q.b); A.gone.push(q.b); A.ask = null; toast('Deleted. Podster is deleting its databases. A release waiting for approval has to be asked for again.'); break;
+    }
+  }
+}
+function svcSubmit(k) {
+  const A = S.svc; if (!svcAdmin()) return;
+  if (k === 'svc-add') {
+    const v = A.addV.trim(); const e2 = svcNameErr(v) || (A.list.length + 1 >= SVC_MAX ? 'An app has at most ' + SVC_MAX + ' databases, its store included. Delete one to add another. Nothing changed.' : '');
+    A.addErr = e2; if (e2) return;
+    A.list.push({ b: v, on: true, live: 'none', prev: 'none', by: 'elena', at: 'just now' }); A.add = false; A.addV = ''; toast('Added. No database is made until a release or preview needs one. A release waiting for approval has to be asked for again.');
+  }
+  if (k === 'svc-ren') {
+    const q = A.ask; if (!q) return; const v = q.v.trim();
+    if (v === q.b) { A.ask = null; return; }
+    q.err = svcNameErr(v, q.b); if (q.err) return;
+    A.list.find((x) => x.b === q.b).b = v; A.ask = null; toast('Renamed. The next release binds it under the new name. A release waiting for approval has to be asked for again.');
+  }
+}
 
 /* ---------- Organization: one agent the organization owns (admin oversight) ---------- */
 const ORG_INBOX = [
@@ -3248,6 +3338,8 @@ function overlays() {
       ['prevOff', 'Previews are off on this deployment', 'Ship says previews are off, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
       ['existingRepo', 'The workroom is on your own GitHub repository', 'Agents work in a copy, and approved work comes to you as a pull request. Ship is off and locked, and leaves the sidebar.', 'settings', 'See it in Settings'],
       ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship'],
+      ['svcBound', 'A release still uses this database', 'Deleting a database on Ship \u203a Infrastructure is refused while a release or preview is bound to it. Nothing changes, and Infrastructure says what to do first.', 'ship', 'Try it in Ship'],
+      ['svcFail', 'Podster can\'t make a database', 'The previews\' database for ORDERS can\'t be made because Podster\'s limit is reached. Infrastructure says so. Nothing else changes.', 'ship', 'See it in Ship'],
       ['featureFail', 'A feature switch doesn\'t save', 'Turning Cycles, Ideas, Decisions, Testing, the deliverable requirement or Ship on or off fails. A toast says so, and the switch stays where it was.', 'settings', 'Try it in Settings'],
       ['tstNewBuild', 'A new preview build replaces the tested one', 'The preview now serves bld_2d8f61c4, with #15 and #16. Marco\'s pass on #15 was on bld_7c1e94a0, so #15 shows as not tested on the current build until someone reports again.', 'testing', 'See it in Testing'],
       ['tstStale', 'A task changes while you report', 'The task changes after you open Report a test. Your report is refused, nothing is filed, and the form shows the task as it is now.', 'testing', 'Try it in Testing'],
@@ -4152,6 +4244,7 @@ document.addEventListener('click', (e) => {
   if (a.indexOf('idea') === 0) { if (!ideaAct(a, el)) render(); return; }
   if (a.indexOf('wlog-') === 0) { wlogAct(a, el); render(); return; }
   if (a.indexOf('tst-') === 0) { if (!tstAct(a, el)) render(); return; }
+  if (a.indexOf('svc-') === 0) { svcAct(a, el); render(); return; }
   if (a.indexOf('dlv-') === 0) { dlvAct(a, el); render(); return; }
   switch (a) {
     case 'k-start-go': S.as = 'elena'; go('start'); toast('Demo \u00b7 now shown as Elena, who owns workrooms.'); return;
@@ -4242,7 +4335,7 @@ document.addEventListener('click', (e) => {
     case 'pub-approve': {
       const b = S.prev.pub.build; S.prev.pub = null; S.modal = null;
       S.tasks.forEach((t) => { if (t.ship === 'ready') t.ship = 'live'; });
-      S.ship.live = S.ship.top + 1; S.ship.top = S.ship.live; S.ship.liveDay = 'now'; S.ship.rolledFrom = null;
+      S.ship.live = S.ship.top + 1; S.ship.top = S.ship.live; S.ship.liveDay = 'now'; S.ship.rolledFrom = null; S.svc.rel[S.ship.live] = svcConnected();
       toast('Approved. Podster checked the build matches ' + shortBld(b) + ' and put it live as release ' + S.ship.live + '.'); break;
     }
     case 'release-ask': S.ship.confirm = canRelease(); break;
@@ -4276,7 +4369,7 @@ document.addEventListener('click', (e) => {
     case 'release-cancel': S.ship.confirm = false; break;
     case 'release-go': {
       S.ship.confirm = false; S.ship.phase = 'running'; S.ship.step = 0; render();
-      const tick = setInterval(() => { S.ship.step += 1; if (S.trouble.stale && S.ship.step >= 2) { clearInterval(tick); staleRefuse(); render(); return; } if (S.trouble.release && S.ship.step >= 3) { clearInterval(tick); S.ship.phase = 'failed'; toast('Release stopped. Customers weren\'t affected.'); render(); return; } if (S.ship.step >= 4) { clearInterval(tick); S.ship.phase = 'done'; S.ship.live = S.ship.top + 1; S.ship.top = S.ship.live; S.ship.rolledFrom = null; S.ship.liveDay = 'now'; const pr = sepBranch() ? S.rb.promo : null; S.tasks.forEach((t) => { if (t.ship === 'ready' && (pr ? t.id <= pr.task : !previewsOn() || inPreview(t))) t.ship = 'live'; }); toast('Release ' + S.ship.live + ' is live.'); setTimeout(() => { S.ship.phase = null; render(); }, 2200); } render(); }, 900);
+      const tick = setInterval(() => { S.ship.step += 1; if (S.trouble.stale && S.ship.step >= 2) { clearInterval(tick); staleRefuse(); render(); return; } if (S.trouble.release && S.ship.step >= 3) { clearInterval(tick); S.ship.phase = 'failed'; toast('Release stopped. Customers weren\'t affected.'); render(); return; } if (S.ship.step >= 4) { clearInterval(tick); S.ship.phase = 'done'; S.ship.live = S.ship.top + 1; S.ship.top = S.ship.live; S.svc.rel[S.ship.live] = svcConnected(); S.ship.rolledFrom = null; S.ship.liveDay = 'now'; const pr = sepBranch() ? S.rb.promo : null; S.tasks.forEach((t) => { if (t.ship === 'ready' && (pr ? t.id <= pr.task : !previewsOn() || inPreview(t))) t.ship = 'live'; }); toast('Release ' + S.ship.live + ' is live.'); setTimeout(() => { S.ship.phase = null; render(); }, 2200); } render(); }, 900);
       return;
     }
     case 'invite-open': S.invite = 'form'; break;
@@ -4519,6 +4612,7 @@ document.addEventListener('submit', (e) => {
   if (k === 'dom-add') { const A = S.app; const v = A.domDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type a domain, like shop.bakeryonelm.example.'); render(); return; } A.domains.push([v, 'wait']); A.domDraft = ''; toast('Added. Now set the DNS record shown.'); }
   if (k === 'prev-host') { const P = S.prev; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one hostname, like preview.bakeryonelm.example.'); render(); return; } if (S.app.domains.some((d) => d[0] === v)) { toast('That name is the live site\'s domain. A name can be one or the other.'); render(); return; } P.host = { name: v, proof: 'wait', tls: 'wait' }; P.hostDraft = ''; toast('Asked for the name. Publish the DNS records Podster shows.'); }
   if (k === 'inl-save') { saveInl(); render(); return; }
+  if (k === 'svc-add' || k === 'svc-ren') { svcSubmit(k); render(); return; }
   if (k === 'idea') { ideaSubmit(); render(); return; }
   if (k === 'br-name') { const R = S.rb; const v = R.draft.trim(); const e2 = brErr(v) || (BR_TAKEN.indexOf(v) >= 0 ? 'A branch named ' + v + ' already exists. Pick a name that doesn\'t exist yet. Podster creates the branch from a reviewed build.' : ''); R.err = e2; if (!e2) { R.form = false; R.ask = 'set'; R.draft = v; } render(); return; }
   if (k === 'pol-host') { const P = S.policy; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one exact site, like api.example.com.'); render(); return; } if (P.hosts.some((h) => h[0] === v)) { toast(v + ' is already allowed.'); render(); return; } P.hosts.push([v, 'Always']); P.hostDraft = ''; toast(v + ' added. Agents can reach it from the next run.'); }
@@ -4616,6 +4710,9 @@ document.addEventListener('input', (e) => {
   if (S.testing.fu && k === 'tst-fu-title') S.testing.fu.title = e.target.value;
   if (S.testing.fu && k === 'tst-fu-body') S.testing.fu.body = e.target.value;
   if (k === 'brname') { S.rb.draft = e.target.value; S.rb.err = ''; render(); }
+  if (k === 'svc-add') S.svc.addV = e.target.value;
+  if (k === 'svc-ren' && S.svc.ask) S.svc.ask.v = e.target.value;
+  if (k === 'svc-del' && S.svc.ask) { const q = S.svc.ask; const was = q.txt === q.b; q.txt = e.target.value; if ((q.txt === q.b) !== was) render(); }
   if (k === 'payamt' && S.pay.form) { S.pay.form.v = e.target.value; render(); }
   if (k === 'st-name') { S.start.name = e.target.value; render(); }
   if (k === 'gh-q') { S.start.gh.q = e.target.value; render(); }

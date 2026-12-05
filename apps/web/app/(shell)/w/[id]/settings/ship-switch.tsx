@@ -5,7 +5,7 @@ import { cn } from "cn";
 import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
-import { useFeatureToast } from "./feature-toasts";
+import { useFeatureToast, useRefocus } from "./feature-toasts";
 import { SHIP_OFF_CONFIRM, SHIP_WHO } from "./planning-text";
 
 const explain = (code: string, status: number) => (code === "workspace_archived" ? "This workroom is archived, so nothing changed. Bring it back to change this." : explainRefusal(code, status));
@@ -23,6 +23,7 @@ export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archive
   const who = useId();
   const toasts = useFeatureToast(commands, "Ship", !on);
   const control = useRef<HTMLButtonElement>(null);
+  const refocus = useRefocus(control, pending || commands.retrying || asking, true);
 
   if (locked) {
     return (
@@ -47,10 +48,10 @@ export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archive
     if (pending || commands.retrying) return;
     setPending(true);
     setAsking(false);
+    // The confirm button that has focus is about to go: focus comes back to the switch once it's enabled again.
+    if (toasts) refocus();
     await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ship`, { ship: next }, next ? "Ship turned on. Releases, previews and the app's settings are back as they were." : "Ship turned off. The live release keeps serving.", { method: "PUT", focus: !toasts, explain });
     setPending(false);
-    // Inside Features (issue 958) the outcome is a toast, so focus comes back to the switch rather than to a notice.
-    if (toasts) control.current?.focus();
   };
 
   return (
@@ -82,13 +83,21 @@ export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archive
             <Button kind="need" needsYou size="sm" onClick={() => void send(false)}>
               Turn off Ship
             </Button>
-            <Button kind="ghost" size="sm" onClick={() => setAsking(false)}>
+            <Button
+              kind="ghost"
+              size="sm"
+              onClick={() => {
+                refocus();
+                setAsking(false);
+              }}
+            >
               Cancel
             </Button>
           </div>
         </div>
       ) : null}
-      {toasts ? null : <CommandNotice commands={commands} />}
+      {/* Inside Features only an unknown outcome or a signed-out person stays here; the rest is a toast (issue 958). */}
+      <CommandNotice commands={commands} />
     </div>
   );
 }

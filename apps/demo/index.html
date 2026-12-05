@@ -737,7 +737,7 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 .m .drawer { width: 100%; }
 .m .mbar { position: fixed; z-index: 24; left: 0; right: 0; bottom: 64px; padding: 10px 16px; gap: 8px; align-items: center; background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(20,22,27,.06); }
 .m .mbar .btn { flex: 1; height: 46px; }
-.m .toast { bottom: 132px; }
+#toast.m .toast { bottom: 132px; }
 #app.frame { width: 390px; max-width: 100%; height: 844px; margin: 24px auto; border: 10px solid var(--text); border-radius: 46px; overflow: hidden; transform: translateZ(0); background: var(--bg); }
 #app.frame .app, #app.frame .bare { height: 100%; overflow-y: auto; overflow-x: hidden; }
 .phone-exit { display: none; }
@@ -749,6 +749,8 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 <body>
 
 <div id="app"></div>
+<!-- The toast's live region (issue 958), mounted once outside #app like the web's Toast, so a message is announced when it arrives rather than with a region rebuilt on every render. -->
+<div id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (() => {
@@ -2726,7 +2728,7 @@ function shipOffPage() {
    toast and leaves the switch where it was ("What can go wrong" › A feature switch doesn't save). */
 const featureRow = (name, sub, act, on) => '<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">' + name + '<small class="faint" style="font-size:12.5px">' + sub + '</small></span><button class="toggle" role="switch" aria-label="' + name + '" aria-checked="' + !!on + '" data-act="' + act + '"><i></i></button></div>';
 function featuresSection() {
-  const cycles = featureRow('Cycles', (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it.' + (S.cycles.length ? ' Your ' + S.cycles.length + ' cycles and the tasks in them come back when you turn them on.' : '')) + ' The owner and human admins can change this.', 'cycles-toggle', S.cyclesOn);
+  const cycles = featureRow('Cycles', (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it. Turning it off hides cycles and keeps each task\'s cycle, so they come back when it\'s on.') + ' The owner and human admins can change this.', 'cycles-toggle', S.cyclesOn);
   const decisions = featureRow('Decisions', (S.decisionsOn ? 'The workroom\'s decision log: architecture, product and delivery decisions. Turning this off hides Decisions and keeps every record.' : 'Decisions is off, so nothing can be proposed or changed. Every record is kept, with its history, and comes back when it\'s on.') + ' The owner and human admins can change this.', 'decisions-toggle', S.decisionsOn);
   const ship = shipRow();
   return '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="features-h"><span class="label" id="features-h">Features</span><div class="panel kvlist" style="padding:4px 18px">' + cycles + ideasSettingRows() + decisions + ship[0] + '</div>' + ship[1] + '</section>';
@@ -3043,7 +3045,6 @@ function overlays() {
       items.map((it, i) => '<li><button data-act="pick" data-i="' + i + '"' + (i === S.psel ? ' class="sel"' : '') + '>' + (it[4] ? '<span class="cmdmark" aria-hidden="true">\u203a</span>' : '') + it[0] + '<span class="k">' + it[1] + '</span></button></li>').join('') +
       (items.length ? '' : '<li class="faint" style="padding:12px">Nothing matches \u201c' + esc(S.pq) + '\u201d. Try a task name, a word from a message, or a file name.</li>') + '</ul>' + (S.pq ? '' : '<div class="faint" style="padding:8px 16px 12px;font-size:12px;border-top:1px solid var(--line)">' + (isK() ? 'Try \u201cphone\u201d, \u201ctime zone\u201d or \u201cmenu\u201d' : 'Search, or type a command: \u201capprove 18\u201d, \u201cassign 21 to coding agent\u201d, \u201canswer utc\u201d, \u201cwhat needs me\u201d') + '</div>') + '</div>';
   }
-  if (S.toast) h += '<div class="toast" role="status">' + esc(S.toast) + '</div>';
   return h;
 }
 function paletteItems() {
@@ -3441,6 +3442,9 @@ function render() {
   const oldSheet = document.querySelector ? document.querySelector('.drawer') : null;
   const sheetScroll = oldSheet && !S.drawerEnter ? oldSheet.scrollTop : 0;
   appEl.innerHTML = v[2] ? v[0]() : shell(v[0](), v[1]);
+  // The live region stays put; only what's in it changes, and only when the message does.
+  const live = document.getElementById('toast');
+  if (live) { if (live.classList) live.classList.toggle('m', !!(S.phone || S.narrow)); const t = S.toast ? '<div class="toast">' + esc(S.toast) + '</div>' : ''; if (live.innerHTML !== t) live.innerHTML = t; }
   S.drawerEnter = false; S.menuEnter = false; S.modalEnter = false;
   if (sheetScroll) { const ns = document.querySelector('.drawer'); if (ns) ns.scrollTop = sheetScroll; }
   const log = document.getElementById('runlog'); if (log) log.scrollTop = log.scrollHeight;

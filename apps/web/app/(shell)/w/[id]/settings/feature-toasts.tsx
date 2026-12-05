@@ -27,36 +27,55 @@ export function FeatureToasts({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** What a failed change says, by what the server answered, naming the feature and the state it was asked for. */
-export function failureText(label: string, next: boolean, notice: NonNullable<Commands["notice"]>) {
+/** What a refused or conflicting change says, naming the feature and the state it was asked for. */
+export function failureText(label: string, next: boolean, kind: "refused" | "conflict", text: string) {
   const turning = `turn ${label} ${next ? "on" : "off"}`;
-  if (notice.kind === "unknown") return `We can't tell whether ${label} turned ${next ? "on" : "off"}. Switch it again to retry: if it did save, it won't happen twice.`;
-  if (notice.kind === "conflict") return `Couldn't ${turning}. This workroom changed while you were working, so the switch now shows where it stands.`;
-  return `Couldn't ${turning}. ${notice.text}`;
+  if (kind === "conflict") return `Couldn't ${turning}. This workroom changed while you were working, so the switch now shows where it stands.`;
+  return `Couldn't ${turning}. ${text}`;
 }
 
 /**
- * Inside `FeatureToasts`, sends a switch's outcome to the toast instead of a notice under the switch. Success has already
- * refreshed the page. A conflict refreshes it, so the switch shows the saved state; any other failure leaves the switch as
- * it was, and switching again repeats a change whose outcome is unknown, under the same key. Outside it, returns false and
- * the switch keeps its notice.
+ * Inside `FeatureToasts`, sends a switch's settled outcome to the toast instead of a notice under the switch: a save (the page
+ * has already refreshed), a refusal (the switch keeps its saved state) and a conflict (refreshed, so the switch shows the
+ * saved state). An unknown outcome and a signed-out person stay in the switch's notice, with its own words and its **Try
+ * again** or **Sign in**, since a toast can't hold either. Each notice is handled once, StrictMode's second run included.
+ * Outside `FeatureToasts`, returns false and the switch keeps its notice for everything.
  */
 export function useFeatureToast(commands: Commands, label: string, next: boolean): boolean {
   const show = useContext(FeatureToast);
   const latest = useRef({ commands, label, next });
-  latest.current = { commands, label, next };
+  const handled = useRef<Commands["notice"]>(null);
+  useEffect(() => {
+    latest.current = { commands, label, next };
+  });
   const { notice } = commands;
   useEffect(() => {
-    if (!show || !notice) return;
+    if (!show || !notice || handled.current === notice) return;
+    const { kind, text } = notice;
+    if (kind !== "ok" && kind !== "refused" && kind !== "conflict") return;
+    handled.current = notice;
     const { commands: current, label: name, next: asked } = latest.current;
-    if (notice.kind === "ok") {
-      show(notice.text, false);
-      current.hush();
-    } else {
-      show(failureText(name, asked, notice), true);
-      if (notice.kind === "conflict") current.review();
-      else current.hush();
-    }
+    if (kind === "ok") show(text, false);
+    else show(failureText(name, asked, kind, text), true);
+    if (kind === "conflict") current.review();
+    else current.hush();
   }, [show, notice]);
   return show !== null;
+}
+
+/**
+ * Inside Features, focus comes back to the switch once it's enabled again: `focus()` on a disabled button does nothing,
+ * and Ship's confirm button that had focus is gone. Ask for it with the returned function before the change; it moves
+ * after the render that ends `busy`.
+ */
+export function useRefocus(target: React.RefObject<HTMLElement | null>, busy: boolean, enabled: boolean) {
+  const wanted = useRef(false);
+  useEffect(() => {
+    if (busy || !wanted.current) return;
+    wanted.current = false;
+    if (enabled) target.current?.focus();
+  });
+  return () => {
+    wanted.current = true;
+  };
 }

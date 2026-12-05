@@ -5,7 +5,7 @@ import { cn } from "cn";
 import { seedIdeasNav } from "@/components/shell/ideas-nav";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
-import { useFeatureToast } from "./feature-toasts";
+import { useFeatureToast, useRefocus } from "./feature-toasts";
 import { IDEAS_WHO, MERGE_WHEN_APPROVED_WHO, WHO_SWITCHES } from "./planning-text";
 
 /**
@@ -45,6 +45,7 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
   const who = useId();
   const toasts = useFeatureToast(commands, which.label, !on);
   const control = useRef<HTMLButtonElement>(null);
+  const refocus = useRefocus(control, pending || commands.retrying, toasts);
 
   if (!manages || archived) {
     return (
@@ -58,12 +59,11 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
   const flip = async () => {
     if (pending || commands.retrying) return;
     setPending(true);
+    refocus();
     // The Sidebar's Ideas follows the switch once it saves (issues 919 and 958): shown while it's on, gone while it's off.
     const next = !on;
     await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: next }, next ? which.on : which.off, { method: "PUT", focus: !toasts, explain, onOk: setting === "ideas" ? () => seedIdeasNav(roomId, next) : undefined });
     setPending(false);
-    // With no notice to move to, focus comes back to the switch it left while it was disabled.
-    if (toasts) control.current?.focus();
   };
 
   return (
@@ -87,7 +87,8 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
       <p id={who} className="text-[12.5px] text-faint">
         {which.who}
       </p>
-      {toasts ? null : <CommandNotice commands={commands} />}
+      {/* Inside Features only an unknown outcome or a signed-out person stays here; the rest is a toast (issue 958). */}
+      <CommandNotice commands={commands} />
     </div>
   );
 }

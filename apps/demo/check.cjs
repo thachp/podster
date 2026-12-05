@@ -1,7 +1,8 @@
 // Render check for the demo: runs every view and the main flows under a tiny DOM stub, and throws on any error.
 // Run from this folder: node check.cjs
-const store = {}; let html = '';
-global.document = { getElementById: (id) => id === 'app' ? { classList: { toggle() {} }, set innerHTML(v) { html = v; } } : null, addEventListener(type, fn) { (global.__on = global.__on || {})[type] = (global.__on[type] || []).concat(fn); }, activeElement: null };
+const store = {}; let html = ''; let toastHtml = '';
+const toastEl = { classList: { toggle() {} }, get innerHTML() { return toastHtml; }, set innerHTML(v) { toastHtml = v; } };
+global.document = { getElementById: (id) => id === 'app' ? { classList: { toggle() {} }, set innerHTML(v) { html = v; } } : id === 'toast' ? toastEl : null, addEventListener(type, fn) { (global.__on = global.__on || {})[type] = (global.__on[type] || []).concat(fn); }, activeElement: null };
 global.window = { addEventListener() {}, scrollTo() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
 global.location = { hash: '' };
 global.navigator = {};
@@ -184,7 +185,7 @@ location.hash = '#agent'; __t.fromHash(); if (html.indexOf('Message Sam') >= 0 |
 __t.S.inl = null; location.hash = '#brief'; __t.fromHash(); if (html.indexOf('Done means') < 0 || html.indexOf('data-f="bdone"') >= 0 || html.indexOf('>Goal<') < 0) throw new Error('brief one body'); __t.S.brief.context = ''; __t.render(); if (html.indexOf('start with an outline') < 0) throw new Error('brief empty');
 location.hash = '#start'; __t.fromHash(); if (html.indexOf('data-act="st-addrole"') < 0 || html.indexOf('rolepick') >= 0) throw new Error('role add closed'); __t.S.start.pick = true; __t.render(); if (html.indexOf('data-act="st-pickrole" data-r="QA"') < 0 || html.indexOf('data-r="UI/UX designer"') < 0 || html.indexOf('data-r="System designer"') < 0 || html.indexOf('data-r="Code reviewer"') >= 0 || html.indexOf('st-custom') < 0) throw new Error('role pills'); __t.S.start.pick = false;
 location.hash = '#start'; __t.fromHash(); if (html.indexOf('data-act-change="st-preset"') < 0 || html.indexOf('Coordinator access') < 0) throw new Error('role presets'); __t.S.start.pick = true; __t.render(); if (html.indexOf('UI/UX designer<span class="faint" style="font-size:12px">\\u00b7 Guest') < 0 && html.indexOf('UI/UX designer<span class="faint" style="font-size:12px">\u00b7 Guest') < 0) throw new Error('pill preset'); __t.S.start.pick = false;
-__t.S.toast = '<img src=x onerror=1>'; __t.render(); if (html.indexOf('<img src=x') >= 0) throw new Error('toast not escaped'); __t.S.toast = ''; location.hash = '#start'; __t.fromHash(); __t.S.start.roles.push(['<b>x"y</b>', 'Your own role', 1, false, 'member']); __t.render(); if (html.indexOf('<b>x"y') >= 0) throw new Error('role name not escaped'); __t.S.start.roles.pop(); __t.render();
+__t.S.toast = '<img src=x onerror=1>'; __t.render(); if (toastHtml.indexOf('<img src=x') >= 0 || toastHtml.indexOf('&lt;img') < 0) throw new Error('toast not escaped'); __t.S.toast = ''; location.hash = '#start'; __t.fromHash(); __t.S.start.roles.push(['<b>x"y</b>', 'Your own role', 1, false, 'member']); __t.render(); if (html.indexOf('<b>x"y') >= 0) throw new Error('role name not escaped'); __t.S.start.roles.pop(); __t.render();
 location.hash = '#start'; __t.fromHash(); __t.S.start.repoSrc = 'existing'; __t.render(); if (html.indexOf('data-act="gh-install"') < 0 || html.indexOf('class="srcopt" role="radio" aria-checked="true" data-act="st-set" data-k="repoSrc" data-v="existing"') < 0) throw new Error('gh install'); __t.S.start.gh.installed = true; __t.render(); if (html.indexOf('data-act="gh-pick" data-r="bakery-on-elm/orders-api"') < 0) throw new Error('gh list'); __t.S.start.gh.q = 'zzz'; __t.render(); if (html.indexOf('No repository matches') < 0) throw new Error('gh empty'); __t.S.start.gh = { installed: true, q: '', pick: 'bakery-on-elm/orders-api' }; __t.render(); if (html.indexOf('working copy') < 0 || html.indexOf('You merge it on GitHub') < 0 || html.indexOf('Turn on branch protection') >= 0) throw new Error('gh pick'); __t.S.start.repoSrc = 'new'; __t.S.start.gh = { installed: false, q: '', pick: '' };
 // Ship tabs: Releases, Settings, Infrastructure (no Data tab: Podster never shows live rows)
 __t.S.as = 'elena'; __t.S.palette = false; __t.S.modal = null; __t.S.drawer = null; __t.S.toast = ''; __t.S.ship = { live: 3, top: 3, liveDay: 'Tue', phase: null, step: 0, confirm: false, back: false, rbAsk: null, rolledFrom: null };
@@ -635,12 +636,17 @@ console.log('AUTH-OK');
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
   const fail = (m) => { throw new Error('features: ' + m); };
   const side = () => html.slice(html.indexOf('<aside'), html.indexOf('</aside>'));
-  const toastNow = () => { const m = html.match(/<div class="toast" role="status">([^<]*)<\/div>/); return m ? m[1] : null; };
+  const toastNow = () => { const m = toastHtml.match(/<div class="toast">([^<]*)<\/div>/); return m ? m[1] : null; };
+  const sec = () => { const a = html.indexOf('id="features-h">Features</span>'); return a < 0 ? '' : html.slice(a, html.indexOf('</section>', a)); };
+  // Nothing under any switch after a change: no confirm, status or alert in the section, and the toast's words nowhere on the page.
+  const quiet = (what) => { const t = toastNow(); const h = sec(); if (/class="confirm"|role="(status|alert)"|aria-live/.test(h)) fail(what + ': a message in Features'); if (t && html.indexOf(t) >= 0) fail(what + ': the toast\'s words are on the page too'); };
+  // The live region is in the page from the start, outside #app, the way the web's Toast is mounted before any message.
+  const page = require('fs').readFileSync(process.argv[2] || require('path').join(__dirname, 'index.html'), 'utf8');
+  if (page.indexOf('<div id="app"></div>\n') < 0 || page.indexOf('<div id="toast" role="status" aria-live="polite"></div>') < 0) fail('toast region pre-mounted');
   location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
   for (const gone of ['>Planning</span>', '>Shipping</span>']) if (html.indexOf(gone) >= 0) fail('old section ' + gone);
-  const sec = html.slice(html.indexOf('id="features-h">Features</span>'), html.indexOf('</section>', html.indexOf('id="features-h"')));
-  if (!sec) fail('no Features section');
-  const order = ['Cycles', 'Ideas', 'Decisions', 'Ship'].map((n) => sec.indexOf('aria-label="' + n + '"'));
+  if (!sec()) fail('no Features section');
+  const order = ['Cycles', 'Ideas', 'Decisions', 'Ship'].map((n) => sec().indexOf('aria-label="' + n + '"'));
   if (order.some((x) => x < 0) || order.some((x, i) => i && x < order[i - 1])) fail('order ' + order);
   for (const n of ['Cycles', 'Ideas', 'Decisions', 'Ship']) if ((html.match(new RegExp('role="switch" aria-label="' + n + '"', 'g')) || []).length !== 1) fail('one ' + n + ' switch');
   // Ideas off: the exact toast, no message under the switch, and Ideas leaves the sidebar.
@@ -649,13 +655,14 @@ console.log('AUTH-OK');
   if (toastNow() !== 'Ideas turned off. New submissions are closed, and existing ideas are kept.') fail('ideas off toast: ' + toastNow());
   if (side().indexOf('href="#ideas"') >= 0) fail('ideas off still in the sidebar');
   if (html.indexOf('aria-label="Ideas" aria-checked="false"') < 0) fail('ideas switch stays to turn it back on');
-  if (html.indexOf('Turning cycles off hides them.') >= 0) fail('inline message under a switch');
+  quiet('ideas off');
   // Each switch toasts its feature and new state.
-  click({ act: 'cycles-toggle' }); __t.render(); if (!/^Cycles turned on\./.test(toastNow())) fail('cycles toast');
-  click({ act: 'decisions-toggle' }); __t.render(); if (S.decisionsOn || !/^Decisions turned off\./.test(toastNow())) fail('decisions toast');
-  click({ act: 'decisions-toggle' }); __t.render(); if (!S.decisionsOn || !/^Decisions turned on\./.test(toastNow())) fail('decisions on');
-  click({ act: 'ship-toggle' }); click({ act: 'ship-off-go' }); __t.render(); if (S.shipOn || !/^Ship turned off\./.test(toastNow())) fail('ship toast');
-  click({ act: 'ship-toggle' }); __t.render(); if (!S.shipOn || !/^Ship turned on\./.test(toastNow())) fail('ship on');
+  click({ act: 'cycles-toggle' }); __t.render(); if (!/^Cycles turned on\./.test(toastNow())) fail('cycles toast'); quiet('cycles on');
+  click({ act: 'cycles-toggle' }); __t.render(); if (S.cyclesOn || !/^Cycles turned off\./.test(toastNow())) fail('cycles off'); quiet('cycles off');
+  click({ act: 'decisions-toggle' }); __t.render(); if (S.decisionsOn || !/^Decisions turned off\./.test(toastNow())) fail('decisions toast'); quiet('decisions off');
+  click({ act: 'decisions-toggle' }); __t.render(); if (!S.decisionsOn || !/^Decisions turned on\./.test(toastNow())) fail('decisions on'); quiet('decisions on');
+  click({ act: 'ship-toggle' }); click({ act: 'ship-off-go' }); __t.render(); if (S.shipOn || !/^Ship turned off\./.test(toastNow())) fail('ship toast'); quiet('ship off');
+  click({ act: 'ship-toggle' }); __t.render(); if (!S.shipOn || !/^Ship turned on\./.test(toastNow())) fail('ship on'); quiet('ship on');
   // A member can't flip Decisions; it says who can.
   S.as = 'marco'; __t.render(); if (html.indexOf('title="Only Elena or a human admin can do this" data-act="decisions-toggle"') < 0) fail('member decisions'); S.as = 'elena';
   // A failed save: an error toast, and every switch stays where it was.
@@ -663,6 +670,10 @@ console.log('AUTH-OK');
   for (const a of ['cycles-toggle', 'ideas-toggle', 'decisions-toggle']) { click({ act: a }); __t.render(); if (!/^Couldn't turn \w+ (on|off)\. Nothing changed/.test(toastNow() || '')) fail('fail toast ' + a); }
   click({ act: 'ship-toggle' }); click({ act: 'ship-off-go' }); __t.render(); if (!/^Couldn't turn Ship off\./.test(toastNow() || '')) fail('fail toast ship');
   if (String([S.cyclesOn, S.ideas.on, S.decisionsOn, S.shipOn]) !== String(before)) fail('a failed save changed a switch');
+  quiet('failed save');
+  // Ship on fails too: it stays off.
+  S.shipOn = false; __t.render(); click({ act: 'ship-toggle' }); __t.render();
+  if (S.shipOn || !/^Couldn't turn Ship on\. Nothing changed; it's still off\./.test(toastNow() || '')) fail('fail toast ship on'); quiet('failed ship on');
   // Reset.
   S.trouble.featureFail = false; S.cyclesOn = false; S.decisionsOn = true; S.shipOn = true; S.shipAsk = null; S.toast = '';
   S.tasks = S.tasks.filter((t) => !t.fromIdea || t.id <= 22); S.tasks.forEach((t) => { delete t.fromIdea; });

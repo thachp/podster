@@ -131,11 +131,13 @@ impl ReadKind {
 
 /// The lists a room reads for a task's payment record (slice P8): the transfers Stripe holds for its `transfer_group`
 /// (the record's own ID), to settle a transfer whose outcome is unknown, and the disputes on its charge, to tell an open
-/// dispute from one won or lost. Each is filtered by one ID of a fixed shape, and at most [`LIST_LIMIT`] long.
+/// dispute from one won or lost. Slice P8b adds the refunds of a charge, so an operator's close sees every refund made in
+/// Stripe's Dashboard settled. Each is filtered by one ID of a fixed shape, and at most [`LIST_LIMIT`] long.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListKind {
     TransfersByGroup,
     DisputesByCharge,
+    RefundsByCharge,
 }
 
 /// The most items a list asks for. More than one transfer or a handful of disputes is already a case for an operator.
@@ -149,6 +151,8 @@ impl ListKind {
                 .then(|| format!("/v1/transfers?transfer_group={id}&limit={LIST_LIMIT}")),
             ListKind::DisputesByCharge => (is_id_with(id, "ch") || is_id_with(id, "py"))
                 .then(|| format!("/v1/disputes?charge={id}&limit={LIST_LIMIT}")),
+            ListKind::RefundsByCharge => (is_id_with(id, "ch") || is_id_with(id, "py"))
+                .then(|| format!("/v1/refunds?charge={id}&limit={LIST_LIMIT}")),
         }
     }
 
@@ -157,6 +161,7 @@ impl ListKind {
         match self {
             ListKind::TransfersByGroup => "transfer",
             ListKind::DisputesByCharge => "dispute",
+            ListKind::RefundsByCharge => "refund",
         }
     }
 }
@@ -176,12 +181,11 @@ pub fn list(key: Option<&str>, kind: ListKind, id: &str) -> Option<Call> {
 pub fn list_item_matches(kind: ListKind, item: &Answer<'_>) -> bool {
     item.object == Some(kind.item_object())
         && item.livemode == Some(false)
-        && item.id.is_some_and(|id| {
-            let prefix = match kind {
-                ListKind::TransfersByGroup => "tr",
-                ListKind::DisputesByCharge => "dp",
-            };
-            is_id_with(id, prefix)
+        && item.id.is_some_and(|id| match kind {
+            ListKind::TransfersByGroup => is_id_with(id, "tr"),
+            ListKind::DisputesByCharge => is_id_with(id, "dp"),
+            // A card's refund is `re_`; an ACH debit's is taken as `pyr_` too, to confirm against the sandbox at P10.
+            ListKind::RefundsByCharge => is_id_with(id, "re") || is_id_with(id, "pyr"),
         })
 }
 
@@ -196,6 +200,20 @@ pub fn read_answer_matches(kind: ReadKind, id: &str, answer: &Answer<'_>) -> boo
         _ => answer.livemode == Some(false),
     };
     answer.id == Some(id) && answer.object == Some(kind.object()) && test_mode
+}
+
+/// Where a failed debit's PaymentIntent is canceled (slice P8b), before an operator closes its record, so it can't be
+/// confirmed later. `None` if the ID isn't a PaymentIntent's. Canceling moves no money.
+pub fn payment_intent_cancel_path(intent: &str) -> Option<String> {
+    is_id_with(intent, "pi").then(|| format!("/v1/payment_intents/{intent}/cancel"))
+}
+
+/// Whether a cancel's answer is the PaymentIntent asked for, in test mode. Its status is read again before anything is
+/// decided on it.
+pub fn cancel_answer_matches(intent: &str, answer: &Answer<'_>) -> bool {
+    answer.id == Some(intent)
+        && answer.object == Some("payment_intent")
+        && answer.livemode == Some(false)
 }
 
 /// Where a connected account is made (slice P4).
@@ -1248,6 +1266,8 @@ mod tests {
             (ListKind::TransfersByGroup, "pay_1#x"),
             (ListKind::DisputesByCharge, "pi_9"),
             (ListKind::DisputesByCharge, "ch_9&charge=ch_8"),
+            (ListKind::RefundsByCharge, "pi_9"),
+            (ListKind::RefundsByCharge, "ch_9&charge=ch_8"),
         ] {
             assert_eq!(list(Some(KEY), kind, id), None, "{id}");
         }
@@ -1284,6 +1304,81 @@ mod tests {
         assert!(!list_item_matches(
             ListKind::DisputesByCharge,
             &item("dp_1", "charge", Some(false))
+        ));
+    }
+
+    #[test]
+    fn a_payment_intent_is_canceled_at_its_own_path() {
+        let path = payment_intent_cancel_path("pi_9").unwrap();
+        assert_eq!(path, "/v1/payment_intents/pi_9/cancel");
+        let call = write(Some(KEY), &path, &[], "podster:pay_1:cancel_intent").unwrap();
+        assert_eq!(
+            call.url,
+            "https://api.stripe.com/v1/payment_intents/pi_9/cancel"
+        );
+        for bad in ["ch_9", "pi_9/../x", "pi_9?x=1", ""] {
+            assert_eq!(payment_intent_cancel_path(bad), None, "{bad}");
+        }
+        let answer = |id, object, livemode| Answer {
+            id: Some(id),
+            object: Some(object),
+            livemode,
+        };
+        assert!(cancel_answer_matches(
+            "pi_9",
+            &answer("pi_9", "payment_intent", Some(false))
+        ));
+        assert!(!cancel_answer_matches(
+            "pi_9",
+            &answer("pi_8", "payment_intent", Some(false))
+        ));
+        assert!(!cancel_answer_matches(
+            "pi_9",
+            &answer("pi_9", "payment_intent", Some(true))
+        ));
+        assert!(!cancel_answer_matches(
+            "pi_9",
+            &answer("pi_9", "charge", Some(false))
+        ));
+    }
+
+    #[test]
+    fn a_charges_refunds_are_listed_by_the_charge() {
+        assert_eq!(
+            list(Some(KEY), ListKind::RefundsByCharge, "ch_9")
+                .unwrap()
+                .url,
+            "https://api.stripe.com/v1/refunds?charge=ch_9&limit=10"
+        );
+        assert_eq!(
+            list(Some(KEY), ListKind::RefundsByCharge, "py_9")
+                .unwrap()
+                .url,
+            "https://api.stripe.com/v1/refunds?charge=py_9&limit=10"
+        );
+        assert_eq!(list(Some(KEY), ListKind::RefundsByCharge, "re_9"), None);
+        let item = |id, object, livemode| Answer {
+            id: Some(id),
+            object: Some(object),
+            livemode,
+        };
+        for id in ["re_1", "pyr_1"] {
+            assert!(list_item_matches(
+                ListKind::RefundsByCharge,
+                &item(id, "refund", Some(false))
+            ));
+        }
+        assert!(!list_item_matches(
+            ListKind::RefundsByCharge,
+            &item("re_1", "refund", Some(true))
+        ));
+        assert!(!list_item_matches(
+            ListKind::RefundsByCharge,
+            &item("tr_1", "refund", Some(false))
+        ));
+        assert!(!list_item_matches(
+            ListKind::RefundsByCharge,
+            &item("re_1", "transfer", Some(false))
         ));
     }
 }

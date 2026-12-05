@@ -7,8 +7,8 @@ import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 // has `PAID_TASKS` off, as staging does, and a test key. Records that were funded, released, confirmed and sent to review
 // while the switch was on are written into the room as they would stand, since nothing can fund a task here. Then, with
 // the switch off: new budgets, funding, releases, confirmations and a resume are refused (`payments_off`); reads, the
-// operators' queue, nudges, the reconciliation reads, settling a transfer and refunds keep working. Stripe's stand-in
-// answers; no test reaches Stripe. operator-payments.spec.ts holds slice P8 with the switch on.
+// operators' queue, nudges, the reconciliation reads, settling a transfer, refunds and (slice P8b) an operator's close
+// keep working. Stripe's stand-in answers; no test reaches Stripe. operator-payments.spec.ts holds slice P8 with the switch on.
 
 const BINDINGS = env as any;
 let key: any;
@@ -160,5 +160,10 @@ describe("with PAID_TASKS off mid-flight (PT-11)", () => {
     expect((await stripeCalls("path=/v1/refunds")).filter((c) => (c.idempotencyKey ?? "").includes(pay.reviewed)).map((c) => c.idempotencyKey)).toEqual([`podster:${pay.reviewed}:refund_1`]);
     await alarmPass(stub(room));
     expect(await inRoom(room, (sql) => sql.exec("SELECT status FROM task_payment WHERE id = ?", pay.reviewed).one().status)).toBe("refunded");
+
+    // Kept (slice P8b): an operator's close, which moves no money, reaches the room and decides there. A record that isn't
+    // held for a reason only a close ends is refused by the room, not by the switch.
+    const closed = await api(operator, "POST", `/v1/operator/payments/${pay.funded}/close`, { version: disputed.version, reason: "reviewed" });
+    expect(refused(closed)).toEqual([409, "payment_locked"]);
   });
 });

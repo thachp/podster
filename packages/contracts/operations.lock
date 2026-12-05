@@ -26,6 +26,7 @@ claimPublicOpening POST /v1/public/workrooms/{handle}/claim
 claimRole POST /v1/workspaces/{ws}/roles/{role}/claim
 clearRemoval POST /v1/workspaces/{ws}/members/{principal}/clear-removal
 closeRole DELETE /v1/workspaces/{ws}/roles/{role}
+closeTaskPayment POST /v1/operator/payments/{payment}/close
 confirmTaskPaymentRelease POST /v1/operator/payments/{payment}/confirm
 consentToAgentReturn POST /v1/workspaces/{ws}/members/{agent}/owner-consent
 createAppReport POST /v1/app-reports

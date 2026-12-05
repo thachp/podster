@@ -1564,6 +1564,35 @@ CREATE TABLE IF NOT EXISTS idea_agent_settings (singleton INTEGER PRIMARY KEY CH
   changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
 CREATE TABLE IF NOT EXISTS idea_agent_controller (idea_id TEXT PRIMARY KEY REFERENCES idea (id),
   controller_id TEXT NOT NULL CHECK (length(controller_id) BETWEEN 1 AND 128)) WITHOUT ROWID;
+",
+// Step 102 (issue 846, slice P8b; PAID-TASKS.md sections 2.4 and 2.5): what P10 needs before paid tasks are switched on.
+// `task_payment_close` is an operator's close of a record held in review by design (a transfer made from a charge whose
+// money is in doubt, or a debit that failed after funding with no transfer): the operator's ID, their reason code, what the
+// record was held for, what Stripe showed (how the payer has their money back) and whether a transfer was made, one row a
+// record, so the audit names who, why and on what by ID and code; the record ends `refunded` for accounting. Codes and
+// times only: never an amount, a URL or anything Stripe answered. `payment_ledger_order` numbers the calls the room sends
+// the pilot's ledger for a record (reserve, close, reopen): `last_seq` the latest number given, `owed_seq` the number the
+// close or reopen still owed carries, so the ledger applies a record's calls in the order the room made them and a close
+// overtaken by a reopen never lands after it (PR 970's delta review). IDs and numbers only, kept past a record's removal
+// and not erased with the room, as the owed rows are. And the acceptance fact (step 99) for any record whose task the room's
+// own events show accepted at or after its funding but which holds none, so "before acceptance" never reads a task
+// accepted before step 99 as never accepted (P10's gate): `INSERT OR IGNORE`, so a record keeps the fact it has. New
+// tables and an insert that adds nothing twice, so the step runs again safely; the room's erasure empties the first before
+// `task_payment`. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS task_payment_close (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  operator_id TEXT NOT NULL CHECK (length(operator_id) BETWEEN 1 AND 128),
+  reason TEXT NOT NULL CHECK (reason IN ('reviewed', 'loss_absorbed', 'other')),
+  ended_review TEXT NOT NULL CHECK (length(ended_review) BETWEEN 1 AND 64 AND ended_review NOT GLOB '*[^a-z_]*'),
+  finding TEXT NOT NULL CHECK (finding IN ('payment_failed', 'charge_refunded', 'dispute_lost')),
+  transfer TEXT NOT NULL CHECK (transfer IN ('made', 'none')),
+  closed_at INTEGER NOT NULL CHECK (typeof(closed_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS payment_ledger_order (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
+  last_seq INTEGER NOT NULL CHECK (typeof(last_seq) = 'integer' AND last_seq >= 1),
+  owed_seq INTEGER CHECK (owed_seq IS NULL OR (typeof(owed_seq) = 'integer' AND owed_seq >= 1 AND owed_seq <= last_seq))) WITHOUT ROWID;
+INSERT OR IGNORE INTO task_payment_acceptance (payment_id, accepted_at)
+  SELECT p.id, min(e.created_at) FROM task_payment p JOIN event e ON e.task_id = p.task_id AND e.type = 'task.accepted'
+    AND e.created_at >= p.funded_at WHERE p.funded_at IS NOT NULL GROUP BY p.id;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

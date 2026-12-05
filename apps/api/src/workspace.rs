@@ -95,6 +95,7 @@ mod moderation;
 mod notices;
 mod objects;
 mod outputs;
+mod payment_agents;
 mod payment_close;
 mod payment_operator;
 mod payment_refunds;
@@ -684,6 +685,15 @@ fn handle_task_command_with(
         authorize_requester_change(caller, &task, requester, here)
     } else {
         authorize_task(caller, &task, action)
+    };
+    // The person paid for an agent's funded task may give it back for the agent (issue 846, slice P5b).
+    let verdict = match (verdict, action) {
+        (Verdict::Forbidden, TaskAction::Decline | TaskAction::Release)
+            if payments::gives_back_for_agent(sql, caller, &task)? =>
+        {
+            Verdict::Allow
+        }
+        (verdict, _) => verdict,
     };
     ApiError::from_verdict(verdict)?;
     // A task whose specialist the room no longer grants can't be accepted or submitted as it (issue 749, slice 3).
@@ -3315,6 +3325,8 @@ impl Workspace {
             if stops_when_archived {
                 command_guard(&sql)?;
             }
+            // Who controls an agent, from its own command's credential, for paying its work (issue 846, slice P5b).
+            payment_agents::record_controller(&sql, &identity, now)?;
             let value = handler(&sql, &who, now)?;
             store_answer(&sql, &identity.id, &key, &hash, &value, now)?;
             #[cfg(feature = "failpoints")]

@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod a2a;
 pub mod agent_archive;
+pub mod agent_payee;
 pub mod agent_presence;
 pub mod agent_rename;
 pub mod app_bindings;

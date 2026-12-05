@@ -36,7 +36,7 @@ use crate::principal::payouts::{PAYEE_STANDING, PAYER_STANDING};
 use crate::stripe::{key_is_test, paid_tasks_on, payments_off, Failure, Stripe};
 use podster_core::payments::{
     checkout_step, decide_budget, decide_checkout, decide_remove, decide_standing, due_after_nudge,
-    method_for, observe, summary_funded, task_move_allowed, waits_on_stripe, BudgetMove,
+    method_for, observe, summary_funded, task_move_allowed_with, waits_on_stripe, BudgetMove,
     CheckoutFacts, CheckoutMove, Found, Observed as Seen, PaymentRefusal, ReadMove, Standing,
     Status, TaskMove, FAILURE_PAYMENT_FAILED, MAX_BUDGET_MINOR, OPEN_RECHECK_MS,
     REVIEW_AMOUNT_MISMATCH, REVIEW_PAYMENT_FAILED,
@@ -70,12 +70,15 @@ pub(super) fn refused(refusal: PaymentRefusal) -> ApiError {
     ApiError::api(refusal.status(), refusal.code())
 }
 
-/// The record of a task, with its funding row (step 97) beside it.
+/// The record of a task, with its funding row (step 97) and the agent locked with its payee (step 104) beside it.
 pub(super) fn load(sql: &SqlStorage, task_id: &str) -> R<Option<Value>> {
     Ok(rows(
         sql,
-        "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures
-           FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.task_id = ?",
+        "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures,
+           a.agent_id AS payee_agent_id, a.controller_since AS payee_agent_since,
+           a.control_changed_at AS payee_agent_changed_at
+           FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id
+           LEFT JOIN task_payment_agent a ON a.payment_id = p.id WHERE p.task_id = ?",
         vec![task_id.into()],
     )?
     .into_iter()
@@ -85,8 +88,11 @@ pub(super) fn load(sql: &SqlStorage, task_id: &str) -> R<Option<Value>> {
 pub(super) fn load_by_id(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
     Ok(rows(
         sql,
-        "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures
-           FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.id = ?",
+        "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures,
+           a.agent_id AS payee_agent_id, a.controller_since AS payee_agent_since,
+           a.control_changed_at AS payee_agent_changed_at
+           FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id
+           LEFT JOIN task_payment_agent a ON a.payment_id = p.id WHERE p.id = ?",
         vec![id.into()],
     )?
     .into_iter()
@@ -117,7 +123,8 @@ pub(super) fn record_json(row: &Value) -> Value {
         "id": row["id"], "task_id": row["task_id"], "status": row["status"], "version": row["version"],
         "amount_minor": row["amount_minor"], "currency": row["currency"], "fee_minor": row["fee_minor"],
         "payment_method": method_for(int(&row["amount_minor"])).name(),
-        "payer_id": row["payer_person_id"], "payee_id": row["payee_person_id"], "funded_at": row["funded_at"],
+        "payer_id": row["payer_person_id"], "payee_id": row["payee_person_id"], "payee_agent_id": row["payee_agent_id"],
+        "prospective_payee_id": Value::Null, "funded_at": row["funded_at"],
         "failure_code": row["failure_code"],
         "release_approved_by": row["release_approved_by"], "release_approved_at": row["release_approved_at"],
         "release_confirmed_by": row["release_confirmed_by"], "release_confirmed_at": row["release_confirmed_at"],
@@ -159,14 +166,38 @@ pub(super) fn with_task(sql: &SqlStorage, mut read: Value) -> R<Value> {
 
 /// The payee lock and funding, for a task command (`podster_core::payments::task_move_allowed`): while Checkout is open or
 /// the task is funded, only the locked payee accepts, the task is offered to no one else and isn't given back
-/// (`payment_locked`); and an accept waits for funding (`payment_not_funded`), an ACH debit still processing included.
+/// (`payment_locked`); and an accept waits for funding (`payment_not_funded`), an ACH debit still processing included. A
+/// record locked to an agent's controller makes the task the agent's (slice P5b).
 pub(super) fn guard_task_move(sql: &SqlStorage, task_id: &str, task_move: TaskMove<'_>) -> R<()> {
     let row = load(sql, task_id)?;
     let record = match &row {
         Some(row) => Some((status_of(row)?, row["payee_person_id"].as_str())),
         None => None,
     };
-    task_move_allowed(record, task_move).map_err(refused)
+    let agent = row.as_ref().and_then(payment_agents::locked_agent);
+    task_move_allowed_with(record, agent, task_move).map_err(refused)
+}
+
+/// Whether a person may give back (decline or release) a task assigned to someone else: the payee locked for the agent the
+/// task is with, on its behalf, once the money is in (slice P5b; `podster_policy::payments::may_give_back_for_agent`). The
+/// lock's own rule then says when ([`guard_task_move`]).
+pub(super) fn gives_back_for_agent(sql: &SqlStorage, caller: &Caller, task: &Task) -> R<bool> {
+    let Some(row) = load(sql, &task.id)? else {
+        return Ok(false);
+    };
+    // On the rows: the agent still here and, by the room's record, unchanged since the lock (PR 985's review).
+    let payee = row["payee_person_id"].as_str();
+    let holds = match (payee, payment_agents::control_rows(sql, &row)?) {
+        (Some(payee), Some(found)) => payment_agents::holds(&found, payee, false),
+        _ => false,
+    };
+    Ok(podster_policy::payments::may_give_back_for_agent(
+        caller,
+        payee,
+        payment_agents::locked_agent(&row),
+        task.assignee.as_deref(),
+        holds,
+    ))
 }
 
 /// Whether any task here has a payment record that isn't final, which keeps the room from going public or being
@@ -216,6 +247,21 @@ pub(super) fn ledger_name(sql: &SqlStorage) -> R<String> {
     Ok(payment_ledger::LEDGER.to_string())
 }
 
+/// Test builds only: what a test says happened while `startTaskCheckout` awaited other objects, applied once at the start of
+/// its transaction (a room holding `test_checkout_between` runs each statement it holds, then drops it), so a change that
+/// lands during those awaits is seen. Everywhere else it does nothing.
+fn between_checks_and_commit(sql: &SqlStorage) -> R<()> {
+    #[cfg(feature = "failpoints")]
+    if has_test_table(sql, "test_checkout_between")? {
+        for row in rows(sql, "SELECT statement FROM test_checkout_between", vec![])? {
+            exec(sql, row["statement"].as_str().unwrap_or_default(), vec![])?;
+        }
+        exec(sql, "DROP TABLE test_checkout_between", vec![])?;
+    }
+    let _ = sql;
+    Ok(())
+}
+
 #[cfg(feature = "failpoints")]
 fn has_test_table(sql: &SqlStorage, name: &str) -> R<bool> {
     Ok(!rows(
@@ -226,14 +272,39 @@ fn has_test_table(sql: &SqlStorage, name: &str) -> R<bool> {
     .is_empty())
 }
 
-/// The person who would be paid: the assignee, when that's a person still in the room. An agent's controlling person isn't
-/// something the room holds before the agent acts, so a task offered to an agent has no payee yet (`payee_not_ready`).
-fn payee_of(sql: &SqlStorage, task: &Task) -> R<Option<String>> {
+/// Who would be paid, and for which agent.
+pub(super) struct Payee {
+    pub(super) person: String,
+    /// For a task offered to an agent: the agent, the link's `since` its controlling person is recorded under, and the
+    /// agent's organization.
+    pub(super) agent: Option<(String, i64, String)>,
+}
+
+/// The person who would be paid: the assignee, when that's a person still in the room; or, for an agent still in the room,
+/// the person the room recorded controlling it on its latest command here (slice P5b; decision 282), never one a client
+/// names. An agent the room never saw act under a credential a person linked has no payee (`payee_not_ready`). Whether
+/// that person has since left the agent's organization is asked of their own object before anything is committed.
+pub(super) fn payee_of(sql: &SqlStorage, task: &Task) -> R<Option<Payee>> {
     let Some(assignee) = task.assignee.as_deref() else {
         return Ok(None);
     };
     Ok(match participant(sql, assignee)? {
-        Some((kind, _)) if kind == "person" => Some(assignee.to_string()),
+        Some((kind, _)) if kind == "person" => Some(Payee {
+            person: assignee.to_string(),
+            agent: None,
+        }),
+        Some((kind, _)) if kind == "agent" => {
+            match (
+                payment_agents::agent_org(sql, assignee)?,
+                payment_agents::controller_of_agent(sql, assignee)?,
+            ) {
+                (Some(org), Some((person, since))) => Some(Payee {
+                    person,
+                    agent: Some((assignee.to_string(), since, org)),
+                }),
+                _ => None,
+            }
+        }
         _ => None,
     })
 }
@@ -391,6 +462,7 @@ fn remove_budget(
         "DELETE FROM task_payment_funding WHERE payment_id = ?",
         vec![id.as_str().into()],
     )?;
+    payment_agents::unlock(sql, &id)?;
     exec(
         sql,
         "DELETE FROM task_payment WHERE id = ?",
@@ -522,7 +594,29 @@ struct CheckoutPlan {
     payment: String,
     payer: String,
     payee: String,
+    /// For a task offered to an agent: the agent, its controller's `since` and its organization (slice P5b).
+    agent: Option<(String, i64, String)>,
     amount: i64,
+}
+
+/// Who the checks before `startTaskCheckout`'s transaction were made about: the payee, and for a task offered to an agent,
+/// the agent and its controller's `since`.
+#[derive(PartialEq, Eq)]
+struct Checked {
+    payee: String,
+    agent: Option<(String, i64)>,
+}
+
+impl Checked {
+    fn of(plan: &CheckoutPlan) -> Checked {
+        Checked {
+            payee: plan.payee.clone(),
+            agent: plan
+                .agent
+                .as_ref()
+                .map(|(agent, since, _)| (agent.clone(), *since)),
+        }
+    }
 }
 
 /// `startTaskCheckout`'s row checks, as `decide_checkout` makes them.
@@ -540,22 +634,32 @@ fn checkout_rows(
         expected_version: version,
         caller: &caller.id,
         task_status: task.status,
-        payee: payee.as_deref(),
+        payee: payee.as_ref().map(|p| p.person.as_str()),
     };
     let made = decide_checkout(&facts).map_err(refused)?;
     let row = row.ok_or_else(|| ApiError::internal("a checkout of no record"))?;
+    // Once locked to an agent, the record pays only for that agent's work (slice P5b): a payee locked for one agent is
+    // never reused for another the same person controls.
+    let agent = payee.as_ref().and_then(|p| p.agent.clone());
+    if row["payee_person_id"].is_string()
+        && payment_agents::locked_agent(&row) != agent.as_ref().map(|(a, _, _)| a.as_str())
+    {
+        return Err(refused(PaymentRefusal::Locked));
+    }
     Ok((
         made,
         CheckoutPlan {
             payment: text(&row["id"]).unwrap_or_default(),
             payer: caller.id.clone(),
-            payee: payee.unwrap_or_default(),
+            payee: payee.map(|p| p.person).unwrap_or_default(),
+            agent,
             amount: int(&row["amount_minor"]),
         },
     ))
 }
 
-/// `startTaskCheckout`'s commit: the rows checked again, then `checkout_open` with the payee and their account locked. A
+/// `startTaskCheckout`'s commit: the rows checked again, then `checkout_open` with the payee and their account locked, and,
+/// for a task offered to an agent, the agent with them. A
 /// record that was `budgeted`, or whose debit failed, gets its next attempt; one opened before whose session was never
 /// recorded keeps its attempt, so Stripe answers the same session.
 fn open_checkout(
@@ -564,9 +668,16 @@ fn open_checkout(
     task_id: &str,
     version: i64,
     account: &str,
+    checked: &Checked,
     now: i64,
 ) -> R<Value> {
+    between_checks_and_commit(sql)?;
     let (made, plan) = checkout_rows(sql, caller, task_id, version)?;
+    // The payee, and the agent with them, must be exactly those the checks before the transaction asked about: the task's
+    // assignee or the agent's controller may have changed during those awaits (PR 985's review). Nothing is written.
+    if Checked::of(&plan) != *checked {
+        return Err(refused(PaymentRefusal::VersionConflict));
+    }
     if made == CheckoutMove::Open {
         let row =
             load(sql, task_id)?.ok_or_else(|| ApiError::internal("a checkout of no record"))?;
@@ -583,6 +694,15 @@ fn open_checkout(
             "INSERT INTO task_payment_funding (payment_id, checkout_attempt, failure_code) VALUES (?, ?, NULL)
                ON CONFLICT (payment_id) DO UPDATE SET checkout_attempt = excluded.checkout_attempt, failure_code = NULL",
             vec![plan.payment.as_str().into(), attempt.max(1).into()],
+        )?;
+        // The agent whose work it pays, locked with its controlling person (slice P5b).
+        payment_agents::lock(
+            sql,
+            &plan.payment,
+            plan.agent
+                .as_ref()
+                .map(|(agent, since, _)| (agent.as_str(), *since)),
+            now,
         )?;
         event(
             sql,
@@ -916,6 +1036,7 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
                    payee_person_id = NULL, payee_account_id = NULL, version = version + 1, updated_at = ? WHERE id = ?",
                 vec![now.into(), id.into()],
             )?;
+            payment_agents::unlock(sql, id)?;
             event(sql, CHECKOUT_EXPIRED, PODSTER, &payer, &due.task, None, now)?;
             // An expired session releases the record's place under the pilot's limits.
             owe_ledger_close(sql, id, now)?;
@@ -1205,7 +1326,7 @@ impl Workspace {
     ) -> R<Value> {
         let caller = &who.caller;
         self.payment_gates(sql, caller, false)?;
-        readable_task(sql, caller, task_id)?;
+        let task = readable_task(sql, caller, task_id)?;
         let row = load(sql, task_id)?;
         let operators = crate::moderation::configured_operators(&self.env);
         let operator = podster_policy::moderation::is_operator(
@@ -1222,7 +1343,16 @@ impl Workspace {
             )
         });
         if sees {
-            return Ok(record_json(row.as_ref().unwrap_or(&Value::Null)));
+            let row = row.as_ref().unwrap_or(&Value::Null);
+            let mut read = record_json(row);
+            // Before a payee is locked, who would be paid if it were funded now, so the payer's panel names them (slice
+            // P5b): the person assignee, or the person the room recorded controlling the assignee agent. Not a lock.
+            read["prospective_payee_id"] = if row["payee_person_id"].is_null() {
+                payee_of(sql, &task)?.map_or(Value::Null, |p| Value::from(p.person))
+            } else {
+                Value::Null
+            };
+            return Ok(read);
         }
         // In a public room, where get_task leaves `payment` out, anyone else learns nothing, whether or not there's a record.
         let would_see_without_record = row.is_none()
@@ -1317,6 +1447,20 @@ impl Workspace {
         Ok(read["payer"].as_bool() == Some(true))
     }
 
+    /// For a task offered to an agent: whether the person the room recorded controlling it has left its organization since
+    /// linking it, from that person's own object (`podster_core::agent_payee::payee_of_agent`). A person assignee: no.
+    async fn agent_payee_departed(&self, plan: &CheckoutPlan) -> R<bool> {
+        let Some((_, since, org)) = &plan.agent else {
+            return Ok(false);
+        };
+        let departed = self.controller_departed(&plan.payee, org, *since).await?;
+        let recorded = podster_core::agent_payee::Controller {
+            person: &plan.payee,
+            since: *since,
+        };
+        Ok(podster_core::agent_payee::payee_of_agent(Some(recorded), departed).is_none())
+    }
+
     /// The payee's readiness and account, by their own object. Not ready when it can't say.
     pub(super) async fn payee_standing(&self, person: &str) -> R<Option<String>> {
         if !crate::payouts::is_person_id(person) {
@@ -1370,13 +1514,16 @@ impl Workspace {
             if !self.payer_approved(&plan.payer).await? {
                 return Err(refused(PaymentRefusal::PayerNotApproved));
             }
-            if self.payee_standing(&plan.payee).await?.is_none() {
+            if self.agent_payee_departed(&plan).await?
+                || self.payee_standing(&plan.payee).await?.is_none()
+            {
                 return Err(refused(PaymentRefusal::PayeeNotReady));
             }
-            String::new()
+            (String::new(), Checked::of(&plan))
         } else {
             self.checkout_checks(&sql, who, task_id, version).await?
         };
+        let (account, checked) = account;
         // 3. The commit, the rows checked again in its transaction. A retry with the same key answers what it committed.
         let task = task_id.to_string();
         let held_account = account.clone();
@@ -1387,7 +1534,15 @@ impl Workspace {
             stops_when_archived,
             test_fail,
             move |sql, who, now| {
-                open_checkout(sql, &who.caller, &task, version, &held_account, now)
+                open_checkout(
+                    sql,
+                    &who.caller,
+                    &task,
+                    version,
+                    &held_account,
+                    &checked,
+                    now,
+                )
             },
         )?;
         // 4. Stripe: the session on the record, read back, or the attempt's session, made.
@@ -1462,10 +1617,11 @@ impl Workspace {
         who: &Participant,
         task_id: &str,
         version: i64,
-    ) -> R<String> {
+    ) -> R<(String, Checked)> {
         let (_, plan) = checkout_rows(sql, &who.caller, task_id, version)?;
         let payer_approved = self.payer_approved(&plan.payer).await?;
-        let account = if payer_approved {
+        // For a task offered to an agent, its controlling person must still be in the agent's organization (slice P5b).
+        let account = if payer_approved && !self.agent_payee_departed(&plan).await? {
             self.payee_standing(&plan.payee).await?
         } else {
             None
@@ -1493,7 +1649,7 @@ impl Workspace {
             within_limits,
         })
         .map_err(refused)?;
-        Ok(account.unwrap_or_default())
+        Ok((account.unwrap_or_default(), Checked::of(&plan)))
     }
 
     /// Makes the attempt's Checkout Session: card for $1,000 or less, ACH Direct Debit over it. The payer comes back to the

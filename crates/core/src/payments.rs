@@ -168,20 +168,33 @@ pub enum TaskMove<'a> {
 /// locked payee gives it back, and only once the money is in (`funded`) or already held for an operator (`needs_review`,
 /// `disputed`): the payee's way out after funding (ruling 48, slice P7), which sends a funded record to `needs_review`
 /// (`crate::payment_refunds::on_task_change`). While Checkout is open it isn't given back. Then an accept waits for
-/// funding: [`accept_allowed`].
+/// funding: [`accept_allowed`]. A record locked to an agent's controller is [`task_move_allowed_with`]'s.
 pub fn task_move_allowed(
     record: Option<(Status, Option<&str>)>,
+    task_move: TaskMove<'_>,
+) -> Result<(), PaymentRefusal> {
+    task_move_allowed_with(record, None, task_move)
+}
+
+/// The same, for a record whose locked payee may be the person who controls the assignee agent (slice P5b; decision 282):
+/// `agent` is the agent locked with them. The task is then the agent's: only the agent accepts and the task is offered to
+/// no one else, and the agent or its locked person may give it back once the money is in. With no agent, the payee is the
+/// assignee, as [`task_move_allowed`] says.
+pub fn task_move_allowed_with(
+    record: Option<(Status, Option<&str>)>,
+    agent: Option<&str>,
     task_move: TaskMove<'_>,
 ) -> Result<(), PaymentRefusal> {
     let locked = record
         .filter(|(status, _)| *status != Status::Budgeted && !status.is_final())
         .and_then(|(status, payee)| payee.map(|payee| (status, payee)));
     if let Some((status, payee)) = locked {
+        let assignee = agent.unwrap_or(payee);
         let held = match task_move {
-            TaskMove::Accept { by } => by == payee,
-            TaskMove::Offer { to } => to == payee,
+            TaskMove::Accept { by } => by == assignee,
+            TaskMove::Offer { to } => to == assignee,
             TaskMove::GiveBack { by } => {
-                by == payee
+                (by == assignee || by == payee)
                     && matches!(
                         status,
                         Status::Funded | Status::NeedsReview | Status::Disputed
@@ -381,7 +394,8 @@ pub struct CheckoutFacts<'a> {
     pub expected_version: i64,
     pub caller: &'a str,
     pub task_status: crate::TaskStatus,
-    /// The person who would be paid: the assignee when that's a person. `None` when there's no such person.
+    /// The person who would be paid: the assignee when that's a person, or the person who controls the assignee agent
+    /// (slice P5b). `None` when there's no such person.
     pub payee: Option<&'a str>,
 }
 

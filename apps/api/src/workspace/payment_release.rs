@@ -29,6 +29,7 @@ use super::payments::{
 use super::*;
 use crate::principal::payouts::PAYEE_STANDING;
 use crate::stripe::{key_is_test, paid_tasks_on, payments_off, Failure, Stripe};
+use podster_core::agent_payee::REVIEW_PAYEE_CONTROL_CHANGED;
 use podster_core::payment_release::{
     decide_confirm, decide_release, gate_transfer, transfer_outcome, transfer_step, BeforeTransfer,
     ConfirmFacts, ConfirmMove, ReleaseFacts, Review, TransferGate, TransferOutcome, TransferStage,
@@ -128,6 +129,7 @@ fn release_rows(sql: &SqlStorage, caller: &Caller, task_id: &str, version: i64) 
         expected_version: version,
         payer,
         payee: row["payee_person_id"].as_str(),
+        payee_agent: super::payment_agents::locked_agent(&row),
         dispute_open: dispute_open(&row),
         caller: &caller.id,
         task_status: task.status,
@@ -144,16 +146,46 @@ fn release_rows(sql: &SqlStorage, caller: &Caller, task_id: &str, version: i64) 
     Ok(payment)
 }
 
-/// `approveTaskPaymentRelease`, in the command's transaction: the checks again, then `release_approved`.
+/// `approveTaskPaymentRelease`, in the command's transaction: the checks again, then `release_approved`. For a record that
+/// pays the person who controls the assignee agent (slice P5b), `departed` is what that person's own object said before
+/// the transaction: if the agent left the room, the room no longer names that person as its controller, or they left its
+/// organization, the record goes to `needs_review` with `payee_control_changed` instead, and nothing is released.
 fn approve_release(
     sql: &SqlStorage,
     caller: &Caller,
     task_id: &str,
     body: &Value,
+    departed: Option<bool>,
     now: i64,
 ) -> R<Value> {
     let version = version_body(body)?;
     let payment = release_rows(sql, caller, task_id, version)?;
+    let row = load_by_id(sql, &payment)?.ok_or_else(|| ApiError::internal("a record not kept"))?;
+    if let Some(found) = super::payment_agents::control_rows(sql, &row)? {
+        let payee = row["payee_person_id"].as_str().unwrap_or_default();
+        // A record locked to an agent whose person couldn't be asked is never released on the rows alone.
+        let departed = departed.ok_or_else(|| ApiError::api(503, "standing_unknown"))?;
+        if !super::payment_agents::holds(&found, payee, departed) {
+            exec(
+                sql,
+                "UPDATE task_payment SET status = 'needs_review', review_reason = ?, version = version + 1, updated_at = ? WHERE id = ?",
+                vec![REVIEW_PAYEE_CONTROL_CHANGED.into(), now.into(), payment.as_str().into()],
+            )?;
+            event(
+                sql,
+                NEEDS_REVIEW,
+                &caller.id,
+                &caller.id,
+                task_id,
+                None,
+                now,
+            )?;
+            log(&payment, REVIEW_PAYEE_CONTROL_CHANGED);
+            let row = load_by_id(sql, &payment)?
+                .ok_or_else(|| ApiError::internal("a record not kept"))?;
+            return Ok(record_json(&row));
+        }
+    }
     exec(
         sql,
         "UPDATE task_payment SET status = 'release_approved', release_approved_by = ?, release_approved_at = ?, version = version + 1,
@@ -292,6 +324,17 @@ fn begin_attempt(
     let ConfirmMove::Transfer { attempt, repeat } = made else {
         return Err(ApiError::internal("an attempt that isn't a transfer"));
     };
+    // The agent whose work it pays, checked again on the rows (slice P5b): one that left or changed hands since the read
+    // makes nothing, and the next confirm sends the record to review.
+    if let Some(found) = super::payment_agents::control_rows(sql, &row)? {
+        if !super::payment_agents::holds(
+            &found,
+            row["payee_person_id"].as_str().unwrap_or_default(),
+            false,
+        ) {
+            return Err(refused(PaymentRefusal::VersionConflict));
+        }
+    }
     let pay = confirm.payment.as_str();
     exec(
         sql,
@@ -462,6 +505,12 @@ impl Workspace {
             let payment = release_rows(&sql, &who.caller, task_id, version)?;
             index(&self.env, &payment, "payment", &self.room_id()?, task_id).await?;
         }
+        // For a record paying the person who controls the assignee agent (slice P5b): whether that person has left the
+        // agent's organization, from their own object, before the transaction decides. `None` for any other record.
+        let departed = match load(&sql, task_id)? {
+            Some(row) if !replay => self.locked_controller_departed(&row).await?,
+            _ => None,
+        };
         let task = task_id.to_string();
         let rechecked = task.clone();
         self.command_checked(
@@ -480,7 +529,7 @@ impl Workspace {
                     Err(ApiError::not_allowed())
                 }
             },
-            move |sql, who, now| approve_release(sql, &who.caller, &task, &body, now),
+            move |sql, who, now| approve_release(sql, &who.caller, &task, &body, departed, now),
         )
     }
 
@@ -607,6 +656,11 @@ impl Workspace {
         row: &Value,
     ) -> R<std::result::Result<Ready, Option<&'static str>>> {
         let amount = int(&row["amount_minor"]);
+        // The agent whose work it pays must still be the locked person's, and still here (slice P5b), before Stripe is
+        // read: otherwise the record goes to review, and the new controller is never paid.
+        if self.agent_control(row).await? == Some(false) {
+            return Ok(Err(Some(REVIEW_PAYEE_CONTROL_CHANGED)));
+        }
         let Some(intent) = text(&row["payment_intent_id"]) else {
             return Ok(Err(None));
         };
@@ -699,6 +753,25 @@ impl Workspace {
             }
             TransferGate::Hold => Err(None),
         })
+    }
+
+    /// For a record locked to an agent: whether its locked person has left the agent's organization since the link they were
+    /// locked under, from their own object. `Some(true)` for an agent no longer in the room, which has no organization here
+    /// to ask about. `None` for a record paying a person assignee.
+    async fn locked_controller_departed(&self, row: &Value) -> R<Option<bool>> {
+        let Some(agent) = super::payment_agents::locked_agent(row) else {
+            return Ok(None);
+        };
+        let payee = row["payee_person_id"].as_str().unwrap_or_default();
+        let since = row["payee_agent_since"].as_i64().unwrap_or_default();
+        Ok(Some(
+            match super::payment_agents::agent_org(&self.state.storage().sql(), agent)? {
+                Some(org) if !payee.is_empty() => {
+                    self.controller_departed(payee, &org, since).await?
+                }
+                _ => true,
+            },
+        ))
     }
 
     /// The payee's standing, with their account read from Stripe first. Not ready when their object can't say.

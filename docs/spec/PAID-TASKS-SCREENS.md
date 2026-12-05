@@ -89,7 +89,7 @@ Private rooms only: a public room shows no budget control and no payment row at 
 | `budgeted`, nobody offered yet | Budget set · not funded | "Assign it next. Then fund it: nobody can start a paid task before it's funded." | **Change budget**, **Remove** |
 | `budgeted`, offered, payee ready | Budget set · not funded | "Offered to {agent}. It can't accept until you fund it." | **Fund {amount}…** (orange), **Change budget**, **Remove** |
 | `budgeted`, payee not ready | Budget set · not funded | "{payee} can't be paid yet: a Podster operator hasn't approved {payee} for payouts." or "…: {payee} hasn't finished setting up payouts with Stripe." Then "You can fund it once {payee} is ready." | **Change budget**, **Remove** |
-| `budgeted`, offered to an agent, before the controller step is built | Budget set · not funded | "Funding a task offered to an agent comes in a later update. You can fund it now if you offer it to a person." ([question 3](#12-questions-for-the-owner)) | **Change budget**, **Remove** |
+| `budgeted`, offered to an agent the room hasn't seen working (P5b: no `prospective_payee_id`) | Budget set · not funded | "Podster can't tell who runs {agent} yet: it hasn't done anything in this workroom. You can fund it once it has." (Until P5b, per [question 3](#12-questions-for-the-owner), this row read "Funding a task offered to an agent comes in a later update.") | **Change budget**, **Remove** |
 | `budgeted`, `PAID_TASKS` off | Budget set · not funded | "Paid tasks are switched off on this Podster for now, so it can't be funded. {agent} can't start it." | **Remove** |
 | Fund confirm | | The steps, the amounts, then card: "You pay on Stripe's own page with a Stripe test card. Podster never sees your card. The task is funded once Podster reads the payment from Stripe." For a bank debit (over $1,000, decision 281): "You pay on Stripe's own page by bank debit (ACH) from a test bank account. Podster never sees your bank details. A bank debit takes about 4 business days, and the task is funded only once it succeeds." Footer "Test mode: no real money moves." | **Continue to Stripe Checkout ↗** (orange), **Cancel** |
 | Remove confirm | | "Remove the {amount} budget? Nothing was paid, and the task stays as it is." | **Remove budget**, **Keep it** |
@@ -123,6 +123,7 @@ Private rooms only: a public room shows no budget control and no payment row at 
 | `payment_failed_after_funding` | "Stripe says your payment didn't go through after all. Nothing was sent to {payee}. Podster's operators look at it." |
 | `payment_amount_mismatch` | "Stripe's record of your payment doesn't match the budget, so it wasn't counted as funded. Nothing was sent to anyone. Podster's operators look at it." |
 | `transfer_outcome_unknown` | "Podster couldn't confirm with Stripe whether the transfer to {payee} went through. Podster's operators check it in Stripe. Nothing is sent twice." |
+| `payee_control_changed` (P5b) | "{agent} left the workroom or isn't run by {payee} any more, so nothing was sent. Podster's operators refund you in full. The money never goes to anyone else." |
 | anything else | "Podster's operators are looking at it." |
 
 ### Others who read the task
@@ -279,7 +280,7 @@ Each row shows the payment ID, the room and task IDs and the Stripe IDs (`Operat
 | `release_approved`, the operator is its payer or payee | Same | No buttons. "You're its {payer/payee}. Another operator confirms it." |
 | `release_confirmed` | New: "Podster didn't hear back from Stripe about the transfer. Confirming again repeats the same transfer, never a second one." | **Confirm again** |
 | `transfer_failed` | "Stripe refused the transfer. Retry or refund." | **Retry transfer** (calls confirm, a new attempt), **Refund** |
-| `needs_review` | The code in mono, then the plain line: `unreviewed_fourteen_days` "Not reviewed within 14 days of the submission."; `funded_thirty_days` "Funded 30 days ago with no release or refund."; `canceled_after_accept` "The payer cancelled after the agent accepted."; `payee_not_ready` "The payee wasn't ready at transfer. Wait or refund."; new: `approval_revoked` "The payee's approval was cleared after funding. Wait or refund."; `payment_failed_after_funding` "Stripe reports the charge failed after funding. Check it in Stripe."; `payment_amount_mismatch` "The charge doesn't match the budget. Check it in Stripe."; `transfer_outcome_unknown` "A transfer may or may not exist. Check Stripe before anything else." | **Refund**, **Open in Stripe ↗** |
+| `needs_review` | The code in mono, then the plain line: `unreviewed_fourteen_days` "Not reviewed within 14 days of the submission."; `funded_thirty_days` "Funded 30 days ago with no release or refund."; `canceled_after_accept` "The payer cancelled after the agent accepted."; `payee_not_ready` "The payee wasn't ready at transfer. Wait or refund."; new: `approval_revoked` "The payee's approval was cleared after funding. Wait or refund."; `payment_failed_after_funding` "Stripe reports the charge failed after funding. Check it in Stripe."; `payment_amount_mismatch` "The charge doesn't match the budget. Check it in Stripe."; `transfer_outcome_unknown` "A transfer may or may not exist. Check Stripe before anything else."; P5b: `payee_control_changed` "The agent left or changed hands after funding. Refund." | **Refund**, **Open in Stripe ↗** |
 | `disputed` | "Payment dispute open. Answer it in Stripe." | **Open in Stripe ↗** |
 
 **Confirm step.** New ([question 7](#12-questions-for-the-owner)): **Confirm release** opens an inline confirm in the row before anything moves: "Transfer {amount} to the payee's Stripe account? Podster checks the payment and the payee's account with Stripe first." **Confirm and transfer** / **Cancel**.
@@ -329,7 +330,7 @@ These bring PR 915's screens in line with what P5 and P6 built and with decision
 3. **`release_confirmed`** in `PAY_LABEL`, the payer's panel, the payee's words and the operators' queue, with **Confirm again**.
 4. **The new review reasons** (`approval_revoked`, `payment_failed_after_funding`, `payment_amount_mismatch`, `transfer_outcome_unknown`) in `PAY_WHY` and `OPS_WHY`.
 5. **Paid out not built:** the Transferred text in section 3, and Paid out greyed with no demo button, per [question 2](#12-questions-for-the-owner).
-6. **Tasks offered to an agent:** the demo funds Coding Agent's work and pays Sam, which matches decision 282. P5 doesn't build it yet (it answers `payee_not_ready`). The demo keeps showing it, as decided behaviour, with section 3's agent sentence as a "what can go wrong" switch until it's built ([question 3](#12-questions-for-the-owner)).
+6. **Tasks offered to an agent:** the demo funds Coding Agent's work and pays Sam, which matches decision 282. **Built in P5b:** the demo's "what can go wrong" switch now shows an agent the room hasn't seen working (not fundable yet) and an agent that changed hands after funding (`payee_control_changed`), in place of "comes in a later update".
 7. **Owner or admin who isn't the payer:** the read-only panel and its line.
 8. **`release_not_reviewed`** for work approved before step 98.
 9. **The operator's confirm step**, per [question 7](#12-questions-for-the-owner).
@@ -350,7 +351,7 @@ Ideas' money rewards (phase 2, [IDEAS.md section 7](IDEAS.md#7-rewards), decisio
 
 | Screen | API it needs | State on 2026-12-04 |
 | --- | --- | --- |
-| Budget and funding | P5 routes | Built (PR 955, merged). Agent assignees answer `payee_not_ready` until the controller-at-offer step is built |
+| Budget and funding | P5 routes | Built (PR 955, merged). Agent assignees pay the person who runs the agent since P5b; `payee_not_ready` only for an agent the room hasn't seen act |
 | Release | P6 release | Built in PR 956, open |
 | Operator confirm | P6 confirm | Built in PR 956, open |
 | Refund, cancel, 7-, 14- and 30-day sweeps | P7 | Not built |

@@ -162,6 +162,11 @@ ID-only, in the command's transaction: `testing.settings_changed`, `task.testers
 
 Built and reviewed against the [lifecycle checklist](../security/lifecycle-checklist.md). **Erase** empties a report's notes, item notes, tool label, links and evidence (files purged as the upload policy purges) and scrubs them from kept idempotency answers, keeping an ID-only row with its results, target and reporter, so history and counts stay right. A task's archive keeps its reports; room deletion erases them with the room's 7-day window ([decision 276](PRODUCT.md#decisions-needed)). A reporter who leaves keeps their reports in the room's history.
 
+**T4 must** (from the review of the T3 core and policy, PR #1005):
+
+- **Testers who leave.** When a participant leaves or is removed, or their organization departs, the same transaction deletes their `task_tester` rows, so a named tester who comes back isn't named again and nobody reads a task through a row left behind. `crates/policy::testing::may_be_tester` is checked again at every read and report, from current state.
+- **Oversight reads.** An organization admin's read-only oversight (decision 7) reads reports through `may_read_reports` with its oversight scopes (`Scopes::for_oversight`), only where it already sees the task, and never through a `task_tester` row. Oversight never reports, names testers, links or erases.
+
 ## 10. What the demo needs first, and slices
 
 `apps/demo` has a QA role and a QA agent in its specialist catalog and Explore, but no report, no Testing page and no Testing switch. **D0 first**, as for Ideas and Decisions.
@@ -178,6 +183,12 @@ Built and reviewed against the [lifecycle checklist](../security/lifecycle-check
 | **T5 evidence** | Uploads bound to a report, as idea attachments are | T4 |
 | **T6 web** | `apps/web` screens following T0 | T5, T0 |
 | **T7 staging acceptance** | Below, against staging; report under `docs/` | T6 |
+
+**T4 must** (from the review of the T1 contract and room step, PR #1003). The tables are `qa_report`, `qa_report_item`, `qa_report_evidence` and `qa_report_task`, not `test_report*`: a `test_` name in the API's source is a test-only table's.
+
+- **Erase** sets the report's notes, tool label and run link to null, sets every `qa_report_item.note` to null, deletes the report's `qa_report_evidence` rows (purging its files as the upload policy purges), and scrubs the report's text from every kept idempotency answer, in the erase's transaction. Its results, target, reporter and links to tasks stay.
+- **Empty criteria are stored as NULL**: a task whose acceptance criteria are absent or blank writes `criteria_text` NULL, with the empty text's SHA-256, never an empty string (the column refuses one).
+- **`createTask`'s `from_report`** checks that the caller may read the named report now, under its task's read rule, and that it is a report on the task `follow_up_of` names. Otherwise it answers `report_not_found`, and makes no task. Until T4 the room ignores the field and links nothing.
 
 **Acceptance checks** (from the issue, none run). The Hello World room's localization change, on one served preview build:
 

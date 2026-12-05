@@ -203,6 +203,7 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, o
   const set = (patch: Partial<ReportDraft>) => setDraft({ ...draft, ...patch });
   const anyFail = draft.results.includes("failed");
   return (
+    // early-input: not needed, it opens only from Report a test, a click on a component that loads its reports after hydration.
     <form
       aria-label="Report a test"
       className="flex flex-col gap-3.5 rounded-[11px] border bg-surface p-4"

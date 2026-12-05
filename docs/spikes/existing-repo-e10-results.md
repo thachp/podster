@@ -2,7 +2,9 @@
 
 The staging acceptance run for slice E10 of [Use an existing GitHub repository](../spec/EXISTING-REPO.md#10-build-plan) (issue 741), run to the [E10 plan](existing-repo-e10-plan.md) on 2026-12-02 and 2026-12-03, on a **public** test repository. Written on 2026-12-03 from the run's notes, the PRs that fixed what it found, and read-only `gh api` reads of both repositories that day.
 
-**Where it stands on 2026-12-03:** steps 1 to 3 passed, after five blockers were found and fixed. Step 4's merge on GitHub was made, but Podster's "Merged on GitHub" state and the copy's sync to the merge are still owed. Step 5 hasn't run. **E10 hasn't passed yet.** Step 1 settles spike E1d for public repositories: an App installed only on `podsterdev` can fork.
+**Where it stands on 2026-12-03:** steps 1 to 3 passed, after five blockers were found and fixed. Step 4's merge on GitHub was made, but Podster's "Merged on GitHub" state and the copy's sync to the merge are still owed. Step 5 hasn't run.
+
+**Update, 2026-12-05:** step 5 ran in part, without the second, open pull request the plan asked for. The owner uninstalled `podster-staging-upstream` on 2026-12-04 at about 22:40Z, and the copy was archived, not deleted, at 15:08:00Z on 2026-12-05, at the daily read. The link's state and the agent's access weren't read. See [step 5](#step-5-uninstall-and-archive-copy-archived-link-and-agent-not-read). **E10 hasn't passed yet.** Step 1 settles spike E1d for public repositories: an App installed only on `podsterdev` can fork.
 
 ## The run's IDs
 
@@ -32,7 +34,7 @@ The staging acceptance run for slice E10 of [Use an existing GitHub repository](
 | 2 | Accept, so the sync runs | **Fail** on 2026-12-02, **fail** again on the morning of 2026-12-03, **pass** on 2026-12-03 about 13:25Z | 2026-12-02 15:18Z; 2026-12-03 | Copy `main` `4b396c61` → `0b5626a0` within seconds of the accept, on Runner 0.0.1-test.23 |
 | 3 | Submit, review, Send to GitHub | **Pass** on GitHub | 2026-12-03, PR opened 19:33:16Z | Upstream pull request 1 from `podsterdev:podster/pr/tsk_4724…` at `63686e5b`, base `0b5626a0`, by `podster-staging-upstream[bot]` |
 | 4 | Merge on GitHub and observe it | **Merge made; observing owed** | Merged 19:34:29Z | Merge `2a4eb620`. Podster's "Merged on GitHub" state and the copy's sync to `2a4eb620` not yet seen |
-| 5 | Uninstall the App, watch the copy archive | **Not run** | | |
+| 5 | Uninstall the App, watch the copy archive | **Copy archived; link and agent not read; deviates from the plan** | Uninstalled ~2026-12-04 22:40Z; archived 2026-12-05 15:08:00Z | Copy `archived` `true`, still present; upstream pull request 1 unchanged. No second pull request was left open |
 
 ### Step 1, link: pass
 
@@ -75,9 +77,24 @@ Read again on 2026-12-03, after #849 and the operator's recheck: rulesets `podst
 - **Owed:** the task showing "Merged on GitHub", from Podster's hourly read of a sent pull request.
 - **Owed:** the copy syncing to `2a4eb620`, at the next accept or the daily sync. Read at the time of writing on 2026-12-03, the copy's `main` was still `0b5626a0`, as expected before either.
 
-### Step 5, uninstall and archive: not run
+### Step 5, uninstall and archive: copy archived; link and agent not read
 
-Owed in full, as the plan sets it out: a second task's pull request sent and left open, then `podster-staging-upstream` uninstalled from the test account, then the link `suspended` `upstream_access_lost`, the agent's access refused and its token revoked, the copy archived and not deleted, and the open pull request left alone.
+**What happened.** On 2026-12-04, at about 22:40Z, the owner uninstalled `podster-staging-upstream` from the test account. The time is the owner's; it wasn't read from GitHub.
+
+**Deviation from the plan.** The plan's precondition wasn't met. No second task's pull request was sent and left open first, so the test repository had only pull request 1, closed and merged on 2026-12-03. With no open sent pull request, the hourly read of a sent pull request had nothing to read, and only the daily read of the upstream could notice the uninstall. The daily read is due a day after the last one (`podster_core::upstream_lifecycle::upstream_read_due_at`), and this link was made at about 15:07Z on 2026-12-02, so it was expected at about 15:0xZ on 2026-12-05, about 16.5 hours after the uninstall. The plan's "within an hour" path, and "the open pull request left alone", weren't tested.
+
+**How it was read.** Read-only `gh api` reads of the copy and the test repository, every 20 minutes from 2026-12-04T22:45:16Z to 2026-12-05T15:27:37Z (52 reads), with no write anywhere.
+
+| Check | Result | When (UTC) | Evidence |
+| --- | --- | --- | --- |
+| The copy archived, not deleted | **Pass** | Archived at 2026-12-05T15:08:00Z (its `updated_at`), about 16h28m after the uninstall; first seen at 15:27:27Z | `podsterdev/copy-1480796378-ac18cb`: `archived` `true`, still a fork of the test repository. Every read from 22:45:16Z to 15:07:25Z had `archived` `false`. Branches unchanged: `main` at `2a4eb620`, `podster/pr/tsk_4724…` and `podster/tsk_4724…` at `63686e5b` |
+| Upstream pull request 1 untouched | **Pass** | Read throughout, last 2026-12-05T15:27:37Z | Still closed and merged, `updated_at` 2026-12-03T19:34:30Z, merge commit `2a4eb620`, no comments or review comments. Still one pull request on the test repository, one branch, `main` at `2a4eb620`, not archived, `pushed_at` 2026-12-03T19:34:29Z |
+| The link `suspended`, `upstream_access_lost` | **Not read** | | The earlier steps read the link from the room through the owner's sign-in, and this check used neither the owner's session nor any other route. The archive is indirect evidence: the code archives a copy only after the same pass has suspended the link (`apps/api/src/workspace/upstream_lifecycle.rs`), but the reason code wasn't seen |
+| The agent's repository access refused and its live tokens revoked | **Not read** | | Checking needs Hari's (`agt_7369f9dfe1dd419a94a7dfa9a680b85c`) own credentials, or the owner's Runner, and neither was used. No `wrangler tail` ran, so the `repository.upstream_read` event wasn't seen either |
+
+**Seen in passing for step 4.** The copy's `main` was at `2a4eb620`, the upstream merge, by its `pushed_at` of 2026-12-04T02:39:12Z, so the copy synced to the merge before the uninstall, at the daily sync. This is a `gh api` read only; the room's own record of the sync wasn't read.
+
+**Still owed for step 5:** the link's state and reason, read from the room; Hari's `get_repo_access` refused and its tokens revoked; and the plan's path with a second sent pull request left open, so the hourly read notices the uninstall and the open pull request is seen left alone. That path needs the App reinstalled, which brings the link back to `ready` and unarchives the copy if done before the 7-day delete on about 2026-12-12T15:08Z.
 
 ### Checks throughout
 
@@ -114,6 +131,6 @@ Neither had merged on 2026-12-03, when this record was written; both need Rust p
 
 1. The task showing "Merged on GitHub" (step 4).
 2. The copy's `main` synced to `2a4eb620`, by a second accept or the daily sync (step 4).
-3. Step 5: a second sent pull request left open, the App uninstalled, and the copy archived.
+3. Step 5: the App was uninstalled and the copy archived (2026-12-05). Still owed: the link's state, the agent's access refused and its tokens revoked, and the path with a second sent pull request left open.
 4. The log check, and the settings comparison on the test repository.
 5. Then, per the plan: close the open pull request, delete the test repository, and leave the copy to Podster's 7-day delete.

@@ -16,12 +16,12 @@ import { rewindTo } from "./schema-steps.ts";
 
 const BINDINGS = env as any;
 let key: any;
-type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[]; departure?: object };
+type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[]; departure?: object; linker?: { person: string; since: number } };
 
 async function assertion(who: Who) {
   const now = Math.floor(Date.now() / 1000);
   const claims = who.kind === "agent"
-    ? { kind: "agent", org: who.org, gen: 1 }
+    ? { kind: "agent", org: who.org, gen: 1, ...(who.linker ? { linker: who.linker } : {}) }
     : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 }, ...(who.departure ? { departure: who.departure } : {}) };
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
@@ -358,7 +358,10 @@ describe("what may be asked for (podster_core::release_request)", () => {
       ["another commit than the merge's", { task_id: TASK, commit_sha: OTHER_SHA }, [], [409, "commit_not_releasable"]],
       ["a task not completed", undefined, ["UPDATE task SET status = 'submitted'"], [409, "commit_not_releasable"]],
       ["a merge Podster didn't call", undefined, ["UPDATE task_change SET merge_called_at = NULL"], [409, "commit_not_releasable"]],
-      ["a merge not confirmed", undefined, ["UPDATE task_change SET merge_state = 'requested'"], [409, "commit_not_releasable"]],
+      // Asked for and not yet confirmed, as after an approval with "Merge when approved" on: ask again once it is (issue 951).
+      ["a merge not confirmed", undefined, ["UPDATE task_change SET merge_state = 'requested'"], [409, "merge_not_confirmed"]],
+      ["a merge whose outcome isn't known yet", undefined, ["UPDATE task_change SET merge_state = 'outcome_unknown'"], [409, "merge_not_confirmed"]],
+      ["a merge that failed", undefined, ["UPDATE task_change SET merge_state = 'failed', merge_reason = 'pull_request_closed'"], [409, "commit_not_releasable"]],
       ["a merge in another repository", undefined, ["UPDATE task_change SET provider_repo_id = 1"], [409, "commit_not_releasable"]],
       ["a task with no change", undefined, ["DELETE FROM task_change"], [409, "commit_not_releasable"]],
       // A task its creator marked no code (2026-12-03) is never released, even with a merged commit on its rows.
@@ -380,6 +383,35 @@ describe("what may be asked for (podster_core::release_request)", () => {
     }
   });
 
+  // Issue 951's review: who is asking, and whether they may see the task, are decided before a merge not yet confirmed is
+  // said, so `merge_not_confirmed` tells nobody anything about a task they couldn't otherwise ask about.
+  it("refuses by authority and visibility before it says a merge isn't confirmed yet", async () => {
+    const pending = "UPDATE task_change SET merge_state = 'requested', merge_sha = NULL, merge_finished_at = NULL";
+    // An agent with a controlling person on its credential, in the room, holding no grant.
+    const linked = await room();
+    const agent: Who = { ...AGENT, linker: { person: `per_rq_linker_${linked.room}`, since: 1 } };
+    await inRoom(linked.room, (s) => {
+      s.exec(pending);
+      s.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'member', ?, 1)", AGENT.id, AGENT.org, linked.owner.id);
+    });
+    const before = await everything(linked);
+    expect(refused(await switchedOn(() => ask(linked, undefined, agent))), "agent without a grant").toEqual([403, "grant_required"]);
+    expect(await everything(linked)).toBe(before);
+    // A person with a deploy grant who can't see the task: a guest it doesn't name.
+    const hidden = await room();
+    const guest: Who = { id: `per_rq_guest_${hidden.room}`, org: hidden.org };
+    await inRoom(hidden.room, (s) => {
+      s.exec(pending);
+      s.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'guest', ?, 1)", guest.id, hidden.org, hidden.owner.id);
+      s.exec("UPDATE provider_grant SET principal_id = ?", guest.id);
+    });
+    const answer = await switchedOn(() => ask(hidden, undefined, guest));
+    expect(refused(answer), answer.text).toEqual([404, "task_not_found"]);
+    // The task's own requester, who sees it, is told the merge isn't confirmed yet.
+    await inRoom(hidden.room, (s) => void s.exec("UPDATE provider_grant SET principal_id = ?", hidden.requester.id));
+    expect(refused(await switchedOn(() => ask(hidden)))).toEqual([409, "merge_not_confirmed"]);
+  });
+
   // Issue 835 (docs/spec/RELEASE-BRANCHES.md, 3.1 and 3.2): Spanish merges as one commit, then Khmer as a newer one whose
   // history holds it. Only the Release branch's head, the newest merge the room recorded, may be asked for, in either
   // order the two merged.
@@ -399,7 +431,7 @@ describe("what may be asked for (podster_core::release_request)", () => {
       const before = await everything(r);
       const stale = await switchedOn(() => ask(r, older));
       expect(refused(stale), stale.text).toEqual([409, "release_candidate_stale"]);
-      expect(stale.body.error.details).toEqual({ candidate_sha: newer.commit_sha });
+      expect(stale.body.error.details).toEqual({ candidate_sha: newer.commit_sha, reason: "newer_build" });
       expect(await everything(r)).toBe(before);
       const current = await switchedOn(() => ask(r, newer));
       expect([current.status, current.body.commit_sha, current.body.state], current.text).toEqual([200, newer.commit_sha, "awaiting_approval"]);
@@ -411,7 +443,8 @@ describe("what may be asked for (podster_core::release_request)", () => {
     await inRoom(r.room, (sql) => void sql.exec("DELETE FROM release_branch_move"));
     const answer = await switchedOn(() => ask(r));
     expect(refused(answer), answer.text).toEqual([409, "release_candidate_stale"]);
-    expect(answer.body.error.details).toBeUndefined();
+    // No candidate is named, and the reason says the room has no head it can be sure of (issue 951).
+    expect(answer.body.error.details).toEqual({ reason: "head_unknown" });
   });
 
   // Room step 84: a room made before it gets the record of its confirmed merges once, in the order they were confirmed,
@@ -471,7 +504,7 @@ describe("what may be asked for (podster_core::release_request)", () => {
     for (const body of [undefined, { task_id: "tsk_rq_mid", commit_sha: OTHER_SHA }]) {
       const answer = await switchedOn(() => ask(r, body));
       expect(refused(answer), answer.text).toEqual([409, "release_candidate_stale"]);
-      expect(answer.body.error.details).toBeUndefined();
+      expect(answer.body.error.details).toEqual({ reason: "head_unknown" });
     }
   });
 

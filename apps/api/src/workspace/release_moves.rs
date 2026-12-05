@@ -15,7 +15,9 @@
 //!
 //! Rows carry a commit, a task's ID and a time, never a branch name. The room's erasure empties the table.
 use super::*;
-use podster_core::release_candidate::{merge_move, ConfirmedMerge, MergeMove};
+use podster_core::release_candidate::{
+    merge_move, stale_reason, ConfirmedMerge, MergeMove, StaleFacts,
+};
 
 /// The Release branch's head as the room recorded it: the newest `release` move's commit. `None` when there is none,
 /// or when the newest is `ambiguous`, which names none.
@@ -104,4 +106,49 @@ pub(super) fn record_merge(
         )?;
     }
     Ok(())
+}
+
+/// `release_candidate_stale` (409) for `asked_sha`, from the room's rows: its `details` name the candidate's commit as
+/// `candidate_sha` when the room recorded one, and say why the commit asked for isn't it as `reason`
+/// (`podster_core::release_candidate::stale_reason`, issue 951): `newer_build`, `not_promoted` (a merge confirmed on
+/// the Preview branch that no promotion has carried to the separate Release branch yet) or `head_unknown`. Commits and a
+/// code only, never a branch name. Reads nothing outside the room and writes nothing.
+pub(super) fn stale(sql: &SqlStorage, asked_sha: &str, head: Option<&str>) -> R<ApiError> {
+    let seq = |query: &str, values: Vec<V>| -> R<Option<i64>> {
+        Ok(rows(sql, query, values)?
+            .first()
+            .and_then(|row| row["seq"].as_i64()))
+    };
+    let asked_preview_seq = seq(
+        "SELECT max(seq) AS seq FROM release_branch_move WHERE branch_role = 'preview' AND kind = 'merge' AND sha = ?",
+        vec![asked_sha.into()],
+    )?;
+    let on_release_branch = seq(
+        "SELECT max(seq) AS seq FROM release_branch_move WHERE branch_role = 'release' AND sha = ?",
+        vec![asked_sha.into()],
+    )?
+    .is_some();
+    // What the Release branch has taken in since its newest start: the start's own commit, and each merged promotion's
+    // `expected_sha`, placed by their newest move on the Preview branch.
+    let carried_preview_seq = seq(
+        "SELECT max(p.seq) AS seq FROM release_branch_move r
+           LEFT JOIN release_promotion x ON x.id = r.promotion_id AND x.state = 'merged'
+           JOIN release_branch_move p ON p.branch_role = 'preview' AND p.kind = 'merge'
+            AND p.sha = CASE r.kind WHEN 'promotion' THEN x.expected_sha ELSE r.sha END
+          WHERE r.branch_role = 'release' AND r.kind IN ('start', 'promotion')
+            AND r.seq >= coalesce((SELECT max(seq) FROM release_branch_move WHERE branch_role = 'release' AND kind = 'start'), 0)",
+        vec![],
+    )?;
+    let reason = stale_reason(StaleFacts {
+        head_known: head.is_some_and(|head| !head.is_empty()),
+        separate_release_branch: super::release_branch_setup::ready_branch(sql)?.is_some(),
+        asked_preview_seq,
+        on_release_branch,
+        carried_preview_seq,
+    });
+    let details = match head {
+        Some(head) if !head.is_empty() => json!({ "candidate_sha": head, "reason": reason.code() }),
+        _ => json!({ "reason": reason.code() }),
+    };
+    Ok(ApiError::api(409, "release_candidate_stale").with_details(details))
 }

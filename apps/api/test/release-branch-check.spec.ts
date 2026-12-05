@@ -140,7 +140,7 @@ describe("a request, confirmed on GitHub (issue 835, slice R3)", () => {
     const before = await written(r);
     const answer = await ask(r, SPANISH, "tsk_rb_spanish");
     expect(refused(answer)).toEqual([409, "release_candidate_stale"]);
-    expect(answer.body.error.details).toEqual({ candidate_sha: KHMER });
+    expect(answer.body.error.details).toEqual({ candidate_sha: KHMER, reason: "newer_build" });
     expect(await calls()).toEqual([]);
     expect(await written(r)).toBe(before);
   });
@@ -397,7 +397,7 @@ describe("a request naming the Release branch's head (issue 835, slice R5; the d
     await promoted(r);
     // Khmer's merge is still on the Preview branch, but the Release branch moved past it: stale, naming the promotion.
     const byTask = await ask(r);
-    expect([byTask.status, byTask.code, byTask.body.error.details?.candidate_sha]).toEqual([409, "release_candidate_stale", PROMOTED]);
+    expect([byTask.status, byTask.code, byTask.body.error.details]).toEqual([409, "release_candidate_stale", { candidate_sha: PROMOTED, reason: "newer_build" }]);
     const answer = await askHead(r, PROMOTED);
     expect(answer.status, answer.text).toBe(200);
     expect(await all(r.room, "SELECT task_id, commit_sha FROM release WHERE id = ?", answer.body.id)).toEqual([{ task_id: null, commit_sha: PROMOTED }]);
@@ -439,5 +439,107 @@ describe("a request naming the Release branch's head (issue 835, slice R5; the d
     const answer = await askHead(r, PROMOTED);
     expect([answer.status, answer.code]).toEqual([409, "commit_not_releasable"]);
     expect(await calls()).toEqual([]);
+  });
+});
+
+// Issue 951: on staging, with "Merge when approved" on, a person approved a task and Podster merged it, but a release of
+// that merge was refused `release_candidate_stale`, naming an older merge. The room had a separate Release branch, set up
+// at the older merge, and the approved merge was on the Preview branch only, as the design says; the answer just didn't
+// say so. And an approval completes the task before the room's job has read its merge back, so a request in that window
+// was refused as never releasable.
+describe("a release of an approved merge, confirmed or not yet (issue 951)", () => {
+  const FRENCH = "e5".repeat(20);
+  const PROMOTED = "f6".repeat(20);
+  const PROMOTION = `prm_${"6".repeat(32)}`;
+  /** A third task, French, approved, whose merge Podster asked for and hasn't confirmed: its merge state and nothing else. */
+  const approvedFrench = (r: Room, state: "requested" | "outcome_unknown") => inRoom(r.room, (sql) => {
+    sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_rb_french', 'French', 'x', ?, ?, 'completed', 1, 1, 1)", r.requester.id, r.admin.id);
+    sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_called_at, reviewer_id, created_at, updated_at) VALUES ('tsk_rb_french', ?, 11, 1, ?, 3, ?, 1, 1)", REPO_ID, state, r.admin.id);
+  });
+  /** The room's job confirms French's merge: what `finish_succeeded` records, and the move it writes. */
+  const confirmFrench = async (r: Room) => {
+    await inRoom(r.room, (sql) => {
+      sql.exec("UPDATE task_change SET merge_state = 'succeeded', merge_sha = ?, merge_finished_at = 4 WHERE task_id = 'tsk_rb_french'", FRENCH);
+      recordMerges(sql);
+    });
+    await syncBranch(r.room);
+  };
+  const askFrench = (r: Room) => ask(r, FRENCH, "tsk_rb_french");
+
+  for (const state of ["requested", "outcome_unknown"] as const) {
+    it(`answers merge_not_confirmed while the merge is ${state}, writing nothing and asking GitHub nothing`, async () => {
+      const r = await room();
+      await approvedFrench(r, state);
+      const before = await written(r);
+      const answer = await askFrench(r);
+      expect(refused(answer)).toEqual([409, "merge_not_confirmed"]);
+      expect(await calls()).toEqual([]);
+      expect(await written(r)).toBe(before);
+      // The candidate is still the newest confirmed merge, and the read says so.
+      expect((await candidate(r)).body).toMatchObject({ sha: KHMER, task_id: "tsk_rb_khmer" });
+    });
+  }
+
+  it("makes the confirmed merge the candidate at once, and a request for it waits for a person's approval", async () => {
+    const r = await room();
+    await approvedFrench(r, "requested");
+    expect(refused(await askFrench(r))).toEqual([409, "merge_not_confirmed"]);
+    await confirmFrench(r);
+    // No hourly or daily read is needed: the confirmation's own move is the candidate.
+    expect((await candidate(r)).body).toMatchObject({ sha: FRENCH, task_id: "tsk_rb_french", state: "ready" });
+    const asked = await askFrench(r);
+    expect(asked.status, asked.text).toBe(200);
+    expect(asked.body).toMatchObject({ commit_sha: FRENCH, state: "awaiting_approval", approved_by: null });
+    // Nothing is queued, uploaded or served until a person approves it.
+    expect(await all(r.room, "SELECT state, approved_by FROM release")).toEqual([{ state: "awaiting_approval", approved_by: null }]);
+    // An older merge, and a commit no task of the room names, are still refused.
+    const older = await ask(r);
+    expect([older.status, older.code, older.body.error.details]).toEqual([409, "release_candidate_stale", { candidate_sha: FRENCH, reason: "newer_build" }]);
+    const unrelated = await ask(r, ELSEWHERE, "tsk_rb_french");
+    expect(refused(unrelated)).toEqual([409, "commit_not_releasable"]);
+  });
+
+  it("says not_promoted for a confirmed merge the separate Release branch hasn't taken in, and names the branch's head", async () => {
+    const r = await room();
+    // The staging room: the Release branch set up at Khmer's merge, then French approved and merged on the Preview branch.
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'release', 'ready', ?, 2)", r.owner.id);
+      sql.exec("INSERT INTO release_branch_setup (singleton, covered, moving, releasing, start_sha, passes, updated_at) VALUES (1, 'release', 0, 'release', ?, 0, 2)", KHMER);
+      sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, recorded_at) VALUES ('release', ?, 'start', 3)", KHMER);
+    });
+    await approvedFrench(r, "requested");
+    await confirmFrench(r);
+    await inRoom(r.room, (sql) => sql.exec("DELETE FROM release_branch_move WHERE branch_role = 'release' AND task_id = 'tsk_rb_french'"));
+    await syncBranch(r.room);
+    const before = await written(r);
+    const byTask = await askFrench(r);
+    expect([byTask.status, byTask.code, byTask.body.error.details]).toEqual([409, "release_candidate_stale", { candidate_sha: KHMER, reason: "not_promoted" }]);
+    const byHead = await switchedOn(() => api(r.requester, "POST", `/v1/workspaces/${r.room}/releases`, { candidate: "release_branch_head", expected_sha: FRENCH }));
+    expect([byHead.status, byHead.code, byHead.body.error.details]).toEqual([409, "release_candidate_stale", { candidate_sha: KHMER, reason: "not_promoted" }]);
+    // Spanish is on the Release branch already, under Khmer: a newer build is there.
+    expect((await ask(r, SPANISH, "tsk_rb_spanish")).body.error.details).toEqual({ candidate_sha: KHMER, reason: "newer_build" });
+    expect(await calls()).toEqual([]);
+    expect(await written(r)).toBe(before);
+    // The candidate read shows both heads, so Ship can offer to promote.
+    expect((await candidate(r)).body).toMatchObject({ branch: "release", sha: KHMER, preview_sha: FRENCH });
+
+    // Once a promotion has carried French, its merge commit is the candidate, and French's own merge is an older build.
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO release_promotion (id, expected_sha, pr_number, merge_sha, state, requested_by, requested_at, updated_at) VALUES (?, ?, 12, ?, 'merged', ?, 5, 5)", PROMOTION, FRENCH, PROMOTED, r.owner.id);
+      sql.exec("INSERT INTO release_promotion_job (promotion_id, provider_repo_id, config_version, release_before, passes, updated_at) VALUES (?, ?, 3, ?, 0, 5)", PROMOTION, REPO_ID, KHMER);
+      sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, promotion_id, recorded_at) VALUES ('release', ?, 'promotion', ?, 5)", PROMOTED, PROMOTION);
+    });
+    await syncBranch(r.room);
+    expect((await askFrench(r)).body.error.details).toEqual({ candidate_sha: PROMOTED, reason: "newer_build" });
+    const promoted = await switchedOn(() => api(r.requester, "POST", `/v1/workspaces/${r.room}/releases`, { candidate: "release_branch_head", expected_sha: PROMOTED }));
+    expect(promoted.status, promoted.text).toBe(200);
+    expect(promoted.body.state).toBe("awaiting_approval");
+  });
+
+  it("says head_unknown, naming no candidate, while the room's newest move names no head", async () => {
+    const r = await room();
+    await inRoom(r.room, (sql) => sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('preview', NULL, 'ambiguous', 'tsk_rb_khmer', 9), ('release', NULL, 'ambiguous', 'tsk_rb_khmer', 9)"));
+    const answer = await ask(r);
+    expect([answer.status, answer.code, answer.body.error.details]).toEqual([409, "release_candidate_stale", { reason: "head_unknown" }]);
   });
 });

@@ -2152,6 +2152,31 @@ describe("Merge when approved", () => {
     expect(await change(id, task)).toMatchObject({ merge_state: "succeeded" });
   });
 
+  it("on, an approval's merge GitHub made but Podster hasn't read back records no move, and becomes the candidate once confirmed (issue 951)", async () => {
+    const id = await room();
+    const task = await submitted(id);
+    await hold(id);
+    await switchTo(OWNER, id, true);
+    expect((await approve(OWNER, id, task)).body).toMatchObject({ status: "completed" });
+    // The merge lands, but the read that follows doesn't show the default branch holding it yet: a delayed confirmation.
+    await fake({ compare: "ahead" });
+    await pass(id);
+    expect(await change(id, task)).toMatchObject({ merge_state: "requested", merge_step: "merge", merge_sha: null });
+    expect(await merges()).toHaveLength(1);
+    // Nothing moved in the room's record yet, so nothing is the candidate on a guess, and the task's release status says
+    // the merge is still on its way.
+    expect(await releaseMoves(id)).toEqual([]);
+    expect((await must(OWNER, "GET", `/v1/workspaces/${id}/tasks/${task}`)).change).toMatchObject({ merge_state: "requested", merge_sha: null });
+    // The next pass reads it back: the merge commit is the branch's head at once, with no hourly or daily read.
+    await fake({ compare: undefined, mode: "ok" });
+    await fetch("https://github-fake.example.com/agent-repo", { method: "POST", body: JSON.stringify({ id: REPO_ID, compare: "behind" }) });
+    await pass(id);
+    expect(await change(id, task)).toMatchObject({ merge_state: "succeeded", merge_sha: MERGED });
+    expect(await inRoom(id, (sql) => sql.exec("SELECT branch_role, sha, kind, task_id FROM release_branch_move ORDER BY seq").toArray())).toEqual(
+      ["preview", "release"].map((branch_role) => ({ branch_role, sha: MERGED, kind: "merge", task_id: task })));
+    expect(await merges()).toHaveLength(1);
+  });
+
   it("on, an approver with a live merge grant asks as themselves, and one without leaves the approval alone, recorded by code", async () => {
     const id = await room();
     await switchTo(OWNER, id, true);

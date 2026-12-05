@@ -1,7 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { setUrl } from "@/test/next-navigation";
+import { routerCalls, setUrl } from "@/test/next-navigation";
 import { boundaryProblems, clientComponents } from "@/test/client-boundary";
 
 const OFF = { ok: false, status: 404, code: "not_found" };
@@ -27,6 +27,8 @@ const { default: Settings } = await import("./page");
 const page = (section?: string) => Settings({ params: Promise.resolve({ id: "ws_1" }), searchParams: Promise.resolve({ section }) });
 const show = async (section?: string) => render((await page(section)) as ReactElement);
 const row = (name: string) => screen.getByRole("region", { name });
+/** The shared toast's live region (issue 958): mounted before any message, so a message is announced when it arrives. */
+const toast = () => document.querySelector<HTMLElement>('[data-slot="toast"]');
 const linked = { ok: true, data: { request: null, repository: { id: "rl_1", provider: "github", provider_repo_id: 1, full_name: "podsterdev/launch-room", visibility: "public", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 } } };
 const releaseOn = { ok: true, data: { enabled: true, approval_policy: "person", environments: ["production"], default_host: "launch-room.podster.site", custom_host: null, version: 2, set_by: null, updated_at: null } };
 
@@ -224,7 +226,170 @@ describe("General, for someone who doesn't manage the room", () => {
   });
 });
 
-describe("Planning's Cycles switch (CYCLES.md, ruling 1)", () => {
+describe("Features (issue 958)", () => {
+  const userEvent = async () => (await import("@testing-library/user-event")).default.setup();
+  const ideasOn = { ok: true, data: { enabled: true, monthly_limit: 3, sent_this_month: 0, remaining: 3, resets_at: 0, blocked: false, policy_version: 3, blocks: [], can: { submit: false, triage: true, switch: true, block: true } } };
+
+  it("holds Cycles, Ideas, Decisions and Ship, in that order, once each, where Planning and Shipping were", async () => {
+    state.ideas = ideasOn;
+    await show();
+    const features = screen.getByRole("region", { name: "Features" });
+    expect(within(features).getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual(["Cycles", "Ideas", "Decisions", "Ship"]);
+    for (const name of ["Cycles", "Ideas", "Decisions", "Ship"]) expect(screen.getAllByRole("switch", { name })).toHaveLength(1);
+    expect(screen.queryByRole("region", { name: "Planning" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Shipping" })).toBeNull();
+    expect(toast()).toHaveAttribute("aria-live", "polite");
+    expect(toast()).toBeEmptyDOMElement();
+  });
+
+  /** A fetch that answers when the test says so, so the switch can be seen disabled while it waits. */
+  const held = (status: number, body: unknown) => {
+    let answer = () => {};
+    const gate = new Promise<void>((resolve) => (answer = resolve));
+    vi.stubGlobal("fetch", async () => {
+      await gate;
+      return new Response(JSON.stringify(body), { status });
+    });
+    return () => act(() => answer());
+  };
+  /** Every focus() on a switch, with whether it was disabled then: focus() on a disabled button does nothing in a browser. */
+  const watchFocus = () => {
+    const calls: boolean[] = [];
+    const original = HTMLElement.prototype.focus;
+    vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
+      if (this.getAttribute("role") === "switch") calls.push((this as HTMLButtonElement).disabled);
+      original.call(this, options);
+    });
+    return calls;
+  };
+
+  it("says a saved change in one toast naming the feature and its new state, nothing under the switch, and gives focus back to the enabled switch", async () => {
+    const answer = held(200, { enabled: false, policy_version: 4 });
+    state.ideas = ideasOn;
+    const user = await userEvent();
+    await show();
+    const toggle = within(row("Ideas")).getByRole("switch", { name: "Ideas" });
+    await user.click(toggle);
+    expect(toggle).toBeDisabled();
+    // A browser takes focus off a button once it's disabled.
+    toggle.blur();
+    const focused = watchFocus();
+    await answer();
+    expect(await within(toast() as HTMLElement).findByText("Ideas turned off. New submissions are closed, and existing ideas are kept.")).toBeInTheDocument();
+    expect(screen.getAllByText("Ideas turned off. New submissions are closed, and existing ideas are kept.")).toHaveLength(1);
+    expect(within(row("Ideas")).queryByRole("alert")).toBeNull();
+    expect(focused).toEqual([false]);
+    expect(toggle).toHaveFocus();
+    vi.restoreAllMocks();
+  });
+
+  it("gives focus back to Ship's switch from its confirm button, which is gone, once the switch is enabled again", async () => {
+    const answer = held(200, { ship: false, locked: false, policy_version: 4 });
+    const user = await userEvent();
+    await show();
+    const toggle = within(row("Ship")).getByRole("switch", { name: "Ship" });
+    await user.click(toggle);
+    const confirm = within(row("Ship")).getByRole("button", { name: "Turn off Ship" });
+    const focused = watchFocus();
+    await user.click(confirm);
+    expect(confirm).not.toBeInTheDocument();
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toHaveFocus();
+    await answer();
+    expect(await within(toast() as HTMLElement).findByText("Ship turned off. The live release keeps serving.")).toBeInTheDocument();
+    expect(focused).toEqual([false]);
+    expect(toggle).toHaveFocus();
+    vi.restoreAllMocks();
+  });
+
+  it("on a refusal, says so in a toast and leaves the switch at its saved state", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "workspace_archived" } }), { status: 409 }));
+    const user = await userEvent();
+    await show();
+    const toggle = within(row("Decisions")).getByRole("switch", { name: "Decisions" });
+    await user.click(toggle);
+    expect(await within(toast() as HTMLElement).findByText(/^Couldn't turn Decisions off\. This workroom is archived, so nothing changed\./)).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(within(row("Decisions")).queryByRole("alert")).toBeNull();
+  });
+
+  it("on a conflict, says so in a toast and refreshes, so the switch shows the saved state", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "version_conflict" } }), { status: 409 }));
+    const user = await userEvent();
+    await show();
+    const before = routerCalls.refresh;
+    await user.click(within(row("Cycles")).getByRole("switch", { name: "Cycles" }));
+    expect(await within(toast() as HTMLElement).findByText(/^Couldn't turn Cycles on\. This workroom changed while you were working/)).toBeInTheDocument();
+    expect(routerCalls.refresh).toBe(before + 1);
+  });
+
+  /** Answers each request with the next status in turn, keeping each idempotency key. */
+  const answers = (...replies: [number, unknown][]) => {
+    const keys: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      keys.push(new Headers(init?.headers).get("idempotency-key"));
+      const [status, body] = replies[Math.min(keys.length - 1, replies.length - 1)];
+      return new Response(JSON.stringify(body), { status });
+    });
+    return keys;
+  };
+  const turnOffShip = async (user: Awaited<ReturnType<typeof userEvent>>) => {
+    await user.click(within(row("Ship")).getByRole("switch", { name: "Ship" }));
+    await user.click(within(row("Ship")).getByRole("button", { name: "Turn off Ship" }));
+  };
+
+  it("keeps an unknown outcome under the switch, with Try again, and no toast", async () => {
+    answers([503, {}]);
+    const user = await userEvent();
+    await show();
+    await turnOffShip(user);
+    const alert = await within(row("Ship")).findByRole("alert");
+    expect(alert).toHaveTextContent("We can't tell whether this saved.");
+    expect(within(alert).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(toast()).toBeEmptyDOMElement();
+    expect(within(row("Ship")).getByRole("switch", { name: "Ship" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("repeats an unknown change under the same key when switched again, and once that saves, refreshes and says so in the toast", async () => {
+    const keys = answers([503, {}], [200, { ship: false, locked: false, policy_version: 4 }]);
+    const user = await userEvent();
+    await show();
+    await turnOffShip(user);
+    await within(row("Ship")).findByRole("alert");
+    const before = routerCalls.refresh;
+    await turnOffShip(user);
+    expect(await within(toast() as HTMLElement).findByText("Ship turned off. The live release keeps serving.")).toBeInTheDocument();
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(routerCalls.refresh).toBe(before + 1);
+    expect(within(row("Ship")).queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a retried unknown's own words under the switch, such as a rate limit's", async () => {
+    answers([503, {}], [429, { error: { code: "rate_limited" } }]);
+    const user = await userEvent();
+    await show();
+    await turnOffShip(user);
+    await within(row("Ship")).findByRole("alert");
+    await turnOffShip(user);
+    expect(await within(row("Ship")).findByText(/Too many requests, so we still can't tell whether this saved\. Wait a minute and try again\./)).toBeInTheDocument();
+    expect(toast()).toBeEmptyDOMElement();
+  });
+
+  it("keeps a signed-out person's notice, with Sign in, under the switch", async () => {
+    answers([401, { error: { code: "unauthenticated" } }]);
+    const user = await userEvent();
+    await show();
+    await user.click(within(row("Cycles")).getByRole("switch", { name: "Cycles" }));
+    const alert = await within(row("Cycles")).findByRole("alert");
+    expect(alert).toHaveTextContent("You've been signed out, so this didn't save.");
+    expect(within(alert).getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(toast()).toBeEmptyDOMElement();
+  });
+});
+
+describe("Features' Cycles switch (CYCLES.md, ruling 1)", () => {
   const userEvent = async () => (await import("@testing-library/user-event")).default.setup();
 
   it("is a switch for the owner, off by default, saying what turning it off keeps", async () => {
@@ -248,7 +413,7 @@ describe("Planning's Cycles switch (CYCLES.md, ruling 1)", () => {
     expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/planning", method: "PUT", body: { policy_version: 3, cycles: true } }]);
     // The page shows the server's value after its refresh, never a guess.
     expect(toggle).toHaveAttribute("aria-checked", "false");
-    expect(await within(row("Cycles")).findByText("Cycles are on. The Board shows the current cycle.")).toBeInTheDocument();
+    expect(await within(toast() as HTMLElement).findByText("Cycles turned on. The Board shows the current cycle.")).toBeInTheDocument();
   });
 
   it("says when it's on what the Board does, for an admin too", async () => {
@@ -275,7 +440,7 @@ describe("Planning's Cycles switch (CYCLES.md, ruling 1)", () => {
   });
 });
 
-describe("Planning's Decisions switch (issue 837, ruling 16)", () => {
+describe("Features' Decisions switch (issue 837, ruling 16)", () => {
   const userEvent = async () => (await import("@testing-library/user-event")).default.setup();
 
   it("is on by default for the owner, saying turning it off keeps every record", async () => {
@@ -298,7 +463,7 @@ describe("Planning's Decisions switch (issue 837, ruling 16)", () => {
     await user.click(toggle);
     expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/decision-log", method: "PUT", body: { policy_version: 3, decisions: false } }]);
     expect(toggle).toHaveAttribute("aria-checked", "true");
-    expect(await within(row("Decisions")).findByText("Decisions is off. Nothing was deleted.")).toBeInTheDocument();
+    expect(await within(toast() as HTMLElement).findByText("Decisions turned off. Nothing can be proposed or changed, and every record is kept.")).toBeInTheDocument();
   });
 
   it("says what off means, and is read-only for someone who doesn't manage the room", async () => {
@@ -312,7 +477,7 @@ describe("Planning's Decisions switch (issue 837, ruling 16)", () => {
   });
 });
 
-describe("Shipping's Ship switch (issue 891, ruling 23)", () => {
+describe("Features' Ship switch (issue 891, ruling 23)", () => {
   const userEvent = async () => (await import("@testing-library/user-event")).default.setup();
 
   it("is on by default for the owner, and asks before turning it off, sending the policy version only on the confirm", async () => {
@@ -334,7 +499,7 @@ describe("Shipping's Ship switch (issue 891, ruling 23)", () => {
     expect(confirm).toHaveTextContent("Turning Ship off takes nothing down.");
     await user.click(within(confirm).getByRole("button", { name: "Turn off Ship" }));
     expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/ship", method: "PUT", body: { policy_version: 3, ship: false } }]);
-    expect(await within(row("Ship")).findByText("Ship is off. The live release keeps serving.")).toBeInTheDocument();
+    expect(await within(toast() as HTMLElement).findByText("Ship turned off. The live release keeps serving.")).toBeInTheDocument();
   });
 
   it("turns on at once, and while off General says so", async () => {
@@ -386,7 +551,7 @@ describe("General's Ideas rows (issue 919)", () => {
     expect(within(ideasRow).getByRole("switch", { name: "Ideas" })).toHaveAttribute("aria-checked", "false");
     expect(ideasRow).toHaveTextContent("Only the workroom's owner can change this.");
     expect(screen.queryByRole("region", { name: "Ideas per person each month" })).toBeNull();
-    // Beside Cycles, in Planning.
+    // Beside Cycles, in Features.
     const labels = [...document.querySelectorAll('[data-slot="compact-row"] h2')].map((heading) => heading.textContent);
     expect(labels.indexOf("Ideas")).toBe(labels.indexOf("Cycles") + 1);
   });

@@ -1,16 +1,17 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
+import { useFeatureToast, useRefocus } from "./feature-toasts";
 import { SHIP_OFF_CONFIRM, SHIP_WHO } from "./planning-text";
 
 const explain = (code: string, status: number) => (code === "workspace_archived" ? "This workroom is archived, so nothing changed. Bring it back to change this." : explainRefusal(code, status));
 
 /**
- * Settings → General → Shipping's Ship switch (issue 891; the demo's `shipSwitch()`): the room's owner and human admins, whom
+ * Settings → General → Features' Ship switch (issue 891; the demo's `shipSwitch()`): the room's owner and human admins, whom
  * the server sends a policy version, turn it on at once, or off after a confirm saying what it does and that it takes nothing
  * down. In a room on an existing repository it's off and locked, with no control. Everyone else reads whether it's on. Never
  * optimistic: it shows the server's value, and Rust decides each request again (`setShip`).
@@ -20,6 +21,9 @@ export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archive
   const [pending, setPending] = useState(false);
   const [asking, setAsking] = useState(false);
   const who = useId();
+  const toasts = useFeatureToast(commands, "Ship", !on);
+  const control = useRef<HTMLButtonElement>(null);
+  const refocus = useRefocus(control, pending || commands.retrying || asking, true);
 
   if (locked) {
     return (
@@ -44,7 +48,9 @@ export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archive
     if (pending || commands.retrying) return;
     setPending(true);
     setAsking(false);
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ship`, { ship: next }, next ? "Ship is on. Releases, previews and the app's settings are back as they were." : "Ship is off. The live release keeps serving.", { method: "PUT", focus: true, explain });
+    // The confirm button that has focus is about to go: focus comes back to the switch once it's enabled again.
+    if (toasts) refocus();
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ship`, { ship: next }, next ? "Ship turned on. Releases, previews and the app's settings are back as they were." : "Ship turned off. The live release keeps serving.", { method: "PUT", focus: !toasts, explain });
     setPending(false);
   };
 
@@ -52,6 +58,7 @@ export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archive
     <div className="flex flex-col gap-1.5 min-[560px]:items-end">
       <div className="flex items-center gap-3">
         <button
+          ref={control}
           type="button"
           role="switch"
           aria-checked={on}
@@ -76,12 +83,20 @@ export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archive
             <Button kind="need" needsYou size="sm" onClick={() => void send(false)}>
               Turn off Ship
             </Button>
-            <Button kind="ghost" size="sm" onClick={() => setAsking(false)}>
+            <Button
+              kind="ghost"
+              size="sm"
+              onClick={() => {
+                refocus();
+                setAsking(false);
+              }}
+            >
               Cancel
             </Button>
           </div>
         </div>
       ) : null}
+      {/* Inside Features only an unknown outcome or a signed-out person stays here; the rest is a toast (issue 958). */}
       <CommandNotice commands={commands} />
     </div>
   );

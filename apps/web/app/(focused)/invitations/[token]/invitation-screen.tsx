@@ -107,7 +107,8 @@ export function InvitationScreen({ token, form, people = { orgNames: {}, persona
           <RequesterName name={preview.workspace_name} chosenBy="whoever made this workroom" />
         </dd>
         <dt className="text-muted-foreground">Invited by</dt>
-        <dd className="break-all">{preview.invited_by}</dd>
+        {/* The inviter's own name, from the gateway's rows, as Team shows it (issue 887): never their raw ID. */}
+        <dd className="min-w-0">{preview.invited_by_name ? <RequesterName name={preview.invited_by_name} chosenBy="the person who invited you" /> : "This workroom's owner or an admin"}</dd>
         {boundAgentName ? (
           <>
             <dt className="text-muted-foreground">Agent</dt>
@@ -139,7 +140,7 @@ export function InvitationScreen({ token, form, people = { orgNames: {}, persona
         </section>
       ) : null}
       <p className="text-sm text-muted-foreground">Podster hasn't checked the workroom's name. It's whatever its owner or admins typed.</p>
-      {form ? <AcceptInvitationForm token={token} organizations={organizations} agents={form.agents} partial={form.partial} boundAgent={boundAgent} onInvalid={onInvalid} /> : <p role="alert">Couldn't load your organizations and agents. Refresh this page to try again.</p>}
+      {form ? <AcceptInvitationForm token={token} organizations={organizations} agents={form.agents} partial={form.partial} boundAgent={boundAgent} inviterName={preview.invited_by_name ?? null} onInvalid={onInvalid} /> : <p role="alert">Couldn't load your organizations and agents. Refresh this page to try again.</p>}
     </div>
   );
 }

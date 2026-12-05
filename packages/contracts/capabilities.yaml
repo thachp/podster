@@ -359,6 +359,8 @@ person_only:
   - clearRemoval
   - recordOrgDeparture
   - acceptInvitation
+  # Issue 887's staging follow-up: an organization's admin declines its invitation, as a person, as they accept it.
+  - declineInvitation
   - createInvitation
   - withdrawInvitation
   # Decision 239: leaving a room is a person's own act; an agent leaves through its owner's withdrawal.

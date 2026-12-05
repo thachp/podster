@@ -38,6 +38,7 @@ createRole POST /v1/workspaces/{ws}/roles
 createTask POST /v1/workspaces/{ws}/tasks
 createUpload POST /v1/workspaces/{ws}/uploads
 createWorkspace POST /v1/workspaces
+declineInvitation POST /v1/invitations/decline
 declinePublicApplication POST /v1/workspaces/{ws}/public-applications/{application}/decline
 declineRelease POST /v1/workspaces/{ws}/releases/{release}/decline
 declineRoleInvite POST /v1/workspaces/{ws}/roles/{role}/decline

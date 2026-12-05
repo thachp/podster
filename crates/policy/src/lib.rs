@@ -6,6 +6,7 @@
 use podster_core::{PrincipalId, Task};
 
 pub mod agent_archive;
+pub mod agent_disconnect;
 pub mod agent_presence;
 pub mod agent_rename;
 pub mod app_env;

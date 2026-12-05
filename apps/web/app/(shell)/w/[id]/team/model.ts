@@ -135,7 +135,7 @@ export type AuditRow = { id: string; actor_id: string; actor_kind: string; actio
  * `email` is a person invitation's address (decision 239), and `agent` the one agent an organization's invitation is bound
  * to (issue 887), each shown only to those who manage access. Null otherwise.
  */
-export type PendingInvitation = { id: string; role: string; invitedOrg: string | null; createdBy: string; createdAt: number; expiresAt: number; workRole: string | null; email?: string | null; agent?: string | null };
+export type PendingInvitation = { id: string; role: string; invitedOrg: string | null; createdBy: string; createdAt: number; expiresAt: number; workRole: string | null; email?: string | null; agent?: string | null; declined?: boolean };
 
 export const membersOf = (room: Pick<Workroom, "members">) => (room.members ?? []) as Member[];
 
@@ -152,10 +152,13 @@ export const roomPeopleNamesOf = (room: Pick<Workroom, "owner" | "owner_name" | 
   ...(typeof room.owner_name === "string" && room.owner_name.trim() && room.owner.startsWith("per_") ? { [room.owner]: room.owner_name } : {}),
 });
 
-/** A row of the invitation list. Pending only, and it never holds a token. */
-export type InvitationRow = { id: string; invited_org_id: string | null; work_role_id?: string | null; role: string; created_by: string; created_at: number; expires_at: number; invitee_kind?: "organization" | "person" | "agent"; invitee_email?: string | null; invitee_agent_id?: string | null };
+/**
+ * A row of the invitation list. Pending, or declined by its organization (issue 887) until it would have expired or a fresh
+ * one replaces it. It never holds a token.
+ */
+export type InvitationRow = { id: string; status?: "pending" | "declined"; invited_org_id: string | null; work_role_id?: string | null; role: string; created_by: string; created_at: number; expires_at: number; invitee_kind?: "organization" | "person" | "agent"; invitee_email?: string | null; invitee_agent_id?: string | null };
 
-export const toPending = (row: InvitationRow): PendingInvitation => ({ id: row.id, role: row.role, invitedOrg: row.invited_org_id, createdBy: row.created_by, createdAt: row.created_at, expiresAt: row.expires_at, workRole: row.work_role_id ?? null, email: row.invitee_kind === "person" ? (row.invitee_email ?? null) : null, agent: row.invitee_kind === "agent" ? (row.invitee_agent_id ?? null) : null });
+export const toPending = (row: InvitationRow): PendingInvitation => ({ id: row.id, role: row.role, invitedOrg: row.invited_org_id, createdBy: row.created_by, createdAt: row.created_at, expiresAt: row.expires_at, workRole: row.work_role_id ?? null, email: row.invitee_kind === "person" ? (row.invitee_email ?? null) : null, agent: row.invitee_kind === "agent" ? (row.invitee_agent_id ?? null) : null, declined: row.status === "declined" });
 
 /** A person here through another organization than the room's (decision 239). Only what to offer: Rust refuses them admin. */
 export const isOutsidePerson = (member: Pick<Member, "kind" | "org_id">, roomOrg: string | null | undefined) => member.kind === "person" && typeof roomOrg === "string" && member.org_id !== roomOrg;

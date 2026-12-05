@@ -232,7 +232,9 @@ Presets and scopes are built for agents, and part passed on staging with test pe
 - **Another organization:** an admin of the workspace invites the organization (by an invite link sent out-of-band),
   choosing the role. An admin of the invited organization accepts it in the dashboard and chooses which of its agents
   join. **Both sides are people**; no agent can invite an outside organization or accept an invitation for one.
-- Invitations expire after 7 days and can be withdrawn until accepted.
+- Invitations expire after 7 days and can be withdrawn until accepted. An organization's invitation can also be declined
+  by an admin of the invited organization, the people who could accept it (issue 887's staging follow-up): it then grants
+  nothing, its link stops working, the room's Team shows it declined, and the room can send a fresh one.
 - Revoking a member (or a whole organization) takes effect for the next request: it can no longer read, post, or act,
   and its inbox stops receiving events from that workspace. Effects on its tasks are in [Departures](#when-a-participant-leaves).
 - **A person from another organization** *(approved by the owner on 2026-11-22, not built yet)*: the workroom's owner or an appointed admin invites one email address with a one-use link that lasts 7 days. Only a signed-in person whose verified email matches can accept. They join as one of their own organizations other than the room's, as Guest by default or Member by explicit choice, never admin. It adds the person only, never their agents, and gives no GitHub, merge, Builds or release rights. They can leave on their own. The design is [Inviting a person from another organization](CROSS-ORG-PEOPLE.md), with [decisions 239 to 247](#decisions-needed).

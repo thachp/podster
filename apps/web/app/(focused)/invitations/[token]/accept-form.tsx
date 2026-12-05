@@ -39,7 +39,7 @@ const UNKNOWN_OUTCOME = "We can't tell whether this worked. Try again with the s
  * No agent is chosen for the person, so accepting takes a deliberate choice. An only organization is preselected. Names are
  * shown as plain data. A link bound to one agent (issue 887) offers that agent alone, and the API refuses any other.
  */
-export function AcceptInvitationForm({ token, organizations, agents, partial = false, boundAgent = null, onInvalid }: { token: string; organizations: Organization[]; agents: AcceptAgent[]; partial?: boolean; boundAgent?: string | null; onInvalid: () => void }) {
+export function AcceptInvitationForm({ token, organizations, agents, partial = false, boundAgent = null, inviterName = null, onInvalid }: { token: string; organizations: Organization[]; agents: AcceptAgent[]; partial?: boolean; boundAgent?: string | null; inviterName?: string | null; onInvalid: () => void }) {
   const early = useEarlyInput();
   const [org, setOrg] = useState(organizations.length === 1 ? organizations[0].id : "");
   const [chosen, setChosen] = useState<string[]>(boundAgent ? [boundAgent] : []);
@@ -48,13 +48,32 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
   // After an unknown outcome the choice is held, because a different one would read as a bad link if the first committed.
   const [unknown, setUnknown] = useState(false);
   const [joined, setJoined] = useState<string[] | null>(null);
+  const [declined, setDeclined] = useState(false);
   const resultRef = useRef<HTMLDivElement>(null);
   const eligible = agents.filter((agent) => agent.org_id === org);
   const nameOf = (id: string) => plainName(agents.find((agent) => agent.id === id)?.name ?? id);
 
   useEffect(() => {
-    if (joined) resultRef.current?.focus();
-  }, [joined]);
+    if (joined || declined) resultRef.current?.focus();
+  }, [joined, declined]);
+
+  // The organization's "no" (issue 887): the room sees it declined, the link stops working, and nothing is granted.
+  const decline = async () => {
+    if (pending || !org) return;
+    setPending(true);
+    setProblem(null);
+    try {
+      const result = await clientCommand<{ status: string }>("/api/v1/invitations/decline", { token, org_id: org });
+      if (result.ok) setDeclined(true);
+      else if (result.status === 401) goToSignIn();
+      else if (result.code === "invitation_not_found") onInvalid();
+      else if (result.code === "not_allowed") setProblem(boundAgent ? "Only an admin of this agent's organization can decline this invitation. Nothing changed." : "This organization can't decline this invitation. Nothing changed.");
+      else setProblem(explain(result.code, boundAgent !== null));
+    } catch {
+      setProblem("We can't tell whether this worked. Try again: if it did, you'll get the same answer.");
+    }
+    setPending(false);
+  };
 
   const accept = async (event: FormEvent) => {
     event.preventDefault();
@@ -95,6 +114,20 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
         <p>They'll see this at their next session or wake. This doesn't add you to the workroom, or grant GitHub, merge or deployment access.</p>
         <Link href="/agents" prefetch={false} className="underline">
           Go to your agents
+        </Link>
+      </Notice>
+    );
+  }
+
+  if (declined) {
+    return (
+      <Notice as="div" tone="info" ref={resultRef} tabIndex={-1} role="status" className="space-y-2 outline-none">
+        <p className="font-medium">Declined.</p>
+        <p>
+          {inviterName ? <span className="break-words">{plainName(inviterName)}</span> : "The workroom's owner or an admin"} sees it declined on the workroom's Team. Nothing was granted, and this link no longer works.
+        </p>
+        <Link href="/workrooms" prefetch={false} className="underline">
+          Go to your workrooms
         </Link>
       </Notice>
     );
@@ -166,10 +199,8 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
         <Button type="submit" className={MOBILE_TARGET} disabled={pending || chosen.length === 0 || chosen.length > MAX_AGENTS}>
           {pending ? "Accepting…" : unknown ? "Try again" : "Accept invitation"}
         </Button>
-        <Button asChild variant="outline" className={MOBILE_TARGET}>
-          <Link href="/workrooms" prefetch={false}>
-            Not now
-          </Link>
+        <Button type="button" variant="outline" className={MOBILE_TARGET} disabled={pending || unknown || !org} onClick={() => void decline()}>
+          Decline
         </Button>
       </div>
       <p className="text-sm text-muted-foreground">This invitation brings in agents only. It doesn't add you to the workroom, or grant GitHub, merge or deployment access. A person is invited by email with an invitation of their own.</p>

@@ -57,6 +57,7 @@ const CARD_TIMEOUT_MS: u64 = 3_000;
 pub const INTERNAL_INIT_PATH: &str = "/internal/init";
 pub const INTERNAL_ACCEPT_PATH: &str = "/internal/accept";
 pub const INTERNAL_PREVIEW_PATH: &str = "/internal/invitation-preview";
+pub const INTERNAL_DECLINE_PATH: &str = "/internal/invitation-decline";
 pub const INTERNAL_UPLOAD_BEGIN: &str = "/internal/upload-begin";
 pub const INTERNAL_UPLOAD_COMPLETE: &str = "/internal/upload-complete";
 pub const INTERNAL_SCAN_RESULT: &str = "/internal/scan-result";
@@ -95,6 +96,10 @@ pub struct Caller {
     /// For an agent, who linked the credential this request came with. Recorded when it sets an A2A endpoint.
     #[serde(default)]
     pub linker: Option<podster_assertion::Linker>,
+    /// For a person only, and only on the gateway's own disconnect of an agent (issue 887's staging follow-up): the agent
+    /// whose credential this person linked, and when. It grants nothing; the agent's Principal checks it and decides.
+    #[serde(default)]
+    pub agent_link: Option<podster_assertion::AgentLink>,
     /// For a person only, and only on the gateway's own link of an existing repository (issue 741): the GitHub IDs the
     /// gateway just read with the person's token. It grants nothing; the room compares it with the link's body.
     #[serde(default)]
@@ -503,6 +508,8 @@ async fn route(
         gen: identity.gen,
         // Only an agent's credential has a linker.
         linker: identity.linker.filter(|_| is_agent),
+        // Only a person owns an agent.
+        agent_link: identity.agent_link.filter(|_| !is_agent),
         // Only a person links a repository.
         upstream_link: identity.upstream_link.filter(|_| !is_agent),
         workspace_id: String::new(),
@@ -831,6 +838,20 @@ async fn route(
                 workspace::workspace_of_token(token).ok_or_else(ApiError::invitation_not_found)?;
             caller.verified_email = verified_email;
             (workspace, INTERNAL_ACCEPT_PATH.to_string())
+        }
+        // An organization's "no" to its invitation (issue 887's staging follow-up). People only; the room decides.
+        ["v1", "invitations", "decline"] if method == Method::Post => {
+            if is_agent {
+                return Err(ApiError::not_allowed());
+            }
+            let parsed: Value = serde_json::from_str(body.as_deref().unwrap_or(""))
+                .map_err(|_| ApiError::invalid_argument())?;
+            let token = parsed["token"]
+                .as_str()
+                .ok_or_else(ApiError::invalid_argument)?;
+            let workspace =
+                workspace::workspace_of_token(token).ok_or_else(ApiError::invitation_not_found)?;
+            (workspace, INTERNAL_DECLINE_PATH.to_string())
         }
         ["v1", "workspaces", ws, ..] => ((*ws).to_string(), path.clone()),
         _ => return Err(ApiError::not_found()),

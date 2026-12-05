@@ -95,6 +95,7 @@ pub async fn room_page(req: Request, env: Env, handle: &str) -> R<Response> {
                 verified_email: None,
                 gen: identity.gen,
                 linker: None,
+                agent_link: None,
                 upstream_link: None,
                 workspace_id: String::new(),
             })

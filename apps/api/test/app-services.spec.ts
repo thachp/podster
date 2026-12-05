@@ -201,6 +201,25 @@ describe("who may read them", () => {
       expect(refused(await read(r, who)), who.id).toEqual([403, "not_allowed"]);
     }
   });
+
+  it("gives agents names, kinds and states only: no service ID, who added it, times or deletions (the architect's ruling on PR 1018)", async () => {
+    const r = await room();
+    await add(r, "ORDERS", 0);
+    const none = { state: "none", failure: null };
+    for (const who of [agents.member, agents.admin]) {
+      const answer = await read(r, who);
+      expect(answer.body, who.id).toEqual({
+        version: 1,
+        services: [{ binding: "ORDERS", kind: "d1", state: "connected", preview: none, production: none }],
+        limits: { databases_per_app: 3, store_counted: true, changes_per_day: 20 },
+      });
+      expect(answer.text, who.id).not.toMatch(/svc_|per_|added_|deletions/);
+    }
+    // People keep the whole set.
+    const whole = await read(r, r.member);
+    expect(Object.keys(whole.body).sort()).toEqual(["deletions", "limits", "services", "version"]);
+    expect(Object.keys(whole.body.services[0]).sort()).toEqual(["added_at", "added_by", "binding", "id", "kind", "preview", "production", "state", "updated_at"]);
+  });
 });
 
 describe("what a change may be", () => {

@@ -42,7 +42,7 @@ export type ReleaseApproval = {
    * round, by binding name only; `services_switch` true for a rollback that, by the room's rows now, switches back to the
    * kept script, so the names are what that script had (slice 4). Absent from an older answer.
    */
-  services_changes?: { added: string[]; removed: string[] } | null;
+  services_changes?: { added: string[]; removed: string[]; repointed?: string[] } | null;
   services_switch?: boolean;
 };
 
@@ -97,10 +97,17 @@ export function envChangeWords(release: ReleaseApproval): string | null {
  */
 export function servicesChangeWords(release: ReleaseApproval): string | null {
   const changes = release.services_changes;
-  if (!changes || (!changes.added.length && !changes.removed.length)) return null;
+  const repointed = changes?.repointed ?? [];
+  if (!changes || (!changes.added.length && !changes.removed.length && !repointed.length)) return null;
   const parts = [changes.added.length ? `connects ${changes.added.join(" and ")}` : null, changes.removed.length ? `disconnects ${changes.removed.join(" and ")}` : null].filter(Boolean);
-  if (release.services_switch === true) return `Databases: going back ${parts.join("; ")}, to bind what that release had. If Podster has to upload it again, it binds today's databases instead.`;
-  return `Databases: this release ${parts.join("; ")}${release.env_static === false ? "" : ", if it carries code; a static site gets none"}.`;
+  // A binding whose database changed under the same name, as a rename swap does (the review of PR 1018, item 1).
+  const moved = repointed.length ? `${repointed.join(" and ")} now ${repointed.length === 1 ? "points" : "point"} to a different database` : null;
+  if (release.services_switch === true) {
+    const what = [parts.length ? `going back ${parts.join("; ")}, to bind what that release had` : "going back binds what that release had", moved].filter(Boolean).join("; ");
+    return `Databases: ${what}. If Podster has to upload it again, it binds today's databases instead.`;
+  }
+  const what = [parts.length ? `this release ${parts.join("; ")}` : null, moved].filter(Boolean).join("; ");
+  return `Databases: ${what}${release.env_static === false ? "" : ", if it carries code; a static site gets none"}.`;
 }
 
 /** The build an approval must send back, only for a release made from a preview. Null means approving takes no body. */
@@ -129,7 +136,7 @@ const envFieldsFine = (r: Record<string, unknown>) =>
   optional(r.rollback_env_version, (value) => typeof value === "number") &&
   optional(r.env_static, isFlag) &&
   (r.services_version === undefined || (typeof r.services_version === "number" && Number.isInteger(r.services_version) && r.services_version >= 0)) &&
-  optional(r.services_changes, (value) => typeof value === "object" && value !== null && ["added", "removed"].every((key) => isNames((value as Record<string, unknown>)[key]))) &&
+  optional(r.services_changes, (value) => typeof value === "object" && value !== null && ["added", "removed"].every((key) => isNames((value as Record<string, unknown>)[key])) && optional((value as Record<string, unknown>).repointed, isNames)) &&
   optional(r.services_switch, isFlag) &&
   optional(r.rollback_env, (value) => typeof value === "object" && value !== null && ["names", "changed_since", "removed_since", "added_since"].every((key) => isNames((value as Record<string, unknown>)[key])));
 export type ApprovalItem = { workspace: string; workspaceName: string; release: ReleaseApproval };

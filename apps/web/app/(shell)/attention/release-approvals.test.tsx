@@ -320,3 +320,15 @@ describe("the app's databases on an approval", () => {
     expect(parseApprovals({ releases: [{ ...base, services_switch: "yes" }], more: false })).toBeNull();
   });
 });
+
+describe("a database swapped under the same name on an approval (the review of PR 1018, item 1)", () => {
+  it("says which names now point to a different database, though no name was added or removed", () => {
+    show(read([item({ env_version: 0, env_static: false, services_version: 4, services_changes: { added: [], removed: [], repointed: ["CARTS", "ORDERS"] }, services_switch: false })]));
+    expect(screen.getByText("Databases: CARTS and ORDERS now point to a different database.")).toBeInTheDocument();
+  });
+
+  it("says it beside a connect, and on a rollback that switches back", () => {
+    show(read([item({ env_version: 0, env_static: false, services_version: 4, services_changes: { added: ["AUDIT"], removed: [], repointed: ["ORDERS"] }, services_switch: true })]));
+    expect(screen.getByText("Databases: going back connects AUDIT, to bind what that release had; ORDERS now points to a different database. If Podster has to upload it again, it binds today's databases instead.")).toBeInTheDocument();
+  });
+});

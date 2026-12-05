@@ -50,7 +50,23 @@ type Editing = { kind: "add" | "rename"; binding: string; value: string } | null
 
 function ServicesList({ roomId, services: read, manages, archived, addedBy }: { roomId: string; services: AppServices; manages: boolean; archived: boolean; addedBy: Record<string, string> }) {
   const commands = useCommands(null);
-  const { send, clear, retrying } = commands;
+  const { send: sendNow, clear, retrying } = commands;
+  // One change at a time (the review of PR 1018, item 2): every control is disabled from the moment one is sent until
+  // its answer, and a second click while one is out sends nothing.
+  const flying = useRef(false);
+  const [inFlight, setInFlight] = useState(false);
+  const send = (async (...args: Parameters<Send>) => {
+    if (flying.current) return;
+    flying.current = true;
+    setInFlight(true);
+    try {
+      return await sendNow(...args);
+    } finally {
+      flying.current = false;
+      setInFlight(false);
+    }
+  }) as Send;
+  const busy = retrying || inFlight;
   const after = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<Editing>(null);
   const [answered, setAnswered] = useState<AppServices | null>(null);
@@ -66,7 +82,7 @@ function ServicesList({ roomId, services: read, manages, archived, addedBy }: { 
   const deleting = deletingCount(services);
 
   const add = (binding: string) =>
-    send(base, { binding, kind: "d1", expected_version: services.version }, "Added. No database is made until a release or preview needs one.", {
+    send(base, { binding, kind: "d1", expected_version: services.version }, "Added. No database is made until a release or preview needs one. A release waiting for approval has to be asked for again.", {
       explain: explainServiceRefusal,
       conflict: CONFLICT,
       onOk: (data: unknown) => {
@@ -83,8 +99,8 @@ function ServicesList({ roomId, services: read, manages, archived, addedBy }: { 
         setEditing(null);
       },
     });
-  const disconnect = (binding: string) => send(at(binding, "disconnect"), { expected_version: services.version }, "Disconnected. The next release won't bind it.", { explain: explainServiceRefusal, conflict: CONFLICT, onOk: took });
-  const reconnect = (binding: string) => send(at(binding, "reconnect"), { expected_version: services.version }, "Reconnected. The next release binds it again.", { explain: explainServiceRefusal, conflict: CONFLICT, onOk: took });
+  const disconnect = (binding: string) => send(at(binding, "disconnect"), { expected_version: services.version }, "Disconnected. The next release won't bind it. A release waiting for approval has to be asked for again.", { explain: explainServiceRefusal, conflict: CONFLICT, onOk: took });
+  const reconnect = (binding: string) => send(at(binding, "reconnect"), { expected_version: services.version }, "Reconnected. The next release binds it again. A release waiting for approval has to be asked for again.", { explain: explainServiceRefusal, conflict: CONFLICT, onOk: took });
 
   return (
     <div className="flex flex-col gap-3">
@@ -124,14 +140,14 @@ function ServicesList({ roomId, services: read, manages, archived, addedBy }: { 
                       <span className="flex flex-wrap justify-end gap-1.5">
                         {changes ? (
                           <>
-                            <Button type="button" size="sm" variant="ghost" className={MOBILE_TARGET} disabled={retrying} aria-label={`Rename ${service.binding}`} onClick={() => { clear(); setEditing({ kind: "rename", binding: service.binding, value: service.binding }); }}>
+                            <Button type="button" size="sm" variant="ghost" className={MOBILE_TARGET} disabled={busy} aria-label={`Rename ${service.binding}`} onClick={() => { clear(); setEditing({ kind: "rename", binding: service.binding, value: service.binding }); }}>
                               Rename
                             </Button>
                             {service.state === "connected" ? (
                               <ConfirmAction
                                 label="Disconnect"
                                 variant="ghost"
-                                disabled={retrying}
+                                disabled={busy}
                                 title={`Disconnect ${service.binding}?`}
                                 description={`The next release won't bind it. Its databases and data are kept, still count toward the app's ${services.limit}, and you can reconnect it.`}
                                 confirm="Disconnect"
@@ -139,13 +155,13 @@ function ServicesList({ roomId, services: read, manages, archived, addedBy }: { 
                                 focusAfter={after}
                               />
                             ) : (
-                              <Button type="button" size="sm" variant="ghost" className={MOBILE_TARGET} disabled={retrying} aria-label={`Reconnect ${service.binding}`} onClick={() => void reconnect(service.binding)}>
+                              <Button type="button" size="sm" variant="ghost" className={MOBILE_TARGET} disabled={busy} aria-label={`Reconnect ${service.binding}`} onClick={() => void reconnect(service.binding)}>
                                 Reconnect
                               </Button>
                             )}
                           </>
                         ) : null}
-                        <DeleteService base={base} service={service} version={services.version} send={send} onDeleted={took} disabled={retrying} focusAfter={after} />
+                        <DeleteService base={base} service={service} version={services.version} send={send} onDeleted={took} disabled={busy} focusAfter={after} />
                       </span>
                     </td>
                   ) : null}
@@ -160,7 +176,7 @@ function ServicesList({ roomId, services: read, manages, archived, addedBy }: { 
         <BindingForm
           editing={editing}
           taken={names.filter((n) => n !== editing.binding)}
-          disabled={retrying}
+          disabled={busy}
           onChange={(value) => setEditing({ ...editing, value })}
           onSave={(value) => void (editing.kind === "add" ? add(value) : value === editing.binding ? setEditing(null) : rename(editing.binding, value))}
           onCancel={() => {
@@ -171,7 +187,7 @@ function ServicesList({ roomId, services: read, manages, archived, addedBy }: { 
       ) : null}
       {changes && !editing ? (
         <div>
-          <Button type="button" size="sm" variant="outline" className={MOBILE_TARGET} disabled={retrying || atLimit(services)} onClick={() => { clear(); setEditing({ kind: "add", binding: "", value: "" }); }}>
+          <Button type="button" size="sm" variant="outline" className={MOBILE_TARGET} disabled={busy || atLimit(services)} onClick={() => { clear(); setEditing({ kind: "add", binding: "", value: "" }); }}>
             Add a database
           </Button>
         </div>
@@ -259,7 +275,7 @@ function DeleteService({ base, service, version, send, onDeleted, disabled, focu
     if (!matches || pending) return;
     setPending(true);
     try {
-      await send(`${base}/${encodeURIComponent(service.binding)}/delete`, { confirm: service.binding, expected_version: version }, "Deleted. Podster is deleting its databases.", { explain: explainDelete, conflict: CONFLICT, onOk: onDeleted });
+      await send(`${base}/${encodeURIComponent(service.binding)}/delete`, { confirm: typed, expected_version: version }, "Deleted. Podster is deleting its databases. A release waiting for approval has to be asked for again.", { explain: explainDelete, conflict: CONFLICT, onOk: onDeleted });
     } finally {
       setPending(false);
       setActed(true);

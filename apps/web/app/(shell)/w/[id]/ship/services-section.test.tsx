@@ -142,6 +142,24 @@ describe("the databases section", () => {
     expect(await screen.findByText(/A release or preview still uses this database\. Disconnect it, release without it, then delete it\. Nothing changed\./)).toBeInTheDocument();
   });
 
+  it("sends one change at a time: a double click sends once, and every control waits for the answer (the review of PR 1018, item 2)", async () => {
+    const user = userEvent.setup();
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      sent.push({ method: init.method ?? "GET", url, body: init.body ? JSON.parse(String(init.body)) : null });
+      await held;
+      return new Response(JSON.stringify(raw()), { status: 200 });
+    });
+    show(true);
+    await user.dblClick(screen.getByRole("button", { name: "Reconnect SESSIONS" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    for (const name of ["Reconnect SESSIONS", "Rename ORDERS", "Disconnect", "Delete ORDERS", "Delete SESSIONS", "Add a database"]) expect(screen.getByRole("button", { name })).toBeDisabled();
+    answer();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Rename ORDERS" })).toBeEnabled());
+    expect(sent).toHaveLength(1);
+  });
+
   it("offers only Delete in an archived room, which only takes away, and counts databases being deleted", () => {
     show(true, { archived: true, read: { kind: "read", services: services({ deletions: [{ service_id: ORDERS, environment: "production", state: "deleting", cause: "owner_deleted", owed_at: 1, deleted_at: null }, { service_id: ORDERS, environment: "preview", state: "deleted", cause: "owner_deleted", owed_at: 1, deleted_at: 2 }] }) } });
     expect(screen.queryByRole("button", { name: /Rename|Disconnect|Reconnect|Add a database/ })).toBeNull();

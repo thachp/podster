@@ -915,7 +915,7 @@ describe("publishing from a preview (M8 step 9, the plan's 4.3)", () => {
       id: asked.body.id, task_id: TASK_B, commit_sha: COMMIT_B, state: "awaiting_approval", requested_by: OWNER.id, requested_at: T,
       from_preview: b.id, build_id: build, preview_served_at: T, storage_warning: true, preview_replaced: false,
       preview_notice: PREVIEW_NOTICE, storage_notice: STORAGE_NOTICE,
-      env_version: 0, env_static: true, env_changes: { added: [], changed: [], removed: [] }, rollback_env_version: null, rollback_env: null, services_version: 0, services_changes: { added: [], removed: [] }, services_switch: false,
+      env_version: 0, env_static: true, env_changes: { added: [], changed: [], removed: [] }, rollback_env_version: null, rollback_env: null, services_version: 0, services_changes: { added: [], removed: [], repointed: [] }, services_switch: false,
     });
     // The body: required for a release made from a preview, exactly its build, and nothing else. Each refusal writes nothing.
     expect((await approve(r, asked.body.id)).code).toBe("invalid_argument");

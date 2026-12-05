@@ -4,11 +4,11 @@ import { useEffect, useSyncExternalStore } from "react";
 import { clientQuery } from "@/lib/gateway/client";
 
 /**
- * Whether the Sidebar shows a room's Ideas (issue 919; the demo's `ideaNavOn`): while Ideas is on, and while it's off to
- * anyone who triages or sent one, once the room has any. Asked from the browser once a room and kept for a minute, rather
+ * Whether the Sidebar shows a room's Ideas (issues 919 and 958; the demo's `ideaNavOn`): while Ideas is on, and never while
+ * it's off, so a feature turned off leaves the Sidebar. Asked from the browser once a room and kept for a minute, rather
  * than read on every page's render, so the Sidebar adds nothing to a room page's gateway calls (`call-budget.test.tsx`).
- * The Ideas page seeds it from its own reads, and the owner's switch forgets it. Display only: any failure leaves Ideas
- * out, a direct link still reaches the page, and Rust decides every request.
+ * The Ideas page seeds it from its own read, and the owner's switch sets it once a change saves. Display only: any failure
+ * leaves Ideas out, a direct link still reaches the page, and Rust decides every request.
  */
 const IDEAS_NAV_MS = 60_000;
 
@@ -36,17 +36,12 @@ export function forgetIdeasNav(roomId?: string) {
   emit();
 }
 
-type Settings = { enabled?: unknown; can?: { triage?: unknown } } | null;
-type List = { ideas?: unknown } | null;
+type Settings = { enabled?: unknown } | null;
 
-/** The room's switch, and while it's off, whether this person has any ideas there to see. */
+/** Whether the room has Ideas on: the one thing the Sidebar shows it by. */
 export async function askIdeasNav(roomId: string): Promise<boolean> {
-  const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas`;
-  const settings = await clientQuery<Settings>(`${base}/settings`);
-  if (!settings.ok || !settings.data) return false;
-  if (settings.data.enabled === true) return true;
-  const some = await clientQuery<List>(`${base}?view=${settings.data.can?.triage === true ? "inbox" : "mine"}&limit=1`);
-  return some.ok && Array.isArray(some.data?.ideas) && some.data.ideas.length > 0;
+  const settings = await clientQuery<Settings>(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas/settings`);
+  return settings.ok && settings.data?.enabled === true;
 }
 
 /** Whether to show Ideas for this room. `seen` is anything that changes on navigation, so a stale answer is asked again. */

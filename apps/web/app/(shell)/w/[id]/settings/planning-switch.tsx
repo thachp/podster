@@ -1,24 +1,25 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { cn } from "cn";
-import { forgetIdeasNav } from "@/components/shell/ideas-nav";
+import { seedIdeasNav } from "@/components/shell/ideas-nav";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
+import { useFeatureToast, useRefocus } from "./feature-toasts";
 import { IDEAS_WHO, MERGE_WHEN_APPROVED_WHO, WHO_SWITCHES } from "./planning-text";
 
 /**
  * Each room switch Settings holds: where it's sent and under which field, what it's called, what it says once saved, and
- * who may change it.
+ * who may change it. The feature switches' words name the feature and its new state, for one toast (issue 958).
  */
 const SWITCHES = {
-  cycles: { path: "planning", field: "cycles", label: "Cycles", off: "Cycles are off. Nothing was deleted.", on: "Cycles are on. The Board shows the current cycle.", who: WHO_SWITCHES },
+  cycles: { path: "planning", field: "cycles", label: "Cycles", off: "Cycles turned off. Every cycle and each task's cycle are kept.", on: "Cycles turned on. The Board shows the current cycle.", who: WHO_SWITCHES },
   // Issue 837: the demo has no Decisions switch, so it's the Cycles switch's pattern, sent to its own route.
-  decisions: { path: "decision-log", field: "decisions", label: "Decisions", off: "Decisions is off. Nothing was deleted.", on: "Decisions is on. Every record is back as it was.", who: WHO_SWITCHES },
+  decisions: { path: "decision-log", field: "decisions", label: "Decisions", off: "Decisions turned off. Nothing can be proposed or changed, and every record is kept.", on: "Decisions turned on. Every record is back as it was.", who: WHO_SWITCHES },
   // Ideas (issue 919, IDEAS.md section 2): the owner's alone, at the room's policy version, beside Cycles as the demo has it.
-  ideas: { path: "ideas/settings", field: "enabled", label: "Ideas", off: "Ideas are off. New ideas are refused; everything sent stays.", on: "Ideas are on. People here can send ideas.", who: IDEAS_WHO },
+  ideas: { path: "ideas/settings", field: "enabled", label: "Ideas", off: "Ideas turned off. New submissions are closed, and existing ideas are kept.", on: "Ideas turned on. People here can send ideas.", who: IDEAS_WHO },
   // Issue 952: "Allow agent ideas", the owner's alone, on the same route; it counts only while Ideas is on.
-  agentIdeas: { path: "ideas/settings", field: "agents_enabled", label: "Allow agent ideas", off: "Agent ideas are off. New ones are refused; the ones sent stay.", on: "Agent ideas are on. Member agents here can send ideas.", who: IDEAS_WHO },
+  agentIdeas: { path: "ideas/settings", field: "agents_enabled", label: "Allow agent ideas", off: "Agent ideas turned off. New agent ideas are refused, and the ones sent are kept.", on: "Agent ideas turned on. Member agents here can send ideas.", who: IDEAS_WHO },
   // The owner's decision of 2026-12-03, on Code and releases, as the demo's toggles there: the owner's alone.
   mergeWhenApproved: {
     path: "merge-when-approved",
@@ -33,16 +34,20 @@ const SWITCHES = {
 const explain = (code: string, status: number) => (code === "workspace_archived" ? "This workroom is archived, so nothing changed. Bring it back to change this." : explainRefusal(code, status));
 
 /**
- * Settings → General → Planning's Cycles switch (CYCLES.md, ruling 1) and Decisions switch (issue 837, ruling 16), alike: the
- * room's owner and human admins, whom the server sends a policy version, may flip one, and everyone else reads whether it's on.
- * Never optimistic: it shows the server's value, and a change shows after the refresh. Neither touches a cycle, a task or a
- * decision record, and Rust decides each request again.
+ * Settings → General → Features' Cycles switch (CYCLES.md, ruling 1), Ideas switch (issue 919) and Decisions switch (issue 837,
+ * ruling 16), and Code and releases' Merge when approved: whoever the server sends a policy version and leave to change it may
+ * flip one, and everyone else reads whether it's on. Never optimistic: it shows the server's value, and a change shows after
+ * the refresh. Inside Features (issue 958) the outcome is one toast; elsewhere it's the notice under the switch. None touches
+ * a cycle, a task, an idea or a decision record, and Rust decides each request again.
  */
 export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, setting = "cycles" }: { roomId: string; on: boolean; policyVersion: number | null; manages: boolean; archived: boolean; setting?: keyof typeof SWITCHES }) {
   const which = SWITCHES[setting];
   const commands = useCommands(policyVersion);
   const [pending, setPending] = useState(false);
   const who = useId();
+  const toasts = useFeatureToast(commands, which.label, !on);
+  const control = useRef<HTMLButtonElement>(null);
+  const refocus = useRefocus(control, pending || commands.retrying, toasts);
 
   if (!manages || archived) {
     return (
@@ -56,8 +61,10 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
   const flip = async () => {
     if (pending || commands.retrying) return;
     setPending(true);
-    // The Sidebar's Ideas follows the switch (issue 919): it asks again rather than keep its last answer for a minute.
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: !on }, on ? which.off : which.on, { method: "PUT", focus: true, explain, onOk: setting === "ideas" ? () => forgetIdeasNav(roomId) : undefined });
+    refocus();
+    // The Sidebar's Ideas follows the switch once it saves (issues 919 and 958): shown while it's on, gone while it's off.
+    const next = !on;
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: next }, next ? which.on : which.off, { method: "PUT", focus: !toasts, explain, onOk: setting === "ideas" ? () => seedIdeasNav(roomId, next) : undefined });
     setPending(false);
   };
 
@@ -65,6 +72,7 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
     <div className="flex flex-col gap-1.5 min-[560px]:items-end">
       <div className="flex items-center gap-3">
         <button
+          ref={control}
           type="button"
           role="switch"
           aria-checked={on}
@@ -81,6 +89,7 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
       <p id={who} className="text-[12.5px] text-faint">
         {which.who}
       </p>
+      {/* Inside Features only an unknown outcome or a signed-out person stays here; the rest is a toast (issue 958). */}
       <CommandNotice commands={commands} />
     </div>
   );

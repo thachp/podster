@@ -198,7 +198,8 @@ export default async function Ideas({ params, searchParams }: { params: Promise<
         mineBody
       )}
       {sheet}
-      <SeedIdeasNav roomId={id} on={settings.enabled || newCount > 0 || (inbox?.ok === true && inbox.data.ideas.length > 0) || (mine?.ok === true && mine.data.ideas.length > 0)} />
+      {/* The Sidebar shows Ideas only while it's on (issue 958); this page still answers a direct link while it's off. */}
+      <SeedIdeasNav roomId={id} on={settings.enabled} />
     </section>
   );
 }

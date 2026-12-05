@@ -737,7 +737,7 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 .m .drawer { width: 100%; }
 .m .mbar { position: fixed; z-index: 24; left: 0; right: 0; bottom: 64px; padding: 10px 16px; gap: 8px; align-items: center; background: var(--surface); border-top: 1px solid var(--line); box-shadow: 0 -6px 18px rgba(20,22,27,.06); }
 .m .mbar .btn { flex: 1; height: 46px; }
-.m .toast { bottom: 132px; }
+#toast.m .toast { bottom: 132px; }
 #app.frame { width: 390px; max-width: 100%; height: 844px; margin: 24px auto; border: 10px solid var(--text); border-radius: 46px; overflow: hidden; transform: translateZ(0); background: var(--bg); }
 #app.frame .app, #app.frame .bare { height: 100%; overflow-y: auto; overflow-x: hidden; }
 .phone-exit { display: none; }
@@ -749,6 +749,8 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 <body>
 
 <div id="app"></div>
+<!-- The toast's live region (issue 958), mounted once outside #app like the web's Toast, so a message is announced when it arrives rather than with a region rebuilt on every render. -->
+<div id="toast" role="status" aria-live="polite"></div>
 
 <script>
 (() => {
@@ -816,6 +818,7 @@ const S = {
   ],
   cycleOf: { 14: 'c1', 15: 'c1', 16: 'c1', 18: 'c2', 19: 'c2', 21: 'c2', 20: 'c2', 22: 'c3' },
   cyclesOn: false, cycleF: 'current', cycEnd: null, cyc: null,
+  decisionsOn: true, // Decisions (issue 837): on unless the owner or a human admin turns it off; Settings › General › Features (issue 958)
   threads: {
     18: [['Coding Agent', 'Ready for review. The preview has sample orders so you can try moving them.\n\n- Orders save after a reload\n- Tests are in `tests/orders.test.ts`\n\nSetup notes: [README](https://github.com/podsterdev/customer-order-tracker#readme)', '30 min ago'], ['Planner', 'This matches the plan. Phone testing is #20, once someone fills QA.', '22 min ago']],
     19: [['Coding Agent', 'Starting with today\'s totals above the list. I\'ll add a question if anything is unclear.', '1 hr ago']],
@@ -867,7 +870,7 @@ const S = {
   ] },
   q: { state: 'open', answer: '', custom: '' },
   pairing: { step: 1, kind: 'claude', code: 'KX7P-42QD', name: 'Review Agent', key: 'waiting', ask: true, limit: '30', spend: '2', test: 'none', done: false },
-  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false, ideaRace: false },
+  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false, ideaRace: false, featureFail: false },
   notes: [
     { kind: 'Worth fixing', text: 'The status buttons are `24px` tall. On a phone, people need about **44px** to tap them reliably.', fix: 'Make the status buttons at least 44px tall so they are easy to tap on a phone.', st: 'open' },
     { kind: 'Small thing', text: 'With no orders yet, the list shows a blank area. A short \u201cNo orders yet\u201d line would help.', fix: 'Show \u201cNo orders yet\u201d when the list is empty.', st: 'open' }
@@ -970,10 +973,10 @@ function orderTracker(interactive) {
 /* ---------- Account menu ---------- */
 function me() { return isK() ? { av: 'SR', name: 'Sam Rivera', email: 'sam@example.com' } : S.as === 'marco' ? { av: 'MD', name: 'Marco Diaz', email: 'marco@bakeryonelm.example' } : { av: 'EL', name: 'Elena Lopez', email: 'elena@bakeryonelm.example' }; }
 const member = () => !isK() && S.as === 'marco';
-const OWNER_ACTS = ['ideas-toggle', 'ideas-agents-toggle', 'cycles-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask', 'spec-grant', 'spec-save', 'ship-toggle', 'ship-off-go', 'ship-settings', 'br-edit', 'br-ask', 'br-go', 'br-retry', 'promote-ask', 'promote-go', 'cand-preview', 'stale-newest'];
+const OWNER_ACTS = ['ideas-toggle', 'ideas-agents-toggle', 'cycles-toggle', 'decisions-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask', 'spec-grant', 'spec-save', 'ship-toggle', 'ship-off-go', 'ship-settings', 'br-edit', 'br-ask', 'br-go', 'br-retry', 'promote-ask', 'promote-go', 'cand-preview', 'stale-newest'];
 function memberView(html, what) {
   if (!member()) return html;
-  html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace('title="Only Elena can do this" data-act="cycles-toggle"', 'title="Only Elena or a human admin can do this" data-act="cycles-toggle"').replace(/title="Only Elena can do this" data-act="(br-edit|br-ask|br-go|br-retry|promote-ask|promote-go|cand-preview)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(ship-toggle|ship-settings)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
+  html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(cycles-toggle|decisions-toggle)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(br-edit|br-ask|br-go|br-retry|promote-ask|promote-go|cand-preview)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(ship-toggle|ship-settings)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
   return '<div class="confirm" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="width:24px;height:24px;font-size:10px">MD</span><span style="flex:1;min-width:200px">You\'re a member here. Only Elena can ' + what + '.</span><button class="btn ghost" style="height:30px" data-act="toast" data-msg="Message sent to Elena.">Ask Elena</button></div>' + html;
 }
 function userMenu() {
@@ -2591,10 +2594,10 @@ function fresh() {
 /* ---------- Creator: Rules (workroom policy) ---------- */
 const POL_LABEL = { join: 'Who can join', autoAccept: 'Accept proven agents automatically', take: 'Take tasks sent to them', push: 'Push to their own branches', discuss: 'Post in discussions', propose: 'Suggest new tasks', ownApprove: 'Approvers may approve their own agents\' work', askHost: 'Ask me when an agent needs a new site', runMax: 'Longest run you accept', quiet: 'Offer a task back after an agent is away' };
 const SET_TABS = [['general', 'General'], ['rules', 'Rules'], ['code', 'Code and releases']];
-const SET_WHAT = { general: 'archive or delete the workroom. Elena or a human admin can turn cycles and Ship on or off', rules: 'change the rules', code: 'change checks, approvers and releases' };
+const SET_WHAT = { general: 'archive or delete the workroom. Elena or a human admin can turn Cycles, Decisions and Ship on or off', rules: 'change the rules', code: 'change checks, approvers and releases' };
 function generalTab() {
   return '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Workroom</span><div class="panel kvlist" style="padding:4px 18px"><div><span>Name</span><span>Customer order tracker</span></div><div><span>Who can see it</span><span>Only people you invite</span></div><div><span>Code</span>' + (shipLocked() ? '<span><span class="mono">bakeryonelm/order-tracker</span> <span class="faint">\u00b7 through Podster\'s copy</span></span>' : '<span class="mono">podsterdev/customer-order-tracker</span>') + '</div><div><span>Goes live at</span>' + (shipLocked() ? '<span class="faint">Not released by Podster</span>' : '<span class="mono">orders.bakeryonelm.example</span>') + '</div><div><span>' + (shipOff() ? 'Approve' : 'Approve and release') + '</span><span>You</span></div><div><span>Checks, approvers, releases</span><a href="#repo">Code and releases</a></div><div><span>Environment variables and domains</span>' + (shipOff() ? '<span class="faint">Ship is off</span>' : '<a href="#app">Ship settings</a>') + '</div></div></section>' +
-    '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Planning</span><div class="panel kvlist" style="padding:4px 18px"><div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Cycles<small class="faint" style="font-size:12.5px">' + (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it.') + ' The owner and human admins can change this.</small></span><button class="toggle" role="switch" aria-label="Cycles" aria-checked="' + !!S.cyclesOn + '" data-act="cycles-toggle"><i></i></button></div>' + ideasSettingRows() + '</div>' + (S.cycles.length && !S.cyclesOn ? '<p class="faint" style="font-size:13px;margin:0">Turning cycles off hides them. Your ' + S.cycles.length + ' cycles and the tasks in them come back when you turn them on.</p>' : '') + '</section>' + shipSwitch() +
+    featuresSection() +
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">When it\'s done</span><div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px">' +
     (S.archived ? '<span><b style="font-weight:600">Archived.</b> <span class="muted">Agents can\'t take or submit work. Everything stays readable, and the live site keeps running.</span></span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button>'
       : S.archAsk ? '<div class="confirm"><b>Archive Customer order tracker?</b><span class="muted">Agents stop taking and submitting work, and open tasks are set aside. Everything stays readable, the live site keeps running, and you can unarchive any time.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="arch-yes">Archive</button><button class="btn ghost" data-act="arch-cancel">Cancel</button></div></div>'
@@ -2720,7 +2723,24 @@ function shipOffPage() {
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-act="ship-settings">Turn Ship on in Settings</button></div>' + askBtn + '</div>' +
     '<section><span class="label">History · Ship is off</span><div class="panel" style="margin-top:10px">' + (sh.notPub || []).map((x) => '<div class="row"><span class="mono faint" style="width:26px">\u2014</span><span style="flex:1">Just now <span class="faint">\u00b7 asked by ' + esc(x.by) + '</span></span><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>' + NOT_PUB[x.reason](brName(x.branch)) + '</span></div>').join('') + [sh.top, sh.top - 1, sh.top - 2].filter((n) => n > 0).map((n) => '<div class="row"><span class="mono" style="width:26px">r' + n + '</span><span style="flex:1">' + (REL_TIME[n] || 'Just now') + '</span>' + (n === sh.live ? '<span class="stage"><span class="dot" style="background:var(--done)"></span>Live</span>' : '') + '</div>').join('') + '</div></section>';
 }
-function shipSwitch() {
+/* Settings › General › Features (issue 958): the room's feature switches in one place, Cycles, Ideas, Decisions, Ship. Each keeps its own
+   rule for who may change it. A change says so in one toast once it saves, never in a message under the switch; a failed save says so in a
+   toast and leaves the switch where it was ("What can go wrong" › A feature switch doesn't save). */
+const featureRow = (name, sub, act, on) => '<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">' + name + '<small class="faint" style="font-size:12.5px">' + sub + '</small></span><button class="toggle" role="switch" aria-label="' + name + '" aria-checked="' + !!on + '" data-act="' + act + '"><i></i></button></div>';
+function featuresSection() {
+  const cycles = featureRow('Cycles', (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it. Turning it off hides cycles and keeps each task\'s cycle, so they come back when it\'s on.') + ' The owner and human admins can change this.', 'cycles-toggle', S.cyclesOn);
+  const decisions = featureRow('Decisions', (S.decisionsOn ? 'The workroom\'s decision log: architecture, product and delivery decisions. Turning this off hides Decisions and keeps every record.' : 'Decisions is off, so nothing can be proposed or changed. Every record is kept, with its history, and comes back when it\'s on.') + ' The owner and human admins can change this.', 'decisions-toggle', S.decisionsOn);
+  const ship = shipRow();
+  return '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="features-h"><span class="label" id="features-h">Features</span><div class="panel kvlist" style="padding:4px 18px">' + cycles + ideasSettingRows() + decisions + ship[0] + '</div>' + ship[1] + '</section>';
+}
+/* One toast per change, naming the feature and its new state, only once it saves. With "A feature switch doesn't save" on, it says so and
+   nothing changes. */
+function featureSaved(name, on) {
+  if (!S.trouble.featureFail) return true;
+  toast('Couldn\'t turn ' + name + ' ' + (on ? 'on' : 'off') + '. Nothing changed; it\'s still ' + (on ? 'off' : 'on') + '. Try again.');
+  return false;
+}
+function shipRow() {
   const lock = shipLocked(); const on = !shipOff(); const sh = S.ship;
   const sub = lock ? 'Off in workrooms on your own GitHub repository. Approved work comes to you as a pull request, and you deploy it your own way. It can\'t be turned on here.'
     : on ? 'Previews, releases, and the app\'s variables and domains. Turn it off if this workroom only writes code. The owner and human admins can change this.'
@@ -2730,7 +2750,7 @@ function shipSwitch() {
   const ask = S.shipAsk === 'off' && !lock ? '<div class="confirm"><b>Turn off Ship?</b><span class="muted">Ship leaves the sidebar. Podster refuses new previews, releases, rollbacks and approvals, and changes to the release settings, the preview hostname and the app\'s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing is unpublished or deleted: customers keep release ' + sh.live + ', and the app, domains, variables and history come back when you turn it on.</span>' +
     (sh.phase === 'running' || sh.phase === 'rolling' ? '<span class="muted">The ' + (sh.phase === 'rolling' ? 'rollback' : 'release') + ' under way now finishes.</span>' : '') + (S.prev.pub ? '<span class="muted">The release waiting for approval isn\'t cancelled, but it can\'t be approved while Ship is off.</span>' : '') +
     '<div style="display:flex;gap:8px"><button class="btn need" data-act="ship-off-go">Turn off Ship</button><button class="btn ghost" data-act="ship-cancel">Cancel</button></div></div>' : '';
-  return '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Shipping</span><div class="panel kvlist" style="padding:4px 18px"><div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0"><span style="display:flex;align-items:center;gap:8px">Ship' + (lock ? '<span class="stage faint" style="font-size:12px">' + LOCK_I + 'Locked</span>' : '') + '</span><small class="faint" style="font-size:12.5px">' + sub + '</small></span>' + tg + '</div></div>' + ask + '</section>';
+  return ['<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0"><span style="display:flex;align-items:center;gap:8px">Ship' + (lock ? '<span class="stage faint" style="font-size:12px">' + LOCK_I + 'Locked</span>' : '') + '</span><small class="faint" style="font-size:12.5px">' + sub + '</small></span>' + tg + '</div>', ask];
 }
 
 /* ---------- Creator: Ship sections (Releases, Infrastructure, Settings) ---------- */
@@ -3012,6 +3032,7 @@ function overlays() {
       ['prevOff', 'Previews are off on this deployment', 'Ship says previews are off, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
       ['existingRepo', 'The workroom is on your own GitHub repository', 'Agents work in a copy, and approved work comes to you as a pull request. Ship is off and locked, and leaves the sidebar.', 'settings', 'See it in Settings'],
       ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship'],
+      ['featureFail', 'A feature switch doesn\'t save', 'Turning Cycles, Ideas, Decisions or Ship on or off fails. A toast says so, and the switch stays where it was.', 'settings', 'Try it in Settings'],
       ['ideaRace', 'Two people decide on the same idea', 'Ana rejects an idea a moment before you decide on it. Your decision is refused, no task is made, and the idea shows what happened.', 'ideas', 'Try it in Ideas'],
       ['specGone', 'Sam stops offering a specialist', 'Sam turns Full-stack engineer off on his machine. Team \u203a Coding Agent says so, no new task can use it, and #19\'s next run stops and comes back to you.', 'agent', 'See it in Team']
     ];
@@ -3024,7 +3045,6 @@ function overlays() {
       items.map((it, i) => '<li><button data-act="pick" data-i="' + i + '"' + (i === S.psel ? ' class="sel"' : '') + '>' + (it[4] ? '<span class="cmdmark" aria-hidden="true">\u203a</span>' : '') + it[0] + '<span class="k">' + it[1] + '</span></button></li>').join('') +
       (items.length ? '' : '<li class="faint" style="padding:12px">Nothing matches \u201c' + esc(S.pq) + '\u201d. Try a task name, a word from a message, or a file name.</li>') + '</ul>' + (S.pq ? '' : '<div class="faint" style="padding:8px 16px 12px;font-size:12px;border-top:1px solid var(--line)">' + (isK() ? 'Try \u201cphone\u201d, \u201ctime zone\u201d or \u201cmenu\u201d' : 'Search, or type a command: \u201capprove 18\u201d, \u201cassign 21 to coding agent\u201d, \u201canswer utc\u201d, \u201cwhat needs me\u201d') + '</div>') + '</div>';
   }
-  if (S.toast) h += '<div class="toast" role="status">' + esc(S.toast) + '</div>';
   return h;
 }
 function paletteItems() {
@@ -3198,8 +3218,8 @@ const ideaTitle = (x) => x.erased ? '<span class="faint">Erased at the sender\'s
 const ideaSeesTask = (w) => w !== 'rosa' && w !== 'dana';
 function ideaNavOn() {
   if (isK() || !S.ideas.ever) return false;
-  const w = ideaWho(); if (w === 'agent') return true; // the demo's sidebar stays Elena's
-  return S.ideas.on || ideaTriager(w) || S.ideas.list.some((x) => x.by === w);
+  // Issue 958: while Ideas is off it leaves the sidebar for everyone. The page still answers a direct link, and Settings keeps its switch.
+  return S.ideas.on;
 }
 function ideaChip(x, w) {
   const s = IDEA_ST[x.st]; const mine = !ideaTriager(w) || x.by === w;
@@ -3418,10 +3438,10 @@ function ideaAct(a, el) {
       else toast(I2.agents ? 'Agent ideas are on again.' : 'Agent ideas are off. New ones are refused; the ones sent stay.');
       break;
     case 'ideas-toggle':
-      if (member()) break;
+      if (member() || !featureSaved('Ideas', !I2.on)) break;
       I2.on = !I2.on;
-      if (I2.on && !I2.ever) { I2.ever = true; I2.list = ideaSeed(); T(22).fromIdea = 'IDEA-0001'; toast('Ideas are on. Demo · sample ideas from Rosa, Dana and Marco are filled in.'); }
-      else toast(I2.on ? 'Ideas are on again. Nothing was lost.' : 'Ideas are off. New ideas are refused; everything sent stays.');
+      if (I2.on && !I2.ever) { I2.ever = true; I2.list = ideaSeed(); T(22).fromIdea = 'IDEA-0001'; toast('Ideas turned on. People here can send ideas. Demo · sample ideas from Rosa, Dana and Marco are filled in.'); }
+      else toast(I2.on ? 'Ideas turned on. People here can send ideas.' : 'Ideas turned off. New submissions are closed, and existing ideas are kept.');
       break;
   }
   return false;
@@ -3440,6 +3460,9 @@ function render() {
   const oldSheet = document.querySelector ? document.querySelector('.drawer') : null;
   const sheetScroll = oldSheet && !S.drawerEnter ? oldSheet.scrollTop : 0;
   appEl.innerHTML = v[2] ? v[0]() : shell(v[0](), v[1]);
+  // The live region stays put; only what's in it changes, and only when the message does.
+  const live = document.getElementById('toast');
+  if (live) { if (live.classList) live.classList.toggle('m', !!(S.phone || S.narrow)); const t = S.toast ? '<div class="toast">' + esc(S.toast) + '</div>' : ''; if (live.innerHTML !== t) live.innerHTML = t; }
   S.drawerEnter = false; S.menuEnter = false; S.modalEnter = false;
   if (sheetScroll) { const ns = document.querySelector('.drawer'); if (ns) ns.scrollTop = sheetScroll; }
   const log = document.getElementById('runlog'); if (log) log.scrollTop = log.scrollHeight;
@@ -3675,11 +3698,12 @@ document.addEventListener('click', (e) => {
     case 'dom-rm': { const d = S.app.domains.splice(Number(el.dataset.i), 1)[0]; toast(d[0] + ' removed.'); break; }
     case 'dom-check': S.app.domains[Number(el.dataset.i)][1] = 'ok'; toast('Connected. HTTPS is on.'); break;
     case 'org-inbox': S.orgInbox = el.dataset.v; break;
-    case 'cycles-toggle': S.cyclesOn = !S.cyclesOn; S.cycEnd = null; if (S.cyclesOn) S.cycleF = 'current'; toast(S.cyclesOn ? 'Cycles are on. The Board shows the current cycle.' : 'Cycles are off. Nothing was deleted.'); break;
+    case 'cycles-toggle': if (!featureSaved('Cycles', !S.cyclesOn)) break; S.cyclesOn = !S.cyclesOn; S.cycEnd = null; if (S.cyclesOn) S.cycleF = 'current'; toast(S.cyclesOn ? 'Cycles turned on. The Board shows the current cycle.' : 'Cycles turned off. Every cycle and each task\'s cycle are kept.'); break;
+    case 'decisions-toggle': if (member() || !featureSaved('Decisions', !S.decisionsOn)) break; S.decisionsOn = !S.decisionsOn; toast(S.decisionsOn ? 'Decisions turned on. Every record is back as it was.' : 'Decisions turned off. Nothing can be proposed or changed, and every record is kept.'); break;
     case 'set-tab': S.setTab = el.dataset.v; if (S.route !== 'settings') { go('settings'); return; } break;
-    case 'ship-toggle': if (shipLocked()) break; if (S.shipOn) S.shipAsk = 'off'; else { S.shipOn = true; S.shipAsk = null; toast('Ship is on. Releases, previews and the app\'s settings are back as they were.'); } break;
+    case 'ship-toggle': if (shipLocked()) break; if (S.shipOn) S.shipAsk = 'off'; else if (featureSaved('Ship', true)) { S.shipOn = true; S.shipAsk = null; toast('Ship turned on. Releases, previews and the app\'s settings are back as they were.'); } break;
     case 'ship-cancel': S.shipAsk = null; break;
-    case 'ship-off-go': S.shipOn = false; S.shipAsk = null; S.shipOffBy = me().name; S.ship.confirm = false; S.ship.rbAsk = null; S.prev.ask = null; toast('Ship is off. Release ' + S.ship.live + ' keeps serving.'); break;
+    case 'ship-off-go': if (!featureSaved('Ship', false)) { S.shipAsk = null; break; } S.shipOn = false; S.shipAsk = null; S.shipOffBy = me().name; S.ship.confirm = false; S.ship.rbAsk = null; S.prev.ask = null; toast('Ship turned off. Release ' + S.ship.live + ' keeps serving.'); break;
     case 'ship-settings': S.setTab = 'general'; go('settings'); return;
     case 'ship-agent-ask': S.shipAsked.unshift('Coding Agent asked to release #16'); break;
     case 'ship-tab': S.shipTab = el.dataset.v; if (S.route !== 'ship') { go('ship'); return; } break;

@@ -3530,19 +3530,25 @@ function tstCanReport(w, t) {
   if (w === 'rosa' || w === 'review') return (S.testing.testers[t.id] || []).indexOf(w) >= 0;
   return true;
 }
+/* Who may erase what a report says: its reporter or Elena (the owner; a human admin too), as people, never an agent. Who may link
+   a bug to it: its reporter, who still reads the tested task. */
+const tstCanErase = (w, r) => !TST_PEOPLE[w][3] && (r.by === w || w === 'elena');
+const tstCanLink = (w, r) => r.by === w && !!T(r.task) && tstReads(w, T(r.task));
 const tstReports = (id) => S.testing.reports.filter((r) => r.task === id);
 const tstByAssignee = (r) => { const t = T(r.task); return !!t && TST_PEOPLE[r.by][1] === t.who; };
 /* Derived, never stored: the newest report on the current version, else the newest report on an older one, named as such. */
 function tstStatus(t) {
   const rs = tstReports(t.id); if (!rs.length) return { k: 'none', text: 'Not tested yet' };
   const cur = tstVersions(t.id).find((x) => x.cur);
-  const onCur = cur && rs.find((r) => r.ver.v === cur.v);
+  // Same version and the same Done when: a report on criteria that changed since needs a new report too.
+  const onCur = cur && rs.find((r) => r.ver.v === cur.v && tstSame(r.crit, tstCrit(t)));
   if (onCur) {
     const f = onCur.items.filter((x) => x.r === 'failed').length;
     return { k: onCur.overall, r: onCur, text: TST_ALL[onCur.overall][0] + (onCur.overall === 'pass' ? 'ed' : onCur.overall === 'fail' ? 'ed' : '') + ' on ' + onCur.ver.v + (f ? ' · ' + f + ' of ' + onCur.items.length + ' failed' : '') };
   }
   const r = rs[0];
-  return { k: 'stale', r, text: (r.overall === 'pass' ? 'Passed' : r.overall === 'fail' ? 'Failed' : 'Blocked') + ' on ' + r.ver.v + ' · not tested on the current build' };
+  const why = cur && r.ver.v === cur.v ? 'Done when changed since' : 'not tested on the current build';
+  return { k: 'stale', r, text: (r.overall === 'pass' ? 'Passed' : r.overall === 'fail' ? 'Failed' : 'Blocked') + ' on ' + r.ver.v + ' · ' + why };
 }
 function tstChip(st) {
   const col = st.k === 'pass' ? 'var(--done)' : st.k === 'fail' ? 'var(--text)' : st.k === 'blocked' ? 'var(--planned)' : 'var(--line)';
@@ -3630,7 +3636,7 @@ function tstReportRow(r, t) {
   const acts = [];
   if (mine && fails && X.on && !r.erased) acts.push('<button class="btn ghost" data-act="tst-link-open" data-v="' + r.id + '">Link a bug…</button>');
   if (mine && fails && X.on && !r.erased) acts.push(w === 'rosa' ? '<span class="faint" style="font-size:12.5px">Guests can\'t create tasks here. Elena sees your report and decides.</span>' : '<button class="btn ghost" data-act="tst-fu-open" data-v="' + r.id + '">Create a follow-up…</button>');
-  if (!r.erased && (mine || w === 'elena')) acts.push('<button class="btn ghost" data-act="tst-erase-ask" data-v="' + r.id + '">Erase what it says…</button>');
+  if (!r.erased && tstCanErase(w, r)) acts.push('<button class="btn ghost" data-act="tst-erase-ask" data-v="' + r.id + '">Erase what it says…</button>');
   let extra = '';
   if (X.link === r.id) {
     const cands = S.tasks.filter((x) => x.id !== t.id && r.bugs.indexOf(x.id) < 0 && tstReads(w, x));
@@ -3725,7 +3731,7 @@ function tstAct(a, el) {
     case 'tst-tester-rm': if (t && X.on && !member()) { X.testers[t.id] = (X.testers[t.id] || []).filter((p) => p !== v); toast(TST_PEOPLE[v][1] + ' isn\'t a tester on #' + t.id + ' any more. Their reports stay.'); } break;
     case 'tst-link-open': X.link = v; X.fu = null; X.erase = null; X.linkT = null; break;
     case 'tst-link-cancel': X.link = null; break;
-    case 'tst-link-go': { const r = X.reports.find((y) => y.id === X.link); if (!r || !X.on) break; const cands = S.tasks.filter((x) => x.id !== r.task && r.bugs.indexOf(x.id) < 0 && tstReads(w, x)); const tid = X.linkT || (cands[0] && cands[0].id); if (tid && r.bugs.length + r.follow.length < 10) { r.bugs.push(tid); toast('Linked #' + tid + ' as a bug. #' + r.task + ' didn\'t move.'); } X.link = null; break; }
+    case 'tst-link-go': { const r = X.reports.find((y) => y.id === X.link); if (!r || !X.on || !tstCanLink(w, r)) break; const cands = S.tasks.filter((x) => x.id !== r.task && r.bugs.indexOf(x.id) < 0 && tstReads(w, x)); const tid = X.linkT || (cands[0] && cands[0].id); if (tid && r.bugs.length + r.follow.length < 10) { r.bugs.push(tid); toast('Linked #' + tid + ' as a bug. #' + r.task + ' didn\'t move.'); } X.link = null; break; }
     case 'tst-fu-open': { const r = X.reports.find((y) => y.id === v); if (!r) break; const failed = r.crit.filter((c, i) => r.items[i] && r.items[i].r === 'failed');
       X.fu = { rid: v, title: 'Fix: ' + (failed[0] || T(r.task).title), body: '## Steps to reproduce\n1. \n\n## Expected\n' + failed.map((c) => '- ' + c).join('\n') + '\n\n## Actual\n' + r.items.filter((y) => y.r === 'failed').map((y) => '- ' + (y.note || '')).join('\n') }; X.link = null; X.erase = null; break; }
     case 'tst-fu-cancel': X.fu = null; break;
@@ -3733,7 +3739,7 @@ function tstAct(a, el) {
       S.tasks.push({ id: nid, title: X.fu.title.trim().slice(0, 120), stage: 'planned', who: 'Nobody yet', av: '?', when: 'follow-up to #' + r.task + ' just now', ask: X.fu.body, done: [], followOf: r.task, fromReport: r.id }); r.follow.push(nid); X.fu = null; toast('Created #' + nid + ', a follow-up to #' + r.task + '. #' + r.task + ' didn\'t move.'); break; }
     case 'tst-erase-ask': X.erase = v; X.link = null; X.fu = null; break;
     case 'tst-erase-cancel': X.erase = null; break;
-    case 'tst-erase-go': { const r = X.reports.find((y) => y.id === X.erase); if (r) { r.erased = w; r.notes = ''; r.tool = ''; r.run = ''; r.files = []; r.links = []; r.items.forEach((y) => { y.note = ''; }); toast('Erased. The results stay in the history.'); } X.erase = null; break; }
+    case 'tst-erase-go': { const r = X.reports.find((y) => y.id === X.erase); if (r && !r.erased && tstCanErase(w, r)) { r.erased = w; r.notes = ''; r.tool = ''; r.run = ''; r.files = []; r.links = []; r.items.forEach((y) => { y.note = ''; }); toast('Erased. The results stay in the history.'); } X.erase = null; break; }
     case 'tst-agent-commit': { if (!X.on) break; const t18 = T(18); X.reports.unshift({ id: 'trp_' + (X.reports.length + 1), task: 18, by: 'coder', method: 'automated', tool: 'playwright', run: TST_RUN, overall: 'pass', ver: { k: 'commit', v: 'a3c9e51', label: 'Commit a3c9e51' }, crit: tstCrit(t18).slice(), items: tstCrit(t18).map(() => ({ r: 'passed', note: '' })), notes: 'Ran the order flow in a phone-sized browser.', files: [], links: [], at: 'just now', bugs: [], follow: [], erased: null }); toast('Demo · Coding Agent filed an automated report on commit a3c9e51. It says “by the assignee”.'); break; }
     case 'tst-agent-preview': toast('Refused: version_not_viewable. Agents can\'t open previews, so they report on the commit they tested.'); break;
   }

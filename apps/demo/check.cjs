@@ -826,6 +826,25 @@ console.log('AUTH-OK');
   page('rosa'); want('guest unnamed', html, 'You aren\'t a named tester'); none('guest unnamed', html, 'data-id="18"');
   page('elena'); open(18); click({ act: 'tst-tester-pick' }); click({ act: 'tst-tester-add', v: 'rosa' }); if (S.testing.testers[18][0] !== 'rosa') throw new Error('testing: name tester'); S.drawer = null;
 
+  // Edited criteria: a report on the current build with other criteria is stale, never a pass.
+  t15.done.push('Works offline'); h = open(15); want('criteria changed', h, 'Passed on bld_7c1e94a0 · Done when changed since'); none('criteria changed', h, 'Passed on bld_7c1e94a0<');
+  t15.done.pop(); h = open(15); want('criteria back', h, 'Passed on bld_7c1e94a0<'); S.drawer = null;
+
+  // Erase: never offered to an agent, its own report included; Marco can't erase someone else's, even by acting directly.
+  page('coder'); open(18); S.testing.open = 'trp_2'; __t.render(); none('agent erase', sheet(), 'data-act="tst-erase-ask"'); S.drawer = null;
+  page('marco'); open(18); S.testing.open = 'trp_2'; __t.render(); none('member erase', sheet(), 'data-act="tst-erase-ask"');
+  S.testing.erase = 'trp_2'; click({ act: 'tst-erase-go' }); if (S.testing.reports.find((r) => r.id === 'trp_2').erased) throw new Error('testing: Marco erased Coding Agent\'s report');
+  // Nor link a bug to it.
+  S.testing.link = 'trp_2'; change('tst-link-t', '21'); click({ act: 'tst-link-go' }); if (S.testing.reports.find((r) => r.id === 'trp_2').bugs.length) throw new Error('testing: Marco linked a bug to another reporter\'s report');
+  S.drawer = null;
+
+  // Markup in a note or the notes is text, never markup.
+  page('elena'); open(18); click({ act: 'tst-new' }); S.testing.form.items.forEach((x) => { x.r = 'passed'; }); click({ act: 'tst-overall', v: 'pass' });
+  input('tst-item-note', '<img src=x onerror=alert(1)>', 0); input('tst-notes', '<script>alert(2)</script> <img src=y onerror=alert(3)>');
+  click({ act: 'tst-submit' }); S.testing.open = S.testing.reports[0].id; __t.render(); h = sheet();
+  none('escaped', h, '<img src=x', '<img src=y', '<script>alert'); want('escaped', h, '&lt;img src=x onerror=alert(1)&gt;', '&lt;script&gt;alert(2)&lt;/script&gt;');
+  S.drawer = null;
+
   // Off: no new reports or tester changes, everything stays readable.
   location.hash = '#settings'; __t.fromHash(); click({ act: 'tst-toggle' }); none('off sidebar', side(), 'href="#testing"');
   h = open(18); want('off sheet', h, 'Testing is off, so new reports are refused', 'trp_3'); none('off sheet', h, 'data-act="tst-new"', 'data-act="tst-tester-pick"');

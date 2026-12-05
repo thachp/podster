@@ -1136,6 +1136,12 @@ export class Lifecycle {
     const review = entry.publish_review && entry.publish_review.run_ref === (entry.run_ref ?? "") ? entry.publish_review : null;
     const approved = review?.approved === true;
     if (!approved && !(await this.sharingAllowed(entry.workspace_id, consumed))) return this.reviewPublication(entry, facts, review, "outputs_held", signal);
+    // Switched to no code after the run's last check-in, or while its publication was held, (issue 974): nothing is committed, pushed or opened, and the task is
+    // evaluated afresh, as one Podster says is no code. A read that fails changes nothing here: the broker's own access
+    // check refuses a no-code task (`no_code_task`) before anything is pushed.
+    const fresh = await this.read(entry.workspace_id, entry.task_id);
+    if (signal?.aborted) return "wait";
+    if (fresh?.task.no_code === true) return this.publishNoCode(entry, path);
     try {
       const key = keyOf(entry.workspace_id, entry.task_id);
       const held = this.titles.get(key);
@@ -1162,6 +1168,8 @@ export class Lifecycle {
         path.forget(entry.workspace_id, entry.task_id);
         return this.reviewPublication(entry, facts, review ? { ...review, approved: false } : null, "repository_public", signal);
       }
+      // Podster's own answer to the broker's access: the task was switched to no code meanwhile (issue 974).
+      if (error.code === "no_code_task" && error.detail.stage === "access") return this.publishNoCode(entry, path);
       if (error.transient) {
         // Passing: the finished work is kept and published again at a later pass, never released (ruling 5 on #462).
         this.log("lifecycle.publish", "unavailable", entry, { code: error.code });
@@ -1176,6 +1184,21 @@ export class Lifecycle {
     } finally {
       path.forget(entry.workspace_id, entry.task_id);
     }
+  }
+
+  /**
+   * A run's publication for a task switched to no code since it started (issue 974): nothing of it leaves the machine. Its
+   * title and words are dropped, and the task waits to be evaluated again at once without the repository, as Podster's
+   * `no_code_task` at a checkout does. Not released: the task stays with this agent.
+   */
+  private async publishNoCode(entry: RunEntry, path: NonNullable<LifecycleDeps["repository"]>): Promise<null> {
+    const key = keyOf(entry.workspace_id, entry.task_id);
+    this.forgetWords(key);
+    this.scratch.delete(key);
+    path.forget(entry.workspace_id, entry.task_id);
+    this.log("lifecycle.publish", "no_code_switched", entry, { code: "no_code_task" });
+    await this.put({ ...this.current(entry), phase: "waiting", outcome: "no_code_task", unlinked: true, no_code: true, after_stop: null, publish_review: null, publish_since: null, submission: null, decision: null, reservation: null, expected_version: null, retry_at: this.now() });
+    return null;
   }
 
   /**
@@ -1314,6 +1337,9 @@ export class Lifecycle {
     if (task.status === "canceled") return { outcome: "canceled", after: { kind: "none" } };
     if (task.status !== "accepted" || task.assignee !== this.deps.poller.agentId) return { outcome: `task_${task.status}`, after: { kind: "reconsider" } };
     if (!detail.prompt || detail.prompt.hash !== consumed.input_hash) return { outcome: "inputs_changed", after: { kind: "reconsider" } };
+    // Switched to no code since the run started (issue 974): a run with a checkout stops here, before anything is pushed,
+    // and the task is evaluated afresh, when Podster's own answer runs it without the repository.
+    if (task.no_code === true && consumed.repository_id !== null) return { outcome: "no_code_switched", after: { kind: "reconsider" } };
     // The read just made was answered as this agent, so its authority is fresh for this evaluation.
     const fresh = await this.evaluateFresh(detail, entry, true, consumed.reserved_micro_usd);
     // The task's specialist is no longer granted or available: the run stops and the task goes back, with no fallback.

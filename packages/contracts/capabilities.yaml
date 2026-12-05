@@ -45,6 +45,8 @@ capabilities:
   update_task: { kind: command, operation: updateTask }
   set_reviewer: { kind: command, operation: setReviewer }
   set_requester: { kind: command, operation: setRequester }
+  # Issue 974 (decision 285): switch an unsubmitted code task to no code, one way. Who may is updateTask's, decided in Rust.
+  switch_task_to_no_code: { kind: command, operation: switchTaskToNoCode }
   assign_task: { kind: command, operation: assignTask }
   accept_task: { kind: command, operation: acceptTask }
   decline_task: { kind: command, operation: declineTask }

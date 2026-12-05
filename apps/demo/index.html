@@ -1126,6 +1126,25 @@ function reviewerPicker(t) {
   return '<span class="asg-wrap"><button class="assignee" data-act="rev-open" aria-haspopup="listbox" aria-expanded="' + !!S.reviewOpen + '"' + (locked ? ' disabled title="Already approved"' : '') + '>' + av(cur) + '<span>' + cur[0] + '</span>' + (locked ? '' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>') + '</button>' +
     (S.reviewOpen && !locked ? '<span class="amenu' + (S.menuEnter ? ' enter' : '') + '" role="listbox" aria-label="Reviewer">' + R.map((r) => '<button role="option" aria-selected="' + (r[0] === cur[0]) + '"' + (r[4] ? ' data-act="rev-pick" data-who="' + r[0] + '"' : ' disabled aria-disabled="true"') + ' style="' + (r[4] ? '' : 'opacity:.55;cursor:default') + '">' + av(r) + '<span style="display:flex;flex-direction:column;line-height:1.3;text-align:left"><span>' + r[0] + '</span><small class="faint">' + r[3] + '</small></span>' + (r[0] === cur[0] ? '<span style="margin-left:auto">' + I.check + '</span>' : '') + '</button>').join('') + '<a class="amenu-foot" href="#repo">Who can approve\u2026</a></span>' : '') + '</span>';
 }
+/* Issue 974: switch a code task to No code (notes or design only), one way, before its first formal submission. Elena, as owner,
+   or whoever asked for the task may; the assignee, reviewer and other members can't. Nothing else about the task changes, and
+   nothing on GitHub is deleted. */
+const noCode = (t) => !!(S.noCode || {})[t.id];
+function workProp(t) {
+  const nc = noCode(t);
+  const open = t.stage === 'planned' || t.stage === 'building';
+  const can = !nc && open && !member() && !S.archived && !t.blocked;
+  const label = nc ? '<span style="border:1px solid var(--line);border-radius:6px;padding:1px 7px;font-size:12px" title="Notes or design only: submitted without a commit, never merged or released">No code</span>' : 'Code';
+  const btn = can && S.ncAsk !== t.id ? '<button class="btn ghost" style="height:28px" data-act="nc-ask" data-id="' + t.id + '">Switch to no code\u2026</button>' : '';
+  return '<span style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">' + label + btn + (nc ? '<span class="faint" style="font-size:12px">Notes or design only</span>' : '') + '</span>';
+}
+function noCodeConfirm(t) {
+  if (S.ncAsk !== t.id || noCode(t)) return '';
+  const who = t.who === 'Nobody yet' || t.who.indexOf('QA') === 0 ? '' : t.who;
+  return '<div class="confirm" role="group" aria-label="Switch to no code"><b>Switch #' + t.id + ' to no code?</b><span class="muted">Its work becomes notes or a design, handed in without a commit or pull request, and it\'s never merged or released. ' +
+    (who ? esc(who) + ' stays on it. ' : '') + 'The discussion, files and history stay. Agents\' access to the repository for it ends, and a branch or pull request already made for it stays on GitHub, no longer linked to this task. You can\'t switch it back.</span>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="nc-go" data-id="' + t.id + '">Switch to no code</button><button class="btn ghost" data-act="nc-cancel">Keep it as code</button></div></div>';
+}
 function openTask(id) { S.inl = null; if (S.modal === 'idea') S.modal = null; S.drawerEnter = S.drawer !== id; S.taskId = id; S.drawer = id; S.draft = ''; S.mentionOpen = false; S.assignOpen = false; S.reviewOpen = false; S.editTask = false; S.palette = false; S.modal = null; }
 function taskPage(sheet) {
   const t = T(S.taskId) || T(18);
@@ -1173,6 +1192,8 @@ function taskPage(sheet) {
     '</div>' +
     '<div class="side-col"><aside class="props panel">' +
     prop('Stage', stageLabel(t.stage) + ' ' + track(t.stage)) +
+    prop('Work', workProp(t)) +
+    noCodeConfirm(t) +
     prop('Assigned to', assignee) +
     specProp(t) +
     prop('Reviewer', reviewerPicker(t)) +
@@ -1182,7 +1203,7 @@ function taskPage(sheet) {
     prop('Estimate', e ? (e[1] === 1 ? '1 day' : e[1] + ' days') : '\u2014') +
     (DEPS[t.id] ? prop('Waits on', '<span class="deps">' + DEPS[t.id].map(depChip).join('') + '</span>') : '') +
     (Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).length ? prop('Blocks', '<span class="deps">' + Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).map((k) => depChip(Number(k))).join('') + '</span>') : '') +
-    (ch ? prop('Change', '<span style="display:flex;flex-direction:column;align-items:flex-end"><a href="#" data-act="toast" data-msg="Opens the pull request on GitHub.">' + ch[0] + '</a><span class="mono faint" style="font-size:11.5px">' + ch[1] + '</span><span class="faint" style="font-size:12px">' + ch[2] + '</span></span>') : '') +
+    (ch && !noCode(t) ? prop('Change', '<span style="display:flex;flex-direction:column;align-items:flex-end"><a href="#" data-act="toast" data-msg="Opens the pull request on GitHub.">' + ch[0] + '</a><span class="mono faint" style="font-size:11.5px">' + ch[1] + '</span><span class="faint" style="font-size:12px">' + ch[2] + '</span></span>') : '') +
     ideaFromProp(t) +
     prop('Workroom', 'Customer order tracker') +
     payProp(t) +
@@ -4101,6 +4122,9 @@ document.addEventListener('click', (e) => {
     case 'spec-grant': { const k = el.dataset.k; const g = (S.spec.draft || S.spec.grant).slice(); const i = g.indexOf(k); if (i >= 0) g.splice(i, 1); else g.push(k); S.spec.draft = SPECS.map((x) => x[0]).filter((x) => g.indexOf(x) >= 0); if (S.spec.draft.join() === S.spec.grant.join()) S.spec.draft = null; break; }
     case 'spec-save': S.spec.grant = S.spec.draft || S.spec.grant; S.spec.draft = null; toast('Saved. Sam Rivera is told.'); break;
     case 'spec-cancel': S.spec.draft = null; break;
+    case 'nc-ask': S.ncAsk = Number(el.dataset.id); break;
+    case 'nc-cancel': S.ncAsk = null; break;
+    case 'nc-go': { const id = Number(el.dataset.id); const t = T(id); S.noCode = S.noCode || {}; S.noCode[id] = true; S.ncAsk = null; (EVENTS[id] = EVENTS[id] || [['PM', 'Planner created this task', 'this week']]).push(['EL', 'You switched it to no code', 'just now']); toast('Switched #' + id + ' to no code.' + (t && t.who !== 'Nobody yet' && t.who.indexOf('QA') !== 0 ? ' ' + t.who + ' is told.' : '')); break; }
     case 'rev-open': S.reviewOpen = !S.reviewOpen; S.assignOpen = false; S.menuEnter = S.reviewOpen; break;
     case 'rev-pick': { S.reviewer = S.reviewer || {}; const prev = S.reviewer[S.taskId] || 'You'; S.reviewer[S.taskId] = el.dataset.who; S.reviewOpen = false; if (prev !== el.dataset.who) toast(el.dataset.who === 'You' ? 'You review this one.' : el.dataset.who + ' reviews this one. They\'re told.'); break; }
     case 'assign': {

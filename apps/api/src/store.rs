@@ -2082,7 +2082,11 @@ pub fn save_task(sql: &SqlStorage, t: &Task, now: i64) -> R<()> {
         t.title.as_str().into(), t.instructions.as_str().into(), opt(&t.acceptance_criteria), t.requester.as_str().into(), opt(&t.assignee), t.reviewer.as_str().into(),
         t.status.name().into(), (t.version as i64).into(), opt_int(t.due_at), i64::from(t.submission_no).into(), opt(&t.submission_commit), t.approved_submission_no.map_or(V::Null, |no| V::from(i64::from(no))), i64::from(t.submission_files).into(), flag(t.assignee_departed),
         flag(t.needs_reviewer), flag(t.needs_requester), now.into(), t.id.as_str().into(),
-    ])
+    ])?;
+    // A work log's draft is for a submission still waiting for review (issue 980, AGENT-WORK-LOG.md section 5): once the
+    // task moves on, by a review, a cancel or a new submission, its drafts are erased in the same transaction.
+    exec(sql, "DELETE FROM submission_work_log WHERE task_id = ?1 AND state = 'draft' AND (?2 <> 'submitted' OR submission_no <> ?3)",
+        vec![t.id.as_str().into(), t.status.name().into(), i64::from(t.submission_no).into()])
 }
 
 /// Details recorded with a task transition.

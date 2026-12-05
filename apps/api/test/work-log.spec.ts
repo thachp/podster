@@ -1,0 +1,219 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { importJWK, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { alarmQuiet, manualAlarms } from "./alarm";
+
+// A submission's Agent work log (issue 980; AGENT-WORK-LOG.md): the submitting agent attaches a draft through
+// `attachWorkLog`; only it and the person linked on its credential read the draft; the log's fields are closed; text
+// with a hidden character or a secret is refused whole and kept nowhere; one log a submission, only while it's the latest
+// and waiting for review; a review erases a draft; and no answer, event or replay record carries the text. Sharing and
+// the rest come with later slices. Nothing here has run against staging.
+
+const BINDINGS = env as any;
+let key: any;
+type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[]; linker?: string | null };
+/** The person every test agent's credential names as its linker, unless a test names another (or none). */
+const CONTROLLER_ID = "per_wlog_Controller";
+
+async function assertion(who: Who) {
+  // One clock reading for both times, so the token's life is exactly what it says.
+  const now = Math.floor(Date.now() / 1000);
+  const claims = who.kind === "agent"
+    ? { kind: "agent", org: who.org, gen: 1, ...(who.linker === null ? {} : { linker: { person: who.linker ?? CONTROLLER_ID, since: 1 } }) }
+    : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
+  return new SignJWT(claims)
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
+    .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+}
+
+let counter = 0;
+async function api(who: Who, method: string, path: string, body?: unknown, idempotencyKey?: string) {
+  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who) };
+  if (method !== "GET") headers["idempotency-key"] = idempotencyKey ?? `work-log-key-${++counter}`;
+  const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
+  const text = await res.text();
+  const parsed = text ? JSON.parse(text) : null;
+  return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined, text };
+}
+
+const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const all = (room: string, query: string, ...values: unknown[]) => inRoom(room, (sql) => sql.exec(query, ...values).toArray());
+const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
+
+const AGENT_ORG = "org_wlog_agents";
+const AGENT: Who = { id: "agt_wlog_coder", org: AGENT_ORG, kind: "agent" };
+const OTHER_AGENT: Who = { id: "agt_wlog_other", org: AGENT_ORG, kind: "agent" };
+let rooms = 0;
+const made: string[] = [];
+
+type Room = { id: string; owner: Who; member: Who; guest: Who; controller: Who; task: string };
+/**
+ * A room whose owner reviews a task the agent submitted (submission 1), with a person member who reads every submission,
+ * a guest, and the agent's controller as a person member. Another agent is a member too.
+ */
+async function room(): Promise<Room> {
+  const n = ++rooms;
+  const org = `org_wlog_${n}`;
+  const owner: Who = { id: `per_wlog_owner_${n}`, org, adminOrgs: [org] };
+  const created = await api(owner, "POST", "/v1/workspaces", { name: "Customer order tracker" });
+  expect(created.status).toBe(200);
+  const id: string = created.body.id;
+  made.push(id);
+  await manualAlarms(stub(id));
+  const member: Who = { id: `per_wlog_mem_${n}`, org };
+  const guest: Who = { id: `per_wlog_gst_${n}`, org };
+  const controller: Who = { id: CONTROLLER_ID, org };
+  const task = `tsk_wlog_${n}`;
+  await inRoom(id, (sql) => {
+    const add = (who: Who, kind: string, role: string) =>
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, ?, ?, ?, ?, 1)", who.id, kind, who.org, role, owner.id);
+    const grant = (who: Who, tasks: string) =>
+      sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, ?, 'all', 'all', 'when_named', ?, 1)", who.id, tasks, owner.id);
+    add(member, "person", "member");
+    grant(member, "all_create");
+    add(controller, "person", "member");
+    grant(controller, "all_create");
+    add(guest, "person", "guest");
+    for (const agent of [AGENT, OTHER_AGENT]) {
+      add(agent, "agent", "member");
+      grant(agent, "all_create");
+    }
+    sql.exec("INSERT INTO task (id, title, instructions, requester_id, assignee_id, reviewer_id, status, version, submission_no, created_at, updated_at) VALUES (?, 'Orders page', 'Show orders', ?, ?, ?, 'submitted', 3, 1, 1, 1)", task, owner.id, AGENT.id, owner.id);
+    sql.exec("INSERT INTO submission (task_id, submission_no, task_version, note, submitted_by, submitted_org, created_at) VALUES (?, 1, 3, 'Done.', ?, ?, 2)", task, AGENT.id, AGENT.org);
+  });
+  return { id, owner, member, guest, controller, task };
+}
+
+const logPath = (r: Room, n: number | string = 1) => `/v1/workspaces/${r.id}/tasks/${r.task}/submissions/${n}/work-log`;
+const LOG = {
+  instructions: ["Follow the brief's order states."],
+  choices: ["Kept orders in local storage, as the task said."],
+  checked: ["Moved an order to Ready at phone width."],
+  unverified: ["Didn't run the tests: Docker wasn't running."],
+};
+const attach = (r: Room, body: object = LOG, who: Who = AGENT, n: number | string = 1, idempotencyKey?: string) => api(who, "PUT", logPath(r, n), body, idempotencyKey);
+const stored = (r: Room) => all(r.id, "SELECT * FROM submission_work_log");
+
+afterEach(async () => {
+  for (const id of made.splice(0)) await alarmQuiet(stub(id));
+});
+beforeAll(async () => {
+  key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+  for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+  const registrar: Who = { id: "per_wlog_registrar", org: AGENT_ORG, adminOrgs: [AGENT_ORG] };
+  for (const agent of [AGENT, OTHER_AGENT]) {
+    const res = await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(registrar) }, body: JSON.stringify({ org_id: AGENT_ORG, name: agent.id }) });
+    if (res.status !== 200) throw new Error(`register ${agent.id}: ${res.status}`);
+  }
+});
+
+describe("attaching a work log (attachWorkLog)", () => {
+  it("stores the agent's draft, answers IDs only, and keeps the submission's commit and the controller", async () => {
+    const r = await room();
+    const done = await attach(r);
+    expect(done.status, done.text).toBe(200);
+    expect(done.body).toEqual({ task_id: r.task, submission_no: 1, state: "draft", source: "mcp", version: 1 });
+    const [row] = await stored(r);
+    expect(row).toMatchObject({ source: "mcp", state: "draft", controller_id: CONTROLLER_ID, attached_by: AGENT.id, has_excerpts: 0, observed_json: null, excerpts_json: null });
+    expect(JSON.parse(row.reported_json)).toEqual(LOG);
+    // No event names it, so nobody's history or inbox learns a draft exists, and the stored replay answer has no text.
+    expect(await all(r.id, "SELECT type FROM event WHERE type LIKE '%work_log%'")).toEqual([]);
+    const replays = await all(r.id, "SELECT * FROM idempotency");
+    expect(JSON.stringify(replays)).not.toContain("local storage");
+  });
+
+  it("answers a retried key as the first time, and refuses a second log for the same submission", async () => {
+    const r = await room();
+    const first = await attach(r, LOG, AGENT, 1, "wlog-same-key");
+    expect((await attach(r, LOG, AGENT, 1, "wlog-same-key")).body).toEqual(first.body);
+    expect(refused(await attach(r))).toEqual([409, "work_log_exists"]);
+    expect(await stored(r)).toHaveLength(1);
+  });
+
+  it("is only the submitting agent's, and only with a person linked on its credential", async () => {
+    const r = await room();
+    expect(refused(await attach(r, LOG, OTHER_AGENT))).toEqual([403, "not_allowed"]);
+    expect(refused(await attach(r, LOG, { ...AGENT, linker: null }))).toEqual([403, "not_allowed"]);
+    for (const person of [r.owner, r.controller, r.member]) expect(refused(await attach(r, LOG, person)), person.id).toEqual([403, "not_allowed"]);
+    // A submission that doesn't exist is answered as another's.
+    expect(refused(await attach(r, LOG, AGENT, 2))).toEqual([403, "not_allowed"]);
+    expect(refused(await attach(r, LOG, AGENT, "0"))).toEqual([400, "invalid_argument"]);
+    expect(await stored(r)).toEqual([]);
+  });
+
+  it("refuses a log with a secret, a hidden character, an unknown field or no items, and keeps nothing of it", async () => {
+    const r = await room();
+    for (const text of ["Pushed with ghp_0123456789abcdefghijABCDEFGHIJ", "set password: hunter2hunter2", "used sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv"]) {
+      expect(refused(await attach(r, { ...LOG, checked: [text] })), text).toEqual([422, "work_log_secret"]);
+    }
+    for (const body of [
+      { ...LOG, choices: ["hid​den"] },
+      { ...LOG, choices: ["two\nlines"] },
+      { ...LOG, transcript: "everything" },
+      { ...LOG, observed: { tools: [] } },
+      { ...LOG, recorded: { commit_sha: "a".repeat(40) } },
+      { reported: LOG },
+      { instructions: [] },
+      { ...LOG, checked: "not a list" },
+      { ...LOG, checked: [7] },
+      { ...LOG, unverified: Array.from({ length: 11 }, (_, i) => `item ${i}`) },
+      { ...LOG, unverified: ["x".repeat(281)] },
+    ]) expect(refused(await attach(r, body)), JSON.stringify(body).slice(0, 60)).toEqual([400, "invalid_argument"]);
+    // Prompt excerpts wait for their controller's opt-in, a later slice.
+    expect(refused(await attach(r, { ...LOG, excerpts: ["Make it work offline."] }))).toEqual([403, "not_allowed"]);
+    expect(await stored(r)).toEqual([]);
+    expect((await attach(r)).status).toBe(200);
+  });
+
+  it("is closed once the submission is reviewed or isn't the latest, and a review erases a draft", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    const asked = await api(r.owner, "POST", `/v1/workspaces/${r.id}/tasks/${r.task}/request-changes`, { submission_no: 1, reason: "Make the buttons bigger." });
+    expect(asked.status, asked.text).toBe(200);
+    expect(await stored(r)).toEqual([]);
+    expect(refused(await attach(r))).toEqual([409, "work_log_closed"]);
+    expect(refused(await api(AGENT, "GET", logPath(r)))).toEqual([404, "work_log_not_found"]);
+  });
+});
+
+describe("reading a work log (getWorkLog)", () => {
+  it("shows a draft to its agent and its controller only, with Podster's part derived from the submission", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    for (const reader of [AGENT, r.controller]) {
+      const read = await api(reader, "GET", logPath(r));
+      expect(read.status, read.text).toBe(200);
+      expect(read.body).toMatchObject({
+        state: "draft", source: "mcp", reported: LOG, observed: null, excerpts: null, shared_at: null, ended_at: null, version: 1,
+        recorded: { submission_no: 1, task_version: 3, submitted_by: { id: AGENT.id, org: AGENT_ORG }, submitted_at: 2, commit_sha: null, no_code: false, connection: "mcp" },
+      });
+    }
+    // The reviewer, the owner, a member who reads every submission and another agent are told there's none.
+    for (const reader of [r.owner, r.member, OTHER_AGENT]) expect(refused(await api(reader, "GET", logPath(r))), reader.id).toEqual([404, "work_log_not_found"]);
+    // A guest who can't read the task is told so, as getTask tells them.
+    expect(refused(await api(r.guest, "GET", logPath(r)))).toEqual([404, "task_not_found"]);
+  });
+
+  it("answers one way for no log, a draft that isn't yours and a submission that doesn't exist", async () => {
+    const r = await room();
+    const none = await api(r.owner, "GET", logPath(r));
+    expect((await attach(r)).status).toBe(200);
+    const hidden = await api(r.owner, "GET", logPath(r));
+    const missing = await api(r.owner, "GET", logPath(r, 9));
+    expect([none.text, hidden.text, missing.text].every((t) => t === none.text)).toBe(true);
+    expect(refused(none)).toEqual([404, "work_log_not_found"]);
+  });
+
+  it("shows a shared log to whoever reads the submission, and an ended one as an ID-only line", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    // Sharing is a later slice's command; the row is moved by hand to read it as one would be.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE submission_work_log SET state = 'shared', shared_by = ?, shared_at = 7, version = 2", CONTROLLER_ID));
+    for (const reader of [r.owner, r.member, AGENT]) expect((await api(reader, "GET", logPath(r))).body, reader.id).toMatchObject({ state: "shared", reported: LOG, shared_by: CONTROLLER_ID });
+    // A guest who can't read the task doesn't read it.
+    expect(refused(await api(r.guest, "GET", logPath(r)))).toEqual([404, "task_not_found"]);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE submission_work_log SET state = 'removed', reported_json = NULL, ended_by = ?, ended_at = 9, version = 3", r.owner.id));
+    expect((await api(r.member, "GET", logPath(r))).body).toMatchObject({ state: "removed", reported: null, excerpts: null, ended_by: r.owner.id, ended_at: 9 });
+  });
+});

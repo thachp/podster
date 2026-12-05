@@ -167,6 +167,8 @@ mod upstream_link;
 mod upstream_pr;
 mod upstream_sync;
 mod visibility;
+/// A submission's Agent work log (issue 980).
+mod work_log;
 
 pub(crate) use hostname::{suffix_rules, HOSTNAME_REQUEST_PREFIX};
 pub(crate) use label_retire::INTERNAL_LABEL_RETIRE;
@@ -5481,6 +5483,10 @@ impl Workspace {
                 ["ideas", "recognition"] => ideas::read_recognition(&sql, &who.caller, &url),
                 ["ideas", idea] => ideas::read_one(&sql, &who.caller, idea),
                 ["tasks", id, "messages"] => queries::list_messages(&sql, &who, id, &url),
+                // A submission's Agent work log (issue 980), as `podster_policy::work_log` lets the caller read it.
+                ["tasks", id, "submissions", number, "work-log"] => {
+                    work_log::read(&sql, &who, id, number, now_ms())
+                }
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
                 // the read answers below as any route that doesn't exist.
                 ["tasks", id, "release-status"] if provisioning::enabled(&self.env, &sql)? => {
@@ -6108,6 +6114,30 @@ impl Workspace {
                             sql,
                             &who.caller,
                             controller.as_deref(),
+                            &body,
+                            now,
+                        )
+                    },
+                )
+            }
+            // Issue 980: the submission's agent attaches its work log as a draft. The person linked on its credential is
+            // recorded as the draft's one reviewer; policy and the submission's state are asked before the body is read.
+            (Method::Put, ["tasks", task, "submissions", number, "work-log"]) => {
+                let (task, number) = ((*task).to_string(), (*number).to_string());
+                let controller = changes::controller_of(&identity);
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        work_log::handle_attach(
+                            sql,
+                            &who.caller,
+                            controller.as_deref(),
+                            &task,
+                            &number,
                             &body,
                             now,
                         )

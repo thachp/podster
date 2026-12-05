@@ -12,14 +12,14 @@ const records = (...rows: ReturnType<typeof wire>[]) => parseReleaseList({ relea
 describe("listReleases, read", () => {
   it("takes each record as the server gave it", () => {
     expect(parseReleaseList({ releases: [wire(2, "served", true, { approved_at: 5, rollback_to: ID(1) })], next_cursor: ID(2) })).toEqual({
-      releases: [{ id: ID(2), number: 2, taskId: "tsk_a", commitSha: SHA("b"), state: "served", served: true, requestedAt: 2, approvedAt: 5, finishedAt: null, rollbackTo: ID(1), failureCode: null }],
+      releases: [{ id: ID(2), number: 2, taskId: "tsk_a", commitSha: SHA("b"), state: "served", served: true, requestedAt: 2, approvedAt: 5, servedAt: null, finishedAt: null, rollbackTo: ID(1), failureCode: null }],
       more: true,
     });
     expect(parseReleaseList({ releases: [wire(1, "failed", false, { number: null, task_id: null })], next_cursor: null })?.releases[0]).toMatchObject({ number: null, taskId: null });
   });
 
   it("makes a page with any odd record a failed read, never a shorter history", () => {
-    for (const odd of [{ state: "live" }, { number: 0 }, { number: "1" }, { id: "rel_x" }, { commit_sha: "abc" }, { served: "yes" }, { rollback_to: "r1" }, { approved_at: "now" }]) {
+    for (const odd of [{ state: "live" }, { number: 0 }, { number: "1" }, { id: "rel_x" }, { commit_sha: "abc" }, { served: "yes" }, { rollback_to: "r1" }, { approved_at: "now" }, { served_at: "then" }]) {
       expect(parseReleaseList({ releases: [wire(1, "served"), { ...wire(2, "replaced"), ...odd }], next_cursor: null }), JSON.stringify(odd)).toBeNull();
     }
     expect(parseReleaseList({ releases: "none", next_cursor: null })).toBeNull();
@@ -52,9 +52,15 @@ describe("releaseHistory", () => {
     expect(releaseHistory(records(wire(1, "served", false)))).toEqual([]);
   });
 
-  it("times a row by its end, then its approval, then its request, in UTC", () => {
+  it("times a row by when it went live, else its end, then its approval, then its request, in UTC", () => {
     const at = (extra: Record<string, unknown>) => historyAt(records(wire(1, "failed", false, extra))[0] as ReleaseRecord);
     expect([at({ finished_at: 30, approved_at: 20 }), at({ approved_at: 20 }), at({})]).toEqual([30, 20, 1]);
+    // Issue 951's staging check: a release that went live is timed by that, never by when it was asked for or replaced.
+    const [live, replaced, off] = releaseHistory(records(wire(3, "served", true, { approved_at: 20, served_at: 25 }), wire(2, "replaced", false, { approved_at: 10, served_at: 12, finished_at: 25 }), wire(1, "unpublished", false, { served_at: 5, finished_at: 8 })));
+    expect([historyAt(live.release), historyAt(replaced.release), historyAt(off.release)]).toEqual([25, 12, 5]);
+    // A server from before `served_at`: the end is the row's own time.
+    const [old] = releaseHistory(records(wire(1, "replaced", false, { finished_at: 8 })));
+    expect(historyAt(old.release)).toBe(8);
     expect(historyTime(Date.UTC(2026, 0, 3, 9, 5))).toBe("Jan 3, 9:05 AM UTC");
   });
 });

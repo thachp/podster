@@ -67,23 +67,28 @@ export function releaseStand(task: ShipTask): ReleaseStand {
 
 /**
  * What customers have now, for telling which merged work is already in it: the live release's commit, from the room's list
- * or a checked task's served release, and the preview the server compared, if any.
+ * or a checked task's served release, the preview the server compared, if any, and the tasks the server says the live
+ * release carries (`getReleaseCandidate`'s `live_task_ids`), where it named that same release.
  */
-export type LiveNow = { commitSha: string; serving: PreviewRelease | null } | null;
+export type LiveNow = { commitSha: string; serving: PreviewRelease | null; carried?: readonly string[] } | null;
 
 /**
  * Whether a merged task's work is already live, from reads Ship already made and no new GitHub call. A task is live only
- * when its own latest release is served, its merge commit is the live commit, or the server compared the preview's commit,
- * which is the live commit, and listed the merge as included (`PreviewRelease.merges`). Anything else stays shown as not
- * live: a merge in neither list, one with no compare, and one merged earlier but no longer in the live commit (a revert).
- * The order merges were recorded in is never taken as ancestry (the architect, 2026-11-30): hiding real unreleased work
- * is worse than showing a row too many.
+ * when its own latest release is served, its merge commit is the live commit, the server says the live release carries it
+ * (`carried`: the room's own record, which is how a promotion to a separate Release branch is known to carry a merge), or
+ * the server compared the preview's commit, which is the live commit, and listed the merge as included
+ * (`PreviewRelease.merges`). Anything else stays shown as not live: a merge in none of these, and one with no compare. The
+ * browser itself never takes the order merges were recorded in as ancestry (the architect, 2026-11-30), but `carried` is
+ * the server's reading of that order: a task whose change a later merge reverted still counts as carried by the live
+ * release, which is accepted (the review of PR 984). A go-back to an older release is still placed correctly, since the
+ * server counts only merges up to the one that release came from.
  */
 export function inLive(task: ShipTask, live: LiveNow): boolean {
   if (task.mergeSha === null) return false;
   if (releaseStand(task) === "live") return true;
   if (live === null) return false;
   if (task.mergeSha === live.commitSha) return true;
+  if (live.carried?.includes(task.id)) return true;
   const serving = live.serving;
   return serving !== null && serving.commit_sha === live.commitSha && serving.merges !== undefined && listed(task, serving.merges.included);
 }

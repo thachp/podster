@@ -27,6 +27,9 @@ export type ReleaseRecord = {
   served: boolean;
   requestedAt: number;
   approvedAt: number | null;
+  /** When Podster saw it served: when it went live. Kept once it's replaced or taken off; null for one that never went live. */
+  servedAt: number | null;
+  /** When it ended: replaced, taken off, failed or declined. */
   finishedAt: number | null;
   rollbackTo: string | null;
   /** A reason code while `failed`, as the server gave it; never a provider's text. Null in every other state. */
@@ -55,14 +58,16 @@ function recordOf(value: unknown): ReleaseRecord | null {
   if (typeof value.state !== "string" || !STATES.has(value.state) || typeof value.served !== "boolean" || typeof value.requested_at !== "number") return null;
   const number = intOrNull(value.number);
   const approvedAt = intOrNull(value.approved_at);
+  // A server from before the field leaves it out: then no row says when it went live.
+  const servedAt = value.served_at === undefined ? null : intOrNull(value.served_at);
   const finishedAt = intOrNull(value.finished_at);
   const taskId = typeof value.task_id === "string" ? value.task_id : value.task_id === null ? null : undefined;
   const rollbackTo = typeof value.rollback_to === "string" && RELEASE_ID.test(value.rollback_to) ? value.rollback_to : value.rollback_to === null ? null : undefined;
   // Only a failed release has a reason, and only a code in the server's own character set is kept; a server from before the
   // field leaves it out.
   const failureCode = value.state === "failed" && typeof value.failure_code === "string" && CODE.test(value.failure_code) ? value.failure_code : null;
-  if (number === undefined || (number !== null && number < 1) || approvedAt === undefined || finishedAt === undefined || taskId === undefined || rollbackTo === undefined) return null;
-  return { id: value.id, number, taskId, commitSha: value.commit_sha, state: value.state as TaskRelease["state"], served: value.served, requestedAt: value.requested_at, approvedAt, finishedAt, rollbackTo, failureCode };
+  if (number === undefined || (number !== null && number < 1) || approvedAt === undefined || servedAt === undefined || finishedAt === undefined || taskId === undefined || rollbackTo === undefined) return null;
+  return { id: value.id, number, taskId, commitSha: value.commit_sha, state: value.state as TaskRelease["state"], served: value.served, requestedAt: value.requested_at, approvedAt, servedAt, finishedAt, rollbackTo, failureCode };
 }
 
 /** One page of `listReleases`, for shape. Any odd record makes the page a failed read, never a shorter history. */
@@ -119,7 +124,7 @@ export function releaseHistory(releases: ReleaseRecord[], stillLiveId: string | 
 function taskRecord(task: ShipTask): ReleaseRecord | null {
   if (task.release.kind !== "release") return null;
   const release = task.release.release;
-  return { id: release.release_id, number: null, taskId: task.id, commitSha: release.commit_sha, state: release.state, served: release.served, requestedAt: release.observed_at, approvedAt: null, finishedAt: null, rollbackTo: null, failureCode: release.state === "failed" && release.failure_code !== null && CODE.test(release.failure_code) ? release.failure_code : null };
+  return { id: release.release_id, number: null, taskId: task.id, commitSha: release.commit_sha, state: release.state, served: release.served, requestedAt: release.observed_at, approvedAt: null, servedAt: null, finishedAt: null, rollbackTo: null, failureCode: release.state === "failed" && release.failure_code !== null && CODE.test(release.failure_code) ? release.failure_code : null };
 }
 
 /** PR 694's History: each checked task's latest release that went live, left, failed or was declined, live first then newest. */
@@ -149,8 +154,11 @@ export function historyRead(result: GatewayResult<unknown> | null, tasks: ShipTa
 /** Only a release that was live and has been replaced or taken off can be gone back to (`rollbackRelease`). */
 export const canGoBack = (row: HistoryRow) => row.kind === "replaced" || row.kind === "unpublished";
 
-/** When the room last moved the release: its end, its approval, or its request. */
-export const historyAt = (release: ReleaseRecord) => release.finishedAt ?? release.approvedAt ?? release.requestedAt;
+/**
+ * A History row's time (issue 951's staging check): when the release went live, as the demo's rows say it. One that never did
+ * shows when the room last moved it: its end, its approval, or its request.
+ */
+export const historyAt = (release: ReleaseRecord) => release.servedAt ?? release.finishedAt ?? release.approvedAt ?? release.requestedAt;
 
 /** A release's name in the room: its number when the server gave one. */
 export const releaseName = (release: ReleaseRecord) => (release.number !== null ? `r${release.number}` : null);

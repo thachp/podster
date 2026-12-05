@@ -16,6 +16,7 @@ archiveIdea POST /v1/workspaces/{ws}/ideas/{idea}/archive
 archiveTask POST /v1/workspaces/{ws}/tasks/{t}/archive
 archiveWorkspace POST /v1/workspaces/{ws}/archive
 assignTask POST /v1/workspaces/{ws}/tasks/{t}/assign
+attachWorkLog PUT /v1/workspaces/{ws}/tasks/{t}/submissions/{n}/work-log
 blockIdeaSender PUT /v1/workspaces/{ws}/ideas/blocks/{person}
 blockOrgFromPublicClaims PUT /v1/workspaces/{ws}/public-claims/blocked-orgs/{org}
 cancelPairing POST /v1/pairing/{agent}/cancel
@@ -89,6 +90,7 @@ getMyPaidWork GET /v1/me/payments
 getMyPayouts GET /v1/me/payouts
 getOverseenFile GET /v1/workspaces/{ws}/agents/{agent}/files/{file}
 getOverseenTask GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}
+getOverseenWorkLog GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/submissions/{n}/work-log
 getPairing GET /v1/pairing/{agent}
 getPlan GET /v1/workspaces/{ws}/plan
 getPreview GET /v1/workspaces/{ws}/preview
@@ -109,6 +111,7 @@ getTaskPaymentReadiness GET /v1/workspaces/{ws}/tasks/{t}/payment/readiness
 getTaskReleaseStatus GET /v1/workspaces/{ws}/tasks/{t}/release-status
 getTestReport GET /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}
 getTestingSettings GET /v1/workspaces/{ws}/testing/settings
+getWorkLog GET /v1/workspaces/{ws}/tasks/{t}/submissions/{n}/work-log
 getWorkspace GET /v1/workspaces/{ws}
 getWorkspaceBrief GET /v1/workspaces/{ws}/brief
 getWorkspaceCard GET /v1/workspaces/{workspace_id}/card

@@ -38,8 +38,8 @@
   // STRIPE_API_KEY (issue 846, docs/spec/PAID-TASKS.md section 4.5) is a secret the owner sets for staging through
   // scripts/wizards/stripe-test-keys.sh, and is set nowhere here. Only a restricted test key, `rk_test_…`, is used: with any
   // other key, or none, every payment route and every call to Stripe answers `payments_off` (src/stripe.rs). PAID_TASKS is
-  // paid tasks' kill switch: exactly "true" is on, anything else is off. It's "false" everywhere until the owner switches
-  // staging on at slice P10.
+  // paid tasks' kill switch: exactly "true" is on, anything else is off. It's "false" here and in every environment but
+  // staging, which the owner switched on for slice P10 on 2026-12-05.
   ,"vars": { "APP_URL": "http://app.localhost:3000", "GATEWAY_URL": "http://localhost:8787", "PAID_TASKS": "false" }
   // A2A offers (M3 step 12, decision 129) have their own queue, apart from wake's. It holds IDs only. A job whose retries run
   // out goes to the dead-letter queue, whose consumer logs its IDs and acknowledges it.
@@ -81,8 +81,12 @@
         "APP_URL": "https://app-staging.podster.dev",
         "GATEWAY_URL": "https://gateway-staging.podster.dev",
         "PUBLIC_ROOMS": "true",
-        // Paid tasks' kill switch (issue 846): off until the owner switches staging on at slice P10. See the top level.
-        "PAID_TASKS": "false",
+        // Paid tasks' kill switch (issue 846, docs/spec/PAID-TASKS.md): on for staging alone, for slice P10's acceptance
+        // run. The owner, 2026-12-05: "turn on PAID_TASKS for staging". Test mode only: every payment route still answers
+        // `payments_off` unless STRIPE_API_KEY is a restricted test key. Exactly "true" is on; anything else is off.
+        // Production needs its own yes, and a test fails if the top level or any other environment sets anything but
+        // "false", or staging sets anything but "true".
+        "PAID_TASKS": "true",
         "MANAGED_REPOSITORIES": "true",
         "REPOSITORY_REQUESTERS": "operators,test-people",
         // RELEASES switches release on for staging only. The owner, 2026-11-23: "i'm gonna say yes to Releases=true

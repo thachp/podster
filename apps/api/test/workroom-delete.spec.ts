@@ -309,6 +309,8 @@ describe("a deleted workroom", () => {
   // The room's Ideas (IDEAS.md, section 10; step 93): a link naming the kept task, a file, a status change, a block and the
   // switch, one row each. Two ideas, one a duplicate of the other, so the erasure must clear an idea that names another.
   const IDEA_TABLES = ["task_from_idea", "idea_attachment", "idea_status_change", "idea_block", "idea_settings"];
+  // A submission and its Agent work log (issue 980, step 108): the agent's words, which name the submission, erased before it.
+  const WORK_LOG_TABLES = ["submission", "submission_work_log"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
@@ -372,6 +374,8 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO idea_status_change (idea_id, actor_id, old_status, new_status, created_at) VALUES ('idea_del_1', ?, 'new', 'accepted', 1)", OWNER.id);
       sql.exec("INSERT INTO idea_block (person_id, blocked_by, blocked_at) VALUES ('per_del_blocked', ?, 1)", OWNER.id);
       sql.exec("INSERT INTO task_from_idea (idea_id, task_id, linked_at) VALUES ('idea_del_1', 'tsk_del_kept', 1)");
+      sql.exec("INSERT INTO submission (task_id, submission_no, task_version, note, submitted_by, submitted_org, created_at) VALUES ('tsk_del_kept', 1, 2, 'SECRET note', ?, ?, 1)", MEMBER.id, ORG);
+      sql.exec("INSERT INTO submission_work_log (task_id, submission_no, source, state, reported_json, has_excerpts, controller_id, attached_by, attached_at, shared_by, shared_at, version) VALUES ('tsk_del_kept', 1, 'mcp', 'shared', ?, 0, ?, ?, 1, ?, 2, 2)", JSON.stringify({ instructions: ["SECRET item"], choices: [], checked: [], unverified: [] }), OWNER.id, MEMBER.id, OWNER.id);
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);
@@ -398,12 +402,12 @@ describe("a deleted workroom", () => {
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
     expect(await all(id, "SELECT count(*) AS n FROM task")).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM message")).toEqual([{ n: 1 }]);
-    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
+    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...WORK_LOG_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM decision")).toEqual([{ n: 2 }]);
     expect(await all(id, "SELECT count(*) AS n FROM idea")).toEqual([{ n: 2 }]);
     await at(deletedAt + sevenDays);
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
-    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES]) {
+    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...WORK_LOG_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
     // A release's record of what it was bound to keeps its IDs and loses its binding names, so the deletion job still holds a

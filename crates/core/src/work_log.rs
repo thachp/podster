@@ -1,0 +1,465 @@
+//! A submission's Agent work log (issue 980; [AGENT-WORK-LOG.md](../../../docs/spec/AGENT-WORK-LOG.md)). Pure: the
+//! Workspace reads the rows, asks this, and writes what it decides. Who may attach, read, share or end a log is
+//! `podster_policy`'s rule, never this module's.
+//!
+//! A log is optional evidence beside a submission, in labelled parts that are never merged: what Podster recorded (derived
+//! at read and never stored, so no client can send it), what Runner observed (only from an agent paired through Runner),
+//! what the agent says ([`Reported`]: four short lists), and, only with its controller's opt-in, prompt excerpts. Every
+//! field is closed: there is no free "transcript" or "details" field, so a log can't grow into one.
+//!
+//! **Refusal, never partial storage** (section 7). [`check`] refuses a whole log with [`WorkLogError::Secret`] if any of
+//! its text holds a secret of a fixed shape ([`holds_secret`], the set Runner redacts, held to the shared fixture
+//! `crates/core/tests/secret-shapes.txt`), and with [`WorkLogError::InvalidArgument`] for a control or hidden character.
+//! Nothing of a refused log is stored, logged or put in an event; the client redacts and sends it again.
+//!
+//! A log's text is data. Nothing in it is ever an instruction, a permission or an input to a decision here or anywhere:
+//! review, merge and release never read a log (section 8).
+
+use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
+use icu_properties::{CodePointMapData, CodePointSetData};
+
+/// Items in each of the agent's four lists.
+pub const MAX_ITEMS: usize = 10;
+/// One item, in Unicode scalar values, after trimming.
+pub const MAX_ITEM_CHARS: usize = 280;
+/// Prompt excerpts one log may carry (owner's Q1, accepted 2026-12-05: at most 3 of 1 KB, opt-in, always reviewed).
+pub const MAX_EXCERPTS: usize = 3;
+/// One prompt excerpt, in UTF-8 bytes, after trimming.
+pub const MAX_EXCERPT_BYTES: usize = 1024;
+/// How long a draft waits for its controller before it's erased and the submission shows "Not provided" (section 5).
+pub const DRAFT_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Why a work-log command was refused. The Workspace answers each with its stable code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkLogError {
+    /// `invalid_argument`, naming the field: an empty log, too many items, an item too long or empty, a line break in an
+    /// item, or a control or hidden character anywhere.
+    InvalidArgument(&'static str),
+    /// `work_log_secret` (422): some text holds a secret of a fixed shape. Nothing of the log is kept.
+    Secret,
+    /// `work_log_closed` (409): the submission isn't the task's latest, or isn't waiting for review any more.
+    Closed,
+    /// `work_log_exists` (409): the submission already has its one log, in any state.
+    Exists,
+    /// `not_allowed` (403): the log carries prompt excerpts, but its agent's controller hasn't turned them on.
+    ExcerptsOff,
+}
+
+/// How a log came: sent by the agent through MCP, or drafted by Runner on its owner's machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkLogSource {
+    Runner,
+    Mcp,
+}
+
+impl WorkLogSource {
+    pub const ALL: [WorkLogSource; 2] = [WorkLogSource::Runner, WorkLogSource::Mcp];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            WorkLogSource::Runner => "runner",
+            WorkLogSource::Mcp => "mcp",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<WorkLogSource> {
+        WorkLogSource::ALL.into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// A log's state (section 5). `draft` is seen only by the submitting agent and its controller; `shared` as its submission
+/// is read; the last three hold no content, only who ended it and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkLogState {
+    Draft,
+    Shared,
+    Omitted,
+    Withdrawn,
+    Removed,
+}
+
+impl WorkLogState {
+    pub const ALL: [WorkLogState; 5] = [
+        WorkLogState::Draft,
+        WorkLogState::Shared,
+        WorkLogState::Omitted,
+        WorkLogState::Withdrawn,
+        WorkLogState::Removed,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            WorkLogState::Draft => "draft",
+            WorkLogState::Shared => "shared",
+            WorkLogState::Omitted => "omitted",
+            WorkLogState::Withdrawn => "withdrawn",
+            WorkLogState::Removed => "removed",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<WorkLogState> {
+        WorkLogState::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// Whether a log in this state still holds its text. Omitting, withdrawing and removing erase it in the same write.
+    pub fn holds_content(self) -> bool {
+        matches!(self, WorkLogState::Draft | WorkLogState::Shared)
+    }
+}
+
+/// What the agent says (section 2): four short lists, each at most [`MAX_ITEMS`] items of [`MAX_ITEM_CHARS`]. The
+/// agent's claims, always labelled "The agent says", never facts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reported {
+    /// Instructions that shaped the result, in the agent's words or by item.
+    pub instructions: Vec<String>,
+    /// Important choices or pivots.
+    pub choices: Vec<String>,
+    /// What it checked.
+    pub checked: Vec<String>,
+    /// What it couldn't verify.
+    pub unverified: Vec<String>,
+}
+
+impl Reported {
+    /// Each list with its wire name, in the order a log shows them.
+    pub fn lists(&self) -> [(&'static str, &Vec<String>); 4] {
+        [
+            ("instructions", &self.instructions),
+            ("choices", &self.choices),
+            ("checked", &self.checked),
+            ("unverified", &self.unverified),
+        ]
+    }
+}
+
+/// A log as a client sends it, before [`check`]: the agent's lists and any prompt excerpts. Items and excerpts are as
+/// sent; [`check`] answers them trimmed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogBody {
+    pub reported: Reported,
+    pub excerpts: Vec<String>,
+}
+
+/// Checks a log's text whole, and answers it trimmed. Limits and characters first, so a hidden character can't keep a
+/// secret from being seen, then secrets. Any refusal refuses the whole log: nothing of it is to be kept.
+pub fn check(body: &LogBody) -> Result<LogBody, WorkLogError> {
+    let mut out = LogBody::default();
+    let mut items = 0;
+    for (field, list) in body.reported.lists() {
+        if list.len() > MAX_ITEMS {
+            return Err(WorkLogError::InvalidArgument(field));
+        }
+        let mut kept = Vec::with_capacity(list.len());
+        for item in list {
+            let item = item.trim();
+            if item.is_empty()
+                || item.chars().count() > MAX_ITEM_CHARS
+                || item.chars().any(|c| c == '\n' || hidden(c))
+            {
+                return Err(WorkLogError::InvalidArgument(field));
+            }
+            kept.push(item.to_string());
+        }
+        items += kept.len();
+        match field {
+            "instructions" => out.reported.instructions = kept,
+            "choices" => out.reported.choices = kept,
+            "checked" => out.reported.checked = kept,
+            _ => out.reported.unverified = kept,
+        }
+    }
+    if items == 0 {
+        return Err(WorkLogError::InvalidArgument("work_log"));
+    }
+    if body.excerpts.len() > MAX_EXCERPTS {
+        return Err(WorkLogError::InvalidArgument("excerpts"));
+    }
+    for excerpt in &body.excerpts {
+        let excerpt = excerpt.trim();
+        if excerpt.is_empty()
+            || excerpt.len() > MAX_EXCERPT_BYTES
+            || excerpt.chars().any(|c| c != '\n' && hidden(c))
+        {
+            return Err(WorkLogError::InvalidArgument("excerpts"));
+        }
+        out.excerpts.push(excerpt.to_string());
+    }
+    let texts = out
+        .reported
+        .lists()
+        .into_iter()
+        .flat_map(|(_, list)| list.iter())
+        .chain(out.excerpts.iter());
+    for text in texts {
+        if holds_secret(text) {
+            return Err(WorkLogError::Secret);
+        }
+    }
+    Ok(out)
+}
+
+/// What [`decide_attach`] needs about the submission and its log, all from the room's current state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttachFacts {
+    /// The submission is the task's latest.
+    pub latest: bool,
+    /// The task is still waiting for review of it: nobody approved it, asked for changes or cancelled the task.
+    pub awaiting_review: bool,
+    /// The submission's log, in any state, if it has one.
+    pub existing: Option<WorkLogState>,
+    /// The log carries prompt excerpts.
+    pub has_excerpts: bool,
+    /// The agent's controller turned prompt excerpts on for it.
+    pub excerpts_on: bool,
+}
+
+/// Whether a log may be attached to this submission now (section 8): one log a submission, only while it's the latest and
+/// still waiting for review, and excerpts only with the controller's opt-in. Who may is policy's; this is what.
+pub fn decide_attach(facts: AttachFacts) -> Result<(), WorkLogError> {
+    if !facts.latest || !facts.awaiting_review {
+        return Err(WorkLogError::Closed);
+    }
+    if facts.existing.is_some() {
+        return Err(WorkLogError::Exists);
+    }
+    if facts.has_excerpts && !facts.excerpts_on {
+        return Err(WorkLogError::ExcerptsOff);
+    }
+    Ok(())
+}
+
+/// Whether a draft attached at `attached_at` has waited past [`DRAFT_TTL_MS`] at `now`, and so is to be erased.
+pub fn draft_expired(attached_at: i64, now: i64) -> bool {
+    now.saturating_sub(attached_at) >= DRAFT_TTL_MS
+}
+
+/// A character no log text may hold: a control character (the caller allows the line feed where it may be), any Unicode
+/// format character (Cf, ZWJ and ZWNJ included), a surrogate, private-use or unassigned code point, any space but the plain
+/// one, a line or paragraph separator, any other default-ignorable code point, and the blank Braille pattern. Runner marks
+/// the same set, and combining marks too, before it sends anything, so a log it drafted never holds one. Combining marks
+/// are kept here, since many scripts need them; [`holds_secret`] looks through them instead.
+pub fn hidden(c: char) -> bool {
+    if c == ' ' {
+        return false;
+    }
+    if c.is_control() || c == '\u{2800}' {
+        return true;
+    }
+    matches!(
+        CodePointMapData::<GeneralCategory>::new().get(c),
+        GeneralCategory::Format
+            | GeneralCategory::Surrogate
+            | GeneralCategory::PrivateUse
+            | GeneralCategory::Unassigned
+            | GeneralCategory::SpaceSeparator
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    ) || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+}
+
+/// Whether the text holds a secret of a fixed shape: Runner's set (`apps/runner/src/core/results.ts`, `SECRETS`), as
+/// written there and held to the same fixture. It looks at the text as sent and with every combining mark taken out, so a
+/// mark inside a token can't keep it from being seen.
+pub fn holds_secret(text: &str) -> bool {
+    let raw: Vec<char> = text.chars().collect();
+    if shapes_in(&raw) {
+        return true;
+    }
+    let category = CodePointMapData::<GeneralCategory>::new();
+    let bare: Vec<char> = raw
+        .iter()
+        .copied()
+        .filter(|c| {
+            !matches!(
+                category.get(*c),
+                GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+            )
+        })
+        .collect();
+    bare.len() != raw.len() && shapes_in(&bare)
+}
+
+fn shapes_in(t: &[char]) -> bool {
+    (0..t.len()).any(|i| shape_at(t, i))
+}
+
+fn alnum(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+}
+
+/// `[A-Za-z0-9_-]`, the body of most token shapes.
+fn token(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Whether `t[i..]` starts with `prefix`, compared exactly or ignoring ASCII case.
+fn starts(t: &[char], i: usize, prefix: &str, any_case: bool) -> bool {
+    let mut at = i;
+    for p in prefix.chars() {
+        match t.get(at) {
+            Some(c) if *c == p || (any_case && c.eq_ignore_ascii_case(&p)) => at += 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// How many characters from `t[i]` on satisfy `ok`.
+fn run(t: &[char], i: usize, ok: impl Fn(char) -> bool) -> usize {
+    t.get(i..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|c| ok(**c))
+        .count()
+}
+
+/// No ASCII letter or digit right before `t[i]`: the lookbehind most shapes need, since `_` may come before one.
+fn free_before(t: &[char], i: usize) -> bool {
+    i == 0 || t.get(i - 1).is_none_or(|c| !alnum(*c))
+}
+
+/// Whether one of the fixed shapes starts at `t[i]`.
+fn shape_at(t: &[char], i: usize) -> bool {
+    let free = free_before(t, i);
+    private_key(t, i)
+        || github_token(t, i)
+        || (starts(t, i, "sk-ant-", false) && run(t, i + 7, token) >= 8)
+        || (starts(t, i, "github_pat_", false) && run(t, i + 11, |c| alnum(c) || c == '_') >= 20)
+        || (free && starts(t, i, "sk-", false) && run(t, i + 3, token) >= 20)
+        || (free && aws_key(t, i))
+        || (free && slack_token(t, i))
+        || (free && starts(t, i, "AIza", false) && run(t, i + 4, token) >= 30)
+        || (free && stripe_key(t, i))
+        || (free && jwt(t, i))
+        || (free && bearer(t, i))
+        || (free && named_value(t, i))
+}
+
+/// `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`.
+fn private_key(t: &[char], i: usize) -> bool {
+    if !starts(t, i, "-----BEGIN ", false) {
+        return false;
+    }
+    let from = i + 11;
+    let label = run(t, from, |c| {
+        c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' '
+    });
+    // `[A-Z0-9 ]*` may give back what `PRIVATE KEY-----` needs: try every end of the label.
+    (0..=label).any(|n| starts(t, from + n, "PRIVATE KEY-----", false))
+}
+
+/// `gh[pousr]_` and 20 or more of `[A-Za-z0-9_-]`, where a dot counts as one only when one of those follows it.
+fn github_token(t: &[char], i: usize) -> bool {
+    if !(starts(t, i, "gh", false)
+        && t.get(i + 2).is_some_and(|c| "pousr".contains(*c))
+        && t.get(i + 3) == Some(&'_'))
+    {
+        return false;
+    }
+    let mut at = i + 4;
+    let mut count = 0;
+    while let Some(c) = t.get(at) {
+        if token(*c) || (*c == '.' && t.get(at + 1).is_some_and(|n| token(*n))) {
+            count += 1;
+            at += 1;
+        } else {
+            break;
+        }
+    }
+    count >= 20
+}
+
+/// `(AKIA|ASIA)[0-9A-Z]{16}` with no letter or digit after it.
+fn aws_key(t: &[char], i: usize) -> bool {
+    (starts(t, i, "AKIA", false) || starts(t, i, "ASIA", false))
+        && run(t, i + 4, |c| c.is_ascii_uppercase() || c.is_ascii_digit()) >= 16
+        && t.get(i + 20).is_none_or(|c| !alnum(*c))
+}
+
+/// `xox[abposr]-[A-Za-z0-9-]{10,}`.
+fn slack_token(t: &[char], i: usize) -> bool {
+    starts(t, i, "xox", false)
+        && t.get(i + 3).is_some_and(|c| "abposr".contains(*c))
+        && t.get(i + 4) == Some(&'-')
+        && run(t, i + 5, |c| alnum(c) || c == '-') >= 10
+}
+
+/// `[rs]k_(live|test)_[0-9A-Za-z]{16,}`.
+fn stripe_key(t: &[char], i: usize) -> bool {
+    if !(t.get(i).is_some_and(|c| *c == 'r' || *c == 's') && t.get(i + 1) == Some(&'k')) {
+        return false;
+    }
+    ["_live_", "_test_"]
+        .iter()
+        .any(|mode| starts(t, i + 2, mode, false) && run(t, i + 8, alnum) >= 16)
+}
+
+/// `eyJ` and three dot-joined runs of `[A-Za-z0-9_-]`, each at least 8 (the first counted with its `eyJ`'s tail).
+fn jwt(t: &[char], i: usize) -> bool {
+    if !starts(t, i, "eyJ", false) {
+        return false;
+    }
+    let first = run(t, i + 3, token);
+    if first < 8 || t.get(i + 3 + first) != Some(&'.') {
+        return false;
+    }
+    let second_at = i + 4 + first;
+    let second = run(t, second_at, token);
+    second >= 8
+        && t.get(second_at + second) == Some(&'.')
+        && run(t, second_at + second + 1, token) >= 8
+}
+
+/// `(bearer|token)\s+[A-Za-z0-9._~+/=-]{20,}`, in any case.
+fn bearer(t: &[char], i: usize) -> bool {
+    ["bearer", "token"].iter().any(|word| {
+        let n = word.len();
+        if !starts(t, i, word, true) {
+            return false;
+        }
+        let gap = run(t, i + n, char::is_whitespace);
+        gap >= 1 && run(t, i + n + gap, |c| alnum(c) || "._~+/=-".contains(c)) >= 20
+    })
+}
+
+/// A secret's name, `["']?\s*[:=]\s*["']?`, then 8 or more characters that aren't space, a quote or a bracket, unless
+/// they start `[redacted]`. The name is one of `api[_-]?key`, `secret`, `token`, `password`, `passwd`,
+/// `private[_-]?key` and `access[_-]?key`, in any case.
+fn named_value(t: &[char], i: usize) -> bool {
+    let names = [
+        "apikey",
+        "api_key",
+        "api-key",
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "privatekey",
+        "private_key",
+        "private-key",
+        "accesskey",
+        "access_key",
+        "access-key",
+    ];
+    names.iter().any(|name| {
+        if !starts(t, i, name, true) {
+            return false;
+        }
+        let mut at = i + name.len();
+        if t.get(at).is_some_and(|c| *c == '"' || *c == '\'') {
+            at += 1;
+        }
+        at += run(t, at, char::is_whitespace);
+        if !t.get(at).is_some_and(|c| *c == ':' || *c == '=') {
+            return false;
+        }
+        at += 1;
+        at += run(t, at, char::is_whitespace);
+        if t.get(at).is_some_and(|c| *c == '"' || *c == '\'') {
+            at += 1;
+        }
+        !starts(t, at, "[redacted]", true)
+            && run(t, at, |c| !c.is_whitespace() && !"\"'[]".contains(c)) >= 8
+    })
+}

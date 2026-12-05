@@ -88,7 +88,11 @@ fn no_transfer_closes_for_a_failed_debit_a_dashboard_refund_or_a_charge_for_anot
     assert_eq!(decide_close(&none_made()), Ok(CloseTransfer::NoneMade));
     // Slice P8c: a charge refunded in Stripe's Dashboard, or one for another amount, with no transfer made. Stripe must still
     // show the payer whole (`close_finding`).
-    for reason in [REVIEW_REFUNDED_OUTSIDE, REVIEW_AMOUNT_MISMATCH] {
+    for reason in [
+        REVIEW_REFUNDED_OUTSIDE,
+        REVIEW_AMOUNT_MISMATCH,
+        REVIEW_DISPUTE_LOST,
+    ] {
         let held = CloseFacts {
             review_reason: Some(reason),
             ..none_made()
@@ -124,12 +128,8 @@ fn no_transfer_closes_for_a_failed_debit_a_dashboard_refund_or_a_charge_for_anot
         ..refused
     };
     assert_eq!(decide_close(&recent), Err(PaymentRefusal::TransferUnclear));
-    // A lost dispute with no transfer stays for the remainder's refund (slice P8c), and the rest for their own ways out.
-    for reason in [
-        REVIEW_DISPUTE_LOST,
-        REVIEW_PAYEE_NOT_READY,
-        REVIEW_FUNDED_30_DAYS,
-    ] {
+    // The rest end their own ways.
+    for reason in [REVIEW_PAYEE_NOT_READY, REVIEW_FUNDED_30_DAYS] {
         let other = CloseFacts {
             review_reason: Some(reason),
             ..none_made()
@@ -436,6 +436,36 @@ fn refunds_are_settled_only_from_a_whole_list_of_succeeded_refunds_that_add_up()
         Some(false),
         Some(2500)
     ));
+    // A refund that failed or was canceled is still listed, and left out, as Stripe leaves it out of `amount_refunded`.
+    assert!(refunds_settled(
+        &[
+            (Some("failed"), Some(2500)),
+            (Some("succeeded"), Some(2500))
+        ],
+        Some(false),
+        Some(2500)
+    ));
+    assert!(refunds_settled(
+        &[
+            (Some("canceled"), Some(500)),
+            (Some("succeeded"), Some(2500))
+        ],
+        Some(false),
+        Some(2500)
+    ));
+    assert!(!refunds_settled(
+        &[(Some("failed"), Some(2500))],
+        Some(false),
+        Some(0)
+    ));
+    assert!(!refunds_settled(
+        &[
+            (Some("requires_action"), Some(500)),
+            (Some("succeeded"), Some(2000))
+        ],
+        Some(false),
+        Some(2000)
+    ));
     assert!(!refunds_settled(
         &[(Some("succeeded"), None)],
         Some(false),
@@ -556,6 +586,37 @@ fn a_transfer_failed_record_is_refunded_by_an_operator_by_p7s_rules() {
         decide_failed_transfer_refund(&failed_transfer(), None, NOW),
         Err(PaymentRefusal::TransferUnclear)
     );
+}
+
+#[test]
+fn a_lost_dispute_with_no_transfer_closes_only_when_the_lost_amounts_and_settled_refunds_cover_the_charge(
+) {
+    let lost = |lost: i64, refunded: i64, settled: bool| CloseRead {
+        dispute: Some(DisputeSeen::Lost),
+        lost_disputed: Some(lost),
+        amount_refunded: Some(refunded),
+        refunds_settled: settled,
+        ..read(TransferFound::None)
+    };
+    assert_eq!(
+        close_finding(&lost(1000, 1500, true), CloseTransfer::NoneMade, None),
+        Ok(CloseFinding::DisputeLost)
+    );
+    assert_eq!(
+        close_finding(&lost(2500, 0, false), CloseTransfer::NoneMade, None),
+        Ok(CloseFinding::DisputeLost)
+    );
+    for short in [
+        lost(1000, 0, false),
+        lost(1000, 1500, false),
+        lost(1000, 1000, true),
+    ] {
+        assert_eq!(
+            close_finding(&short, CloseTransfer::NoneMade, None),
+            Err(PaymentRefusal::Locked),
+            "{short:?}"
+        );
+    }
 }
 
 #[test]

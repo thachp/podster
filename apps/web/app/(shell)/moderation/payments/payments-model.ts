@@ -84,7 +84,7 @@ export function offersFor(item: OperatorPayment, me: string): Offer[] {
     case "needs_review": {
       const offers: Offer[] = [];
       if (reason === "transfer_outcome_unknown") offers.push({ action: "settle", label: "Settle from Stripe", primary: false });
-      if (!NO_REFUND.has(reason) && !NO_REFUND.has(cause) && payment.refund_status !== "pending" && payment.dispute_status !== "open") offers.push({ action: "refund", label: "Refund", primary: false });
+      if (!NO_REFUND.has(reason) && !NO_REFUND.has(cause) && payment.refund_status !== "pending" && payment.dispute_status !== "open" && payment.dispute_status !== "lost") offers.push({ action: "refund", label: "Refund", primary: false });
       if (!MONEY_IN_DOUBT.has(reason) && !MONEY_IN_DOUBT.has(cause) && reason !== "payee_control_changed" && payment.refund_status === null && payment.dispute_status !== "open" && payment.dispute_status !== "lost") offers.push({ action: "resume", label: "Back to funded", primary: false });
       if (CLOSABLE.has(reason) && payment.dispute_status !== "open") offers.push({ action: "close", label: "Close as refunded", primary: false });
       return offers;

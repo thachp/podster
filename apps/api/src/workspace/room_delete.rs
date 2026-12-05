@@ -51,6 +51,16 @@ pub(super) fn is_deleted(sql: &SqlStorage) -> R<bool> {
         .is_some_and(|room| room["status"].as_str() == Some(DELETED)))
 }
 
+/// Whether a deleted room's content was erased, 7 days on, so it can no longer be restored.
+pub(super) fn is_erased(sql: &SqlStorage) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT 1 FROM room_deletion WHERE erased_at IS NOT NULL",
+        vec![],
+    )?
+    .is_empty())
+}
+
 /// The tables of the room's content the erasure empties. What its alarm still needs to finish taking things down — the
 /// release, serve, script, hostname, store and preview records, and the outboxes — is kept, as is `room_track_record`.
 const ERASED: &[&str] = &[

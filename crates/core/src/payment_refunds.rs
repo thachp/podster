@@ -202,16 +202,19 @@ pub fn decide_refund(facts: &RefundFacts<'_>) -> Result<i64, PaymentRefusal> {
 }
 
 /// Whether Podster itself may start a refund of a record in `status` (a cancel before acceptance, the 7-day sweep): only a
-/// `funded` record, with no transfer that may exist, no open dispute and no refund already under way or failed.
+/// `funded` record, with no transfer that may exist, no open dispute, no dispute recorded lost (slice P8c: a full refund
+/// would pay the payer twice) and no refund already under way or failed.
 pub fn auto_refund_allowed(
     status: Status,
     transfer: TransferStage,
     dispute_open: bool,
+    dispute_lost: bool,
     refund: RefundStage,
 ) -> bool {
     status == Status::Funded
         && !transfer_may_exist(transfer)
         && !dispute_open
+        && !dispute_lost
         && refund == RefundStage::None
 }
 

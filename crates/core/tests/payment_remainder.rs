@@ -325,6 +325,25 @@ fn refunds_are_whole_only_from_a_whole_list_of_succeeded_refunds_that_add_up() {
         Some(true),
         Some(500)
     ));
+    // Failed or canceled refunds are listed and left out; pending or requiring action, never whole.
+    assert!(refunds_whole(
+        &[(Some("failed"), Some(500))],
+        Some(false),
+        Some(0)
+    ));
+    assert!(refunds_whole(
+        &[
+            (Some("canceled"), Some(500)),
+            (Some("succeeded"), Some(300))
+        ],
+        Some(false),
+        Some(300)
+    ));
+    assert!(!refunds_whole(
+        &[(Some("requires_action"), Some(500))],
+        Some(false),
+        Some(0)
+    ));
 }
 
 #[test]
@@ -333,4 +352,14 @@ fn a_remainder_refund_ends_the_record_only_once_stripe_shows_the_payer_whole() {
     assert!(!remainder_whole(Some(DisputeSeen::Lost), false));
     assert!(!remainder_whole(Some(DisputeSeen::Open), true));
     assert!(!remainder_whole(None, true));
+}
+
+#[test]
+fn a_remainder_call_goes_ahead_only_while_the_charge_says_what_it_said() {
+    assert_eq!(remainder_call(500, 500, false), RemainderCall::Proceed);
+    assert_eq!(remainder_call(500, 500, true), RemainderCall::Proceed);
+    // A refund in Stripe's Dashboard since: no first call, and no replay of one that may have made a refund.
+    assert_eq!(remainder_call(500, 800, false), RemainderCall::Drop);
+    assert_eq!(remainder_call(500, 800, true), RemainderCall::Review);
+    assert_eq!(remainder_call(500, 0, false), RemainderCall::Drop);
 }

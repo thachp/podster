@@ -178,8 +178,11 @@ fn settle_dispute_outcome(
     lost_covered: bool,
 ) -> R<()> {
     let id = text(&row["id"]).unwrap_or_default();
-    // A new dispute on a charge whose earlier one was won: open again, and held as a first one would be.
-    if outcome == DisputeSeen::Open && row["dispute_status"].as_str() == Some("won") {
+    // A new dispute on a charge whose earlier one was won, or lost (slice P8c, PR 990's security review): open again, and
+    // held as a first one would be, so nothing that needs every dispute settled (a close, a remainder's refund) goes ahead.
+    if outcome == DisputeSeen::Open
+        && matches!(row["dispute_status"].as_str(), Some("won" | "lost"))
+    {
         let held = podster_core::payment_refunds::on_dispute(status_of(row)?, false)
             == podster_core::payment_refunds::DisputeMove::Hold;
         let now = now();

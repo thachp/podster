@@ -164,21 +164,16 @@ pub fn remainder_of(read: &RemainderRead<'_>, amount: i64) -> Result<Remainder, 
     })
 }
 
-/// Whether one page of Stripe's refunds of a charge is the whole list, each one `succeeded` with its amount, adding up to
-/// exactly `amount_refunded`. No refunds at all is whole only when nothing was refunded. A refund still pending, or one
-/// that failed, can still change what the payer holds, so it isn't whole.
+/// Whether one page of Stripe's refunds of a charge is the whole list, every refund settled
+/// (`crate::payment_close::settled_refunds`: `succeeded`, or `failed` or `canceled` and left out), the succeeded ones adding
+/// up to exactly `amount_refunded`. No succeeded refund is whole only when nothing was refunded. A refund still pending can
+/// still change what the payer holds, so it isn't whole.
 pub fn refunds_whole(
     items: &[(Option<&str>, Option<i64>)],
     has_more: Option<bool>,
     amount_refunded: Option<i64>,
 ) -> bool {
-    if has_more != Some(false) {
-        return false;
-    }
-    if items.is_empty() {
-        return amount_refunded == Some(0);
-    }
-    crate::payment_close::refunds_settled(items, has_more, amount_refunded)
+    matches!(crate::payment_close::settled_refunds(items, has_more), Some((total, _)) if amount_refunded == Some(total))
 }
 
 /// Whether a remainder refund read back as `succeeded` leaves the payer whole, as the read of the charge shows it: every
@@ -186,4 +181,28 @@ pub fn refunds_whole(
 /// (`crate::payment_close::lost_covers`). Only then is the record `refunded`; otherwise it waits for the next read.
 pub fn remainder_whole(dispute: Option<DisputeSeen>, lost_covered: bool) -> bool {
     dispute == Some(DisputeSeen::Lost) && lost_covered
+}
+
+/// What a remainder's refund call does once the charge is read again just before it (PR 990's security review): a refund
+/// made in Stripe's Dashboard after the remainder was worked out would take the total past the charge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemainderCall {
+    /// The charge's `amount_refunded` is what the remainder was worked out from: call, or replay under the same key.
+    Proceed,
+    /// It changed before the first call: no call. The attempt made nothing, and the record goes to review for
+    /// `refund_failed`, so an operator may ask again from a fresh read.
+    Drop,
+    /// It changed before a replay of an attempt whose outcome isn't known: no replay, since the attempt may have made a
+    /// refund, and the record goes to review for `refund_outcome_unknown`.
+    Review,
+}
+
+/// The remainder call's check: `expected`, what the charge said was refunded when the remainder was worked out; `seen`,
+/// what it says now; `called`, whether the attempt's key was sent before.
+pub fn remainder_call(expected: i64, seen: i64, called: bool) -> RemainderCall {
+    match (seen == expected, called) {
+        (true, _) => RemainderCall::Proceed,
+        (false, false) => RemainderCall::Drop,
+        (false, true) => RemainderCall::Review,
+    }
 }

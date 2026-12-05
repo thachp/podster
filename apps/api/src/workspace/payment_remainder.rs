@@ -136,11 +136,20 @@ impl Workspace {
             commit_remainder(&store, &held, attempt, left, now())
         })?;
         log(&act.payment, "remainder_refund");
-        // The call, now; the alarm carries on with one whose outcome isn't known yet, and reads the refund back.
-        if let Err(error) = self.refund_calls().await {
-            console_error!("refund calls failed: {:?}", error.code());
-        }
+        // The call, now, once the charge says again what it said: a refund made in Stripe's Dashboard meanwhile lets the
+        // attempt go uncalled, and the operator is told `payment_locked`. The alarm carries on with one whose outcome isn't
+        // known yet, and reads the refund back.
+        let dropped = match self.refund_calls().await {
+            Ok(dropped) => dropped.contains(&act.payment),
+            Err(error) => {
+                console_error!("refund calls failed: {:?}", error.code());
+                false
+            }
+        };
         self.arm(false, false).await?;
+        if dropped {
+            return Err(refused(PaymentRefusal::Locked));
+        }
         Ok(match load_by_id(&sql, &act.payment)? {
             Some(row) => record_json(&row),
             None => answer,

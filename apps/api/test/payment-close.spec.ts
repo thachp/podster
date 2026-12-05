@@ -63,6 +63,7 @@ const principal = (id: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFr
 const stripeCalls = async (query: string) => (await (await fetch(`https://stripe-fake.example.com/calls?${query}`)).json()) as any[];
 const script = (what: "session" | "intent" | "account" | "refund" | "charge" | "dispute" | "transfer", state: object) =>
   fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
+const release = (id: string, all = false) => fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id, all }) });
 const fault = (id: string, kind: string, times = 1) => fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id, kind, times }) });
 const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
 const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -727,6 +728,79 @@ describe("an operator's refund of a partly lost dispute's remainder", () => {
   });
 });
 
+describe("a remainder's refund and what changes around it (PR 990's security review)", () => {
+  it("leaves a refund that failed out of the sums, as Stripe leaves it out of amount_refunded", async () => {
+    const r = await room();
+    const f = await partlyLost(r);
+    // A refund made in Stripe's Dashboard that failed: still listed, refunded nothing.
+    await script("refund", { id: `re_pc${unique()}`, charge: f.charge, status: "failed", amount: 700 });
+    const started = await remainder(f.pay, f.version);
+    expect(started.status, started.text).toBe(200);
+    expect(Object.fromEntries(new URLSearchParams((await refundPosts(f.pay))[0].body))).toEqual({ payment_intent: f.intent, amount: "1500" });
+    await alarmPass(stub(r.id));
+    expect((await row(r, f.task)).status).toBe("refunded");
+  });
+
+  it("lets the attempt go uncalled when the charge's refunds change before the call, and answers payment_locked", async () => {
+    const r = await room();
+    const f = await partlyLost(r);
+    // The remainder's own read of the charge is held; a refund in Stripe's Dashboard lands meanwhile, after that read.
+    const reads = async () => (await stripeCalls(`id=${f.charge}`)).filter((c) => c.path === `/v1/charges/${f.charge}`).length;
+    const before = await reads();
+    await fault(f.charge, "hold");
+    const asking = remainder(f.pay, f.version);
+    await vi.waitFor(async () => expect(await reads()).toBeGreaterThan(before), { timeout: 10_000 });
+    await script("charge", { id: f.charge, amount_refunded: 400 });
+    await release(f.charge);
+    expect(refused(await asking)).toEqual([409, "payment_locked"]);
+    // Nothing was sent; the attempt made nothing, and the record waits for an operator who reads Stripe afresh.
+    expect(await refundPosts(f.pay)).toEqual([]);
+    const held = await row(r, f.task);
+    expect([held.status, held.review_reason, held.refund_status]).toEqual(["needs_review", "refund_failed", "failed"]);
+    expect(await remainderRows(r, f.pay)).toEqual([{ attempt: 1, operator_id: OP.id, charge_minor: 2500, lost_minor: 1000, refunded_minor: 0, amount_minor: 1500 }]);
+    expect(await ledgerOpen(f.pay)).toBe(1);
+  });
+
+  it("replays an attempt of unknown outcome only while the charge says what it said, and otherwise holds it for review", async () => {
+    const r = await room();
+    const kept = await partlyLost(r);
+    const moved = await partlyLost(r);
+    for (const f of [kept, moved]) {
+      await fault(`podster:${f.pay}:refund_1`, "status");
+      expect((await remainder(f.pay, f.version)).status).toBe(200);
+      expect((await row(r, f.task)).status).toBe("refund_pending");
+    }
+    // A refund in Stripe's Dashboard on one of them while the outcome isn't known.
+    await script("charge", { id: moved.charge, amount_refunded: 300 });
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment_refund SET next_call_at = 1"));
+    await alarmPass(stub(r.id));
+    // Unchanged: replayed under the same key, made, read back, refunded.
+    expect((await refundPosts(kept.pay)).map((c) => c.idempotencyKey)).toEqual([`podster:${kept.pay}:refund_1`, `podster:${kept.pay}:refund_1`]);
+    await alarmPass(stub(r.id));
+    expect((await row(r, kept.task)).status).toBe("refunded");
+    // Changed: no replay, since the first call may have made a refund; held for review.
+    expect(await refundPosts(moved.pay)).toHaveLength(1);
+    const held = await row(r, moved.task);
+    expect([held.status, held.review_reason]).toEqual(["needs_review", "refund_outcome_unknown"]);
+    expect(refused(await remainder(moved.pay, held.version))).toEqual([409, "payment_locked"]);
+  });
+
+  it("opens a lost dispute again when a new dispute opens on the charge, refusing the remainder and a close", async () => {
+    const r = await room();
+    const f = await partlyLost(r);
+    const second = `dp_pc${unique()}`;
+    await script("dispute", { id: second, charge: f.charge, payment_intent: f.intent, status: "needs_response", amount: 500 });
+    await nudge(second, "charge.dispute.created");
+    await alarmPass(stub(r.id));
+    const held = await row(r, f.task);
+    expect([held.status, held.dispute_status]).toEqual(["needs_review", "open"]);
+    expect(await events(r, "payment.disputed")).toHaveLength(2);
+    expect(refused(await remainder(f.pay, held.version))).toEqual([409, "payment_locked"]);
+    expect(refused(await close(f.pay, held.version))).toEqual([409, "payment_locked"]);
+    expect(await refundPosts(f.pay)).toEqual([]);
+  });
+});
+
 describe("a close with no transfer made (slice P8c)", () => {
   it("closes a record held for a charge refunded in Stripe's Dashboard once every refund settled, moving nothing", async () => {
     const r = await room();
@@ -743,6 +817,28 @@ describe("a close with no transfer made (slice P8c)", () => {
     expect(closed.status, closed.text).toBe(200);
     expect(closed.body).toMatchObject({ status: "refunded", review_reason: null, transferred_at: null });
     expect(await closeRow(r, f.pay)).toEqual([{ operator_id: OP.id, reason: "reviewed", ended_review: "refunded_outside_podster", finding: "charge_refunded", transfer: "none" }]);
+    expect(await refundPosts(f.pay)).toEqual([]);
+    expect(await transferPosts(f.pay)).toEqual([]);
+    await alarmPass(stub(r.id));
+    expect(await ledgerOpen(f.pay)).toBe(0);
+  });
+
+  it("closes a record held for a lost dispute only once the lost amounts and settled refunds cover the whole charge", async () => {
+    const r = await room();
+    const f = await partlyLost(r);
+    // 1000 of 2500 lost: the payer isn't whole, refused, nothing changes.
+    expect(refused(await close(f.pay, f.version))).toEqual([409, "payment_locked"]);
+    // The rest refunded in Stripe's Dashboard, still pending: refused.
+    const outside = `re_pc${unique()}`;
+    await script("charge", { id: f.charge, amount_refunded: 1500 });
+    await script("refund", { id: outside, charge: f.charge, status: "pending", amount: 1500 });
+    expect(refused(await close(f.pay, f.version))).toEqual([409, "payment_locked"]);
+    expect([(await row(r, f.task)).status, (await row(r, f.task)).version]).toEqual(["needs_review", f.version]);
+    await script("refund", { id: outside, status: "succeeded" });
+    const closed = await close(f.pay, f.version, "reviewed");
+    expect(closed.status, closed.text).toBe(200);
+    expect(closed.body).toMatchObject({ status: "refunded", review_reason: null, dispute_status: "lost", transferred_at: null });
+    expect(await closeRow(r, f.pay)).toEqual([{ operator_id: OP.id, reason: "reviewed", ended_review: "dispute_lost", finding: "dispute_lost", transfer: "none" }]);
     expect(await refundPosts(f.pay)).toEqual([]);
     expect(await transferPosts(f.pay)).toEqual([]);
     await alarmPass(stub(r.id));

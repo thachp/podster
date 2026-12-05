@@ -225,6 +225,7 @@ fn no_refund_while_a_transfer_may_exist_or_a_dispute_is_open() {
             Status::Funded,
             transfer,
             false,
+            false,
             RefundStage::None
         ));
         assert_eq!(
@@ -278,17 +279,28 @@ fn no_refund_while_a_transfer_may_exist_or_a_dispute_is_open() {
         Status::Funded,
         TransferStage::None,
         false,
+        false,
         RefundStage::None
     ));
     assert!(!auto_refund_allowed(
         Status::Funded,
         TransferStage::None,
         true,
+        false,
+        RefundStage::None
+    ));
+    // A dispute recorded lost (slice P8c): never Podster's own full refund either.
+    assert!(!auto_refund_allowed(
+        Status::Funded,
+        TransferStage::None,
+        false,
+        true,
         RefundStage::None
     ));
     assert!(!auto_refund_allowed(
         Status::NeedsReview,
         TransferStage::None,
+        false,
         false,
         RefundStage::None
     ));

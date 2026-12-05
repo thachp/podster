@@ -372,6 +372,33 @@ describe("a payee's paid work from before the index was kept (slice P8c)", () =>
     expect(await indexOf(r.owner)).toEqual([]);
     expect(refused(await paidWork(AGENT))).toEqual([403, "person_only"]);
   });
+
+  it("leaves the index unfilled while a record's room is deleted but not yet erased, and says the answer is incomplete", async () => {
+    const r = await room({ pilotLedger: true });
+    const f = await funded(r);
+    await forget(r.payee);
+    // Another room of the payer's, deleted: within its 7 days it may be restored, so it can't say it holds nothing.
+    const gone = await api(r.owner, "POST", "/v1/workspaces", { name: "Old tracker" });
+    expect(gone.status, gone.text).toBe(200);
+    madeRooms.push(gone.body.id);
+    await manualAlarms(stub(gone.body.id));
+    const read = await api(r.owner, "GET", `/v1/workspaces/${gone.body.id}`);
+    const deleted = await api(r.owner, "POST", `/v1/workspaces/${gone.body.id}/delete`, { policy_version: read.body.policy_version, confirm_name: "Old tracker" });
+    expect(deleted.status, deleted.text).toBe(200);
+    const res = await principal(LEDGER).fetch("https://principal/internal/payment-ledger-reserve", { method: "POST", body: JSON.stringify({ payment_id: `pay_${"6".repeat(32)}`, workspace_id: gone.body.id, payer: r.owner.id, payee: r.payee.id, amount_minor: 1000 }) });
+    expect(res.status).toBe(200);
+    const work = await paidWork(r.payee);
+    expect(work.status, work.text).toBe(200);
+    expect(work.body.incomplete).toBe(true);
+    // What the live room answered is added; the index isn't marked filled, so the next read tries again.
+    expect(work.body.payments.map((p: any) => p.payment_id)).toEqual([f.pay]);
+    expect(await filled(r.payee)).toBe(false);
+    expect((await paidWork(r.payee)).body.incomplete).toBe(true);
+    // Once the deleted room is erased it holds no record, and the fill completes.
+    await inRoom(gone.body.id, (sql) => sql.exec("UPDATE room_deletion SET erased_at = ?", Date.now()));
+    expect((await paidWork(r.payee)).body.incomplete).toBe(false);
+    expect(await filled(r.payee)).toBe(true);
+  });
 });
 
 describe("the payer's Today notifications", () => {

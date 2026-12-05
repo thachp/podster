@@ -43,12 +43,14 @@ pub const CLOSABLE_WITH_TRANSFER: [&str; 4] = [
 ];
 
 /// What holds a record with no transfer made in review that only a close ends: the debit failed after funding, the charge
-/// was refunded in Stripe's Dashboard, or the charge was for another amount than the record's (slice P8c). The close still
-/// needs Stripe to show the payer has their money back.
-pub const CLOSABLE_WITHOUT_TRANSFER: [&str; 3] = [
+/// was refunded in Stripe's Dashboard, the charge was for another amount than the record's, or a dispute was lost (slice
+/// P8c). The close still needs Stripe to show the payer has their money back: for a lost dispute, the lost amounts with
+/// every settled refund covering the whole charge (`lost_covers`).
+pub const CLOSABLE_WITHOUT_TRANSFER: [&str; 4] = [
     REVIEW_PAYMENT_FAILED,
     REVIEW_REFUNDED_OUTSIDE,
     REVIEW_AMOUNT_MISMATCH,
+    REVIEW_DISPUTE_LOST,
 ];
 
 /// What a record is held for: its review reason, or, when that is `transfer_outcome_unknown`, the cause kept beside it.
@@ -323,28 +325,41 @@ pub fn paid_after_close(
         && intent_status == Some("succeeded")
 }
 
-/// Whether one page of Stripe's refunds of a charge shows them all settled: the whole list (`has_more` false), at least one,
-/// every one `succeeded`, and adding up to exactly `amount_refunded`. A refund still pending, or one that failed, can still
-/// change what the payer holds.
+/// What one page of Stripe's refunds of a charge adds up to, once settled: the whole list (`has_more` false), each refund
+/// `succeeded` with its amount, or `failed` or `canceled`, which Stripe leaves out of the charge's `amount_refunded` and so
+/// is left out here too (PR 990's security review). Answers the succeeded refunds' total and how many there were; `None`
+/// when the list isn't whole or a refund is still `pending`, `requires_action` or anything else, which can still change
+/// what the payer holds.
+pub fn settled_refunds(
+    items: &[(Option<&str>, Option<i64>)],
+    has_more: Option<bool>,
+) -> Option<(i64, usize)> {
+    if has_more != Some(false) {
+        return None;
+    }
+    let mut total: i64 = 0;
+    let mut counted = 0;
+    for (status, amount) in items {
+        match *status {
+            Some("failed" | "canceled") => {}
+            Some("succeeded") => {
+                total = total.saturating_add(amount.filter(|a| *a > 0)?);
+                counted += 1;
+            }
+            _ => return None,
+        }
+    }
+    Some((total, counted))
+}
+
+/// Whether one page of Stripe's refunds of a charge shows them all settled ([`settled_refunds`]): at least one succeeded,
+/// and the succeeded ones add up to exactly `amount_refunded`.
 pub fn refunds_settled(
     items: &[(Option<&str>, Option<i64>)],
     has_more: Option<bool>,
     amount_refunded: Option<i64>,
 ) -> bool {
-    if has_more != Some(false) || items.is_empty() {
-        return false;
-    }
-    let mut total: i64 = 0;
-    for (status, amount) in items {
-        let Some(amount) = amount.filter(|a| *a > 0) else {
-            return false;
-        };
-        if *status != Some("succeeded") {
-            return false;
-        }
-        total = total.saturating_add(amount);
-    }
-    amount_refunded == Some(total)
+    matches!(settled_refunds(items, has_more), Some((total, counted)) if counted > 0 && amount_refunded == Some(total))
 }
 
 /// An operator's refund of a `transfer_failed` record (P7's rules, PR 970's decision 3): an operator, never the payer, who is

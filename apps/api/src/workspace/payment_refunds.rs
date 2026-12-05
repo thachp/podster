@@ -40,7 +40,7 @@ use podster_core::payment_refunds::{
 };
 use podster_core::payments::{PaymentRefusal, Status};
 use podster_core::stripe_nudges::READ_RETRY_MS;
-use podster_egress::stripe::{self as policy, Answer, RefundAnswer};
+use podster_egress::stripe::{self as policy, Answer, ReadKind, RefundAnswer};
 
 /// The actor of what Podster itself does: a sweep, a read.
 const PODSTER: &str = "podster";
@@ -160,6 +160,7 @@ fn auto_refund(
         status_of(row)?,
         transfer_of(sql, &id)?,
         dispute_open(row),
+        dispute_lost(row),
         refund_of(sql, &id)?,
     ) {
         start_refund(sql, row, cause, by, 1, now)
@@ -683,6 +684,69 @@ fn begin_call(sql: &SqlStorage, payment: &str, attempt: i64, now: i64) -> R<Call
     Ok(made)
 }
 
+/// Slice P8c, PR 990's security review: a remainder's refund attempt, the charge read again just before its call. Answers
+/// whether to go on to the call; otherwise the attempt is let go (no call, nothing made, `needs_review` for `refund_failed`)
+/// or, for one whose key was sent before, held (no replay, `needs_review` for `refund_outcome_unknown`).
+fn guard_remainder_call(
+    sql: &SqlStorage,
+    payment: &str,
+    attempt: i64,
+    seen_refunded: i64,
+    now: i64,
+) -> R<podster_core::payment_remainder::RemainderCall> {
+    use podster_core::payment_remainder::{remainder_call, RemainderCall};
+    let found = rows(
+        sql,
+        "SELECT r.first_called_at, r.outcome, m.refunded_minor FROM task_payment_refund r
+           JOIN task_payment_remainder m ON m.payment_id = r.payment_id AND m.attempt = r.attempt
+           WHERE r.payment_id = ? AND r.attempt = ?",
+        vec![payment.into(), attempt.into()],
+    )?;
+    let (Some(found), Some(row)) = (found.first(), load_by_id(sql, payment)?) else {
+        return Ok(RemainderCall::Proceed);
+    };
+    if found["outcome"].as_str() != Some("unknown") || status_of(&row)? != Status::RefundPending {
+        // `begin_call` lets it go.
+        return Ok(RemainderCall::Proceed);
+    }
+    let made = remainder_call(
+        int(&found["refunded_minor"]),
+        seen_refunded,
+        found["first_called_at"].is_i64(),
+    );
+    match made {
+        RemainderCall::Proceed => {}
+        RemainderCall::Drop => {
+            exec(
+                sql,
+                "UPDATE task_payment_refund SET outcome = 'failed', next_call_at = NULL, updated_at = ? WHERE payment_id = ?",
+                vec![now.into(), payment.into()],
+            )?;
+            exec(
+                sql,
+                "UPDATE task_payment SET refund_status = 'failed' WHERE id = ?",
+                vec![payment.into()],
+            )?;
+            send_to_review(sql, &row, REVIEW_REFUND_FAILED, PODSTER, now)?;
+        }
+        RemainderCall::Review => {
+            exec(
+                sql,
+                "UPDATE task_payment_refund SET next_call_at = NULL, updated_at = ? WHERE payment_id = ?",
+                vec![now.into(), payment.into()],
+            )?;
+            send_to_review(
+                sql,
+                &row,
+                podster_core::payment_refunds::REVIEW_REFUND_UNKNOWN,
+                PODSTER,
+                now,
+            )?;
+        }
+    }
+    Ok(made)
+}
+
 /// Commits what a refund call came to. A refund that was made is always recorded, and read back next; a definite refusal
 /// sends a record still `refund_pending` to review; an unknown outcome is tried again under the same key.
 fn finish_call(
@@ -821,18 +885,20 @@ impl Workspace {
             // A refund pending past its deadline goes to review (slice P8).
             super::payment_operator::overdue_pass(&store, at, now())
         })?;
-        self.refund_calls().await
+        self.refund_calls().await.map(|_| ())
     }
 
-    /// Makes the refund calls that are due, a few a pass: each attempt committed before its call, under its own key.
-    pub(super) async fn refund_calls(&self) -> R<()> {
+    /// Makes the refund calls that are due, a few a pass: each attempt committed before its call, under its own key. Answers
+    /// the records whose remainder's attempt was let go before its first call (slice P8c).
+    pub(super) async fn refund_calls(&self) -> R<Vec<String>> {
         let sql = self.state.storage().sql();
+        let mut dropped = Vec::new();
         let Some(stripe) = Stripe::from_env(&self.env) else {
-            return Ok(());
+            return Ok(dropped);
         };
         let due = rows(
             &sql,
-            "SELECT r.payment_id, r.attempt, p.task_id, p.payment_intent_id, p.amount_minor, m.amount_minor AS remainder_minor
+            "SELECT r.payment_id, r.attempt, p.task_id, p.payment_intent_id, p.charge_id, p.amount_minor, m.amount_minor AS remainder_minor
                FROM task_payment_refund r JOIN task_payment p ON p.id = r.payment_id
                LEFT JOIN task_payment_remainder m ON m.payment_id = r.payment_id AND m.attempt = r.attempt
                WHERE r.outcome = 'unknown' AND r.next_call_at IS NOT NULL AND r.next_call_at <= ? ORDER BY r.next_call_at LIMIT ?",
@@ -844,6 +910,38 @@ impl Workspace {
                 continue;
             };
             let attempt = int(&row["attempt"]);
+            // A remainder's refund (slice P8c): the charge read again just before the call. A refund in Stripe's Dashboard
+            // since the remainder was worked out stops it; a read that fails leaves it for the next pass, uncalled.
+            if row["remainder_minor"].is_i64() {
+                let seen = match text(&row["charge_id"]) {
+                    Some(charge) => stripe
+                        .read(ReadKind::Charge, &charge)
+                        .await
+                        .ok()
+                        .and_then(|answer| answer["amount_refunded"].as_i64()),
+                    None => None,
+                };
+                let Some(seen) = seen else {
+                    log(&payment, "remainder_recheck_unavailable");
+                    continue;
+                };
+                let (store, pay) = (sql.clone(), payment.clone());
+                let guarded = in_transaction(&self.state, move || {
+                    guard_remainder_call(&store, &pay, attempt, seen, now())
+                })?;
+                match guarded {
+                    podster_core::payment_remainder::RemainderCall::Proceed => {}
+                    podster_core::payment_remainder::RemainderCall::Drop => {
+                        log(&payment, "remainder_dropped");
+                        dropped.push(payment);
+                        continue;
+                    }
+                    podster_core::payment_remainder::RemainderCall::Review => {
+                        log(&payment, "remainder_replay_held");
+                        continue;
+                    }
+                }
+            }
             let (store, pay) = (sql.clone(), payment.clone());
             let made = in_transaction(&self.state, move || {
                 begin_call(&store, &pay, attempt, now())
@@ -884,7 +982,7 @@ impl Workspace {
                 },
             );
         }
-        Ok(())
+        Ok(dropped)
     }
 
     /// Asks Stripe for the attempt's refund of the record's PaymentIntent, keyed by the record and the attempt: in full, or,

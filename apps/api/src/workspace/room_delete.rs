@@ -640,7 +640,12 @@ impl Workspace {
         let Some((org, room)) = slot_owed(sql)? else {
             return Ok(());
         };
-        principal::release_org_room(&self.env, &org, &room).await?;
+        let released = principal::release_org_room(&self.env, &org, &room).await?;
+        // The organization's object keeps the slot of a room it can't see is deleted (issue 972). Still deleted, that's a
+        // failed pass, retried with the upkeep's backoff, so the slot is never marked given back while it's held.
+        if !released && is_deleted(sql)? {
+            return Err(ApiError::internal("room slot not given back"));
+        }
         if !is_deleted(sql)? {
             // Restored while the release was on its way: the slot is owed again, taken by the same retrying upkeep.
             owe_slot(sql, now_ms())?;

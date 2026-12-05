@@ -893,7 +893,7 @@ impl Workspace {
     pub(super) async fn refund_calls(&self) -> R<Vec<String>> {
         let sql = self.state.storage().sql();
         let mut dropped = Vec::new();
-        let Some(stripe) = Stripe::from_env(&self.env) else {
+        let Some(stripe) = self.stripe() else {
             return Ok(dropped);
         };
         let due = rows(

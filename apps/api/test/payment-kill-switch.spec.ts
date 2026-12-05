@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 
 // PT-11, the kill switch mid-flight (issue 846, docs/spec/PAID-TASKS.md sections 5, 6 and 9; slice P8). This file's pool
-// has `PAID_TASKS` off, as staging does, and a test key. Records that were funded, released, confirmed and sent to review
+// has `PAID_TASKS` off, as the top level does, and a test key. Records that were funded, released, confirmed and sent to review
 // while the switch was on are written into the room as they would stand, since nothing can fund a task here. Then, with
 // the switch off: new budgets, funding, releases, confirmations and a resume are refused (`payments_off`); reads, the
 // operators' queue, nudges, the reconciliation reads, settling a transfer, refunds and (slice P8b) an operator's close
@@ -62,6 +62,19 @@ afterEach(async () => {
 beforeAll(async () => {
   key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
   for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+});
+
+describe("the switch in the Worker's configuration", () => {
+  it("is on for staging alone, for slice P10, and off at the top level, which these tests run on", () => {
+    // The owner, 2026-12-05: "turn on PAID_TASKS for staging". This reads the file: a variable set by hand wouldn't show here.
+    const wrangler: string = BINDINGS.TEST_WRANGLER;
+    const config = JSON.parse(wrangler.replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.vars.PAID_TASKS).toBe("false");
+    expect(Object.keys(config.env)).toContain("staging");
+    for (const [name, environment] of Object.entries(config.env) as [string, any][]) expect(environment.vars?.PAID_TASKS, name).toBe(name === "staging" ? "true" : "false");
+    expect(wrangler.match(/"PAID_TASKS"\s*:/g)).toHaveLength(1 + Object.keys(config.env).length);
+    expect(BINDINGS.PAID_TASKS).toBe("false");
+  });
 });
 
 describe("with PAID_TASKS off mid-flight (PT-11)", () => {

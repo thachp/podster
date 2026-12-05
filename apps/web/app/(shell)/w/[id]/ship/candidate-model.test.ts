@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { candidateOf, includesLine, isNotPublished, notPublished, type Candidate } from "./candidate-model";
+import { candidateOf, includesLine, isNotPublished, notPublished, staleReason, type Candidate } from "./candidate-model";
 
 // The room's release candidate (issue 835, slice R3): `getReleaseCandidate` parsed, and the demo's source line and refusals.
 
@@ -22,6 +22,15 @@ describe("the release candidate read", () => {
     expect(includesLine(c, { tsk_k: "Khmer" }, null)).toBe("includes 2 tasks since the live release (Khmer)");
     expect(includesLine({ ...c, tasksSinceLive: ["tsk_k"], liveReleaseId: null }, {}, null)).toBe("includes 1 task");
     expect(includesLine({ ...c, tasksSinceLive: [] }, {}, "r12")).toBe("nothing new since r12");
+  });
+
+  it("says why a stale request wasn't the candidate, and that a merge isn't confirmed yet, never orange (issue 951)", () => {
+    expect([undefined, {}, { reason: "newer_build" }, { reason: "not_promoted" }, { reason: "head_unknown" }, { reason: "else" }, { reason: 1 }].map((d) => staleReason(d as Record<string, unknown> | undefined))).toEqual(["newer_build", "newer_build", "newer_build", "not_promoted", "head_unknown", "newer_build", "newer_build"]);
+    expect(notPublished("release_candidate_stale", "release", "r12", null, "not_promoted")).toEqual({ title: "This build isn't on release yet", detail: "Customers get only what's on release. To release this, promote it to release first. Nothing was published, and customers still get r12.", needs: false });
+    expect(notPublished("release_candidate_stale", "main", null, null, "head_unknown")).toMatchObject({ title: "Podster can't tell which build is newest on main", needs: false });
+    expect(notPublished("release_candidate_stale", "main", "r12", null, "newer_build")).toEqual(notPublished("release_candidate_stale", "main", "r12", null));
+    expect(isNotPublished("merge_not_confirmed")).toBe(true);
+    expect(notPublished("merge_not_confirmed", "main", "r12", null)).toEqual({ title: "Podster hasn't confirmed this merge yet", detail: "It's still reading the merge back from GitHub, and releases only a merge it has confirmed. Nothing was published, and customers still get r12. Try again in a few minutes.", needs: false });
   });
 
   it("says a refused request as the demo's Not published panel does, orange only when it needs someone", () => {

@@ -194,7 +194,17 @@ fn denied(denial: ReleaseDenial) -> ApiError {
 
 /// A refusal of core's, as the API answers it. A stale request's answer names the candidate's commit, so the asker can
 /// ask again for it (issue 835): a commit, never a branch name.
-fn refused(refusal: RequestRefusal, head: Option<&str>) -> ApiError {
+/// A refusal from core's decision, as a request answers it. `release_candidate_stale` says the candidate and why the
+/// commit isn't it, from the room's rows (`release_moves::stale`, issue 951).
+fn refused(
+    sql: &SqlStorage,
+    refusal: RequestRefusal,
+    asked_sha: &str,
+    head: Option<&str>,
+) -> R<ApiError> {
+    if refusal == RequestRefusal::Stale {
+        return super::release_moves::stale(sql, asked_sha, head);
+    }
     let status = match refusal {
         RequestRefusal::Commit(podster_core::release::CommitRefusal::UnknownEnvironment) => 400,
         RequestRefusal::Limit(_) => 429,
@@ -202,12 +212,8 @@ fn refused(refusal: RequestRefusal, head: Option<&str>) -> ApiError {
     };
     // `RequestRefusal::code` is marked reasons, since its codes are data elsewhere; these are what a request answers.
     let code = refusal.code();
-    // error-codes: no_code_task, commit_not_releasable, invalid_argument, release_candidate_stale, reviewer_rule_changed, no_releaser, release_pending, release_limit
-    let error = ApiError::api(status, code);
-    match (refusal, head) {
-        (RequestRefusal::Stale, Some(head)) => error.with_details(json!({ "candidate_sha": head })),
-        _ => error,
-    }
+    // error-codes: no_code_task, merge_not_confirmed, commit_not_releasable, invalid_argument, release_candidate_stale, reviewer_rule_changed, no_releaser, release_pending, release_limit
+    Ok(ApiError::api(status, code))
 }
 
 /// The request form that names the Release branch's head instead of a task (issue 835, slice R5; the design's 3.1).
@@ -618,7 +624,12 @@ pub(super) fn record(
     match super::release_branch_check::check(sql, asked.commit_sha, exempt, branch)? {
         Ok(()) => {}
         Err(podster_core::release_candidate::BranchRefusal::Stale) => {
-            return Err(refused(RequestRefusal::Stale, head.as_deref()))
+            return Err(refused(
+                sql,
+                RequestRefusal::Stale,
+                asked.commit_sha,
+                head.as_deref(),
+            )?)
         }
         Err(refusal) => return Err(super::release_branch_check::refused(refusal)),
     }
@@ -786,8 +797,20 @@ fn decide(sql: &SqlStorage, asked: &AskedFor, now: i64) -> R<Option<String>> {
         Some(task) => load_task(sql, task)?.is_some_and(|task| task.no_code),
         None => false,
     };
-    request_release(&ReleaseRequest {
+    // A merge Podster asked for and hasn't confirmed yet, such as one an approval asked for with "Merge when approved"
+    // on, which completed the task before the room's job read the merge back (issue 951).
+    let merge_pending = match asked.task_id {
+        Some(task) => !rows(
+            sql,
+            "SELECT 1 AS pending FROM task_change WHERE task_id = ? AND merge_state IN ('requested', 'outcome_unknown')",
+            vec![task.into()],
+        )?
+        .is_empty(),
+        None => false,
+    };
+    let decided = request_release(&ReleaseRequest {
         no_code_task,
+        merge_pending,
         asked_sha: asked.commit_sha,
         environment: asked.environment,
         commit: record.as_ref(),
@@ -798,8 +821,10 @@ fn decide(sql: &SqlStorage, asked: &AskedFor, now: i64) -> R<Option<String>> {
         pending_for_commit: pending,
         asked_at: &asked_at,
         now,
-    })
-    .map_err(|refusal| refused(refusal, head.as_deref()))?;
+    });
+    if let Err(refusal) = decided {
+        return Err(refused(sql, refusal, asked.commit_sha, head.as_deref())?);
+    }
     Ok(head)
 }
 

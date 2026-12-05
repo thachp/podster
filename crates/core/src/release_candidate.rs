@@ -212,3 +212,61 @@ pub fn check_branch(asked_sha: &str, facts: BranchFacts) -> Result<(), BranchRef
         LiveHistory::Unknown => Err(BranchRefusal::Unverified),
     }
 }
+
+/// Why a commit asked for isn't the release candidate, said beside `release_candidate_stale` as its `details.reason`
+/// (issue 951): so the asker knows whether to release the newest build, to promote first, or to wait. Data, never an
+/// instruction: the refusal is the same either way, and nothing is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaleReason {
+    /// A newer build is the head of the branch releases come from. Releasing the newest instead is the way on.
+    NewerBuild,
+    /// The room releases from a separate Release branch, and the commit is a merge Podster confirmed on the Preview
+    /// branch that no promotion (nor the branch's start) has carried there yet. Promoting first is the way on.
+    NotPromoted,
+    /// The room recorded no head it can be sure of (none yet, or the newest move was ambiguous): nothing but a rollback is
+    /// released until the next merge or promotion confirmed cleanly records one.
+    HeadUnknown,
+}
+
+impl StaleReason {
+    // codes: reasons
+    pub fn code(self) -> &'static str {
+        match self {
+            StaleReason::NewerBuild => "newer_build",
+            StaleReason::NotPromoted => "not_promoted",
+            StaleReason::HeadUnknown => "head_unknown",
+        }
+    }
+}
+
+/// What [`stale_reason`] decides on, all from the room's own rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StaleFacts {
+    /// The room recorded a head for the branch releases come from.
+    pub head_known: bool,
+    /// A separate Release branch is the one releases come from now.
+    pub separate_release_branch: bool,
+    /// The newest `preview` merge move of the commit asked for, by the record's order, if it is one.
+    pub asked_preview_seq: Option<i64>,
+    /// The commit asked for was ever recorded on the Release branch itself.
+    pub on_release_branch: bool,
+    /// The newest `preview` move the Release branch has taken in: the one its start or a merged promotion named.
+    pub carried_preview_seq: Option<i64>,
+}
+
+/// Why a commit isn't the candidate. Only ever said after [`current_candidate`] refused it.
+pub fn stale_reason(f: StaleFacts) -> StaleReason {
+    if !f.head_known {
+        return StaleReason::HeadUnknown;
+    }
+    match f.asked_preview_seq {
+        Some(asked)
+            if f.separate_release_branch
+                && !f.on_release_branch
+                && f.carried_preview_seq.is_none_or(|carried| asked > carried) =>
+        {
+            StaleReason::NotPromoted
+        }
+        _ => StaleReason::NewerBuild,
+    }
+}

@@ -358,7 +358,10 @@ describe("what may be asked for (podster_core::release_request)", () => {
       ["another commit than the merge's", { task_id: TASK, commit_sha: OTHER_SHA }, [], [409, "commit_not_releasable"]],
       ["a task not completed", undefined, ["UPDATE task SET status = 'submitted'"], [409, "commit_not_releasable"]],
       ["a merge Podster didn't call", undefined, ["UPDATE task_change SET merge_called_at = NULL"], [409, "commit_not_releasable"]],
-      ["a merge not confirmed", undefined, ["UPDATE task_change SET merge_state = 'requested'"], [409, "commit_not_releasable"]],
+      // Asked for and not yet confirmed, as after an approval with "Merge when approved" on: ask again once it is (issue 951).
+      ["a merge not confirmed", undefined, ["UPDATE task_change SET merge_state = 'requested'"], [409, "merge_not_confirmed"]],
+      ["a merge whose outcome isn't known yet", undefined, ["UPDATE task_change SET merge_state = 'outcome_unknown'"], [409, "merge_not_confirmed"]],
+      ["a merge that failed", undefined, ["UPDATE task_change SET merge_state = 'failed', merge_reason = 'pull_request_closed'"], [409, "commit_not_releasable"]],
       ["a merge in another repository", undefined, ["UPDATE task_change SET provider_repo_id = 1"], [409, "commit_not_releasable"]],
       ["a task with no change", undefined, ["DELETE FROM task_change"], [409, "commit_not_releasable"]],
       // A task its creator marked no code (2026-12-03) is never released, even with a merged commit on its rows.
@@ -399,7 +402,7 @@ describe("what may be asked for (podster_core::release_request)", () => {
       const before = await everything(r);
       const stale = await switchedOn(() => ask(r, older));
       expect(refused(stale), stale.text).toEqual([409, "release_candidate_stale"]);
-      expect(stale.body.error.details).toEqual({ candidate_sha: newer.commit_sha });
+      expect(stale.body.error.details).toEqual({ candidate_sha: newer.commit_sha, reason: "newer_build" });
       expect(await everything(r)).toBe(before);
       const current = await switchedOn(() => ask(r, newer));
       expect([current.status, current.body.commit_sha, current.body.state], current.text).toEqual([200, newer.commit_sha, "awaiting_approval"]);
@@ -411,7 +414,8 @@ describe("what may be asked for (podster_core::release_request)", () => {
     await inRoom(r.room, (sql) => void sql.exec("DELETE FROM release_branch_move"));
     const answer = await switchedOn(() => ask(r));
     expect(refused(answer), answer.text).toEqual([409, "release_candidate_stale"]);
-    expect(answer.body.error.details).toBeUndefined();
+    // No candidate is named, and the reason says the room has no head it can be sure of (issue 951).
+    expect(answer.body.error.details).toEqual({ reason: "head_unknown" });
   });
 
   // Room step 84: a room made before it gets the record of its confirmed merges once, in the order they were confirmed,
@@ -471,7 +475,7 @@ describe("what may be asked for (podster_core::release_request)", () => {
     for (const body of [undefined, { task_id: "tsk_rq_mid", commit_sha: OTHER_SHA }]) {
       const answer = await switchedOn(() => ask(r, body));
       expect(refused(answer), answer.text).toEqual([409, "release_candidate_stale"]);
-      expect(answer.body.error.details).toBeUndefined();
+      expect(answer.body.error.details).toEqual({ reason: "head_unknown" });
     }
   });
 

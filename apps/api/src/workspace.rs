@@ -3636,6 +3636,7 @@ impl Workspace {
     /// organization (the architect's ruling 63), for the one the link names, and for a link bound to one agent, that agent's
     /// own organization as its Principal says. Every refusal answers as accept's does, so neither says which agent or
     /// organization a link is for. A person invitation isn't declined here. A retry by someone allowed gets the same answer.
+    /// The room's audit names no one for it (ruling 64).
     async fn decline_invitation(&self, identity: &Identity, body: &Value) -> R<Value> {
         let sql = self.state.storage().sql();
         if identity.kind != "person" {
@@ -3676,7 +3677,6 @@ impl Workspace {
         ) {
             return Err(ApiError::not_allowed());
         }
-        let person = identity.id.clone();
         transaction_sync(&self.state, move || {
             let now = now_ms();
             // Again here: an accept or a withdrawal may have committed since the check above.
@@ -3691,15 +3691,18 @@ impl Workspace {
                 "UPDATE invitation SET status = 'declined' WHERE id = ?",
                 vec![id.as_str().into()],
             )?;
-            let actor = Caller {
-                id: person.clone(),
-                kind: PrincipalKind::Person,
-                role: Role::None,
-                scopes: Scopes::PUBLIC_PARTICIPANT,
-            };
-            // The person and the invitation, as IDs. Never the organization: a link bound to an agent mustn't tell the
-            // room which organization holds it.
-            audit(&sql, &actor, "invitation.declined", &id, None, None, now)
+            // Neither the person nor their organization: the room learns only that it was declined (ruling 64), and its
+            // owner and admins read this audit. A neutral actor, the invitation's ID, and nothing else.
+            audit_as(
+                &sql,
+                "",
+                "system",
+                "invitation.declined",
+                &id,
+                None,
+                None,
+                now,
+            )
         })?;
         Ok(json!({ "status": "declined" }))
     }

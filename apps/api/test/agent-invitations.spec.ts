@@ -245,10 +245,14 @@ describe("declining an organization's invitation", () => {
     expect((await preview(ADMIN_B, made.token)).code).toBe("invitation_not_found");
     expect((await accept(ADMIN_B, made.token, B, [agent.id])).code).toBe("invitation_not_found");
     expect(await memberRow(id, agent.id)).toBeUndefined();
-    // A retry by the same admin gets the same answer, and the audit holds the person and the invitation, IDs only.
+    // A retry by the same admin gets the same answer. The room's audit holds the invitation's ID and names no one
+    // (ruling 64): not the person who declined, and not their organization.
     expect((await decline(ADMIN_B, made.token, B)).body).toEqual({ status: "declined" });
-    const audited = await inRoom(id, (sql) => sql.exec("SELECT actor_id, actor_kind, target_id, new_json FROM audit_event WHERE action = 'invitation.declined'").toArray());
-    expect(audited).toEqual([{ actor_id: ADMIN_B.id, actor_kind: "person", target_id: made.id, new_json: null }]);
+    const audited = await inRoom(id, (sql) => sql.exec("SELECT actor_id, actor_kind, target_id, prior_json, new_json FROM audit_event WHERE action = 'invitation.declined'").toArray());
+    expect(audited).toEqual([{ actor_id: "", actor_kind: "system", target_id: made.id, prior_json: null, new_json: null }]);
+    const readable = JSON.stringify((await api(OWNER, "GET", `/v1/workspaces/${id}/audit`)).body);
+    expect(readable).toContain("invitation.declined");
+    expect(readable).not.toContain(ADMIN_B.id);
     // No event names the agent or the organization.
     expect(await events(id)).not.toContain(agent.id);
     expect(await events(id)).not.toContain(B);

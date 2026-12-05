@@ -152,6 +152,7 @@ mod room_delete;
 mod room_tags;
 mod roster_names;
 mod script_bindings;
+mod service_delete;
 mod ship;
 mod specialists;
 mod store_delete;
@@ -183,6 +184,7 @@ pub(crate) use public_applications::{
 pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STATUS};
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
 pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
+pub(crate) use service_delete::INTERNAL_APP_SERVICES_DELETE;
 pub(crate) use store_delete::INTERNAL_APP_DATA_DELETE;
 pub(crate) use takedown::{
     INTERNAL_APP_SUSPENSION, INTERNAL_HOSTNAME_NOTICE, INTERNAL_TAKEDOWN_CHECK,
@@ -4544,6 +4546,22 @@ impl Workspace {
             let next = next.max(now + 10);
             due = Some(due.map_or(next, |d| d.min(next)));
         }
+        // A managed service's database owed a deletion (issue 892, slice 3). Nothing while `APP_SERVICES` is off or no
+        // D1 credential is configured. The switch is read only while something is owed.
+        let services_owed = migrated
+            && !rows(
+                &sql,
+                "SELECT 1 AS owed FROM app_service_deletion WHERE next_at IS NOT NULL LIMIT 1",
+                vec![],
+            )?
+            .is_empty();
+        if services_owed {
+            let switched = crate::app_services::switched_on(&self.env).await;
+            if let Some(next) = service_delete::next_due(&sql, &self.env, switched)? {
+                let next = next.max(now + 10);
+                due = Some(due.map_or(next, |d| d.min(next)));
+            }
+        }
         // The oldest webhook delivery ID, when it's time to forget it.
         if let Some(next) = migrated
             .then(|| repositories::next_delivery_expiry(&sql, now))
@@ -4933,6 +4951,9 @@ impl Workspace {
         if req.path() == store_delete::INTERNAL_APP_DATA_DELETE {
             return self.app_data_delete(req).await;
         }
+        if req.path() == service_delete::INTERNAL_APP_SERVICES_DELETE {
+            return self.app_services_delete(req).await;
+        }
         if req.path() == label_retire::INTERNAL_LABEL_RETIRE {
             return self.label_retire(req).await;
         }
@@ -5311,7 +5332,12 @@ impl Workspace {
         // The room's managed services (decision 279) are there only while release and `APP_SERVICES` are both on.
         let app_services_route_on = matches!(
             tail,
-            ["app-services"] | ["app-services", _, "disconnect" | "reconnect" | "rename"]
+            ["app-services"]
+                | [
+                    "app-services",
+                    _,
+                    "disconnect" | "reconnect" | "rename" | "delete"
+                ]
         ) && crate::releases::switched_on(&self.env).await
             && crate::app_services::switched_on(&self.env).await;
         // The `deploy` action of the grant route (M6 step 6) is there only while release is switched on, as every M6
@@ -5343,6 +5369,8 @@ impl Workspace {
                 | (Method::Post, ["releases", _, "approve" | "decline"])
                 // Deleting the app's data only takes away (S4 of the store plan).
                 | (Method::Post, ["apps", _, "delete-data"])
+                // Deleting a managed service only takes away (issue 892, slice 3; the design's section 8).
+                | (Method::Post, ["app-services", _, "delete"])
                 // Deleting the preview only takes down (M8 step 6), in an archived room too, and so does removing its
                 // custom hostname (M8 step 10).
                 | (Method::Delete, ["preview"])
@@ -6832,6 +6860,26 @@ impl Workspace {
                     },
                 )
             }
+            // Deleting a managed service (slice 3), as its other changes: who first, by the room's rows, then the caller's own
+            // record, and the transaction checks again. No cloud call is made here: the room's deletion job deletes.
+            (Method::Post, ["app-services", binding, "delete"]) if app_services_route_on => {
+                app_services::may_change(&who)?;
+                let reads = self.config_reads(&identity.id, false).await?;
+                let caller_id = identity.id.clone();
+                let binding = (*binding).to_owned();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| app_services::may_change(who),
+                    move |sql, who, now| {
+                        let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
+                        service_delete::handle_delete(sql, who, &binding, &body, holds, now)
+                    },
+                )
+            }
             // The room's custom hostname (M6 step 8), as the release configuration: who first, by the room's rows,
             // then the name, then what it needs from outside, and the transaction checks again.
             (Method::Put, ["app-hostname"]) if release_route_on => {
@@ -7308,6 +7356,10 @@ impl DurableObject for Workspace {
         // An app's data owed a deletion (S4 of the store plan), after the applier and the script deletes.
         if let Err(error) = self.store_delete_upkeep().await {
             console_error!("store delete upkeep failed: {:?}", error.code());
+        }
+        // A managed service's database owed a deletion (issue 892, slice 3), after the store's.
+        if let Err(error) = self.service_delete_upkeep().await {
+            console_error!("service delete upkeep failed: {:?}", error.code());
         }
         // The custom hostname's proof job (M6 step 8): one bounded step, after the applier.
         if let Err(error) = self.hostname_upkeep().await {

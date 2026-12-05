@@ -217,6 +217,7 @@ export const EVENT_LABELS = {
   "app_service.disconnected": "disconnected one of the app's databases, keeping its data",
   "app_service.reconnected": "reconnected one of the app's databases",
   "app_service.renamed": "renamed one of the app's databases",
+  "app_service.deleted": "deleted one of the app's databases and its data",
   "app.suspended": "suspended the app",
   "app.suspension_lifted": "lifted the app's suspension",
   "app.held": "held the app, as nobody here can release it",

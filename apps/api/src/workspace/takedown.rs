@@ -464,6 +464,12 @@ pub(super) fn retire_current_label(sql: &SqlStorage, now: i64) -> R<()> {
             moderation::PODSTER_KIND,
             now,
         )?;
+        // Its managed services' production databases too (issue 892, slice 3), exactly as its store.
+        super::service_delete::owe_environment(
+            sql,
+            podster_core::preview::Environment::Production,
+            now,
+        )?;
     }
     if !rows(
         sql,

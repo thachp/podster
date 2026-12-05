@@ -732,3 +732,187 @@ fn a_rollback_switches_back_only_while_every_kept_binding_still_holds() {
     // A record that can't be read never holds.
     assert!(!kept_services_hold(None, &[]));
 }
+
+// --- Slice 3: deleting a service, its databases' deletion, and stores in the ledger ---------------------------------
+
+#[test]
+fn a_delete_names_the_service_twice_and_is_refused_while_anything_is_bound() {
+    let stored = [d1("ORDERS"), d1("AUDIT")];
+    // Passes: the name typed again exactly, the version read, a service the room has, nothing bound.
+    assert_eq!(
+        app_service_delete(&stored, "ORDERS", "ORDERS", 4, 4, false),
+        Ok(())
+    );
+    // Each refusal, beside the one change that passes it.
+    assert_eq!(
+        app_service_delete(&stored, "orders", "orders", 4, 4, false),
+        Err(DeleteRefusal::NameInvalid)
+    );
+    assert_eq!(
+        app_service_delete(&stored, "ORDERS", "orders", 4, 4, false),
+        Err(DeleteRefusal::ConfirmMismatch)
+    );
+    assert_eq!(
+        app_service_delete(&stored, "ORDERS", "ORDERS ", 4, 4, false),
+        Err(DeleteRefusal::ConfirmMismatch)
+    );
+    assert_eq!(
+        app_service_delete(&stored, "ORDERS", "ORDERS", 5, 4, false),
+        Err(DeleteRefusal::VersionConflict)
+    );
+    assert_eq!(
+        app_service_delete(&stored, "CARTS", "CARTS", 4, 4, false),
+        Err(DeleteRefusal::NotFound)
+    );
+    assert_eq!(
+        app_service_delete(&stored, "ORDERS", "ORDERS", 4, 4, true),
+        Err(DeleteRefusal::StillBound)
+    );
+    // Order: a mismatch is told before the version, the version before the name's presence, presence before bound.
+    assert_eq!(
+        app_service_delete(&stored, "CARTS", "X", 5, 4, true),
+        Err(DeleteRefusal::ConfirmMismatch)
+    );
+    assert_eq!(
+        app_service_delete(&stored, "CARTS", "CARTS", 5, 4, true),
+        Err(DeleteRefusal::VersionConflict)
+    );
+    assert_eq!(
+        app_service_delete(&stored, "CARTS", "CARTS", 4, 4, true),
+        Err(DeleteRefusal::NotFound)
+    );
+    for (refusal, code, status) in [
+        (DeleteRefusal::NameInvalid, "service_name_invalid", 400),
+        (DeleteRefusal::ConfirmMismatch, "invalid_argument", 400),
+        (DeleteRefusal::VersionConflict, "version_conflict", 409),
+        (DeleteRefusal::NotFound, "not_found", 404),
+        (DeleteRefusal::StillBound, "service_still_bound", 409),
+    ] {
+        assert_eq!((refusal.code(), refusal.status()), (code, status));
+    }
+}
+
+#[test]
+fn deletion_causes_round_trip() {
+    for cause in DeletionCause::ALL {
+        assert_eq!(DeletionCause::parse(cause.code()), Some(cause));
+    }
+    assert_eq!(DeletionCause::parse("other"), None);
+}
+
+const NAME: &str = "podster-svc-00112233445566778899aabbccddeeff";
+
+fn record<'a>(id: Option<&'a str>, sent: Option<i64>) -> DeletionRecord<'a> {
+    DeletionRecord {
+        name: NAME,
+        id,
+        create_sent_at: sent,
+        first_gone_at: None,
+        gone_at: None,
+        place_released: false,
+    }
+}
+
+#[test]
+fn the_deletion_job_settles_first_then_deletes_only_what_the_room_recorded() {
+    // Never sent a create: nothing was made, so its place goes back and it is gone at once.
+    assert_eq!(deletion_step(&record(None, None)), DeletionStep::NeverSent);
+    // Sent and unsettled: a whole list by its name first.
+    assert_eq!(deletion_step(&record(None, Some(1))), DeletionStep::List);
+    assert!(DeletionStep::List.settles() && DeletionStep::NeverSent.settles());
+    // Made: deleted by its ID, and once read gone, read again only.
+    assert_eq!(
+        deletion_step(&record(Some(ID_A), Some(1))),
+        DeletionStep::Delete(ID_A.into())
+    );
+    assert!(!DeletionStep::Delete(ID_A.into()).settles());
+    let noted = DeletionRecord {
+        first_gone_at: Some(5),
+        ..record(Some(ID_A), Some(1))
+    };
+    assert_eq!(deletion_step(&noted), DeletionStep::Read(ID_A.into()));
+    // Gone: its place given back once, then nothing.
+    let gone = DeletionRecord {
+        gone_at: Some(9),
+        ..noted
+    };
+    assert_eq!(deletion_step(&gone), DeletionStep::GiveBackPlace);
+    assert_eq!(
+        deletion_step(&DeletionRecord {
+            place_released: true,
+            ..gone
+        }),
+        DeletionStep::Nothing
+    );
+    // Not of the room's form: nothing is sent.
+    assert_eq!(
+        deletion_step(&DeletionRecord {
+            name: "podster-store-00112233445566778899aabbccddeeff",
+            ..record(Some(ID_A), Some(1))
+        }),
+        DeletionStep::Malformed
+    );
+    assert_eq!(
+        deletion_step(&DeletionRecord {
+            name: "orders-db",
+            ..record(None, Some(1))
+        }),
+        DeletionStep::Malformed
+    );
+    assert_eq!(
+        deletion_step(&record(
+            Some("0123ABCD-4567-89EF-0123-456789ABCDEF"),
+            Some(1)
+        )),
+        DeletionStep::Malformed
+    );
+}
+
+#[test]
+fn stores_count_toward_the_deployment_cap_and_the_ceiling() {
+    // 52 databases at 48 cents fit under 25 USD; the 53rd doesn't, whatever kind the others are.
+    assert_eq!(ledger_allows_with_stores(51, 0), Ok(()));
+    assert_eq!(ledger_allows_with_stores(0, 51), Ok(()));
+    assert_eq!(ledger_allows_with_stores(26, 25), Ok(()));
+    assert_eq!(
+        ledger_allows_with_stores(26, 26),
+        Err(LedgerRefusal::SpendCeiling)
+    );
+    assert_eq!(
+        ledger_allows_with_stores(0, 200),
+        Err(LedgerRefusal::DeploymentCap)
+    );
+    assert_eq!(
+        ledger_allows_with_stores(u64::MAX, u64::MAX),
+        Err(LedgerRefusal::DeploymentCap)
+    );
+}
+
+#[test]
+fn a_service_database_is_read_by_its_own_name_form() {
+    use podster_core::app_store::{read_service, StoreRead};
+    let ok = Envelope {
+        status: 200,
+        success: Some(true),
+        errors: Some(vec![]),
+    };
+    let found = Described {
+        id: Some(ID_A),
+        name: Some(NAME),
+    };
+    assert_eq!(read_service(&ok, &found, ID_A, NAME), StoreRead::Present);
+    let gone = Envelope {
+        status: 404,
+        success: Some(false),
+        errors: Some(vec![7404]),
+    };
+    let none = Described {
+        id: None,
+        name: None,
+    };
+    assert_eq!(read_service(&gone, &none, ID_A, NAME), StoreRead::Gone);
+    // A store's name, or another ID described, is never read as either.
+    let store = "podster-store-00112233445566778899aabbccddeeff";
+    assert_eq!(read_service(&gone, &none, ID_A, store), StoreRead::Unknown);
+    assert_eq!(read_service(&ok, &found, ID_B, NAME), StoreRead::Unknown);
+}

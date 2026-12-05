@@ -1683,6 +1683,31 @@ CREATE TABLE IF NOT EXISTS task_payment_remainder (payment_id TEXT NOT NULL REFE
 CREATE TABLE IF NOT EXISTS release_services (release_id TEXT PRIMARY KEY REFERENCES release (id),
   services_version INTEGER NOT NULL CHECK (typeof(services_version) = 'integer' AND services_version >= 0),
   bindings_json TEXT CHECK (bindings_json IS NULL OR (json_valid(bindings_json) AND length(bindings_json) <= 4096))) WITHOUT ROWID;
+",
+// Step 107 (issue 892, slice 3 of docs/spec/MANAGED-SERVICES-BUILD.md; decision 279): `app_service_deletion` is one row
+// for each service database owed its deletion, moved out of `app_service_resource` in the transaction that owes it, so
+// no upload can make or bind it again and the service's environment can have a new one: the random name, D1's ID if it
+// was made or a whole list found it by its name, when its create was sent (a record never sent one was never made), why
+// it is owed (`podster_core::app_services::DeletionCause`), the first of the two reads of D1's own not-found ten minutes
+// apart and when it counted gone, when the deployment's ledger answered the place's release, and the job's tries and next
+// try. IDs, names and times only; **never in a read** but its state. Kept after it is gone, and kept through the room's
+// erasure like `app_service_resource`, so a billed database is never forgotten. No database was owed a deletion before
+// this step, so nothing needs a backfill. A new table, so the step runs again safely; forward-only.
+"
+CREATE TABLE IF NOT EXISTS app_service_deletion (resource_name TEXT PRIMARY KEY CHECK (length(resource_name) = 44 AND substr(resource_name, 1, 12) = 'podster-svc-' AND substr(resource_name, 13) NOT GLOB '*[^0-9a-f]*'),
+  service_id TEXT NOT NULL CHECK (length(service_id) = 36 AND substr(service_id, 1, 4) = 'svc_'),
+  environment TEXT NOT NULL CHECK (environment IN ('preview', 'production')),
+  resource_id TEXT UNIQUE CHECK (resource_id IS NULL OR (length(resource_id) = 36 AND resource_id NOT GLOB '*[^0-9a-f-]*')),
+  create_sent_at INTEGER CHECK (create_sent_at IS NULL OR typeof(create_sent_at) = 'integer'),
+  cause TEXT NOT NULL CHECK (cause IN ('owner_deleted', 'operator_takedown', 'label_retired', 'room_deleted')),
+  owed_at INTEGER NOT NULL CHECK (typeof(owed_at) = 'integer'),
+  first_gone_at INTEGER CHECK (first_gone_at IS NULL OR typeof(first_gone_at) = 'integer'),
+  gone_at INTEGER CHECK (gone_at IS NULL OR typeof(gone_at) = 'integer'),
+  place_released_at INTEGER CHECK (place_released_at IS NULL OR typeof(place_released_at) = 'integer'),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
+  next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK (place_released_at IS NULL OR gone_at IS NOT NULL)) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

@@ -853,7 +853,7 @@ const S = {
   claimFor: null, roomSel: 'news-qa',
   mcp: { on: false, tab: 'claude', app: null },
   policy: { saved: { join: 'invite', autoAccept: false, take: true, push: true, discuss: true, propose: false, ownApprove: false, askHost: true, runMax: '60', quiet: '4' }, draft: null, hosts: [['github.com', 'Always'], ['registry.npmjs.org', 'Until #19 is done']], hostDraft: '' },
-  machine: 'ok', paused: {}, unpaired: {}, unpairAsk: false, removedSeen: false,
+  machine: 'ok', paused: {}, unpaired: {}, unpairAsk: false, ownDisc: null, removedSeen: false,
   spend: { week: 7.4, cap: '25', perRun: '2', warn: true },
   checkFirst: { coder: false, planner: false, qa: false, fresh: true }, runFailed: false, runSent: false, redoOpen: false, redoNote: '',
   fresh: { lead: false, created: false, plan: 'none' },
@@ -870,7 +870,7 @@ const S = {
   ] },
   q: { state: 'open', answer: '', custom: '' },
   pairing: { step: 1, kind: 'claude', code: 'KX7P-42QD', name: 'Review Agent', key: 'waiting', ask: true, limit: '30', spend: '2', test: 'none', done: false },
-  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false, ideaRace: false, featureFail: false },
+  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false, ideaRace: false, featureFail: false, ownerOnly: false },
   notes: [
     { kind: 'Worth fixing', text: 'The status buttons are `24px` tall. On a phone, people need about **44px** to tap them reliably.', fix: 'Make the status buttons at least 44px tall so they are easy to tap on a phone.', st: 'open' },
     { kind: 'Small thing', text: 'With no orders yet, the list shows a blank area. A short \u201cNo orders yet\u201d line would help.', fix: 'Show \u201cNo orders yet\u201d when the list is empty.', st: 'open' }
@@ -893,7 +893,7 @@ const S = {
   app: { vars: [{ n: 'SHOP_TIMEZONE', secret: false, live: 'America/New_York', prev: '', at: 'added Mon' }, { n: 'SUPPORT_EMAIL', secret: false, live: 'orders@bakeryonelm.example', prev: 'test-orders@bakeryonelm.example', at: 'added Mon' }, { n: 'EMAIL_API_KEY', secret: true, live: 'x', prev: '', at: 'added Mon' }], form: null, domains: [['orders.bakeryonelm.example', 'ok']], domDraft: '' },
   door: 'expired', resendAsked: false, orgInbox: 'all', orgPaused: false,
   // Paid tasks (issue 846, Stripe test mode): payment records by task, Elena's budget form, and Sam's payout standing.
-  pay: { rec: { 19: { status: 'funded', amt: 8000, payee: 'Sam Rivera', funded: 'Mon', reason: null } }, form: null, ask: null },
+  pay: { rec: { 19: { status: 'funded', amt: 8000, payee: 'Sam Rivera', funded: 'Mon', reason: null } }, form: null, ask: null, opsRest: {}, opsClosed: {} },
   payee: { approved: true, flow: 'none', back: false }, payer: { approved: true },
   // Ideas (issue 919, IDEAS.md phase 1): off by default; as = whom the Ideas page is shown as (demo only).
   ideas: { on: false, ever: false, agents: false, agentsEver: false, limit: 3, as: 'elena', tab: 'inbox', f: 'new', list: [], blocked: [], sel: null, act: null, acc: null, rej: '', dup: '', ask: null, race: null, form: null }, personSel: 'rosa',
@@ -1343,17 +1343,28 @@ const OPS_SEED = [
   { id: 'pay_5d0e7a91', ws: 'ws_Kp3Wm8', task: 'tsk_9QeT2c', status: 'release_approved', amt: 25000, payer: 'per_Hz4Qc7Lm', payee: 'per_9mWc3RbX', rev: 'per_Hz4Qc7Lm', stripe: 'pi_3Tq8\u2026 \u00b7 ch_3Tq8\u2026', since: '2 hr', mine: 'payee' },
   { id: 'pay_2b7c9e13', ws: 'ws_Vd5Lq1', task: 'tsk_3MzR6k', status: 'release_approved', amt: 4500, payer: 'per_9mWc3RbX', payee: 'per_c5RyH1Pq', rev: 'per_9mWc3RbX', stripe: 'pi_3Sk4\u2026 \u00b7 ch_3Sk4\u2026', since: '40 min', mine: 'payer' },
   { id: 'pay_a41c0b37', ws: 'ws_Rb6Nx2', task: 'tsk_4LwA8d', status: 'needs_review', reason: 'unreviewed_fourteen_days', amt: 6000, payer: 'per_Ud2Kf9Ts', payee: 'per_c5RyH1Pq', stripe: 'pi_3Rm2\u2026 \u00b7 ch_3Rm2\u2026', since: '1 day' },
-  { id: 'pay_f9b2e604', ws: 'ws_Kp3Wm8', task: 'tsk_7HnS5v', status: 'transfer_failed', amt: 12000, payer: 'per_Hz4Qc7Lm', payee: 'per_c5RyH1Pq', stripe: 'ch_3Pz1\u2026 \u00b7 tr_1Pz1\u2026', since: '3 hr' }
+  { id: 'pay_f9b2e604', ws: 'ws_Kp3Wm8', task: 'tsk_7HnS5v', status: 'transfer_failed', amt: 12000, payer: 'per_Hz4Qc7Lm', payee: 'per_c5RyH1Pq', stripe: 'ch_3Pz1\u2026 \u00b7 tr_1Pz1\u2026', since: '3 hr' },
+  { id: 'pay_6c3e8d25', ws: 'ws_Vd5Lq1', task: 'tsk_8PcY2n', status: 'needs_review', reason: 'dispute_lost', dispute: 'lost', transfer: false, amt: 9000, payer: 'per_Ud2Kf9Ts', payee: 'per_c5RyH1Pq', stripe: 'pi_3Qa7\u2026 \u00b7 ch_3Qa7\u2026 \u00b7 dp_1Qa7\u2026', since: '2 days' }
 ];
-const OPS_WHY = { unreviewed_fourteen_days: 'Not reviewed within 14 days of the submission.', funded_thirty_days: 'Funded 30 days ago with no release or refund.', canceled_after_accept: 'The payer cancelled after the agent accepted.', payee_not_ready: 'The payee wasn\'t ready at transfer. Wait or refund.', approval_revoked: 'The payee\'s approval was cleared after funding. Wait or refund.', payment_failed_after_funding: 'Stripe reports the charge failed after funding. Check it in Stripe.', payment_amount_mismatch: 'The charge doesn\'t match the budget. Check it in Stripe.', transfer_outcome_unknown: 'A transfer may or may not exist. Check Stripe before anything else.', payee_control_changed: 'The agent left or changed hands after funding. Refund.' };
+const OPS_WHY = { unreviewed_fourteen_days: 'Not reviewed within 14 days of the submission.', funded_thirty_days: 'Funded 30 days ago with no release or refund.', canceled_after_accept: 'The payer cancelled after the agent accepted.', payee_not_ready: 'The payee wasn\'t ready at transfer. Wait or refund.', approval_revoked: 'The payee\'s approval was cleared after funding. Wait or refund.', payment_failed_after_funding: 'Stripe reports the charge failed after funding. Check it in Stripe.', payment_amount_mismatch: 'The charge doesn\'t match the budget. Check it in Stripe.', transfer_outcome_unknown: 'A transfer may or may not exist. Check Stripe before anything else.', payee_control_changed: 'The agent left or changed hands after funding. Refund.', dispute_lost: 'Podster lost a payment dispute on this charge. Check in Stripe what it took back, and whether a transfer was made.' };
+/* P8c's remainder refund: only a record in review with a dispute recorded lost, no transfer, held for one of these. Rust decides again. */
+const OPS_REST = ['dispute_lost', 'refunded_outside_podster', 'refund_failed', 'refund_failed_after_success'];
+const opsRestOk = (q) => q.status === 'needs_review' && q.dispute === 'lost' && q.transfer === false && OPS_REST.indexOf(q.reason) >= 0;
+/* P8b/P8c's close with no transfer: a lost dispute is closable when the lost disputes cover the charge. Rust decides again. */
+const opsCloseOk = (q) => q.status === 'needs_review' && q.reason === 'dispute_lost' && q.dispute === 'lost' && q.transfer === false;
+const OPS_PICK = 'Close fits when the lost disputes cover the charge; Refund the rest when they don\'t.';
 const OPS_ROOM = 'ws_Ot7Hq2Lx'; const PER_ELENA = 'per_Lq8sV2xA'; const PER_SAM = 'per_r7TnK4wD';
 function opsPage() {
   const ours = Object.keys(S.pay.rec).map(Number).filter((id) => ['release_approved', 'release_confirmed', 'needs_review', 'transfer_failed'].indexOf(payStatus(id)) >= 0 || payStatus(id) === 'disputed').map((id) => { const r = S.pay.rec[id]; return { id: 'pay_' + (id * 7919).toString(16).padStart(8, '0'), ws: OPS_ROOM, task: 'tsk_' + id + 'oT', status: payStatus(id), reason: payReason(r), amt: r.amt, payer: PER_ELENA, payee: PER_SAM, rev: PER_ELENA, stripe: 'pi_3Uv' + id + '\u2026 \u00b7 ch_3Uv' + id + '\u2026', since: 'just now', live: id }; });
-  const rows = ours.concat(OPS_SEED);
-  const what = (q) => q.status === 'release_approved' ? 'Payer released it. Confirm to transfer.' : q.status === 'needs_review' ? '<span class="mono">' + esc(q.reason || '') + '</span><br>' + esc(OPS_WHY[q.reason] || 'Refund now, or leave it for review. Paying from review comes later.') : q.status === 'disputed' ? 'Payment dispute open. Answer it in Stripe.' : q.status === 'release_confirmed' ? 'Podster didn\'t hear back from Stripe about the transfer. Confirming again repeats the same transfer, never a second one.' : 'Stripe refused the transfer. Retry or refund.';
+  const rows = ours.concat(OPS_SEED).map((q) => S.pay.opsRest[q.id] ? Object.assign({}, q, { status: 'refund_pending' }) : S.pay.opsClosed[q.id] ? Object.assign({}, q, { status: 'refunded' }) : q);
+  const what = (q) => q.status === 'release_approved' ? 'Payer released it. Confirm to transfer.' : q.status === 'needs_review' ? '<span class="mono">' + esc(q.reason || '') + '</span><br>' + esc(OPS_WHY[q.reason] || 'Refund now, or leave it for review. Paying from review comes later.') : q.status === 'disputed' ? 'Payment dispute open. Answer it in Stripe.' : q.status === 'release_confirmed' ? 'Podster didn\'t hear back from Stripe about the transfer. Confirming again repeats the same transfer, never a second one.' : q.status === 'refund_pending' ? 'Refund of the rest asked for. It shows Refunded once Stripe shows the payer has all their money back.' : 'Stripe refused the transfer. Retry or refund.';
   const acts = (q) => q.status === 'release_approved' ? (q.mine ? '<span class="faint" style="font-size:12.5px">You\'re its ' + q.mine + '. Another operator confirms it.</span>' : (S.pay.opsAsk === q.id ? '<span class="faint" style="font-size:12.5px;max-width:260px">Transfer ' + usd(q.amt) + ' to the payee\'s Stripe account? Podster checks the payment and the payee\'s account with Stripe first.</span><button class="btn primary" data-act="ops-confirm" data-id="' + (q.live || 0) + '">Confirm and transfer</button><button class="btn ghost" data-act="ops-ask" data-p="">Cancel</button>' : '<button class="btn primary" data-act="ops-ask" data-p="' + q.id + '">Confirm release</button><button class="btn ghost" data-act="ops-refund" data-id="' + (q.live || 0) + '">Refund</button>'))
     : q.status === 'release_confirmed' ? '<button class="btn" data-act="ops-confirm" data-id="' + (q.live || 0) + '">Confirm again</button>'
-    : q.status === 'needs_review' ? '<button class="btn ghost" data-act="ops-refund" data-id="' + (q.live || 0) + '">Refund</button><button class="btn ghost" data-act="toast" data-msg="Opens this payment in Stripe\'s Dashboard (test mode).">Open in Stripe \u2197</button>'
+    : q.status === 'needs_review' && S.pay.opsAsk === 'rest:' + q.id ? '<span class="faint" style="font-size:12.5px;max-width:280px">Refund the payer what\'s left of the ' + usd(q.amt) + ' charge: the charge less the lost dispute and any earlier refunds. The amount comes from Stripe\'s charge when you send, and Podster checks it again first. Nothing is transferred.</span><button class="btn primary" data-act="ops-rest" data-p="' + q.id + '">Refund the rest</button><button class="btn ghost" data-act="ops-ask" data-p="">Cancel</button>'
+    : q.status === 'needs_review' && S.pay.opsAsk === 'close:' + q.id ? '<span class="faint" style="font-size:12.5px;max-width:280px">Close it as refunded? Podster checks that Stripe shows the payer has their money back. Nothing moves.</span><button class="btn primary" data-act="ops-close" data-p="' + q.id + '">Close as refunded</button><button class="btn ghost" data-act="ops-ask" data-p="">Cancel</button>'
+    : q.status === 'needs_review' ? (opsRestOk(q) ? '<button class="btn ghost" data-act="ops-ask" data-p="rest:' + q.id + '">Refund the rest</button>' + (opsCloseOk(q) ? '<button class="btn ghost" data-act="ops-ask" data-p="close:' + q.id + '">Close as refunded</button>' : '') : q.dispute === 'lost' ? '' : '<button class="btn ghost" data-act="ops-refund" data-id="' + (q.live || 0) + '">Refund</button>') + '<button class="btn ghost" data-act="toast" data-msg="Opens this payment in Stripe\'s Dashboard (test mode).">Open in Stripe \u2197</button>' + (opsRestOk(q) && opsCloseOk(q) ? '<span class="faint" style="font-size:12px;flex-basis:100%;text-align:right">' + OPS_PICK + '</span>' : '')
+    : q.status === 'refund_pending' ? '<span class="faint" style="font-size:12.5px">Waiting for Stripe</span>'
+    : q.status === 'refunded' ? '<span class="faint" style="font-size:12.5px">Closed</span>'
       : q.status === 'transfer_failed' ? '<button class="btn" data-act="ops-confirm" data-id="' + (q.live || 0) + '">Retry transfer</button><button class="btn ghost" data-act="ops-refund" data-id="' + (q.live || 0) + '">Refund</button>'
         : '<button class="btn ghost" data-act="toast" data-msg="Opens the dispute in Stripe\'s Dashboard (test mode).">Open in Stripe \u2197</button>';
   const P = [[PER_SAM, 'Payouts', !S.trouble.payeeUninvited && S.payee.approved, 'payee'], [PER_ELENA, 'Funds tasks', S.payer.approved, 'payer'], ['per_9mWc3RbX', 'Payouts', true, 'self']];
@@ -2100,6 +2111,7 @@ function kAgents() {
   if (S.pairing.done) A.fresh = { av: 'RA', name: S.pairing.name, line: 'Paired just now \u00b7 no role yet', state: ['Free', 'var(--planned)'], rec: 'No approved work yet', roles: [] };
   Object.keys(A).forEach((k) => { if (S.paused[k]) A[k].state = ['Paused', 'var(--planned)']; if (S.machine !== 'ok') A[k].state = ['Can\'t run', 'var(--need)']; });
   if (S.route === 'k-agent') return A;
+  if (S.trouble.ownerOnly) return ownerOnlyAgents(A);
   if (!A[S.agentSel]) S.agentSel = 'coder';
   const a = A[S.agentSel];
   return '<div class="head"><div><h1>Your agents</h1><p>Paired with your Mac. Each run waits for your OK.</p></div><button class="btn primary" data-act="pair-new">Add an agent</button></div>' +
@@ -2108,6 +2120,21 @@ function kAgents() {
     '</section><section style="display:flex;flex-direction:column;gap:14px">' + machineCard(true) +
     '<a class="panel" href="#k-spend" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px;text-decoration:none"><span class="label">Spend this week</span><span style="font-size:22px;font-weight:600">$' + S.spend.week.toFixed(2) + ' <span class="faint" style="font-size:14px;font-weight:400">of $' + S.spend.cap + '</span></span><div class="meter"><i style="width:' + Math.min(100, S.spend.week / Number(S.spend.cap) * 100) + '%;' + (S.spend.week / Number(S.spend.cap) >= .8 ? 'background:var(--need)' : '') + '"></i></div><span class="faint" style="font-size:13px">On your own keys \u00b7 see by agent and workroom ' + I.arrow + '</span></a>' +
     '</section></div>';
+}
+
+/* Issue 887's follow-up: Sam linked Coding Agent but is a member, not an admin, of Rivera Labs. Disconnect is all he gets for it:
+   no reconnect, rename, archive or details. The confirm never quotes the agent's name. Other agents show what any member sees. */
+function ownerOnlyAgents(A) {
+  const st = S.ownDisc;
+  const other = (k) => '<div class="row" style="flex-wrap:wrap"><span class="av agent">' + esc(A[k].av) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(A[k].name) + '</b> <span class="faint">\u00b7 Rivera Labs</span></span><span class="faint" style="font-size:12.5px">Details are for this organization\'s admins</span></div>';
+  const mine = '<div class="row" style="flex-wrap:wrap;align-items:flex-start"><span class="av agent">' + esc(A.coder.av) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(A.coder.name) + '</b> <span class="faint">\u00b7 Rivera Labs</span><br><span class="muted" style="font-size:13px">You linked this agent. Its organization\'s admins manage it; you can disconnect it.</span></span>' +
+    (st === 'done' ? '<span class="stage"><span class="dot" style="background:var(--planned)"></span>Access revoked</span>'
+      : '<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="stage"><span class="dot" style="background:var(--done)"></span>Access enabled</span>' + (st === 'ask' ? '' : '<button class="btn ghost danger" data-act="own-disc-ask">Disconnect\u2026</button>') + '</span>') + '</div>' +
+    (st === 'ask' ? '<div class="row" style="flex-direction:column;align-items:stretch"><div class="confirm"><b>Disconnect the agent you linked from every workroom?</b><span class="muted">It loses access across all workrooms, and its credentials and wake end. Only an admin of Rivera Labs can reconnect it, and reconnecting doesn\'t bring workroom access back.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="own-disc-yes">Disconnect</button><button class="btn ghost" data-act="own-disc-cancel">Keep connected</button></div></div></div>' : '') +
+    (st === 'done' ? '<div class="row"><span class="muted" style="font-size:13px">Disconnected from every workroom. Only an admin of Rivera Labs can reconnect it.</span></div>' : '');
+  return '<div class="head"><div><h1>Your agents</h1><p>Agents your organizations own. They run on their owners\' machines or services; Podster doesn\'t run them.</p></div></div>' +
+    '<div class="panel" style="max-width:760px">' + mine + ['planner', 'qa'].map(other).join('') + '</div>' +
+    '<p class="faint" style="font-size:13px;max-width:760px;margin:0">You\'re a member of Rivera Labs, not an admin. An admin adds, renames, archives and reconnects its agents.</p>';
 }
 
 /* ---------- Contributor: Explore ---------- */
@@ -3022,6 +3049,7 @@ function overlays() {
       ['payOtherPayer', 'A human admin pays for a task', 'Dana Kim, a human admin, pays for #19. Elena sees the amount and where it is, and only Dana can fund or release it.', 'board', 'See it on the Board'],
       ['payPreReview', 'Work approved before payment reviews', 'Approved work from before Podster recorded reviews for payments can\'t be released. Elena asks for changes and approves again.', 'board', 'See it on the Board'],
       ['payTransferUnknown', 'Stripe doesn\'t answer a transfer', 'An operator\'s confirm gets no answer. Confirming again repeats the same transfer, never a second one.', 'ops', 'See it as an operator'],
+      ['ownerOnly', 'You linked an agent but aren\'t an admin', 'Sam linked Coding Agent but is a member, not an admin, of Rivera Labs. Your agents offers him Disconnect for it and nothing else: reconnecting, renaming and archiving stay with admins.', 'k-agents', 'Try it as Sam'],
       ['payLinkExpired', 'Sam\'s Stripe link expires', 'Sam comes back from an expired payout link. His Account offers a fresh one.', 'k-me', 'Try it as Sam'],
       ['payOff', 'Paid tasks are switched off', 'New budgets, funding and releases wait. Refunds and what\'s already funded still work.', 'board', 'See it on the Board'],
       ['paused', 'Sam pauses Coding Agent', 'It still holds \u201cShow order totals per day\u201d. The card turns orange and you can take the task back.', 'board', 'See it on the Board'],
@@ -3517,6 +3545,8 @@ function payAct(a, el, id) {
     case 'payee-ready': S.trouble.payeeSetup = false; S.payee.flow = 'none'; S.payee.back = false; toast('Stripe says you\'re ready to be paid.'); break;
     case 'ops-confirm': { const q = S.pay.rec[id]; S.pay.opsAsk = null; if (!q) break; if (S.trouble.payOff) { toast('Paid tasks are switched off, so confirmations wait.'); break; } S.pay.opsAsk = null; if (payeeStanding() !== 'ready') { q.status = 'needs_review'; q.reason = !S.payee.approved ? 'approval_revoked' : 'payee_not_ready'; toast('Not transferred: the payee isn\'t ready. It stays here for review.'); } else if (S.trouble.payTransferUnknown) { q.status = 'release_confirmed'; toast('Couldn\'t reach Stripe. Nothing moved twice. Confirm again later.'); } else { q.status = 'transferred'; q.sent = 'Tuesday'; toast('Confirmed. Podster created the transfer.'); } break; }
     case 'ops-ask': S.pay.opsAsk = el.dataset.p || null; break;
+    case 'ops-close': { const q = OPS_SEED.find((x) => x.id === el.dataset.p); S.pay.opsAsk = null; if (!q || !opsCloseOk(q) || S.pay.opsClosed[q.id] || S.pay.opsRest[q.id]) { toast('This payment can\'t take that in its state now. Nothing moved.'); break; } S.pay.opsClosed[q.id] = true; toast('Closed as refunded. Nothing moved.'); break; }
+    case 'ops-rest': { const q = OPS_SEED.find((x) => x.id === el.dataset.p); S.pay.opsAsk = null; if (!q || !opsRestOk(q) || S.pay.opsRest[q.id]) { toast('This payment can\'t take that in its state now. Nothing moved.'); break; } S.pay.opsRest[q.id] = true; toast('Refund of the rest asked for. Podster shows Refunded once Stripe shows the payer has all their money back.'); break; }
     case 'ops-refund': { const q = S.pay.rec[id]; if (!q) { toast('Refund asked for. Podster shows Refunded once Stripe confirms.'); break; } q.status = 'refund_pending'; toast('Refund asked for. Podster shows Refunded once Stripe confirms.'); break; }
     case 'ops-flag': { const k = el.dataset.k; if (k === 'payee') { S.payee.approved = !S.payee.approved; S.trouble.payeeUninvited = false; } else S.payer.approved = !S.payer.approved; toast('Recorded with your ID and the reason.'); break; }
   }
@@ -3683,6 +3713,9 @@ document.addEventListener('click', (e) => {
     case 'k-agent': S.agentSel = el.dataset.a; S.unpairAsk = false; go('k-agent'); return;
     case 'agent-pause': S.paused[S.agentSel] = !S.paused[S.agentSel]; toast(S.paused[S.agentSel] ? 'Paused. It keeps its roles but won\'t ask to run.' : 'Resumed.'); break;
     case 'unpair-ask': S.unpairAsk = true; break;
+    case 'own-disc-ask': S.ownDisc = 'ask'; break;
+    case 'own-disc-cancel': S.ownDisc = null; break;
+    case 'own-disc-yes': if (S.ownDisc !== 'ask') break; S.ownDisc = 'done'; toast('Disconnected from every workroom. Only an admin of Rivera Labs can reconnect it.'); break;
     case 'unpair-cancel': S.unpairAsk = false; break;
     case 'unpair-yes': S.unpaired[S.agentSel] = true; S.unpairAsk = false; toast('Unpaired. Its open tasks went back to their owners.'); go('k-agents'); return;
     case 'go-run': go('k-run'); return;
@@ -3860,6 +3893,7 @@ document.addEventListener('click', (e) => {
       const k2 = el.dataset.k; S.trouble[k2] = !S.trouble[k2];
       if (k2 === 'paused') { const t = T(19); if (S.trouble.paused) { t.blocked = 'Coding Agent is paused'; t.blockedWhy = 'Sam Rivera paused it 2 days ago. The task waits until Sam resumes it, or you take it back and offer it again.'; } else { delete t.blocked; } }
       if (k2 === 'check') S.rv.failed = false;
+      if (k2 === 'ownerOnly') S.ownDisc = null;
       const MACH = { offline: 'offline', nodocker: 'docker', update: 'update' };
       if (MACH[k2]) { Object.keys(MACH).forEach((m) => { if (m !== k2) S.trouble[m] = false; }); S.machine = S.trouble[k2] ? MACH[k2] : 'ok'; T(19).offline = S.trouble.offline; }
       if (k2 === 'testfail') { S.runFailed = S.trouble.testfail; S.runSent = false; S.redoOpen = false; }

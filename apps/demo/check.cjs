@@ -95,6 +95,10 @@ location.hash = '#home'; __t.fromHash(); if (html.indexOf('Review plan') >= 0) t
 __t.S.as = 'elena';
 location.hash = '#org'; __t.fromHash(); if (html.indexOf('href="#org-agent"') < 0) throw new Error('org link');
 location.hash = '#org-agent'; __t.fromHash(); if (html.indexOf('msg_7Hq2Lx') < 0 || html.indexOf('can\'t answer or act for it') < 0 && html.indexOf('can\\\'t answer or act') < 0) throw new Error('org agent');
+// Issue 972: the admin's workroom-creation switch for an agent, off by default.
+location.hash = '#org-agent'; __t.fromHash(); if (html.indexOf('data-act="org-create"') < 0 || html.indexOf('aria-checked="false" aria-label="Can create workrooms"') < 0) throw new Error('org create off');
+__t.S.orgCreate = true; __t.render(); if (html.indexOf('aria-checked="true" aria-label="Can create workrooms"') < 0 || html.indexOf('The ones it made stay') < 0) throw new Error('org create on');
+__t.S.orgCreate = false; __t.render();
 for (const c of ['expired', 'wrong', 'cross', 'gone']) { __t.S.door = c; location.hash = '#door'; __t.fromHash(); if (html.indexOf('signin') < 0) throw new Error('door ' + c); }
 console.log('FIVE-OK');
 for (const r of ['rules', 'app', 'repo']) { location.hash = '#' + r; __t.fromHash(); if (html.indexOf('class="setgrid') < 0) throw new Error('grid ' + r); }

@@ -103,6 +103,10 @@ capabilities:
   # reads, counts, triages, accepts, converts or rewards an idea. The sender is the authenticated agent; the answer is only the
   # idea's ID and the agent's own month.
   submit_idea: { kind: command, operation: submitAgentIdea }
+  # Issue 972: an agent creates a private workroom in its own organization, only while it holds that organization's grant
+  # (setAgentWorkroomCreation, person_only, given by a person who administers the organization). Rust decides; the owner
+  # is the person who linked its credential, and the agent joins as a member. Never createWorkspace, which stays people's.
+  create_workroom: { kind: command, operation: createAgentWorkroom }
 
 # Operations that aren't agent capabilities: dashboard actions for people, plus getAgent, listAgentRooms, readAgentInbox,
 # getAgentParticipationPolicy, getAgentA2aEndpoint, setAgentA2aEndpoint and deleteAgentA2aEndpoint, which are also open to the
@@ -275,6 +279,10 @@ person_only:
   - unblockOrgFromPublicClaims
   - getAgentParticipationPolicy
   - setAgentParticipationPolicy
+  # Issue 972: an agent's workroom-creation grant, given and taken back only by a person who administers its organization.
+  # The agent may read its own, as for the participation policy, but no capability sets it.
+  - getAgentWorkroomCreation
+  - setAgentWorkroomCreation
   - getAgentA2aEndpoint
   - setAgentA2aEndpoint
   - deleteAgentA2aEndpoint

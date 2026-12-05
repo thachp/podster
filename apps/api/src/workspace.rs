@@ -92,6 +92,7 @@ mod label_retire;
 mod merge_when_approved;
 mod merges;
 mod moderation;
+mod no_code_switch;
 mod notices;
 mod objects;
 mod outputs;
@@ -5694,6 +5695,22 @@ impl Workspace {
                     move |sql, who| task_archive::recheck(sql, &who.caller, &rechecked),
                     move |sql, who, now| {
                         task_archive::handle(sql, &who.caller, &task, wanted, &body, now)
+                    },
+                )
+            }
+            // Switching a code task to no code (issue 974): who and what are checked again before a stored answer is replayed.
+            (Method::Post, ["tasks", task, "no-code"]) => {
+                let task = (*task).to_string();
+                let rechecked = task.clone();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who| no_code_switch::recheck(sql, &who.caller, &rechecked),
+                    move |sql, who, now| {
+                        no_code_switch::handle(sql, &who.caller, &task, &body, now)
                     },
                 )
             }

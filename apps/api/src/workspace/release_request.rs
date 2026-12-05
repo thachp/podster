@@ -192,8 +192,6 @@ fn denied(denial: ReleaseDenial) -> ApiError {
     }
 }
 
-/// A refusal of core's, as the API answers it. A stale request's answer names the candidate's commit, so the asker can
-/// ask again for it (issue 835): a commit, never a branch name.
 /// A refusal from core's decision, as a request answers it. `release_candidate_stale` says the candidate and why the
 /// commit isn't it, from the room's rows (`release_moves::stale`, issue 951).
 fn refused(

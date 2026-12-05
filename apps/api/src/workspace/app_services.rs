@@ -555,19 +555,35 @@ impl Workspace {
         }
         // Step 4: the facts again, and the create's time, in one transaction, then the create.
         let (store, id, owned, now) = (sql.clone(), service_id.to_owned(), name.clone(), now_ms());
+        #[cfg(feature = "failpoints")]
+        self.test_after_reserve(service_id)?;
         let still = in_txn(&self.state, move || {
             let (facts, held) = facts(&store, &id, environment, switched_on, configured)?;
             if make_step(&facts) != MakeStep::Reserve || held.as_deref() != Some(owned.as_str()) {
-                return Ok(make_step(&facts));
+                // Whether a create under this name was ever sent, or the database made: only then is the place still owed.
+                let sent = !rows(
+                    &store,
+                    "SELECT 1 AS s FROM app_service_resource WHERE resource_name = ? AND (create_sent_at IS NOT NULL OR state = 'made')",
+                    vec![owned.as_str().into()],
+                )?
+                .is_empty();
+                return Ok((make_step(&facts), sent));
             }
             exec(
                 &store,
                 "UPDATE app_service_resource SET create_sent_at = ?1, updated_at = ?1 WHERE service_id = ?2 AND environment = ?3 AND state = 'creating' AND create_sent_at IS NULL",
                 vec![now.into(), id.as_str().into(), environment_name(environment).into()],
             )?;
-            Ok(MakeStep::Reserve)
+            Ok((MakeStep::Reserve, true))
         })?;
+        let (still, sent) = still;
         if still != MakeStep::Reserve {
+            // Held between the ledger and the create (disconnected, the room closed, Ship off, or the record failed by
+            // another step): nothing was sent under this name, so the place goes back at once rather than counting until
+            // a later slice settles it. A later step reserves again under the same name.
+            if !sent {
+                self.release_service_place(&ledger, &room, &name).await;
+            }
             let code = match still {
                 MakeStep::Hold(hold) => hold.code(),
                 MakeStep::Done => "made",
@@ -589,13 +605,7 @@ impl Workspace {
                 )?;
                 // Nothing was made, so the ledger's place goes back. A release that never arrives leaves it counting,
                 // which fails closed.
-                let _ = crate::principal::service_ledger::call(
-                    &self.env,
-                    &ledger,
-                    crate::principal::service_ledger::RELEASE,
-                    &json!({ "resource_name": name }),
-                )
-                .await;
+                self.release_service_place(&ledger, &room, &name).await;
                 ResourceFailure::CreateFailed.code()
             }
             CreateAnswer::Unknown => {
@@ -695,6 +705,40 @@ impl Workspace {
                 ],
             )
         })
+    }
+
+    /// Gives the ledger's place for `name` back, as the room that holds it. A release that never arrives leaves it
+    /// counting, which fails closed.
+    async fn release_service_place(&self, ledger: &str, room: &str, name: &str) {
+        let _ = crate::principal::service_ledger::call(
+            &self.env,
+            ledger,
+            crate::principal::service_ledger::RELEASE,
+            &json!({ "resource_name": name, "workspace_id": room }),
+        )
+        .await;
+    }
+
+    /// Test builds only: a room a test gave `test_service_disconnect_after_reserve` has the service disconnected just
+    /// after the ledger took its place and before the create's transaction, as a person's disconnect landing between
+    /// the two would.
+    #[cfg(feature = "failpoints")]
+    fn test_after_reserve(&self, service_id: &str) -> R<()> {
+        let sql = self.state.storage().sql();
+        if rows(
+            &sql,
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_service_disconnect_after_reserve'",
+            vec![],
+        )?
+        .is_empty()
+        {
+            return Ok(());
+        }
+        exec(
+            &sql,
+            "UPDATE app_service SET state = 'disconnected' WHERE id = ?",
+            vec![service_id.into()],
+        )
     }
 
     /// Test builds only: one step of making a database, `{ "binding", "environment" }`, by the room's own service of

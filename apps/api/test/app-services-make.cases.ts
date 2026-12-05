@@ -188,6 +188,32 @@ export function appServicesMakeCases() {
       expect((await storeState()).calls.filter((c) => c.op === "create")).toHaveLength(2);
     });
 
+    it("gives the ledger its place back at once when the service is disconnected after the ledger took it, before any create", async () => {
+      const r = await room();
+      await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_service_disconnect_after_reserve (x INTEGER)"));
+      expect(await make(r, "preview")).toEqual({ code: "service_disconnected" });
+      expect((await storeState()).calls).toEqual([]);
+      expect((await resources(r)).map((row) => [row.state, row.create_sent_at])).toEqual([["creating", null]]);
+      expect(await held(r)).toEqual([]);
+      // Reconnected, the same name is reserved again and made.
+      await inRoom(r.id, (sql) => sql.exec("DROP TABLE test_service_disconnect_after_reserve"));
+      expect((await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-services/ORDERS/reconnect`, { expected_version: 1 }))).status).toBe(200);
+      expect(await make(r, "preview")).toEqual({ code: "made" });
+      const [row] = await resources(r);
+      expect((await held(r)).map((h) => h.resource_name)).toEqual([row.resource_name]);
+    });
+
+    it("gives a place back only to the room that holds it", async () => {
+      const r = await room();
+      expect(await make(r, "preview")).toEqual({ code: "made" });
+      const [row] = await resources(r);
+      const release = (workspace_id: string) => principal(r.ledger).fetch("https://principal/internal/service-ledger-release", { method: "POST", body: JSON.stringify({ resource_name: row.resource_name, workspace_id }) }).then((res: Response) => res.json() as Promise<any>);
+      expect(await release("ws_another_room")).toEqual({ released: false });
+      expect(await held(r)).toHaveLength(1);
+      expect(await release(r.id)).toEqual({ released: true });
+      expect(await held(r)).toEqual([]);
+    });
+
     it("makes nothing for a disconnected service, with Ship off, or in an archived room", async () => {
       const r = await room();
       expect((await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-services/ORDERS/disconnect`, { expected_version: 1 }))).status).toBe(200);

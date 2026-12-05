@@ -5,7 +5,8 @@
 //! owner's spend ceiling of 25 USD a month committed (`podster_core::app_services::ledger_allows`).
 //!
 //! - **A reservation per database name.** Asking again for a name already held is taken again without counting twice.
-//! - **Released** only when D1 said in so many words that it made nothing. A create whose answer was lost keeps its place
+//! - **Released** only by the room that holds it, and only when no create was sent or D1 said in so many words that it
+//!   made nothing. A create whose answer was lost keeps its place
 //!   until a later slice settles it; a release that never arrives leaves it counting, which fails closed.
 //! - **Database names and room IDs only,** never a binding name or a D1 ID.
 use super::*;
@@ -63,16 +64,24 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     Ok(json!({ "reserved": true }))
 }
 
-/// Gives a database's place back. Releasing twice is releasing once.
+/// Gives a database's place back, only to the room that holds it: another room naming it releases nothing. Releasing
+/// twice is releasing once. Answers whether a place was given back.
 pub(super) fn release(sql: &SqlStorage, body: &Value) -> R<Value> {
     exec(sql, SCHEMA, vec![])?;
     let name = field(body, "resource_name")?;
+    let room = field(body, "workspace_id")?;
+    let held = !rows(
+        sql,
+        "SELECT 1 AS h FROM service_ledger WHERE resource_name = ? AND workspace_id = ?",
+        vec![name.into(), room.into()],
+    )?
+    .is_empty();
     exec(
         sql,
-        "DELETE FROM service_ledger WHERE resource_name = ?",
-        vec![name.into()],
+        "DELETE FROM service_ledger WHERE resource_name = ? AND workspace_id = ?",
+        vec![name.into(), room.into()],
     )?;
-    Ok(json!({ "released": true }))
+    Ok(json!({ "released": held }))
 }
 
 /// Calls the ledger named `name`: [`LEDGER`], or in test builds a room's own.

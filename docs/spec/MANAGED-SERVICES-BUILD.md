@@ -16,7 +16,7 @@ Each slice is its own PR, behind `APP_SERVICES` (exactly `true`; unset everywher
 | --- | --- | --- | --- |
 | 1 | **State, policy, contracts, provisioning behind the switch** (this PR) | Routes to read, add, disconnect and reconnect; `crates/policy` and `crates/core` rules; room step 101; the deployment's ledger with the ceiling; one step of making a database, reached only from a test build, against a fake Cloudflare | Nothing outside the repository |
 | 2 | **Bind at upload and promote** | Call the make step from the preview upload (preview database) and from the approved release's upload write check (production database); write `d1` bindings from the room's rows; record `release_services`; `services_version` on `Release` and `approveRelease`, and `release_services_changed`; rule 3(b) widened exactly; the rollback rule | Slice 1; F-4 and spike S |
-| 3 | **Delete and lifecycle** | `deleteAppService` (typed binding name, refused `service_still_bound`), the operator's delete, the confirmed delete job (two not-found reads ten minutes apart), label retirement, room deletion owing deletion, the orphan reconcile for `podster-svc-` names, the ledger's place given back on a confirmed delete | Slice 2; D1's undelete window re-read (item 7 of the design's checklist) |
+| 3 | **Delete and lifecycle** | `deleteAppService` (typed binding name, refused `service_still_bound`), the operator's delete, the confirmed delete job (two not-found reads ten minutes apart), label retirement, room deletion owing deletion, the orphan reconcile for `podster-svc-` names, the ledger's place given back on a confirmed delete. **Before deleting anything, the job settles every record still `creating` whose create was sent, by a whole list read by its name (found: recorded made, then deleted as any), and gives the ledger back the place of every record whose create was never sent** | Slice 2; D1's undelete window re-read (item 7 of the design's checklist) |
 | 4 | **Storage cap and web** | The content Worker's `app_storage_full` from the reconcile's size read (deployed only by the owner through `scripts/deploy-content`); Ship · Infrastructure in `apps/web` per the demo, within the design's section 9 corrections; `list_app_services` for agents | Slice 3; spike S's size read |
 | 5 | **Security review and staging run** | An independent review of credential reach, rule 3(b), the preview split, the delete job and the caps; then the owner switches `APP_SERVICES` on for staging and SVC-01 to SVC-10 run there | The owner |
 
@@ -35,7 +35,7 @@ Slice 2 adds `release_services` (binding, kind and resource ID per release, neve
 
 ### Deployment state
 
-One `Principal` object named `app_services_ledger` holds a row per reserved database name with its room's ID. It answers `reserve` (refused at 200 databases or at the ceiling, in one transaction, so two rooms can't both take the last place) and `release` (only after D1 said in so many words that it made nothing; slice 3 adds release after a confirmed delete).
+One `Principal` object named `app_services_ledger` holds a row per reserved database name with its room's ID. It answers `reserve` (refused at 200 databases or at the ceiling, in one transaction, so two rooms can't both take the last place) and `release`, which only the room holding the place can make: when no create was sent under the name (the step was held between the ledger and the create), or after D1 said in so many words that it made nothing. Slice 3 adds release after a confirmed delete.
 
 ### Routes (slice 1)
 
@@ -80,6 +80,7 @@ Slice 1 builds the make step and its tests against D1's stand-in. Production cod
 
 - **Disconnect** (slice 1): the service leaves the next release; its databases and data stay, still counted toward the 3 and held in the ledger. Reconnect binds them again.
 - **Delete** (slice 3): a separate command with the binding name typed. It's refused `service_still_bound` while any live, kept, in-flight or preview script binds it. Then the delete job deletes by ID, never trusts the answer, and records gone only after two not-found reads at least ten minutes apart, then gives the ledger its place back. The owner's 2026-11-17 wording is used only once D1's undelete window is re-confirmed.
+- **Settle first** (slice 3): before the deletion job deletes anything, it settles every record still `creating` whose create was sent, by a whole list read by its name, so a database whose answer was lost is found and deleted, and it gives back the ledger's place of every record whose create was never sent.
 - **Room deletion** (slice 3): owes every service database's deletion at once. Slice 1 already keeps `app_service_resource` through the room's erasure so a billed database is never forgotten.
 
 ## 7. Failure states

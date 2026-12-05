@@ -170,6 +170,17 @@ Built and reviewed against the [lifecycle checklist](../security/lifecycle-check
 | **G7 web** | `apps/web` screens following G0 | G6, G0 |
 | **G8 staging acceptance** | Below, against staging; report under `docs/` | G7 |
 
+**What G4 must do** (from the review of PRs 1001, 1009 and 1010, 2026-12-05). G1 to G3 hold the rules; G4 is where they run, and these are its requirements, not choices:
+
+- **Room deletion takes the Demo down in the delete's own transaction**, beside the app and its preview (`takedown::unpublish_for`, decision 276): every Demo revision's and the main Demo's serve entry cleared, scripts owed their deletion, labels retired (never reused), and the custom Demo hostname removed by the existing order, before the 7-day erasure. The erasure keeps `demo_revision` and `demo_config` for exactly this reason, so the job can still find what it owes. Archive and an operator's suspension or takedown cover Demo hosts by decision 204's triggers.
+- **The compare is read once, without pagination**, and judged by `podster_core::demo::check_compare` with GitHub's `files`, its count of changed files and `ahead_by`. 300 or more files, fewer listed than changed, or an empty list on a compare that isn't identical are `demo_compare_too_large`; a stitched-together paged list is never judged.
+- **A default-branch revision is checked against the default branch:** GitHub's compare of the branch's head with the named commit (`default...commit`) must be `identical` or `behind` (`podster_core::demo::check_default_branch_commit`), or the revision fails `demo_not_on_default_branch` before anything is fetched or uploaded. A default-branch revision may be made current without review, so an unmerged commit must never be one.
+- **Commits are 40-character SHA-1s** (`check_publish`), as the room's column check and the contract's pattern hold.
+- **Approval happens in `verify_task`'s transaction**, through `approved_by_verify` with the task's own ID, so a draft of another task at the same commit is never approved by this review.
+- **Agent tools are listed only once the API says it answers Design's routes**, as `deploy_release` is, and every Demo route answers `not_found` while `DESIGN_DEMOS` isn't exactly `true` or the Demo namespace binding is missing.
+- **`check.mjs` ties `demo_revision.state`'s column check to `RevisionState::ALL`**, as release states are tied.
+- **Logs and events carry IDs and fixed codes only**: never a host, label, path, file name or commit message.
+
 **Acceptance checks** (from the issue, none run):
 
 | ID | Scenario | Required result |

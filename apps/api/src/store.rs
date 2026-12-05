@@ -1828,6 +1828,68 @@ CREATE TABLE IF NOT EXISTS submission_work_log (task_id TEXT NOT NULL,
   CHECK ((state IN ('shared', 'withdrawn', 'removed')) = (shared_at IS NOT NULL)),
   PRIMARY KEY (task_id, submission_no),
   FOREIGN KEY (task_id, submission_no) REFERENCES submission (task_id, submission_no)) WITHOUT ROWID;
+",
+// Step 110 (issue 979, slice G2 of docs/spec/DESIGN-DEMO.md section 9.1; the architect's decisions accepted by ruling 71 and
+// the owner's answers by ruling 72): Design and the Demo site. `design_setting` is the room's Design switch, off with no
+// row, as every room is before this step; `demo_config` the Demo's access (`room`, the gate, or `public`, its own explicit
+// command), its main label, the current revision, the access epoch and who set it; `demo_revision` one immutable record
+// for each published revision: its commit, the `mockup` tree's SHA and build ID once read and built, its own label, who
+// asked, and for a draft the task and submission it came from, its state (`podster_core::demo`, slice G3) and a failed
+// one's fixed code, and when it was served, approved, expires (drafts, 30 days on unless approved) and was retired, by
+// whom (none: it expired); `demo_grant` one row a Demo grant names; `task_design_ref` the approved revisions a task names
+// as its design reference. IDs, commits, labels, codes and times only: never a path, a file name or a host. Nothing writes
+// them until slice G4, behind `DESIGN_DEMOS`. The erasure empties the switch, the grants and the references; the Demo's
+// configuration and its revisions, which name scripts and labels the takedown still needs, are kept with the release and
+// serve records. New tables, so the step runs again safely; forward-only.
+"
+CREATE TABLE IF NOT EXISTS design_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+CREATE TABLE IF NOT EXISTS demo_revision (id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'drv_' AND substr(id, 5) NOT GLOB '*[^0-9a-f]*'),
+  commit_sha TEXT NOT NULL CHECK (length(commit_sha) = 40 AND commit_sha NOT GLOB '*[^0-9a-f]*'),
+  mockup_tree_sha TEXT CHECK (mockup_tree_sha IS NULL OR (length(mockup_tree_sha) = 40 AND mockup_tree_sha NOT GLOB '*[^0-9a-f]*')),
+  build_id TEXT CHECK (build_id IS NULL OR (length(build_id) = 36 AND substr(build_id, 1, 4) = 'bld_' AND substr(build_id, 5) NOT GLOB '*[^0-9a-f]*')),
+  label TEXT NOT NULL UNIQUE CHECK (length(label) BETWEEN 1 AND 26 AND label NOT GLOB '*[^a-z0-9]*'),
+  task_id TEXT CHECK (task_id IS NULL OR length(task_id) BETWEEN 1 AND 128),
+  submission_no INTEGER CHECK (submission_no IS NULL OR (typeof(submission_no) = 'integer' AND submission_no >= 1)),
+  source TEXT NOT NULL CHECK (source IN ('draft', 'default_branch')),
+  state TEXT NOT NULL CHECK (state IN ('requested', 'uploading', 'served', 'approved', 'failed', 'retired')),
+  requested_by TEXT NOT NULL CHECK (length(requested_by) BETWEEN 1 AND 128),
+  requested_at INTEGER NOT NULL CHECK (typeof(requested_at) = 'integer'),
+  served_at INTEGER CHECK (served_at IS NULL OR typeof(served_at) = 'integer'),
+  approved_at INTEGER CHECK (approved_at IS NULL OR typeof(approved_at) = 'integer'),
+  failure_code TEXT CHECK (failure_code IS NULL OR (length(failure_code) BETWEEN 1 AND 64 AND failure_code NOT GLOB '*[^a-z_]*')),
+  expires_at INTEGER CHECK (expires_at IS NULL OR typeof(expires_at) = 'integer'),
+  retired_at INTEGER CHECK (retired_at IS NULL OR typeof(retired_at) = 'integer'),
+  retired_by TEXT CHECK (retired_by IS NULL OR length(retired_by) BETWEEN 1 AND 128),
+  CHECK ((source = 'draft') = (task_id IS NOT NULL)),
+  CHECK (source = 'draft' OR (submission_no IS NULL AND expires_at IS NULL AND approved_at IS NULL)),
+  CHECK ((state = 'failed') = (failure_code IS NOT NULL)),
+  CHECK ((state = 'retired') = (retired_at IS NOT NULL)),
+  CHECK (retired_by IS NULL OR retired_at IS NOT NULL),
+  CHECK (state <> 'approved' OR approved_at IS NOT NULL),
+  CHECK (state NOT IN ('served', 'approved') OR (served_at IS NOT NULL AND build_id IS NOT NULL AND mockup_tree_sha IS NOT NULL))) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS demo_revision_task ON demo_revision (task_id) WHERE task_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS demo_revision_requested ON demo_revision (requested_at);
+CREATE TABLE IF NOT EXISTS demo_config (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  access TEXT NOT NULL DEFAULT 'room' CHECK (access IN ('room', 'public')),
+  main_label TEXT UNIQUE CHECK (main_label IS NULL OR (length(main_label) BETWEEN 1 AND 26 AND main_label NOT GLOB '*[^a-z0-9]*')),
+  current_revision_id TEXT REFERENCES demo_revision (id),
+  access_epoch INTEGER NOT NULL DEFAULT 0 CHECK (typeof(access_epoch) = 'integer' AND access_epoch >= 0),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  set_by TEXT NOT NULL CHECK (length(set_by) BETWEEN 1 AND 128),
+  set_at INTEGER NOT NULL CHECK (typeof(set_at) = 'integer'),
+  CHECK (current_revision_id IS NULL OR main_label IS NOT NULL));
+CREATE TABLE IF NOT EXISTS demo_grant (principal_id TEXT PRIMARY KEY CHECK (length(principal_id) BETWEEN 1 AND 128),
+  granted_by TEXT NOT NULL CHECK (length(granted_by) BETWEEN 1 AND 128),
+  granted_at INTEGER NOT NULL CHECK (typeof(granted_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS task_design_ref (task_id TEXT NOT NULL CHECK (length(task_id) BETWEEN 1 AND 128),
+  revision_id TEXT NOT NULL REFERENCES demo_revision (id),
+  linked_by TEXT NOT NULL CHECK (length(linked_by) BETWEEN 1 AND 128),
+  linked_at INTEGER NOT NULL CHECK (typeof(linked_at) = 'integer'),
+  PRIMARY KEY (task_id, revision_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS task_design_ref_revision ON task_design_ref (revision_id);
 "];
 
 /// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,

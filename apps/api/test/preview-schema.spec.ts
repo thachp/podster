@@ -333,7 +333,7 @@ describe("room schema step 64: a preview label is a row of app_label (M8 step 5)
 });
 
 describe("D1 0010_app_label_kind.sql (M8 step 5)", () => {
-  it("records a label's kind beside the index, with no row for a label indexed before it, and only two kinds", async () => {
+  it("records a label's kind beside the index, with no row for a label indexed before it, and only its kinds", async () => {
     await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES ('pskindold', 'ws_ps', 1)").run();
     expect((await BINDINGS.DB.prepare("SELECT kind FROM app_label_kind WHERE label = 'pskindold'").all()).results).toEqual([]);
     await BINDINGS.DB.prepare("INSERT INTO app_label_kind (label, kind) VALUES ('pskindnew', 'preview')").run();

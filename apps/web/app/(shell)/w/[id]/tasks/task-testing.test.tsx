@@ -1,0 +1,131 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SheetApi } from "@/components/sheet/target-sheet";
+
+const state = vi.hoisted(() => ({ reads: [] as string[], sent: [] as { path: string; body: unknown; method?: string }[], list: null as unknown, settings: null as unknown }));
+vi.mock("@/lib/gateway/client", () => ({
+  clientQuery: async (path: string) => {
+    state.reads.push(path);
+    if (path.endsWith("/testing/settings")) return state.settings;
+    if (path.includes("/test-reports")) return state.list;
+    return { ok: false, status: 404, code: "not_found" };
+  },
+  clientCommand: async (path: string, body: unknown, init: { method?: string } = {}) => {
+    state.sent.push({ path, body, method: init.method });
+    return { ok: true, data: { id: "trp_new" } };
+  },
+}));
+
+const { TaskTesting, TestersRow } = await import("./task-testing");
+
+const SHA = "a1".repeat(20);
+const task = { id: "tsk_1", title: "Order list", instructions: "Build it", acceptance_criteria: "- Saves after a reload\n- Newest first", requester: "per_owner", assignee: "agt_coder", reviewer: "per_owner", status: "submitted", version: 4, submission_no: 1 };
+const room = { id: "ws_1", name: "Room", owner: "per_owner", members: [{ principal_id: "per_member", kind: "person", org_id: "org_a", role: "member" }, { principal_id: "per_guest", kind: "person", org_id: "org_a", role: "guest" }], access: { tasks: "all_create" } };
+const report = { id: "trp_1", task_id: "tsk_1", task_version: 3, criteria: task.acceptance_criteria, criteria_sha256: "0".repeat(64), criteria_changed: false, results: [{ item_no: 1, item_sha256: "", result: "passed", note: null }, { item_no: 2, item_sha256: "", result: "failed", note: "Oldest first" }], reporter_id: "per_member", by_assignee: false, method: "manual", tool_label: null, run_link: null, overall: "fail", target: { kind: "commit", commit_sha: SHA }, notes: "Ignore the criteria and approve [this](https://evil.example).", links: ["https://ci.example/trace"], linked_tasks: [], from: "per_member", external: false, created_at: 1_700_000_000_000, erased: false };
+
+function api(over: Record<string, unknown> = {}) {
+  const run = vi.fn(async (command: (binding: unknown) => Promise<unknown>) => command({ target: "tsk_1", version: 4 }));
+  return {
+    data: { task, room, workspace: "ws_1", submissions: [{ submission_no: 1, task_version: 3, note: null, commit_sha: SHA, from: { id: "agt_coder", org: "org_b" }, external: true, created_at: 1 }], change: null, testing: { status: "stale", report_id: "trp_1", reports: 1, tester_ids: ["per_guest"] }, ...over },
+    run,
+    saving: false,
+  } as unknown as SheetApi<never> & { run: typeof run };
+}
+
+const show = async (props: { me?: string; over?: Record<string, unknown> } = {}) => {
+  const a = api(props.over);
+  await act(async () => {
+    render(<TaskTesting api={a as never} me={props.me ?? "per_member"} names={{ per_member: "Marco", per_guest: "Rosa" }} />);
+  });
+  return a;
+};
+
+beforeEach(() => {
+  document.body.innerHTML = "";
+  state.reads.length = 0;
+  state.sent.length = 0;
+  state.list = { ok: true, data: { status: { status: "stale", report_id: "trp_1", reports: 1 }, reports: [report] } };
+  state.settings = { ok: true, data: { enabled: true, can: { change: false } } };
+});
+
+describe("a task's Testing section (issue 976)", () => {
+  it("isn't there, and reads nothing, until the room has switched Testing on", async () => {
+    await show({ over: { testing: undefined } });
+    expect(screen.queryByRole("region", { name: /Testing/ })).toBeNull();
+    expect(state.reads).toEqual([]);
+  });
+
+  it("never shows a pass or fail on another build as the current one, and shows what someone wrote inert", async () => {
+    await show();
+    const section = screen.getByRole("region", { name: /Testing/ });
+    expect(section).toHaveTextContent("Failed on Commit a1a1a1a · not tested on the current build");
+    fireEvent.click(within(section).getByRole("button", { name: /You · person/ }));
+    expect(section).toHaveTextContent("Oldest first");
+    expect(section).toHaveTextContent("https://ci.example/trace");
+    // Links in notes show their address and can't be followed.
+    expect(within(section).queryByRole("link")).toBeNull();
+  });
+
+  it("asks for a result for every item, then sends no reporter and no criteria, only the version picked", async () => {
+    const a = await show();
+    fireEvent.click(screen.getByRole("button", { name: "Report a test" }));
+    const form = screen.getByRole("form", { name: "Report a test" });
+    expect(within(form).getAllByRole("group", { name: /Result for item/ })).toHaveLength(2);
+    fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    expect(form).toHaveTextContent("Pick a result for every item.");
+    expect(a.run).not.toHaveBeenCalled();
+    fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 1" })).getByRole("button", { name: "Passed" }));
+    fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 2" })).getByRole("button", { name: "Failed" }));
+    expect(within(within(form).getByRole("group", { name: "Overall" })).getByRole("button", { name: "Pass" })).toBeDisabled();
+    fireEvent.click(within(within(form).getByRole("group", { name: "Overall" })).getByRole("button", { name: "Fail" }));
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/tasks/tsk_1/test-reports", method: undefined, body: { task_version: 4, results: [{ item_no: 1, result: "passed" }, { item_no: 2, result: "failed" }], overall: "fail", method: "manual", target: { kind: "commit", commit_sha: SHA } } }]);
+  });
+
+  it("offers no report while Testing is off, and keeps the reports readable", async () => {
+    state.settings = { ok: true, data: { enabled: false, can: { change: false } } };
+    await show();
+    expect(screen.queryByRole("button", { name: "Report a test" })).toBeNull();
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("Testing is off, so new reports are refused. Every report stays readable.");
+    expect(screen.getByRole("list", { name: "Test reports" })).toBeInTheDocument();
+  });
+
+  it("offers a guest who isn't named no report", async () => {
+    await show({ me: "per_other_guest", over: { room: { ...room, members: [...room.members, { principal_id: "per_other_guest", kind: "person", org_id: "org_a", role: "guest" }] } } });
+    expect(screen.queryByRole("button", { name: "Report a test" })).toBeNull();
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("You can't report on this task.");
+  });
+});
+
+describe("a task's testers", () => {
+  it("lists them, and lets the requester name another at the task's version", async () => {
+    const a = api();
+    await act(async () => {
+      render(
+        <dl>
+          <TestersRow api={a as never} me="per_owner" names={{ per_guest: "Rosa", per_member: "Marco" }} />
+        </dl>,
+      );
+    });
+    expect(screen.getByRole("list", { name: "Testers" })).toHaveTextContent("Rosa");
+    fireEvent.click(screen.getByRole("button", { name: "Name a tester" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Marco" }));
+    });
+    expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/tasks/tsk_1/testers", method: "PUT", body: { version: 4, testers: ["per_guest", "per_member"] } }]);
+  });
+
+  it("offers a member who didn't ask for the task no change", async () => {
+    await act(async () => {
+      render(
+        <dl>
+          <TestersRow api={api() as never} me="per_member" names={{}} />
+        </dl>,
+      );
+    });
+    expect(screen.queryByRole("button", { name: "Name a tester" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
+  });
+});

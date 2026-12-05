@@ -23,6 +23,7 @@ import { MergeControl } from "./task-merge";
 import { TaskReleasePanel } from "./upstream-pr";
 import { DeploymentStageRow } from "./task-release-stage";
 import { mayBudget, PaymentRow, TaskPaymentPanel, useTaskPayment } from "./task-payment";
+import { TaskTesting, TestersRow } from "./task-testing";
 import { mayManageAssets } from "@/components/files/model";
 import { ApprovedMark, NoCodeBadge, TaskStatusBadge, Timestamp } from "./task-bits";
 import { briefAuthor, flagText, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
@@ -259,6 +260,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         {/* Fresh for each version, like the actions, so a choice can't go out against an older read. */}
         <PeopleRows key={version} api={actionsApi} me={me} names={names} role={role} live={!archived && !showEdit} onNotice={setNotice} />
         <PaymentRow payment={payment} />
+        {/* Testing (issue 976): the task's named testers, once the room has switched Testing on. */}
+        <TestersRow key={`testers:${version}`} api={actionsApi} me={me} names={names} />
         {task.due_at !== null ? (
           <>
             <dt className="text-muted-foreground">Due</dt>
@@ -359,6 +362,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
           ) : undefined
         }
       />
+      {/* Testing (issue 976, the demo's place under Done when): reports against the acceptance criteria, never an approval. */}
+      <TaskTesting api={actionsApi} me={me} names={names} />
       <TaskAssets workspace={data.workspace} taskId={task.id} canManage={mayManageAssets(roleOf(data.room, me))} archived={isArchivedRoom(data.room)} />
       {/* Fresh for each version, so a draft or key from before a change can't go out against what's on screen now. */}
       <TaskActions key={version} api={actionsApi} me={me} names={names} role={role} onNotice={setNotice} savedEdit={savedEdit} savedNote={savedNote} editing={showEdit} />

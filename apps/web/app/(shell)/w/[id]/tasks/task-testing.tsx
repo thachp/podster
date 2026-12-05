@@ -1,0 +1,503 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { AgentContent } from "@/components/agent-content/agent-content";
+import { plainLine, plainName } from "@/components/agent-content/text";
+import { Button } from "@/components/design-system/button";
+import { Notice } from "@/components/design-system/layout";
+import { Status } from "@/components/design-system/status";
+import type { SheetApi } from "@/components/sheet/target-sheet";
+import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import { explainRefusal } from "../team/model";
+import {
+  draftProblem,
+  explainTesting,
+  followUpTemplate,
+  isLink,
+  knownVersions,
+  MAX_LINKED,
+  MAX_LINKS,
+  MAX_TESTERS,
+  newDraft,
+  OVERALL_LABELS,
+  reportBody,
+  RESULT_LABELS,
+  splitCriteria,
+  statusMeaning,
+  statusText,
+  targetLabel,
+  type ItemResult,
+  type Overall,
+  type ReportDraft,
+  type TestingSettings,
+  type TestingSummary,
+  type TestReport,
+  type TestReportList,
+} from "../testing/model";
+import { isArchivedRoom, kindOf, nameOf, roleOf, type Names, type Room, type Submission, type Task } from "./task-model";
+import type { PullRequestChange } from "./task-change";
+
+type Loaded = { task: Task; submissions: Submission[]; change?: PullRequestChange | null; testing?: TestingSummary; workspace: string; room: Room };
+
+const explain = (code: string, status: number) => explainTesting(code) ?? explainRefusal(code, status);
+
+/** Whether the viewer reports on any task they read: the owner, admins, and members who see the whole room. Display only. */
+const reportsBroadly = (room: Room, role: string | undefined) => role === "owner" || role === "admin" || (role === "member" && ["all", "all_create", "coordinate"].includes(room.access?.tasks ?? ""));
+
+/** The task's Testing property (the demo's `testersProp`): its named testers, named by whoever may set its reviewer. */
+export function TestersRow({ api, me, names }: { api: SheetApi<Loaded>; me: string; names: Names }) {
+  const { task, room, testing, workspace } = api.data;
+  const [picking, setPicking] = useState(false);
+  if (!testing) return null;
+  const testers = testing.tester_ids ?? [];
+  const role = roleOf(room, me);
+  // Whoever may set the reviewer names testers: the requester or an admin. Rust decides again.
+  const may = !isArchivedRoom(room) && task.status !== "canceled" && (task.requester === me || role === "owner" || role === "admin");
+  const people = [...new Set([room.owner, ...(room.members ?? []).map((m) => m.principal_id)])].filter((id) => !testers.includes(id));
+  const save = (list: string[]) =>
+    void api.run(() => clientCommand(`/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(task.id)}/testers`, { version: task.version, testers: list }, { method: "PUT", idempotencyKey: crypto.randomUUID() }), explain);
+  return (
+    <>
+      <dt className="text-muted-foreground">Testers</dt>
+      <dd className="flex flex-col gap-1.5">
+        {testers.length === 0 ? <span className="text-muted-foreground">None</span> : null}
+        <ul className="flex flex-wrap gap-1.5" aria-label="Testers">
+          {testers.map((id) => (
+            <li key={id} className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[13px]">
+              {nameOf(id, me, names)}
+              {may ? (
+                <button type="button" className="rounded px-1 text-muted-foreground hover:text-foreground" aria-label={`Remove ${nameOf(id, me, names)} as tester`} onClick={() => save(testers.filter((t) => t !== id))}>
+                  ×
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+        {may && testers.length < MAX_TESTERS && people.length > 0 ? (
+          picking ? (
+            <span className="flex flex-col gap-1">
+              {people.map((id) => (
+                <Button key={id} kind="ghost" size="sm" className="justify-start" onClick={() => { setPicking(false); save([...testers, id]); }}>
+                  {nameOf(id, me, names)}
+                </Button>
+              ))}
+              <span className="text-[11.5px] text-faint">Up to 5. They can read this task and report on it, nothing else.</span>
+            </span>
+          ) : (
+            <Button kind="ghost" size="sm" className="self-start" onClick={() => setPicking(true)}>
+              Name a tester
+            </Button>
+          )
+        ) : null}
+      </dd>
+    </>
+  );
+}
+
+/**
+ * A task's Testing section (TESTING.md sections 4 to 7; the demo's `testingSection`): its status, worked out by the server
+ * and never carried to another version, its reports newest first, and Report a test. Shown once the room has switched
+ * Testing on. A report is information: it never approves, merges, releases or moves the task. Everything someone wrote in
+ * one is shown inert, with links as text.
+ */
+export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: string; names: Names }) {
+  const { task, room, testing, workspace } = api.data;
+  const base = `/api/v1/workspaces/${encodeURIComponent(workspace)}`;
+  const [list, setList] = useState<TestReportList | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [settings, setSettings] = useState<TestingSettings | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const [form, setForm] = useState<ReportDraft | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const reports = testing?.reports ?? 0;
+  useEffect(() => {
+    if (!testing) return;
+    const controller = new AbortController();
+    void Promise.all([clientQuery<TestReportList>(`${base}/tasks/${encodeURIComponent(task.id)}/test-reports?limit=50`, { signal: controller.signal }), clientQuery<TestingSettings>(`${base}/testing/settings`, { signal: controller.signal })]).then(([read, switched]) => {
+      if (controller.signal.aborted) return;
+      setFailed(!read.ok);
+      if (read.ok) setList(read.data);
+      if (switched.ok) setSettings(switched.data);
+    });
+    return () => controller.abort();
+  }, [base, task.id, task.version, reports, testing]);
+  if (!testing) return null;
+
+  const role = roleOf(room, me);
+  const archived = isArchivedRoom(room);
+  const on = settings?.enabled === true;
+  const items = splitCriteria(task.acceptance_criteria);
+  const versions = knownVersions(api.data);
+  const may = reportsBroadly(room, role) || task.assignee === me || (testing.tester_ids ?? []).includes(me);
+  const latest = list?.reports.find((r) => r.id === testing.report_id) ?? null;
+  const send = () => {
+    if (!form) return;
+    const missing = draftProblem(form, versions);
+    setProblem(missing);
+    if (missing) return;
+    const body = reportBody(form, task.version, versions);
+    void api
+      .run(() => clientCommand<TestReport>(`${base}/tasks/${encodeURIComponent(task.id)}/test-reports`, body, { idempotencyKey: crypto.randomUUID() }), explain)
+      .then((result) => {
+        if (result?.ok) {
+          setForm(null);
+          setOpen(result.data.id);
+        }
+      });
+  };
+
+  const button = !on ? (
+    <p className="text-sm text-muted-foreground">{settings ? "Testing is off, so new reports are refused. Every report stays readable." : ""}</p>
+  ) : archived ? null : !may ? (
+    <p className="text-sm text-muted-foreground">You can&apos;t report on this task.</p>
+  ) : items.length > 50 ? (
+    <p className="text-sm text-muted-foreground">This task&apos;s acceptance criteria have more than 50 items, so it can&apos;t be reported on.</p>
+  ) : versions.length === 0 ? (
+    <p className="text-sm text-muted-foreground">Nothing to test yet. Podster knows no commit or submission for this task until it&apos;s submitted.</p>
+  ) : form ? null : (
+    <Button kind="plain" size="sm" className="self-start" onClick={() => { setProblem(null); setForm(newDraft(items.length, versions)); }}>
+      Report a test
+    </Button>
+  );
+
+  return (
+    <section id="t-testing" aria-labelledby="t-testing-h" className="flex flex-col gap-2.5">
+      <h3 id="t-testing-h" className="flex flex-wrap items-center gap-2.5 font-medium">
+        Testing{" "}
+        <span className="font-normal text-faint">
+          {reports} report{reports === 1 ? "" : "s"}
+        </span>
+        <span className="ml-auto">
+          <Status meaning={statusMeaning(testing.status)}>{statusText(testing, latest)}</Status>
+        </span>
+      </h3>
+      {button}
+      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={setForm} problem={problem} saving={api.saving} onSend={send} onCancel={() => setForm(null)} me={me} /> : null}
+      {failed ? <p className="text-sm">Couldn&apos;t load the reports.</p> : null}
+      {list && list.reports.length > 0 ? (
+        <ul aria-label="Test reports" className="flex flex-col rounded-[11px] border">
+          {list.reports.map((report) => (
+            <ReportRow key={report.id} api={api} report={report} me={me} names={names} open={open === report.id} onToggle={() => setOpen(open === report.id ? null : report.id)} on={on && !archived} criteria={items} />
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  );
+}
+
+function Segments<V extends string>({ label, value, items, onChange }: { label: string; value: V | ""; items: [V, string, string?][]; onChange: (value: V) => void }) {
+  return (
+    <div role="group" aria-label={label} className="inline-flex self-start rounded-md border">
+      {items.map(([v, text, disabled]) => (
+        <button key={v} type="button" aria-pressed={value === v} disabled={Boolean(disabled)} title={disabled} onClick={() => onChange(v)} className="px-2.5 py-1 text-[13px] first:rounded-l-md last:rounded-r-md aria-pressed:bg-primary aria-pressed:text-primary-foreground disabled:opacity-45">
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Report a test (the demo's `tstForm`): a result for every item, how, the overall result, the version tested, notes and links. */
+function ReportForm({ task, items, versions, draft, setDraft, problem, saving, onSend, onCancel, me }: { task: Task; items: string[]; versions: ReturnType<typeof knownVersions>; draft: ReportDraft; setDraft: (draft: ReportDraft) => void; problem: string | null; saving: boolean; onSend: () => void; onCancel: () => void; me: string }) {
+  const [link, setLink] = useState("");
+  const set = (patch: Partial<ReportDraft>) => setDraft({ ...draft, ...patch });
+  const anyFail = draft.results.includes("failed");
+  return (
+    <form
+      aria-label="Report a test"
+      className="flex flex-col gap-3.5 rounded-[11px] border bg-surface p-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSend();
+      }}
+    >
+      <p className="text-[13px] text-muted-foreground">
+        Reporting as you{task.assignee === me ? ", the assignee. Your report says “by the assignee”." : "."} A test report isn&apos;t an approval: it doesn&apos;t move the task, approve, merge or release anything.
+      </p>
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className="mb-1 text-[13.5px] font-semibold">Version you tested</legend>
+        {versions.map((v) => (
+          <label key={v.key} className="flex items-start gap-2 text-sm">
+            <input type="radio" name="tst-version" checked={draft.version === v.key} onChange={() => set({ version: v.key })} />
+            <span>
+              <span className="font-mono">{v.label}</span>
+              <br />
+              <span className="text-[12.5px] text-faint">{v.sub}</span>
+            </span>
+          </label>
+        ))}
+        <span className="text-xs text-faint">Only versions this workroom knows for this task. You can&apos;t type one in.</span>
+      </fieldset>
+      {items.length > 0 ? (
+        <div className="flex flex-col gap-2.5">
+          <span className="text-[13.5px] font-semibold">
+            Acceptance criteria, as you see them now <span className="font-normal text-faint">· a result for every item</span>
+          </span>
+          <ol className="flex flex-col">
+            {items.map((item, i) => (
+              <li key={i} className="flex flex-col gap-1.5 border-t py-2">
+                <span className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono text-faint">{i + 1}</span>
+                  <span className="min-w-[160px] flex-1 break-words">{plainLine(item)}</span>
+                  <Segments<ItemResult>
+                    label={`Result for item ${i + 1}`}
+                    value={draft.results[i] ?? ""}
+                    items={[["passed", "Passed"], ["failed", "Failed"], ["not_tested", "Not tested"]]}
+                    onChange={(value) => {
+                      const results = [...draft.results];
+                      results[i] = value;
+                      set({ results, overall: value === "failed" && draft.overall === "pass" ? "" : draft.overall });
+                    }}
+                  />
+                </span>
+                <input className="h-[30px] rounded-md border px-2 text-[13px]" maxLength={1024} value={draft.notes[i] ?? ""} placeholder="Note (optional)" aria-label={`Note for item ${i + 1}`} onChange={(event) => { const notes = [...draft.notes]; notes[i] = event.target.value; set({ notes }); }} />
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">This task has no acceptance criteria, so the report has only an overall result.</p>
+      )}
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[13.5px] font-semibold">How you tested</span>
+        <Segments label="Method" value={draft.method} items={[["manual", "Manual"], ["automated", "Automated"]]} onChange={(method) => set({ method })} />
+        {draft.method === "automated" ? (
+          <>
+            <input className="h-9 rounded-md border px-2 text-sm" maxLength={64} value={draft.tool} placeholder="Tool, for example vitest" aria-label="Tool" onChange={(event) => set({ tool: event.target.value })} />
+            <input className="h-9 rounded-md border px-2 font-mono text-sm" value={draft.run} placeholder="https:// link to the run (optional)" aria-label="Link to the run" onChange={(event) => set({ run: event.target.value })} />
+          </>
+        ) : null}
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[13.5px] font-semibold">Overall</span>
+        <Segments<Overall> label="Overall" value={draft.overall} items={[["pass", "Pass", anyFail ? "Can't pass while an item failed" : undefined], ["fail", "Fail"], ["blocked", "Blocked"]]} onChange={(overall) => set({ overall })} />
+        {draft.overall === "blocked" ? <span className="text-[12.5px] text-faint">Say what blocked you in the notes.</span> : null}
+      </div>
+      <label className="flex flex-col gap-1.5 text-[13.5px] font-semibold">
+        <span>
+          Notes <span className="font-normal text-faint">· Markdown, optional</span>
+        </span>
+        <textarea className="min-h-[72px] rounded-md border p-2 text-sm font-normal" maxLength={4096} value={draft.text} onChange={(event) => set({ text: event.target.value })} />
+      </label>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-[13.5px] font-semibold">
+          Evidence <span className="font-normal text-faint">· up to 10 links, shown as text</span>
+        </span>
+        {draft.links.length ? (
+          <ul className="flex flex-col gap-0.5">
+            {draft.links.map((l) => (
+              <li key={l} className="font-mono text-[12.5px] break-all text-faint">
+                {l}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <span className="flex flex-wrap gap-2">
+          <input className="h-8 min-w-[180px] flex-1 rounded-md border px-2 font-mono text-sm" value={link} placeholder="https:// a link, shown as text" aria-label="Add a link" onChange={(event) => setLink(event.target.value)} />
+          <Button
+            type="button"
+            kind="ghost"
+            size="sm"
+            disabled={draft.links.length >= MAX_LINKS}
+            onClick={() => {
+              const l = link.trim();
+              if (!isLink(l) || draft.links.includes(l)) return;
+              set({ links: [...draft.links, l] });
+              setLink("");
+            }}
+          >
+            Add link
+          </Button>
+        </span>
+      </div>
+      {problem ? <Notice tone="warning">{problem}</Notice> : null}
+      <div className="flex gap-2">
+        <Button type="submit" disabled={saving}>
+          {saving ? "Submitting…" : "Submit report"}
+        </Button>
+        <Button type="button" kind="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** One report (the demo's `tstReportRow`): who, how, the version and the result; open, each item and what was written. */
+function ReportRow({ api, report, me, names, open, onToggle, on, criteria }: { api: SheetApi<Loaded>; report: TestReport; me: string; names: Names; open: boolean; onToggle: () => void; on: boolean; criteria: string[] }) {
+  const [step, setStep] = useState<"link" | "follow" | "erase" | null>(null);
+  const { workspace, task, room } = api.data;
+  const tested = splitCriteria(report.criteria);
+  const who = nameOf(report.reporter_id, me, names);
+  const author = { name: who, kind: kindOf(report.reporter_id), viewer: report.reporter_id === me };
+  const mine = report.reporter_id === me;
+  const role = roleOf(room, me);
+  // Erasure: the reporter, the owner or a human admin, as people. The web's viewer is always a person. Rust decides again.
+  const mayErase = !report.erased && !isArchivedRoom(room) && (mine || role === "owner" || role === "admin");
+  const fails = report.overall !== "pass";
+  const path = `/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(task.id)}/test-reports/${encodeURIComponent(report.id)}`;
+  return (
+    <li className="border-b last:border-b-0">
+      <button type="button" aria-expanded={open} onClick={onToggle} className="flex w-full flex-wrap items-center gap-2.5 px-3 py-2.5 text-left hover:bg-sunk">
+        <span className="min-w-[180px] flex-1">
+          <span className="font-semibold">{who}</span> <span className="text-faint">· {kindOf(report.reporter_id) === "agent" ? "agent" : "person"}</span>
+          {report.by_assignee ? <span className="ml-1.5 rounded-md border px-1.5 text-xs">by the assignee</span> : null}
+          <br />
+          <span className="text-[12.5px] text-faint">
+            {report.method === "automated" ? `Automated${report.tool_label ? ` · ${plainLine(report.tool_label)}` : ""}` : "Manual"} · {targetLabel(report.target)} · {new Date(report.created_at).toISOString().slice(0, 10)}
+          </span>
+        </span>
+        <Status meaning={report.overall === "pass" ? "done" : report.overall === "fail" ? "failed" : "planned"}>{OVERALL_LABELS[report.overall]}</Status>
+      </button>
+      {open ? (
+        <div className="flex flex-col gap-3 pr-3 pb-4 pl-8">
+          {report.criteria_changed || !sameItems(tested, criteria) ? <span className="text-[12.5px] text-faint">The acceptance criteria changed since this report. It shows the items as they were tested.</span> : null}
+          {report.results.length > 0 ? (
+            <ol className="flex list-decimal flex-col gap-1.5 pl-5">
+              {report.results.map((item) => (
+                <li key={item.item_no}>
+                  <span className="flex flex-wrap items-baseline gap-2.5">
+                    <span className="min-w-[160px] flex-1 break-words">{plainLine(tested[item.item_no - 1] ?? `Item ${item.item_no}`)}</span>
+                    <Status meaning={item.result === "passed" ? "done" : item.result === "failed" ? "failed" : "neutral"}>{RESULT_LABELS[item.result]}</Status>
+                  </span>
+                  {item.note ? <span className="text-[13px] break-words whitespace-pre-wrap text-muted-foreground">{plainLine(item.note)}</span> : null}
+                </li>
+              ))}
+            </ol>
+          ) : null}
+          {report.erased ? (
+            <span className="text-[12.5px] text-faint">What this report said was erased. Its results, version and reporter are kept.</span>
+          ) : (
+            <>
+              {report.notes ? <AgentContent author={author} external={report.external} body={report.notes} /> : null}
+              {report.run_link ? <span className="font-mono text-xs break-all text-faint">Run: {report.run_link}</span> : null}
+              {report.links.length ? (
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-muted-foreground">Evidence</span>
+                  {report.links.map((l) => (
+                    <span key={l} className="font-mono text-[12.5px] break-all text-faint">
+                      {l}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+            </>
+          )}
+          {report.linked_tasks.length ? (
+            <p className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
+              <span className="text-faint">Linked</span>
+              {report.linked_tasks.map((l) => (
+                <span key={l.task_id} className="rounded-md border px-1.5 font-mono">
+                  {l.task_id} <span className="font-sans text-faint">{l.relation === "bug" ? "bug" : "follow-up"}</span>
+                </span>
+              ))}
+            </p>
+          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {mine && fails && on && !report.erased && report.linked_tasks.length < MAX_LINKED ? (
+              <>
+                <Button kind="ghost" size="sm" onClick={() => setStep("link")}>
+                  Link a bug…
+                </Button>
+                <Button kind="ghost" size="sm" onClick={() => setStep("follow")}>
+                  Create a follow-up…
+                </Button>
+              </>
+            ) : null}
+            {mayErase ? (
+              <Button kind="ghost" size="sm" onClick={() => setStep("erase")}>
+                Erase what it says…
+              </Button>
+            ) : null}
+          </div>
+          {step === "link" ? <LinkBug api={api} path={path} report={report} onDone={() => setStep(null)} /> : null}
+          {step === "follow" ? <FollowUp api={api} report={report} onDone={() => setStep(null)} /> : null}
+          {step === "erase" ? (
+            <div className="flex flex-col gap-2 rounded-[11px] border bg-surface p-3">
+              <b>Erase what this report says?</b>
+              <span className="text-sm text-muted-foreground">Its notes, item notes, tool and links are deleted, and can&apos;t be brought back. The results, the version and who reported stay, so the history and counts stay right.</span>
+              <div className="flex gap-2">
+                <Button kind="danger" size="sm" onClick={() => void api.run(() => clientCommand(`${path}/erase`, {}, { idempotencyKey: crypto.randomUUID() }), explain).then(() => setStep(null))}>
+                  Erase
+                </Button>
+                <Button kind="ghost" size="sm" onClick={() => setStep(null)}>
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+const sameItems = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+type TaskRow = { id: string; title: string; key?: string | null };
+
+/** Link a bug (the demo's link step): another task in this room the reporter can read. Only people who can read both see it. */
+function LinkBug({ api, path, report, onDone }: { api: SheetApi<Loaded>; path: string; report: TestReport; onDone: () => void }) {
+  const { workspace, task } = api.data;
+  const [tasks, setTasks] = useState<TaskRow[] | null>(null);
+  const [chosen, setChosen] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void clientQuery<{ tasks: TaskRow[] }>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks?limit=100`, { signal: controller.signal }).then((read) => {
+      if (!controller.signal.aborted) setTasks(read.ok ? read.data.tasks.filter((t) => t.id !== task.id && !report.linked_tasks.some((l) => l.task_id === t.id)) : []);
+    });
+    return () => controller.abort();
+  }, [workspace, task.id, report.linked_tasks]);
+  const pick = chosen || tasks?.[0]?.id || "";
+  return (
+    <div className="flex flex-col gap-2 rounded-[11px] border bg-surface p-3">
+      <b>Link a bug to this report</b>
+      <span className="text-sm text-muted-foreground">Pick a task in this workroom. Only people who can read both see the link. Up to 10.</span>
+      <select className="h-9 rounded-md border px-2 text-sm" aria-label="Task to link" value={pick} onChange={(event) => setChosen(event.target.value)}>
+        {(tasks ?? []).map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.key ?? t.id} {plainName(t.title)}
+          </option>
+        ))}
+      </select>
+      <div className="flex gap-2">
+        <Button size="sm" disabled={!pick} onClick={() => void api.run(() => clientCommand(`${path}/tasks`, { task_id: pick }, { idempotencyKey: crypto.randomUUID() }), explain).then(onDone)}>
+          Link
+        </Button>
+        <Button kind="ghost" size="sm" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Create a follow-up (the demo's follow-up step): an ordinary task, linked to this report. Nothing is copied unless kept here. */
+function FollowUp({ api, report, onDone }: { api: SheetApi<Loaded>; report: TestReport; onDone: () => void }) {
+  const { workspace, task } = api.data;
+  const template = followUpTemplate(report, task.title);
+  const [title, setTitle] = useState(template.title);
+  const [body, setBody] = useState(template.body);
+  return (
+    <div className="flex flex-col gap-2 rounded-[11px] border bg-surface p-3">
+      <b>Create a follow-up to this task</b>
+      <span className="text-sm text-muted-foreground">An ordinary task, linked to this report. Nothing from the report is copied unless you keep it here.</span>
+      <label className="flex flex-col gap-1 text-sm">
+        Title
+        <input className="h-9 rounded-md border px-2" maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} />
+      </label>
+      <label className="flex flex-col gap-1 text-sm">
+        What to do
+        <textarea className="min-h-[140px] rounded-md border p-2" value={body} onChange={(event) => setBody(event.target.value)} />
+      </label>
+      <div className="flex gap-2">
+        <Button size="sm" disabled={!title.trim() || !body.trim()} onClick={() => void api.run(() => clientCommand(`/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks`, { title: title.trim(), instructions: body, follow_up_of: task.id, from_report: report.id }, { idempotencyKey: crypto.randomUUID() }), explain).then(onDone)}>
+          Create task
+        </Button>
+        <Button kind="ghost" size="sm" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}

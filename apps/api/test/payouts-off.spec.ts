@@ -3,7 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
 
-// Payouts with `PAID_TASKS` off, as it is in this pool and on staging (issue 846, docs/spec/PAID-TASKS.md section 6; slice
+// Payouts with `PAID_TASKS` off, as it is in this pool and at the top level (issue 846, docs/spec/PAID-TASKS.md section 6; slice
 // P4). The kill switch refuses setting up payouts with `payments_off`, before approval is looked at and with no call to
 // Stripe; the person's read of their standing and the operators' flags keep working. payouts.spec.ts holds the rest, in a
 // pool with it on. A task's budget and its checkout (slice P5) answer `payments_off` too, and its payment's read and an

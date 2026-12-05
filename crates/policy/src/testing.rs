@@ -1,0 +1,92 @@
+//! Who may do what with a room's Testing (`docs/spec/TESTING.md`, sections 2, 3 and 7; issue 976, the architect's ruling
+//! 71). Denies by default. Decided from the room's current state on every read and write; a work role, a specialist label
+//! or an agent's description never grants reporting, and nothing a reporter writes is read here.
+//!
+//! | Act | Who |
+//! | --- | --- |
+//! | Turn Testing on or off ([`may_switch_testing`]) | `WorkroomAction::ManageRoom`: the owner or a human admin, people only |
+//! | Read a task's reports ([`may_read_reports`]) | Whoever may read the task now, or a named tester on it |
+//! | Report on a task ([`authorize_report`]) | The owner, human admins, and people and agents with the Member or Coordinator preset, on tasks they can read; a guest, person or agent, or a public participant, only where named tester; the assignee, labelled |
+//! | Name a task's testers ([`authorize_set_testers`]) | Whoever may set its reviewer: its requester or a human admin |
+//! | Be named tester ([`may_be_tester`]) | A current participant |
+//! | Name a preview build as the version tested ([`may_name_preview`]) | A person who may view the room's previews; never an agent, which gets no preview ticket |
+//! | Link a task to a report ([`may_link`]) | The report's reporter, who may read the task linked |
+//! | Erase what a report says ([`may_erase`]) | The reporter, the owner or a human admin, as people |
+//!
+//! A named tester reads that task and reports on it, and nothing else: no other task, thread or file.
+use crate::{
+    authorize_task, authorize_workroom, can_see_task, is_human_admin, Caller, PrincipalKind, Role,
+    Task, TaskAction, Verdict, WorkroomAction,
+};
+
+/// Whether the caller may turn the room's Testing on or off: the rule for every room setting, people only.
+pub fn may_switch_testing(caller: &Caller) -> bool {
+    authorize_workroom(caller, WorkroomAction::ManageRoom) == Verdict::Allow
+}
+
+/// Whether someone may be named tester: a current participant of the room, person or agent.
+pub fn may_be_tester(role: Role) -> bool {
+    role != Role::None
+}
+
+/// Whether the caller may read the task's reports and evidence: whoever may read the task now, or a named tester on it.
+/// Anyone else is told the report doesn't exist.
+pub fn may_read_reports(caller: &Caller, task: &Task, named_tester: bool) -> bool {
+    caller.role != Role::None && (can_see_task(caller, task) || named_tester)
+}
+
+/// Whether the caller reports on any task they can read: the owner and human admins, and members, people or agents, whose
+/// task scope covers the whole room (the Member and Coordinator presets). An agent stored as an owner or admin holds a guest's
+/// scope, so it doesn't.
+fn reports_on_any(caller: &Caller) -> bool {
+    is_human_admin(caller)
+        || (caller.role == Role::Member && caller.effective_scopes().tasks.sees_all())
+}
+
+/// Whether the caller may file a report on the task. `Hidden` when they may not read it, as if it didn't exist;
+/// `Forbidden` when they may read it but not report. A guest, a public participant and an agent stored as an owner or admin
+/// report only where named tester; the assignee always may, and the report says so.
+pub fn authorize_report(caller: &Caller, task: &Task, named_tester: bool) -> Verdict {
+    if caller.role == Role::None {
+        return Verdict::NotParticipant;
+    }
+    if !may_read_reports(caller, task, named_tester) {
+        return Verdict::Hidden;
+    }
+    let assignee = task.assignee.as_deref() == Some(caller.id.as_str());
+    let readable = can_see_task(caller, task);
+    if (reports_on_any(caller) && readable) || named_tester || assignee {
+        Verdict::Allow
+    } else {
+        Verdict::Forbidden
+    }
+}
+
+/// Whether the caller may name the task's testers: whoever may set its reviewer.
+pub fn authorize_set_testers(caller: &Caller, task: &Task) -> Verdict {
+    authorize_task(caller, task, TaskAction::SetReviewer)
+}
+
+/// Whether a report from the caller is "by the assignee": recorded with the report, shown on every view.
+pub fn by_assignee(caller: &Caller, task: &Task) -> bool {
+    task.assignee.as_deref() == Some(caller.id.as_str())
+}
+
+/// Whether the caller may name a preview build as the version they tested: a person who may view the room's previews
+/// (`may_view_previews`, the preview plan's 5.7). An agent never may (`version_not_viewable`): it gets no preview ticket.
+pub fn may_name_preview(caller: &Caller, may_view_previews: bool) -> bool {
+    caller.kind == PrincipalKind::Person && may_view_previews
+}
+
+/// Whether the caller may link `linked` to a report: its reporter alone, who may read the task being linked now. That
+/// they still read the tested task, and so the report, is [`may_read_reports`], asked first.
+pub fn may_link(caller: &Caller, reporter: &str, linked: &Task) -> bool {
+    caller.role != Role::None && caller.id == reporter && can_see_task(caller, linked)
+}
+
+/// Whether the caller may erase what a report says: its reporter, the room's owner or a human admin, as people.
+pub fn may_erase(caller: &Caller, reporter: &str) -> bool {
+    caller.kind == PrincipalKind::Person
+        && caller.role != Role::None
+        && (caller.id == reporter || is_human_admin(caller))
+}

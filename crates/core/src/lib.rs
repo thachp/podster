@@ -79,6 +79,7 @@ pub mod task_archive;
 pub mod task_change;
 pub mod task_inputs;
 pub mod task_key;
+pub mod testing;
 pub mod upstream_lifecycle;
 pub mod upstream_link;
 pub mod upstream_send;

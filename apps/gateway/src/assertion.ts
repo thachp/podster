@@ -4,7 +4,7 @@ export const KEY_ID_DEFAULT = "gateway-1";
 
 /** Who the caller is, never what they may do. */
 export type Identity =
-  | { kind: "agent"; id: string; org: string; generation: number; spends?: { key: string; expiresAt: number }; linker?: { person: string; since: number } }
+  | { kind: "agent"; id: string; org: string; generation: number; spends?: { key: string; expiresAt: number }; linker?: { person: string; since: number; admin?: boolean } }
   | { kind: "person"; id: string; org: string; orgs: string[]; adminOrgs: string[]; orgSince: Record<string, number>; targetMember?: { person: string; orgs: Record<string, number> }; departure?: { person: string; org: string; left_at: number }; upstreamLink?: UpstreamLink; orgDeletion?: OrgDeletionFacts; verifiedEmail?: string; agentLink?: AgentLink };
 
 /**

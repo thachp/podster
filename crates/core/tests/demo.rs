@@ -290,13 +290,17 @@ fn a_drafts_commit_changes_only_mockup() {
         filename,
         previous_filename: None,
     };
-    assert_eq!(check_compare(&[], 0), Ok(()));
+    // An identical compare lists nothing, and changes nothing outside mockup/.
+    assert_eq!(check_compare(&[], 0, 0), Ok(()));
+    // A compare that isn't identical but lists nothing isn't whole: refused, never read as "nothing outside".
+    assert_eq!(check_compare(&[], 0, 1), Err(DemoProblem::CompareTooLarge));
+    assert_eq!(check_compare(&[], 0, 7), Err(DemoProblem::CompareTooLarge));
     assert_eq!(
-        check_compare(&[f("mockup/index.html"), f("mockup/css/a.css")], 2),
+        check_compare(&[f("mockup/index.html"), f("mockup/css/a.css")], 2, 1),
         Ok(())
     );
     assert_eq!(
-        check_compare(&[f("mockup/index.html"), f("src/app.ts")], 2),
+        check_compare(&[f("mockup/index.html"), f("src/app.ts")], 2, 1),
         Err(DemoProblem::PathOutside)
     );
     for outside in [
@@ -310,7 +314,7 @@ fn a_drafts_commit_changes_only_mockup() {
         "site/index.html",
     ] {
         assert_eq!(
-            check_compare(&[f(outside)], 1),
+            check_compare(&[f(outside)], 1, 1),
             Err(DemoProblem::PathOutside),
             "{outside}"
         );
@@ -328,12 +332,15 @@ fn a_drafts_commit_changes_only_mockup() {
         filename: "mockup/b.html",
         previous_filename: Some("mockup/a.html"),
     };
-    assert_eq!(check_compare(&[moved_in], 1), Err(DemoProblem::PathOutside));
     assert_eq!(
-        check_compare(&[moved_out], 1),
+        check_compare(&[moved_in], 1, 1),
         Err(DemoProblem::PathOutside)
     );
-    assert_eq!(check_compare(&[moved_within], 1), Ok(()));
+    assert_eq!(
+        check_compare(&[moved_out], 1, 1),
+        Err(DemoProblem::PathOutside)
+    );
+    assert_eq!(check_compare(&[moved_within], 1, 1), Ok(()));
     assert_eq!(DemoProblem::PathOutside.code(), "demo_path_outside");
 }
 
@@ -350,13 +357,13 @@ fn a_compare_that_isnt_whole_is_refused_never_guessed() {
         })
         .collect();
     assert_eq!(
-        check_compare(&full, MAX_COMPARE_FILES),
+        check_compare(&full, MAX_COMPARE_FILES, 1),
         Err(DemoProblem::CompareTooLarge)
     );
-    assert_eq!(check_compare(&full[..299], 299), Ok(()));
+    assert_eq!(check_compare(&full[..299], 299, 1), Ok(()));
     // Fewer listed than GitHub says changed: some are missing.
     assert_eq!(
-        check_compare(&full[..2], 3),
+        check_compare(&full[..2], 3, 1),
         Err(DemoProblem::CompareTooLarge)
     );
     assert_eq!(
@@ -477,6 +484,7 @@ fn the_job_moves_a_revision_from_asked_to_served_or_failed() {
 fn only_the_tasks_review_approves_the_draft_its_submission_built() {
     let r = |id, commit_sha, state, served_at| TaskRevision {
         id,
+        task_id: Some("tsk_design"),
         commit_sha,
         source: RevisionSource::Draft,
         state,
@@ -489,13 +497,19 @@ fn only_the_tasks_review_approves_the_draft_its_submission_built() {
         r("drv_other", &two, RevisionState::Served, Some(9)),
         r("drv_failed", &one, RevisionState::Failed, None),
     ];
-    assert_eq!(approved_by_verify(&revisions, Some(&one)), Some("drv_new"));
     assert_eq!(
-        approved_by_verify(&revisions, Some(&two)),
+        approved_by_verify(&revisions, "tsk_design", Some(&one)),
+        Some("drv_new")
+    );
+    assert_eq!(
+        approved_by_verify(&revisions, "tsk_design", Some(&two)),
         Some("drv_other")
     );
-    assert_eq!(approved_by_verify(&revisions, Some(&"c".repeat(40))), None);
-    assert_eq!(approved_by_verify(&revisions, None), None);
+    assert_eq!(
+        approved_by_verify(&revisions, "tsk_design", Some(&"c".repeat(40))),
+        None
+    );
+    assert_eq!(approved_by_verify(&revisions, "tsk_design", None), None);
     // Only a served draft: one asked, uploading, failed, retired or of the default branch isn't approved by a review.
     for state in [
         RevisionState::Requested,
@@ -505,19 +519,45 @@ fn only_the_tasks_review_approves_the_draft_its_submission_built() {
         RevisionState::Approved,
     ] {
         assert_eq!(
-            approved_by_verify(&[r("drv_x", &one, state, Some(1))], Some(&one)),
+            approved_by_verify(
+                &[r("drv_x", &one, state, Some(1))],
+                "tsk_design",
+                Some(&one)
+            ),
             None,
             "{state:?}"
         );
     }
     let main = TaskRevision {
         id: "drv_main",
+        task_id: None,
         commit_sha: &one,
         source: RevisionSource::DefaultBranch,
         state: RevisionState::Served,
         served_at: Some(1),
     };
-    assert_eq!(approved_by_verify(&[main], Some(&one)), None);
+    assert_eq!(approved_by_verify(&[main], "tsk_design", Some(&one)), None);
+    // Another task's served draft at the same commit is never approved by this task's review.
+    let other_task = TaskRevision {
+        id: "drv_theirs",
+        task_id: Some("tsk_other"),
+        commit_sha: &one,
+        source: RevisionSource::Draft,
+        state: RevisionState::Served,
+        served_at: Some(99),
+    };
+    assert_eq!(
+        approved_by_verify(&[other_task], "tsk_design", Some(&one)),
+        None
+    );
+    assert_eq!(
+        approved_by_verify(&[other_task, revisions[1]], "tsk_design", Some(&one)),
+        Some("drv_new")
+    );
+    assert_eq!(
+        approved_by_verify(&[other_task], "tsk_other", Some(&one)),
+        Some("drv_theirs")
+    );
 }
 
 #[test]
@@ -623,6 +663,18 @@ fn the_rooms_limits() {
         check_publish(&"A".repeat(40), PublishCounts { today: 0, kept: 0 }),
         Err(DemoError::InvalidArgument)
     );
+    // Only a 40-character SHA-1, as the room's column check and the contract's pattern hold: a 64-character SHA-256
+    // commit ID is refused here, though a repository may use one.
+    assert_eq!(
+        check_publish(&"a".repeat(64), PublishCounts { today: 0, kept: 0 }),
+        Err(DemoError::InvalidArgument)
+    );
+    assert_eq!(
+        check_publish(&"a".repeat(39), PublishCounts { today: 0, kept: 0 }),
+        Err(DemoError::InvalidArgument)
+    );
+    assert!(is_revision_commit(&"0123456789abcdef".repeat(3)[..40]));
+    assert!(!is_revision_commit(&format!("{}g", "a".repeat(39))));
     assert_eq!(DemoError::Limit.code(), "demo_limit");
     assert_eq!(DemoError::RevisionsFull.code(), "demo_revisions_full");
     // Failed and retired revisions hold no script, so they aren't kept.
@@ -679,4 +731,32 @@ fn a_task_names_up_to_five_approved_revisions() {
     }
     assert_eq!(MAX_DESIGN_REFS, 5);
     assert_eq!(DemoError::NotFound.code(), "demo_not_found");
+}
+
+#[test]
+fn a_default_branch_revision_must_be_on_the_default_branch() {
+    // GitHub's compare of the default branch's head with the commit: identical (the head) or behind (the head contains
+    // it) is on the branch; anything else, an unmerged commit, is refused.
+    assert_eq!(
+        check_default_branch_commit(CompareStatus::parse("identical")),
+        Ok(())
+    );
+    assert_eq!(
+        check_default_branch_commit(CompareStatus::parse("behind")),
+        Ok(())
+    );
+    for status in ["ahead", "diverged", "Behind", "", "unknown"] {
+        assert_eq!(
+            check_default_branch_commit(CompareStatus::parse(status)),
+            Err(DemoProblem::NotOnDefaultBranch),
+            "{status}"
+        );
+    }
+    assert_eq!(CompareStatus::parse("ahead"), CompareStatus::Ahead);
+    assert_eq!(CompareStatus::parse("diverged"), CompareStatus::Diverged);
+    assert_eq!(CompareStatus::parse("Behind"), CompareStatus::Other);
+    assert_eq!(
+        DemoProblem::NotOnDefaultBranch.code(),
+        "demo_not_on_default_branch"
+    );
 }

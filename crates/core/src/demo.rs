@@ -15,6 +15,9 @@
 //! - **A draft's commit changes only `mockup/`** ([`check_compare`]): every file GitHub's compare lists since the merge
 //!   base, and a renamed one's earlier name, is under `mockup/`, or the draft fails `demo_path_outside`; a compare GitHub
 //!   couldn't list whole fails `demo_compare_too_large`, never guessed.
+//!   G4 reads that compare once, without pagination, and a compare that isn't identical but lists nothing isn't whole.
+//! - **A default-branch revision is on the default branch** ([`check_default_branch_commit`]): GitHub's compare of the
+//!   branch's head with the commit is `identical` or `behind`, or the revision fails `demo_not_on_default_branch`.
 //! - **The upload** ([`DEMO_UPLOAD`]): the Demo namespace, the `demo` label kind, static assets and Podster's marker only:
 //!   no store, no variable, no secret, no binding.
 //! - **Approval is the task's review** ([`approved_by_verify`]): `verify_task` on the submission whose commit built a
@@ -26,7 +29,6 @@
 use crate::app_code::{split_release, ReleaseShape};
 use crate::preview_build::{build_id_of, publish_build_check, BuildRefusal, FetchedFile};
 use crate::release_tree::{check_release_tree, ContentProblem, EntryKind, ReleasePlan, TreeEntry};
-use crate::repositories::valid_commit_sha;
 
 /// The fixed folder a Demo is published from, the same in every room. A room can't choose it.
 pub const MOCKUP_DIRECTORY: &str = "mockup";
@@ -180,6 +182,8 @@ pub enum DemoProblem {
     PathOutside,
     /// `demo_compare_too_large`: GitHub couldn't list the compare whole.
     CompareTooLarge,
+    /// `demo_not_on_default_branch`: a default-branch revision's commit isn't on the default branch.
+    NotOnDefaultBranch,
     /// `build_mismatch`: making a revision current, the build the job recomputed from what it fetched again isn't the
     /// revision's, so the earlier current revision keeps serving.
     BuildMismatch,
@@ -196,6 +200,7 @@ impl DemoProblem {
             DemoProblem::CodeRefused => "demo_code_refused",
             DemoProblem::PathOutside => "demo_path_outside",
             DemoProblem::CompareTooLarge => "demo_compare_too_large",
+            DemoProblem::NotOnDefaultBranch => "demo_not_on_default_branch",
             DemoProblem::BuildMismatch => "build_mismatch",
             DemoProblem::Content(problem) => problem.code(),
         }
@@ -255,11 +260,21 @@ pub fn under_mockup(path: &str) -> bool {
         })
 }
 
-/// Whether a draft's commit changes only `mockup/` since its merge base. `files` is the compare's list and `listed` how
-/// many files GitHub says changed; a list of [`MAX_COMPARE_FILES`] or more, or shorter than `listed`, isn't whole and is
-/// refused `demo_compare_too_large`, never guessed. A renamed file counts by both its names.
-pub fn check_compare(files: &[ComparedFile], listed: usize) -> Result<(), DemoProblem> {
-    if files.len() >= MAX_COMPARE_FILES || listed > files.len() {
+/// Whether a draft's commit changes only `mockup/` since its merge base. `files` is the compare's list, `listed` how many
+/// files GitHub says changed, and `ahead_by` how many commits the draft's commit is ahead of its merge base. A list of
+/// [`MAX_COMPARE_FILES`] or more, one shorter than `listed`, or an empty list on a compare that isn't identical
+/// (`ahead_by > 0`) isn't whole and is refused `demo_compare_too_large`, never guessed. A renamed file counts by both its
+/// names. **G4 calls GitHub's compare once, without pagination,** so `files` is that one answer's list: a paged read could
+/// stitch together a list GitHub never gave as one.
+pub fn check_compare(
+    files: &[ComparedFile],
+    listed: usize,
+    ahead_by: u64,
+) -> Result<(), DemoProblem> {
+    if files.len() >= MAX_COMPARE_FILES
+        || listed > files.len()
+        || (ahead_by > 0 && files.is_empty())
+    {
         return Err(DemoProblem::CompareTooLarge);
     }
     let outside = files.iter().any(|file| {
@@ -269,6 +284,44 @@ pub fn check_compare(files: &[ComparedFile], listed: usize) -> Result<(), DemoPr
         Err(DemoProblem::PathOutside)
     } else {
         Ok(())
+    }
+}
+
+/// GitHub's `status` of a compare.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompareStatus {
+    Identical,
+    Behind,
+    Ahead,
+    Diverged,
+    /// Anything GitHub may answer that isn't one of the four, read as unknown and never as on the branch.
+    Other,
+}
+
+impl CompareStatus {
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "identical" => CompareStatus::Identical,
+            "behind" => CompareStatus::Behind,
+            "ahead" => CompareStatus::Ahead,
+            "diverged" => CompareStatus::Diverged,
+            _ => CompareStatus::Other,
+        }
+    }
+}
+
+/// **A revision of the default branch is of the default branch** (G4 requirement): from GitHub's compare of the default
+/// branch's head with the named commit (`default...commit`), the commit is on the branch only when the compare is
+/// `identical` (it is the head) or `behind` (the head contains it). `ahead`, `diverged` and anything else are refused
+/// `demo_not_on_default_branch`: an unmerged, unreviewed commit is never published as a default-branch revision, which
+/// may be made current without review. G4 reads the compare before the upload, and records this as the revision's
+/// failure when it doesn't hold.
+pub fn check_default_branch_commit(status: CompareStatus) -> Result<(), DemoProblem> {
+    match status {
+        CompareStatus::Identical | CompareStatus::Behind => Ok(()),
+        CompareStatus::Ahead | CompareStatus::Diverged | CompareStatus::Other => {
+            Err(DemoProblem::NotOnDefaultBranch)
+        }
     }
 }
 
@@ -408,10 +461,16 @@ pub struct PublishCounts {
     pub kept: usize,
 }
 
-/// Whether a publish of `commit` may be asked for under the room's limits. The commit must be a full one: a 40-character
-/// SHA-1 or a 64-character SHA-256, lower-case.
+/// Whether text is a commit as a revision records it: 40 lower-case hexadecimal characters, as the room's column check
+/// and the contract's pattern say.
+pub fn is_revision_commit(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether a publish of `commit` may be asked for under the room's limits. The commit must be a full SHA-1 commit ID,
+/// 40 lower-case hexadecimal characters ([`is_revision_commit`]).
 pub fn check_publish(commit: &str, counts: PublishCounts) -> Result<(), DemoError> {
-    if !valid_commit_sha(commit) {
+    if !is_revision_commit(commit) {
         return Err(DemoError::InvalidArgument);
     }
     if counts.kept >= MAX_REVISIONS {
@@ -458,6 +517,8 @@ pub fn failed(state: RevisionState) -> Result<RevisionState, DemoError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskRevision<'a> {
     pub id: &'a str,
+    /// The task a draft came from; none for a default-branch revision.
+    pub task_id: Option<&'a str>,
     pub commit_sha: &'a str,
     pub source: RevisionSource,
     pub state: RevisionState,
@@ -465,10 +526,12 @@ pub struct TaskRevision<'a> {
 }
 
 /// **Approval is the task's review** (decision 6): which revision `verify_task` on a submission approves, in its own
-/// transaction. The newest served draft of that task built from exactly the submission's commit, or none. A request for
-/// changes approves nothing, and nothing else ever calls this.
+/// transaction. The newest served draft of `task_id` built from exactly the submission's commit, or none: a draft of
+/// another task is never approved by this task's review, even at the same commit. A request for changes approves
+/// nothing, and nothing else ever calls this.
 pub fn approved_by_verify<'a>(
     revisions: &[TaskRevision<'a>],
+    task_id: &str,
     submission_commit: Option<&str>,
 ) -> Option<&'a str> {
     let commit = submission_commit?;
@@ -476,6 +539,7 @@ pub fn approved_by_verify<'a>(
         .iter()
         .filter(|r| {
             r.source == RevisionSource::Draft
+                && r.task_id == Some(task_id)
                 && r.state == RevisionState::Served
                 && r.commit_sha == commit
         })

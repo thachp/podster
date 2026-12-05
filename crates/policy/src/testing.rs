@@ -10,7 +10,7 @@
 //! | Name a task's testers ([`authorize_set_testers`]) | Whoever may set its reviewer: its requester or a human admin |
 //! | Be named tester ([`may_be_tester`]) | A current participant |
 //! | Name a preview build as the version tested ([`may_name_preview`]) | A person who may view the room's previews; never an agent, which gets no preview ticket |
-//! | Link a task to a report ([`may_link`]) | The report's reporter |
+//! | Link a task to a report ([`may_link`]) | The report's reporter, who may read the task linked |
 //! | Erase what a report says ([`may_erase`]) | The reporter, the owner or a human admin, as people |
 //!
 //! A named tester reads that task and reports on it, and nothing else: no other task, thread or file.
@@ -78,9 +78,10 @@ pub fn may_name_preview(caller: &Caller, may_view_previews: bool) -> bool {
     caller.kind == PrincipalKind::Person && may_view_previews
 }
 
-/// Whether the caller may link a task to a report: its reporter alone, who must still read both tasks (the caller's check).
-pub fn may_link(caller: &Caller, reporter: &str) -> bool {
-    caller.role != Role::None && caller.id == reporter
+/// Whether the caller may link `linked` to a report: its reporter alone, who may read the task being linked now. That
+/// they still read the tested task, and so the report, is [`may_read_reports`], asked first.
+pub fn may_link(caller: &Caller, reporter: &str, linked: &Task) -> bool {
+    caller.role != Role::None && caller.id == reporter && can_see_task(caller, linked)
 }
 
 /// Whether the caller may erase what a report says: its reporter, the room's owner or a human admin, as people.

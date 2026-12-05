@@ -53,6 +53,23 @@ fn criteria_split_into_top_level_list_items_with_their_indented_lines() {
 }
 
 #[test]
+fn an_item_stays_open_across_a_blank_line_when_the_next_line_is_indented() {
+    let criteria =
+        "- Add an order\n\n  It keeps the customer's name\n- Move an order\n\nNot an item\n- Last";
+    assert_eq!(
+        texts(Some(criteria)),
+        vec![
+            "Add an order\nIt keeps the customer's name",
+            "Move an order",
+            "Last"
+        ]
+    );
+    // Blank lines at the end, or before a line that isn't indented, close the item.
+    assert_eq!(texts(Some("- One\n\n\n")), vec!["One"]);
+    assert_eq!(texts(Some("- One\n\nTwo")), vec!["One"]);
+}
+
+#[test]
 fn criteria_without_a_list_split_into_non_blank_lines_and_none_into_no_items() {
     assert_eq!(
         texts(Some("Totals show\n\n  Totals update  \n")),

@@ -166,7 +166,7 @@ fn nobody_outside_the_room_reads_or_reports_even_when_named() {
         );
         assert!(!may_read_reports(&outsider, &task(), true));
         assert!(!may_be_tester(Role::None));
-        assert!(!may_link(&outsider, "p_x"));
+        assert!(!may_link(&outsider, "p_x", &task()));
         assert!(!may_erase(&outsider, "p_x"));
     }
     for role in [Role::Owner, Role::Admin, Role::Member, Role::Guest] {
@@ -219,16 +219,31 @@ fn no_agent_names_a_preview_and_a_person_only_one_who_may_view_previews() {
 }
 
 #[test]
+fn the_reporter_links_only_a_task_they_can_read_now() {
+    // A guest named tester on the tested task reads it and reports, but can't link a task that isn't theirs.
+    let guest = with("p_guest", Person, Role::Guest, Scopes::GUEST);
+    let mut theirs = task();
+    theirs.id = "tsk_2".into();
+    theirs.requester = "p_guest".into();
+    assert!(may_link(&guest, "p_guest", &theirs));
+    assert!(!may_link(&guest, "p_guest", &task()));
+    // A member reporter reads every task, so may link any.
+    let member = with("p_member", Person, Role::Member, Scopes::MEMBER);
+    assert!(may_link(&member, "p_member", &theirs));
+}
+
+#[test]
 fn only_the_reporter_links_and_the_reporter_or_a_human_admin_erases_as_people() {
     let member = with("p_member", Person, Role::Member, Scopes::MEMBER);
-    assert!(may_link(&member, "p_member"));
-    assert!(!may_link(&member, "p_other"));
+    assert!(may_link(&member, "p_member", &task()));
+    assert!(!may_link(&member, "p_other", &task()));
     assert!(!may_link(
         &plain("p_admin", Person, Role::Admin),
-        "p_member"
+        "p_member",
+        &task()
     ));
     let agent = with("a_member", Agent, Role::Member, Scopes::MEMBER);
-    assert!(may_link(&agent, "a_member"));
+    assert!(may_link(&agent, "a_member", &task()));
 
     assert!(may_erase(&member, "p_member"));
     assert!(!may_erase(&member, "p_other"));

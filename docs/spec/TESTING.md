@@ -162,6 +162,11 @@ ID-only, in the command's transaction: `testing.settings_changed`, `task.testers
 
 Built and reviewed against the [lifecycle checklist](../security/lifecycle-checklist.md). **Erase** empties a report's notes, item notes, tool label, links and evidence (files purged as the upload policy purges) and scrubs them from kept idempotency answers, keeping an ID-only row with its results, target and reporter, so history and counts stay right. A task's archive keeps its reports; room deletion erases them with the room's 7-day window ([decision 276](PRODUCT.md#decisions-needed)). A reporter who leaves keeps their reports in the room's history.
 
+**T4 must** (from the review of the T3 core and policy, PR #1005):
+
+- **Testers who leave.** When a participant leaves or is removed, or their organization departs, the same transaction deletes their `task_tester` rows, so a named tester who comes back isn't named again and nobody reads a task through a row left behind. `crates/policy::testing::may_be_tester` is checked again at every read and report, from current state.
+- **Oversight reads.** An organization admin's read-only oversight (decision 7) reads reports through `may_read_reports` with its oversight scopes (`Scopes::for_oversight`), only where it already sees the task, and never through a `task_tester` row. Oversight never reports, names testers, links or erases.
+
 ## 10. What the demo needs first, and slices
 
 `apps/demo` has a QA role and a QA agent in its specialist catalog and Explore, but no report, no Testing page and no Testing switch. **D0 first**, as for Ideas and Decisions.

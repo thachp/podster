@@ -145,7 +145,7 @@ fn list_item(line: &str) -> Option<&str> {
 }
 
 /// Splits a task's criteria into items (section 4), the same way every time: each top-level Markdown list item, with the
-/// indented lines that follow it, or, when the text has no top-level list item, each non-blank line. Text outside the list
+/// indented lines that follow it (across a blank line when the next non-blank line is indented), or, when the text has no top-level list item, each non-blank line. Text outside the list
 /// isn't an item. An empty item is skipped. No criteria is no items. More than [`MAX_ITEMS`] is `invalid_argument`, since a
 /// report must give a result for every item and can't leave some out.
 pub fn split_criteria(criteria: Option<&str>) -> Result<Vec<CriteriaItem>, TestingError> {
@@ -157,13 +157,22 @@ pub fn split_criteria(criteria: Option<&str>) -> Result<Vec<CriteriaItem>, Testi
     let mut texts: Vec<String> = Vec::new();
     if lines.iter().any(|l| list_item(l).is_some()) {
         let mut current: Option<Vec<String>> = None;
-        for line in &lines {
-            if let Some(rest) = list_item(line) {
+        for (at, line) in lines.iter().enumerate() {
+            if line.trim().is_empty() {
+                // A blank line inside an item keeps it open when the next non-blank line is indented, as a Markdown list
+                // item's later paragraph is; otherwise it ends the item.
+                let next = lines.iter().skip(at + 1).find(|l| !l.trim().is_empty());
+                if !next.is_some_and(|l| l.starts_with([' ', '\t'])) {
+                    if let Some(done) = current.take() {
+                        texts.push(done.join("\n"));
+                    }
+                }
+            } else if let Some(rest) = list_item(line) {
                 if let Some(done) = current.take() {
                     texts.push(done.join("\n"));
                 }
                 current = Some(vec![rest.trim().to_string()]);
-            } else if line.starts_with([' ', '\t']) && !line.trim().is_empty() {
+            } else if line.starts_with([' ', '\t']) {
                 if let Some(item) = current.as_mut() {
                     item.push(line.trim().to_string());
                 }

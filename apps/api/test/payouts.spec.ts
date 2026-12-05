@@ -62,8 +62,10 @@ const actions = (subject: string) => runInDurableObject(BINDINGS.MODERATION.get(
 const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 async function deliver(nudge: { event_id: string; event_type: string; object_id: string; account_id: string | null }) {
   const text = JSON.stringify(nudge);
+  // One clock reading for `iat` and `exp`: two can fall either side of a second, a 61-second lifetime the API refuses.
+  const now = Math.floor(Date.now() / 1000);
   const signed = await new SignJWT({ kind: "provider_delivery", provider: "stripe", delivery: nudge.event_id, body_sha256: await sha256(text) })
-    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setAudience("podster-api").setIssuedAt(Math.floor(Date.now() / 1000)).setExpirationTime(Math.floor(Date.now() / 1000) + 60).setJti(crypto.randomUUID()).sign(key);
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setAudience("podster-api").setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
   const res = await SELF.fetch("https://api.internal/v1/stripe/nudges", { method: "POST", headers: { "x-podster-assertion": signed, "content-type": "application/json" }, body: text });
   return res.status;
 }

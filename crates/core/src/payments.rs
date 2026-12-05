@@ -213,6 +213,11 @@ pub enum PaymentRefusal {
     PayerNotApproved,
     /// The task's payment hasn't been read as succeeded.
     NotFunded,
+    /// A release asked for before the task was completed by an approval of its exact submission (slice P6).
+    ReleaseNotReviewed,
+    /// The review a release rests on wasn't independent of the payee, or an operator would confirm a release they pay or
+    /// are paid by (slice P6).
+    SelfReview,
 }
 
 impl PaymentRefusal {
@@ -229,6 +234,8 @@ impl PaymentRefusal {
             PaymentRefusal::PayeeNotReady => "payee_not_ready",
             PaymentRefusal::PayerNotApproved => "payer_not_approved",
             PaymentRefusal::NotFunded => "payment_not_funded",
+            PaymentRefusal::ReleaseNotReviewed => "release_not_reviewed",
+            PaymentRefusal::SelfReview => "self_review",
         }
     }
 
@@ -237,12 +244,14 @@ impl PaymentRefusal {
             PaymentRefusal::InvalidArgument => 400,
             PaymentRefusal::NotAllowed
             | PaymentRefusal::SelfPayment
-            | PaymentRefusal::PayerNotApproved => 403,
+            | PaymentRefusal::PayerNotApproved
+            | PaymentRefusal::SelfReview => 403,
             PaymentRefusal::NotFound => 404,
             PaymentRefusal::VersionConflict
             | PaymentRefusal::Locked
             | PaymentRefusal::PayeeNotReady
-            | PaymentRefusal::NotFunded => 409,
+            | PaymentRefusal::NotFunded
+            | PaymentRefusal::ReleaseNotReviewed => 409,
             PaymentRefusal::Limit => 429,
         }
     }

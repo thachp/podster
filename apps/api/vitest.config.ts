@@ -369,8 +369,8 @@ const OWN_PARTITION: Record<Exclude<ContentPartition, "default">, string> = {
 const OWN_GITHUB = "test/provisioning.spec.ts";
 /** The spec file whose pool holds a live key instead of a test one (issue 846, slice P3). */
 const LIVE_STRIPE_KEY = "test/stripe-live-key.spec.ts";
-/** The spec files whose pool has `PAID_TASKS` switched on (issue 846, slices P4 and P5). Every other file's has it off. */
-const PAID_TASKS_ON = ["test/payouts.spec.ts", "test/payments.spec.ts"];
+/** The spec files whose pool has `PAID_TASKS` switched on (issue 846, slices P4 to P6). Every other file's has it off. */
+const PAID_TASKS_ON = ["test/payouts.spec.ts", "test/payments.spec.ts", "test/payment-release.spec.ts"];
 // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
 const shared = { testTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] };
 

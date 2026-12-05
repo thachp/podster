@@ -203,8 +203,19 @@ impl Principal {
             NUDGE => self.mark_due(&body).await,
             PAYER_STANDING => Ok(json!({ "payer": payer(&sql)? })),
             PAYEE_STANDING => {
-                // Ready by Podster's last read and approved now: `podster_core::payouts::payee_ready`. Nothing is read
-                // from Stripe here; readiness is read again before any transfer (slice P6).
+                // Ready by Podster's last read and approved now: `podster_core::payouts::payee_ready`. Opening Checkout
+                // (slice P5) reads nothing from Stripe here. Before a transfer (slice P6) the room asks with `refresh`: the
+                // account is read from Stripe first, and `fresh` says whether that read worked, so a transfer never rests on
+                // an older read.
+                let fresh = if body["refresh"].as_bool() == Some(true) {
+                    let started = now_ms();
+                    self.read_account().await?;
+                    record(&sql)?
+                        .and_then(|r| r["last_read_at"].as_i64())
+                        .is_some_and(|at| at >= started)
+                } else {
+                    false
+                };
                 let row = record(&sql)?;
                 let approved = row
                     .as_ref()
@@ -214,7 +225,9 @@ impl Principal {
                     .as_ref()
                     .and_then(|r| text(&r["stripe_account_id"]))
                     .filter(|_| ready);
-                Ok(json!({ "ready": ready && account.is_some(), "account": account }))
+                Ok(
+                    json!({ "ready": ready && account.is_some(), "account": account, "approved": approved, "fresh": fresh }),
+                )
             }
             _ => Err(ApiError::not_found()),
         }

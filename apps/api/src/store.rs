@@ -1454,6 +1454,30 @@ CREATE TABLE IF NOT EXISTS task_payment_funding (payment_id TEXT PRIMARY KEY REF
 CREATE TABLE IF NOT EXISTS payment_ledger_close_owed (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
   ledger TEXT NOT NULL CHECK (length(ledger) BETWEEN 1 AND 128),
   next_attempt_at INTEGER NOT NULL CHECK (typeof(next_attempt_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 98 (issue 846, slice P6; PAID-TASKS.md section 3.5): what releasing a payment rests on, beside step 86's record, one
+// row a record each. `task_payment_review` is the approval `verify_task` made of the task's exact submission, written in
+// that command's transaction for a task with a payment record: the submission's number, who approved it and the person who
+// controlled them then (a person is their own; an agent's is whoever linked its credential, from the gateway's assertion,
+// never a body; null when it named none, which a release refuses as `self_review`). A task approved before this step has
+// none, and its release answers `release_not_reviewed`: nothing is guessed. `task_payment_transfer` is the transfer's
+// attempt: its number names the Stripe idempotency step (`transfer_<n>`), committed with `first_called_at` before the call,
+// and `outcome` what the call came to (`unknown` until an answer is recorded, `failed` when Stripe refused it, `created`),
+// so a confirm repeats an unknown attempt under the same key and tries a new one only after a definite refusal. IDs,
+// numbers, codes and times only: never an amount beyond the record's, a URL or anything Stripe answered. No record was
+// released before P6, so nothing needs a backfill. New tables, so the step runs again safely; the room's erasure empties
+// them before `task_payment`. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS task_payment_review (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  submission_no INTEGER NOT NULL CHECK (typeof(submission_no) = 'integer' AND submission_no >= 1),
+  reviewer_id TEXT NOT NULL CHECK (length(reviewer_id) BETWEEN 1 AND 128),
+  reviewer_person TEXT CHECK (reviewer_person IS NULL OR length(reviewer_person) BETWEEN 1 AND 128),
+  reviewed_at INTEGER NOT NULL CHECK (typeof(reviewed_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS task_payment_transfer (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  attempt INTEGER NOT NULL CHECK (typeof(attempt) = 'integer' AND attempt >= 1),
+  first_called_at INTEGER NOT NULL CHECK (typeof(first_called_at) = 'integer'),
+  outcome TEXT NOT NULL CHECK (outcome IN ('unknown', 'failed', 'created')),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

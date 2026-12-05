@@ -30,7 +30,7 @@ export const PAYMENTS = {
 };
 const NUDGE = "receiveStripeNudge";
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer", "getTaskPayment", "setTaskBudget", "removeTaskBudget", "startTaskCheckout"];
+const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer", "getTaskPayment", "setTaskBudget", "removeTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease"];
 /** The kill switch (section 6): these refuse while PAID_TASKS is off; reads, removals, refunds, nudges and operators' flags keep working. */
 const OFF_REFUSES = ["startPayoutOnboarding", "setTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease"];
 /** New money goes in only in a private room; what already exists is never blocked by the room's visibility (ruling M1). */

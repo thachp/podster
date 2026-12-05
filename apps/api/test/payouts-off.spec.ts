@@ -7,7 +7,8 @@ import { alarmQuiet, manualAlarms } from "./alarm.ts";
 // P4). The kill switch refuses setting up payouts with `payments_off`, before approval is looked at and with no call to
 // Stripe; the person's read of their standing and the operators' flags keep working. payouts.spec.ts holds the rest, in a
 // pool with it on. A task's budget and its checkout (slice P5) answer `payments_off` too, and its payment's read and an
-// unfunded budget's removal keep working; payments.spec.ts holds the rest.
+// unfunded budget's removal keep working; payments.spec.ts holds the rest. A release and its confirmation (slice P6) answer
+// `payments_off` too; payment-release.spec.ts holds the rest.
 
 const BINDINGS = env as any;
 let key: any;
@@ -73,6 +74,10 @@ describe("with PAID_TASKS off", () => {
     const at = (tail: string) => `/v1/workspaces/${room.body.id}/tasks/${task.body.id}/payment${tail}`;
     expect((await api(owner, "PUT", at(""), { amount_minor: 2500, currency: "usd", version: null })).code).toBe("payments_off");
     expect((await api(owner, "POST", at("/checkout"), { version: 1 })).code).toBe("payments_off");
+    // Slice P6: the payer's release and an operator's confirmation are refused too, before any record is looked at.
+    expect((await api(owner, "POST", at("/release"), { version: 1 })).code).toBe("payments_off");
+    expect((await api(OPERATOR, "POST", `/v1/operator/payments/pay_${"ab".repeat(16)}/confirm`, { version: 1 })).code).toBe("payments_off");
+    expect((await stripeCalls("path=/v1/transfers")).filter((c) => (c.body ?? "").includes("ab".repeat(16)))).toEqual([]);
     const read = await api(owner, "GET", at(""));
     expect([read.status, read.body]).toEqual([200, { paid: false, funded: false }]);
     expect((await api(owner, "DELETE", at(""), { version: 1 })).code).toBe("not_found");

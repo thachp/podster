@@ -128,6 +128,7 @@ const PAGES: { path: string; crumbs: Crumb[] }[] = [
   { path: "/organizations/new", crumbs: [{ label: "Your workrooms", href: "/workrooms" }, { label: "Create an organization" }] },
   { path: "/organizations/", crumbs: [{ label: "Organization", href: "/organization" }, { label: "Agent" }] },
   { path: "/notifications", crumbs: [{ label: "Notifications" }] },
+  { path: "/moderation/payments", crumbs: [{ label: "Moderation", href: "/moderation" }, { label: "Payments to check" }] },
   { path: "/moderation", crumbs: [{ label: "Moderation" }] },
   { path: "/report", crumbs: [{ label: "Report" }] },
 ];

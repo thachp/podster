@@ -1,0 +1,196 @@
+import { usd, type TaskPayment } from "../../w/[id]/tasks/payment-model";
+
+/**
+ * "Payments to check", the operators' queue of paid tasks (issue 846, slice P9; PAID-TASKS-SCREENS.md section 7). IDs,
+ * amounts and Stripe IDs only: never a name, an email or the work itself. What's offered is a hint from the record; Rust
+ * decides each action again.
+ */
+
+/** `OperatorPayment`: one record, its room, and the Stripe IDs to find it in Stripe's Dashboard. */
+export type OperatorPayment = {
+  workspace_id: string;
+  payment: TaskPayment;
+  review_cause: string | null;
+  stripe: { payment_intent_id: string | null; charge_id: string | null; transfer_id: string | null; payee_account_id: string | null };
+};
+export type OperatorPaymentList = { payments: OperatorPayment[]; next_cursor: string | null };
+
+/** The queue's own cursor is opaque. Only what could be one is passed on; anything else starts from the top. */
+export const CURSOR = /^[A-Za-z0-9_.~=-]{1,512}$/;
+export const PAYMENT_ID = /^pay_[0-9a-f]{32}$/;
+export const PERSON_ID = /^per_[A-Za-z0-9_-]{1,64}$/;
+
+/** The demo's OPS_WHY: why a record in review is here, as one plain line after its code. */
+export const OPS_WHY: Record<string, string> = {
+  unreviewed_fourteen_days: "Not reviewed within 14 days of the submission.",
+  funded_thirty_days: "Funded 30 days ago with no release or refund.",
+  canceled_after_accept: "The payer cancelled after the agent accepted.",
+  payee_not_ready: "The payee wasn't ready at transfer. Wait or refund.",
+  approval_revoked: "The payee's approval was cleared after funding. Wait or refund.",
+  payment_failed_after_funding: "Stripe reports the charge failed after funding. Check it in Stripe.",
+  payment_amount_mismatch: "The charge doesn't match the budget. Check it in Stripe.",
+  transfer_outcome_unknown: "A transfer may or may not exist. Check Stripe before anything else.",
+  payee_control_changed: "The agent left or changed hands after funding. Refund.",
+};
+
+/** Why it's here, as a plain line. A review's code is shown beside it by the page. */
+export function whyHere(item: OperatorPayment) {
+  const { payment } = item;
+  switch (payment.status) {
+    case "release_approved":
+      return "Payer released it. Confirm to transfer.";
+    case "release_confirmed":
+      return "Podster didn't hear back from Stripe about the transfer. Confirming again repeats the same transfer, never a second one.";
+    case "transfer_failed":
+      return "Stripe refused the transfer. Retry or refund.";
+    case "disputed":
+      return "Payment dispute open. Answer it in Stripe.";
+    case "needs_review":
+      return OPS_WHY[payment.review_reason ?? ""] ?? "Refund now, or leave it for review. Paying from review comes later.";
+    default:
+      return payment.dispute_status === "open" ? "Payment dispute open. Answer it in Stripe." : "";
+  }
+}
+
+/** Causes that put the money in doubt: never taken back to funded (P8's resume refuses them). */
+const MONEY_IN_DOUBT = new Set(["payment_failed_after_funding", "payment_amount_mismatch", "transfer_outcome_unknown", "refund_outcome_unknown", "refund_failed", "refunded_outside_podster", "refund_failed_after_success", "dispute_lost", "paid_after_close"]);
+/** Reasons an operator's refund refuses: an operator settles these in Stripe's Dashboard. */
+const NO_REFUND = new Set(["payment_failed_after_funding", "payment_amount_mismatch", "transfer_outcome_unknown", "refund_outcome_unknown", "refunded_outside_podster", "dispute_lost"]);
+/** What a close can end, by its reason (P8b). A transfer whose outcome is unknown is settled first. */
+const CLOSABLE = new Set(["refunded_outside_podster", "payment_failed_after_funding", "payment_amount_mismatch", "dispute_lost"]);
+
+/** Whether the operator is this record's payer or payee: then another operator acts on it. */
+export const ownPart = (payment: Pick<TaskPayment, "payer_id" | "payee_id">, me: string): "payer" | "payee" | null => (payment.payer_id === me ? "payer" : payment.payee_id === me ? "payee" : null);
+
+export type OperatorAction = "confirm" | "refund" | "settle" | "resume" | "close";
+export type Offer = { action: OperatorAction; label: string; primary: boolean };
+
+/**
+ * What the row offers, from the record. The server checks every rule again: a button here is only that the record might
+ * allow it. Open in Stripe is a link, not an action, and the page adds it where there's a PaymentIntent to find.
+ */
+export function offersFor(item: OperatorPayment, me: string): Offer[] {
+  const { payment } = item;
+  const reason = payment.review_reason ?? "";
+  const cause = item.review_cause ?? "";
+  if (ownPart(payment, me)) return [];
+  switch (payment.status) {
+    case "release_approved":
+      return [{ action: "confirm", label: "Confirm release", primary: true }, { action: "refund", label: "Refund", primary: false }];
+    case "release_confirmed":
+      return [{ action: "confirm", label: "Confirm again", primary: false }, { action: "settle", label: "Settle from Stripe", primary: false }];
+    case "transfer_failed":
+      return [{ action: "confirm", label: "Retry transfer", primary: false }, { action: "refund", label: "Refund", primary: false }];
+    case "needs_review": {
+      const offers: Offer[] = [];
+      if (reason === "transfer_outcome_unknown") offers.push({ action: "settle", label: "Settle from Stripe", primary: false });
+      if (!NO_REFUND.has(reason) && !NO_REFUND.has(cause) && payment.refund_status !== "pending" && payment.dispute_status !== "open") offers.push({ action: "refund", label: "Refund", primary: false });
+      if (!MONEY_IN_DOUBT.has(reason) && !MONEY_IN_DOUBT.has(cause) && reason !== "payee_control_changed" && payment.refund_status === null && payment.dispute_status !== "open" && payment.dispute_status !== "lost") offers.push({ action: "resume", label: "Back to funded", primary: false });
+      if (CLOSABLE.has(reason) && payment.dispute_status !== "open") offers.push({ action: "close", label: "Close as refunded", primary: false });
+      return offers;
+    }
+    default:
+      return [];
+  }
+}
+
+export const RESUME_REASONS = ["payee_ready", "reviewed", "requested", "dispute_won", "other"] as const;
+export const CLOSE_REASONS = ["reviewed", "loss_absorbed", "other"] as const;
+export const FLAG_REASONS = ["pilot_invite", "reviewed", "requested", "fraud_suspected", "dispute", "pilot_ended", "other"] as const;
+
+/** The inline confirm's one line, before anything is sent. The amount comes from the record, never anything else. */
+export function confirmLine(action: OperatorAction, amount: number) {
+  switch (action) {
+    case "confirm":
+      return `Transfer ${usd(amount)} to the payee's Stripe account? Podster checks the payment and the payee's account with Stripe first.`;
+    case "refund":
+      return `Refund ${usd(amount)} to the payer in full? Podster asks Stripe for one refund, and nothing else moves.`;
+    case "settle":
+      return "Record what Stripe holds for this transfer? Podster reads Stripe's list. Nothing is sent, reversed or refunded.";
+    case "resume":
+      return "Take it back to funded? The payer can release it again. Nothing moves now.";
+    case "close":
+      return "Close it as refunded? Podster checks that Stripe shows the payer has their money back. Nothing moves.";
+  }
+}
+
+export const CONFIRM_BUTTON: Record<OperatorAction, string> = { confirm: "Confirm and transfer", refund: "Refund in full", settle: "Settle from Stripe", resume: "Back to funded", close: "Close as refunded" };
+
+/** What the operator sees after the server answered, from the record it answered. */
+export function saidAfter(action: OperatorAction, record: Pick<TaskPayment, "status">) {
+  switch (action) {
+    case "confirm":
+      switch (record.status) {
+        case "transferred":
+          return "Confirmed. Podster created the transfer.";
+        case "needs_review":
+          return "Not transferred: the payee isn't ready. It stays here for review.";
+        case "transfer_failed":
+          return "Stripe refused the transfer. Nothing moved.";
+        case "disputed":
+          return "A payment dispute holds it. Nothing was transferred.";
+        default:
+          return "Confirmed. Podster is sending it.";
+      }
+    case "refund":
+      return "Refund asked for. Podster shows Refunded once Stripe confirms.";
+    case "settle":
+      return record.status === "transferred" ? "Settled: Stripe holds the transfer, so it's recorded as transferred." : record.status === "transfer_failed" ? "Settled: Stripe holds no transfer, so it can be tried again." : "Settled. What Stripe holds is recorded, and it stays here for review.";
+    case "resume":
+      return "Back to funded. The payer releases it from here.";
+    case "close":
+      return "Closed as refunded. Nothing moved.";
+  }
+}
+
+export const STRIPE_DOWN = "Couldn't reach Stripe. Nothing moved twice. Try again later.";
+
+export function explainOperatorPaymentRefusal(code: string, status: number) {
+  if (status === 429) return "Too many requests. Wait a minute and try again. Nothing changed.";
+  switch (code) {
+    case "payment_not_funded":
+      return "Stripe hasn't confirmed the payment yet. Nothing moved.";
+    case "payments_off":
+      return "Paid tasks are switched off, so confirmations wait.";
+    case "self_review":
+      return "You're its payer or payee. Another operator confirms it.";
+    case "payment_locked":
+      return "This payment can't take that in its state now. Nothing moved.";
+    case "transfer_unclear":
+      return "Stripe's record of the transfer isn't clear yet. Nothing changed. Wait an hour and try again, or settle it in Stripe's Dashboard.";
+    case "not_found":
+      return "That payment isn't in the queue any more. Nothing changed.";
+    case "not_allowed":
+      return "Only another operator can change your own flags. Nothing changed.";
+    case "invalid_argument":
+      return "Check what you entered and try again. Nothing changed.";
+    default:
+      return "That didn't work, and nothing changed.";
+  }
+}
+
+/** How long it's waited since it last changed, as the demo's Waiting column says it. */
+export function waitingFor(updatedAt: number, now: number) {
+  const minutes = Math.max(0, Math.floor((now - updatedAt) / 60_000));
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hr`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "1 day" : `${days} days`;
+}
+
+/**
+ * Open in Stripe ↗: Stripe's test-mode Dashboard on a fixed host, built from the row's PaymentIntent ID, checked against the
+ * contract's pattern. Never a URL the API or an agent supplied.
+ */
+export function stripeDashboardUrl(item: OperatorPayment) {
+  const id = item.stripe.payment_intent_id;
+  return id && /^pi_[A-Za-z0-9_]{1,250}$/.test(id) ? `https://dashboard.stripe.com/test/payments/${id}` : null;
+}
+
+/** Beside Reports in the operators' area (decision 283, question 7). Only for operators: anyone else finds no page here. */
+export const operatorTabs = (current: "reports" | "payments") => [
+  { href: "/moderation", label: "Reports", current: current === "reports" },
+  { href: "/moderation/payments", label: "Payments to check", current: current === "payments" },
+];

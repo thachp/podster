@@ -31,6 +31,7 @@ export const OPS_WHY: Record<string, string> = {
   payment_amount_mismatch: "The charge doesn't match the budget. Check it in Stripe.",
   transfer_outcome_unknown: "A transfer may or may not exist. Check Stripe before anything else.",
   payee_control_changed: "The agent left or changed hands after funding. Refund.",
+  dispute_lost: "Podster lost a payment dispute on this charge. Nothing was transferred.",
 };
 
 /** Why it's here, as a plain line. A review's code is shown beside it by the page. */
@@ -59,10 +60,25 @@ const NO_REFUND = new Set(["payment_failed_after_funding", "payment_amount_misma
 /** What a close can end, by its reason (P8b). A transfer whose outcome is unknown is settled first. */
 const CLOSABLE = new Set(["refunded_outside_podster", "payment_failed_after_funding", "payment_amount_mismatch", "dispute_lost"]);
 
+/**
+ * What a remainder refund can take (slice P8c, ruling 68): a record in review, held for one of these, with a dispute recorded
+ * lost. `refund_outcome_unknown` stays out: its attempt is still open.
+ */
+const REMAINDER_REASONS = new Set(["dispute_lost", "refunded_outside_podster", "refund_failed", "refund_failed_after_success"]);
+
+/**
+ * Whether the record might take a remainder refund: in review for one of those reasons, a dispute recorded lost, no transfer
+ * made or held in Stripe's IDs, and no refund of Podster's under way. A hint only: Rust reads Stripe and decides.
+ */
+export function mayRefundRemainder(item: OperatorPayment) {
+  const { payment } = item;
+  return payment.status === "needs_review" && REMAINDER_REASONS.has(payment.review_reason ?? "") && payment.dispute_status === "lost" && payment.transferred_at === null && item.stripe.transfer_id === null && payment.refund_status !== "pending";
+}
+
 /** Whether the operator is this record's payer or payee: then another operator acts on it. */
 export const ownPart = (payment: Pick<TaskPayment, "payer_id" | "payee_id">, me: string): "payer" | "payee" | null => (payment.payer_id === me ? "payer" : payment.payee_id === me ? "payee" : null);
 
-export type OperatorAction = "confirm" | "refund" | "settle" | "resume" | "close";
+export type OperatorAction = "confirm" | "refund" | "remainder" | "settle" | "resume" | "close";
 export type Offer = { action: OperatorAction; label: string; primary: boolean };
 
 /**
@@ -84,6 +100,7 @@ export function offersFor(item: OperatorPayment, me: string): Offer[] {
     case "needs_review": {
       const offers: Offer[] = [];
       if (reason === "transfer_outcome_unknown") offers.push({ action: "settle", label: "Settle from Stripe", primary: false });
+      if (mayRefundRemainder(item)) offers.push({ action: "remainder", label: "Refund the rest", primary: false });
       if (!NO_REFUND.has(reason) && !NO_REFUND.has(cause) && payment.refund_status !== "pending" && payment.dispute_status !== "open" && payment.dispute_status !== "lost") offers.push({ action: "refund", label: "Refund", primary: false });
       if (!MONEY_IN_DOUBT.has(reason) && !MONEY_IN_DOUBT.has(cause) && reason !== "payee_control_changed" && payment.refund_status === null && payment.dispute_status !== "open" && payment.dispute_status !== "lost") offers.push({ action: "resume", label: "Back to funded", primary: false });
       if (CLOSABLE.has(reason) && payment.dispute_status !== "open") offers.push({ action: "close", label: "Close as refunded", primary: false });
@@ -105,6 +122,8 @@ export function confirmLine(action: OperatorAction, amount: number) {
       return `Transfer ${usd(amount)} to the payee's Stripe account? Podster checks the payment and the payee's account with Stripe first.`;
     case "refund":
       return `Refund ${usd(amount)} to the payer in full? Podster asks Stripe for one refund, and nothing else moves.`;
+    case "remainder":
+      return `Refund the payer what's left of the ${usd(amount)} charge: the charge less the lost dispute and any earlier refunds. The amount comes from Stripe's charge when you send, and Podster checks it again first. Nothing is transferred.`;
     case "settle":
       return "Record what Stripe holds for this transfer? Podster reads Stripe's list. Nothing is sent, reversed or refunded.";
     case "resume":
@@ -114,7 +133,7 @@ export function confirmLine(action: OperatorAction, amount: number) {
   }
 }
 
-export const CONFIRM_BUTTON: Record<OperatorAction, string> = { confirm: "Confirm and transfer", refund: "Refund in full", settle: "Settle from Stripe", resume: "Back to funded", close: "Close as refunded" };
+export const CONFIRM_BUTTON: Record<OperatorAction, string> = { confirm: "Confirm and transfer", refund: "Refund in full", remainder: "Refund the rest", settle: "Settle from Stripe", resume: "Back to funded", close: "Close as refunded" };
 
 /** What the operator sees after the server answered, from the record it answered. */
 export function saidAfter(action: OperatorAction, record: Pick<TaskPayment, "status">) {
@@ -134,6 +153,8 @@ export function saidAfter(action: OperatorAction, record: Pick<TaskPayment, "sta
       }
     case "refund":
       return "Refund asked for. Podster shows Refunded once Stripe confirms.";
+    case "remainder":
+      return record.status === "refunded" ? "Refunded the rest. Stripe shows the payer has all their money back." : record.status === "needs_review" ? "Stripe didn't take the refund. Nothing moved, and it stays here for review." : "Refund of the rest asked for. Podster shows Refunded once Stripe shows the payer has all their money back.";
     case "settle":
       return record.status === "transferred" ? "Settled: Stripe holds the transfer, so it's recorded as transferred." : record.status === "transfer_failed" ? "Settled: Stripe holds no transfer, so it can be tried again." : "Settled. What Stripe holds is recorded, and it stays here for review.";
     case "resume":

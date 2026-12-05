@@ -17,14 +17,16 @@ const Line = () => <div aria-hidden className="mx-auto h-4 w-px bg-faint sm:mx-0
 
 /**
  * How the room's app runs, drawn only from `getRoomApp` (2026-11-29): its hosts, the app Podster released, and the store
- * Podster bound to it, if any. Nothing else is drawn: no database, key-value store, files or queue, since Podster doesn't
- * read the repository's Worker configuration (decision 220) or the app's database (decision 267). The picture is one image
+ * Podster bound to it, if any. No key-value store, files, queue or other binding is drawn, since Podster doesn't
+ * read the repository's Worker configuration (decision 220) or the app's database (decision 267). The room's connected
+ * managed databases (issue 892, slice 4) are drawn dashed beside the store, by binding name only, from `getAppServices`:
+ * they are what the next release binds, not necessarily what the live one does. The picture is one image
  * with a text alternative from the same answer; hostnames are the server's, shown as plain text.
  */
-export function AppDiagram({ app }: { app: RoomApp }) {
+export function AppDiagram({ app, databases = [] }: { app: RoomApp; databases?: string[] }) {
   return (
     <figure className="flex flex-col gap-2.5">
-      <div role="img" aria-label={visibleText(appDiagramLabel(app))} className="flex flex-col items-stretch gap-0 sm:flex-row sm:items-center">
+      <div role="img" aria-label={visibleText(appDiagramLabel(app, databases))} className="flex flex-col items-stretch gap-0 sm:flex-row sm:items-center">
         {app.hosts.length > 0 ? (
           <>
             <div className="flex min-w-0 flex-col gap-2 sm:flex-1">
@@ -36,17 +38,21 @@ export function AppDiagram({ app }: { app: RoomApp }) {
           </>
         ) : null}
         <div className="min-w-0 sm:flex-1">{app.live && app.kind ? <Box ink kind="App" name={APP_KIND_WORDS[app.kind]} /> : <Box dashed kind="App" name="Nothing live" />}</div>
-        {app.store.exists ? (
+        {app.store.exists || databases.length > 0 ? (
           <>
             <Line />
-            <div className="min-w-0 sm:flex-1">
-              <Box kind="Store" name={storeWord(app.store.state)} />
+            <div className="flex min-w-0 flex-col gap-2 sm:flex-1">
+              {app.store.exists ? <Box kind="Store" name={storeWord(app.store.state)} /> : null}
+              {databases.map((binding) => (
+                <Box key={binding} dashed kind="D1" name={binding} />
+              ))}
             </div>
           </>
         ) : null}
       </div>
       <figcaption className="text-[13px] text-faint">
         {app.live ? "Lines show what Podster connected for the live release. " : "Nothing is released yet, so the app serves nothing. "}
+        {databases.length > 0 ? "Dashed databases are the ones connected now, by the name the app reads; each reaches the app with the next release. A disconnected one isn't drawn. " : null}
         Podster doesn&apos;t read your repository&apos;s Worker settings or your app&apos;s database, so only what it set up itself is drawn.
       </figcaption>
     </figure>

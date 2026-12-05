@@ -520,3 +520,73 @@ describe("a rollback that can't switch back", () => {
     }
   });
 });
+
+// Issue 892, slice 4 (owed from PR 991's security review, item 1): the approval dialog's `services_changes` for a rollback
+// that would switch back to the kept script names what that script was bound to, against the live release, not the
+// room's services now; one that would be uploaded again names the room's connected services, as any release.
+describe("the approval dialog's managed services for a rollback", () => {
+  const ORDERS = `svc_${"5".repeat(32)}`;
+  const PAYMENTS = `svc_${"6".repeat(32)}`;
+  const ORDERS_DB = "0123abcd-4567-89ef-0123-456789abcdef";
+  const PAYMENTS_DB = "1123abcd-4567-89ef-0123-456789abcdef";
+  const LIVE_SERVICES = JSON.stringify([{ binding: "SESSIONS", kind: "d1", service_id: `svc_${"7".repeat(32)}`, resource_id: "2123abcd-4567-89ef-0123-456789abcdef" }]);
+  const shown = async (r: Room, id: string) => {
+    const listed = await switchedOn(() => api(r.owner, "GET", `/v1/workspaces/${r.room}/release-approvals`));
+    expect(listed.status, listed.text).toBe(200);
+    const release = listed.body.releases.find((x: { id: string }) => x.id === id);
+    return { services_changes: release.services_changes, services_switch: release.services_switch };
+  };
+
+  it("compares the kept script's bindings with the live release's while it would switch, and the room's services once it wouldn't", async () => {
+    const r = await room();
+    await inRoom(r.room, (s) => {
+      for (const [id, binding, db, n] of [[ORDERS, "ORDERS", ORDERS_DB, "a"], [PAYMENTS, "PAYMENTS", PAYMENTS_DB, "b"]] as const) {
+        s.exec("INSERT INTO app_service (id, binding, kind, state, added_by, added_at, updated_at) VALUES (?, ?, 'd1', 'connected', ?, 1, 1)", id, binding, r.owner.id);
+        s.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, create_sent_at, made_at, updated_at) VALUES (?, 'production', ?, ?, 'made', 1, 1, 1)", id, `podster-svc-${n.repeat(32)}`, db);
+      }
+      s.exec("INSERT INTO app_service_state (singleton, version) VALUES (1, 2)");
+      // The kept release was bound to ORDERS alone; the live one to SESSIONS, a service since deleted.
+      s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, ?)", r.old, KEPT_SERVICES);
+      s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 0, ?)", r.now, LIVE_SERVICES);
+    });
+    const asked = await rollback(r);
+    expect(asked.status, asked.text).toBe(200);
+    // It would switch: what goes live is the kept script, bound to ORDERS only, never PAYMENTS, added since.
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: true, services_changes: { added: ["ORDERS"], removed: ["SESSIONS"], repointed: [] } });
+    // ORDERS disconnected: the kept script can't be switched back to, so the rollback would upload again under the room's
+    // connected services now, PAYMENTS alone.
+    await inRoom(r.room, (s) => void s.exec("UPDATE app_service SET state = 'disconnected' WHERE id = ?", ORDERS));
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["PAYMENTS"], removed: ["SESSIONS"], repointed: [] } });
+    // A kept record the room can't read: nothing to compare with, and it wouldn't switch.
+    await inRoom(r.room, (s) => {
+      s.exec("UPDATE app_service SET state = 'connected' WHERE id = ?", ORDERS);
+      s.exec("UPDATE release_services SET bindings_json = '{}' WHERE release_id = ?", r.old);
+    });
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["ORDERS", "PAYMENTS"], removed: ["SESSIONS"], repointed: [] } });
+  });
+
+  it("names a binding whose database changed under the same name, as a rename swap does, and never an ID (the review of PR 1018, item 1)", async () => {
+    const r = await room();
+    // The live release bound ORDERS to one database and CARTS to the other; the two services were since renamed into each
+    // other's names, so every name is the same and each now reaches the other database.
+    const live = JSON.stringify([
+      { binding: "ORDERS", kind: "d1", service_id: ORDERS, resource_id: ORDERS_DB },
+      { binding: "CARTS", kind: "d1", service_id: PAYMENTS, resource_id: PAYMENTS_DB },
+    ]);
+    await inRoom(r.room, (s) => {
+      for (const [id, binding, db, n] of [[ORDERS, "CARTS", ORDERS_DB, "a"], [PAYMENTS, "ORDERS", PAYMENTS_DB, "b"]] as const) {
+        s.exec("INSERT INTO app_service (id, binding, kind, state, added_by, added_at, updated_at) VALUES (?, ?, 'd1', 'connected', ?, 1, 1)", id, binding, r.owner.id);
+        s.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, create_sent_at, made_at, updated_at) VALUES (?, 'production', ?, ?, 'made', 1, 1, 1)", id, `podster-svc-${n.repeat(32)}`, db);
+      }
+      s.exec("INSERT INTO app_service_state (singleton, version) VALUES (1, 4)");
+      s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 2, ?)", r.now, live);
+      // Nothing kept, so the rollback uploads again under the room's services now, as any release.
+      s.exec("UPDATE release_config SET kept_previous = NULL");
+    });
+    const asked = await rollback(r);
+    expect(asked.status, asked.text).toBe(200);
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: [], removed: [], repointed: ["CARTS", "ORDERS"] } });
+    const listed = await switchedOn(() => api(r.owner, "GET", `/v1/workspaces/${r.room}/release-approvals`));
+    expect(listed.text).not.toMatch(new RegExp(`${ORDERS_DB}|${PAYMENTS_DB}|svc_`));
+  });
+});

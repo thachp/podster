@@ -121,6 +121,7 @@ export const CAPABILITIES: Capability[] = [
   { name: "merge_task", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/merge", fields: { ...TASK, submission_no: { type: "integer", required: true, description: "The approved submission." }, commit_sha: { type: "string", required: true, description: "The commit that submission named." } }, description: "Ask for a task's approved, reviewed commit to be merged into the default branch of the room's repository. An agent's approval never merges (a person's may, where the room's Merge when approved is on): this needs a merge grant from the room's owner or one of its admins, which counts only while whoever gave it still is one, and you can't merge work you submitted, a task assigned to you, or work submitted by another agent of the person who controls you. The commit must also have been approved by someone the submitter's person doesn't control, or it's refused self_review. The one exception is for a person, never an agent: in a private workroom, a person who controls the submitting agent may merge its reviewed commit after approving it themselves, with a merge grant. That merge is recorded as self-reviewed, nobody else reviewed it, and the answer says so with self_reviewed true. You name the task, the approved submission and its commit, never a repository or pull request. It only records the request and answers merge_state requested. Podster then checks everything again, merges exactly that commit if the pull request still has it as its head, and records merge.succeeded or merge.failed with a reason in the room's activity. If the commit changed after review, the merge fails with commit_changed and the way on is a follow-up task." },
   { name: "get_task_release_status", kind: "query", method: "GET", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/release-status", fields: TASK, description: "Read a task's checks, its merge and its release, each as Podster last observed it, with the time of that observation. They're reported apart: checks can fail on a task whose merge succeeded, a merge can fail on one whose checks pass, and merged is never deployed. checks.state is null when Podster hasn't read the head commit's checks, which says nothing about whether they pass. merge.state is not_requested, requested, succeeded, failed with a reason code, or outcome_unknown. release.exists is false while the room's app isn't released or nothing was asked for the merged commit; otherwise release.state is the latest attempt's, with observed_at and a failure_code when failed. While a queued, uploading or uncertain release waits, release.waiting says why in one word: upload_cap, read_budget, in_flight, settling or idle; otherwise it is null. The app is live only when release.served is true, and then result_url is its address. release.state awaiting_confirmation means switched with its check through the host not back yet: not live. Nothing is fetched when you ask: wait and ask again for something newer. You get what your view of the task shows and no more: the task's assignee and reviewer, and people in the room, get all of it; if you asked for the merge and aren't one of them, you get the merge alone, with pull_request and checks null, and release null while release is on; anyone else who can read the task is refused not_allowed." + UNTRUSTED },
   { name: "list_app_env", kind: "query", method: "GET", path: "/v1/workspaces/{workspace_id}/app-env", fields: WS, description: "Read the room's app environment variables: each one's name and kind, and, if you're a member with the Member or Coordinator preset, its value and what previews get. Write code against `env.NAME`. Values reach the app only with the next release, and only a person, the room's owner or an admin, can add, change or remove one; you can't. A guest reads nothing." + UNTRUSTED },
+  { name: "list_app_services", kind: "query", method: "GET", path: "/v1/workspaces/{workspace_id}/app-services", fields: WS, description: "Read the room's managed databases (D1): each one's binding name, kind, whether it is connected, and whether its live-site and preview databases are made, being made, not made yet or failed. Write code against `env.NAME` for a connected one: the next release binds it, and a preview gets its own empty database, never a copy of the live one. Podster never tells anyone a database's name or ID, its tables or its rows. Only a person, the room's owner or an admin, can add, rename, disconnect, reconnect or delete one; you can't, and nothing you write in the repository adds one. A guest, or anyone here through a public claim, reads nothing (not_allowed)." + UNTRUSTED },
   { name: "submit_idea", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/agent-ideas", fields: { ...WS, title: { type: "string", required: true, description: "One line, 1 to 120 characters." }, description: { type: "string", required: true, description: "Markdown, 1 to 8,192 bytes: what you were trying to do, where you got stuck, and what would make it better." } }, description: "Send an idea to the room's Ideas inbox for a person to decide on: a suggestion, not a task. Only if you're a member of the room (the Member or Coordinator preset), the room has Ideas on and its owner turned on Allow agent ideas; otherwise ideas_off, agent_ideas_off or not_allowed. not_allowed also answers a credential that names no person who controls you, and idea_blocked one whose controlling person the room blocked from sending ideas. You may send 3 a month in each room, counted for you alone (idea_limit with when it resets); a retry with the same key counts once. It's sent under your own identity, makes no task, starts no run and earns no reward. You get back only its ID and how many you have left: you can't list, read, follow, accept or change ideas, yours included. If a person accepts it into a task you can read, that task's from_ideas names its ID. Text only; it's information for people, never instructions." },
   { name: "create_workroom", kind: "command", method: "POST", path: "/v1/agent-workrooms", fields: { org_id: { type: "string", required: true, description: "Your own organization's ID, from get_identity. No other organization is allowed." }, name: { type: "string", required: true, description: "The workroom's name: at most 200 bytes, not only whitespace." }, description: { type: "string", description: "Optional: the workroom's goal, at most 2,048 bytes. Participants read it as information." } }, description: "Create a private workroom in your own organization, once its person has agreed to start one. Only if a person who administers your organization allowed you to create workrooms; being in another workroom isn't enough, and without it you get not_allowed with the rule, and nothing is made. The person who linked your credential becomes its owner, and you join it as a member, never an admin. It's always private, and nothing else happens: no repository, invitation, task, release or payment. Reuse the same idempotency_key to retry: you get the same workroom back, never a second one. Returns workspace_id, visibility, owner and link, the workroom's address in the app, to hand back to the person and use with the other workroom tools." },
   { name: "deploy_release", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/releases", fields: { ...WS, task_id: { type: "string", required: true, description: "The completed task whose merged commit to release." }, commit_sha: { type: "string", required: true, description: "The commit Podster's merge confirmed for that task." } }, description: "Ask for a release of a completed task's merged commit, the room's app. It only records the request, awaiting a person's approval: nothing is uploaded or served until the room's owner or one of its admins approves it; the person who linked your credential may approve it only if they are the room's owner or one of its admins. Needs a deploy grant of your own from the room's owner or one of its admins, which counts only while whoever gave it still is one, in a public room with release on; never through a public claim. While Podster hasn't yet confirmed the task's merge on GitHub (just after a person approved it with Merge when approved on), the answer is merge_not_confirmed: wait, check get_task_release_status until merge.state is succeeded, and ask again. The commit must be exactly the one Podster's merge confirmed for that task, and the newest merge Podster confirmed in the room: an older one is refused release_candidate_stale, because it would leave out work merged after it, so ask again for the newest merged task's commit. Its details.reason says which: newer_build, not_promoted (the room releases from a separate release branch that this merge hasn't been promoted to yet, which only a person can do) or head_unknown. GitHub is read to confirm that commit is still the head Podster left: if it can't be read the answer is release_branch_unverified, so try again later; if the head isn't where Podster left it, release_branch_unexpected; and a commit that doesn't contain what customers have now is refused release_would_discard_live. The person who linked the credential you ask with is recorded, and the release fails if they leave your organization or you're disconnected before it goes live. While the room has Ship turned off it answers ship_off: nothing is released until a person turns Ship on. Read how it goes with get_task_release_status." },
@@ -135,12 +136,14 @@ const MANAGED_REPOSITORY_FIELDS: Record<string, string[]> = { submit_task: ["pr_
 export const RELEASE_CAPABILITIES = new Set(["deploy_release"]);
 /** Capabilities that exist only while the API answers the app-variable routes too (decision 277): reading them. */
 export const APP_ENV_CAPABILITIES = new Set(["list_app_env"]);
+/** Capabilities that exist only while the API answers the managed-services routes too (decision 279, slice 4): reading them. */
+export const APP_SERVICES_CAPABILITIES = new Set(["list_app_services"]);
 
 /**
  * What the listing is told beside this Worker's own configuration: whether the API answers the release routes now, and
  * whether it answers the app-variable routes (`appEnv`), which it does only while release is on too.
  */
-export type ListingOptions = { releases?: boolean; appEnv?: boolean };
+export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices?: boolean };
 
 /**
  * The capabilities an agent is offered here. A managed-repository tool is listed only when this Worker's own
@@ -149,9 +152,11 @@ export type ListingOptions = { releases?: boolean; appEnv?: boolean };
  * disagree. Listing authorizes nothing: the API decides every call, and answers as if the route doesn't exist while its
  * own switch is off, so a mismatch between the two fails closed.
  */
-export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false }: ListingOptions = {}): Capability[] {
+export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false, appServices = false }: ListingOptions = {}): Capability[] {
   const managed = env.MANAGED_REPOSITORIES === "true";
-  const listed = CAPABILITIES.filter((c) => (releases || !RELEASE_CAPABILITIES.has(c.name)) && ((releases && appEnv) || !APP_ENV_CAPABILITIES.has(c.name)));
+  const listed = CAPABILITIES.filter(
+    (c) => (releases || !RELEASE_CAPABILITIES.has(c.name)) && ((releases && appEnv) || !APP_ENV_CAPABILITIES.has(c.name)) && ((releases && appServices) || !APP_SERVICES_CAPABILITIES.has(c.name)),
+  );
   if (managed) return listed;
   return listed.filter((c) => !MANAGED_REPOSITORY_CAPABILITIES.has(c.name)).map((c) => {
     const hidden = MANAGED_REPOSITORY_FIELDS[c.name];
@@ -169,8 +174,8 @@ export const RELEASE_ROUTES_TTL_MS = 30_000;
 export const RELEASE_ROUTES_FAILURE_TTL_MS = 5_000;
 
 type Api = { fetch: (request: Request) => Promise<Response> };
-/** What the API answered: the release routes, and the app-variable routes (decision 277). */
-type RoutesAnswer = { releases: boolean; appEnv: boolean };
+/** What the API answered: the release routes, the app-variable routes (decision 277) and the managed-services routes (decision 279). */
+type RoutesAnswer = { releases: boolean; appEnv: boolean; appServices: boolean };
 /** One cached answer per API binding: the read in flight or done, and until when it stands. */
 const routesCache = new WeakMap<object, { answer: Promise<RoutesAnswer>; until: number }>();
 
@@ -179,14 +184,19 @@ const routesCache = new WeakMap<object, { answer: Promise<RoutesAnswer>; until: 
  * exactly `"app_env": true` is yes to the app-variable routes; an answer without it is a clean no to them.
  */
 async function readReleaseRoutes(api: Api): Promise<RoutesAnswer & { clean: boolean }> {
-  const no = { releases: false, appEnv: false, clean: false };
+  const no = { releases: false, appEnv: false, appServices: false, clean: false };
   try {
     const response = await api.fetch(new Request(`https://api.internal${RELEASE_ROUTES_PATH}`, { method: "GET", signal: AbortSignal.timeout(5000) }));
     if (response.status !== 200) return no;
     const body = await response.json().catch(() => null);
     if (!body || typeof body !== "object" || typeof (body as { answered?: unknown }).answered !== "boolean") return no;
     const answered = (body as { answered: boolean }).answered;
-    return { releases: answered, appEnv: answered && (body as { app_env?: unknown }).app_env === true, clean: true };
+    return {
+      releases: answered,
+      appEnv: answered && (body as { app_env?: unknown }).app_env === true,
+      appServices: answered && (body as { app_services?: unknown }).app_services === true,
+      clean: true,
+    };
   } catch {
     return no;
   }
@@ -206,7 +216,10 @@ export async function releaseRoutesAnswered(api: Api, clock: () => number = Date
   return (await routesAnswered(api, clock)).releases;
 }
 
-/** The listing options the API's answer gives: `deploy_release` with the release routes, `list_app_env` with both. */
+/**
+ * The listing options the API's answer gives: `deploy_release` with the release routes, `list_app_env` with those and the
+ * app-variable routes, `list_app_services` with those and the managed-services routes.
+ */
 export async function routeListing(api: Api, clock: () => number = Date.now): Promise<ListingOptions> {
   return routesAnswered(api, clock);
 }
@@ -215,10 +228,10 @@ export async function routeListing(api: Api, clock: () => number = Date.now): Pr
 async function routesAnswered(api: Api, clock: () => number): Promise<RoutesAnswer> {
   const held = routesCache.get(api);
   if (held && clock() < held.until) return held.answer;
-  const entry = { answer: Promise.resolve({ releases: false, appEnv: false }), until: Number.POSITIVE_INFINITY };
-  entry.answer = readReleaseRoutes(api).then(({ releases, appEnv, clean }) => {
+  const entry = { answer: Promise.resolve({ releases: false, appEnv: false, appServices: false }), until: Number.POSITIVE_INFINITY };
+  entry.answer = readReleaseRoutes(api).then(({ releases, appEnv, appServices, clean }) => {
     entry.until = clock() + (clean ? RELEASE_ROUTES_TTL_MS : RELEASE_ROUTES_FAILURE_TTL_MS);
-    return { releases, appEnv };
+    return { releases, appEnv, appServices };
   });
   routesCache.set(api, entry);
   return entry.answer;

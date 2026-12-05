@@ -55,10 +55,11 @@ export const storeWord = (state: StoreState | null) => (state ? STORE_WORDS[stat
 export const HOST_WORDS: Record<"default" | "custom", string> = { default: "Podster address", custom: "Custom domain" };
 
 /** The diagram's text alternative, from the same answer. */
-export function appDiagramLabel(app: RoomApp): string {
+export function appDiagramLabel(app: RoomApp, databases: string[] = []): string {
   const hosts = app.hosts.map((host) => `${HOST_WORDS[host.kind].toLowerCase()} ${host.host}`).join(", ");
   const what = app.kind ? `The live app, a ${APP_KIND_WORDS[app.kind].toLowerCase()}` : "Nothing is live";
   const reached = hosts ? `, reached at ${hosts}` : "";
   const store = app.store.exists ? `, bound to its store (${storeWord(app.store.state).toLowerCase()})` : app.live ? ", with no store" : "";
-  return `${what}${reached}${store}.`;
+  const connected = databases.length ? ` Connected for the next release: ${databases.map((binding) => `the database ${binding}`).join(", ")}.` : "";
+  return `${what}${reached}${store}.${connected}`;
 }

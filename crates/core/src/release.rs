@@ -1487,6 +1487,10 @@ pub struct Recheck<'a> {
     /// room that never set one, and for a release asked before variables existed).
     pub env_version_now: u64,
     pub env_version_asked: u64,
+    /// The version of the room's managed services now, and the one the release was asked under (decision 279, issue 892
+    /// slice 2; 0 for a room that never added one, and for a release asked before services existed).
+    pub services_version_now: u64,
+    pub services_version_asked: u64,
     pub requester_may_release_now: bool,
     pub approver_may_approve_now: bool,
     /// The room still requires a person as reviewer, or the release's task wasn't reviewed under that rule.
@@ -1514,6 +1518,9 @@ pub enum RecheckFailure {
     ConfigChanged,
     /// `release_env_changed`: the room's app variables changed since the release was asked for (decision 277).
     EnvChanged,
+    /// `release_services_changed`: the room's managed services changed since the release was asked for: one added,
+    /// disconnected, reconnected or renamed (decision 279, issue 892 slice 2).
+    ServicesChanged,
     /// `requester_lost_authority`
     RequesterLostAuthority,
     /// `approver_lost_authority`
@@ -1541,6 +1548,7 @@ impl RecheckFailure {
             RecheckFailure::ProvisioningNotDelegated => "release_not_delegated",
             RecheckFailure::ConfigChanged => "release_config_changed",
             RecheckFailure::EnvChanged => "release_env_changed",
+            RecheckFailure::ServicesChanged => "release_services_changed",
             RecheckFailure::RequesterLostAuthority => "requester_lost_authority",
             RecheckFailure::ApproverLostAuthority => "approver_lost_authority",
             RecheckFailure::ReviewerRuleChanged => "reviewer_rule_changed",
@@ -1590,7 +1598,7 @@ impl NotDelegatedCause {
 
 /// The whole recheck, in the ADR's order: deployment and stop, the organization (gone, its release switch, then its
 /// provisioning delegation), the room, the repository, the room's
-/// switch and configuration version, its app variables' version, the requester, the approver, the reviewer rule, the commit, the
+/// switch and configuration version, its app variables' version, its managed services' version, the requester, the approver, the reviewer rule, the commit, the
 /// release candidate, and the epoch. The
 /// first that fails is the reason. A room where no one may release is a trigger, so it fails here too.
 pub fn recheck(r: &Recheck) -> Result<(), RecheckFailure> {
@@ -1630,6 +1638,9 @@ pub fn recheck(r: &Recheck) -> Result<(), RecheckFailure> {
     }
     if r.env_version_now != r.env_version_asked {
         return Err(RecheckFailure::EnvChanged);
+    }
+    if r.services_version_now != r.services_version_asked {
+        return Err(RecheckFailure::ServicesChanged);
     }
     if !r.requester_may_release_now {
         return Err(RecheckFailure::RequesterLostAuthority);

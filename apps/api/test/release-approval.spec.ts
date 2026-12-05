@@ -989,3 +989,58 @@ describe("GitHub's word on the Release branch, read again for an approval (issue
     expect(await compares()).toBe(earlier);
   });
 });
+
+// Issue 892, slice 2 (decision 279; MANAGED-SERVICES.md section 4, step 3): an approval names the managed services'
+// version it was shown, and a service added, disconnected, reconnected or renamed after the ask ends the release
+// `release_services_changed`, as the app variables' version does. Approving makes no database.
+describe("the app's managed services: an approval names their version, and a change ends the release", () => {
+  const SVC = `svc_${"7d".repeat(16)}`;
+  /** A room with one connected service, ORDERS, at version `version`, set before the release is asked for. */
+  const withService = (version: number) => room({
+    before: (s) => {
+      s.exec("INSERT INTO app_service (id, binding, kind, state, added_by, added_at, updated_at) VALUES (?, 'ORDERS', 'd1', 'connected', 'per_ra_x', 1, 1)", SVC);
+      s.exec("INSERT INTO app_service_state (singleton, version) VALUES (1, ?)", version);
+    },
+  });
+  const approveWith = (r: Room, body: unknown) => switchedOn(() => api(r.owner, "POST", path(r, "approve"), body));
+  const bump = (r: Room) => inRoom(r.room, (s) => void s.exec("UPDATE app_service_state SET version = version + 1"));
+
+  it("records the version a release was asked under, and the dialog shows it with the names the live release lacks", async () => {
+    const r = await withService(3);
+    expect(await all(r.room, "SELECT release_id, services_version, bindings_json FROM release_services")).toEqual([{ release_id: r.release, services_version: 3, bindings_json: null }]);
+    const listed = await switchedOn(() => api(r.owner, "GET", `/v1/workspaces/${r.room}/release-approvals`));
+    expect(listed.body.releases[0]).toMatchObject({ id: r.release, services_version: 3, services_changes: { added: ["ORDERS"], removed: [] } });
+    // A room with no service shows version 0 and no change.
+    const plain = await room();
+    const none = await switchedOn(() => api(plain.owner, "GET", `/v1/workspaces/${plain.room}/release-approvals`));
+    expect(none.body.releases[0]).toMatchObject({ services_version: 0, services_changes: { added: [], removed: [] } });
+  });
+
+  it("requires the version while the room has any service, refuses one that isn't the release's, writing nothing, and makes no database", async () => {
+    const r = await withService(3);
+    const before = await everything(r);
+    expect(refused(await approveWith(r, {}))).toEqual([400, "invalid_argument"]);
+    expect(refused(await approveWith(r, { services_version: "3" }))).toEqual([400, "invalid_argument"]);
+    expect(refused(await approveWith(r, { services_version: 2 }))).toEqual([409, "release_services_changed"]);
+    expect(await everything(r)).toBe(before);
+    const answer = await approveWith(r, { services_version: 3 });
+    expect([answer.status, answer.body?.state], answer.text).toEqual([200, "queued"]);
+    expect(await all(r.room, "SELECT * FROM app_service_resource")).toEqual([]);
+    // A room with no service takes none, or 0.
+    const plain = await room();
+    expect((await approveWith(plain, { services_version: 0 })).body?.state).toBe("queued");
+  });
+
+  it("ends the release when the services change between the ask and the approval, and between the approval and the job", async () => {
+    const asked = await withService(3);
+    await bump(asked);
+    const answer = await approveWith(asked, { services_version: 3 });
+    expect([answer.status, answer.body?.state, answer.body?.failure_code], answer.text).toEqual([200, "failed", "release_services_changed"]);
+
+    const approved = await withService(3);
+    expect((await approveWith(approved, { services_version: 3 })).body?.state).toBe("queued");
+    await bump(approved);
+    const pass = await switchedOn(() => stub(approved.room).fetch("https://do/internal/release-recheck", { method: "POST", body: JSON.stringify({ release_id: approved.release }) }).then((res: Response) => res.json()));
+    expect(pass).toMatchObject({ release_id: approved.release, state: "failed", reason: "release_services_changed" });
+  });
+});

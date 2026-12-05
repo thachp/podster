@@ -38,6 +38,7 @@ fn kept_facts<'a>(kept: &'a str, target: &'a str) -> KeptFacts<'a> {
         rollback_label: LABEL,
         app_suspended: false,
         queued_for_delete: false,
+        services_hold: true,
     }
 }
 
@@ -75,7 +76,7 @@ fn aims_at_the_kept_script_only_when_every_room_fact_holds() {
     let k = script(A);
     assert_eq!(aims_at_kept(&kept_facts(&k, &k)), Ok(k.as_str()));
     let other = script(B);
-    let cases: [(&str, KeptFacts, KeptRefusal); 7] = [
+    let cases: [(&str, KeptFacts, KeptRefusal); 8] = [
         (
             "nothing kept",
             KeptFacts {
@@ -128,6 +129,14 @@ fn aims_at_the_kept_script_only_when_every_room_fact_holds() {
                 ..kept_facts(&k, &k)
             },
             KeptRefusal::Deleting,
+        ),
+        (
+            "a service the kept script is bound to was disconnected, renamed or given another database since",
+            KeptFacts {
+                services_hold: false,
+                ..kept_facts(&k, &k)
+            },
+            KeptRefusal::ServicesChanged,
         ),
     ];
     for (why, facts, want) in cases {
@@ -247,6 +256,13 @@ fn switches_only_on_a_fresh_read_that_says_the_kept_script_exists_and_no_finding
                 ..room
             },
             "rollback_script_deleting",
+        ),
+        (
+            KeptFacts {
+                services_hold: false,
+                ..room
+            },
+            "rollback_services_changed",
         ),
     ] {
         let nothing = SwitchReads {

@@ -148,9 +148,14 @@ struct CodeParts {
 
 /// What the room said just before the script's write.
 enum WriteReady {
-    /// Write it, bound to this store, or to none, and to these plain variables (decision 277), each a name and its text.
-    /// The list lives for this one write and is never stored or logged.
-    Go(Option<Binding>, Vec<(String, String)>),
+    /// Write it, bound to this store, or to none, to these service databases (decision 279, issue 892 slice 2), each a
+    /// binding name and D1's ID, and to these plain variables (decision 277), each a name and its text. The lists live
+    /// for this one write and are never logged.
+    Go(
+        Option<Binding>,
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+    ),
     /// The command ends with this answer: the recheck ended the release, it is no longer uploading, or it failed here.
     Answer(Value),
 }
@@ -644,12 +649,21 @@ impl Workspace {
                         Ok(_) if !record_script_kind(sql, &id, &script, kind, now)? => {
                             WriteReady::Answer(upload_failed(sql, &id, SCRIPT_KIND_CHANGED, now)?)
                         }
-                        // The app's plain variables for the script's environment, from the room's rows now, which
-                        // the recheck above has just held to the version the release was asked under (decision 277).
-                        Ok(binding) => WriteReady::Go(
-                            binding,
-                            super::app_env::upload_bindings(sql, &id, kind == HostKind::Code)?,
-                        ),
+                        // The app's service databases and plain variables for the script's environment, from the
+                        // room's rows now, which the recheck above has just held to the versions the release was asked
+                        // under (decisions 279 and 277). A connected service with no database made fails it here.
+                        Ok(binding) => match super::app_services::upload_bindings(
+                            sql,
+                            &id,
+                            kind == HostKind::Code,
+                        )? {
+                            Err(code) => WriteReady::Answer(upload_failed(sql, &id, code, now)?),
+                            Ok(services) => WriteReady::Go(
+                                binding,
+                                services,
+                                super::app_env::upload_bindings(sql, &id, kind == HostKind::Code)?,
+                            ),
+                        },
                     }
                 }
             };
@@ -849,7 +863,7 @@ impl Workspace {
                                         repo_id,
                                         first.plan.count(),
                                         &label,
-                                        kind_of(&form).1,
+                                        kind_of(&form),
                                         lease,
                                         &go_on,
                                     )
@@ -927,12 +941,12 @@ impl Workspace {
             None => (HostKind::Static, false),
             Some(code) => (HostKind::Code, code.wants_store),
         };
-        let (binding, env) = match self
+        let (binding, services, env) = match self
             .write_check(&release_id, &label, &script, reads, form)
             .await?
         {
             WriteReady::Answer(answer) => return Ok(answer),
-            WriteReady::Go(binding, env) => (binding, env),
+            WriteReady::Go(binding, services, env) => (binding, services, env),
         };
         #[cfg(feature = "failpoints")]
         self.test_between_reads().await?;
@@ -956,6 +970,7 @@ impl Workspace {
             main: &code.main,
             modules: &code.modules,
             binding: binding.as_ref(),
+            services: &services,
             env: &env,
             boundary: &boundary,
         });
@@ -989,7 +1004,8 @@ impl Workspace {
 
 impl Workspace {
     /// For a preview release, its merge checks (`preview_merges`), which never stop or hold it; then the app's store, for
-    /// a release that asks for one.
+    /// a release that asks for one; then, for a release that carries code, its managed services' databases for its own
+    /// environment (issue 892, slice 2; `app_services`), before anything is sent to the provider.
     #[allow(clippy::too_many_arguments)]
     async fn merges_then_store(
         &self,
@@ -1000,7 +1016,7 @@ impl Workspace {
         repo_id: i64,
         files: u32,
         label: &str,
-        wants_store: bool,
+        (kind, wants_store): (HostKind, bool),
         lease: Option<&release_driver::StepLease>,
         go_on: &dyn Fn() -> bool,
     ) -> R<StoreOutcome> {
@@ -1014,7 +1030,17 @@ impl Workspace {
             go_on,
         };
         self.preview_merge_checks(&checks).await;
-        self.store_before_upload(release_id, label, wants_store, lease)
+        match self
+            .store_before_upload(release_id, label, wants_store, lease)
+            .await?
+        {
+            StoreOutcome::Go => {}
+            other => return Ok(other),
+        }
+        if !release_driver::may_go_on(&self.state.storage().sql(), lease) {
+            return Ok(StoreOutcome::Wait(release_driver::LEASE_LOST, None));
+        }
+        self.services_before_upload(release_id, kind == HostKind::Code)
             .await
     }
 

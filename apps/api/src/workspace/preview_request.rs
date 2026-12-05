@@ -429,6 +429,8 @@ fn record_preview(
     )?;
     // The app variables' version it is asked under (decision 277): a change before its upload ends it, as a release's.
     super::app_env::record_asked(sql, &id)?;
+    // The managed services' version too (decision 279, issue 892 slice 2).
+    super::app_services::record_asked(sql, &id)?;
     let created = plan == PreviewRequestPlan::Create;
     audit(
         sql,

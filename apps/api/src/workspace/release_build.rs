@@ -164,13 +164,14 @@ pub(super) fn approval_build(sql: &SqlStorage, release_id: &str, sent: Option<&s
     })
 }
 
-/// The body `approveRelease` takes: nothing, or `{ build }`, `{ env_version }` or both, and nothing else. Any other is
-/// `invalid_argument`. This answers the build; [`approval_env_version`] the app variables' version (decision 277).
+/// The body `approveRelease` takes: nothing, or any of `{ build }`, `{ env_version }` and `{ services_version }`, and
+/// nothing else. Any other is `invalid_argument`. This answers the build; [`approval_env_version`] the app variables'
+/// version (decision 277), [`approval_services_version`] the managed services' (decision 279).
 pub(super) fn approval_body(body: &Value) -> R<Option<String>> {
     let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
     if fields
         .keys()
-        .any(|key| key != "build" && key != "env_version")
+        .any(|key| key != "build" && key != "env_version" && key != "services_version")
     {
         return Err(ApiError::invalid_argument());
     }
@@ -186,6 +187,18 @@ pub(super) fn approval_body(body: &Value) -> R<Option<String>> {
 /// The app variables' version an approval names (decision 277), if it names one: a whole number, or `invalid_argument`.
 pub(super) fn approval_env_version(body: &Value) -> R<Option<u64>> {
     match body.get("env_version") {
+        None => Ok(None),
+        Some(version) => version
+            .as_u64()
+            .map(Some)
+            .ok_or_else(ApiError::invalid_argument),
+    }
+}
+
+/// The managed services' version an approval names (decision 279, issue 892 slice 2), if it names one: a whole number,
+/// or `invalid_argument`.
+pub(super) fn approval_services_version(body: &Value) -> R<Option<u64>> {
+    match body.get("services_version") {
         None => Ok(None),
         Some(version) => version
             .as_u64()

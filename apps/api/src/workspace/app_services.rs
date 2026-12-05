@@ -1,6 +1,6 @@
-//! The room's managed app services, **slice 1: D1 databases only** (`getAppServices`, `addAppService`,
-//! `disconnectAppService`, `reconnectAppService`; `docs/spec/MANAGED-SERVICES.md`, decision 279; the build plan in
-//! `docs/spec/MANAGED-SERVICES-BUILD.md`).
+//! The room's managed app services, **D1 databases only** (`getAppServices`, `addAppService`, `disconnectAppService`,
+//! `reconnectAppService`, and since slice 2 `renameAppService`; `docs/spec/MANAGED-SERVICES.md`, decision 279; the build
+//! plan in `docs/spec/MANAGED-SERVICES-BUILD.md`).
 //!
 //! **Who** is `podster_policy::app_services`: the room's owner and admins, as people whose place still holds, add,
 //! disconnect and reconnect; never an agent. People and agents with a role but a guest's read binding names, kinds, states
@@ -10,18 +10,31 @@
 //! **One transaction** writes the row, the set's version, the change's time for the day's count, the audit record
 //! (binding name, kind, state and version), the event `app_service.added`, `.disconnected` or `.reconnected` to the room's
 //! owner and admins who are people (IDs only), and, through `command_checked`, the idempotency record. **No cloud call
-//! happens in a command:** a database is made later, by [`Workspace::make_service_database`], which this slice reaches only
-//! from a test build (the build plan's slice 2 calls it from the preview and release uploads).
+//! happens in a command:** a database is made later, by [`Workspace::make_service_database`], from a release's or a
+//! preview's upload (slice 2).
+//!
+//! **Releases** (slice 2; the design's section 4, as APP-ENV's section 5): a release or preview records the set's version
+//! it was asked under ([`record_asked`]); the recheck fails it `release_services_changed` once the version moves; the
+//! approval names the version ([`approval_check`]). **At the upload**, for a release that carries code, once its files
+//! are read and its store made and before anything is sent to the provider, each connected service's database for the
+//! release's own environment is made ([`Workspace::services_before_upload`]): a preview's from preview rows, production's
+//! from production's, so a preview's starts empty and never reaches production's. Then, in the transaction just before the
+//! script is written, the room's rows give the script its `d1` bindings and the release records them, binding name and
+//! D1's ID, never in a read ([`upload_bindings`]); rule 3(b) judges the script by that record ([`recorded`]), and a
+//! rollback switches back to a kept script only while its record still holds ([`kept_hold`]). A static release is
+//! given none.
 //!
 //! **Switched** by `APP_SERVICES` and `RELEASES` both (`crate::app_services`); off, the routes answer as unknown routes.
 //!
 //! Logs carry IDs and codes only: never a binding name, a database's name or ID, or a token.
+use super::release_store::StoreOutcome;
 use super::*;
 use crate::app_stores::StoreProvider;
 use podster_core::app_services::{
-    app_service_change, environment_name, make_step, resource_name, Change, MakeFacts, MakeStep,
-    Outcome, ResourceFailure, ResourceRecord, ResourceState, Service, ServiceKind, ServiceRefusal,
-    ServiceState,
+    app_service_change, approval_services, environment_name, kept_services_hold, make_step,
+    resource_name, upload_services, Change, MakeFacts, MakeStep, Outcome, ResourceFailure,
+    ResourceRecord, ResourceState, Service, ServiceBinding, ServiceKind, ServiceRefusal,
+    ServiceState, UploadService,
 };
 use podster_core::app_store::CreateAnswer;
 use podster_core::preview::Environment;
@@ -164,13 +177,14 @@ pub(super) fn may_change(who: &Participant) -> R<()> {
     authorize_app_service_change(&who.caller, true).map_err(denial)
 }
 
-/// The body's `expected_version`, and `kind` for an add, and nothing else.
-fn parse(body: &Value, add: bool) -> R<(Option<ServiceKind>, u64)> {
+/// The body's `expected_version`, `binding` and `kind` for an add, `binding` for a rename, and nothing else.
+fn parse(body: &Value, asked: &Asked) -> R<(Option<ServiceKind>, u64)> {
     let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    let allowed: &[&str] = if add {
-        &["binding", "kind", "expected_version"]
-    } else {
-        &["expected_version"]
+    let add = matches!(asked, Asked::Add);
+    let allowed: &[&str] = match asked {
+        Asked::Add => &["binding", "kind", "expected_version"],
+        Asked::Rename(_) => &["binding", "expected_version"],
+        Asked::Disconnect(_) | Asked::Reconnect(_) => &["expected_version"],
     };
     if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err(ApiError::invalid_argument());
@@ -207,9 +221,12 @@ pub(super) enum Asked {
     Add,
     Disconnect(String),
     Reconnect(String),
+    /// The service's binding name now; the body's `binding` is the new one (slice 2).
+    Rename(String),
 }
 
-/// `POST app-services`, `POST app-services/{binding}/disconnect` and `.../reconnect`, in the room's transaction. `holds`
+/// `POST app-services`, `POST app-services/{binding}/disconnect`, `.../reconnect` and `.../rename`, in the room's
+/// transaction. `holds`
 /// is whether the caller's place still stands, by their own `Principal`'s answer about whoever the room's rows name now.
 pub(super) fn handle_change(
     sql: &SqlStorage,
@@ -224,22 +241,31 @@ pub(super) fn handle_change(
     may_change(who)?;
     // Ship off (issue 891, ruling 36) refuses this after who is asking: services change what a release carries.
     super::ship::require_on(sql)?;
-    let add = matches!(asked, Asked::Add);
-    let (kind, expected) = parse(body, add)?;
-    let added_binding;
+    let (kind, expected) = parse(body, asked)?;
+    let named_binding;
     let change = match asked {
         Asked::Add => {
-            added_binding = body["binding"]
+            named_binding = body["binding"]
                 .as_str()
                 .ok_or_else(ApiError::invalid_argument)?
                 .to_owned();
             Change::Add {
-                binding: &added_binding,
+                binding: &named_binding,
                 kind: kind.unwrap_or(ServiceKind::D1),
             }
         }
         Asked::Disconnect(binding) => Change::Disconnect(binding),
         Asked::Reconnect(binding) => Change::Reconnect(binding),
+        Asked::Rename(from) => {
+            named_binding = body["binding"]
+                .as_str()
+                .ok_or_else(ApiError::invalid_argument)?
+                .to_owned();
+            Change::Rename {
+                from,
+                to: &named_binding,
+            }
+        }
     };
     authorize_app_service_change(caller, holds).map_err(denial)?;
     let rows_now = stored(sql)?;
@@ -281,6 +307,14 @@ pub(super) fn handle_change(
             )?;
             (binding, "app_service.added")
         }
+        Change::Rename { from, to } => {
+            exec(
+                sql,
+                "UPDATE app_service SET binding = ?, updated_at = ? WHERE binding = ?",
+                vec![to.into(), now.into(), from.into()],
+            )?;
+            (from, "app_service.renamed")
+        }
         Change::Disconnect(binding) | Change::Reconnect(binding) => {
             let (state, action) = if outcome == Outcome::Disconnected {
                 (ServiceState::Disconnected, "app_service.disconnected")
@@ -311,10 +345,18 @@ pub(super) fn handle_change(
         .find(|row| row.binding == binding)
         .map(|row| row.service());
     let prior = after.map(|service| record_of(&service).to_string());
+    // The same service after the change, by its ID: a rename gives it another name.
+    let changed_id = rows_now
+        .iter()
+        .find(|row| row.binding == binding)
+        .map(|row| row.id.clone());
     let stored_after = stored(sql)?;
     let now_record = stored_after
         .iter()
-        .find(|row| row.binding == binding)
+        .find(|row| match &changed_id {
+            Some(id) => &row.id == id,
+            None => row.binding == binding,
+        })
         .map(|row| {
             let mut record = record_of(&row.service());
             record["id"] = json!(row.id);
@@ -341,14 +383,247 @@ fn record_of(service: &Service<'_>) -> Value {
     json!({ "binding": service.binding, "kind": service.kind.name(), "state": service.state.name() })
 }
 
-/// The room's services and the day's changes, gone at a deleted room's erasure, in its transaction. **Each database's
-/// record (`app_service_resource`) is kept,** IDs only, so a billed database is never forgotten: the deletion job of a
-/// later slice deletes them and the rows with them.
+/// The room's services, the day's changes and every release's record of its services, gone at a deleted room's erasure,
+/// in its transaction. **Each database's record (`app_service_resource`) is kept,** IDs only, so a billed database is
+/// never forgotten: the deletion job of a later slice deletes them and the rows with them.
 pub(super) fn forget(sql: &SqlStorage) -> R<()> {
-    for table in ["app_service", "app_service_state", "app_service_change"] {
+    for table in [
+        "app_service",
+        "app_service_state",
+        "app_service_change",
+        "release_services",
+    ] {
         exec(sql, &format!("DELETE FROM {table}"), vec![])?;
     }
     Ok(())
+}
+
+// --- Releases (slice 2) ---------------------------------------------------------------------------------------------
+
+/// A release or preview recorded, in the transaction that records it: the set's version it was asked under.
+pub(super) fn record_asked(sql: &SqlStorage, release_id: &str) -> R<()> {
+    exec(
+        sql,
+        "INSERT INTO release_services (release_id, services_version) VALUES (?, ?)",
+        vec![release_id.into(), (version(sql)? as i64).into()],
+    )
+}
+
+/// The set's version a release was asked under: 0 for one asked before services existed.
+pub(super) fn asked(sql: &SqlStorage, release_id: &str) -> R<u64> {
+    Ok(rows(
+        sql,
+        "SELECT services_version FROM release_services WHERE release_id = ?",
+        vec![release_id.into()],
+    )?
+    .first()
+    .map_or(0, |row| int(&row["services_version"]).max(0) as u64))
+}
+
+/// Whether the room has any service now, connected or not.
+fn has_services(sql: &SqlStorage) -> R<bool> {
+    Ok(!rows(sql, "SELECT 1 AS one FROM app_service LIMIT 1", vec![])?.is_empty())
+}
+
+/// `approveRelease`'s `services_version`: required while the room has any service, and exactly the version the release
+/// was asked under. Whether that is still the room's is the recheck's, by the same code.
+pub(super) fn approval_check(sql: &SqlStorage, release_id: &str, sent: Option<u64>) -> R<()> {
+    approval_services(asked(sql, release_id)?, has_services(sql)?, sent).map_err(|refusal| {
+        let status = match refusal {
+            podster_core::app_services::ApprovalServicesRefusal::Missing => 400,
+            podster_core::app_services::ApprovalServicesRefusal::Changed => 409,
+        };
+        // error-codes: invalid_argument, release_services_changed
+        ApiError::api(status, refusal.code())
+    })
+}
+
+/// The environment a release binds: a preview's or production's.
+fn environment_of(sql: &SqlStorage, release_id: &str) -> R<Environment> {
+    Ok(if super::preview::is_preview(sql, release_id)? {
+        Environment::Preview
+    } else {
+        Environment::Production
+    })
+}
+
+/// One of the room's services with its database for `environment`, as rule 3(a) reads them: its ID, binding name,
+/// state, and D1's ID if the record says it was made.
+struct Bound {
+    id: String,
+    binding: String,
+    state: ServiceState,
+    made_id: Option<String>,
+}
+
+fn bound_rows(sql: &SqlStorage, environment: Environment) -> R<Vec<Bound>> {
+    rows(
+        sql,
+        "SELECT s.id, s.binding, s.state, CASE WHEN r.state = 'made' THEN r.resource_id END AS made_id
+           FROM app_service s LEFT JOIN app_service_resource r ON r.service_id = s.id AND r.environment = ?
+          ORDER BY s.binding",
+        vec![environment_name(environment).into()],
+    )?
+    .iter()
+    .map(|row| {
+        Ok(Bound {
+            id: text(&row["id"]).unwrap_or_default(),
+            binding: text(&row["binding"]).unwrap_or_default(),
+            state: row["state"]
+                .as_str()
+                .and_then(ServiceState::parse)
+                .ok_or_else(|| ApiError::internal("an app service of no state"))?,
+            made_id: text(&row["made_id"]),
+        })
+    })
+    .collect()
+}
+
+/// **What the script is given,** in the transaction just before it is written: for a release that carries code, every
+/// connected service bound by its name to its database for the release's own environment, from the room's rows now,
+/// which the recheck in the same transaction has just held to the version the release was asked under; for a static
+/// one, none. The release records what it was given (binding name, kind, the service's ID and D1's ID), never in a read.
+/// `Err(code)` when a connected service has no database made, or a record isn't of the room's form: the release fails
+/// by it, and nothing is written. Asked again, the record is written again from the same rows. Logged by codes only.
+pub(super) fn upload_bindings(
+    sql: &SqlStorage,
+    release_id: &str,
+    carries_code: bool,
+) -> R<std::result::Result<Vec<(String, String)>, &'static str>> {
+    let found = if carries_code {
+        bound_rows(sql, environment_of(sql, release_id)?)?
+    } else {
+        vec![]
+    };
+    let services: Vec<UploadService<'_>> = found
+        .iter()
+        .map(|row| UploadService {
+            binding: &row.binding,
+            state: row.state,
+            made_id: row.made_id.as_deref(),
+        })
+        .collect();
+    let bound = match upload_services(&services) {
+        Ok(bound) => bound,
+        Err(refusal) => {
+            console_log!(
+                "{}",
+                json!({ "at": "managed_db.bind", "release": release_id, "code": refusal.code() })
+            );
+            return Ok(Err(refusal.code()));
+        }
+    };
+    let recorded: Vec<Value> = bound
+        .iter()
+        .map(|b| {
+            let service = found
+                .iter()
+                .find(|row| row.binding == b.name)
+                .map(|row| row.id.as_str());
+            json!({ "binding": b.name, "kind": ServiceKind::D1.name(), "service_id": service, "resource_id": b.id })
+        })
+        .collect();
+    exec(
+        sql,
+        "INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, ?, ?)
+           ON CONFLICT (release_id) DO UPDATE SET bindings_json = excluded.bindings_json",
+        vec![
+            release_id.into(),
+            (version(sql)? as i64).into(),
+            Value::Array(recorded).to_string().into(),
+        ],
+    )?;
+    Ok(Ok(bound
+        .iter()
+        .map(|b| (b.name.to_owned(), b.id.to_owned()))
+        .collect()))
+}
+
+/// What a release recorded it was bound to, as `(binding name, D1's ID)`: empty for one that recorded nothing, as every
+/// release before slice 2 and every static one; `None` for a record not of the form the room writes.
+pub(super) fn recorded(sql: &SqlStorage, release_id: &str) -> R<Option<Vec<(String, String)>>> {
+    let found = rows(
+        sql,
+        "SELECT bindings_json FROM release_services WHERE release_id = ?",
+        vec![release_id.into()],
+    )?;
+    let Some(json) = found.first().and_then(|row| row["bindings_json"].as_str()) else {
+        return Ok(Some(vec![]));
+    };
+    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else {
+        return Ok(None);
+    };
+    Ok(list
+        .iter()
+        .map(|entry| {
+            (entry["kind"] == ServiceKind::D1.name())
+                .then(|| Some((text(&entry["binding"])?, text(&entry["resource_id"])?)))
+                .flatten()
+        })
+        .collect())
+}
+
+/// **The rollback rule** (the design's section 4): whether a rollback may switch back to the kept script of
+/// `target`, by the room's rows now: every service database that release was bound to is still connected under the
+/// same name to the same production database (`podster_core::app_services::kept_services_hold`).
+pub(super) fn kept_hold(sql: &SqlStorage, target: &str) -> R<bool> {
+    let kept = recorded(sql, target)?;
+    let now: Vec<Bound> = bound_rows(sql, Environment::Production)?
+        .into_iter()
+        .filter(|row| row.state == ServiceState::Connected && row.made_id.is_some())
+        .collect();
+    let now: Vec<ServiceBinding<'_>> = now
+        .iter()
+        .map(|row| ServiceBinding {
+            name: &row.binding,
+            id: row.made_id.as_deref().unwrap_or_default(),
+        })
+        .collect();
+    let kept_bindings: Option<Vec<ServiceBinding<'_>>> = kept.as_ref().map(|kept| {
+        kept.iter()
+            .map(|(name, id)| ServiceBinding { name, id })
+            .collect()
+    });
+    Ok(kept_services_hold(kept_bindings.as_deref(), &now))
+}
+
+/// **The approval dialog's part,** names only, never an ID: `services_version`, the set's version the release was asked
+/// under, which approving sends back; and `services_changes`, which connected services' names the room would bind a
+/// release that carries code to that the live release wasn't bound to (`added`), and the other way round (`removed`):
+/// a rename is both. Null when the live release's record can't be read.
+pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
+    let mut now: Vec<String> = stored(sql)?
+        .into_iter()
+        .filter(|row| row.state == ServiceState::Connected)
+        .map(|row| row.binding)
+        .collect();
+    now.sort();
+    let live: Option<Vec<String>> = match live_release(sql)? {
+        Some(live) => recorded(sql, &live)?.map(|kept| kept.into_iter().map(|(n, _)| n).collect()),
+        None => Some(vec![]),
+    };
+    let changes = live.map(|live| {
+        let added: Vec<&String> = now.iter().filter(|n| !live.contains(n)).collect();
+        let mut removed: Vec<&String> = live.iter().filter(|n| !now.contains(n)).collect();
+        removed.sort();
+        json!({ "added": added, "removed": removed })
+    });
+    Ok(json!({
+        "services_version": asked(sql, release_id)?,
+        "services_changes": changes,
+    }))
+}
+
+/// The production release the room serves now, if any.
+fn live_release(sql: &SqlStorage) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT r.id FROM release r JOIN app_label l ON l.label = r.label AND l.kind = 'production'
+          WHERE r.state IN ('live', 'served') ORDER BY r.seq DESC LIMIT 1",
+        vec![],
+    )?
+    .first()
+    .and_then(|row| text(&row["id"])))
 }
 
 // --- Making a database (behind `APP_SERVICES`) ----------------------------------------------------------------------
@@ -371,6 +646,7 @@ fn facts(
     environment: Environment,
     switched_on: bool,
     provider_configured: bool,
+    retry_failed: bool,
 ) -> R<(MakeFacts, Option<String>)> {
     let service = rows(
         sql,
@@ -405,6 +681,7 @@ fn facts(
             app_unsuspended: !takedown::app_suspended(sql)?,
             ship_on: super::ship::require_on(sql).is_ok(),
             record,
+            retry_failed,
         },
         name,
     ))
@@ -422,8 +699,6 @@ fn in_txn<T: 'static>(state: &State, f: impl FnOnce() -> R<T> + 'static) -> R<T>
     answer.ok_or_else(|| ApiError::internal("a transaction answered nothing"))
 }
 
-// Only a test build reaches these in this slice; the build plan's slice 2 calls them from the uploads.
-#[cfg_attr(not(feature = "failpoints"), allow(dead_code))]
 impl Workspace {
     /// The deployment's ledger of service databases: [`crate::principal::service_ledger::LEDGER`], or in test builds a
     /// room's own, named by its `test_service_ledger` table, so a test can fill one without touching another's.
@@ -457,14 +732,17 @@ impl Workspace {
     /// 4. The create's time is recorded, then the create is sent with the D1-only credential, then its answer is read
     ///    strictly: made records the ID; refused fails the record `service_create_failed` and gives the ledger its place
     ///    back; anything else is settled by a whole list read by the name.
-    /// 5. A create sent and not settled is only ever settled by the list, never sent again by this slice.
+    /// 5. A create sent and not settled is only ever settled by the list, never sent again.
+    /// 6. A failed record is tried again only when `retry_failed` (an upload, slice 2): back to `creating` under the same
+    ///    name with no create sent, in the step's first transaction, then step 3 on.
     ///
-    /// The answer is `{ "code": … }` with a reason code, or `"made"`. Logs carry IDs and codes only.
+    /// The answer is a reason code, or `"made"`. Logs carry IDs and codes only.
     pub(super) async fn make_service_database(
         &self,
         service_id: &str,
         environment: Environment,
-    ) -> R<Value> {
+        retry_failed: bool,
+    ) -> R<&'static str> {
         let sql = self.state.storage().sql();
         let switched_on = crate::app_services::switched_on(&self.env).await;
         let provider = if switched_on {
@@ -480,8 +758,28 @@ impl Workspace {
         let configured = provider.is_some();
         let (store, id, now) = (sql.clone(), service_id.to_owned(), now_ms());
         let step = in_txn(&self.state, move || {
-            let (facts, name) = facts(&store, &id, environment, switched_on, configured)?;
+            let (facts, name) = facts(
+                &store,
+                &id,
+                environment,
+                switched_on,
+                configured,
+                retry_failed,
+            )?;
             let step = make_step(&facts);
+            if step == MakeStep::Retry {
+                exec(
+                    &store,
+                    "UPDATE app_service_resource SET state = 'creating', failure = NULL, create_sent_at = NULL, updated_at = ?
+                       WHERE service_id = ? AND environment = ? AND state = 'failed'",
+                    vec![
+                        now.into(),
+                        id.as_str().into(),
+                        environment_name(environment).into(),
+                    ],
+                )?;
+                return Ok((MakeStep::Reserve, name));
+            }
             if step == MakeStep::Draw {
                 exec(
                     &store,
@@ -505,21 +803,20 @@ impl Workspace {
                 _ => "service_record_missing",
             };
             log(&sql, service_id, environment, code);
-            return Ok(json!({ "code": code }));
+            return Ok(code);
         };
         match step {
             MakeStep::Hold(hold) => {
                 log(&sql, service_id, environment, hold.code());
-                return Ok(json!({ "code": hold.code() }));
+                return Ok(hold.code());
             }
-            MakeStep::Done => return Ok(json!({ "code": "made" })),
+            MakeStep::Done => return Ok("made"),
             MakeStep::Settle => {
-                let code = self
+                return self
                     .settle_service_database(&provider, service_id, environment, &name)
-                    .await?;
-                return Ok(json!({ "code": code }));
+                    .await;
             }
-            MakeStep::Draw | MakeStep::Reserve => {}
+            MakeStep::Draw | MakeStep::Reserve | MakeStep::Retry => {}
         }
         // Step 3: the ledger, before anything is sent.
         let ledger = self.service_ledger(&sql)?;
@@ -535,7 +832,7 @@ impl Workspace {
             Ok(answer) => answer["reserved"].as_bool() == Some(true),
             Err(_) => {
                 log(&sql, service_id, environment, "service_ledger_unanswered");
-                return Ok(json!({ "code": "service_ledger_unanswered" }));
+                return Ok("service_ledger_unanswered");
             }
         };
         if !reserved {
@@ -551,14 +848,21 @@ impl Workspace {
                 environment,
                 ResourceFailure::QuotaExceeded.code(),
             );
-            return Ok(json!({ "code": ResourceFailure::QuotaExceeded.code() }));
+            return Ok(ResourceFailure::QuotaExceeded.code());
         }
         // Step 4: the facts again, and the create's time, in one transaction, then the create.
         let (store, id, owned, now) = (sql.clone(), service_id.to_owned(), name.clone(), now_ms());
         #[cfg(feature = "failpoints")]
         self.test_after_reserve(service_id)?;
         let still = in_txn(&self.state, move || {
-            let (facts, held) = facts(&store, &id, environment, switched_on, configured)?;
+            let (facts, held) = facts(
+                &store,
+                &id,
+                environment,
+                switched_on,
+                configured,
+                retry_failed,
+            )?;
             if make_step(&facts) != MakeStep::Reserve || held.as_deref() != Some(owned.as_str()) {
                 // Whether a create under this name was ever sent, or the database made: only then is the place still owed.
                 let sent = !rows(
@@ -590,7 +894,7 @@ impl Workspace {
                 _ => "service_unsettled",
             };
             log(&sql, service_id, environment, code);
-            return Ok(json!({ "code": code }));
+            return Ok(code);
         }
         let code = match provider.create_service(&name).await {
             CreateAnswer::Made(made) => {
@@ -614,7 +918,75 @@ impl Workspace {
             }
         };
         log(&sql, service_id, environment, code);
-        Ok(json!({ "code": code }))
+        Ok(code)
+    }
+
+    /// **The upload's services step** (slice 2): for a release that carries code, after its files are read and its store
+    /// made, and before anything is sent to the provider, each connected service's database for the release's own
+    /// environment is made, one step each, by [`Workspace::make_service_database`] with a failed record tried again
+    /// (the build plan's question 3). A static release, or a room with no connected service, goes on at once.
+    ///
+    /// - **`APP_SERVICES` off:** nothing outside the room is asked. A release whose every connected service already has
+    ///   its database made goes on, so the write check binds what exists, as APP-ENV's rows bind while its switch is off;
+    ///   one that would need a create fails `services_off`, and the earlier release keeps serving.
+    /// - **Made:** the next. **A failure for good** (`service_quota_exceeded`, `service_create_failed`) or a hold that
+    ///   won't pass by waiting (the room closed, the app suspended, Ship off): the release fails by that code, and the
+    ///   earlier release keeps serving. **Anything else** (the ledger or the list gave no answer, a create unsettled, no
+    ///   credential): the upload waits under that code and is asked again; a create is never sent twice.
+    ///
+    /// What is bound is decided again just before the write, from the rows then ([`upload_bindings`]).
+    pub(super) async fn services_before_upload(
+        &self,
+        release_id: &str,
+        carries_code: bool,
+    ) -> R<StoreOutcome> {
+        if !carries_code {
+            return Ok(StoreOutcome::Go);
+        }
+        let sql = self.state.storage().sql();
+        let environment = environment_of(&sql, release_id)?;
+        let connected: Vec<Bound> = bound_rows(&sql, environment)?
+            .into_iter()
+            .filter(|row| row.state == ServiceState::Connected)
+            .collect();
+        if connected.is_empty() {
+            return Ok(StoreOutcome::Go);
+        }
+        if !crate::app_services::switched_on(&self.env).await {
+            if connected.iter().all(|row| row.made_id.is_some()) {
+                return Ok(StoreOutcome::Go);
+            }
+            for row in connected.iter().filter(|row| row.made_id.is_none()) {
+                log(
+                    &sql,
+                    &row.id,
+                    environment,
+                    podster_core::app_services::MakeHold::ServicesOff.code(),
+                );
+            }
+            return Ok(StoreOutcome::Fail(
+                podster_core::app_services::MakeHold::ServicesOff.code(),
+            ));
+        }
+        for row in &connected {
+            let code = self
+                .make_service_database(&row.id, environment, true)
+                .await?;
+            match code {
+                "made" => {}
+                // Gone or disconnected meanwhile: the write check binds from the rows then.
+                "service_not_found" | "service_disconnected" => {}
+                "service_quota_exceeded"
+                | "service_create_failed"
+                | "service_failed"
+                | "services_off"
+                | "workspace_closed"
+                | "app_suspended"
+                | "ship_off" => return Ok(StoreOutcome::Fail(code)),
+                other => return Ok(StoreOutcome::Wait(other, None)),
+            }
+        }
+        Ok(StoreOutcome::Go)
     }
 
     /// A create sent and not settled: a whole list read by the name. Listed: recorded made. Anything else: still
@@ -761,6 +1133,8 @@ impl Workspace {
         .first()
         .and_then(|row| text(&row["id"]))
         .unwrap_or_else(|| format!("{ID_PREFIX}{}", "0".repeat(32)));
-        self.make_service_database(&id, environment).await
+        let retry = body["retry_failed"] == true;
+        let code = self.make_service_database(&id, environment, retry).await?;
+        Ok(json!({ "code": code }))
     }
 }

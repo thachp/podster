@@ -5298,7 +5298,7 @@ impl Workspace {
         // The room's managed services (decision 279) are there only while release and `APP_SERVICES` are both on.
         let app_services_route_on = matches!(
             tail,
-            ["app-services"] | ["app-services", _, "disconnect" | "reconnect"]
+            ["app-services"] | ["app-services", _, "disconnect" | "reconnect" | "rename"]
         ) && crate::releases::switched_on(&self.env).await
             && crate::app_services::switched_on(&self.env).await;
         // The `deploy` action of the grant route (M6 step 6) is there only while release is switched on, as every M6
@@ -6778,16 +6778,17 @@ impl Workspace {
                     },
                 )
             }
-            (Method::Post, ["app-services", binding, action @ ("disconnect" | "reconnect")])
-                if app_services_route_on =>
-            {
+            (
+                Method::Post,
+                ["app-services", binding, action @ ("disconnect" | "reconnect" | "rename")],
+            ) if app_services_route_on => {
                 app_services::may_change(&who)?;
                 let reads = self.config_reads(&identity.id, false).await?;
                 let caller_id = identity.id.clone();
-                let asked = if *action == "disconnect" {
-                    app_services::Asked::Disconnect((*binding).to_owned())
-                } else {
-                    app_services::Asked::Reconnect((*binding).to_owned())
+                let asked = match *action {
+                    "disconnect" => app_services::Asked::Disconnect((*binding).to_owned()),
+                    "reconnect" => app_services::Asked::Reconnect((*binding).to_owned()),
+                    _ => app_services::Asked::Rename((*binding).to_owned()),
                 };
                 self.command_checked(
                     &identity,

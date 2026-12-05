@@ -23,6 +23,15 @@
 //! [`Foreign::EnvChanged`], a name bound twice is [`Foreign::EnvTwice`], and a `plain_text` binding with no text read
 //! back can't be judged. **A `secret_text` binding stays [`Foreign::Other`]** until the secret slice records secrets.
 //!
+//! **Widened exactly for an app's managed services** (`docs/spec/MANAGED-SERVICES.md` section 5, decision 279, question
+//! 3; issue 892, slice 2; [`check_with_services`]). A release records each service database it was bound to, by binding
+//! name and D1's ID (`crate::app_services::ServiceBinding`). A `d1` binding under a name other than `STORE` is the app's
+//! own only when the script's own release recorded exactly that name with exactly that ID, once. A recorded name under
+//! another ID, or a recorded ID under another name, is [`Foreign::ServiceChanged`]; a recorded service bound twice is
+//! [`Foreign::ServiceTwice`]; anything else is foreign as before (another app's store or database among them is
+//! [`Foreign::OtherStore`]). A record that can't be read leaves a `d1` binding under another name unknown, unless it is the
+//! app's own store bound a second time, which is foreign whatever is recorded.
+//!
 //! **Unknown decides nothing** (review standard 3), **but only once every readable entry has been judged** (the deep
 //! review of PR #420, item 4). A list that wasn't read is unknown. In a list that was, each entry is judged on its own:
 //! any entry read as foreign makes the script foreign, whatever else the list holds; an entry that can't be judged (not
@@ -30,6 +39,7 @@
 //! form) makes it unknown only when nothing foreign was read.
 use crate::app_code::STORE_BINDING_NAME;
 use crate::app_env::{value_hash, PLAIN_TEXT_BINDING_TYPE};
+use crate::app_services::ServiceBinding;
 use crate::app_store::{
     d1_id_form, is_store_name, store_id_form, StoreKind, StoreRecord, D1_BINDING_TYPE,
 };
@@ -109,6 +119,21 @@ impl OwnEnv<'_> {
     };
 }
 
+/// The service databases the script's own release recorded it was bound to (issue 892, slice 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnServices<'a> {
+    /// What it recorded; an empty list for a release bound to none, as every release before slice 2.
+    Recorded(&'a [ServiceBinding<'a>]),
+    /// The record isn't of the form the room writes, or isn't known here. A `d1` binding under a name other than `STORE`
+    /// can't be judged against it.
+    Unreadable,
+}
+
+impl OwnServices<'_> {
+    /// A release bound to no service.
+    pub const NONE: OwnServices<'static> = OwnServices::Recorded(&[]);
+}
+
 /// What the provider's read of a script's bindings gave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Read<'a> {
@@ -182,6 +207,11 @@ pub enum Foreign {
     EnvChanged,
     /// One name bound as `plain_text` more than once.
     EnvTwice,
+    /// A `d1` binding under a service name the release recorded, with another ID; or a recorded service's ID under
+    /// another name (issue 892, slice 2).
+    ServiceChanged,
+    /// A recorded service bound more than once.
+    ServiceTwice,
 }
 
 impl Foreign {
@@ -201,6 +231,8 @@ impl Foreign {
             Foreign::EnvUnrecorded => "env_unrecorded",
             Foreign::EnvChanged => "env_changed",
             Foreign::EnvTwice => "env_twice",
+            Foreign::ServiceChanged => "service_changed",
+            Foreign::ServiceTwice => "service_twice",
         }
     }
 }
@@ -216,14 +248,24 @@ pub enum Verdict {
     Unknown,
 }
 
-/// One entry, judged alone: `Ok(())` for the app's own store under `STORE`, `Err(Some(_))` for a binding it may not
-/// hold, and `Err(None)` when it can't be told. Only what decides an entry has to be readable: any KV, Durable Object
-/// or other kind is foreign whatever its name, and a class naming the write counter is foreign on any entry.
-fn judge(
-    binding: &ReadBinding<'_>,
+/// What an entry was judged to be, when it is the app's own.
+enum Own<'a> {
+    /// Its own store, under `STORE`.
+    Store,
+    /// One of its recorded services, by the name.
+    Service(&'a str),
+}
+
+/// One entry, judged alone: `Ok(_)` for the app's own store under `STORE` or one of its recorded services,
+/// `Err(Some(_))` for a binding it may not hold, and `Err(None)` when it can't be told. Only what decides an entry has
+/// to be readable: any KV, Durable Object or other kind is foreign whatever its name, and a class naming the write
+/// counter is foreign on any entry.
+fn judge<'a>(
+    binding: &ReadBinding<'a>,
     own: OwnStore<'_>,
     serve_entries: Option<&str>,
-) -> Result<(), Option<Foreign>> {
+    services: OwnServices<'_>,
+) -> Result<Own<'a>, Option<Foreign>> {
     if binding.class_name == Some(WRITE_COUNTER_CLASS) {
         return Err(Some(Foreign::WriteCounter));
     }
@@ -236,8 +278,29 @@ fn judge(
             else {
                 return Err(None);
             };
+            if name != STORE_BINDING_NAME {
+                let own_store_twice = matches!(own, OwnStore::Recorded(recorded) if recorded == id);
+                match services {
+                    OwnServices::Recorded(recorded) => {
+                        if let Some(service) = recorded.iter().find(|s| s.name == name) {
+                            return if service.id == id {
+                                Ok(Own::Service(name))
+                            } else {
+                                Err(Some(Foreign::ServiceChanged))
+                            };
+                        }
+                        if recorded.iter().any(|s| s.id == id) {
+                            return Err(Some(Foreign::ServiceChanged));
+                        }
+                    }
+                    OwnServices::Unreadable if own_store_twice => {
+                        return Err(Some(Foreign::StoreOwnTwice))
+                    }
+                    OwnServices::Unreadable => return Err(None),
+                }
+            }
             match (own, name == STORE_BINDING_NAME) {
-                (OwnStore::Recorded(recorded), true) if recorded == id => Ok(()),
+                (OwnStore::Recorded(recorded), true) if recorded == id => Ok(Own::Store),
                 (OwnStore::Recorded(recorded), false) if recorded == id => {
                     Err(Some(Foreign::StoreOwnTwice))
                 }
@@ -288,12 +351,25 @@ pub fn check(read: Read<'_>, own: OwnStore<'_>, serve_entries: Option<&str>) -> 
     check_with_env(read, own, serve_entries, OwnEnv::NONE)
 }
 
-/// **Rule 3(b), widened exactly** for the plain variables the script's own release recorded (decision 277).
+/// **Rule 3(b), widened exactly** for the plain variables the script's own release recorded (decision 277), for a
+/// script whose release recorded no service.
 pub fn check_with_env(
     read: Read<'_>,
     own: OwnStore<'_>,
     serve_entries: Option<&str>,
     env: OwnEnv<'_>,
+) -> Verdict {
+    check_with_services(read, own, serve_entries, env, OwnServices::NONE)
+}
+
+/// **Rule 3(b), widened exactly** for the plain variables and the service databases the script's own release recorded
+/// (decisions 277 and 279).
+pub fn check_with_services(
+    read: Read<'_>,
+    own: OwnStore<'_>,
+    serve_entries: Option<&str>,
+    env: OwnEnv<'_>,
+    services: OwnServices<'_>,
 ) -> Verdict {
     let bindings = match read {
         Read::List(bindings) => bindings,
@@ -304,6 +380,7 @@ pub fn check_with_env(
     let mut unknown = false;
     let mut own_bound = 0usize;
     let mut env_bound: Vec<&str> = Vec::new();
+    let mut services_bound: Vec<&str> = Vec::new();
     let mut found = |seen: Foreign| foreign = Some(foreign.map_or(seen, |was| was.min(seen)));
     for binding in bindings {
         if binding.kind == Some(PLAIN_TEXT_BINDING_TYPE)
@@ -317,8 +394,12 @@ pub fn check_with_env(
             }
             continue;
         }
-        match judge(binding, own, serve_entries) {
-            Ok(()) => own_bound += 1,
+        match judge(binding, own, serve_entries, services) {
+            Ok(Own::Store) => own_bound += 1,
+            Ok(Own::Service(name)) if services_bound.contains(&name) => {
+                found(Foreign::ServiceTwice)
+            }
+            Ok(Own::Service(name)) => services_bound.push(name),
             Err(Some(seen)) => found(seen),
             Err(None) => unknown = true,
         }

@@ -252,6 +252,16 @@ describe("the app's variables on an approval", () => {
     expect(explainApprovalRefusal("release_env_changed", 409)).toMatch(/variables changed.*Nothing changed\./);
   });
 
+  it("sends the release's services_version beside env_version (issue 892), and explains release_services_changed", async () => {
+    const user = userEvent.setup();
+    show(read([item({ env_version: 2, services_version: 3 })]));
+    await user.click(screen.getByRole("button", { name: "Approve release of commit a1b2c3d4e5f6" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(JSON.parse(String(sent[0].body))).toEqual({ env_version: 2, services_version: 3 });
+    expect(explainApprovalRefusal("release_services_changed", 409)).toMatch(/databases changed.*Nothing changed\./);
+  });
+
   it("says a release of unknown kind gets them only if it carries code, and a static one gets none", () => {
     show(read([item({ env_version: 1, env_static: null, env_changes: { added: ["SHOP_TZ"], changed: [], removed: [] } })]));
     expect(screen.getByText("App variables: this release adds SHOP_TZ, if it carries code; a static site gets none.")).toBeInTheDocument();

@@ -223,17 +223,49 @@ pub fn script_bindings_json(
     binding: Option<&Binding>,
     env: &[crate::app_env::EnvBinding<'_>],
 ) -> Option<String> {
+    script_bindings_with_services(binding, &[], env)
+}
+
+/// [`script_bindings_json`] with the room's managed services (issue 892, slice 2): the store's binding, then each service
+/// database as a `d1` binding (`crate::app_services::service_entries_json`), then the plain variables. `None`, and nothing
+/// is sent, unless each part is of its form and no name is bound twice across them, since they all share `env`.
+pub fn script_bindings_with_services(
+    binding: Option<&Binding>,
+    services: &[crate::app_services::ServiceBinding<'_>],
+    env: &[crate::app_env::EnvBinding<'_>],
+) -> Option<String> {
     let store = bindings_json(binding)?;
-    if env.is_empty() {
-        return Some(store);
+    let mut names: Vec<&str> = binding
+        .map(|_| crate::app_code::STORE_BINDING_NAME)
+        .into_iter()
+        .collect();
+    for name in services
+        .iter()
+        .map(|s| s.name)
+        .chain(env.iter().map(|e| e.name))
+    {
+        if names.contains(&name) {
+            return None;
+        }
+        names.push(name);
     }
-    let entries = crate::app_env::plain_entries_json(env)?;
+    if let Some(binding) = binding {
+        if services.iter().any(|s| s.id == binding.id) {
+            return None;
+        }
+    }
+    let mut parts: Vec<String> = Vec::with_capacity(3);
     let inner = store.trim_start_matches('[').trim_end_matches(']');
-    Some(if inner.is_empty() {
-        format!("[{entries}]")
-    } else {
-        format!("[{inner},{entries}]")
-    })
+    if !inner.is_empty() {
+        parts.push(inner.to_owned());
+    }
+    if !services.is_empty() {
+        parts.push(crate::app_services::service_entries_json(services)?);
+    }
+    if !env.is_empty() {
+        parts.push(crate::app_env::plain_entries_json(env)?);
+    }
+    Some(format!("[{}]", parts.join(",")))
 }
 
 /// What the provider's envelope said, as the client read it from the body. `success` is `None` unless the field is a

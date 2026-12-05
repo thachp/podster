@@ -336,6 +336,11 @@ fn the_codes_are_each_distinct_and_of_a_findings_form() {
         Foreign::StoreTwice,
         Foreign::Other,
         Foreign::Oversized,
+        Foreign::EnvUnrecorded,
+        Foreign::EnvChanged,
+        Foreign::EnvTwice,
+        Foreign::ServiceChanged,
+        Foreign::ServiceTwice,
     ];
     let mut codes: Vec<&str> = all.iter().map(|f| f.code()).collect();
     for code in &codes {
@@ -501,4 +506,137 @@ fn the_write_counter_class_is_the_one_the_content_worker_exports() {
         source.contains(&format!("export class {WRITE_COUNTER_CLASS} ")),
         "apps/content/src/counter.ts no longer exports a class named {WRITE_COUNTER_CLASS}"
     );
+}
+
+// --- Issue 892, slice 2: rule 3(b) widened exactly for managed services ---------------------------------------------
+
+const SVC_A: &str = "aaaaaaaa-1111-2222-3333-444444444444";
+const SVC_B: &str = "bbbbbbbb-1111-2222-3333-444444444444";
+
+fn d1_as<'a>(name: &'a str, id: &'a str) -> ReadBinding<'a> {
+    ReadBinding {
+        kind: Some("d1"),
+        name: Some(name),
+        id: Some(id),
+        ..ReadBinding::default()
+    }
+}
+
+fn judged(bindings: &[ReadBinding<'_>], services: OwnServices<'_>) -> Verdict {
+    check_with_services(
+        Read::List(bindings),
+        OwnStore::Recorded(OWN),
+        Some(SERVE),
+        OwnEnv::NONE,
+        services,
+    )
+}
+
+#[test]
+fn a_service_is_the_apps_own_only_by_its_recorded_name_and_id() {
+    use podster_core::app_services::ServiceBinding;
+    let recorded = [
+        ServiceBinding {
+            name: "ORDERS",
+            id: SVC_A,
+        },
+        ServiceBinding {
+            name: "AUDIT",
+            id: SVC_B,
+        },
+    ];
+    let own = OwnServices::Recorded(&recorded);
+    assert_eq!(
+        judged(
+            &[store(OWN), d1_as("ORDERS", SVC_A), d1_as("AUDIT", SVC_B)],
+            own
+        ),
+        Verdict::Clean
+    );
+    // Not recorded: as before, another database under another name.
+    assert_eq!(
+        judged(&[d1_as("ORDERS", SVC_A)], OwnServices::NONE),
+        Verdict::Foreign(Foreign::OtherStore)
+    );
+    // A recorded name under another ID: another room's database among them.
+    assert_eq!(
+        judged(&[d1_as("ORDERS", OTHER)], own),
+        Verdict::Foreign(Foreign::ServiceChanged)
+    );
+    // A recorded ID under another name.
+    assert_eq!(
+        judged(&[d1_as("SALES", SVC_A)], own),
+        Verdict::Foreign(Foreign::ServiceChanged)
+    );
+    // Bound twice under its name.
+    assert_eq!(
+        judged(&[d1_as("ORDERS", SVC_A), d1_as("ORDERS", SVC_A)], own),
+        Verdict::Foreign(Foreign::ServiceTwice)
+    );
+    // An unrecorded database under an unrecorded name stays foreign beside the recorded ones.
+    assert_eq!(
+        judged(&[d1_as("ORDERS", SVC_A), d1_as("EXTRA", OTHER)], own),
+        Verdict::Foreign(Foreign::OtherStore)
+    );
+    // A service's database under STORE isn't the app's store.
+    assert_eq!(
+        judged(&[d1_as("STORE", SVC_A)], own),
+        Verdict::Foreign(Foreign::OtherStore)
+    );
+    // The app's own store under a service's name is its store bound twice, recorded services or not.
+    assert_eq!(
+        judged(&[d1_as("ORDERS", OWN)], own),
+        Verdict::Foreign(Foreign::ServiceChanged)
+    );
+    assert_eq!(
+        judged(&[d1_as("EXTRA", OWN)], own),
+        Verdict::Foreign(Foreign::StoreOwnTwice)
+    );
+    // Anything of another kind under a service's name is foreign as ever.
+    let kv = ReadBinding {
+        kind: Some("kv_namespace"),
+        name: Some("ORDERS"),
+        namespace_id: Some(OTHER),
+        ..ReadBinding::default()
+    };
+    assert_eq!(judged(&[kv], own), Verdict::Foreign(Foreign::KvNamespace));
+}
+
+#[test]
+fn an_unreadable_record_of_services_decides_nothing_but_what_is_foreign_anyway() {
+    assert_eq!(
+        judged(&[d1_as("ORDERS", SVC_A)], OwnServices::Unreadable),
+        Verdict::Unknown
+    );
+    assert_eq!(
+        judged(&[store(OWN)], OwnServices::Unreadable),
+        Verdict::Clean
+    );
+    assert_eq!(
+        judged(&[d1_as("ORDERS", OWN)], OwnServices::Unreadable),
+        Verdict::Foreign(Foreign::StoreOwnTwice)
+    );
+    // Foreign beside it decides.
+    assert_eq!(
+        judged(
+            &[d1_as("ORDERS", SVC_A), service()],
+            OwnServices::Unreadable
+        ),
+        Verdict::Foreign(Foreign::Other)
+    );
+    // The old check, which no service record reaches, is exactly as before.
+    assert_eq!(
+        check(
+            Read::List(&[d1_as("ORDERS", SVC_A)]),
+            OwnStore::Recorded(OWN),
+            Some(SERVE)
+        ),
+        Verdict::Foreign(Foreign::OtherStore)
+    );
+    for (foreign, code) in [
+        (Foreign::ServiceChanged, "service_changed"),
+        (Foreign::ServiceTwice, "service_twice"),
+    ] {
+        assert_eq!(foreign.code(), code);
+    }
 }

@@ -37,6 +37,8 @@ export function explainApprovalRefusal(code: string, status = 400): string {
       return "Podster is still setting up this app's address. Nothing changed. Try again in a minute.";
     case "release_env_changed":
       return "The app's variables changed since this release was asked for, so Podster approved nothing. Reload to see where it stands. Nothing changed.";
+    case "release_services_changed":
+      return "The app's databases changed since this release was asked for, so Podster approved nothing. Reload to see where it stands. Nothing changed.";
     case "release_build_changed":
       return "That isn't the build this release was asked for, so Podster approved nothing. Reload to see the build it names. Nothing changed.";
     default:

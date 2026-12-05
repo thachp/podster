@@ -161,6 +161,8 @@ person_only:
   - addAppService
   - disconnectAppService
   - reconnectAppService
+  # Issue 892, slice 2: renaming a service's binding is a person's too, never an agent's.
+  - renameAppService
   - setReleaseConfig
   # M6 step 10(b): the room's releases awaiting approval, for a person's Needs attention. Person-only, as approving is.
   - listReleaseApprovals

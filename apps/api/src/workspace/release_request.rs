@@ -687,6 +687,8 @@ pub(super) fn record(
     )?;
     // The app variables' version it is asked under (decision 277): the approval names it, and every pass holds it.
     super::app_env::record_asked(sql, &id)?;
+    // The managed services' version too (decision 279, issue 892 slice 2), held the same way.
+    super::app_services::record_asked(sql, &id)?;
     // What the request was decided on (slice R3): the candidate and the live release it was compared with, so an
     // approval and commit live compare again only if another release went live since.
     if !exempt {

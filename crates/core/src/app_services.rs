@@ -1,7 +1,9 @@
-//! Managed app services, **slice 1: D1 databases only** (`docs/spec/MANAGED-SERVICES.md`, decision 279; the build plan in
-//! `docs/spec/MANAGED-SERVICES-BUILD.md`). Pure: the binding names a service may have, the limits on a room's set, what a
-//! change does to it, the deployment-wide ceiling every database counts against, the name Podster gives each database,
-//! and the steps of making one.
+//! Managed app services, **D1 databases only** (`docs/spec/MANAGED-SERVICES.md`, decision 279; the build plan in
+//! `docs/spec/MANAGED-SERVICES-BUILD.md`, slices 1 and 2). Pure: the binding names a service may have, the limits on a
+//! room's set, what a change does to it (a rename among them, slice 2), the deployment-wide ceiling every database counts
+//! against, the name Podster gives each database, the steps of making one, what a release's script is bound to
+//! ([`upload_services`], rule 3(a)), the approval's check of the set's version ([`approval_services`]) and whether a
+//! rollback may switch back to a kept script ([`kept_services_hold`]).
 //!
 //! **What a service is.** A binding name (`env.ORDERS`) and a kind, `d1`, that the room's owner or human admins add on
 //! Ship. Each service gets its own D1 database per environment, preview and production, made by Podster in the second
@@ -106,9 +108,18 @@ pub struct Service<'a> {
 /// A change a person asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change<'a> {
-    Add { binding: &'a str, kind: ServiceKind },
+    Add {
+        binding: &'a str,
+        kind: ServiceKind,
+    },
     Disconnect(&'a str),
     Reconnect(&'a str),
+    /// A new binding name for a service (slice 2; the build plan's question 7). The service keeps its ID and its
+    /// databases; only the name the next release binds them under changes.
+    Rename {
+        from: &'a str,
+        to: &'a str,
+    },
 }
 
 /// What a change does to the set.
@@ -117,6 +128,7 @@ pub enum Outcome {
     Added,
     Disconnected,
     Reconnected,
+    Renamed,
     /// Already so: nothing is written, the version doesn't move, and no change is counted.
     Unchanged,
 }
@@ -183,10 +195,11 @@ fn changes_today(changed_at: &[i64], now: i64) -> usize {
 
 /// **What a change does,** from the room's services, the names its app variables hold (`variables`), the set's version
 /// now, the version the caller read and when the room's changes in the last day were made. In this order, the first that
-/// applies being the answer: the name's form; for an add, whether it is reserved (a disconnect or reconnect of a reserved
-/// name is `not_found`, since none can exist); the version; whether the name is taken (an add) or held (the others);
-/// then, for a change that would write, the count and the day's changes. Asking for what already is is
-/// [`Outcome::Unchanged`].
+/// applies being the answer: the name's form (for a rename, the old name's, then the new one's); for an add or a rename,
+/// whether the new name is reserved (a disconnect, reconnect or rename of a reserved name is `not_found`, since none can
+/// exist); the version; whether the name is held (all but an add); for an add or a rename to another name, whether the
+/// new name is taken, by another service or an app variable; then, for a change that would write, the count and the
+/// day's changes. Asking for what already is, a rename to the name it has among it, is [`Outcome::Unchanged`].
 pub fn app_service_change(
     stored: &[Service<'_>],
     variables: &[&str],
@@ -197,12 +210,21 @@ pub fn app_service_change(
     change: &Change<'_>,
 ) -> Result<Outcome, ServiceRefusal> {
     let binding = match change {
-        Change::Add { binding, .. } | Change::Disconnect(binding) | Change::Reconnect(binding) => {
-            *binding
-        }
+        Change::Add { binding, .. }
+        | Change::Disconnect(binding)
+        | Change::Reconnect(binding)
+        | Change::Rename { from: binding, .. } => *binding,
     };
     if !name_form(binding) {
         return Err(ServiceRefusal::NameInvalid);
+    }
+    if let Change::Rename { to, .. } = change {
+        if !name_form(to) {
+            return Err(ServiceRefusal::NameInvalid);
+        }
+        if name_reserved(to) {
+            return Err(ServiceRefusal::NameReserved);
+        }
     }
     if matches!(change, Change::Add { .. }) && name_reserved(binding) {
         return Err(ServiceRefusal::NameReserved);
@@ -212,6 +234,14 @@ pub fn app_service_change(
     }
     let existing = stored.iter().find(|s| s.binding == binding);
     let outcome = match (change, existing) {
+        (Change::Rename { .. }, None) => return Err(ServiceRefusal::NotFound),
+        (Change::Rename { from, to }, Some(_)) if from == to => Outcome::Unchanged,
+        (Change::Rename { to, .. }, Some(_))
+            if stored.iter().any(|s| s.binding == *to) || variables.contains(to) =>
+        {
+            return Err(ServiceRefusal::NameTaken)
+        }
+        (Change::Rename { .. }, Some(_)) => Outcome::Renamed,
         (Change::Add { .. }, Some(_)) => return Err(ServiceRefusal::NameTaken),
         (Change::Add { .. }, None) if variables.contains(&binding) => {
             return Err(ServiceRefusal::NameTaken)
@@ -390,6 +420,10 @@ pub struct MakeFacts {
     pub ship_on: bool,
     /// The record for this environment, if any.
     pub record: Option<ResourceRecord>,
+    /// A failed record may be tried again: true only for a release's or a preview's upload (slice 2; the build plan's
+    /// question 3), so a failure is tried again by a later upload, never on a timer. Since a failure ends the release
+    /// whose upload met it, that upload never meets its own failure again.
+    pub retry_failed: bool,
 }
 
 /// Why nothing is made now.
@@ -409,7 +443,8 @@ pub enum MakeHold {
     ShipOff,
     /// `store_provider_missing`: no D1 credential is configured.
     ProviderMissing,
-    /// `service_failed`: an earlier attempt failed for good; this slice doesn't try again.
+    /// `service_failed`: an earlier attempt failed, and nothing here may try again: only an upload does
+    /// ([`MakeFacts::retry_failed`]).
     Failed,
 }
 
@@ -451,12 +486,17 @@ pub enum MakeStep {
     Draw,
     /// A name recorded and no create sent: ask the ledger (again: it takes a name once), then send the create.
     Reserve,
-    /// A create sent and not settled: settle it by a whole list read by the name. Never sent again by this slice.
+    /// A create sent and not settled: settle it by a whole list read by the name. Never sent again.
     Settle,
+    /// A failed record, for an upload that may try again: the record goes back to `creating` under **the same name**,
+    /// with no create sent, then the ledger is asked again (it takes a name once, so a place still held isn't counted
+    /// twice) and the create is sent.
+    Retry,
 }
 
 /// **What to do next,** in this order, the first that applies being the answer: the deployment's switch, before
-/// anything else is read outside the room; the service; the room; the app; Ship; then the credential; then the record.
+/// anything else is read outside the room; the service; the room; the app; Ship; then the credential; then the record,
+/// a failed one tried again only for an upload.
 pub fn make_step(facts: &MakeFacts) -> MakeStep {
     if !facts.switched_on {
         return MakeStep::Hold(MakeHold::ServicesOff);
@@ -487,6 +527,10 @@ pub fn make_step(facts: &MakeFacts) -> MakeStep {
         Some(ResourceRecord {
             state: ResourceState::Failed,
             ..
+        }) if facts.retry_failed => MakeStep::Retry,
+        Some(ResourceRecord {
+            state: ResourceState::Failed,
+            ..
         }) => MakeStep::Hold(MakeHold::Failed),
         Some(ResourceRecord {
             state: ResourceState::Creating,
@@ -514,4 +558,149 @@ pub fn parse_environment(value: &str) -> Option<Environment> {
         "production" => Some(Environment::Production),
         _ => None,
     }
+}
+
+// --- Binding a release's script (slice 2) ---------------------------------------------------------------------------
+
+/// One service database bound to a script: the binding name it is bound under and D1's ID. Rule 3(a) writes these from
+/// the room's rows ([`upload_services`]); each release records them, and rule 3(b) judges a script by its own release's
+/// record (`crate::app_bindings::check_with_services`). The ID is never in a read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceBinding<'a> {
+    pub name: &'a str,
+    pub id: &'a str,
+}
+
+/// One of the room's services, as the upload's write check reads it for the script's environment: its binding name, its
+/// state, and its database's ID for that environment if the record says it was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UploadService<'a> {
+    pub binding: &'a str,
+    pub state: ServiceState,
+    pub made_id: Option<&'a str>,
+}
+
+/// Why a release's script can't be bound to its services, and nothing is written. Each fails the release by its code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadServicesRefusal {
+    /// `service_not_made`: a connected service has no database made for the script's environment. The upload's make
+    /// step runs first, so this is a record that changed between the two, read just before the write.
+    NotMade,
+    /// `service_record_malformed`: a binding name or an ID isn't of the room's form. Nothing is bound from it.
+    Malformed,
+}
+
+impl UploadServicesRefusal {
+    // codes: reasons
+    pub fn code(self) -> &'static str {
+        match self {
+            UploadServicesRefusal::NotMade => "service_not_made",
+            UploadServicesRefusal::Malformed => "service_record_malformed",
+        }
+    }
+}
+
+/// **Rule 3(a) for services:** what a script that carries code is bound to, from the room's rows alone: every connected
+/// service, by its binding name, to its own environment's database; a disconnected one to nothing. Sorted by name. A
+/// connected service with no database made, or a record not of the room's form, binds nothing and the release fails.
+pub fn upload_services<'a>(
+    services: &[UploadService<'a>],
+) -> Result<Vec<ServiceBinding<'a>>, UploadServicesRefusal> {
+    let mut bound: Vec<ServiceBinding<'a>> = Vec::with_capacity(services.len());
+    for service in services {
+        if service.state == ServiceState::Disconnected {
+            continue;
+        }
+        if !name_form(service.binding) || name_reserved(service.binding) {
+            return Err(UploadServicesRefusal::Malformed);
+        }
+        let id = service.made_id.ok_or(UploadServicesRefusal::NotMade)?;
+        if !crate::app_store::d1_id_form(id)
+            || bound
+                .iter()
+                .any(|b| b.name == service.binding || b.id == id)
+        {
+            return Err(UploadServicesRefusal::Malformed);
+        }
+        bound.push(ServiceBinding {
+            name: service.binding,
+            id,
+        });
+    }
+    if bound.len() > MAX_SERVICES {
+        return Err(UploadServicesRefusal::Malformed);
+    }
+    bound.sort_by(|a, b| a.name.cmp(b.name));
+    Ok(bound)
+}
+
+/// The upload metadata's entries for the services a script is bound to, each `{"type":"d1","name":…,"id":…}`, in order.
+/// `None`, and nothing is sent, unless every name may be a service's and every ID is of D1's form, none twice.
+pub fn service_entries_json(services: &[ServiceBinding<'_>]) -> Option<String> {
+    let mut entries = Vec::with_capacity(services.len());
+    for (at, service) in services.iter().enumerate() {
+        let twice = services
+            .iter()
+            .take(at)
+            .any(|b| b.name == service.name || b.id == service.id);
+        if !name_form(service.name)
+            || name_reserved(service.name)
+            || !crate::app_store::d1_id_form(service.id)
+            || twice
+        {
+            return None;
+        }
+        entries.push(format!(
+            r#"{{"type":"{}","name":"{}","id":"{}"}}"#,
+            crate::app_store::D1_BINDING_TYPE,
+            service.name,
+            service.id
+        ));
+    }
+    Some(entries.join(","))
+}
+
+/// Why an approval's `services_version` is refused (the design's section 4, step 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalServicesRefusal {
+    /// `invalid_argument` (400): the room has services and the approval names no version.
+    Missing,
+    /// `release_services_changed` (409): the version named isn't the one the release was asked under.
+    Changed,
+}
+
+impl ApprovalServicesRefusal {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            ApprovalServicesRefusal::Missing => "invalid_argument",
+            ApprovalServicesRefusal::Changed => "release_services_changed",
+        }
+    }
+}
+
+/// The approval's check of the services' version, as the app variables' (`crate::app_env::approval_env`): required while
+/// the room has any service, connected or not, and when sent, exactly the version the release recorded. Whether that is
+/// still the room's is the recheck's (`release_services_changed` too), so a person approves exactly the set shown.
+pub fn approval_services(
+    recorded: u64,
+    room_has_services: bool,
+    sent: Option<u64>,
+) -> Result<(), ApprovalServicesRefusal> {
+    match sent {
+        None if room_has_services => Err(ApprovalServicesRefusal::Missing),
+        None => Ok(()),
+        Some(version) if version == recorded => Ok(()),
+        Some(_) => Err(ApprovalServicesRefusal::Changed),
+    }
+}
+
+/// **The rollback rule** (the design's section 4): a rollback may switch back to a kept script only while every service
+/// that script's release was bound to is still bound the same way now, the same binding name to the same database
+/// (`now`: the room's connected services and their production databases). One since disconnected, renamed, deleted or
+/// given another database means the kept script would reach what the room no longer gives it, so the rollback uploads
+/// that commit again under the current services instead. A service added since doesn't stop it: the kept script never
+/// named it. A record that can't be read is `None`, and doesn't hold.
+pub fn kept_services_hold(kept: Option<&[ServiceBinding<'_>]>, now: &[ServiceBinding<'_>]) -> bool {
+    kept.is_some_and(|kept| kept.iter().all(|bound| now.contains(bound)))
 }

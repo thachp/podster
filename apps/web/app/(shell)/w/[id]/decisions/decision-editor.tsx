@@ -48,12 +48,15 @@ export function problemsOf(draft: Pick<Draft, "title" | "bodies">, creating: boo
   return problems;
 }
 
+/** The fields always shown, above More details: the context, then the outcome (issue 978). Every template has both. */
+const UPFRONT: BodyField[] = ["context", "outcome"];
+
 /** Whether any field the More details section holds has something in it, so an edit opens it rather than hiding what's there. */
-const hasDetails = (draft: Draft) => templateOf(draft.category).some(({ field }) => field !== "context" && (draft.bodies[field] ?? "").trim() !== "") || draft.deciders.trim() !== "" || draft.references.trim() !== "" || draft.taskIds.length > 0;
+const hasDetails = (draft: Draft) => templateOf(draft.category).some(({ field }) => !UPFRONT.includes(field) && (draft.bodies[field] ?? "").trim() !== "") || draft.deciders.trim() !== "" || draft.references.trim() !== "" || draft.taskIds.length > 0;
 
 /**
  * Proposing a decision, or editing a proposed one (issue 832). The common path is short: its title, its category when it's new
- * (fixed after) and its context. Everything else the template holds, with deciders, related tasks and references, is in a
+ * (fixed after), its context and its outcome, which a proposal may leave blank (issue 978). Everything else the template holds, with deciders, related tasks and references, is in a
  * More details section that keeps its values when it's closed. Each Markdown field uses the existing editor (ruling 1).
  *
  * `accepting` lists the fields accepting still needs: the record view opens the editor this way when someone who may decide
@@ -68,7 +71,7 @@ export function DecisionEditor({ roomId, record, category: initial = "architectu
   const [draft, setDraft] = useState<Draft>(() => draftOf(record, initial));
   const [pending, setPending] = useState(false);
   const [checked, setChecked] = useState(false);
-  const [open, setOpen] = useState(() => accepting.some((field) => field !== "context") || hasDetails(draftOf(record, initial)));
+  const [open, setOpen] = useState(() => accepting.some((field) => !UPFRONT.includes(field)) || hasDetails(draftOf(record, initial)));
   const ids = useId();
   const titleRef = useRef<HTMLInputElement>(null);
   const fieldRefs = useRef<Partial<Record<BodyField, FieldHandle | null>>>({});
@@ -80,7 +83,7 @@ export function DecisionEditor({ roomId, record, category: initial = "architectu
   // Linked tasks the page couldn't list, such as ones beyond its pages, are kept as they are.
   const choices: TaskChoice[] = [...tasks, ...(record?.tasks ?? []).filter((task) => !tasks.some((t) => t.id === task.id))];
   const template = templateOf(draft.category);
-  const details = template.filter(({ field }) => field !== "context");
+  const details = template.filter(({ field }) => !UPFRONT.includes(field));
 
   // Opened to accept: the first field accepting needs takes focus, once its section is open.
   useEffect(() => {
@@ -154,6 +157,7 @@ export function DecisionEditor({ roomId, record, category: initial = "architectu
   };
 
   const context = template.find(({ field }) => field === "context")!;
+  const outcome = template.find(({ field }) => field === "outcome")!;
   return (
     <form ref={early} aria-label={creating ? "Propose a decision" : "Edit decision"} onSubmit={save} noValidate className="flex min-w-0 flex-col gap-5">
       <CommandNotice commands={commands} />
@@ -206,6 +210,7 @@ export function DecisionEditor({ roomId, record, category: initial = "architectu
         ) : null}
       </div>
       {markdown("context", context.label, context.hint, shown.context)}
+      {markdown("outcome", outcome.label, outcome.hint)}
       <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="rounded-[14px] border border-border">
         <summary className="cursor-pointer rounded-[14px] px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">More details</summary>
         <div className="flex flex-col gap-5 border-t border-border px-4 py-4">

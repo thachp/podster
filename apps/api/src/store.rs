@@ -1626,6 +1626,27 @@ CREATE TABLE IF NOT EXISTS app_service_resource (service_id TEXT NOT NULL CHECK 
   CHECK ((state = 'made') = (resource_id IS NOT NULL AND made_at IS NOT NULL)),
   CHECK ((state = 'failed') = (failure IS NOT NULL)),
   PRIMARY KEY (service_id, environment)) WITHOUT ROWID;
+",
+// Step 104 (issue 846, slice P5b; PAID-TASKS.md section 1 and the owner's ruling of 2026-12-04, decision 282: "only people
+// are paid, people are owner of agents"). `agent_controller` is, one row an agent, the person who controlled it on its
+// latest command in this room: who linked the credential the command came with and since when, from the gateway's
+// assertion (decision 195's controlling person, per request), never a body. It changes only when a command comes with
+// someone else's credential, and `recorded_at` says when it last did. A paid task offered to an agent pays that person.
+// `task_payment_agent` is, one row a record, the agent locked with the record's payee when Checkout opened for a task
+// offered to an agent, with the link's `since` the payee was locked under; it goes when the payee is unlocked. A record
+// with no row pays its person assignee, as every record before this step. IDs and times only. No agent's controller was
+// kept and no record was locked to an agent before this step, so nothing needs a backfill: an agent's controller is
+// learned from its next command. New tables, so the step runs again safely; the room's erasure empties them, the second
+// before `task_payment`. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS agent_controller (agent_id TEXT PRIMARY KEY CHECK (length(agent_id) BETWEEN 1 AND 128),
+  person_id TEXT NOT NULL CHECK (length(person_id) BETWEEN 1 AND 128),
+  since INTEGER NOT NULL CHECK (typeof(since) = 'integer'),
+  recorded_at INTEGER NOT NULL CHECK (typeof(recorded_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS task_payment_agent (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  agent_id TEXT NOT NULL CHECK (length(agent_id) BETWEEN 1 AND 128),
+  controller_since INTEGER NOT NULL CHECK (typeof(controller_since) = 'integer'),
+  locked_at INTEGER NOT NULL CHECK (typeof(locked_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

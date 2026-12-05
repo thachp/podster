@@ -50,6 +50,23 @@ pub fn sees_record(caller: &Caller, payer: &str, payee: Option<&str>, is_operato
             || payee == Some(caller.id.as_str()))
 }
 
+/// Whether this caller may give back (decline or release) a paid task assigned to an agent, on that agent's behalf (slice
+/// P5b; decision 282): a person who is the record's locked payee, the person who controls the agent locked with them, while
+/// the task is still that agent's. It opens the route only; when the payee's way out applies is
+/// `podster_core::payments::task_move_allowed_with`'s (the money in, never while Checkout is open). The agent itself is the
+/// assignee and needs nothing here.
+pub fn may_give_back_for_agent(
+    caller: &Caller,
+    payee: Option<&str>,
+    locked_agent: Option<&str>,
+    assignee: Option<&str>,
+) -> bool {
+    caller.kind == PrincipalKind::Person
+        && payee == Some(caller.id.as_str())
+        && locked_agent.is_some()
+        && assignee == locked_agent
+}
+
 /// Whether an event type is a payment record's.
 pub fn is_payment_event(kind: &str) -> bool {
     kind.starts_with("payment.")
@@ -165,6 +182,44 @@ mod tests {
         assert!(may_confirm_release(PrincipalKind::Person, true));
         assert!(!may_confirm_release(PrincipalKind::Person, false));
         assert!(!may_confirm_release(PrincipalKind::Agent, true));
+    }
+
+    #[test]
+    fn the_person_paid_for_an_agents_task_may_give_it_back_for_the_agent() {
+        let sam = caller("per_S", PrincipalKind::Person, Role::Member);
+        let other = caller("per_X", PrincipalKind::Person, Role::Admin);
+        let agent = caller("per_S", PrincipalKind::Agent, Role::Member);
+        let ok =
+            |c: &Caller| may_give_back_for_agent(c, Some("per_S"), Some("agt_A"), Some("agt_A"));
+        assert!(ok(&sam));
+        // Nobody else, an admin included, and never an agent, whatever it's called.
+        assert!(!ok(&other));
+        assert!(!ok(&agent));
+        // Only while the task is still the locked agent's, and only for a record locked to an agent.
+        assert!(!may_give_back_for_agent(
+            &sam,
+            Some("per_S"),
+            Some("agt_A"),
+            Some("agt_B")
+        ));
+        assert!(!may_give_back_for_agent(
+            &sam,
+            Some("per_S"),
+            Some("agt_A"),
+            None
+        ));
+        assert!(!may_give_back_for_agent(
+            &sam,
+            Some("per_S"),
+            None,
+            Some("per_S")
+        ));
+        assert!(!may_give_back_for_agent(
+            &sam,
+            None,
+            Some("agt_A"),
+            Some("agt_A")
+        ));
     }
 
     #[test]

@@ -609,11 +609,26 @@ fn resume_facts<'a>(
 ) -> R<ResumeFacts<'a>> {
     let payer = row["payer_person_id"].as_str().unwrap_or_default();
     let payee = row["payee_person_id"].as_str();
-    let both_here = participant(sql, payer)?.is_some()
-        && match payee {
-            Some(payee) => participant(sql, payee)?.is_some(),
-            None => false,
-        };
+    // A record paying the person who controls the assignee agent (slice P5b): the task must still be that agent's, the agent
+    // still here and, by the room's record, still that person's. The person needn't be in the room. The release and the
+    // confirm ask their own object again.
+    let agent = super::payment_agents::locked_agent(row);
+    let payee_here = match (payee, agent) {
+        (Some(payee), Some(agent)) => super::payment_agents::holds(
+            &super::payment_agents::control_rows(sql, agent)?,
+            payee,
+            false,
+        ),
+        (Some(payee), None) => participant(sql, payee)?.is_some(),
+        (None, _) => false,
+    };
+    let both_here = participant(sql, payer)?.is_some() && payee_here;
+    // The task is the payee's when it's with the agent locked with them.
+    let task_assignee = match agent {
+        Some(agent) if task.assignee.as_deref() == Some(agent) => payee,
+        Some(_) => None,
+        None => task.assignee.as_deref(),
+    };
     Ok(ResumeFacts {
         status: status_of(row)?,
         version: int(&row["version"]),
@@ -627,7 +642,7 @@ fn resume_facts<'a>(
         transfer: transfer_of(sql, &act.payment)?,
         refund: refund_of(sql, &act.payment)?,
         task_status: task.status,
-        task_assignee: task.assignee.as_deref(),
+        task_assignee,
         both_here,
     })
 }

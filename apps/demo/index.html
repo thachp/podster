@@ -1189,7 +1189,7 @@ function taskPage(sheet) {
    the page links out and never shows a card field. Release needs an approval independent of the payee, then the payer's
    release, then a Podster operator's confirmation. No Podster fee. Members and agents see only "paid" and "funded".
    Matches the accepted P9 design (docs/spec/PAID-TASKS-SCREENS.md, decision 283): bank debit over $1,000, a failed debit, release_confirmed,
-   the newer review reasons, Paid out greyed until a payout read is built, agent assignees later, a non-payer admin's read-only panel. */
+   the newer review reasons, Paid out greyed until a payout read is built, agent assignees paying the person who runs the agent (P5b), a non-payer admin's read-only panel. */
 const usd = (c) => '$' + (c / 100).toFixed(2);
 const TESTMODE = '<span class="testmode" title="Stripe test mode: test cards only, no real money moves">Test mode</span>';
 const PAY_LABEL = { budgeted: 'Budget set \u00b7 not funded', checkout_open: 'Waiting for Stripe', funded: 'Funded', release_approved: 'Released \u00b7 waiting for Podster', release_confirmed: 'Confirmed \u00b7 sending', transferred: 'Transferred', paid_out: 'Paid out', refund_pending: 'Refund pending', refunded: 'Refunded', disputed: 'Held \u00b7 payment dispute', transfer_failed: 'Transfer failed', needs_review: 'With Podster\'s operators' };
@@ -1201,7 +1201,8 @@ const PAY_WHY = {
   approval_revoked: 'Sam Rivera isn\'t approved to be paid any more, so nothing was sent. Podster\'s operators review it: they can wait or refund you in full. The money never goes to anyone else.',
   payment_failed_after_funding: 'Stripe says your payment didn\'t go through after all. Nothing was sent to Sam Rivera. Podster\'s operators look at it.',
   payment_amount_mismatch: 'Stripe\'s record of your payment doesn\'t match the budget, so it wasn\'t counted as funded. Nothing was sent to anyone. Podster\'s operators look at it.',
-  transfer_outcome_unknown: 'Podster couldn\'t confirm with Stripe whether the transfer to Sam Rivera went through. Podster\'s operators check it in Stripe. Nothing is sent twice.'
+  transfer_outcome_unknown: 'Podster couldn\'t confirm with Stripe whether the transfer to Sam Rivera went through. Podster\'s operators check it in Stripe. Nothing is sent twice.',
+  payee_control_changed: 'Coding Agent left the workroom or isn\'t run by Sam Rivera any more, so nothing was sent. Podster\'s operators refund you in full. The money never goes to anyone else.'
 };
 const PAY_STEPS = ['Budget', 'Funded', 'Work approved', 'You release', 'Podster confirms', 'Transferred', 'Paid out'];
 const FUNDED = ['funded', 'release_approved', 'release_confirmed', 'transferred', 'paid_out', 'refund_pending', 'disputed', 'transfer_failed', 'needs_review'];
@@ -1211,7 +1212,10 @@ const isBank = (r) => r && r.method ? r.method === 'us_bank_account' : !!S.troub
 const payerName = () => S.trouble.payOtherPayer ? (S.pay.otherPayer || 'Dana Kim') : 'Elena Lopez';
 const iPay = () => !S.trouble.payOtherPayer;
 const payFailed = (r) => r && r.status === 'checkout_open' && r.failure === 'payment_failed';
-function payStatus(id) { const r = S.pay.rec[id]; if (!r) return null; return S.trouble.payDispute && (r.status === 'funded' || r.status === 'release_approved') ? 'disputed' : r.status; }
+function payStatus(id) { const r = S.pay.rec[id]; if (!r) return null; if (agentMoved(r)) return 'needs_review'; return S.trouble.payDispute && (r.status === 'funded' || r.status === 'release_approved') ? 'disputed' : r.status; }
+/* Coding Agent changed hands after funding (P5b): the release or the operator's confirm finds it and holds the record for review. */
+const agentMoved = (r) => !!S.trouble.payAgentMoved && (r.status === 'funded' || r.status === 'release_approved');
+const payReason = (r) => agentMoved(r) ? 'payee_control_changed' : r.reason;
 function payeeStanding() { if (S.trouble.payeeUninvited || !S.payee.approved) return 'uninvited'; if (S.trouble.payeeRestricted) return 'restricted'; return S.trouble.payeeSetup ? S.payee.flow : 'ready'; }
 const payeeOf = (t) => t.who === 'Coding Agent' || t.who === 'Planner' ? 'Sam Rivera' : null;
 const offered = (t) => !!payeeOf(t) && t.stage === 'planned';
@@ -1265,10 +1269,10 @@ function payPanelBody(t) {
     return box(steps + amounts(r.amt, payee) +
       (!offered(t) ? txt('Assign it next. Then fund it: nobody can start a paid task before it\'s funded.')
         : off ? txt('Paid tasks are switched off on this Podster for now, so it can\'t be funded. Coding Agent can\'t start it.')
-          : S.trouble.payAgentLater ? txt('Funding a task offered to an agent comes in a later update. You can fund it now if you offer it to a person.')
+          : S.trouble.payAgentUnseen ? txt('Podster can\'t tell who runs Coding Agent yet: it hasn\'t done anything in this workroom. You can fund it once it has.')
           : !ready ? txt('Sam Rivera can\'t be paid yet: ' + (payeeStanding() === 'uninvited' ? 'a Podster operator hasn\'t approved Sam for payouts.' : 'Sam hasn\'t finished setting up payouts with Stripe.') + ' You can fund it once Sam is ready.')
             : txt('Offered to Coding Agent. It can\'t accept until you fund it.')) +
-      btns((offered(t) && ready && !off && !S.trouble.payAgentLater ? '<button class="btn need" data-act="pay-ask" data-v="fund">Fund ' + usd(r.amt) + '\u2026</button>' : '') + (off ? '' : '<button class="btn ghost" data-act="pay-budget">Change budget</button>') + '<button class="btn ghost" data-act="pay-ask" data-v="remove">Remove</button>'));
+      btns((offered(t) && ready && !off && !S.trouble.payAgentUnseen ? '<button class="btn need" data-act="pay-ask" data-v="fund">Fund ' + usd(r.amt) + '\u2026</button>' : '') + (off ? '' : '<button class="btn ghost" data-act="pay-budget">Change budget</button>') + '<button class="btn ghost" data-act="pay-ask" data-v="remove">Remove</button>'));
   }
   if (payFailed(r)) {
     if (ask === 'remove') return box(steps + txt('Remove the ' + usd(r.amt) + ' budget? Nothing was paid, and the task stays as it is.') + btns('<button class="btn need" data-act="pay-remove">Remove budget</button><button class="btn ghost" data-act="pay-ask" data-v="">Keep it</button>'));
@@ -1306,12 +1310,12 @@ function payPanelBody(t) {
   if (st === 'refunded') return box(txt('Refunded in full: ' + usd(r.amt) + (isBank(r) ? ' back to the bank account you paid from' : ' back on the card you paid with') + '. This task isn\'t paid any more.'));
   if (st === 'disputed') return box(txt((isBank(r) ? 'A bank dispute' : 'A card dispute') + ' holds this payment. Podster\'s operators answer it in Stripe. Nothing can be released while it\'s open.'));
   if (st === 'transfer_failed') return box(txt('The transfer to Sam Rivera failed. Podster\'s operators are on it, and only they can try again.'));
-  if (st === 'needs_review') return box(txt(PAY_WHY[r.reason] || 'Podster\'s operators are looking at it.'));
+  if (st === 'needs_review') return box(txt(PAY_WHY[payReason(r)] || 'Podster\'s operators are looking at it.'));
   return '';
 }
 function payNeeds() {
   if (member() || S.archived) return [];
-  return Object.keys(S.pay.rec).map(Number).filter((id) => { const t = T(id); const st = payStatus(id); return t && iPay() && ((st === 'budgeted' && offered(t) && payeeStanding() === 'ready' && !S.trouble.payOff && !S.trouble.payAgentLater) || payFailed(S.pay.rec[id]) || (st === 'funded' && t.stage === 'done' && !S.trouble.payPreReview)); }).map((id) => 'pay-' + id);
+  return Object.keys(S.pay.rec).map(Number).filter((id) => { const t = T(id); const st = payStatus(id); return t && iPay() && ((st === 'budgeted' && offered(t) && payeeStanding() === 'ready' && !S.trouble.payOff && !S.trouble.payAgentUnseen) || payFailed(S.pay.rec[id]) || (st === 'funded' && t.stage === 'done' && !S.trouble.payPreReview)); }).map((id) => 'pay-' + id);
 }
 function payCard(n) {
   const t = T(Number(n.slice(4))); const r = S.pay.rec[t.id]; const fund = payStatus(t.id) === 'budgeted'; const failed = payFailed(r);
@@ -1341,10 +1345,10 @@ const OPS_SEED = [
   { id: 'pay_a41c0b37', ws: 'ws_Rb6Nx2', task: 'tsk_4LwA8d', status: 'needs_review', reason: 'unreviewed_fourteen_days', amt: 6000, payer: 'per_Ud2Kf9Ts', payee: 'per_c5RyH1Pq', stripe: 'pi_3Rm2\u2026 \u00b7 ch_3Rm2\u2026', since: '1 day' },
   { id: 'pay_f9b2e604', ws: 'ws_Kp3Wm8', task: 'tsk_7HnS5v', status: 'transfer_failed', amt: 12000, payer: 'per_Hz4Qc7Lm', payee: 'per_c5RyH1Pq', stripe: 'ch_3Pz1\u2026 \u00b7 tr_1Pz1\u2026', since: '3 hr' }
 ];
-const OPS_WHY = { unreviewed_fourteen_days: 'Not reviewed within 14 days of the submission.', funded_thirty_days: 'Funded 30 days ago with no release or refund.', canceled_after_accept: 'The payer cancelled after the agent accepted.', payee_not_ready: 'The payee wasn\'t ready at transfer. Wait or refund.', approval_revoked: 'The payee\'s approval was cleared after funding. Wait or refund.', payment_failed_after_funding: 'Stripe reports the charge failed after funding. Check it in Stripe.', payment_amount_mismatch: 'The charge doesn\'t match the budget. Check it in Stripe.', transfer_outcome_unknown: 'A transfer may or may not exist. Check Stripe before anything else.' };
+const OPS_WHY = { unreviewed_fourteen_days: 'Not reviewed within 14 days of the submission.', funded_thirty_days: 'Funded 30 days ago with no release or refund.', canceled_after_accept: 'The payer cancelled after the agent accepted.', payee_not_ready: 'The payee wasn\'t ready at transfer. Wait or refund.', approval_revoked: 'The payee\'s approval was cleared after funding. Wait or refund.', payment_failed_after_funding: 'Stripe reports the charge failed after funding. Check it in Stripe.', payment_amount_mismatch: 'The charge doesn\'t match the budget. Check it in Stripe.', transfer_outcome_unknown: 'A transfer may or may not exist. Check Stripe before anything else.', payee_control_changed: 'The agent left or changed hands after funding. Refund.' };
 const OPS_ROOM = 'ws_Ot7Hq2Lx'; const PER_ELENA = 'per_Lq8sV2xA'; const PER_SAM = 'per_r7TnK4wD';
 function opsPage() {
-  const ours = Object.keys(S.pay.rec).map(Number).filter((id) => ['release_approved', 'release_confirmed', 'needs_review', 'transfer_failed'].indexOf(payStatus(id)) >= 0 || payStatus(id) === 'disputed').map((id) => { const r = S.pay.rec[id]; return { id: 'pay_' + (id * 7919).toString(16).padStart(8, '0'), ws: OPS_ROOM, task: 'tsk_' + id + 'oT', status: payStatus(id), reason: r.reason, amt: r.amt, payer: PER_ELENA, payee: PER_SAM, rev: PER_ELENA, stripe: 'pi_3Uv' + id + '\u2026 \u00b7 ch_3Uv' + id + '\u2026', since: 'just now', live: id }; });
+  const ours = Object.keys(S.pay.rec).map(Number).filter((id) => ['release_approved', 'release_confirmed', 'needs_review', 'transfer_failed'].indexOf(payStatus(id)) >= 0 || payStatus(id) === 'disputed').map((id) => { const r = S.pay.rec[id]; return { id: 'pay_' + (id * 7919).toString(16).padStart(8, '0'), ws: OPS_ROOM, task: 'tsk_' + id + 'oT', status: payStatus(id), reason: payReason(r), amt: r.amt, payer: PER_ELENA, payee: PER_SAM, rev: PER_ELENA, stripe: 'pi_3Uv' + id + '\u2026 \u00b7 ch_3Uv' + id + '\u2026', since: 'just now', live: id }; });
   const rows = ours.concat(OPS_SEED);
   const what = (q) => q.status === 'release_approved' ? 'Payer released it. Confirm to transfer.' : q.status === 'needs_review' ? '<span class="mono">' + esc(q.reason || '') + '</span><br>' + esc(OPS_WHY[q.reason] || 'Refund now, or leave it for review. Paying from review comes later.') : q.status === 'disputed' ? 'Payment dispute open. Answer it in Stripe.' : q.status === 'release_confirmed' ? 'Podster didn\'t hear back from Stripe about the transfer. Confirming again repeats the same transfer, never a second one.' : 'Stripe refused the transfer. Retry or refund.';
   const acts = (q) => q.status === 'release_approved' ? (q.mine ? '<span class="faint" style="font-size:12.5px">You\'re its ' + q.mine + '. Another operator confirms it.</span>' : (S.pay.opsAsk === q.id ? '<span class="faint" style="font-size:12.5px;max-width:260px">Transfer ' + usd(q.amt) + ' to the payee\'s Stripe account? Podster checks the payment and the payee\'s account with Stripe first.</span><button class="btn primary" data-act="ops-confirm" data-id="' + (q.live || 0) + '">Confirm and transfer</button><button class="btn ghost" data-act="ops-ask" data-p="">Cancel</button>' : '<button class="btn primary" data-act="ops-ask" data-p="' + q.id + '">Confirm release</button><button class="btn ghost" data-act="ops-refund" data-id="' + (q.live || 0) + '">Refund</button>'))
@@ -3011,7 +3015,8 @@ function overlays() {
       ['payeeUninvited', 'Sam isn\'t invited to paid tasks', 'No operator has approved Sam for payouts. Sam can\'t set them up, and Elena can\'t fund work for Coding Agent.', 'k-me', 'Try it as Sam'],
       ['payDispute', 'A card dispute on a paid task', 'The payment on #19 is held. Nothing can be released while the dispute is open.', 'board', 'See it on the Board'],
       ['payAch', 'A budget over $1,000 is paid by bank debit', 'The pilot stops at $500, so this shows the bank debit (ACH) a larger budget would use: about 4 business days before the task is funded, and it can fail.', 'board', 'See it on the Board'],
-      ['payAgentLater', 'Funding work for an agent isn\'t built yet', 'Until Podster records who runs an agent when the task is offered, Elena can set a budget for Coding Agent\'s task but can\'t fund it.', 'board', 'See it on the Board'],
+      ['payAgentUnseen', 'Coding Agent hasn\'t worked here yet', 'Podster pays the person who runs an agent, and learns who that is from the agent\'s own work in this workroom. Until Coding Agent does something here, Elena can set a budget but can\'t fund it.', 'board', 'See it on the Board'],
+      ['payAgentMoved', 'Coding Agent changes hands after funding', 'Someone other than Sam runs Coding Agent now, or it left the workroom. Nothing is released or sent: Podster\'s operators refund Elena, and the new owner is never paid.', 'board', 'See it on the Board'],
       ['payOtherPayer', 'A human admin pays for a task', 'Dana Kim, a human admin, pays for #19. Elena sees the amount and where it is, and only Dana can fund or release it.', 'board', 'See it on the Board'],
       ['payPreReview', 'Work approved before payment reviews', 'Approved work from before Podster recorded reviews for payments can\'t be released. Elena asks for changes and approves again.', 'board', 'See it on the Board'],
       ['payTransferUnknown', 'Stripe doesn\'t answer a transfer', 'An operator\'s confirm gets no answer. Confirming again repeats the same transfer, never a second one.', 'ops', 'See it as an operator'],

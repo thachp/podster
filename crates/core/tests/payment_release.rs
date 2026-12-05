@@ -33,6 +33,7 @@ fn release() -> ReleaseFacts<'static> {
         expected_version: 4,
         payer: PAYER,
         payee: Some(PAYEE),
+        payee_agent: None,
         dispute_open: false,
         caller: PAYER,
         task_status: TaskStatus::Completed,

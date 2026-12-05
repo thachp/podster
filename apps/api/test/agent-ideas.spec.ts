@@ -282,7 +282,9 @@ describe("the person who controls the agent (issue 952, security review)", () =>
     const told = await all(r.id, "SELECT o.recipient_principal_id AS who FROM outbox o JOIN event e ON e.id = o.event_id WHERE e.type = 'idea.submitted'");
     expect(told.map((row: any) => row.who).sort()).toEqual([r.admin.id, r.owner.id].sort());
     const idea = (await api(r.coordinator, "GET", path(r, `/ideas/${sent.id}`))).body;
-    expect(idea.can).toMatchObject({ triage: false, archive: false, reopen: false });
+    expect(idea.can).toMatchObject({ triage: false, archive: false, reopen: false, withdraw: true });
+    expect(idea.sent_by_your_agent).toBe(true);
+    expect((await api(r.owner, "GET", path(r, `/ideas/${sent.id}`))).body.sent_by_your_agent).toBe(false);
     for (const [verb, body] of [["accept", { version: idea.version, title: "t", instructions: "i" }], ["reject", { version: idea.version }]] as const) {
       expect(refused(await api(r.coordinator, "POST", path(r, `/ideas/${sent.id}/${verb}`), body)), verb).toEqual([403, "self_triage"]);
     }
@@ -290,7 +292,9 @@ describe("the person who controls the agent (issue 952, security review)", () =>
     expect((await api(r.owner, "GET", path(r, `/ideas/${sent.id}`))).body.can.triage).toBe(true);
     const rejected = await api(r.owner, "POST", path(r, `/ideas/${sent.id}/reject`), { version: idea.version });
     expect(rejected.status, rejected.text).toBe(200);
-    expect(refused(await api(r.coordinator, "POST", path(r, `/ideas/${sent.id}/archive`), { version: rejected.body.version }))).toEqual([403, "self_triage"]);
+    // Reopening stays someone else's; archiving it is the one act the controller keeps (PR 973's review).
+    expect(refused(await api(r.coordinator, "POST", path(r, `/ideas/${sent.id}/reopen`), { version: rejected.body.version }))).toEqual([403, "self_triage"]);
+    expect((await api(r.coordinator, "POST", path(r, `/ideas/${sent.id}/archive`), { version: rejected.body.version })).status).toBe(200);
   });
 });
 

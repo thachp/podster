@@ -341,6 +341,7 @@ fn the_codes_are_each_distinct_and_of_a_findings_form() {
         Foreign::EnvTwice,
         Foreign::ServiceChanged,
         Foreign::ServiceTwice,
+        Foreign::ServicesUnreadable,
     ];
     let mut codes: Vec<&str> = all.iter().map(|f| f.code()).collect();
     for code in &codes {
@@ -603,10 +604,12 @@ fn a_service_is_the_apps_own_only_by_its_recorded_name_and_id() {
 }
 
 #[test]
-fn an_unreadable_record_of_services_decides_nothing_but_what_is_foreign_anyway() {
+fn an_unreadable_record_of_services_makes_a_service_binding_foreign_and_an_unknown_one_decides_nothing(
+) {
+    // The room's record can't be read: a d1 under another name is foreign, so the suspension path applies.
     assert_eq!(
         judged(&[d1_as("ORDERS", SVC_A)], OwnServices::Unreadable),
-        Verdict::Unknown
+        Verdict::Foreign(Foreign::ServicesUnreadable)
     );
     assert_eq!(
         judged(&[store(OWN)], OwnServices::Unreadable),
@@ -614,6 +617,15 @@ fn an_unreadable_record_of_services_decides_nothing_but_what_is_foreign_anyway()
     );
     assert_eq!(
         judged(&[d1_as("ORDERS", OWN)], OwnServices::Unreadable),
+        Verdict::Foreign(Foreign::StoreOwnTwice)
+    );
+    // No record known here (the reconcile's pre-check): left for the room.
+    assert_eq!(
+        judged(&[d1_as("ORDERS", SVC_A)], OwnServices::Unknown),
+        Verdict::Unknown
+    );
+    assert_eq!(
+        judged(&[d1_as("ORDERS", OWN)], OwnServices::Unknown),
         Verdict::Foreign(Foreign::StoreOwnTwice)
     );
     // Foreign beside it decides.
@@ -636,6 +648,7 @@ fn an_unreadable_record_of_services_decides_nothing_but_what_is_foreign_anyway()
     for (foreign, code) in [
         (Foreign::ServiceChanged, "service_changed"),
         (Foreign::ServiceTwice, "service_twice"),
+        (Foreign::ServicesUnreadable, "services_record_unreadable"),
     ] {
         assert_eq!(foreign.code(), code);
     }

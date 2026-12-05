@@ -830,7 +830,7 @@ fn foreign_whatever_recorded(bindings: &Value, oversized: bool, serve_entries: &
             OwnStore::Unreadable,
             Some(serve_entries),
             podster_core::app_bindings::OwnEnv::Unreadable,
-            OwnServices::Unreadable,
+            OwnServices::Unknown,
         ),
         Verdict::Foreign(_)
     )

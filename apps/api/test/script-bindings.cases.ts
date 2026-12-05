@@ -193,12 +193,12 @@ export function scriptBindingsCases(h: Helpers) {
       });
     }
 
-    it("decides nothing on a service database while its release's record can't be read", async () => {
+    it("suspends the app for a service database while its release's record can't be read (the review of PR 991)", async () => {
       const a = await bound([storeBinding(OWN_ID), serviceBinding("ORDERS", SVC_ID)]);
       await recordServices(a, JSON.stringify({ not: "a list" }));
-      expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 0 });
-      expect(await labelRow(a)).toMatchObject({ suspended: 0 });
-      expect(await lines("script_binding_")).toEqual([]);
+      expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 1 });
+      expect(await labelRow(a)).toMatchObject({ suspended: 1, suspension_reason: "other" });
+      expect(await lines("script_binding_")).toEqual([`script_binding_foreign ${a.served} services_record_unreadable`]);
     });
 
     it("decides nothing on what it couldn't read, and tells operators once for the pass", async () => {

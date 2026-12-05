@@ -29,8 +29,9 @@
 //! own only when the script's own release recorded exactly that name with exactly that ID, once. A recorded name under
 //! another ID, or a recorded ID under another name, is [`Foreign::ServiceChanged`]; a recorded service bound twice is
 //! [`Foreign::ServiceTwice`]; anything else is foreign as before (another app's store or database among them is
-//! [`Foreign::OtherStore`]). A record that can't be read leaves a `d1` binding under another name unknown, unless it is the
-//! app's own store bound a second time, which is foreign whatever is recorded.
+//! [`Foreign::OtherStore`]). A record that can't be read makes a `d1` binding under another name foreign
+//! ([`Foreign::ServicesUnreadable`]); only the reconcile's pre-check, which has no record, leaves it unknown
+//! ([`OwnServices::Unknown`]), unless it is the app's own store bound a second time, foreign whatever is recorded.
 //!
 //! **Unknown decides nothing** (review standard 3), **but only once every readable entry has been judged** (the deep
 //! review of PR #420, item 4). A list that wasn't read is unknown. In a list that was, each entry is judged on its own:
@@ -124,9 +125,13 @@ impl OwnEnv<'_> {
 pub enum OwnServices<'a> {
     /// What it recorded; an empty list for a release bound to none, as every release before slice 2.
     Recorded(&'a [ServiceBinding<'a>]),
-    /// The record isn't of the form the room writes, or isn't known here. A `d1` binding under a name other than `STORE`
-    /// can't be judged against it.
+    /// The room's record isn't of the form the room writes. A `d1` binding under a name other than `STORE` is foreign
+    /// ([`Foreign::ServicesUnreadable`]): nothing the room could have written binds one under an unreadable record, so the
+    /// suspension path applies (the security review of PR 991).
     Unreadable,
+    /// The record isn't known here: the reconcile's own pre-check, which has no room's record. A `d1` binding under a name
+    /// other than `STORE` is left for the room to decide.
+    Unknown,
 }
 
 impl OwnServices<'_> {
@@ -212,6 +217,8 @@ pub enum Foreign {
     ServiceChanged,
     /// A recorded service bound more than once.
     ServiceTwice,
+    /// A `d1` binding under a name other than `STORE` while the release's record of its services can't be read.
+    ServicesUnreadable,
 }
 
 impl Foreign {
@@ -233,6 +240,7 @@ impl Foreign {
             Foreign::EnvTwice => "env_twice",
             Foreign::ServiceChanged => "service_changed",
             Foreign::ServiceTwice => "service_twice",
+            Foreign::ServicesUnreadable => "services_record_unreadable",
         }
     }
 }
@@ -293,10 +301,11 @@ fn judge<'a>(
                             return Err(Some(Foreign::ServiceChanged));
                         }
                     }
-                    OwnServices::Unreadable if own_store_twice => {
+                    OwnServices::Unreadable | OwnServices::Unknown if own_store_twice => {
                         return Err(Some(Foreign::StoreOwnTwice))
                     }
-                    OwnServices::Unreadable => return Err(None),
+                    OwnServices::Unreadable => return Err(Some(Foreign::ServicesUnreadable)),
+                    OwnServices::Unknown => return Err(None),
                 }
             }
             match (own, name == STORE_BINDING_NAME) {

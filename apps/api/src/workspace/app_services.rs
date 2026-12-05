@@ -939,6 +939,7 @@ impl Workspace {
         &self,
         release_id: &str,
         carries_code: bool,
+        lease: Option<&super::release_driver::StepLease>,
     ) -> R<StoreOutcome> {
         if !carries_code {
             return Ok(StoreOutcome::Go);
@@ -969,6 +970,10 @@ impl Workspace {
             ));
         }
         for row in &connected {
+            // The step's lease, before each service: once it has run out, nothing more is asked of the ledger or D1.
+            if !super::release_driver::may_go_on(&sql, lease) {
+                return Ok(StoreOutcome::Wait(super::release_driver::LEASE_LOST, None));
+            }
             let code = self
                 .make_service_database(&row.id, environment, true)
                 .await?;

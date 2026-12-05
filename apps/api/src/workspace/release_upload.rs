@@ -1037,10 +1037,7 @@ impl Workspace {
             StoreOutcome::Go => {}
             other => return Ok(other),
         }
-        if !release_driver::may_go_on(&self.state.storage().sql(), lease) {
-            return Ok(StoreOutcome::Wait(release_driver::LEASE_LOST, None));
-        }
-        self.services_before_upload(release_id, kind == HostKind::Code)
+        self.services_before_upload(release_id, kind == HostKind::Code, lease)
             .await
     }
 

@@ -3,7 +3,8 @@
 //!
 //! - **The payer approves** ([`decide_release`]): only the record's payer, only a `funded` record with no open dispute,
 //!   only a task `completed` by `verify_task` of its exact submission, and only when that approval was independent of the
-//!   payee: neither the payee, nor controlled by the payee, nor by someone the room can't name. Decision 186's
+//!   payee: neither the payee, nor controlled by the payee, nor by someone the room can't name, nor, for a task offered to
+//!   an agent, that agent (slice P5b). Decision 186's
 //!   self-reviewed merge never extends to money. Approving moves no money: the record becomes `release_approved`.
 //! - **An operator confirms** ([`decide_confirm`]): never one who is the record's payer or payee. Only then is the
 //!   transfer made. Before it, Podster reads the PaymentIntent and the payee's account again ([`gate_transfer`]): a charge
@@ -45,6 +46,12 @@ pub fn independent_of(review: &Review<'_>, payee: &str) -> bool {
     review.reviewer != payee && review.reviewer_person.is_some_and(|person| person != payee)
 }
 
+/// The same, for a record whose payee is the person who controls the assignee agent `agent` (slice P5b; decision 282):
+/// the approver is neither that person, nor the agent itself, nor any agent that person controls.
+pub fn independent_of_payee(review: &Review<'_>, payee: &str, agent: Option<&str>) -> bool {
+    independent_of(review, payee) && agent.is_none_or(|agent| review.reviewer != agent)
+}
+
 /// What `approveTaskPaymentRelease` decides on, all from the room's own rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReleaseFacts<'a> {
@@ -54,6 +61,8 @@ pub struct ReleaseFacts<'a> {
     pub payer: &'a str,
     /// The payee locked at funding.
     pub payee: Option<&'a str>,
+    /// The agent locked with the payee, when the payee is the person who controls the assignee agent (slice P5b).
+    pub payee_agent: Option<&'a str>,
     pub dispute_open: bool,
     pub caller: &'a str,
     pub task_status: TaskStatus,
@@ -90,7 +99,7 @@ pub fn decide_release(facts: &ReleaseFacts<'_>) -> Result<(), PaymentRefusal> {
     };
     // A funded record always has its payee; one without fails closed as not independent.
     let payee = facts.payee.ok_or(PaymentRefusal::SelfReview)?;
-    if !independent_of(&review, payee) {
+    if !independent_of_payee(&review, payee, facts.payee_agent) {
         return Err(PaymentRefusal::SelfReview);
     }
     Ok(())

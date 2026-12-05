@@ -60,7 +60,7 @@ pub const RESUME_REASONS: [&str; 5] = [
 ];
 
 /// The review reasons that say the money itself is in doubt: a record held for one of them never goes back to `funded`.
-pub const NEVER_RESUMED: [&str; 8] = [
+pub const NEVER_RESUMED: [&str; 9] = [
     REVIEW_PAYMENT_FAILED,
     REVIEW_AMOUNT_MISMATCH,
     REVIEW_TRANSFER_UNKNOWN,
@@ -70,6 +70,9 @@ pub const NEVER_RESUMED: [&str; 8] = [
     REVIEW_REFUND_FAILED_LATER,
     // Money that arrived for a record closed as a failed debit (slice P8b): an operator refunds it, never resumes it.
     crate::payment_close::REVIEW_PAID_AFTER_CLOSE,
+    // The agent whose work it pays left the room or is controlled by someone else now (slice P5b): the locked payee is
+    // never changed and the new controller never paid, so an operator refunds it.
+    crate::agent_payee::REVIEW_PAYEE_CONTROL_CHANGED,
 ];
 
 /// Whether a record in this state is on the operators' queue.

@@ -255,13 +255,15 @@ pub(super) fn ever_accepted(sql: &SqlStorage, payment: &str) -> R<bool> {
 }
 
 /// A person leaving the room (or being removed), in the departure's transaction: every record that isn't final and names
-/// them as its locked payee or its payer. Runs before the departure rules move the tasks, so "accepted" is as it was.
+/// them as its locked payee or its payer, or, for an agent, is locked to that agent's work (slice P5b). Runs before the
+/// departure rules move the tasks, so "accepted" is as it was.
 pub(super) fn on_departure(sql: &SqlStorage, principal: &str, actor: &str, now: i64) -> R<()> {
     let found = rows(
         sql,
         "SELECT p.id, t.status AS task_status FROM task_payment p JOIN task t ON t.id = p.task_id
-           WHERE p.status NOT IN ('paid_out', 'refunded') AND (p.payee_person_id = ? OR p.payer_person_id = ?)",
-        vec![principal.into(), principal.into()],
+           WHERE p.status NOT IN ('paid_out', 'refunded') AND (p.payee_person_id = ? OR p.payer_person_id = ?
+             OR p.id IN (SELECT payment_id FROM task_payment_agent WHERE agent_id = ?))",
+        vec![principal.into(), principal.into(), principal.into()],
     )?;
     for found in found {
         let Some(row) = load_by_id(sql, found["id"].as_str().unwrap_or_default())? else {
@@ -271,23 +273,28 @@ pub(super) fn on_departure(sql: &SqlStorage, principal: &str, actor: &str, now: 
             found["task_status"].as_str(),
             Some("accepted" | "submitted" | "completed")
         ) || ever_accepted(sql, found["id"].as_str().unwrap_or_default())?;
-        let change = if row["payee_person_id"].as_str() == Some(principal) {
+        let change = if row["payee_person_id"].as_str() == Some(principal)
+            || super::payment_agents::locked_agent(&row) == Some(principal)
+        {
             TaskChange::PayeeLeft
         } else {
             TaskChange::PayerLeft
         };
         apply_change(sql, &row, accepted, change, actor, now)?;
     }
-    Ok(())
+    // An agent leaving: the room forgets who controlled it (PR 985's review).
+    super::payment_agents::on_departure(sql, principal, now)
 }
 
-/// Whether the task is still offered to the record's locked payee: only then does money that came in fund it.
+/// Whether the task is still offered to the record's locked payee, or to the agent locked with them (slice P5b): only then
+/// does money that came in fund it.
 pub(super) fn offered_to_payee(sql: &SqlStorage, row: &Value) -> R<bool> {
     let task = load_task(sql, row["task_id"].as_str().unwrap_or_default())?;
+    let assignee = super::payment_agents::locked_agent(row).or(row["payee_person_id"].as_str());
     Ok(task.is_some_and(|task| {
         task.status == TaskStatus::Offered
             && task.assignee.is_some()
-            && task.assignee.as_deref() == row["payee_person_id"].as_str()
+            && task.assignee.as_deref() == assignee
     }))
 }
 

@@ -47,7 +47,7 @@ export const MONEY_WORDS = /pay|charge|transfer|payee|payout|stripe|budget|check
 export const PERSON_SCHEMAS = ["TaskPayment", "OperatorPayment", "TaskCheckout", "PayoutOnboarding", "PayoutStanding", "PaidTasksFlag", "ResumeTaskPayment", "CloseTaskPayment"];
 /** Exactly what each holds (ruling L1). */
 export const ALLOWED = {
-  TaskPayment: ["id", "task_id", "status", "version", "amount_minor", "currency", "fee_minor", "payment_method", "payer_id", "payee_id", "funded_at", "failure_code", "release_approved_by", "release_approved_at", "release_confirmed_by", "release_confirmed_at", "transferred_at", "payout_status", "refund_status", "dispute_status", "review_reason", "created_at", "updated_at"],
+  TaskPayment: ["id", "task_id", "status", "version", "amount_minor", "currency", "fee_minor", "payment_method", "payer_id", "payee_id", "payee_agent_id", "prospective_payee_id", "funded_at", "failure_code", "release_approved_by", "release_approved_at", "release_confirmed_by", "release_confirmed_at", "transferred_at", "payout_status", "refund_status", "dispute_status", "review_reason", "created_at", "updated_at"],
   PayoutStanding: ["payouts_approved", "paid_tasks_payer", "readiness"],
   TaskPaymentSummary: ["paid", "funded"],
   StripeNudge: ["event_id", "event_type", "object_id", "account_id"],

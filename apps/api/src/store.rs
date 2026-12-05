@@ -1892,6 +1892,9 @@ CREATE TABLE IF NOT EXISTS task_design_ref (task_id TEXT NOT NULL CHECK (length(
 CREATE INDEX IF NOT EXISTS task_design_ref_revision ON task_design_ref (revision_id);
 "];
 
+/// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,
+/// decision 285, `workspace::no_code_switch`), and never deleted.
+///
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose
 /// rows [`task_from_row`] reads selects it, and a row without it is refused rather than read as a code task.
 pub const NO_CODE_COLUMN: &str =

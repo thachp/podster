@@ -5,7 +5,7 @@ import { plainName } from "@/components/agent-content/text";
  * The gateway's directory row. `archived_at` is its copy of the owner's archive (issue 783), kept like `revoked_at`, so the
  * list can group archived agents for every member without a read per agent. Display only: it decides nothing.
  */
-export type DirectoryAgent = { id: string; org_id: string; name: string; description: string | null; created_at: number; revoked_at: number | null; archived_at: number | null };
+export type DirectoryAgent = { id: string; org_id: string; name: string; description: string | null; created_at: number; revoked_at: number | null; archived_at: number | null; linked_by_you?: boolean };
 
 export type ConnectionStatus = "active" | "disconnecting" | "disconnected";
 export type Wake = { url: string; debounce: number; enabled: boolean; last_sent_at: number | null; consecutive_failures: number } | null;

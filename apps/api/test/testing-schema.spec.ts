@@ -98,6 +98,20 @@ const dropAll = (sql: any) => { for (const t of [...TABLES].reverse()) sql.exec(
 const empty = Object.fromEntries(TABLES.map((t) => [t, 0]));
 
 describe(`room schema step ${STEP}, Testing (TESTING.md section 9.1)`, () => {
+  it("leaves createTask's from_report unbuilt until slice T4: the task is made and nothing is linked", async () => {
+    const id = await room();
+    await inRoom(id, (sql) => { seed(sql); report(sql); });
+    const made = await SELF.fetch(`https://api.internal/v1/workspaces/${id}/tasks`, {
+      method: "POST",
+      headers: { "x-podster-assertion": await assertion(), "content-type": "application/json", "idempotency-key": `tr-key-${++counter}` },
+      body: JSON.stringify({ title: "Fix the Ready button", instructions: "It needs two taps.", follow_up_of: TASK, from_report: REPORT }),
+    });
+    expect(made.status).toBe(200);
+    const task = ((await made.json()) as any);
+    expect(JSON.stringify(task)).not.toContain(REPORT);
+    expect(await inRoom(id, (sql) => sql.exec("SELECT count(*) AS n FROM qa_report_task").one().n)).toBe(0);
+  });
+
   it("is in a fresh room, empty", async () => {
     const id = await room();
     expect(await inRoom(id, (sql) => ({ exists: exists(sql), counts: counts(sql) }))).toEqual({ exists: TABLES.length, counts: empty });

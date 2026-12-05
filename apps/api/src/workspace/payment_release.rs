@@ -588,7 +588,10 @@ impl Workspace {
             log(&confirm.payment, "transfer_outcome_unknown");
             return Ok(answer);
         }
-        let stripe = Stripe::from_env(&self.env).ok_or_else(payments_off)?;
+        let stripe = self
+            .stripe()
+            .ok_or_else(payments_off)?
+            .for_payment(&confirm.payment);
         let ready = match self.before_transfer(&stripe, &row).await? {
             Ok(ready) => ready,
             Err(Some(reason)) => {

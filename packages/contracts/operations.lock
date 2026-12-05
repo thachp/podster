@@ -255,6 +255,7 @@ suspendAppHost POST /v1/moderation/app-hosts/{host}/suspend
 suspendRoomByReport POST /v1/moderation/reports/{report}/suspend-room
 suspendRoomPublicSurface POST /v1/moderation/rooms/{handle}/suspend
 sweepPairings POST /v1/pairing/sweep
+switchTaskToNoCode POST /v1/workspaces/{ws}/tasks/{t}/no-code
 transferOwner POST /v1/workspaces/{ws}/owner/transfer
 unarchiveWorkspace POST /v1/workspaces/{ws}/unarchive
 unblockIdeaSender DELETE /v1/workspaces/{ws}/ideas/blocks/{person}

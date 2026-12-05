@@ -1070,7 +1070,8 @@ CREATE TABLE IF NOT EXISTS work_role_catalog (role_id TEXT PRIMARY KEY REFERENCE
 ",
 // Step 83 (issue 870; the owner's ruling of 2026-12-03): no-code tasks, one row a task whose work is a note or a design and
 // never a commit, by its ID only. Its creator marks it when making it, in a room with a linked repository only, and the row
-// is written in the transaction that makes the task and never written or deleted after (`podster_core::Task::no_code`). Such
+// is written in the transaction that makes the task, or (issue 974, decision 284) in the one that switches an unsubmitted code
+// task to no code, and never deleted (`podster_core::Task::no_code`, `workspace::no_code_switch`). Such
 // a task is submitted without a commit or pull request and is never merged, released or previewed, and its assignee gets no
 // repository token for it. A task with no row is a code task, so every task before this step is one and none needs a
 // backfill. A new table, so the step runs again safely; forward-only. The room's erasure empties it.

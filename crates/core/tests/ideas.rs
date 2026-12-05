@@ -194,8 +194,17 @@ fn erasing_works_once_in_any_state_and_withdraws_a_new_idea() {
 
 #[test]
 fn a_triager_never_triages_their_own_idea() {
-    assert_eq!(check_not_own("per_a", "per_a"), Err(IdeaError::SelfTriage));
-    assert!(check_not_own("per_a", "per_b").is_ok());
+    assert_eq!(
+        check_not_own("per_a", None, "per_a"),
+        Err(IdeaError::SelfTriage)
+    );
+    assert!(check_not_own("per_a", None, "per_b").is_ok());
+    // Issue 952: nor one the triager's own agent sent.
+    assert_eq!(
+        check_not_own("agt_a", Some("per_b"), "per_b"),
+        Err(IdeaError::SelfTriage)
+    );
+    assert!(check_not_own("agt_a", Some("per_c"), "per_b").is_ok());
     assert!(IdeaMove::Accept.is_triage() && IdeaMove::Reopen.is_triage());
     assert!(!IdeaMove::Withdraw.is_triage());
 }
@@ -392,5 +401,10 @@ fn agents_take_a_smaller_share_of_what_the_room_takes() {
 #[test]
 fn only_a_persons_idea_may_carry_a_reward() {
     assert!(reward_eligible(false));
+}
+
+#[test]
+fn an_agents_idea_is_never_eligible_for_a_reward() {
+    // Pinned (issue 952; rulings 44 and 51): the rewards slices rely on this being false for every agent idea.
     assert!(!reward_eligible(true));
 }

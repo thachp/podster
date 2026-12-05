@@ -181,9 +181,15 @@ pub fn check_editable(idea: IdeaState) -> Result<(), IdeaError> {
     require_new(idea.status)
 }
 
-/// A triager never triages their own idea. Checked after who is asking and before anything about the idea's state.
-pub fn check_not_own(submitter: &str, triager: &str) -> Result<(), IdeaError> {
-    if submitter == triager {
+/// A triager never triages their own idea, nor one their own agent sent (issue 952): `controller` is the person who controlled
+/// the sending agent when it sent the idea, as the room recorded it, and `None` for a person's idea. Checked after who is
+/// asking and before anything about the idea's state.
+pub fn check_not_own(
+    submitter: &str,
+    controller: Option<&str>,
+    triager: &str,
+) -> Result<(), IdeaError> {
+    if submitter == triager || controller == Some(triager) {
         return Err(IdeaError::SelfTriage);
     }
     Ok(())
@@ -427,6 +433,10 @@ pub fn agent_remaining(sent_this_month: i64) -> i64 {
 
 /// Whether an idea may ever carry a reward: only a person's (issue 952; the owner's rulings 44 and 51). An agent's idea is
 /// never rewarded, reserves no reward budget and is never shown a reward line; no person is paid for it either.
+///
+/// **The rewards slices (IDEAS.md section 7, R1 to R5) must call this** wherever a reward is shown, reserved, raised,
+/// committed or transferred, with whether the idea's sender is an agent as the room holds it, and refuse when it's false.
+/// Nothing else in phase 1 stands between an agent's idea and a reward.
 pub fn reward_eligible(sent_by_agent: bool) -> bool {
     !sent_by_agent
 }

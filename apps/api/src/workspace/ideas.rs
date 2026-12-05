@@ -16,7 +16,9 @@
 //! ([`handle_agent_submit`]): while the owner's "Allow agent ideas" switch is on and Ideas itself is on, a member agent sends a
 //! title and a description, and gets back only the idea's ID and its own month's count. It's named by its authenticated ID,
 //! never by anything it sent; it counts toward its own month, never a person's; and it's triaged as any idea, by a person.
-//! It still reads, lists, counts, triages and switches nothing, and no answer here tells it what became of its idea.
+//! It still reads, lists, counts, triages and switches nothing here. A task it can read may name its idea's ID in `from_ideas`,
+//! as for anyone who sees that task. The person who controls it never triages its idea, and a blocked person can't send
+//! through their agent.
 //!
 //! The switch is off in a room with no `idea_settings` row. Turning it off refuses new ideas with `ideas_off` and keeps every
 //! idea, its triage and its archive. No command deletes an idea: the sender's erasure empties its text and keeps an ID-only
@@ -116,6 +118,18 @@ fn agents_enabled(sql: &SqlStorage) -> R<bool> {
     )
 }
 
+/// The person who controlled the agent that sent this idea, as the room recorded it at submission (issue 952), or `None` for
+/// a person's idea. That person never triages it.
+fn controller(sql: &SqlStorage, idea: &str) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT controller_id FROM idea_agent_controller WHERE idea_id = ?",
+        vec![idea.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["controller_id"])))
+}
+
 /// Whether an idea was sent by an agent: its sender's ID is an agent's, as the room stores it from the authenticated caller.
 fn sent_by_agent(submitter: &str) -> bool {
     submitter.starts_with(AGENT_ID_PREFIX)
@@ -156,6 +170,25 @@ fn sent_this_month(sql: &SqlStorage, person: &str, now: i64) -> R<i64> {
         "SELECT count(*) AS n FROM idea WHERE submitter_id = ? AND created_at >= ?",
         vec![person.into(), month_start(now).into()],
     )
+}
+
+/// Whether the room blocked this agent's controlling person (issue 952), and the block applies to them as the room holds them
+/// now: never to the owner or a human admin (ruling 35). A block outlives a departure, so someone with no place here stays
+/// blocked.
+fn controller_blocked(sql: &SqlStorage, person: &str) -> R<bool> {
+    if rows(
+        sql,
+        "SELECT person_id FROM idea_block WHERE person_id = ?",
+        vec![person.into()],
+    )?
+    .is_empty()
+    {
+        return Ok(false);
+    }
+    Ok(match participant(sql, person)? {
+        Some((kind, role)) => blockable(parse_kind(&kind), parse_role(&role)),
+        None => true,
+    })
 }
 
 /// Whether the room blocked this caller and the block applies: never to the owner or a human admin (ruling 35).
@@ -295,7 +328,8 @@ fn full(sql: &SqlStorage, caller: &Caller, idea: &Stored) -> R<Value> {
     .collect();
     answer["history"] = json!(history);
     answer["attachments"] = attachments(sql, caller, idea.id())?;
-    let triages = triager && !own;
+    let triages =
+        triager && !own && controller(sql, idea.id())?.as_deref() != Some(caller.id.as_str());
     let open = !state.archived && !state.erased;
     answer["can"] = json!({
         "edit": own && check_editable(state).is_ok(),
@@ -721,11 +755,22 @@ pub(super) fn handle_submit(sql: &SqlStorage, caller: &Caller, body: &Value, now
 pub(super) fn handle_agent_submit(
     sql: &SqlStorage,
     caller: &Caller,
+    controller: Option<&str>,
     body: &Value,
     now: i64,
 ) -> R<Value> {
     if !may_submit_as_agent(caller) {
         return Err(ApiError::not_allowed());
+    }
+    // The person who controls the agent, the linker on its credential from the gateway's assertion. An agent whose credential
+    // names nobody is refused: its ideas couldn't be kept from its controller's triage or block.
+    let Some(controller) = controller else {
+        return Err(ApiError::not_allowed());
+    };
+    // A person the room blocked from sending ideas can't send them through their own agent either. As for a person's own
+    // submission, a block on someone who is now the owner or a human admin doesn't apply.
+    if controller_blocked(sql, controller)? {
+        return Err(refused(IdeaError::Blocked));
     }
     only_keys(body, &["title", "description"])?;
     let found = settings(sql)?;
@@ -773,7 +818,17 @@ pub(super) fn handle_agent_submit(
         id.as_str().into(), number.into(), title.as_str().into(), description.as_str().into(),
         caller.id.as_str().into(), now.into(), now.into(),
     ])?;
-    record(sql, IDEA_SUBMITTED, &caller.id, &id, triagers(sql)?, now)?;
+    exec(
+        sql,
+        "INSERT INTO idea_agent_controller (idea_id, controller_id) VALUES (?, ?)",
+        vec![id.as_str().into(), controller.into()],
+    )?;
+    // The controller is told as any triager would be, unless they are the one who controls it: they never triage it.
+    let told: Vec<String> = triagers(sql)?
+        .into_iter()
+        .filter(|person| person != controller)
+        .collect();
+    record(sql, IDEA_SUBMITTED, &caller.id, &id, told, now)?;
     Ok(json!({
         "id": id,
         "remaining": agent_remaining(sent + 1),
@@ -899,7 +954,12 @@ pub(super) fn handle_move(
 ) -> R<Value> {
     recheck_triage(caller)?;
     let idea = one(sql, id)?;
-    check_not_own(idea.submitter(), &caller.id).map_err(refused)?;
+    check_not_own(
+        idea.submitter(),
+        controller(sql, idea.id())?.as_deref(),
+        &caller.id,
+    )
+    .map_err(refused)?;
     let into = match step {
         IdeaMove::Accept => Some(accept_target(body)?),
         IdeaMove::Reject => {
@@ -1081,7 +1141,12 @@ pub(super) fn handle_archive(
     let version = version_of(body)?;
     let idea = one(sql, id)?;
     // One rule for every triager's act: never on their own idea.
-    check_not_own(idea.submitter(), &caller.id).map_err(refused)?;
+    check_not_own(
+        idea.submitter(),
+        controller(sql, idea.id())?.as_deref(),
+        &caller.id,
+    )
+    .map_err(refused)?;
     check_version(int(&idea.row["version"]), version).map_err(refused)?;
     check_archive_change(idea.state(), archive).map_err(refused)?;
     let (at, by) = if archive {

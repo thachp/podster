@@ -16,7 +16,7 @@ import { FIELD } from "../team/field";
 import { CommandNotice, useCommands, type Outcome } from "../team/commands";
 import { explainIdea, IdeaForm } from "./idea-form";
 import { IdeaStatusChip } from "./idea-bits";
-import { acceptPrefill, AGENT_SENDER, dateOf, DECIDED_FIRST, fromAgent, historyLine, LINKS_AS_TEXT, REASON_MAX, TITLE_MAX, type Idea } from "./model";
+import { AGENT_ACCEPT_NOTE, acceptPrefill, AGENT_SENDER, dateOf, DECIDED_FIRST, fromAgent, historyLine, LINKS_AS_TEXT, REASON_MAX, TITLE_MAX, type Idea } from "./model";
 
 export type Choice = { id: string; key: string | null; title: string };
 
@@ -426,7 +426,7 @@ function AcceptForm({ context, busy, send, base, first, onCancel }: { context: I
             value={instructions}
             onChange={setInstructions}
           />
-          <p className={HINT}>Filled in from the idea; change what you like. The task starts unassigned and in no cycle, with you as the one who asked. Assigning it is a separate step. {first}&apos;s name isn&apos;t copied into the task.</p>
+          <p className={HINT}>{fromAgent(idea) ? `${AGENT_ACCEPT_NOTE} The title is filled in from it; change what you like.` : "Filled in from the idea; change what you like."} The task starts unassigned and in no cycle, with you as the one who asked. Assigning it is a separate step. {first}&apos;s name isn&apos;t copied into the task.</p>
         </>
       ) : openTasks.length === 0 ? (
         <p className="text-sm text-muted-foreground">No open task you can see to accept it into. Accept it as a new task instead.</p>

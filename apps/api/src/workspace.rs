@@ -5880,14 +5880,25 @@ impl Workspace {
             ),
             // Issue 952: a member agent's write-only idea, on its own route, so no agent reaches `/ideas`. Policy and the
             // owner's switch are asked in the handler, inside the transaction; a retried key replays the first answer.
-            (Method::Post, ["agent-ideas"]) => self.command(
-                &identity,
-                key,
-                hash,
-                stops_when_archived,
-                test_fail,
-                move |sql, who, now| ideas::handle_agent_submit(sql, &who.caller, &body, now),
-            ),
+            (Method::Post, ["agent-ideas"]) => {
+                let controller = changes::controller_of(&identity);
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        ideas::handle_agent_submit(
+                            sql,
+                            &who.caller,
+                            controller.as_deref(),
+                            &body,
+                            now,
+                        )
+                    },
+                )
+            }
             (asked @ (Method::Put | Method::Delete), ["ideas", "blocks", person]) => {
                 let (person, block) = ((*person).to_string(), matches!(asked, Method::Put));
                 self.command(

@@ -11,13 +11,15 @@ import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 const BINDINGS = env as any;
 let key: any;
-type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[] };
+type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[]; linker?: string | null };
+/** The person every test agent's credential names as its linker, unless a test names another (or none). */
+const CONTROLLER = "per_aidea_controller";
 
 async function assertion(who: Who) {
   // One clock reading for both times, so the token's life is exactly what it says.
   const now = Math.floor(Date.now() / 1000);
   const claims = who.kind === "agent"
-    ? { kind: "agent", org: who.org, gen: 1 }
+    ? { kind: "agent", org: who.org, gen: 1, ...(who.linker === null ? {} : { linker: { person: who.linker ?? CONTROLLER, since: 1 } }) }
     : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
@@ -257,6 +259,41 @@ describe("what an agent's idea does and doesn't do (issue 952)", () => {
   });
 });
 
+describe("the person who controls the agent (issue 952, security review)", () => {
+  it("refuses an agent whose controlling person the room blocked, and one whose credential names nobody", async () => {
+    const r = await room();
+    await turnOn(r);
+    const controlled = { ...agents.member, linker: r.member.id };
+    expect(refused(await api(r.owner, "PUT", path(r, `/ideas/blocks/${r.member.id}`), {}))[0]).toBe(200);
+    expect(refused(await send(r, controlled))).toEqual([403, "idea_blocked"]);
+    // The block is the person's: another agent, under someone else, still sends.
+    expect((await send(r, agents.member2)).status).toBe(200);
+    expect(refused(await api(r.owner, "DELETE", path(r, `/ideas/blocks/${r.member.id}`), {}))[0]).toBe(200);
+    expect((await send(r, controlled)).status).toBe(200);
+    expect(refused(await send(r, { ...agents.member2, linker: null }))).toEqual([403, "not_allowed"]);
+    expect(await all(r.id, "SELECT submitter_id FROM idea ORDER BY number")).toEqual([{ submitter_id: agents.member2.id }, { submitter_id: agents.member.id }]);
+  });
+
+  it("never lets the person who controls the agent triage its idea, and doesn't tell them of it", async () => {
+    const r = await room();
+    await turnOn(r);
+    const sent = (await send(r, { ...agents.member, linker: r.coordinator.id })).body;
+    expect(await all(r.id, "SELECT controller_id FROM idea_agent_controller WHERE idea_id = ?", sent.id)).toEqual([{ controller_id: r.coordinator.id }]);
+    const told = await all(r.id, "SELECT o.recipient_principal_id AS who FROM outbox o JOIN event e ON e.id = o.event_id WHERE e.type = 'idea.submitted'");
+    expect(told.map((row: any) => row.who).sort()).toEqual([r.admin.id, r.owner.id].sort());
+    const idea = (await api(r.coordinator, "GET", path(r, `/ideas/${sent.id}`))).body;
+    expect(idea.can).toMatchObject({ triage: false, archive: false, reopen: false });
+    for (const [verb, body] of [["accept", { version: idea.version, title: "t", instructions: "i" }], ["reject", { version: idea.version }]] as const) {
+      expect(refused(await api(r.coordinator, "POST", path(r, `/ideas/${sent.id}/${verb}`), body)), verb).toEqual([403, "self_triage"]);
+    }
+    // Another triager decides it.
+    expect((await api(r.owner, "GET", path(r, `/ideas/${sent.id}`))).body.can.triage).toBe(true);
+    const rejected = await api(r.owner, "POST", path(r, `/ideas/${sent.id}/reject`), { version: idea.version });
+    expect(rejected.status, rejected.text).toBe(200);
+    expect(refused(await api(r.coordinator, "POST", path(r, `/ideas/${sent.id}/archive`), { version: rejected.body.version }))).toEqual([403, "self_triage"]);
+  });
+});
+
 describe("room step 100 (issue 952)", () => {
   it("keeps the switch when the step runs again, and gives a room from before the step its table", async () => {
     const r = await room();
@@ -271,6 +308,7 @@ describe("room step 100 (issue 952)", () => {
     const fresh = await room();
     await inRoom(fresh.id, (sql) => {
       sql.exec("DROP TABLE idea_agent_settings");
+      sql.exec("DROP TABLE idea_agent_controller");
       rewindTo(sql, 100);
     });
     await turnOn(fresh, { enabled: true });

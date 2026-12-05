@@ -623,7 +623,7 @@ console.log('AUTH-OK');
   location.hash = '#settings'; __t.fromHash(); click({ act: 'ideas-agents-toggle' }); want('agent switch on', html, 'aria-label="Allow agent ideas" aria-checked="true"', '3 each a month'); noMoney('agent switch on', content());
   c = page('elena'); want('agent idea row', c, 'IDEA-0007', 'Coding Agent · agent, through MCP');
   sh = open('IDEA-0007'); want('agent idea sheet', sh, 'an idea from Coding Agent, an agent', 'can\'t be blocked here', 'href="#agent">Coding Agent'); none('agent idea sheet', sh, 'data-v="block"', 'Block Coding');
-  click({ act: 'idea-act', v: 'accept' }); want('agent accept', sheet(), 'Coding Agent isn\'t told'); noMoney('agent accept', sheet()); click({ act: 'idea-act', v: '' }); S.modal = null;
+  click({ act: 'idea-act', v: 'accept' }); want('agent accept', sheet(), 'Coding Agent isn\'t told', 'its description isn\'t copied into the task', 'id="ia-desc" rows="4" data-input="idea-acc-desc"></textarea>'); noMoney('agent accept', sheet()); click({ act: 'idea-act', v: '' }); S.modal = null;
   c = page('agent'); want('agent on', c, 'submit_idea', 'One way to send, nothing to read'); none('agent on', c, 'IDEA-0', 'Warn before two orders');
   location.hash = '#settings'; __t.fromHash(); click({ act: 'ideas-agents-toggle' }); want('agent switch off again', html, 'aria-label="Allow agent ideas" aria-checked="false"');
   c = page('elena'); want('agent idea stays', c, 'IDEA-0007');

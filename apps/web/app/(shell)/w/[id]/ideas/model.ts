@@ -156,9 +156,14 @@ export function historyLine(change: IdeaChange, actor: string | null): string {
 
 /**
  * What a new task starts from when a triager accepts an idea: the idea's title and description, for the triager to change.
- * The server copies nothing (IDEAS.md 11.4), so the idea's text reaches a task only through what a person sends here.
+ * The server copies nothing (IDEAS.md 11.4), so the idea's text reaches a task only through what a person sends here. An
+ * agent's idea (issue 952) prefills the title only: its description is never offered as a task's instructions, so the
+ * triager writes them, and an agent's words never reach another agent's task as instructions without a person writing them.
  */
-export const acceptPrefill = (idea: Pick<Idea, "title" | "description">) => ({ title: (idea.title ?? "").slice(0, TITLE_MAX), instructions: idea.description ?? "" });
+export const acceptPrefill = (idea: Pick<Idea, "title" | "description" | "submitter_kind">) => ({ title: (idea.title ?? "").slice(0, TITLE_MAX), instructions: fromAgent(idea) ? "" : (idea.description ?? "") });
+
+/** The accept sheet's note on an agent's idea (issue 952): nothing it wrote becomes the task's instructions. */
+export const AGENT_ACCEPT_NOTE = "This idea came from an agent, so its description isn't copied into the task. Write the instructions yourself.";
 
 /** The demo's race case: someone else decided first. Nothing the triager did was saved and no task was made. */
 export const DECIDED_FIRST = "Someone decided on this idea while you were looking. What you did wasn't saved and no task was made. Here's where it stands now.";

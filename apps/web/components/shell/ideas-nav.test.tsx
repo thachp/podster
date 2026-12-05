@@ -30,13 +30,11 @@ describe("the Sidebar's Ideas (issue 919)", () => {
     expect(asked).toEqual([SETTINGS]);
   });
 
-  it("while it's off, shows only to someone with ideas there to see: the inbox for a triager, their own otherwise", async () => {
+  it("while it's off, leaves it out for everyone, a triager with ideas included, from the same one read (issue 958)", async () => {
     replies[SETTINGS] = { enabled: false, can: { triage: true } };
     replies["/api/v1/workspaces/ws_1/ideas?view=inbox&limit=1"] = { ideas: [{ id: "idea_1" }] };
-    expect(await askIdeasNav("ws_1")).toBe(true);
-    replies[SETTINGS] = { enabled: false, can: { triage: false } };
-    replies["/api/v1/workspaces/ws_1/ideas?view=mine&limit=1"] = { ideas: [] };
     expect(await askIdeasNav("ws_1")).toBe(false);
+    expect(asked).toEqual([SETTINGS]);
   });
 
   it("leaves it out on any refusal or failure", async () => {

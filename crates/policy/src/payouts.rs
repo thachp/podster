@@ -19,6 +19,8 @@ pub enum PayoutRefusal {
     NotFound,
     /// Not approved for payouts, or an operator naming themself.
     NotAllowed,
+    /// No Express Dashboard to open (slice P9b): not approved for payouts, or the account isn't ready.
+    PayeeNotReady,
 }
 
 impl PayoutRefusal {
@@ -28,6 +30,7 @@ impl PayoutRefusal {
             PayoutRefusal::PersonOnly => "person_only",
             PayoutRefusal::NotFound => "not_found",
             PayoutRefusal::NotAllowed => "not_allowed",
+            PayoutRefusal::PayeeNotReady => "payee_not_ready",
         }
     }
 
@@ -35,6 +38,7 @@ impl PayoutRefusal {
         match self {
             PayoutRefusal::PersonOnly | PayoutRefusal::NotAllowed => 403,
             PayoutRefusal::NotFound => 404,
+            PayoutRefusal::PayeeNotReady => 409,
         }
     }
 }
@@ -57,6 +61,22 @@ pub fn authorize_onboarding(
         Ok(())
     } else {
         Err(PayoutRefusal::NotAllowed)
+    }
+}
+
+/// Opening one's own payouts on Stripe's Express Dashboard (slice P9b; the owner's answer to question 6 of
+/// PAID-TASKS-SCREENS.md): a person who is ready to be paid now, approved by an operator and with an account Podster last
+/// read as ready. Anyone else has nothing there to open. It keeps working while `PAID_TASKS` is off, as reads do.
+pub fn authorize_dashboard(
+    kind: PrincipalKind,
+    payouts_approved: bool,
+    account_ready: bool,
+) -> Result<(), PayoutRefusal> {
+    authorize_person(kind)?;
+    if payouts_approved && account_ready {
+        Ok(())
+    } else {
+        Err(PayoutRefusal::PayeeNotReady)
     }
 }
 
@@ -128,7 +148,26 @@ mod tests {
     }
 
     #[test]
+    fn the_dashboard_is_for_a_ready_payee_only() {
+        assert_eq!(authorize_dashboard(Person, true, true), Ok(()));
+        for (approved, ready) in [(true, false), (false, true), (false, false)] {
+            assert_eq!(
+                authorize_dashboard(Person, approved, ready),
+                Err(PayoutRefusal::PayeeNotReady)
+            );
+        }
+        for (approved, ready) in [(true, true), (false, false)] {
+            assert_eq!(
+                authorize_dashboard(Agent, approved, ready),
+                Err(PayoutRefusal::PersonOnly)
+            );
+        }
+    }
+
+    #[test]
     fn statuses() {
+        assert_eq!(PayoutRefusal::PayeeNotReady.status(), 409);
+        assert_eq!(PayoutRefusal::PayeeNotReady.code(), "payee_not_ready");
         assert_eq!(PayoutRefusal::PersonOnly.status(), 403);
         assert_eq!(PayoutRefusal::NotAllowed.status(), 403);
         assert_eq!(PayoutRefusal::NotFound.status(), 404);

@@ -19,6 +19,7 @@ mod archive;
 pub mod host_tokens;
 mod notices;
 mod org_delete;
+pub(crate) mod paid_work;
 pub mod pairing;
 mod participation;
 pub(crate) mod payment_ledger;
@@ -2124,6 +2125,16 @@ impl Principal {
         }
         if payouts::handles(&path) {
             return self.payouts(&path, req).await;
+        }
+        // A payee's index of their paid work (issue 846, slice P9b), in their own object: IDs only, rechecked by each room.
+        if paid_work::handles(&path) {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            let (store, now) = (sql.clone(), now_ms());
+            return self.in_transaction(move || match path.as_str() {
+                paid_work::ADD => paid_work::add(&store, &body, now),
+                _ => paid_work::list(&store, &body),
+            });
         }
         // The paid-task pilot's limits (issue 846, slice P5), in the one object named for them.
         if payment_ledger::handles(&path) {

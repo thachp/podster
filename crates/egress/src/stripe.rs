@@ -294,6 +294,30 @@ pub fn account_link_matches(
         && expires_at.is_some_and(|at| at > 0)
 }
 
+/// The only place an Express Dashboard login link may send a person (slice P9b): Stripe's Express Dashboard.
+pub const LOGIN_LINK_ORIGIN: &str = "https://connect.stripe.com/express/";
+
+/// Where a connected account's Express Dashboard login link is made (slice P9b): `/v1/accounts/{account}/login_links`.
+/// `None` if the account isn't an account ID.
+pub fn login_link_path(account: &str) -> Option<String> {
+    is_id_with(account, "acct").then(|| format!("{ACCOUNTS_PATH}/{account}/login_links"))
+}
+
+/// Whether a login link's answer is one to hand the person: a `login_link` whose URL is Stripe's Express Dashboard, with
+/// nothing that could leave it. Stripe's login link has no ID, no `livemode` and no expiry; only a test key makes one here.
+pub fn login_link_matches(object: Option<&str>, url: Option<&str>) -> bool {
+    object == Some("login_link")
+        && url.is_some_and(|url| {
+            url.strip_prefix(LOGIN_LINK_ORIGIN).is_some_and(|rest| {
+                !rest.is_empty()
+                    && url.len() <= 2048
+                    && rest
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/_-.~".contains(&b))
+            })
+        })
+}
+
 /// Whether a write's answer is a test-mode object, as a read's must be: it names an object, and says `livemode: false`.
 /// A live object, or an answer that doesn't say, is never taken.
 pub fn write_answer_matches(answer: &Answer<'_>) -> bool {
@@ -999,6 +1023,61 @@ mod tests {
                 !account_link_matches(object, url, at),
                 "a bad link was taken"
             );
+        }
+    }
+
+    #[test]
+    fn a_login_link_is_made_for_an_account_and_goes_only_to_the_express_dashboard() {
+        assert_eq!(
+            login_link_path("acct_1Ab").as_deref(),
+            Some("/v1/accounts/acct_1Ab/login_links")
+        );
+        for bad in ["acc_1", "acct_", "acct_1/x", "acct_1?x", "per_1", ""] {
+            assert!(login_link_path(bad).is_none(), "a bad account was taken");
+        }
+        // The path is one `write` takes: plain segments under `/v1/`.
+        let path = login_link_path("acct_1Ab").unwrap();
+        assert!(write(
+            Some(concat!("rk_", "test_51Fake0000000000000000000000")),
+            &path,
+            &[],
+            "podster:per_1:dash_ab"
+        )
+        .is_some());
+        assert!(login_link_matches(
+            Some("login_link"),
+            Some("https://connect.stripe.com/express/Ln7FYZ3S0Kz9")
+        ));
+        for (object, url) in [
+            (
+                Some("account_link"),
+                Some("https://connect.stripe.com/express/x"),
+            ),
+            (
+                Some("login_link"),
+                Some("https://connect.stripe.com/setup/e/acct_1/x"),
+            ),
+            (
+                Some("login_link"),
+                Some("https://connect.stripe.com/express/"),
+            ),
+            (
+                Some("login_link"),
+                Some("https://connect.stripe.com.evil.example/express/x"),
+            ),
+            (
+                Some("login_link"),
+                Some("https://connect.stripe.com/express/x?next=https://evil"),
+            ),
+            (
+                Some("login_link"),
+                Some("http://connect.stripe.com/express/x"),
+            ),
+            (Some("login_link"), None),
+            (None, Some("https://connect.stripe.com/express/x")),
+        ] {
+            // No case's values go into a failure message.
+            assert!(!login_link_matches(object, url), "a bad link was taken");
         }
     }
 

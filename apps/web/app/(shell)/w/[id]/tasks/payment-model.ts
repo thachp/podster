@@ -43,6 +43,27 @@ export type TaskPaymentSummary = { paid: boolean; funded: boolean };
 /** `PayoutStanding`: the signed-in person's own standing. States only. */
 export type PayoutStanding = { payouts_approved: boolean; paid_tasks_payer: boolean; readiness: "none" | "pending" | "ready" | "restricted" };
 
+/**
+ * `TaskPaymentReadiness` (slice P9b): whether paid tasks are switched on here (`PAID_TASKS` on and the room private), and, for
+ * the record's payer while it can still be funded, whether the person who'd be paid is approved and ready. No more than a
+ * refusal would have said, so the panel can say it before the click instead of after.
+ */
+export type TaskPaymentReadiness = { switched_on: boolean; payee_ready: boolean | null };
+
+export const isReadiness = (value: unknown): value is TaskPaymentReadiness =>
+  typeof value === "object" && value !== null && typeof (value as TaskPaymentReadiness).switched_on === "boolean" && [true, false, null].includes((value as TaskPaymentReadiness).payee_ready);
+
+/**
+ * What the readiness read tells the panel up front, in the same terms a refusal teaches it: switched off, or a payee who
+ * isn't ready. Null when the read didn't answer, or said nothing the panel doesn't already show; a refusal still teaches it.
+ */
+export function upfrontOf(readiness: TaskPaymentReadiness | null): Learned {
+  if (!readiness) return null;
+  if (!readiness.switched_on) return "off";
+  if (readiness.payee_ready === false) return "payee_not_ready";
+  return null;
+}
+
 /** A whole record, told from the two-flag summary the same read gives everyone else. */
 export const isRecord = (value: unknown): value is TaskPayment =>
   typeof value === "object" && value !== null && typeof (value as TaskPayment).id === "string" && typeof (value as TaskPayment).version === "number" && (PAYMENT_STATUSES as readonly string[]).includes((value as TaskPayment).status);
@@ -148,8 +169,9 @@ export function reviewSentence(reason: string | null, names: Pick<PanelNames, "p
 export type Ask = "budget" | "fund" | "remove" | "refund" | "cancel" | "release" | null;
 
 /**
- * What a refusal taught the panel that no read says: the kill switch is off, the payee isn't ready, or the release was refused
- * for its review. It changes what's offered until the record is read again for a new version. The server decides again.
+ * What a refusal taught the panel, or the readiness read said up front (slice P9b): the kill switch is off, the payee isn't
+ * ready, or the release was refused for its review, which no read says. It changes what's offered until the record is read
+ * again for a new version. The server decides again.
  */
 export type Learned = "off" | "payee_not_ready" | "self_review" | "release_not_reviewed" | null;
 
@@ -259,7 +281,7 @@ export function payerView(record: TaskPayment, taskStatus: string, names: PanelN
 }
 
 /** The read-only panel: the payer's sentence for the state, no buttons, and "{payer} pays". */
-export const readOnlyView = (record: TaskPayment, taskStatus: string, names: PanelNames, fundedOn: string | null): PanelView => ({ ...payerView(record, taskStatus, names, null, null, fundedOn), actions: [] });
+export const readOnlyView = (record: TaskPayment, taskStatus: string, names: PanelNames, fundedOn: string | null, learned: Learned = null): PanelView => ({ ...payerView(record, taskStatus, names, null, learned, fundedOn), actions: [] });
 
 export const readOnlyLine = (payer: string) => `${payer} is paying for this task. Only ${payer} can fund or release it.`;
 
@@ -307,3 +329,5 @@ export const VERSION_CONFLICT = "This payment changed while you were looking. No
 /** Stripe's hosted pages, as the contract's patterns allow. Anything else is never opened. */
 export const CHECKOUT_URL = /^https:\/\/checkout\.stripe\.com\//;
 export const ONBOARDING_URL = /^https:\/\/connect\.stripe\.com\//;
+/** A ready payee's fresh Express Dashboard login link (slice P9b): Stripe's Express Dashboard only. */
+export const DASHBOARD_URL = /^https:\/\/connect\.stripe\.com\/express\//;

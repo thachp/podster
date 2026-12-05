@@ -7,7 +7,8 @@ import { Notice } from "@/components/design-system/layout";
 import { Status } from "@/components/design-system/status";
 import { clientQuery } from "@/lib/gateway/client";
 import { CommandNotice, useCommands, type Outcome } from "../w/[id]/team/commands";
-import { ONBOARDING_URL, PROVIDER_UNAVAILABLE, type PayoutStanding } from "../w/[id]/tasks/payment-model";
+import { DASHBOARD_URL, ONBOARDING_URL, PROVIDER_UNAVAILABLE, type PayoutStanding } from "../w/[id]/tasks/payment-model";
+import { PaidWork } from "./paid-work";
 import { goToStripe, NOT_OPENED, openStripeTab, closeTab, TestModeTag } from "../w/[id]/tasks/task-payment";
 
 /** P4's limit on reading a payout account again, which is also how often this page asks while Stripe is still checking. */
@@ -27,7 +28,16 @@ export const PAYOUT_TEXT = {
   expired: "That Stripe link expired. Links work once and only for a few minutes.",
   off: "Paid tasks are switched off on this Podster for now. Your payout set-up on Stripe stays as it is.",
   payer: "A Podster operator approved you to fund tasks in private workrooms: from $10 to $500 each, paid by card on Stripe's page. Podster adds no fee.",
+  dashboardNotReady: "Your payouts aren't ready on Stripe right now, so there's nothing to open there. Nothing changed.",
 } as const;
+
+/** What the Express Dashboard link's refusal means (slice P9b). `payee_not_ready` is said by reading the standing again. */
+export function explainDashboardRefusal(code: string, status: number) {
+  if (status === 429) return "Too many requests. Wait a minute and try again. Nothing changed.";
+  if (code === "payee_not_ready") return PAYOUT_TEXT.dashboardNotReady;
+  if (code === "payments_off") return PAYOUT_TEXT.off;
+  return "That didn't work, and nothing changed.";
+}
 
 export function explainOnboardingRefusal(code: string, status: number) {
   if (status === 429) return "Too many requests. Wait a minute and try again. Nothing changed.";
@@ -52,8 +62,9 @@ function Panel({ title, children }: { title: string; children: React.ReactNode }
  * Account's Payouts and Paid tasks panels (issue 846, slice P9; PAID-TASKS-SCREENS.md section 5). The person's own standing,
  * read from `GET /v1/me/payouts`, and payout set-up, which opens Stripe's hosted onboarding in a new tab: the web never sees
  * an ID document or a bank detail. Coming back from Stripe (`?payouts=return`) proves nothing, so the page reads again, at
- * most every 15 seconds and only while the tab is visible. "Paid work" waits for `GET /v1/me/payments` (question 4), and
- * "Your payouts on Stripe" for the Express Dashboard route (question 6): neither is built, so neither is shown.
+ * most every 15 seconds and only while the tab is visible. A ready payee's "Your payouts on Stripe ↗" (slice P9b, question
+ * 6) asks for a fresh Express Dashboard login link and opens it the same way; the link is never kept, shown or logged.
+ * "Paid work" (slice P9b, question 4) follows.
  */
 export function PaidTasksAccount() {
   const back = useSearchParams().get("payouts");
@@ -157,6 +168,35 @@ export function PaidTasksAccount() {
       onDone,
     });
   };
+  const openDashboard = () => {
+    if (busy) return;
+    setBusy(true);
+    setNotOpened(false);
+    tab.current = openStripeTab();
+    const said = (data: { url: string }) => {
+      // Only Stripe's Express Dashboard, as the contract's pattern allows, is followed.
+      const opened = goToStripe(tab.current, data.url, DASHBOARD_URL);
+      tab.current = null;
+      if (!opened) setNotOpened(true);
+      return opened ? "Your payouts on Stripe opened in a new tab, in test mode." : null;
+    };
+    void commands.send<{ url: string }>("/api/v1/me/payouts/dashboard", {}, said, {
+      refresh: false,
+      explain: explainDashboardRefusal,
+      onDone: (outcome) => {
+        onDone(outcome);
+        // Stripe or an operator changed something since this page read the standing: read it again, and show what it says.
+        if (outcome.kind === "refused" && outcome.code === "payee_not_ready") void read();
+      },
+    });
+  };
+  const dashboard = (
+    <div className="flex flex-wrap gap-2">
+      <Button kind="plain" onClick={openDashboard} disabled={busy || commands.retrying}>
+        Your payouts on Stripe ↗
+      </Button>
+    </div>
+  );
 
   const { readiness } = standing;
   const onStripe = (label: string, kind: "ink" | "plain" | "need") => (
@@ -174,7 +214,14 @@ export function PaidTasksAccount() {
   );
   let body: React.ReactNode;
   if (!standing.payouts_approved) body = <p className="text-muted-foreground">{PAYOUT_TEXT.uninvited}</p>;
-  else if (off) body = <p className="text-muted-foreground">{PAYOUT_TEXT.off}</p>;
+  else if (off)
+    body = (
+      <>
+        <p className="text-muted-foreground">{PAYOUT_TEXT.off}</p>
+        {/* The dashboard link keeps working while paid tasks are off, for a payee who's ready. */}
+        {readiness === "ready" ? dashboard : null}
+      </>
+    );
   else if (expired && (readiness === "none" || readiness === "pending"))
     body = (
       <>
@@ -210,9 +257,12 @@ export function PaidTasksAccount() {
     );
   else
     body = (
-      <Status meaning="done" className="text-sm whitespace-normal">
-        {PAYOUT_TEXT.ready}
-      </Status>
+      <>
+        <Status meaning="done" className="text-sm whitespace-normal">
+          {PAYOUT_TEXT.ready}
+        </Status>
+        {dashboard}
+      </>
     );
 
   return (
@@ -234,6 +284,7 @@ export function PaidTasksAccount() {
           </Notice>
         ) : null}
       </Panel>
+      <PaidWork quietWhenEmpty={!standing.payouts_approved} />
       {standing.paid_tasks_payer ? (
         <Panel title="Paid tasks">
           <p className="text-muted-foreground">{PAYOUT_TEXT.payer}</p>

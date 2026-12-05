@@ -121,6 +121,13 @@ describe("notifications model", () => {
     expect(shown.map((i) => i.id)).toEqual(["ntf_1"]);
   });
 
+  it("words and links a paid task's notices for its payer, and only opens the task (issue 846, P9b)", () => {
+    const shown = model.shownItems({ incomplete: false, items: [item({ id: "f", kind: "payment_fund", actor_id: "podster" }), item({ id: "r", kind: "payment_release" }), item({ id: "x", kind: "payment_failed" }), item({ id: "n", kind: "payment_fund", task_id: null })] });
+    expect(shown.map((i) => i.id)).toEqual(["f", "r", "x"]);
+    expect(shown.map((i) => model.headlineOf(i, "Podster"))).toEqual(["Paid task · fund it before work starts", "Paid task · work approved", "Paid task · payment didn't go through"]);
+    expect(model.linkOf(shown[0])).toEqual({ href: "/w/ws_1/tasks/tsk_1", label: "Open" });
+  });
+
   it("escapes IDs in links", () => {
     expect(model.linkOf(item({ workspace_id: "ws/x", task_id: "t?1" })).href).toBe("/w/ws%2Fx/tasks/t%3F1");
   });

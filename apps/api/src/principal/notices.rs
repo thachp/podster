@@ -11,11 +11,13 @@ use sha2::{Digest, Sha256};
 use worker::{SqlStorage, SqlStorageValue as V, Url};
 
 /// Created on first use, so a person who has never had one costs nothing. `event_id` is unique, so a redelivered event
-/// stores nothing more. `idea_id` names the idea of an Ideas item (IDEAS.md section 11.3) and is null on every other.
+/// stores nothing more. `idea_id` names the idea of an Ideas item (IDEAS.md section 11.3) and is null on every other. The
+/// paid-task kinds (issue 846, slice P9b) are about a task, as a mention is.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notice (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
   workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
-    'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened')), task_id TEXT,
+    'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened', 'payment_fund', 'payment_release',
+    'payment_failed')), task_id TEXT,
   release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT);
 CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
 CREATE TABLE IF NOT EXISTS notice_idempotency (key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, response_json TEXT NOT NULL,
@@ -39,6 +41,24 @@ ALTER TABLE notice_next RENAME TO notice;
 CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
 ";
 
+/// The rebuild of a store of the Ideas shape (slice I5's) before the paid-task kinds (issue 846, slice P9b;
+/// PAID-TASKS-SCREENS.md section 3's Today cards): its check doesn't allow them, and SQLite can't change a check in place.
+/// As [`REBUILD`] does, the rows move to a table of the new shape keeping each `seq` and every mark, in the caller's
+/// transaction, and a store already rebuilt or never made is left alone. A store older than the Ideas shape takes
+/// [`REBUILD`] first, so the two run in order. Forward-only: no store goes back to an older check.
+const REBUILD_PAYMENTS: &str = "
+CREATE TABLE notice_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
+  workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
+    'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened', 'payment_fund', 'payment_release',
+    'payment_failed')), task_id TEXT,
+  release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT);
+INSERT INTO notice_next (seq, id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at, read_at, done_at, idea_id)
+  SELECT seq, id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at, read_at, done_at, idea_id FROM notice;
+DROP TABLE notice;
+ALTER TABLE notice_next RENAME TO notice;
+CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
+";
+
 /// Makes the store, or brings an older one to the current shape, before anything reads or writes it.
 fn ensure(sql: &SqlStorage) -> R<()> {
     let found = rows(
@@ -47,18 +67,18 @@ fn ensure(sql: &SqlStorage) -> R<()> {
         vec![],
     )?;
     if let Some(table) = found.first() {
-        if !table["sql"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("idea_id")
-        {
+        let shape = table["sql"].as_str().unwrap_or_default();
+        if !shape.contains("idea_id") {
             exec(sql, REBUILD, vec![])?;
+        }
+        if !shape.contains("payment_failed") {
+            exec(sql, REBUILD_PAYMENTS, vec![])?;
         }
     }
     exec(sql, SCHEMA, vec![])
 }
 
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 11] = [
     crate::store::NOTICE_MENTION,
     crate::store::NOTICE_REVIEW_REQUEST,
     crate::store::NOTICE_APPROVAL,
@@ -67,6 +87,9 @@ const KINDS: [&str; 8] = [
     crate::store::NOTICE_IDEA_REJECTED,
     crate::store::NOTICE_IDEA_DUPLICATE,
     crate::store::NOTICE_IDEA_REOPENED,
+    crate::store::NOTICE_PAYMENT_FUND,
+    crate::store::NOTICE_PAYMENT_RELEASE,
+    crate::store::NOTICE_PAYMENT_FAILED,
 ];
 /// Items are kept 90 days from their event (the architect's ruling 8, 2026-12-01).
 pub(crate) const KEPT_MS: i64 = 90 * 24 * 60 * 60 * 1000;

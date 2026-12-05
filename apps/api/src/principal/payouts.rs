@@ -37,6 +37,8 @@ pub(crate) const PAYER_STANDING: &str = "/internal/payouts-payer";
 /// A room asks, before it opens Checkout (slice P5), whether this person can be paid, and to which account. The account ID
 /// goes only to the room, which keeps it on the record and never answers it to anyone but operators.
 pub(crate) const PAYEE_STANDING: &str = "/internal/payouts-payee";
+/// A fresh Express Dashboard login link for a payee who is ready now (slice P9b): the person's alone, never logged or kept.
+pub(crate) const DASHBOARD: &str = "/internal/payouts-dashboard";
 
 const MAX_KEY_BYTES: usize = 255;
 /// A kept answer to an operator's retried command, as long as a room keeps one.
@@ -78,7 +80,14 @@ CREATE TABLE IF NOT EXISTS payout_command (actor_id TEXT NOT NULL, key TEXT NOT 
 pub(super) fn handles(path: &str) -> bool {
     matches!(
         path,
-        STANDING | ONBOARD | FLAG | FLAG_RECORDED | NUDGE | PAYER_STANDING | PAYEE_STANDING
+        STANDING
+            | ONBOARD
+            | FLAG
+            | FLAG_RECORDED
+            | NUDGE
+            | PAYER_STANDING
+            | PAYEE_STANDING
+            | DASHBOARD
     )
 }
 
@@ -184,6 +193,10 @@ impl Principal {
             ONBOARD => {
                 let step = body["link_step"].as_str().unwrap_or_default().to_string();
                 self.onboard(&person, &step).await
+            }
+            DASHBOARD => {
+                let step = body["link_step"].as_str().unwrap_or_default().to_string();
+                self.dashboard_link(&person, &step).await
             }
             FLAG => self.set_flag(&person, &body),
             FLAG_RECORDED => {
@@ -484,6 +497,45 @@ impl Principal {
             "url": link["url"],
             "expires_at": link["expires_at"].as_i64().unwrap_or_default().saturating_mul(1000),
         }))
+    }
+
+    /// A fresh Express Dashboard login link for the person's own account (slice P9b), when they're approved and Podster last
+    /// read the account as ready (`podster_policy::payouts::authorize_dashboard`). It reads nothing from Stripe first: the
+    /// standing read does that. Logs nothing, and keeps nothing of the link.
+    async fn dashboard_link(&self, person: &str, link_step: &str) -> R<Value> {
+        let sql = self.state.storage().sql();
+        let row = record(&sql)?;
+        let approved = row
+            .as_ref()
+            .is_some_and(|r| int(&r["payouts_approved"]) == 1);
+        let account = row.as_ref().and_then(|r| text(&r["stripe_account_id"]));
+        let ready = account.is_some() && readiness(row.as_ref()) == Readiness::Ready;
+        podster_policy::payouts::authorize_dashboard(
+            podster_policy::PrincipalKind::Person,
+            approved,
+            ready,
+        )
+        .map_err(crate::payouts::refused)?;
+        let account = account.ok_or_else(|| ApiError::internal("no account ID"))?;
+        let client = Stripe::from_env(&self.env).ok_or_else(crate::stripe::payments_off)?;
+        let path = policy::login_link_path(&account)
+            .ok_or_else(|| ApiError::internal("not an account"))?;
+        let link = client
+            .write_taking(&path, &[], person, link_step, |answer| {
+                policy::login_link_matches(answer["object"].as_str(), answer["url"].as_str())
+            })
+            .await
+            .map_err(unavailable)?;
+        // Checked again after Stripe's answer: an operator who cleared approval meanwhile gets no link handed out.
+        let row = record(&sql)?;
+        podster_policy::payouts::authorize_dashboard(
+            podster_policy::PrincipalKind::Person,
+            row.as_ref()
+                .is_some_and(|r| int(&r["payouts_approved"]) == 1),
+            readiness(row.as_ref()) == Readiness::Ready,
+        )
+        .map_err(crate::payouts::refused)?;
+        Ok(json!({ "url": link["url"] }))
     }
 
     /// Makes the person's account once (the Stripe idempotency key is the person's ID and a fixed step, so a retry within

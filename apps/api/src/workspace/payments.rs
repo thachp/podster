@@ -135,7 +135,7 @@ pub(super) fn record_json(row: &Value) -> Value {
 }
 
 /// The contract's `TaskPaymentSummary`: whether the task is paid and funded, and nothing else.
-fn summary(row: Option<&Value>) -> R<Value> {
+pub(super) fn summary(row: Option<&Value>) -> R<Value> {
     Ok(match row {
         None => json!({ "paid": false, "funded": false }),
         Some(row) => json!({
@@ -145,7 +145,7 @@ fn summary(row: Option<&Value>) -> R<Value> {
     })
 }
 
-fn is_public(sql: &SqlStorage) -> R<bool> {
+pub(super) fn is_public(sql: &SqlStorage) -> R<bool> {
     Ok(rows(sql, "SELECT visibility FROM workspace", vec![])?
         .first()
         .is_some_and(|r| r["visibility"].as_str() == Some("public")))
@@ -430,6 +430,10 @@ fn set_budget(
         (BudgetMove::Change, None) => return Err(ApiError::internal("a change to no record")),
     };
     event(sql, BUDGET_SET, &caller.id, &caller.id, task_id, None, now)?;
+    // A new budget on a task already offered asks its payer to fund it (slice P9b).
+    if matches!(made, BudgetMove::Create) {
+        super::payment_notices::after_budget_created(sql, &task, now)?;
+    }
     let row = load_by_id(sql, &id)?.ok_or_else(|| ApiError::internal("a budget not kept"))?;
     Ok(record_json(&row))
 }
@@ -1461,6 +1465,25 @@ impl Workspace {
         Ok(podster_core::agent_payee::payee_of_agent(Some(recorded), departed).is_none())
     }
 
+    /// Adds the record to the payee's own index of their paid work (slice P9b), once. A failure refuses the checkout before
+    /// anything is reserved, committed or sent to Stripe, so a funded record is always in its payee's index.
+    async fn index_paid_work(&self, payee: &str, payment: &str, room: &str, task: &str) -> R<()> {
+        if !crate::payouts::is_person_id(payee) {
+            return Err(refused(PaymentRefusal::PayeeNotReady));
+        }
+        let answer = crate::principal::paid_work::call(
+            &self.env,
+            payee,
+            crate::principal::paid_work::ADD,
+            &json!({ "person": payee, "payment_id": payment, "workspace_id": room, "task_id": task }),
+        )
+        .await?;
+        if answer.status_code() != 200 {
+            return Err(ApiError::api(503, "room_unavailable"));
+        }
+        Ok(())
+    }
+
     /// The payee's readiness and account, by their own object. Not ready when it can't say.
     pub(super) async fn payee_standing(&self, person: &str) -> R<Option<String>> {
         if !crate::payouts::is_person_id(person) {
@@ -1629,6 +1652,10 @@ impl Workspace {
         let within_limits = if payer_approved && account.is_some() {
             let ledger = ledger_name(sql)?;
             let room = self.room_id()?;
+            // The payee's own index of their paid work (slice P9b), before anything is reserved or committed: a row for a
+            // checkout that then isn't committed names a record whose payee isn't them, which their read leaves out.
+            self.index_paid_work(&plan.payee, &plan.payment, &room, task_id)
+                .await?;
             // Numbered in the record's order (slice P8b), so a close still owed from an earlier attempt can't land after it.
             let seq = next_ledger_seq(sql, &plan.payment)?;
             payment_ledger::call(

@@ -48,6 +48,11 @@ export type Task = {
    * single task's read. Its link opens the idea only for someone the server lets see it.
    */
   from_ideas?: string[];
+  /**
+   * Whether the task is paid and funded (issue 846, slice P9b): on the list's read as on a single task's, for everyone who
+   * sees the task in a private room. Absent in a public room, and from a read made before it existed. Never an amount.
+   */
+  payment?: { paid: boolean; funded: boolean };
 };
 
 /** What a task is called where its ID would otherwise show: its board key, or its ID if it has none. */

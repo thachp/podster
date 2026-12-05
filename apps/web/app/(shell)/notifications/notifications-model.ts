@@ -4,7 +4,23 @@
  * whether this person may still see each one, so this only words and links what came back.
  */
 
-export type NotificationKind = "mention" | "review_request" | "approval";
+export type NotificationKind = "mention" | "review_request" | "approval" | PaymentNoticeKind;
+
+/**
+ * A paid task's decisions for its payer (issue 846, slice P9b; PAID-TASKS-SCREENS.md section 3, question 5): fund it, release
+ * it, or a payment that didn't go through. The API returns one only to the record's payer, and only while it still applies.
+ * Each names its task; none moves money, and its link only opens the task.
+ */
+export const PAYMENT_NOTICE_KINDS = ["payment_fund", "payment_release", "payment_failed"] as const;
+export type PaymentNoticeKind = (typeof PAYMENT_NOTICE_KINDS)[number];
+export const isPaymentNotice = (kind: string): kind is PaymentNoticeKind => (PAYMENT_NOTICE_KINDS as readonly string[]).includes(kind);
+
+/** The demo's `payCard` kind line, for each payment notice. */
+export const PAYMENT_HEADLINE: Record<PaymentNoticeKind, string> = {
+  payment_fund: "Paid task · fund it before work starts",
+  payment_release: "Paid task · work approved",
+  payment_failed: "Paid task · payment didn't go through",
+};
 
 export type NotificationItem = {
   id: string;
@@ -58,7 +74,7 @@ export function hrefOf(view: NotificationView, before: number | null = null) {
 
 /** Only kinds this page knows, with the IDs a link needs, are shown; anything else is left out rather than guessed at. */
 export function shownItems(page: NotificationPage): NotificationItem[] {
-  return page.items.filter((item) => (item.kind === "approval" ? !!item.release_id : (item.kind === "mention" || item.kind === "review_request") && !!item.task_id));
+  return page.items.filter((item) => (item.kind === "approval" ? !!item.release_id : (item.kind === "mention" || item.kind === "review_request" || isPaymentNotice(item.kind)) && !!item.task_id));
 }
 
 /** The headline, in the demo's words where it has them ("Ready for you to check"). */
@@ -70,6 +86,8 @@ export function headlineOf(item: NotificationItem, actor: string) {
       return `${actor} mentioned you`;
     case "approval":
       return "A release waits for your approval";
+    default:
+      return PAYMENT_HEADLINE[item.kind];
   }
 }
 
@@ -78,6 +96,7 @@ export function linkOf(item: NotificationItem): { href: string; label: string } 
   const room = `/w/${encodeURIComponent(item.workspace_id)}`;
   if (item.kind === "approval") return { href: `${room}/ship`, label: "Open Ship" };
   const task = `${room}/tasks/${encodeURIComponent(item.task_id ?? "")}`;
+  if (isPaymentNotice(item.kind)) return { href: task, label: "Open" };
   return item.kind === "review_request" ? { href: task, label: "Review it" } : { href: task, label: "Open the task" };
 }
 

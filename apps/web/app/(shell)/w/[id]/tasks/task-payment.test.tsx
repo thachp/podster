@@ -25,19 +25,20 @@ const refused = (status: number, code: string) => json(status, { error: { code, 
 type Call = { url: string; method: string; body: unknown; key: string | null };
 let calls: Call[];
 let detail: TaskDetail;
-let reads: { payment: () => Response; payouts: () => Response; command: (call: Call) => Response };
+let reads: { payment: () => Response; payouts: () => Response; readiness: () => Response; command: (call: Call) => Response };
 
 beforeEach(() => {
   calls = [];
   setUrl("/w/ws_1/tasks?task=tsk_1");
   detail = { task: task(), payment: { paid: true, funded: false }, submissions: [], artifacts: [], messages: [], history: [] };
-  reads = { payment: () => json(200, record()), payouts: () => json(200, { payouts_approved: false, paid_tasks_payer: true, readiness: "none" }), command: () => json(200, record()) };
+  reads = { payment: () => json(200, record()), payouts: () => json(200, { payouts_approved: false, paid_tasks_payer: true, readiness: "none" }), command: () => json(200, record()), readiness: () => refused(404, "not_found") };
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const call = { url, method, body: init?.body ? JSON.parse(init.body as string) : undefined, key: new Headers(init?.headers).get("idempotency-key") };
     calls.push(call);
     if (method !== "GET") return reads.command(call);
     if (url.endsWith("/me/payouts")) return reads.payouts();
+    if (url.endsWith("/payment/readiness")) return reads.readiness();
     if (url.endsWith("/payment")) return reads.payment();
     return json(200, detail);
   });
@@ -257,6 +258,70 @@ describe("the task's payment panel", () => {
     const properties = screen.getByRole("complementary", { name: "Task properties" });
     expect(await within(properties).findByText("$120.00 · Payment didn't go through")).toBeInTheDocument();
     expect(within(await panel()).getByRole("button", { name: "Fund again…" })).toBeInTheDocument();
+  });
+
+  describe("up front, from the readiness read (slice P9b)", () => {
+    const readinessReads = () => calls.filter((call) => call.url.endsWith("/payment/readiness"));
+
+    it("tells a possible payer paid tasks are switched off before they try, with no Add a budget", async () => {
+      detail = { ...detail, task: task({ assignee: null, status: "open" }), payment: { paid: false, funded: false } };
+      reads.readiness = () => json(200, { switched_on: false, payee_ready: null });
+      await open();
+      await waitFor(async () => expect(await panel()).toHaveTextContent("Paid tasks are switched off on this Podster for now."));
+      expect(within(await panel()).queryByRole("button")).toBeNull();
+    });
+
+    it("says a budgeted task can't be funded while switched off, offering only Remove", async () => {
+      reads.readiness = () => json(200, { switched_on: false, payee_ready: null });
+      await open();
+      await waitFor(async () => expect(await panel()).toHaveTextContent("Paid tasks are switched off on this Podster for now, so it can't be funded. Coding Agent can't start it."));
+      expect(within(await panel()).getAllByRole("button").map((b) => b.textContent)).toEqual(["Remove"]);
+    });
+
+    it("says the payee isn't ready before the payer tries, and offers no Fund", async () => {
+      reads.readiness = () => json(200, { switched_on: true, payee_ready: false });
+      await open();
+      await waitFor(async () => expect(await panel()).toHaveTextContent("Sam Rivera can't be paid yet"));
+      expect(within(await panel()).queryByRole("button", { name: /Fund/ })).toBeNull();
+      expect(commands()).toEqual([]);
+    });
+
+    it("offers Fund when the payee is ready", async () => {
+      reads.readiness = () => json(200, { switched_on: true, payee_ready: true });
+      await open();
+      expect(await within(await panel()).findByRole("button", { name: "Fund $120.00…" })).toBeInTheDocument();
+    });
+
+    it("with a failed read, offers what P9 did and learns from the refusal", async () => {
+      reads.readiness = () => refused(500, "internal_error");
+      await open();
+      expect(await within(await panel()).findByRole("button", { name: "Fund $120.00…" })).toBeInTheDocument();
+      expect(readinessReads()).toHaveLength(1);
+    });
+
+    it("says releases wait while switched off, with no release button", async () => {
+      detail = { ...detail, task: task({ status: "completed", submission_no: 1 }), payment: { paid: true, funded: true }, history: [completedBy(ME)] };
+      reads.payment = () => json(200, record({ status: "funded", payee_id: "per_Sam", prospective_payee_id: null, funded_at: 1 }));
+      reads.readiness = () => json(200, { switched_on: false, payee_ready: null });
+      await open();
+      await waitFor(async () => expect(await panel()).toHaveTextContent("You approved the work. Paid tasks are switched off on this Podster for now, so releases wait. Nothing is lost."));
+      expect(within(await panel()).queryByRole("button")).toBeNull();
+    });
+
+    it("shows an admin who isn't the payer the switched-off sentence read-only", async () => {
+      reads.readiness = () => json(200, { switched_on: false, payee_ready: null });
+      await open("per_Admin");
+      await waitFor(async () => expect(await panel()).toHaveTextContent("Paid tasks are switched off on this Podster for now, so it can't be funded."));
+      expect(within(await panel()).queryByRole("button")).toBeNull();
+    });
+
+    it("never asks for a member, who gets only the two flags", async () => {
+      detail = { ...detail, payment: { paid: true, funded: false } };
+      reads.payment = () => json(200, { paid: true, funded: false });
+      await open("per_Member");
+      await waitFor(() => expect(calls.some((call) => call.url.endsWith("/payment"))).toBe(true));
+      expect(readinessReads()).toEqual([]);
+    });
   });
 
   it("has no axe violations", async () => {

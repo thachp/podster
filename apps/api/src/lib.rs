@@ -21,6 +21,8 @@ mod objects;
 /// An operator's confirmation of a payment's release (issue 846, slice P6).
 mod operator_payments;
 mod org_delete;
+/// A payee's paid work (issue 846, slice P9b).
+mod paid_work;
 /// A person's payouts (issue 846, slice P4).
 mod payouts;
 mod preview_access;
@@ -564,6 +566,14 @@ async fn route(
         ["v1", "me", "payouts", "onboarding"] if method == Method::Post => {
             let key = req.headers().get("idempotency-key")?;
             return payouts::onboard(&env, &caller, body.as_deref(), key).await;
+        }
+        // A ready payee's own Express Dashboard, and a payee's paid work across rooms (issue 846, slice P9b).
+        ["v1", "me", "payouts", "dashboard"] if method == Method::Post => {
+            let key = req.headers().get("idempotency-key")?;
+            return payouts::dashboard(&env, &caller, body.as_deref(), key).await;
+        }
+        ["v1", "me", "payments"] if method == Method::Get => {
+            return paid_work::list(&env, &caller).await;
         }
         ["v1", "operator", "people", person, flag @ ("payouts" | "payer")]
             if method == Method::Post =>

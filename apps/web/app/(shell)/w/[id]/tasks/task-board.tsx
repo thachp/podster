@@ -56,6 +56,19 @@ const initialsOf = (label: string) =>
     .join("")
     .toUpperCase() || "?";
 
+/**
+ * The demo's `.paytag` (issue 846, slice P9b; PAID-TASKS-SCREENS.md section 3): "Funded" or "Paid · not funded", from the
+ * list read's two flags, for everyone who sees the card. Never an amount. Nothing on an unpaid task or in a public room.
+ */
+export function PayTag({ payment }: { payment: { paid: boolean; funded: boolean } | undefined }) {
+  if (!payment?.paid) return null;
+  return (
+    <span title="Paid task" data-slot="paytag" className="rounded-full border border-border px-[7px] py-px text-[11.5px] whitespace-nowrap text-muted-foreground">
+      {payment.funded ? "Funded" : "Paid · not funded"}
+    </span>
+  );
+}
+
 const TaskCard = memo(function TaskCard({ task, blocked, selected, me, names }: { task: TaskSummary; blocked?: string; selected: boolean; me: string; names: Names }) {
   const mine = reviewsForMe(task, me);
   const assignee = task.assignee ? nameOf(task.assignee, me, names) : null;
@@ -90,6 +103,7 @@ const TaskCard = memo(function TaskCard({ task, blocked, selected, me, names }: 
         <span className="flex-1" />
         {/* The plan read isn't summarized per task here, so a card can't know an estimate, and says so. */}
         <span className="whitespace-nowrap">Not estimated</span>
+        <PayTag payment={task.payment} />
         <span className={cn(ABOVE_LINK, "max-w-24 truncate font-mono")} title={task.id}>
           {keyOf(task)}
         </span>

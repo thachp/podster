@@ -55,10 +55,17 @@ fn reads_thread(caller: &Caller, task: &Task) -> bool {
 
 /// For each item asked about, in order, whether the caller may see it now. A review request needs the task to be readable;
 /// a mention, its thread too; an approval, that the caller still holds release authority here and the release exists.
-/// An Ideas item needs the idea to be one the caller may read now, as `ideas::notice_visible` says. Anything else, or an item
-/// naming nothing here, isn't visible. The room resolved the caller already, as any read does,
-/// so someone no longer in it never gets here.
-pub(super) fn check(sql: &SqlStorage, who: &Participant, body: &Value) -> R<Value> {
+/// An Ideas item needs the idea to be one the caller may read now, as `ideas::notice_visible` says. A paid-task item (issue
+/// 846, slice P9b) needs the caller to be its record's payer while it still asks for something they can do, as
+/// `payment_notices::notice_visible` says; `payments` is `PAID_TASKS`, or `None` while the key isn't a test key, when none
+/// shows. Anything else, or an item naming nothing here, isn't visible. The room resolved the caller already, as any read
+/// does, so someone no longer in it never gets here.
+pub(super) fn check(
+    sql: &SqlStorage,
+    who: &Participant,
+    body: &Value,
+    payments: Option<bool>,
+) -> R<Value> {
     let items = body["items"]
         .as_array()
         .filter(|items| items.len() <= MAX_CHECKED)
@@ -92,6 +99,18 @@ pub(super) fn check(sql: &SqlStorage, who: &Participant, body: &Value) -> R<Valu
             }
             Some(kind) if store::IDEA_NOTICES.contains(&kind) => {
                 super::ideas::notice_visible(sql, caller, kind, item["idea_id"].as_str())?
+            }
+            Some(kind) if podster_core::payment_notices::Notice::from_kind(kind).is_some() => {
+                match payments {
+                    Some(on) => super::payment_notices::notice_visible(
+                        sql,
+                        caller,
+                        kind,
+                        task.as_ref(),
+                        on && !super::payments::is_public(sql)?,
+                    )?,
+                    None => false,
+                }
             }
             _ => false,
         };

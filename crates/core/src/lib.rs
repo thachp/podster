@@ -33,6 +33,7 @@ pub mod ideas;
 pub mod org_delete;
 pub mod pairing;
 pub mod payment_close;
+pub mod payment_notices;
 pub mod payment_operator;
 pub mod payment_refunds;
 pub mod payment_release;

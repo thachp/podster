@@ -18,7 +18,9 @@ import { hrefWithChanges } from "../w/[id]/tasks/task-views";
 import { headlineOf, hrefOf, linkOf, type NotificationItem } from "../notifications/notifications-model";
 import type { Attention } from "./load-attention";
 import { ApprovalCard, ApprovalNotes, approvalsComplete, APPROVALS_UNAVAILABLE } from "./release-approvals";
-import { flaggedNeedsYou, headingFor, UPDATES_SHOWN } from "./today-model";
+import { flaggedNeedsYou, headingFor, paymentCardText, UPDATES_SHOWN } from "./today-model";
+import { PAYMENT_HEADLINE } from "../notifications/notifications-model";
+import { TestModeTag } from "../w/[id]/tasks/task-payment";
 
 /** Today (DEMO-TO-WEB.md slice 4, following `apps/demo` at efda2c06). The route stays `/attention` (decision 261). */
 
@@ -145,6 +147,39 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
             <Button kind="plain" asChild>
               <SheetLink param="task" target={crossRoomTarget(workspace, task.id)} aria-label={`Choose who takes over on “${title}”`}>
                 Choose…
+              </SheetLink>
+            </Button>
+          }
+        />
+      ),
+    });
+  }
+  // A paid task's decisions for its payer (issue 846, slice P9b). The API sends these notices only to the record's payer, and
+  // only while they apply, so each is the viewer's. Open only opens the task: nothing here funds or releases.
+  for (const card of attention.payments ?? []) {
+    const { item } = card;
+    if (!shown(item.workspace_id)) continue;
+    const title = titleOf(card.title ?? undefined) ?? "A paid task";
+    const sentence = paymentCardText(item.kind, { amount: card.amount, assignee: card.assignee ? textNameOf(card.assignee, me, names) : null, payee: card.payee ? textNameOf(card.payee, me, names) : null });
+    cards.push({
+      key: `payment:${item.workspace_id}:${item.task_id}:${item.kind}`,
+      at: item.created_at,
+      needsYou: true,
+      node: (
+        <DecisionCard
+          small
+          needsYou
+          kind={PAYMENT_HEADLINE[item.kind]}
+          title={title}
+          detail={
+            <p className="break-words">
+              {plainName(card.workspaceName)} · {sentence} <TestModeTag />
+            </p>
+          }
+          actions={
+            <Button kind="ink" asChild>
+              <SheetLink param="task" target={crossRoomTarget(item.workspace_id, item.task_id)} aria-label={`Open “${title}”`}>
+                Open
               </SheetLink>
             </Button>
           }

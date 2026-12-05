@@ -31,6 +31,8 @@ import { LIVE_FAILED, PartFailed, SectionBoundary } from "./section-boundary";
 import { roomAppRead } from "./room-app";
 import { appEnvRead } from "./env-model";
 import { EnvSection } from "./env-section";
+import { appServicesRead } from "./services-model";
+import { ServicesSection } from "./services-section";
 import { branchesOf } from "./branches-model";
 import { candidateHeads, promotionsRead, promotionView } from "./promotion-model";
 import { PromotionSection } from "./promotion-section";
@@ -65,8 +67,9 @@ const TASK_PAGES = 2;
  *
  * Reads, at most: the room, the preview, the release configuration, visibility, the repository, two task pages, the
  * grants, the approvals, the custom domain, the preview's custom hostname, what the app is bound to, the room's releases, the app's variables, the release candidate,
- * and the release status of the 8 newest finished tasks and the preview's own: 24, and where a separate Release branch releases the
- * room's promotions (issue 835, slice R5): 25, plus names and the agents list only where an approval or a domain request names someone.
+ * the app's managed databases (issue 892, slice 4), and the release status of the 8 newest finished tasks and the preview's own: 25,
+ * and where a separate Release branch releases the room's promotions (issue 835, slice R5): 26, plus names and the agents list only
+ * where an approval, a domain request or a database someone else added names someone.
  */
 export default async function Ship({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -91,7 +94,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   // Release off for the deployment: its routes answer as missing to everyone, and there is nothing further to read.
   const releaseExists = !(releaseAnswer.kind === "off" && read.kind === "unavailable");
 
-  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead, releasesRead, envAnswer, previewHostAnswer, candidateAnswer] = releaseExists
+  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead, releasesRead, envAnswer, previewHostAnswer, candidateAnswer, servicesAnswer] = releaseExists
     ? await Promise.all([
         // The owner and admins read all of it, a person who is a member only the value (decision 275), and a guest nothing.
         settled(gatewayQuery<RoomVisibilityValue>(`/api/v1/workspaces/${ws}/visibility`)),
@@ -113,8 +116,11 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         // the live release carries, for step 1. Wherever release isn't off; the server answers whoever may list releases,
         // a member included, and refuses a guest.
         releaseAnswer.kind !== "off" ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/release-candidate`)) : null,
+        // The app's managed databases (issue 892, slice 4; decision 279): binding names and states for people in the room,
+        // never a database's name or ID; a missing route while release or `APP_SERVICES` is off.
+        settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/app-services`)),
       ])
-    : [null, null, null, null, null, null, null, null, null, null, null];
+    : [null, null, null, null, null, null, null, null, null, null, null, null];
 
   const isPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const fullName = repository?.ok ? (repository.data.repository?.full_name ?? null) : null;
@@ -148,6 +154,8 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
 
   const mayRelease = holdsDeployGrant(grantsRead, me);
   const envRead = appEnvRead(envAnswer);
+  const servicesRead = appServicesRead(servicesAnswer);
+  const serviceRows = servicesRead.kind === "read" ? servicesRead.services.services : [];
   const parsedApprovals = approvalsRead?.ok ? parseApprovals(approvalsRead.data) : null;
   const approvals: ApprovalItem[] = (parsedApprovals?.releases ?? []).map((release) => ({ workspace: id, workspaceName: room.name, release }));
   const hostname = hostnameRead ? hostnameAvailability(hostnameRead) : null;
@@ -156,7 +164,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const previewHostRequest = previewHost?.kind === "read" ? previewHost.request : null;
 
   // Names only where something on the page names a person or an agent.
-  const named = approvals.length > 0 || domainRequest !== null || previewHostRequest !== null;
+  const named = approvals.length > 0 || domainRequest !== null || previewHostRequest !== null || serviceRows.some((service) => service.added_by !== me);
   const orgs = named ? orgRows(await getOrganizations()) : [];
   const names = named ? await loadNames(gatewayQuery, orgs) : {};
   const nameOf = (who: string) => (who === me ? "you" : names[who] ? plainName(names[who]) : null);
@@ -241,7 +249,18 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
     </>
   );
 
-  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? settingsHref(id, "code") : null} app={app} />;
+  const infrastructure = (
+    <Infrastructure
+      defaultHost={config ? config.default_host : undefined}
+      releaseOn={config ? config.enabled : releaseExists ? null : false}
+      live={liveNow(shipTasks)}
+      repository={fullName}
+      settingsHref={config ? settingsHref(id, "code") : null}
+      app={app}
+      databases={serviceRows.filter((service) => service.state === "connected").map((service) => service.binding)}
+      services={releaseExists ? <ServicesSection roomId={id} read={servicesRead} manages={manages} archived={archived} addedBy={Object.fromEntries(serviceRows.flatMap((service) => { const name = nameOf(service.added_by); return name ? [[service.added_by, name]] : []; }))} /> : null}
+    />
+  );
 
   // The Release branch (issue 835, slice R4): only where release is on with a repository, from the owner's and admins' read.
   const branches = guarded(id, "branches", () => branchesOf(config), null);

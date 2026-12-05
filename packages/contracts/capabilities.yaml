@@ -105,6 +105,12 @@ capabilities:
   # values with the Member or Coordinator preset, so code can be written against `env.NAME`. Listed by the gateway only
   # while the API answers the app-variable routes (`/release-routes`'s `app_env`). No capability writes a variable.
   list_app_env: { kind: query, operation: getAppEnv }
+  # Issue 892, slice 4 (decision 279; docs/spec/MANAGED-SERVICES.md section 3): an agent with a role but a guest's reads
+  # the room's managed databases, binding names, kinds, states and where each environment's database stands, never a
+  # database's name or ID, so code can be written against `env.NAME`. Listed by the gateway only while the API answers
+  # the managed-services routes (`/release-routes`'s `app_services`, behind `RELEASES` and `APP_SERVICES`). No capability
+  # adds, renames, disconnects, reconnects or deletes a service.
+  list_app_services: { kind: query, operation: getAppServices }
   # Issue 952: a member agent sends an idea to the room's Ideas inbox, write-only, while the room's owner allows agent ideas
   # and Ideas is on. Its own route, outside `/ideas`, so every `/ideas` operation stays person_only: no capability lists,
   # reads, counts, triages, accepts, converts or rewards an idea. The sender is the authenticated agent; the answer is only the
@@ -180,9 +186,7 @@ person_only:
   - setAppEnvVar
   - removeAppEnvVar
   # Issue 892, slice 1 (decision 279): the room's managed services, D1 only. Only the room's owner and admins, as people,
-  # add, disconnect or reconnect one; never an agent. The read is person-only in this slice too: `list_app_services`, an
-  # agent's read of binding names, comes with a later slice and its own review.
-  - getAppServices
+  # add, disconnect or reconnect one; never an agent. Agents read them through `list_app_services` since slice 4.
   - addAppService
   - disconnectAppService
   - reconnectAppService

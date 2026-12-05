@@ -9,6 +9,7 @@ import type { TaskRelease } from "../tasks/release-stage";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { AppDiagram } from "./app-diagram";
 import type { RoomAppRead } from "./room-app";
+import { SERVICES_LEAD } from "./services-model";
 
 /** A numbered step of Releases: its number is decoration, and its heading names the region. */
 export function Step({ n, id, title, chip, children }: { n: number; id: string; title: string; chip?: React.ReactNode; children: React.ReactNode }) {
@@ -115,15 +116,18 @@ export function ServerLink({ url, children }: { url: string; children: React.Rea
  * Infrastructure: only what Podster knows today (decision 267): the app's address, whether release is on, and what is live,
  * by the server's own `served` and address. For the owner and admins, `getRoomApp` (2026-11-29) also draws how the app runs:
  * its hosts, whether its release is static or has code, and the store Podster bound to it. Podster never reads an app's
- * database or the repository's Worker settings, so no table, row count or other binding is shown.
+ * database or the repository's Worker settings, so no table, row count or other binding is shown. Managed databases
+ * (issue 892, slice 4) follow in their own section, `services`, by binding name only, with the lead line the design gives.
  */
-export function Infrastructure({ defaultHost, releaseOn, live, repository, settingsHref = null, app = null }: { defaultHost: string | null | undefined; releaseOn: boolean | null; live: { task: ShipTask; release: TaskRelease } | null; repository: string | null; settingsHref?: string | null; app?: RoomAppRead | null }) {
+export function Infrastructure({ defaultHost, releaseOn, live, repository, settingsHref = null, app = null, databases = [], services = null }: { defaultHost: string | null | undefined; releaseOn: boolean | null; live: { task: ShipTask; release: TaskRelease } | null; repository: string | null; settingsHref?: string | null; app?: RoomAppRead | null; databases?: string[]; services?: React.ReactNode }) {
   return (
+    <>
+    {services ? <p data-slot="panel" className="rounded-[14px] border border-border bg-surface px-5 py-3.5 text-sm text-muted-foreground">{SERVICES_LEAD}</p> : null}
     <section aria-labelledby="ship-infrastructure" data-slot="panel" className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-5 py-[18px]">
       <h2 id="ship-infrastructure" className="text-[15px] font-semibold">
         What Podster runs for this workroom
       </h2>
-      {app?.kind === "app" ? <AppDiagram app={app.app} /> : null}
+      {app?.kind === "app" ? <AppDiagram app={app.app} databases={databases} /> : null}
       {app?.kind === "failed" ? <ReadFailure /> : null}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
         <dt className="text-muted-foreground">Release</dt>
@@ -158,7 +162,16 @@ export function Infrastructure({ defaultHost, releaseOn, live, repository, setti
           )}
         </dd>
       </dl>
-      <p className="text-sm text-muted-foreground">Podster doesn&apos;t read an app&apos;s database, so its tables and their sizes aren&apos;t shown. Bindings, resources and environment variables aren&apos;t in Podster yet.</p>
+      <p className="text-sm text-muted-foreground">Podster doesn&apos;t read an app&apos;s database, so what&apos;s in it isn&apos;t shown.</p>
     </section>
+    {services ? (
+      <section aria-labelledby="ship-databases" data-slot="panel" className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-5 py-[18px]">
+        <h2 id="ship-databases" className="text-[15px] font-semibold">
+          Databases
+        </h2>
+        {services}
+      </section>
+    ) : null}
+    </>
   );
 }

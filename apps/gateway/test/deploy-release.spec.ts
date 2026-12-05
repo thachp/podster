@@ -274,12 +274,12 @@ describe("the gateway's read of whether the API answers the release routes is ca
   it("lists list_app_env only while the API answers both the release and the app-variable routes (decision 277)", async () => {
     const now = 9_000_000;
     const clock = () => now;
-    const cases: [unknown, { releases: boolean; appEnv: boolean }][] = [
-      [{ answered: true, app_env: true }, { releases: true, appEnv: true }],
-      [{ answered: true, app_env: false }, { releases: true, appEnv: false }],
-      [{ answered: true }, { releases: true, appEnv: false }],
-      [{ answered: true, app_env: "true" }, { releases: true, appEnv: false }],
-      [{ answered: false, app_env: true }, { releases: false, appEnv: false }],
+    const cases: [unknown, { releases: boolean; appEnv: boolean; appServices: boolean }][] = [
+      [{ answered: true, app_env: true }, { releases: true, appEnv: true, appServices: false }],
+      [{ answered: true, app_env: false }, { releases: true, appEnv: false, appServices: false }],
+      [{ answered: true }, { releases: true, appEnv: false, appServices: false }],
+      [{ answered: true, app_env: "true" }, { releases: true, appEnv: false, appServices: false }],
+      [{ answered: false, app_env: true }, { releases: false, appEnv: false, appServices: false }],
     ];
     for (const [body, expected] of cases) {
       const { api } = fake(() => reply(200, body));
@@ -293,9 +293,33 @@ describe("the gateway's read of whether the API answers the release routes is ca
     expect(CAPABILITIES.filter((c) => c.path.includes("/app-env")).map((c) => c.name)).toEqual(["list_app_env"]);
   });
 
+  it("lists list_app_services only while the API answers both the release and the managed-services routes (decision 279, slice 4)", async () => {
+    const now = 9_000_000;
+    const clock = () => now;
+    const cases: [unknown, { releases: boolean; appEnv: boolean; appServices: boolean }][] = [
+      [{ answered: true, app_env: false, app_services: true }, { releases: true, appEnv: false, appServices: true }],
+      [{ answered: true, app_env: true, app_services: false }, { releases: true, appEnv: true, appServices: false }],
+      [{ answered: true, app_services: "true" }, { releases: true, appEnv: false, appServices: false }],
+      [{ answered: true, app_services: 1 }, { releases: true, appEnv: false, appServices: false }],
+      [{ answered: false, app_services: true }, { releases: false, appEnv: false, appServices: false }],
+    ];
+    for (const [body, expected] of cases) {
+      const { api } = fake(() => reply(200, body));
+      expect(await routeListing(api, clock), JSON.stringify(body)).toEqual(expected);
+    }
+    expect(capabilitiesFor({}, { releases: true }).map((c) => c.name)).not.toContain("list_app_services");
+    expect(capabilitiesFor({}, { appServices: true }).map((c) => c.name)).not.toContain("list_app_services");
+    expect(capabilitiesFor({}, { releases: true, appEnv: true }).map((c) => c.name)).not.toContain("list_app_services");
+    const read = capabilitiesFor({}, { releases: true, appServices: true }).find((c) => c.name === "list_app_services")!;
+    expect([read.kind, read.method, read.path, Object.keys(read.fields ?? {})]).toEqual(["query", "GET", "/v1/workspaces/{workspace_id}/app-services", ["workspace_id"]]);
+    // No capability adds, renames, disconnects, reconnects or deletes a service: nothing an agent may call reaches the
+    // app-services routes but that read.
+    expect(CAPABILITIES.filter((c) => c.path.includes("/app-services")).map((c) => c.name)).toEqual(["list_app_services"]);
+  });
+
   it("never lists Design's capabilities before slice G4 builds their routes (issue 979)", () => {
     const design = ["get_demo", "publish_demo_revision", "set_task_design_refs"];
-    for (const options of [{}, { releases: true }, { releases: true, appEnv: true }]) {
+    for (const options of [{}, { releases: true }, { releases: true, appEnv: true }, { releases: true, appEnv: true, appServices: true }]) {
       for (const env of [{}, { MANAGED_REPOSITORIES: "true" }]) {
         const names = capabilitiesFor(env, options).map((c) => c.name);
         for (const name of design) expect(names, `${name} ${JSON.stringify([env, options])}`).not.toContain(name);

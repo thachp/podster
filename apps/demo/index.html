@@ -2830,9 +2830,13 @@ function svcReleaseText() {
   const p = []; if (add.length) p.push('connects ' + add.join(' and ')); if (drop.length) p.push('disconnects ' + drop.join(' and '));
   return 'Databases: this release ' + p.join('; ') + '.';
 }
+// A rollback switches back to the kept release only while every database it was bound to is still connected (the switch
+// holds); otherwise Podster uploads that release again under today's databases, and the words name them.
 function svcRollbackText(r) {
   const had = S.svc.rel[r] || []; const now = svcConnected();
-  if (had.length === now.length && had.every((b) => now.indexOf(b) >= 0)) return '';
+  const lost = had.filter((b) => now.indexOf(b) < 0);
+  if (lost.length) return 'Databases: ' + lost.join(' and ') + (lost.length === 1 ? ' is' : ' are') + ' no longer connected, so going back uploads that release again and binds today\'s databases: ' + (now.length ? now.join(', ') : 'none') + '.';
+  if (had.length === now.length) return '';
   return 'Databases: going back binds what that release had: ' + (had.length ? had.join(', ') : 'no databases') + '. If Podster has to upload it again, it binds today\'s databases instead.';
 }
 function infraDiagram() {
@@ -2878,7 +2882,9 @@ function infraTab() {
       '<button class="btn ghost danger" style="height:30px" data-act="svc-del" data-b="' + esc(s.b) + '" aria-label="Delete ' + esc(s.b) + '">Delete</button></span></td>' : '') + '</tr>').join('');
   const table = A.list.length ? '<div class="panel" style="overflow-x:auto"><table class="tbl infra-tbl"><thead><tr><th scope="col">Binding</th><th scope="col">State</th><th scope="col">Live site</th><th scope="col">Previews</th><th scope="col">Added</th>' + (adm ? '<th scope="col"><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">Actions</span></th>' : '') + '</tr></thead><tbody>' + rows + '</tbody></table></div>'
     : '<div class="panel" style="padding:14px 18px"><span class="muted">No databases yet. The app has only its store.</span></div>';
-  const gone = A.gone.map((b) => '<p class="faint" style="font-size:13px;margin:0"><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>Being deleted</span> ' + esc(b) + '\'s databases are being deleted.</p>').join('');
+  // A count, never a name: once deleted, Podster keeps a service only by its ID (slice 3), so it can't name it.
+  const nGone = A.gone.length * 2;
+  const gone = nGone ? '<p class="faint" style="font-size:13px;margin:0"><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>Being deleted</span> ' + nGone + ' databases of deleted services are being deleted.</p>' : '';
   return as + '<div class="panel" style="padding:14px 18px"><span class="muted">Services are added by the room\'s owner or admins here. Changes reach customers with the next release.</span></div>' +
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">How Customer order tracker runs</span><div class="panel" style="padding:18px 20px">' + infraDiagram() + '</div>' +
     '<p class="faint" style="font-size:13px;margin:0">The app is one Cloudflare Worker that answers every visit to orders.bakeryonelm.example. Lines show the databases it\'s connected to: its store, and each connected database by the name the app reads. A disconnected one isn\'t drawn.</p></section>' +
@@ -2897,12 +2903,12 @@ function svcAct(a, el) {
     case 'svc-ren': A.ask = { k: 'ren', b, v: b, err: '' }; A.add = false; break;
     case 'svc-disc': A.ask = { k: 'disc', b }; A.add = false; break;
     case 'svc-del': A.ask = { k: 'del', b, txt: '', refused: false }; A.add = false; break;
-    case 'svc-recon': if (s) { s.on = true; A.ask = null; toast('Reconnected. The next release binds it again.'); } break;
-    case 'svc-disc-go': { const t = A.list.find((x) => A.ask && x.b === A.ask.b); if (t) { t.on = false; A.ask = null; toast('Disconnected. The next release won\'t bind it.'); } break; }
+    case 'svc-recon': if (s) { s.on = true; A.ask = null; toast('Reconnected. The next release binds it again. A release waiting for approval has to be asked for again.'); } break;
+    case 'svc-disc-go': { const t = A.list.find((x) => A.ask && x.b === A.ask.b); if (t) { t.on = false; A.ask = null; toast('Disconnected. The next release won\'t bind it. A release waiting for approval has to be asked for again.'); } break; }
     case 'svc-del-go': {
       const q = A.ask; if (!q || q.txt !== q.b) break;
       if (S.trouble.svcBound) { q.refused = true; break; }
-      A.list = A.list.filter((x) => x.b !== q.b); A.gone.push(q.b); A.ask = null; toast('Deleted. Podster is deleting its databases.'); break;
+      A.list = A.list.filter((x) => x.b !== q.b); A.gone.push(q.b); A.ask = null; toast('Deleted. Podster is deleting its databases. A release waiting for approval has to be asked for again.'); break;
     }
   }
 }
@@ -2911,7 +2917,7 @@ function svcSubmit(k) {
   if (k === 'svc-add') {
     const v = A.addV.trim(); const e2 = svcNameErr(v) || (A.list.length + 1 >= SVC_MAX ? 'An app has at most ' + SVC_MAX + ' databases, its store included. Delete one to add another. Nothing changed.' : '');
     A.addErr = e2; if (e2) return;
-    A.list.push({ b: v, on: true, live: 'none', prev: 'none', by: 'elena', at: 'just now' }); A.add = false; A.addV = ''; toast('Added. No database is made until a release or preview needs one.');
+    A.list.push({ b: v, on: true, live: 'none', prev: 'none', by: 'elena', at: 'just now' }); A.add = false; A.addV = ''; toast('Added. No database is made until a release or preview needs one. A release waiting for approval has to be asked for again.');
   }
   if (k === 'svc-ren') {
     const q = A.ask; if (!q) return; const v = q.v.trim();

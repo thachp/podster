@@ -13,7 +13,7 @@ import { explainReleaseRefusal, WHAT_AN_APP_IS } from "../w/[id]/settings/releas
 import { Timestamp } from "../w/[id]/tasks/task-bits";
 import { crossRoomTarget, textNameOf, type Names } from "../w/[id]/tasks/task-model";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING } from "../w/[id]/ship/preview-model";
-import { approvalBody, approvalBuild, envChangeWords, type ApprovalItem } from "./attention-model";
+import { approvalBody, approvalBuild, envChangeWords, servicesChangeWords, type ApprovalItem } from "./attention-model";
 import type { Approvals } from "./load-attention";
 import { Notice } from "@/components/design-system/layout";
 
@@ -103,6 +103,8 @@ export function ApprovalCard({ item, me, names, taskTitle, declineOnly = false }
   const build = approvalBuild(release);
   // The card's words about the app's variables, said again in the approval dialog, which is what the approver reads last.
   const envWords = envChangeWords(release);
+  // And its managed databases (issue 892, slice 4), by binding name only.
+  const servicesWords = servicesChangeWords(release);
 
   const decide = async (verb: Verb) => {
     setSaving(true);
@@ -152,6 +154,7 @@ export function ApprovalCard({ item, me, names, taskTitle, declineOnly = false }
             </p>
           ) : null}
           {envWords ? <p className="break-words">{envWords}</p> : null}
+          {servicesWords ? <p className="break-words">{servicesWords}</p> : null}
           {problem ? (
             <p role="alert" className="text-foreground">
               {problem}
@@ -197,6 +200,7 @@ export function ApprovalCard({ item, me, names, taskTitle, declineOnly = false }
                   </>
                 )}
                 {envWords ? <span className="mt-2 block break-words">{envWords}</span> : null}
+                {servicesWords ? <span className="mt-2 block break-words">{servicesWords}</span> : null}
               </>
             }
           />

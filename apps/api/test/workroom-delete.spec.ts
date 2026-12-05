@@ -312,6 +312,8 @@ describe("a deleted workroom", () => {
   // The room's Testing (TESTING.md, section 9.5; step 108): the switch, a named tester, and a report on the kept task with an
   // item, a piece of evidence and a linked bug, one row each, every one naming the report or the task.
   const TESTING_TABLES = ["testing_setting", "task_tester", "qa_report", "qa_report_item", "qa_report_evidence", "qa_report_task"];
+  // A submission and its Agent work log (issue 980, step 109): the agent's words, which name the submission, erased before it.
+  const WORK_LOG_TABLES = ["submission", "submission_work_log"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
@@ -382,6 +384,8 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO qa_report_item (report_id, item_no, item_sha256, result, note) VALUES (?, 1, ?, 'failed', 'SECRET note')", report, "f".repeat(64));
       sql.exec("INSERT INTO qa_report_evidence (report_id, seq, link) VALUES (?, 1, 'https://SECRET.example/run')", report);
       sql.exec("INSERT INTO qa_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES (?, 'tsk_del_kept', 'bug', ?, 2)", report, MEMBER.id);
+      sql.exec("INSERT INTO submission (task_id, submission_no, task_version, note, submitted_by, submitted_org, created_at) VALUES ('tsk_del_kept', 1, 2, 'SECRET note', ?, ?, 1)", MEMBER.id, ORG);
+      sql.exec("INSERT INTO submission_work_log (task_id, submission_no, source, state, reported_json, has_excerpts, controller_id, attached_by, attached_at, shared_by, shared_at, version) VALUES ('tsk_del_kept', 1, 'mcp', 'shared', ?, 0, ?, ?, 1, ?, 2, 2)", JSON.stringify({ instructions: ["SECRET item"], choices: [], checked: [], unverified: [] }), OWNER.id, MEMBER.id, OWNER.id);
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);
@@ -408,12 +412,12 @@ describe("a deleted workroom", () => {
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
     expect(await all(id, "SELECT count(*) AS n FROM task")).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM message")).toEqual([{ n: 1 }]);
-    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
+    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM decision")).toEqual([{ n: 2 }]);
     expect(await all(id, "SELECT count(*) AS n FROM idea")).toEqual([{ n: 2 }]);
     await at(deletedAt + sevenDays);
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
-    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES]) {
+    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
     // A release's record of what it was bound to keeps its IDs and loses its binding names, so the deletion job still holds a

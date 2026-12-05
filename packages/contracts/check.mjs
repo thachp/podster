@@ -365,7 +365,7 @@ const releaseEnums = {
   "AppDataDeletion.data": core.dataStates.join(), "AppDataDeletion.cause": [...core.deleteCauses, null].join(),
 };
 const store = readFileSync(new URL("apps/api/src/store.rs", root), "utf8");
-const columns = { "release.state": core.releaseStates, "hostname_request.state": core.hostnameRequestStates, "unpublish.cause": core.unpublishCauses, "task_input_author.input": core.promptInputs, "task_input_text.input": core.promptInputs };
+const columns = { "release.state": core.releaseStates, "hostname_request.state": core.hostnameRequestStates, "unpublish.cause": core.unpublishCauses, "task_input_author.input": core.promptInputs, "task_input_text.input": core.promptInputs, "submission_work_log.state": core.workLogStates, "submission_work_log.source": core.workLogSources };
 for (const [at, expected] of Object.entries(columns)) {
   const [table, column] = at.split(".");
   try {
@@ -524,6 +524,10 @@ for (const schema of ["RoomPreview", "Preview", "PreviewHostnameView", "PreviewR
 // Decision 277, stage 1: the app variables are a person's to set and remove, never an agent's; an agent only reads them.
 for (const id of ["setAppEnvVar", "removeAppEnvVar"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 if (capabilities.list_app_env?.operation !== "getAppEnv") problems.push("list_app_env: must reach getAppEnv");
+// Issue 892, slice 4 (decision 279): agents read the room's managed services and change none of them.
+if (capabilities.list_app_services?.operation !== "getAppServices") problems.push("list_app_services: must reach getAppServices");
+for (const id of ["addAppService", "disconnectAppService", "reconnectAppService", "renameAppService", "deleteAppService"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+for (const [name, capability] of Object.entries(capabilities)) if (name !== "list_app_services" && capability?.operation && /AppService/.test(capability.operation)) problems.push(`${name}: only list_app_services may reach a managed-services operation`);
 for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvVar"]) if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 {
   const schemas = api.components.schemas;

@@ -30,6 +30,7 @@ pub mod hostname_recheck;
 pub mod hostname_requests;
 pub mod hostnames;
 pub mod ideas;
+pub mod no_code_switch;
 pub mod org_delete;
 pub mod pairing;
 pub mod payment_close;
@@ -83,6 +84,7 @@ pub mod upstream_lifecycle;
 pub mod upstream_link;
 pub mod upstream_send;
 pub mod upstream_sync;
+pub mod work_log;
 pub mod write_budget;
 
 pub const MAX_ARTIFACTS: usize = 10;

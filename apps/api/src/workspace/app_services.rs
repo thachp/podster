@@ -160,8 +160,35 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant) -> R<Value> {
     let through_claim = public_claims::is_public_participant(sql, &who.caller.id)?;
     match app_services_view(&who.caller, through_claim) {
         ServicesView::Nothing => Err(ApiError::not_allowed()),
-        ServicesView::Names => view(sql),
+        ServicesView::Full => view(sql),
+        ServicesView::Names => names_view(sql),
     }
+}
+
+/// An agent's read (the architect's ruling on PR 1018; the design's section 3 matrix): binding names, kinds, states and
+/// each environment's database state, with the set's version and limits. No service ID, no person, no time, no deletions.
+fn names_view(sql: &SqlStorage) -> R<Value> {
+    let services = stored(sql)?
+        .iter()
+        .map(|row| {
+            Ok(json!({
+                "binding": row.binding,
+                "kind": row.kind.name(),
+                "state": row.state.name(),
+                "preview": resource_view(sql, &row.id, Environment::Preview)?,
+                "production": resource_view(sql, &row.id, Environment::Production)?,
+            }))
+        })
+        .collect::<R<Vec<Value>>>()?;
+    Ok(json!({
+        "version": version(sql)?,
+        "services": services,
+        "limits": {
+            "databases_per_app": podster_core::app_services::MAX_DATABASES_PER_APP,
+            "store_counted": true,
+            "changes_per_day": podster_core::app_services::MAX_CHANGES_PER_DAY,
+        },
+    }))
 }
 
 fn denial(denial: ServiceDenial) -> ApiError {
@@ -601,29 +628,64 @@ pub(super) fn kept_hold(sql: &SqlStorage, target: &str) -> R<bool> {
 }
 
 /// **The approval dialog's part,** names only, never an ID: `services_version`, the set's version the release was asked
-/// under, which approving sends back; and `services_changes`, which connected services' names the room would bind a
-/// release that carries code to that the live release wasn't bound to (`added`), and the other way round (`removed`):
-/// a rename is both. Null when the live release's record can't be read.
+/// under, which approving sends back; and `services_changes`, which services' names what would go live is bound to that
+/// the live release wasn't bound to (`added`), the other way round (`removed`), and which names both are bound to but to
+/// a different database (`repointed`; the review of PR 1018, item 1: a rename swap such as ORDERS and CARTS keeps every
+/// name and changes what each reaches). Databases are compared by D1's ID here, in the room, and only names leave it. Null
+/// when a record it compares can't be read.
+///
+/// What would go live is, for a release that carries code, the room's connected services now, each with its production
+/// database if one is made (one not made yet is a new, empty database, so a name the live release bound is repointed);
+/// **for a rollback that, by the room's rows now, switches back to the kept script** (`services_switch` true; slice 4,
+/// owed from PR 991's security review, item 1), what that kept script's release recorded it was bound to, since the switch
+/// uploads nothing and binds nothing new. A rollback that has to be uploaded again gets the room's connected services, as
+/// any release.
 pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
-    let mut now: Vec<String> = stored(sql)?
-        .into_iter()
-        .filter(|row| row.state == ServiceState::Connected)
-        .map(|row| row.binding)
-        .collect();
-    now.sort();
-    let live: Option<Vec<String>> = match live_release(sql)? {
-        Some(live) => recorded(sql, &live)?.map(|kept| kept.into_iter().map(|(n, _)| n).collect()),
+    let switch = super::release_rollback::switch_target(sql, release_id)?;
+    let after: Option<Vec<(String, Option<String>)>> = match &switch {
+        Some(target) => recorded(sql, target)?
+            .map(|kept| kept.into_iter().map(|(n, id)| (n, Some(id))).collect()),
+        None => Some(
+            bound_rows(sql, Environment::Production)?
+                .into_iter()
+                .filter(|row| row.state == ServiceState::Connected)
+                .map(|row| (row.binding, row.made_id))
+                .collect(),
+        ),
+    };
+    let live: Option<Vec<(String, String)>> = match live_release(sql)? {
+        Some(live) => recorded(sql, &live)?,
         None => Some(vec![]),
     };
-    let changes = live.map(|live| {
-        let added: Vec<&String> = now.iter().filter(|n| !live.contains(n)).collect();
-        let mut removed: Vec<&String> = live.iter().filter(|n| !now.contains(n)).collect();
-        removed.sort();
-        json!({ "added": added, "removed": removed })
+    let changes = after.zip(live).map(|(after, live)| {
+        let mut added: Vec<&String> = after
+            .iter()
+            .filter(|(n, _)| !live.iter().any(|(l, _)| l == n))
+            .map(|(n, _)| n)
+            .collect();
+        let mut removed: Vec<&String> = live
+            .iter()
+            .filter(|(n, _)| !after.iter().any(|(a, _)| a == n))
+            .map(|(n, _)| n)
+            .collect();
+        let mut repointed: Vec<&String> = after
+            .iter()
+            .filter(|(n, id)| {
+                live.iter()
+                    .any(|(l, live_id)| l == n && id.as_deref() != Some(live_id.as_str()))
+            })
+            .map(|(n, _)| n)
+            .collect();
+        for list in [&mut added, &mut removed, &mut repointed] {
+            list.sort();
+            list.dedup();
+        }
+        json!({ "added": added, "removed": removed, "repointed": repointed })
     });
     Ok(json!({
         "services_version": asked(sql, release_id)?,
         "services_changes": changes,
+        "services_switch": switch.is_some(),
     }))
 }
 

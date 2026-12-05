@@ -67,6 +67,8 @@ const ERASED: &[&str] = &[
     "message",
     "submission_file",
     "artifact",
+    // A submission's Agent work log (issue 980, step 109): it names the submission, so it goes first.
+    "submission_work_log",
     "submission",
     "task_dependency",
     "task_plan_change",

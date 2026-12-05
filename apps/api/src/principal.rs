@@ -2224,6 +2224,7 @@ impl Principal {
             let (store, now) = (sql.clone(), now_ms());
             return self.in_transaction(move || match path.as_str() {
                 service_ledger::RESERVE => service_ledger::reserve(&store, &body, now),
+                service_ledger::NOTE_STORE => service_ledger::note_store(&store, &body, now),
                 _ => service_ledger::release(&store, &body),
             });
         }

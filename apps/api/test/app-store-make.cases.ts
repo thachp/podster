@@ -903,6 +903,25 @@ export function appServicesUploadCases() {
     });
     afterEach(async () => { for (const room of made.splice(0)) await alarmQuiet(stub(room)); });
 
+    it("notes the app's store in the deployment's ledger when its create is sent, while APP_SERVICES is on, and never otherwise (slice 3)", async () => {
+      await github("/seed", repository(app(true)));
+      const off = await uploading();
+      const offLedger = await ownLedger(off);
+      expect(brief(await upload(off.room))).toEqual([200, "uploading", true, null, null]);
+      const noted = (ledger: string) => runInDurableObject(principalNamed(ledger), (_: any, state: any) => {
+        const sql = state.storage.sql;
+        return sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'store_ledger'").toArray().length
+          ? sql.exec("SELECT resource_name, workspace_id FROM store_ledger").toArray() : [];
+      });
+      expect(await noted(offLedger)).toEqual([]);
+      await stores("/reset");
+      const on = await uploading();
+      const onLedger = await ownLedger(on);
+      expect(brief(await servicesOn(() => upload(on.room)))).toEqual([200, "uploading", true, null, null]);
+      const [row] = await record(on.room);
+      expect(await noted(onLedger)).toEqual([{ resource_name: row.store_name, workspace_id: on.room }]);
+    });
+
     it("makes production's database before anything is sent, and binds it after STORE by the ID it recorded (SVC-01, production part)", async () => {
       await github("/seed", repository(codeApp(true)));
       const r = await uploading();

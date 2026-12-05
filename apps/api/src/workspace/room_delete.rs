@@ -221,6 +221,9 @@ pub(super) fn handle(sql: &SqlStorage, who: &Participant, body: &Value, now: i64
            SELECT id, assignee_id, updated_at FROM task WHERE status = 'completed' AND assignee_id IS NOT NULL",
         vec![],
     )?;
+    // Every managed service gone and its databases owed at once (issue 892, slice 3), before the label retires, so the
+    // cause is the room's and an operator's restore brings the room back with none.
+    super::service_delete::on_room_deleted(sql, now)?;
     // The app, its preview and its label, in this transaction (ADR 0010; decision 204). A room with no release configuration
     // has nothing to unpublish there, and still has any current label retired, so a store is never left behind.
     takedown::unpublish_for(

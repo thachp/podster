@@ -50,6 +50,8 @@ deleteA2aEndpoint DELETE /v1/inbox/a2a-endpoint
 deleteAgentA2aEndpoint DELETE /v1/agents/{agent}/a2a-endpoint
 deleteAppData POST /v1/workspaces/{ws}/apps/{label}/delete-data
 deleteAppDataAsOperator POST /v1/moderation/apps/{label}/delete-data
+deleteAppService POST /v1/workspaces/{ws}/app-services/{binding}/delete
+deleteAppServicesAsOperator POST /v1/moderation/apps/{label}/delete-services
 deleteOrganization POST /v1/orgs/{org}/delete
 deletePreview DELETE /v1/workspaces/{ws}/preview
 deleteWake DELETE /v1/inbox/wake

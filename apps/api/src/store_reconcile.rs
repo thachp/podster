@@ -24,6 +24,11 @@
 //!   - **A made store the list doesn't show** is read by its ID. Gone only on D1's own not-found (`404`, `7404`), and
 //!     told as `store_made_gone` only on a second such read at least ten minutes after the first, by this step's clock.
 //!     Read present, or listed again, the count is forgotten and the finding taken away.
+//!   - **Managed service databases** (`podster-svc-…`, issue 892's slice 3) are Podster-named too: each room's answer
+//!     lists the ones it holds, made, being made or owed a deletion, and each is claimed as its store is. One no room
+//!     records is an orphan the same way, and never deleted here. While `APP_SERVICES` is on, each store a room records
+//!     and D1 hasn't said is gone is noted in the deployment's ledger, and one gone dropped, so stores count toward the
+//!     200 databases.
 //!   - **A Podster-named store no room records** (`podster-store-…`) is an orphan, told as `store_orphan` and never
 //!     deleted here, only at the end of a walk over every label that every room answered, and only if it was first listed
 //!     in an earlier walk (`podster_core::store_reconcile::is_orphan`), counted by walks, not by the clock. A room that
@@ -254,6 +259,52 @@ fn claim(sql: &SqlStorage, at: &Walk, name: &str) -> R<()> {
 
 /// One label: its room's record of its store, against the whole list. `Ok(false)` when the room gave no answer to
 /// read, which keeps this walk from deciding any orphan.
+/// The deployment's ledger, as the walk notes stores in it: [`crate::principal::service_ledger::LEDGER`], or in test
+/// builds the one a test named in this object's `test_service_ledger` table.
+fn ledger_name(sql: &SqlStorage) -> String {
+    #[cfg(feature = "failpoints")]
+    if let Some(name) = rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_service_ledger'",
+        vec![],
+    )
+    .ok()
+    .filter(|found| !found.is_empty())
+    .and_then(|_| rows(sql, "SELECT name FROM test_service_ledger", vec![]).ok())
+    .and_then(|found| found.into_iter().next())
+    .and_then(|row| text(&row["name"]))
+    {
+        return name;
+    }
+    let _ = sql;
+    crate::principal::service_ledger::LEDGER.to_string()
+}
+
+/// **A store in the deployment's ledger** (issue 892, slice 3; the build plan's question 4): a store's name the room
+/// records and D1 hasn't said is gone is noted, so service databases and stores together are held to the 200 databases
+/// and the owner's ceiling; one gone is dropped. Only for the room that records it, by its name. A ledger that doesn't
+/// answer is asked again on the next walk. The store's own path is never refused or held by this.
+async fn note_store(sql: &SqlStorage, env: &Env, room: &str, record: &StoreRecord<'_>) {
+    let Some(name) = record
+        .name
+        .filter(|name| podster_core::app_store::is_store_name(name))
+    else {
+        return;
+    };
+    let path = if record.gone_at.is_some() {
+        crate::principal::service_ledger::RELEASE
+    } else {
+        crate::principal::service_ledger::NOTE_STORE
+    };
+    let _ = crate::principal::service_ledger::call(
+        env,
+        &ledger_name(sql),
+        path,
+        &json!({ "resource_name": name, "workspace_id": room }),
+    )
+    .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn one_label(
     sql: &SqlStorage,
@@ -263,6 +314,7 @@ async fn one_label(
     at: &Walk,
     label: &str,
     room: &str,
+    note_stores: bool,
     tally: &mut Tally,
 ) -> R<bool> {
     tally.asked += 1;
@@ -272,6 +324,17 @@ async fn one_label(
     let Some(known) = answer["known"].as_bool() else {
         return Ok(false);
     };
+    // The room's managed service databases (issue 892, slice 3): each is the room's, so none is an orphan this walk.
+    if known {
+        for name in answer["services"].as_array().into_iter().flatten() {
+            if let Some(name) = name
+                .as_str()
+                .filter(|name| podster_core::app_services::is_resource_name(name))
+            {
+                claim(sql, at, name)?;
+            }
+        }
+    }
     let store = &answer["store"];
     if !known || store.is_null() {
         return Ok(true);
@@ -293,6 +356,10 @@ async fn one_label(
         .filter(|name| (1..=NAME_MAX).contains(&name.len()))
     {
         claim(sql, at, name)?;
+    }
+    // The STORE counted in the deployment's ledger (issue 892, slice 3), while managed services are on.
+    if note_stores {
+        note_store(sql, env, room, &record).await;
     }
     let check = check_record(&record, store["create_sent_at"].as_i64(), list);
     // A name told as reappeared is no longer so once its record is anything else: made, owed a deletion, or its create
@@ -471,6 +538,7 @@ async fn run(sql: &SqlStorage, env: &Env, tally: &mut Tally) -> R<&'static str> 
         .all()
         .await?
         .results::<Value>()?;
+    let note_stores = crate::app_services::switched_on(env).await;
     let mut reached_end = (labels.len() as i64) < batch;
     let mut cursor = at.cursor.clone();
     for row in &labels {
@@ -482,7 +550,19 @@ async fn run(sql: &SqlStorage, env: &Env, tally: &mut Tally) -> R<&'static str> 
         else {
             continue;
         };
-        let answered = match one_label(sql, env, &provider, &list, &at, label, room, tally).await {
+        let answered = match one_label(
+            sql,
+            env,
+            &provider,
+            &list,
+            &at,
+            label,
+            room,
+            note_stores,
+            tally,
+        )
+        .await
+        {
             Ok(answered) => answered,
             Err(error) => {
                 tally.errors += 1;

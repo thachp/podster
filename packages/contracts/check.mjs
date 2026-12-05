@@ -365,7 +365,7 @@ const releaseEnums = {
   "AppDataDeletion.data": core.dataStates.join(), "AppDataDeletion.cause": [...core.deleteCauses, null].join(),
 };
 const store = readFileSync(new URL("apps/api/src/store.rs", root), "utf8");
-const columns = { "release.state": core.releaseStates, "hostname_request.state": core.hostnameRequestStates, "unpublish.cause": core.unpublishCauses, "task_input_author.input": core.promptInputs, "task_input_text.input": core.promptInputs };
+const columns = { "release.state": core.releaseStates, "hostname_request.state": core.hostnameRequestStates, "unpublish.cause": core.unpublishCauses, "task_input_author.input": core.promptInputs, "task_input_text.input": core.promptInputs, "submission_work_log.state": core.workLogStates, "submission_work_log.source": core.workLogSources };
 for (const [at, expected] of Object.entries(columns)) {
   const [table, column] = at.split(".");
   try {

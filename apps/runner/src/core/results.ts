@@ -11,7 +11,8 @@
  *   point is written as `⟨U+XXXX⟩`, so what the reviewer reads is what the agent wrote. This is Runner's one marking set:
  *   the terminal's ask and review screens use it too (review 4 on #465).
  * - **Secrets.** Words whose raw text hides characters and in which a secret shows once they're taken out are withheld
- *   whole; otherwise every secret of a fixed shape is redacted, before the words are marked. Redaction is a backstop, not
+ *   whole, as are words that still show one, once redacted, when folded (`foldForSecrets`); otherwise every secret of a
+ *   fixed shape is redacted, before the words are marked. Redaction is a backstop, not
  *   a control: the output policy is.
  * - **The note is Runner's, in Markdown.** It states the outcome, the pull request (linked from fixed parts), branch and
  *   commit from Runner's own records, and tests as not run by Runner, in fixed words. The agent's words appear only when
@@ -86,7 +87,27 @@ export function redactSecrets(text: string): { text: string; count: number } {
   return { text: out, count };
 }
 
-const holdsSecret = (text: string) => SECRETS.some(({ pattern }) => text.search(pattern) >= 0);
+/** Whether the text, as it is, holds a secret of a fixed shape. */
+export const holdsSecret = (text: string) => SECRETS.some(({ pattern }) => text.search(pattern) >= 0);
+
+/**
+ * Letters from other scripts that read as a Latin letter, each followed by the letter it's read as. The same table as
+ * `crates/core` `work_log::CONFUSABLES`, which a test holds equal, so Runner and the server fold text alike.
+ */
+export const CONFUSABLES = "АAВBЕEКKМMНHОOРPСCТTХXУYІIЈJЅSаaеeоoрpсcуyхxіiјjѕsԁdԛqԝwһhΑAΒBΕEΖZΗHΙIΚKΜMΝNΟOΡPΤTΥYΧXοoνvαaιi";
+const LOOK_ALIKES = new Map([...CONFUSABLES].flatMap((ch, i, all) => (i % 2 === 0 ? [[ch, all[i + 1]] as [string, string]] : [])));
+
+/**
+ * The text as a reader would take it, as `crates/core` `work_log::fold_for_secrets` does: NFKD (fullwidth and other
+ * compatibility forms read as plain letters, accents taken apart), every mark taken out, nonspacing, spacing and
+ * enclosing, and each look-alike read as its Latin letter.
+ */
+export function foldForSecrets(text: string): string {
+  return [...text.normalize("NFKD").replace(/\p{M}/gu, "")].map((ch) => LOOK_ALIKES.get(ch) ?? ch).join("");
+}
+
+/** Whether the text holds a secret as it is or as it reads folded: the rule `crates/core` `work_log::holds_secret` keeps. */
+export const findsSecret = (text: string) => holdsSecret(text) || holdsSecret(foldForSecrets(text));
 
 export type CleanResult = { ok: true; summary: string; files: string[]; redactions: number } | { ok: false; reason: "secret_hidden" };
 
@@ -99,6 +120,9 @@ export function cleanResult(result: RunResult): CleanResult {
   const clean = (raw: string): string | null => {
     if (hasHidden(raw) && holdsSecret(stripHidden(raw))) return null;
     const redacted = redactSecrets(raw);
+    // A secret only a folded reading shows (a spacing mark inside it, fullwidth letters, a look-alike letter in its name)
+    // can't be redacted in place, so the words are withheld whole, as for hidden characters.
+    if (findsSecret(stripHidden(redacted.text))) return null;
     redactions += redacted.count;
     return markHidden(redacted.text);
   };

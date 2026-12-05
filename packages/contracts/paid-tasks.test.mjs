@@ -81,6 +81,11 @@ check(finds("startPayoutOnboarding:", ({ api }) => { const o = op(api, "startPay
 check(finds("listOperatorPayments:", ({ api }) => { const o = op(api, "listOperatorPayments"); o.summary = o.summary.replace("**Built (paid tasks, slice P8).**", "Built."); }), "a route that says it's built without its slice is found");
 check(finds("resumeTaskPayment:", ({ api }) => { const o = op(api, "resumeTaskPayment"); o.summary = o.summary.replace("while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and ", ""); }), "a resume that keeps working with the switch off is found");
 check(finds("settleTaskPaymentTransfer:", ({ api }) => { const o = op(api, "settleTaskPaymentTransfer"); o.summary = o.summary.replace("`self_review` (403)", "allowed"); }), "an operator settling their own payment's transfer is found");
+// Slice P8b's close: an operator closing their own payment, a close that says it moves money, or one that refuses with
+// the switch off, is found.
+check(finds("closeTaskPayment:", ({ api }) => { const o = op(api, "closeTaskPayment"); o.summary = o.summary.replace("can't close it, `self_review` (403)", "may close it"); }), "an operator closing their own payment is found");
+check(finds("closeTaskPayment:", ({ api }) => { const o = op(api, "closeTaskPayment"); o.summary = o.summary.replace("It moves no money", "It settles the money"); }), "a close that doesn't say it moves no money is found");
+check(finds("closeTaskPayment:", ({ api }) => { const o = op(api, "closeTaskPayment"); o.summary = o.summary.replace("It keeps working while `PAID_TASKS` is off, since it moves no money, and answers", "Even so, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and answers"); }), "a close that refuses with the switch off is found");
 // Slice P7 built the refund: a summary that still says it isn't built is found.
 check(finds("refundTaskPayment:", ({ api }) => { const o = op(api, "refundTaskPayment"); o.summary = o.summary.replace("**Built (paid tasks, slice P7).**", "**Not built (paid tasks, slice P7).**"); }), "a built refund that says it isn't built is found");
 // Slice P6 built the release and its confirmation: a summary that still says it isn't built is found.

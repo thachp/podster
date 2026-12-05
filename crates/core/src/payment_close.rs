@@ -1,0 +1,293 @@
+//! The paid-task follow-ups that must hold before P10 turns paid tasks on (issue 846, docs/spec/PAID-TASKS.md sections
+//! 2.4 and 2.5; slice P8b). No I/O.
+//!
+//! - **An operator's close** ([`decide_close`], [`close_finding`]): the way out of review for a record held there by design,
+//!   whose money is in doubt and which no other action may end. A transfer made from a charge whose money is in doubt
+//!   (a charge that failed or was for another amount, refunded in Stripe's Dashboard, or charged back by a lost dispute),
+//!   or a debit that failed after funding with no transfer made. Close moves no money: it records what Stripe holds, and
+//!   only when Stripe shows the payer has their money back (the debit failed, the charge was refunded in full and every
+//!   refund on it succeeded, or every dispute on it was lost), with the record's transfers listed whole and matching what
+//!   the room recorded. The record then ends `refunded` for accounting, final, and its place in the pilot's ledger closes.
+//! - **An operator's refund of a `transfer_failed` record** ([`decide_failed_transfer_refund`]): slice P7's rules, once
+//!   Stripe's whole list of the record's transfers shows none, and once the attempt's last call is an hour old.
+//! - **The ledger's order** ([`ledger_applies`]): each reserve, close and reopen a room sends the pilot's ledger carries
+//!   that record's next sequence number, and the ledger applies one only if no later one for the record has been applied,
+//!   so a close that was overtaken by a reopen never lands after it.
+
+use crate::payment_operator::{
+    operator_is_party, DisputeSeen, TransferFound, REVIEW_DISPUTE_LOST, REVIEW_REFUNDED_OUTSIDE,
+    SETTLE_WAIT_MS,
+};
+use crate::payment_refunds::{RefundFacts, RefundStage};
+use crate::payment_release::{TransferStage, REVIEW_TRANSFER_UNKNOWN};
+use crate::payments::{PaymentRefusal, Status, REVIEW_AMOUNT_MISMATCH, REVIEW_PAYMENT_FAILED};
+
+/// Why an operator closes a record. The architect's codes, reviewable.
+pub const CLOSE_REASONS: [&str; 3] = ["reviewed", "loss_absorbed", "other"];
+
+/// A close's reason code, if it's one of [`CLOSE_REASONS`].
+pub fn close_reason(reason: &str) -> Option<&'static str> {
+    CLOSE_REASONS.into_iter().find(|r| *r == reason)
+}
+
+/// What holds a record with a transfer made in review that only a close ends: the money the transfer came from is in doubt.
+pub const CLOSABLE_WITH_TRANSFER: [&str; 4] = [
+    REVIEW_REFUNDED_OUTSIDE,
+    REVIEW_PAYMENT_FAILED,
+    REVIEW_AMOUNT_MISMATCH,
+    REVIEW_DISPUTE_LOST,
+];
+
+/// What holds a record with no transfer made in review that only a close ends: the debit failed after funding.
+pub const CLOSABLE_WITHOUT_TRANSFER: [&str; 1] = [REVIEW_PAYMENT_FAILED];
+
+/// What a record is held for: its review reason, or, when that is `transfer_outcome_unknown`, the cause kept beside it.
+pub fn held_for<'a>(reason: Option<&'a str>, cause: Option<&'a str>) -> Option<&'a str> {
+    match reason {
+        Some(REVIEW_TRANSFER_UNKNOWN) => cause,
+        other => other,
+    }
+}
+
+/// Whether the record's transfer was made, as the room records it and as a close must find it in Stripe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseTransfer {
+    Made,
+    NoneMade,
+}
+
+impl CloseTransfer {
+    pub fn name(self) -> &'static str {
+        match self {
+            CloseTransfer::Made => "made",
+            CloseTransfer::NoneMade => "none",
+        }
+    }
+}
+
+/// What a close decides on, from the room's own rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloseFacts<'a> {
+    pub status: Status,
+    pub version: i64,
+    pub expected_version: i64,
+    pub payer: &'a str,
+    pub payee: Option<&'a str>,
+    pub operator: &'a str,
+    pub review_reason: Option<&'a str>,
+    /// The cause kept beside `transfer_outcome_unknown`, if any.
+    pub review_cause: Option<&'a str>,
+    pub dispute_status: Option<&'a str>,
+    pub transfer: TransferStage,
+    pub refund: RefundStage,
+    /// The `tr_` the record holds, if any.
+    pub transfer_id: Option<&'a str>,
+    /// When the transfer attempt's key was last sent, if one was.
+    pub last_called_at: Option<i64>,
+    pub now: i64,
+}
+
+/// A close: never by the record's payer or payee (`self_review`); only a record in `needs_review` held for a reason only a
+/// close ends ([`CLOSABLE_WITH_TRANSFER`] with the transfer recorded as made, [`CLOSABLE_WITHOUT_TRANSFER`] with none),
+/// with no refund of Podster's under way or made and no dispute recorded open (`payment_locked`); the current version
+/// (`version_conflict`); and, after a transfer attempt Stripe refused, only once its last call is [`SETTLE_WAIT_MS`] old
+/// (`transfer_unclear`). A transfer whose outcome is unknown is settled first. `Ok` names the transfer Stripe's list must
+/// show.
+pub fn decide_close(facts: &CloseFacts<'_>) -> Result<CloseTransfer, PaymentRefusal> {
+    if operator_is_party(facts.operator, facts.payer, facts.payee) {
+        return Err(PaymentRefusal::SelfReview);
+    }
+    if facts.status != Status::NeedsReview
+        || facts.refund == RefundStage::Open
+        || facts.dispute_status == Some("open")
+    {
+        return Err(PaymentRefusal::Locked);
+    }
+    let held = held_for(facts.review_reason, facts.review_cause).unwrap_or_default();
+    let (expected, after_refusal) = match facts.transfer {
+        TransferStage::Created
+            if facts.transfer_id.is_some() && CLOSABLE_WITH_TRANSFER.contains(&held) =>
+        {
+            (CloseTransfer::Made, false)
+        }
+        TransferStage::None
+            if facts.transfer_id.is_none() && CLOSABLE_WITHOUT_TRANSFER.contains(&held) =>
+        {
+            (CloseTransfer::NoneMade, false)
+        }
+        TransferStage::Failed { .. }
+            if facts.transfer_id.is_none() && CLOSABLE_WITHOUT_TRANSFER.contains(&held) =>
+        {
+            (CloseTransfer::NoneMade, true)
+        }
+        _ => return Err(PaymentRefusal::Locked),
+    };
+    if facts.version != facts.expected_version {
+        return Err(PaymentRefusal::VersionConflict);
+    }
+    if after_refusal && !quiet(facts.last_called_at, facts.now) {
+        return Err(PaymentRefusal::TransferUnclear);
+    }
+    Ok(expected)
+}
+
+/// Whether a transfer attempt's last call is old enough that no call still under way can make one after Podster looks.
+fn quiet(last_called_at: Option<i64>, now: i64) -> bool {
+    last_called_at.is_some_and(|at| now.saturating_sub(at) >= SETTLE_WAIT_MS)
+}
+
+/// What Stripe showed a close: how the payer has their money back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseFinding {
+    /// The debit failed: the PaymentIntent needs a new payment method or was canceled, and the charge failed.
+    PaymentFailed,
+    /// The charge was refunded in full, and every refund on it succeeded.
+    ChargeRefunded,
+    /// Every dispute on the charge was lost: the card network gave the payer their money back.
+    DisputeLost,
+}
+
+impl CloseFinding {
+    pub fn name(self) -> &'static str {
+        match self {
+            CloseFinding::PaymentFailed => "payment_failed",
+            CloseFinding::ChargeRefunded => "charge_refunded",
+            CloseFinding::DisputeLost => "dispute_lost",
+        }
+    }
+}
+
+/// What a close read from Stripe: the PaymentIntent, the charge, the disputes on it and the refunds of it when there are
+/// any, and the record's transfers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CloseRead<'a> {
+    pub intent_status: Option<&'a str>,
+    pub charge_status: Option<&'a str>,
+    pub charge_amount: Option<i64>,
+    pub charge_refunded: Option<bool>,
+    pub amount_refunded: Option<i64>,
+    /// Whether every refund on the charge succeeded and they add up to `amount_refunded`, from a whole list
+    /// ([`refunds_settled`]). `false` when the list wasn't read.
+    pub refunds_settled: bool,
+    /// What the disputes on the charge add up to, from a whole list; `None` when the charge has none.
+    pub dispute: Option<DisputeSeen>,
+    /// What Stripe's whole list of the record's transfers shows.
+    pub transfers: TransferFound<'a>,
+}
+
+/// Whether Stripe supports the close: the record's transfers listed whole and exactly as the room recorded them (the one
+/// it holds, or none, otherwise `transfer_unclear`), no dispute still open, and the payer's money back by one of
+/// [`CloseFinding`]'s ways (otherwise `payment_locked`). Nothing here moves money.
+pub fn close_finding(
+    read: &CloseRead<'_>,
+    expected: CloseTransfer,
+    transfer_id: Option<&str>,
+) -> Result<CloseFinding, PaymentRefusal> {
+    let transfers_match = match (expected, read.transfers) {
+        (CloseTransfer::Made, TransferFound::One(found)) => transfer_id == Some(found),
+        (CloseTransfer::NoneMade, TransferFound::None) => true,
+        _ => false,
+    };
+    if !transfers_match {
+        return Err(PaymentRefusal::TransferUnclear);
+    }
+    if read.dispute == Some(DisputeSeen::Open) {
+        return Err(PaymentRefusal::Locked);
+    }
+    let debit_failed = matches!(
+        read.intent_status,
+        Some("requires_payment_method" | "canceled")
+    ) && read.charge_status == Some("failed");
+    if debit_failed {
+        return Ok(CloseFinding::PaymentFailed);
+    }
+    let refunded_in_full = read.charge_refunded == Some(true)
+        && read.charge_amount.is_some_and(|amount| amount > 0)
+        && read.amount_refunded == read.charge_amount
+        && read.refunds_settled;
+    if refunded_in_full {
+        return Ok(CloseFinding::ChargeRefunded);
+    }
+    if read.dispute == Some(DisputeSeen::Lost) {
+        return Ok(CloseFinding::DisputeLost);
+    }
+    Err(PaymentRefusal::Locked)
+}
+
+/// Whether one page of Stripe's refunds of a charge shows them all settled: the whole list (`has_more` false), at least one,
+/// every one `succeeded`, and adding up to exactly `amount_refunded`. A refund still pending, or one that failed, can still
+/// change what the payer holds.
+pub fn refunds_settled(
+    items: &[(Option<&str>, Option<i64>)],
+    has_more: Option<bool>,
+    amount_refunded: Option<i64>,
+) -> bool {
+    if has_more != Some(false) || items.is_empty() {
+        return false;
+    }
+    let mut total: i64 = 0;
+    for (status, amount) in items {
+        let Some(amount) = amount.filter(|a| *a > 0) else {
+            return false;
+        };
+        if *status != Some("succeeded") {
+            return false;
+        }
+        total = total.saturating_add(amount);
+    }
+    amount_refunded == Some(total)
+}
+
+/// An operator's refund of a `transfer_failed` record (P7's rules, PR 970's decision 3): an operator, never the payer, who is
+/// held to the payer's rule and so refused, but possibly the payee, since a refund gives the payee nothing; only a record
+/// in `transfer_failed` whose attempt Stripe refused, with no dispute open and no refund under way (`payment_locked`); the
+/// current version (`version_conflict`); and only once the attempt's last call is [`SETTLE_WAIT_MS`] old
+/// (`transfer_unclear`). `Ok` is the refund's attempt to make, once Stripe's whole list of the record's transfers shows none.
+pub fn decide_failed_transfer_refund(
+    facts: &RefundFacts<'_>,
+    last_called_at: Option<i64>,
+    now: i64,
+) -> Result<i64, PaymentRefusal> {
+    if !facts.operator {
+        return Err(PaymentRefusal::NotAllowed);
+    }
+    let allowed = facts.caller != facts.payer
+        && facts.status == Status::TransferFailed
+        && matches!(facts.transfer, TransferStage::Failed { .. })
+        && !facts.dispute_open
+        && facts.refund != RefundStage::Open;
+    if !allowed {
+        return Err(PaymentRefusal::Locked);
+    }
+    if facts.version != facts.expected_version {
+        return Err(PaymentRefusal::VersionConflict);
+    }
+    if !quiet(last_called_at, now) {
+        return Err(PaymentRefusal::TransferUnclear);
+    }
+    Ok(match facts.refund {
+        RefundStage::Failed { attempt } => attempt.saturating_add(1),
+        _ => 1,
+    })
+}
+
+/// One kind of call a room makes to the pilot's ledger for a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LedgerOp {
+    Reserve,
+    Close,
+    Reopen,
+}
+
+/// Whether the ledger applies a call for a record, given the latest sequence number it applied for that record (`stored`)
+/// and the call's own (`incoming`). A call carrying a number applies when it's at least the latest: an equal one is the same
+/// call repeated, and a lower one was overtaken by a later call, such as a close sent before a reopen that reached the
+/// ledger first. A call with no number (one from before the ledger kept them) applies only to a record that has none yet,
+/// except a reopen, which always does: counting the money again fails closed.
+pub fn ledger_applies(op: LedgerOp, stored: Option<i64>, incoming: Option<i64>) -> bool {
+    match (stored, incoming) {
+        (_, Some(seq)) => seq >= 1 && stored.is_none_or(|latest| seq >= latest),
+        (None, None) => true,
+        (Some(_), None) => op == LedgerOp::Reopen,
+    }
+}

@@ -94,6 +94,7 @@ mod moderation;
 mod notices;
 mod objects;
 mod outputs;
+mod payment_close;
 mod payment_operator;
 mod payment_refunds;
 mod payment_release;

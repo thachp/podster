@@ -2,13 +2,14 @@
 //! of a payment's release (slice P6), `POST /v1/operator/payments/{payment}/confirm`, the contract's
 //! `confirmTaskPaymentRelease`; and slice P8's queue, `GET /v1/operator/payments` (`listOperatorPayments`), and actions on
 //! one record from it: settling a transfer whose outcome is unknown (`settleTaskPaymentTransfer`), taking a record from
-//! review back to funded (`resumeTaskPayment`) and a refund (`refundTaskPaymentAsOperator`).
+//! review back to funded (`resumeTaskPayment`) and a refund (`refundTaskPaymentAsOperator`); and slice P8b's close of a
+//! record held in review by design (`closeTaskPayment`), which moves no money.
 //!
 //! - **The queue asks the rooms that hold money.** The pilot's ledger names the rooms holding a reservation open, or
 //!   closed in the last 90 days; each room answers its own records on the queue, and this merges them oldest first, 50 a
 //!   page. The ledger routes and authorizes nothing: each room decides what's on its queue. P8's actions find a record's
 //!   room by its own ledger row, the same way.
-//! - **The kill switch.** The queue, settling and refunds keep working while `PAID_TASKS` is off; a resume answers
+//! - **The kill switch.** The queue, settling, closing and refunds keep working while `PAID_TASKS` is off; a resume answers
 //!   `payments_off`, as a confirm does, since both lead toward a release.
 //!
 //! - **People only, operators only.** An agent is `person_only` first. Anyone the deployment's `OPERATORS` doesn't name is
@@ -244,12 +245,16 @@ pub async fn queue(env: &Env, caller: &Caller, url: &Url) -> R<Response> {
     )?)
 }
 
-/// Exactly `{ "version": n }`, or for a resume exactly `{ "version": n, "reason": code }`.
+/// Exactly `{ "version": n }`, or for a resume or a close exactly `{ "version": n, "reason": code }`.
 fn act_body(action: &str, body: Option<&str>) -> R<(i64, Option<String>)> {
     let parsed: Value =
         serde_json::from_str(body.unwrap_or("")).map_err(|_| ApiError::invalid_argument())?;
     let fields = parsed.as_object().ok_or_else(ApiError::invalid_argument)?;
-    let wanted = if action == "resume" { 2 } else { 1 };
+    let wanted = if matches!(action, "resume" | "close") {
+        2
+    } else {
+        1
+    };
     if fields.len() != wanted {
         return Err(ApiError::invalid_argument());
     }
@@ -258,22 +263,26 @@ fn act_body(action: &str, body: Option<&str>) -> R<(i64, Option<String>)> {
         .and_then(Value::as_i64)
         .filter(|v| *v >= 1)
         .ok_or_else(ApiError::invalid_argument)?;
-    let reason = if action == "resume" {
-        Some(
+    let reasons: Option<fn(&str) -> Option<&'static str>> = match action {
+        "resume" => Some(podster_core::payment_operator::resume_reason),
+        "close" => Some(podster_core::payment_close::close_reason),
+        _ => None,
+    };
+    let reason = match reasons {
+        Some(known) => Some(
             fields
                 .get("reason")
                 .and_then(Value::as_str)
-                .and_then(podster_core::payment_operator::resume_reason)
+                .and_then(known)
                 .ok_or_else(ApiError::invalid_argument)?
                 .to_string(),
-        )
-    } else {
-        None
+        ),
+        None => None,
     };
     Ok((version, reason))
 }
 
-/// Slice P8's actions on one record: `settle-transfer`, `resume` and `refund`.
+/// Slice P8's actions on one record, `settle-transfer`, `resume` and `refund`, and slice P8b's `close`.
 pub async fn act(
     env: &Env,
     caller: &Caller,
@@ -286,6 +295,7 @@ pub async fn act(
         "settle-transfer" => "settle",
         "resume" => "resume",
         "refund" => "refund",
+        "close" => "close",
         _ => return Err(ApiError::not_found()),
     };
     gates(env, caller)?;

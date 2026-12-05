@@ -78,14 +78,16 @@ const transfers = new Map<string, Record<string, unknown>>();
  * is at once, unless a test scripts its state through `/refund`. A `declined` fault answers a 400, as Stripe refuses a
  * refund it won't make (a charge already refunded or disputed), and makes nothing.
  */
-type RefundState = { status?: string; amount?: number; payment_intent?: string };
+type RefundState = { status?: string; amount?: number; payment_intent?: string; charge?: string };
 const refundsByKey = new Map<string, string>();
 const refunds = new Map<string, Record<string, unknown>>();
 /**
  * A charge as a read answers it (slice P7), scripted through `/charge`: `disputed`, and from slice P8 `amount_refunded`,
- * which is 0 until a test scripts a refund made in Stripe's Dashboard.
+ * which is 0 until a test scripts a refund made in Stripe's Dashboard. From slice P8b a test may also script its `amount`,
+ * `refunded` and `status`, which an operator's close reads; a charge never scripted with them leaves them out.
  */
-const charges = new Map<string, { disputed?: boolean; amount_refunded?: number }>();
+type ChargeState = { disputed?: boolean; amount_refunded?: number; amount?: number; refunded?: boolean; status?: string };
+const charges = new Map<string, ChargeState>();
 /**
  * Disputes (slice P8), scripted through `/dispute`: each on a charge and its PaymentIntent, with Stripe's status. A read
  * by ID answers one; a list by `charge` answers every one on that charge, as Stripe's list filtered by charge does.
@@ -131,7 +133,7 @@ async function control(request: Request, url: URL) {
     return json({ ok: true });
   }
   if (url.pathname === "/charge") {
-    const { id, ...state } = (await request.json()) as { id: string; disputed?: boolean; amount_refunded?: number };
+    const { id, ...state } = (await request.json()) as ChargeState & { id: string };
     charges.set(id, { ...(charges.get(id) ?? {}), ...state });
     return json({ ok: true });
   }
@@ -182,16 +184,19 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
     }
     return written(call, url, fault);
   }
-  // A list (slice P8): the transfers of one `transfer_group`, or the disputes on one charge. A fault is scripted by the
+  // A list (slice P8): the transfers of one `transfer_group`, or the disputes on one charge; from slice P8b the refunds of
+  // one charge, those a test scripted with that `charge` (one made in Stripe's Dashboard). A fault is scripted by the
   // filter's ID; a `more` fault answers the same page saying there are more.
-  if (request.method === "GET" && !read && (url.pathname === "/v1/transfers" || url.pathname === "/v1/disputes")) {
+  if (request.method === "GET" && !read && (url.pathname === "/v1/transfers" || url.pathname === "/v1/disputes" || url.pathname === "/v1/refunds")) {
     const by = url.pathname === "/v1/transfers" ? url.searchParams.get("transfer_group") : url.searchParams.get("charge");
     const fault = faults.find((f) => f.id === by && f.times > 0);
     if (fault) fault.times--;
     if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
     const data = url.pathname === "/v1/transfers"
       ? [...transfers.values()].filter((t) => t.transfer_group === by)
-      : [...disputes.entries()].filter(([, d]) => d.charge === by).map(([id, d]) => ({ id, object: "dispute", livemode: false, ...d }));
+      : url.pathname === "/v1/refunds"
+        ? [...refunds.entries()].filter(([, r]) => r.charge === by).map(([id, r]) => ({ id, object: "refund", livemode: false, ...r }))
+        : [...disputes.entries()].filter(([, d]) => d.charge === by).map(([id, d]) => ({ id, object: "dispute", livemode: false, ...d }));
     return json({ object: "list", data: fault?.kind === "live" ? data.map((d) => ({ ...d, livemode: true })) : data, has_more: fault?.kind === "more", url: url.pathname });
   }
   if (request.method !== "GET" || !read) return json({ error: { type: "invalid_request_error" } }, 404);

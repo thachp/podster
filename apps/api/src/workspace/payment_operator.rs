@@ -16,6 +16,7 @@
 //!   which is the operators' audit in the room (ruling 50); a resume also keeps its reason code (`task_payment_resume`).
 //!
 //! Logs carry the record's ID and fixed codes. Never an amount, an account, a URL, a key or anything Stripe answered.
+use super::payment_close::Listed;
 use super::payment_refunds::refund_of;
 use super::payment_release::{in_transaction, transfer_of};
 use super::payments::{
@@ -24,10 +25,10 @@ use super::payments::{
 use super::*;
 use crate::stripe::{key_is_test, paid_tasks_on, payments_off, Stripe};
 use podster_core::payment_operator::{
-    after_refund_read, classify_transfers, decide_resume, decide_settle, in_queue, kept_cause,
-    on_dispute_outcome, on_outside_refund, refund_overdue, resume_reason, settle_move, watch_until,
-    DisputeSeen, Expected, OutcomeMove, RefundLater, ResumeFacts, SeenTransfer, SettleFacts,
-    SettleMove, TransferFound, REFUND_PENDING_MS, REVIEW_REFUND_OVERDUE,
+    after_refund_read, decide_resume, decide_settle, in_queue, kept_cause, on_dispute_outcome,
+    on_outside_refund, refund_overdue, resume_reason, settle_move, watch_until, DisputeSeen,
+    OutcomeMove, RefundLater, ResumeFacts, SettleFacts, SettleMove, REFUND_PENDING_MS,
+    REVIEW_REFUND_OVERDUE,
 };
 use podster_core::payment_refunds::HOLDING_RECHECK_MS;
 use podster_core::payment_release::{review_reason_for, TransferStage, REVIEW_TRANSFER_UNKNOWN};
@@ -70,7 +71,7 @@ pub(super) fn review_reason_kept(
     Ok(given)
 }
 
-fn cause_of(sql: &SqlStorage, payment: &str) -> R<Option<String>> {
+pub(super) fn cause_of(sql: &SqlStorage, payment: &str) -> R<Option<String>> {
     Ok(rows(
         sql,
         "SELECT cause FROM task_payment_review_cause WHERE payment_id = ?",
@@ -115,7 +116,10 @@ fn owe_ledger_reopen(sql: &SqlStorage, payment: &str, now: i64) -> R<()> {
         sql,
         "INSERT OR REPLACE INTO payment_ledger_reopen_owed (payment_id, ledger, next_attempt_at) VALUES (?, ?, ?)",
         vec![payment.into(), ledger.as_str().into(), now.into()],
-    )
+    )?;
+    // Numbered after any close the room sent before it (slice P8b), so that close, should it reach the ledger later, is
+    // overtaken there.
+    super::payments::owe_in_order(sql, payment)
 }
 
 /// Drops a reopening still owed, when a close is owed after it: closing is the last word.
@@ -366,13 +370,13 @@ pub(super) fn next_due(sql: &SqlStorage) -> R<Option<i64>> {
 // ---- The operators' actions ----
 
 /// One operator action, as `crate::operator_payments` passed it on.
-struct Act {
-    payment: String,
-    operator: String,
-    version: i64,
-    reason: Option<String>,
-    key: String,
-    hash: String,
+pub(super) struct Act {
+    pub(super) payment: String,
+    pub(super) operator: String,
+    pub(super) version: i64,
+    pub(super) reason: Option<String>,
+    pub(super) key: String,
+    pub(super) hash: String,
 }
 
 /// The queue's records in this room, with the room, the Stripe IDs to find each in Stripe's Dashboard, the cause kept beside
@@ -416,7 +420,7 @@ fn queue(sql: &SqlStorage, room: &str) -> R<Value> {
 }
 
 /// Where the record's transfer stands, with when its key was last sent.
-fn last_called(sql: &SqlStorage, payment: &str) -> R<Option<i64>> {
+pub(super) fn last_called(sql: &SqlStorage, payment: &str) -> R<Option<i64>> {
     Ok(rows(
         sql,
         "SELECT updated_at FROM task_payment_transfer WHERE payment_id = ?",
@@ -714,6 +718,17 @@ impl Workspace {
         match action.as_str() {
             "settle" => self.settle_transfer(act).await,
             "resume" => self.resume(act).await,
+            // Slice P8b: closing a record held in review by design.
+            "close" => self.close_payment(act).await,
+            // Slice P8b: a `transfer_failed` record's refund, once Stripe's list shows no transfer.
+            "refund"
+                if load_by_id(&sql, &act.payment)?
+                    .map(|row| status_of(&row))
+                    .transpose()?
+                    == Some(Status::TransferFailed) =>
+            {
+                self.refund_failed_transfer(act).await
+            }
             "refund" => {
                 let (store, held) = (sql.clone(), act.clone());
                 let answer =
@@ -739,37 +754,10 @@ impl Workspace {
         let row = load_by_id(&sql, &act.payment)?.ok_or_else(ApiError::not_found)?;
         decide_settle(&settle_facts(&sql, &row, &act, now())?).map_err(refused)?;
         let stripe = Stripe::from_env(&self.env).ok_or_else(payments_off)?;
-        let (items, has_more) = stripe
-            .list(ListKind::TransfersByGroup, &act.payment)
-            .await
-            .map_err(unavailable)?;
-        let seen: Vec<SeenTransfer<'_>> = items
-            .iter()
-            .map(|item| SeenTransfer {
-                id: item["id"].as_str(),
-                object: item["object"].as_str(),
-                livemode: item["livemode"].as_bool(),
-                amount: item["amount"].as_i64(),
-                currency: item["currency"].as_str(),
-                destination: item["destination"].as_str(),
-                source_transaction: item["source_transaction"].as_str(),
-                transfer_group: item["transfer_group"].as_str(),
-            })
-            .collect();
-        let found = classify_transfers(
-            &seen,
-            has_more,
-            &Expected {
-                payment: &act.payment,
-                amount: int(&row["amount_minor"]),
-                account: row["payee_account_id"].as_str().unwrap_or_default(),
-                charge: row["charge_id"].as_str(),
-            },
-        );
-        let found = match found {
-            TransferFound::One(transfer) => Some(transfer.to_string()),
-            TransferFound::None => None,
-            TransferFound::Unclear => {
+        let found = match super::payment_close::list_transfers(&stripe, &row, &act.payment).await? {
+            Listed::One(transfer) => Some(transfer),
+            Listed::NoneMade => None,
+            Listed::Unclear => {
                 log(&act.payment, "settle_unclear");
                 return Err(refused(PaymentRefusal::TransferUnclear));
             }
@@ -879,29 +867,25 @@ impl Workspace {
             else {
                 continue;
             };
+            let seq = super::payments::owed_seq(&self.state, &sql, &payment)?;
             let done = crate::principal::payment_ledger::call(
                 &self.env,
                 &ledger,
                 crate::principal::payment_ledger::REOPEN,
-                &json!({ "payment_id": payment }),
+                &json!({ "payment_id": payment, "seq": seq }),
             )
             .await
             .is_ok();
             let (store, pay) = (sql.clone(), payment.clone());
             transaction_sync(&self.state, move || {
-                if done {
-                    exec(
-                        &store,
-                        "DELETE FROM payment_ledger_reopen_owed WHERE payment_id = ?",
-                        vec![pay.as_str().into()],
-                    )
-                } else {
-                    exec(
-                        &store,
-                        "UPDATE payment_ledger_reopen_owed SET next_attempt_at = ? WHERE payment_id = ?",
-                        vec![(now + podster_core::stripe_nudges::READ_RETRY_MS).into(), pay.as_str().into()],
-                    )
-                }
+                super::payments::settle_owed(
+                    &store,
+                    "payment_ledger_reopen_owed",
+                    &pay,
+                    seq,
+                    done,
+                    now + podster_core::stripe_nudges::READ_RETRY_MS,
+                )
             })?;
             if !done {
                 console_error!(
@@ -914,7 +898,7 @@ impl Workspace {
     }
 }
 
-fn log(payment: &str, outcome: &str) {
+pub(super) fn log(payment: &str, outcome: &str) {
     console_log!(
         "{}",
         json!({ "at": "payments.operator", "payment": payment, "outcome": outcome })

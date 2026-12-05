@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { GatewayResult } from "@/lib/gateway/result";
 import { AgentContent } from "@/components/agent-content/agent-content";
 import { plainLine, plainName } from "@/components/agent-content/text";
 import { Button } from "@/components/design-system/button";
@@ -40,6 +41,77 @@ import type { PullRequestChange } from "./task-change";
 type Loaded = { task: Task; submissions: Submission[]; change?: PullRequestChange | null; testing?: TestingSummary; workspace: string; room: Room };
 
 const explain = (code: string, status: number) => explainTesting(code) ?? explainRefusal(code, status);
+
+/** One send, frozen: its path, body, method and idempotency key. Sending it again is the same request under the same key. */
+type Attempt = { path: string; body: Record<string, unknown>; method?: "POST" | "PUT"; key: string };
+
+/** What can't be told from a failed send: a lost response or a server error may have come after the commit. */
+const isUnknown = (result: GatewayResult<unknown> | null) => result === null || (!result.ok && (result.status === 0 || result.status >= 500));
+
+/**
+ * Report a test, link a bug, create a follow-up and erase, sent through the Sheet's `run`. An intent's attempt is frozen
+ * with its key until the server answers: after an unknown outcome, Try again, or sending the same thing again, repeats the
+ * same attempt under the same key, so the API answers from what it stored and never files a second report (as
+ * `useCommands`' Try again does). Only one send is out at a time, and the buttons are disabled meanwhile.
+ */
+export type Sender = {
+  busy: boolean;
+  /** The intent whose outcome is unknown, for its Try again. */
+  unknown: string | null;
+  send: <R>(intent: string, path: string, body: Record<string, unknown>, method?: "POST" | "PUT") => Promise<GatewayResult<R> | null>;
+  retry: (intent: string) => Promise<GatewayResult<unknown> | null>;
+};
+
+export function useSender(api: SheetApi<Loaded>): Sender {
+  const held = useRef(new Map<string, Attempt>());
+  const flying = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [unknown, setUnknown] = useState<string | null>(null);
+  async function fire<R>(intent: string, attempt: Attempt): Promise<GatewayResult<R> | null> {
+    if (flying.current) return null;
+    flying.current = true;
+    setBusy(true);
+    held.current.set(intent, attempt);
+    try {
+      const result = await api.run(() => clientCommand<R>(attempt.path, attempt.body, { method: attempt.method, idempotencyKey: attempt.key }), explain);
+      if (isUnknown(result)) setUnknown(intent);
+      else {
+        held.current.delete(intent);
+        setUnknown((current) => (current === intent ? null : current));
+      }
+      return result;
+    } finally {
+      flying.current = false;
+      setBusy(false);
+    }
+  }
+  return {
+    busy,
+    unknown,
+    send: (intent, path, body, method) => {
+      const prior = held.current.get(intent);
+      const same = prior && prior.path === path && prior.method === method && JSON.stringify(prior.body) === JSON.stringify(body);
+      return fire(intent, same ? prior : { path, body, method, key: crypto.randomUUID() });
+    },
+    retry: (intent) => {
+      const prior = held.current.get(intent);
+      return prior ? fire(intent, prior) : Promise.resolve(null);
+    },
+  };
+}
+
+/** Try again after an unknown outcome: the same attempt, under the same key. */
+function TryAgain({ sender, intent }: { sender: Sender; intent: string }) {
+  if (sender.unknown !== intent) return null;
+  return (
+    <p role="status" className="flex flex-wrap items-center gap-2 text-sm">
+      We can&apos;t tell whether this saved. Try again: if it did, you&apos;ll get that answer and it won&apos;t happen twice.
+      <Button kind="plain" size="sm" disabled={sender.busy} onClick={() => void sender.retry(intent)}>
+        Try again
+      </Button>
+    </p>
+  );
+}
 
 /** Whether the viewer reports on any task they read: the owner, admins, and members who see the whole room. Display only. */
 const reportsBroadly = (room: Room, role: string | undefined) => role === "owner" || role === "admin" || (role === "member" && ["all", "all_create", "coordinate"].includes(room.access?.tasks ?? ""));
@@ -110,6 +182,7 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   const [form, setForm] = useState<ReportDraft | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const reports = testing?.reports ?? 0;
+  const sender = useSender(api);
   useEffect(() => {
     if (!testing) return;
     const controller = new AbortController();
@@ -136,14 +209,12 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
     setProblem(missing);
     if (missing) return;
     const body = reportBody(form, task.version, versions);
-    void api
-      .run(() => clientCommand<TestReport>(`${base}/tasks/${encodeURIComponent(task.id)}/test-reports`, body, { idempotencyKey: crypto.randomUUID() }), explain)
-      .then((result) => {
-        if (result?.ok) {
-          setForm(null);
-          setOpen(result.data.id);
-        }
-      });
+    void sender.send<TestReport>("report", `${base}/tasks/${encodeURIComponent(task.id)}/test-reports`, body).then((result) => {
+      if (result?.ok) {
+        setForm(null);
+        setOpen(result.data.id);
+      }
+    });
   };
 
   const button = !on ? (
@@ -172,12 +243,13 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
         </span>
       </h3>
       {button}
-      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={setForm} problem={problem} saving={api.saving} onSend={send} onCancel={() => setForm(null)} me={me} /> : null}
+      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={setForm} problem={problem} saving={api.saving || sender.busy} onSend={send} onCancel={() => setForm(null)} me={me} /> : null}
+      {form ? <TryAgain sender={sender} intent="report" /> : null}
       {failed ? <p className="text-sm">Couldn&apos;t load the reports.</p> : null}
       {list && list.reports.length > 0 ? (
         <ul aria-label="Test reports" className="flex flex-col rounded-[11px] border">
           {list.reports.map((report) => (
-            <ReportRow key={report.id} api={api} report={report} me={me} names={names} open={open === report.id} onToggle={() => setOpen(open === report.id ? null : report.id)} on={on && !archived} criteria={items} />
+            <ReportRow key={report.id} api={api} sender={sender} report={report} me={me} names={names} open={open === report.id} onToggle={() => setOpen(open === report.id ? null : report.id)} on={on && !archived} criteria={items} />
           ))}
         </ul>
       ) : null}
@@ -325,7 +397,7 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, o
 }
 
 /** One report (the demo's `tstReportRow`): who, how, the version and the result; open, each item and what was written. */
-function ReportRow({ api, report, me, names, open, onToggle, on, criteria }: { api: SheetApi<Loaded>; report: TestReport; me: string; names: Names; open: boolean; onToggle: () => void; on: boolean; criteria: string[] }) {
+function ReportRow({ api, sender, report, me, names, open, onToggle, on, criteria }: { api: SheetApi<Loaded>; sender: Sender; report: TestReport; me: string; names: Names; open: boolean; onToggle: () => void; on: boolean; criteria: string[] }) {
   const [step, setStep] = useState<"link" | "follow" | "erase" | null>(null);
   const { workspace, task, room } = api.data;
   const tested = splitCriteria(report.criteria);
@@ -411,20 +483,21 @@ function ReportRow({ api, report, me, names, open, onToggle, on, criteria }: { a
               </Button>
             ) : null}
           </div>
-          {step === "link" ? <LinkBug api={api} path={path} report={report} onDone={() => setStep(null)} /> : null}
-          {step === "follow" ? <FollowUp api={api} report={report} onDone={() => setStep(null)} /> : null}
+          {step === "link" ? <LinkBug api={api} sender={sender} path={path} report={report} onDone={() => setStep(null)} /> : null}
+          {step === "follow" ? <FollowUp api={api} sender={sender} report={report} onDone={() => setStep(null)} /> : null}
           {step === "erase" ? (
             <div className="flex flex-col gap-2 rounded-[11px] border bg-surface p-3">
               <b>Erase what this report says?</b>
               <span className="text-sm text-muted-foreground">Its notes, item notes, tool and links are deleted, and can&apos;t be brought back. The results, the version and who reported stay, so the history and counts stay right.</span>
               <div className="flex gap-2">
-                <Button kind="danger" size="sm" onClick={() => void api.run(() => clientCommand(`${path}/erase`, {}, { idempotencyKey: crypto.randomUUID() }), explain).then(() => setStep(null))}>
+                <Button kind="danger" size="sm" disabled={sender.busy} onClick={() => void sender.send(`erase:${report.id}`, `${path}/erase`, {}).then((result) => { if (result?.ok) setStep(null); })}>
                   Erase
                 </Button>
                 <Button kind="ghost" size="sm" onClick={() => setStep(null)}>
                   Cancel
                 </Button>
               </div>
+              <TryAgain sender={sender} intent={`erase:${report.id}`} />
             </div>
           ) : null}
         </div>
@@ -438,7 +511,7 @@ const sameItems = (a: string[], b: string[]) => a.length === b.length && a.every
 type TaskRow = { id: string; title: string; key?: string | null };
 
 /** Link a bug (the demo's link step): another task in this room the reporter can read. Only people who can read both see it. */
-function LinkBug({ api, path, report, onDone }: { api: SheetApi<Loaded>; path: string; report: TestReport; onDone: () => void }) {
+function LinkBug({ api, sender, path, report, onDone }: { api: SheetApi<Loaded>; sender: Sender; path: string; report: TestReport; onDone: () => void }) {
   const { workspace, task } = api.data;
   const [tasks, setTasks] = useState<TaskRow[] | null>(null);
   const [chosen, setChosen] = useState("");
@@ -462,19 +535,20 @@ function LinkBug({ api, path, report, onDone }: { api: SheetApi<Loaded>; path: s
         ))}
       </select>
       <div className="flex gap-2">
-        <Button size="sm" disabled={!pick} onClick={() => void api.run(() => clientCommand(`${path}/tasks`, { task_id: pick }, { idempotencyKey: crypto.randomUUID() }), explain).then(onDone)}>
+        <Button size="sm" disabled={!pick || sender.busy} onClick={() => void sender.send(`link:${report.id}`, `${path}/tasks`, { task_id: pick }).then((result) => { if (result?.ok) onDone(); })}>
           Link
         </Button>
         <Button kind="ghost" size="sm" onClick={onDone}>
           Cancel
         </Button>
       </div>
+      <TryAgain sender={sender} intent={`link:${report.id}`} />
     </div>
   );
 }
 
 /** Create a follow-up (the demo's follow-up step): an ordinary task, linked to this report. Nothing is copied unless kept here. */
-function FollowUp({ api, report, onDone }: { api: SheetApi<Loaded>; report: TestReport; onDone: () => void }) {
+function FollowUp({ api, sender, report, onDone }: { api: SheetApi<Loaded>; sender: Sender; report: TestReport; onDone: () => void }) {
   const { workspace, task } = api.data;
   const template = followUpTemplate(report, task.title);
   const [title, setTitle] = useState(template.title);
@@ -492,13 +566,14 @@ function FollowUp({ api, report, onDone }: { api: SheetApi<Loaded>; report: Test
         <textarea className="min-h-[140px] rounded-md border p-2" value={body} onChange={(event) => setBody(event.target.value)} />
       </label>
       <div className="flex gap-2">
-        <Button size="sm" disabled={!title.trim() || !body.trim()} onClick={() => void api.run(() => clientCommand(`/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks`, { title: title.trim(), instructions: body, follow_up_of: task.id, from_report: report.id }, { idempotencyKey: crypto.randomUUID() }), explain).then(onDone)}>
+        <Button size="sm" disabled={!title.trim() || !body.trim() || sender.busy} onClick={() => void sender.send(`follow:${report.id}`, `/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks`, { title: title.trim(), instructions: body, follow_up_of: task.id, from_report: report.id }).then((result) => { if (result?.ok) onDone(); })}>
           Create task
         </Button>
         <Button kind="ghost" size="sm" onClick={onDone}>
           Cancel
         </Button>
       </div>
+      <TryAgain sender={sender} intent={`follow:${report.id}`} />
     </div>
   );
 }

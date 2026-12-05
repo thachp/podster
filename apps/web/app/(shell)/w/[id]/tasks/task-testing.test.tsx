@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SheetApi } from "@/components/sheet/target-sheet";
 
-const state = vi.hoisted(() => ({ reads: [] as string[], sent: [] as { path: string; body: unknown; method?: string }[], list: null as unknown, settings: null as unknown }));
+const state = vi.hoisted(() => ({ reads: [] as string[], sent: [] as { path: string; body: unknown; method?: string }[], keys: [] as (string | undefined)[], answers: [] as (() => Promise<unknown>)[], list: null as unknown, settings: null as unknown }));
 vi.mock("@/lib/gateway/client", () => ({
   clientQuery: async (path: string) => {
     state.reads.push(path);
@@ -10,9 +10,11 @@ vi.mock("@/lib/gateway/client", () => ({
     if (path.includes("/test-reports")) return state.list;
     return { ok: false, status: 404, code: "not_found" };
   },
-  clientCommand: async (path: string, body: unknown, init: { method?: string } = {}) => {
+  clientCommand: async (path: string, body: unknown, init: { method?: string; idempotencyKey?: string } = {}) => {
     state.sent.push({ path, body, method: init.method });
-    return { ok: true, data: { id: "trp_new" } };
+    state.keys.push(init.idempotencyKey);
+    const next = state.answers.shift();
+    return next ? next() : { ok: true, data: { id: "trp_new" } };
   },
 }));
 
@@ -44,6 +46,8 @@ beforeEach(() => {
   document.body.innerHTML = "";
   state.reads.length = 0;
   state.sent.length = 0;
+  state.keys.length = 0;
+  state.answers.length = 0;
   state.list = { ok: true, data: { status: { status: "stale", report_id: "trp_1", reports: 1 }, reports: [report] } };
   state.settings = { ok: true, data: { enabled: true, can: { change: false } } };
 });
@@ -96,6 +100,77 @@ describe("a task's Testing section (issue 976)", () => {
     await show({ me: "per_other_guest", over: { room: { ...room, members: [...room.members, { principal_id: "per_other_guest", kind: "person", org_id: "org_a", role: "guest" }] } } });
     expect(screen.queryByRole("button", { name: "Report a test" })).toBeNull();
     expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("You can't report on this task.");
+  });
+});
+
+/** Fills the form's two items and a failing overall, ready to submit. */
+function fillReport() {
+  fireEvent.click(screen.getByRole("button", { name: "Report a test" }));
+  const form = screen.getByRole("form", { name: "Report a test" });
+  fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 1" })).getByRole("button", { name: "Passed" }));
+  fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 2" })).getByRole("button", { name: "Failed" }));
+  fireEvent.click(within(within(form).getByRole("group", { name: "Overall" })).getByRole("button", { name: "Fail" }));
+  return form;
+}
+
+describe("sending a Testing command again (decision 11, rejected: never a second report)", () => {
+  it("resends the same attempt under the same key after an unknown outcome, with Try again or Submit", async () => {
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: false, status: 0, code: "network" }));
+    await show();
+    const form = fillReport();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("We can't tell whether this saved.");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    });
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(state.sent).toHaveLength(3);
+    expect(new Set(state.keys).size).toBe(1);
+    expect(state.keys[0]).toBeTruthy();
+    expect(state.sent.every((sent) => JSON.stringify(sent) === JSON.stringify(state.sent[0]))).toBe(true);
+    // Once the server answers, the next report is a new intent with a new key.
+    expect(screen.queryByRole("form", { name: "Report a test" })).toBeNull();
+  });
+
+  it("sends one request for a double click, and disables the button while it's out", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    state.answers.push(() => new Promise((resolve) => (answer = resolve)));
+    await show();
+    const form = fillReport();
+    const submit = within(form).getByRole("button", { name: "Submit report" });
+    await act(async () => {
+      fireEvent.click(submit);
+      fireEvent.click(submit);
+    });
+    expect(state.sent).toHaveLength(1);
+    expect(within(form).getByRole("button", { name: "Submitting…" })).toBeDisabled();
+    await act(async () => answer({ ok: true, data: { id: "trp_new" } }));
+    expect(state.sent).toHaveLength(1);
+  });
+
+  it("keeps erase's key across Try again too, and its button disabled while out", async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    state.answers.push(async () => ({ ok: false, status: 502, code: "bad_gateway" }), () => new Promise((resolve) => (answer = resolve)));
+    await show();
+    const section = screen.getByRole("region", { name: /Testing/ });
+    fireEvent.click(within(section).getByRole("button", { name: /You · person/ }));
+    fireEvent.click(within(section).getByRole("button", { name: "Erase what it says…" }));
+    await act(async () => {
+      fireEvent.click(within(section).getByRole("button", { name: "Erase" }));
+    });
+    const again = within(section).getByRole("button", { name: "Try again" });
+    await act(async () => {
+      fireEvent.click(again);
+      fireEvent.click(again);
+    });
+    expect(within(section).getByRole("button", { name: "Erase" })).toBeDisabled();
+    expect(state.sent.map((sent) => sent.path)).toEqual(["/api/v1/workspaces/ws_1/tasks/tsk_1/test-reports/trp_1/erase", "/api/v1/workspaces/ws_1/tasks/tsk_1/test-reports/trp_1/erase"]);
+    expect(new Set(state.keys).size).toBe(1);
+    await act(async () => answer({ ok: true, data: report }));
   });
 });
 

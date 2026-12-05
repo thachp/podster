@@ -176,6 +176,12 @@ const ERASED: &[&str] = &[
     "idea_block",
     "idea_settings",
     "idea_agent_settings",
+    // Design and the Demo site (issue 979, step 108): the switch, the Demo grants and each task's design references, by ID.
+    // A reference names a task, so it goes before the task. The Demo's configuration and its revisions are kept, with the
+    // release and serve records, since they name the scripts and labels the room's takedown still needs.
+    "task_design_ref",
+    "demo_grant",
+    "design_setting",
     "task",
 ];
 

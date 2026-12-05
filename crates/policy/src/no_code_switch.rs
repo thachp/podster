@@ -1,4 +1,4 @@
-//! Who may switch a code task to no code (issue 974; decision 284). Denies by default. No I/O.
+//! Who may switch a code task to no code (issue 974; decision 285). Denies by default. No I/O.
 //!
 //! The switch takes the repository's steps away from a task, as the no-code mark does when a task is made (the owner's
 //! ruling of 2026-12-03), so it's decided by the same people who may change what the task asks for: its requester,

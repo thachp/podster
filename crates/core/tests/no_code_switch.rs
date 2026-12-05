@@ -1,4 +1,4 @@
-//! Switching a code task to no code (issue 974, decision 284): one way, only before the first formal submission, bound to
+//! Switching a code task to no code (issue 974, decision 285): one way, only before the first formal submission, bound to
 //! the version read, and nothing else about the task changes.
 #![allow(
     clippy::unwrap_used,

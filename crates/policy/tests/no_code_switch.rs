@@ -4,7 +4,7 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-//! Who may switch a code task to no code (issue 974, decision 284): whoever may edit the task's instructions, its requester
+//! Who may switch a code task to no code (issue 974, decision 285): whoever may edit the task's instructions, its requester
 //! or the room's owner or a human admin, and nobody else.
 
 use podster_core::{Task, TaskStatus};

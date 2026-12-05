@@ -1,4 +1,4 @@
-//! Switching a code task to no code (issue 974; decision 284): what may change, never who. No I/O.
+//! Switching a code task to no code (issue 974; decision 285): what may change, never who. No I/O.
 //!
 //! The owner's ruling of 2026-12-03 made "no code" a mark set when a task is made. Issue 974 lets an authorized person or
 //! agent set it later, one way only, on a task whose work hasn't been formally submitted yet:

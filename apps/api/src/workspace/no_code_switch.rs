@@ -1,4 +1,4 @@
-//! Switching a code task to no code (issue 974; decision 284): `POST tasks/{t}/no-code`. Policy decides who
+//! Switching a code task to no code (issue 974; decision 285): `POST tasks/{t}/no-code`. Policy decides who
 //! (`podster_policy::no_code_switch`), core decides what (`podster_core::no_code_switch`), and this reads the rows and writes
 //! what core decided, in the command's transaction, beside the idempotency record `Workspace::command_checked` keeps.
 //!

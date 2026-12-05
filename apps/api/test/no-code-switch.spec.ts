@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
 import { fakeIds } from "./fake-ids.ts";
 
-// Issue 974 (decision 284): switching an unsubmitted code task to no code. A room's link is written straight into the
+// Issue 974 (decision 285): switching an unsubmitted code task to no code. A room's link is written straight into the
 // room, as task-change.spec.ts does, because a test can't provision one, and its one pull request is the shared GitHub
 // stand-in's, under this file's own repository IDs. Tasks are made through the API, so which tasks are linked is the
 // room's own decision. Nothing here reaches GitHub but the stand-in.

@@ -12,7 +12,8 @@
   // signing secrets of Stripe's two event destinations, Podster's own account's and the connected accounts'. The owner sets
   // them for staging through scripts/wizards/stripe-test-keys.sh, and they're set nowhere here. Without either, POST
   // /webhooks/stripe refuses everything, as a path that isn't there (slice P3). PAID_TASKS is paid tasks' kill switch,
-  // "false" everywhere until the owner switches staging on at slice P10; the webhook route works whatever it says.
+  // "false" here and in every environment but staging, which the owner switched on for slice P10 on 2026-12-05; the
+  // webhook route works whatever it says.
   "d1_databases": [{ "binding": "DB", "database_name": "podster-gateway", "database_id": "local-only", "migrations_dir": "migrations" }],
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "local-only" }],
   "vars": { "BASE_URL": "https://gateway.podster.dev", "PAID_TASKS": "false" },
@@ -45,7 +46,11 @@
       // switch, set beside it, lets them be used: on for staging by question 11 of docs/spec/EXISTING-REPO.md, decided by
       // the architect on 2026-11-30, for E10. Who may link is the API's REPOSITORY_REQUESTERS. Staging only: a test
       // fails if the top level or any other environment sets it, or staging sets anything but "true".
-      "vars": { "BASE_URL": "https://gateway-staging.podster.dev", "APP_URL": "https://app-staging.podster.dev", "ENABLE_E2E_SIGNUP": "true", "ENABLE_EMAIL_SIGNIN": "true", "EMAIL_FROM": "sign-in@podster.dev", "MANAGED_REPOSITORIES": "true", "EXISTING_REPOSITORIES": "true", "PAID_TASKS": "false" },
+      // PAID_TASKS, paid tasks' kill switch (issue 846), is on for staging alone, for slice P10's acceptance run: the owner,
+      // 2026-12-05, "turn on PAID_TASKS for staging". The API's own copy, set beside its other staging variables, decides;
+      // test mode only. A test fails if the top level or any other environment sets anything but "false", or staging
+      // anything but "true".
+      "vars": { "BASE_URL": "https://gateway-staging.podster.dev", "APP_URL": "https://app-staging.podster.dev", "ENABLE_E2E_SIGNUP": "true", "ENABLE_EMAIL_SIGNIN": "true", "EMAIL_FROM": "sign-in@podster.dev", "MANAGED_REPOSITORIES": "true", "EXISTING_REPOSITORIES": "true", "PAID_TASKS": "true" },
       // Sign-in links. This binding can only send from that one address.
       "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["sign-in@podster.dev"] }],
       "durable_objects": { "bindings": [{ "name": "STRICT_COUNTER", "class_name": "StrictCounter" }] },

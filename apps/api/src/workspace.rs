@@ -161,6 +161,8 @@ mod takedown;
 mod task_archive;
 #[cfg(feature = "failpoints")]
 mod test_alarms;
+/// A room's Testing (TESTING.md, issue 976): QA reports against a task's acceptance criteria.
+mod testing;
 mod upstream_lifecycle;
 mod upstream_link;
 /// The pull requests a send opened on the person's own repository, read again (issue 741, slice E7).
@@ -894,8 +896,13 @@ fn handle_create_task(
         require_participant(sql, assignee)?;
     }
     require_eligible_reviewer(sql, new.reviewer.as_deref().unwrap_or(&caller.id))?;
+    // A follow-up from a test report (TESTING.md section 7): checked before anything is made.
+    let from_report = testing::check_from_report(sql, caller, body)?;
     let decision = decide_create(&caller.id, new).map_err(|e| ApiError::from_core(&e))?;
     let key = store::insert_task(sql, &decision.task, now)?;
+    if let (Some(report), Some(tested)) = (&from_report, &decision.task.follow_up_of) {
+        testing::link_follow_up(sql, caller, report, tested, &decision.task.id, now)?;
+    }
     outputs::name_on_create(sql, &decision.task, body)?;
     record_decision(sql, &decision, decision.task.status, &caller.id, now)?;
     provenance::record(sql, None, &decision, &caller.id, now)?;
@@ -1980,6 +1987,8 @@ fn end_invitations_of(
 fn apply_departure_rules(sql: &SqlStorage, actor: &Caller, principal: &str, now: i64) -> R<()> {
     // A paid task whose payee or payer leaves goes to operator review, before the tasks move (issue 846, slice P7).
     payment_refunds::on_departure(sql, principal, &actor.id, now)?;
+    // A named tester who leaves is no longer one (TESTING.md section 9.5).
+    testing::on_departure(sql, principal)?;
     let affected = rows(sql, &format!("SELECT *, {} FROM task WHERE status NOT IN ('completed', 'canceled') AND (assignee_id = ? OR reviewer_id = ? OR requester_id = ?)", store::NO_CODE_COLUMN),
         vec![principal.into(), principal.into(), principal.into()])?;
     for row in &affected {
@@ -5270,6 +5279,8 @@ impl Workspace {
                             )
                         })
                         .and_then(|read| cycles::with_task(&sql, &view.caller, read))
+                        // Its testing summary only where the agent sees the task, never through a tester row.
+                        .and_then(|read| testing::with_task(&sql, &view.caller, read))
                         .and_then(|read| payments::with_task(&sql, read)),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     _ => Err(ApiError::not_found()),
@@ -5380,6 +5391,8 @@ impl Workspace {
                 | (Method::Post, ["tasks", _, "payment", "refund"])
                 // A sender erasing their idea's text only takes away (IDEAS.md, section 10).
                 | (Method::Post, ["ideas", _, "erase"])
+                // Erasing what a test report says only takes away (TESTING.md section 9.5).
+                | (Method::Post, ["tasks", _, "test-reports", _, "erase"])
                 | (
                     Method::Delete,
                     ["members" | "organizations" | "invitations", _]
@@ -5446,6 +5459,10 @@ impl Workspace {
                     .and_then(|read| cycles::with_tasks(&sql, &who.caller, read))
                     // Each task's `paid` and `funded`, as get_task has them (issue 846, slice P9b), for the Board's tag.
                     .and_then(|read| payment_reads::with_tasks(&sql, read)),
+                // A named tester who can't otherwise see the task reads it narrowly (TESTING.md section 3).
+                ["tasks", id] if testing::reads_only_as_tester(&sql, &who.caller, id)? => {
+                    testing::tester_task_read(&sql, &who, id)
+                }
                 ["tasks", id] => queries::get_task(&sql, &who, id, false)
                     .and_then(|read| {
                         changes::without_change_when_off(
@@ -5456,6 +5473,7 @@ impl Workspace {
                     .and_then(|read| cycles::with_task(&sql, &who.caller, read))
                     .and_then(|read| specialists::with_task(&sql, &who.caller, read))
                     .and_then(|read| ideas::with_task(&sql, read))
+                    .and_then(|read| testing::with_task(&sql, &who.caller, read))
                     // Whether it's paid and funded (issue 846, slice P5), for anyone who reads it, in a private room.
                     .and_then(|read| payments::with_task(&sql, read)),
                 // A task's payment record (issue 846, slice P5): people only, the whole record for its people.
@@ -5472,6 +5490,14 @@ impl Workspace {
                     specialists::read(&sql, agent, &advertised)
                 }
                 ["cycles"] => cycles::read(&sql, &who.caller, now_ms()),
+                // The room's Testing (TESTING.md, issue 976): the switch and the Testing page are people's; a task's
+                // reports are for whoever may read them now.
+                ["testing", "settings"] => testing::read_settings(&sql, &who.caller),
+                ["test-reports"] => testing::read_room_page(&sql, &who, &url),
+                ["tasks", id, "test-reports"] => testing::read_task_reports(&sql, &who, id, &url),
+                ["tasks", id, "test-reports", report] => {
+                    testing::read_report(&sql, &who, id, report)
+                }
                 // The room's decision log (DECISIONS.md), for anyone in it, as its Brief is.
                 ["decisions"] => decisions::read_list(&sql, &who.caller, &url),
                 ["decisions", decision] => decisions::read_one(&sql, &who.caller, decision),
@@ -5616,6 +5642,63 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| handle_send_message(sql, who, &target, &body, now),
             ),
+            // The room's Testing (TESTING.md, issue 976): the switch, then a task's testers, reports, links and erasure.
+            // Whoever may no longer read the task is refused before a stored answer is replayed to them.
+            (Method::Put, ["testing", "settings"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| testing::handle_switch(sql, &who.caller, &body, now),
+            ),
+            (Method::Put, ["tasks", task, "testers"]) => {
+                let (task, again) = ((*task).to_string(), (*task).to_string());
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who| testing::recheck_testers(sql, &who.caller, &again),
+                    move |sql, who, now| testing::handle_set_testers(sql, who, &task, &body, now),
+                )
+            }
+            (Method::Post, ["tasks", task, "test-reports"]) => {
+                let (task, again) = ((*task).to_string(), (*task).to_string());
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who| testing::recheck_read(sql, &who.caller, &again),
+                    move |sql, who, now| testing::handle_submit(sql, who, &task, &body, now),
+                )
+            }
+            (Method::Post, ["tasks", task, "test-reports", report, verb @ ("tasks" | "erase")]) => {
+                let (task, again, report, erase) = (
+                    (*task).to_string(),
+                    (*task).to_string(),
+                    (*report).to_string(),
+                    *verb == "erase",
+                );
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who| testing::recheck_report(sql, &who.caller, &again, erase),
+                    move |sql, who, now| {
+                        if erase {
+                            testing::handle_erase(sql, who, &task, &report, now)
+                        } else {
+                            testing::handle_link(sql, who, &task, &report, &body, now)
+                        }
+                    },
+                )
+            }
             // Asking for a merge of a task's reviewed commit (M5 step 7b). It records the request, and the alarm's job
             // does the rest. With managed repositories off this arm isn't taken, so the request goes on as any task
             // verb that doesn't exist does, and answers exactly as one.

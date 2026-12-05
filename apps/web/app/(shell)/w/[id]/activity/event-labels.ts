@@ -133,6 +133,13 @@ export const EVENT_LABELS = {
   "decision.archived": "archived a decision",
   "decision.restored": "restored an archived decision",
 
+  // Testing (TESTING.md, issue 976). A test report is information: it never approves, merges or releases anything.
+  "testing.settings_changed": "turned Testing on or off",
+  "task.testers_changed": "changed a task's testers",
+  "test_report.submitted": "filed a test report",
+  "test_report.linked": "linked a task to a test report",
+  "test_report.erased": "erased a test report's text",
+
   // The Ideas inbox (IDEAS.md, issue 919). The room shows these to its owner, human admins and person Coordinators only.
   "ideas.settings_changed": "changed this workroom's Ideas settings",
   "idea.submitted": "sent an idea",

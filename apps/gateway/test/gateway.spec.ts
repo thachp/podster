@@ -2675,6 +2675,21 @@ describe("capability mapping", () => {
     expect(toApiCall(CAPABILITIES.find((c) => c.name === "list_tasks")!, { workspace_id: "w", order: "newest", cursor: 7 }).path).toBe("/v1/workspaces/w/tasks?cursor=7&order=newest");
   });
 
+  it("sends Testing's tools to their routes, the linked task under the body's own name and never the reporter", () => {
+    const find = (name: string) => CAPABILITIES.find((c) => c.name === name)!;
+    const link = toApiCall(find("link_test_report_task"), { workspace_id: "w", task_id: "t", report_id: "trp_1", linked_task_id: "tsk_bug", idempotency_key: "k" });
+    expect(link.path).toBe("/v1/workspaces/w/tasks/t/test-reports/trp_1/tasks");
+    expect(JSON.parse(link.body!)).toEqual({ task_id: "tsk_bug" });
+    const results = [{ item_no: 1, result: "passed" }];
+    const submit = toApiCall(find("submit_test_report"), { workspace_id: "w", task_id: "t", task_version: 2, results, overall: "pass", method: "manual", target: { kind: "commit", commit_sha: "a".repeat(40) }, reporter_id: "per_x", criteria: "x", idempotency_key: "k" });
+    expect(submit.path).toBe("/v1/workspaces/w/tasks/t/test-reports");
+    expect(JSON.parse(submit.body!)).toEqual({ task_version: 2, results, overall: "pass", method: "manual", target: { kind: "commit", commit_sha: "a".repeat(40) } });
+    expect(toApiCall(find("list_test_reports"), { workspace_id: "w", task_id: "t", limit: 5 }).path).toBe("/v1/workspaces/w/tasks/t/test-reports?limit=5");
+    // The switch, the room's Testing page and erasure are people's: no tool reaches them.
+    expect(CAPABILITIES.some((c) => /testing\/settings|\/test-reports$|\/erase$/.test(c.path) && !c.path.includes("/tasks/"))).toBe(false);
+    expect(CAPABILITIES.some((c) => c.path.endsWith("/erase") && c.path.includes("test-reports"))).toBe(false);
+  });
+
   it("refuses a path value a URL would read as a step in place or up, in every capability's every placeholder", () => {
     const withPath = CAPABILITIES.filter((c) => c.path.includes("{"));
     expect(withPath.length).toBeGreaterThan(10);

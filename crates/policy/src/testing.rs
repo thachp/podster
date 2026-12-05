@@ -19,6 +19,17 @@ use crate::{
     Task, TaskAction, Verdict, WorkroomAction,
 };
 
+/// Testing was turned on or off (section 9.4). Everyone in the room may see it; which way is in the audit log.
+pub const TESTING_SETTINGS_CHANGED: &str = "testing.settings_changed";
+/// A task's named testers changed. On the task; IDs only.
+pub const TASK_TESTERS_CHANGED: &str = "task.testers_changed";
+/// A report was filed on a task. Its subject is the report's ID; it reaches the task's requester, assignee and reviewer.
+pub const TEST_REPORT_SUBMITTED: &str = "test_report.submitted";
+/// A task was linked to a report, as a bug or a follow-up. Its subject is the report's ID.
+pub const TEST_REPORT_LINKED: &str = "test_report.linked";
+/// What a report says was erased. Its subject is the report's ID.
+pub const TEST_REPORT_ERASED: &str = "test_report.erased";
+
 /// Whether the caller may turn the room's Testing on or off: the rule for every room setting, people only.
 pub fn may_switch_testing(caller: &Caller) -> bool {
     authorize_workroom(caller, WorkroomAction::ManageRoom) == Verdict::Allow

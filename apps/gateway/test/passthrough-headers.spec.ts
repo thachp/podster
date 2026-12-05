@@ -27,5 +27,10 @@ describe("the dashboard passthrough's headers", () => {
     expect(passthroughHeaders(answer, "/v1/workspaces/ws_1/tasks/tsk_1/payment")).toEqual({ "content-type": "application/json" });
     // The standing read carries no link, and keeps the plain headers.
     expect(passthroughHeaders(answer, "/v1/me/payouts")).toEqual({ "content-type": "application/json" });
+    // A ready payee's Express Dashboard login link (slice P9b) is one too; the paid work read carries no link.
+    expect(allowedPassthrough("/v1/me/payouts/dashboard")).toBe(true);
+    expect(passthroughHeaders(answer, "/v1/me/payouts/dashboard")).toEqual({ "content-type": "application/json", "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    expect(passthroughHeaders(answer, "/v1/me/payments")).toEqual({ "content-type": "application/json" });
+    expect(passthroughHeaders(answer, "/v1/workspaces/ws_1/tasks/tsk_1/payment/readiness")).toEqual({ "content-type": "application/json" });
   });
 });

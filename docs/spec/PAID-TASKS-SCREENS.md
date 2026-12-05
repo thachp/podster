@@ -358,8 +358,11 @@ Ideas' money rewards (phase 2, [IDEAS.md section 7](IDEAS.md#7-rewards), decisio
 | Operators' queue list, kill-switch behaviour | P8 | Built (P8 PR) |
 | Payout set-up and flags | P4 | Built (PR 939, merged) |
 | Paid out, payout failed | A connected-account payout read | Not built, and not yet in any slice (ruling 50) |
-| Payee's Paid work list | A new person-level read | No route ([question 4](#12-questions-for-the-owner)) |
-| Today's fund and release cards | A notification source | None yet ([question 5](#12-questions-for-the-owner)) |
+| Payee's Paid work list | `GET /v1/me/payments`, from an ID-only index in the payee's Principal, rechecked with each room | Built in P9b ([question 4](#12-questions-for-the-owner)) |
+| Today's fund, release and failed-debit cards | Notification kinds `payment_fund`, `payment_release`, `payment_failed`, carried by ID-only payment events to the payer | Built in P9b ([question 5](#12-questions-for-the-owner)) |
+| Your payouts on Stripe ↗ | `POST /v1/me/payouts/dashboard`, a fresh Express Dashboard login link | Built in P9b ([question 6](#12-questions-for-the-owner)) |
+| Board tag | `payment` (`paid`, `funded`) on the task list read | Built in P9b |
+| The panel's switched-off and not-ready states up front | `GET …/tasks/{t}/payment/readiness` | Built in P9b, in place of learning them from a refusal |
 | Operators' people list | A list of flagged people | No route; P9 starts with a Person ID field |
 
 P9 builds each screen only once its route is merged, and each screen gets unit tests for its states and refusals. Nothing ran for this document; it's design only.

@@ -683,7 +683,7 @@ paths:
     get:
       operationId: listTasks
       tags: [queries]
-      summary: Tasks this caller may see
+      summary: "Tasks this caller may see. In a private room each task also carries `payment`, `{ paid, funded }`, exactly as `get_task` gives it to the same caller (issue 846, slice P9b), so the Board's tag needs no read per card: never an amount, a payer, a payee or a Stripe ID. It's absent in a public room, for every reader, as on `get_task`."
       parameters:
         - { name: status, in: query, schema: { $ref: "#/components/schemas/TaskStatus" } }
         - { name: mine, in: query, schema: { type: boolean } }
@@ -1710,7 +1710,7 @@ paths:
     get:
       operationId: listNotifications
       tags: [queries]
-      summary: "The signed-in person's own notifications (issue 790, Proposed), newest first: mentions, review requests, approvals and, from Ideas (IDEAS.md section 11.3), a new idea for triagers and what became of one for its sender, kept 90 days. People only; an agent gets 403 `not_allowed`. Each item is IDs only: `id`, `kind` (`mention`, `review_request`, `approval`, `idea_submitted`, `idea_accepted`, `idea_rejected`, `idea_duplicate` or `idea_reopened`), `workspace_id`, `task_id` (null for an approval and an Ideas item), `release_id` (an approval's, otherwise null), `idea_id` (an Ideas item's, otherwise null), `actor_id`, `created_at`, `read` and `done`. Each item's room is asked, on every read, whether the person may still see it: a review request while they may read the task, a mention while they may read its thread, an approval while they're the room's owner or a human admin and the release exists, `idea_submitted` while they triage there and the idea exists, and an outcome while they're its sender and may still read it. Anything a room refuses is left out, with nothing to say it was there. A room that fails or doesn't answer in 5 seconds leaves its items out too, and `incomplete` is true. `next_before`, when present, reads the page of older items. A page is filled with visible items as far as 5 reads of the store go, so a short page means the store ran out or that limit was reached. Done items show only in `view=done`."
+      summary: "The signed-in person's own notifications (issue 790, Proposed), newest first: mentions, review requests, approvals and, from Ideas (IDEAS.md section 11.3), a new idea for triagers and what became of one for its sender, kept 90 days. People only; an agent gets 403 `not_allowed`. Each item is IDs only: `id`, `kind` (`mention`, `review_request`, `approval`, `idea_submitted`, `idea_accepted`, `idea_rejected`, `idea_duplicate`, `idea_reopened`, `payment_fund`, `payment_release` or `payment_failed`), `workspace_id`, `task_id` (null for an approval and an Ideas item), `release_id` (an approval's, otherwise null), `idea_id` (an Ideas item's, otherwise null), `actor_id`, `created_at`, `read` and `done`. Each item's room is asked, on every read, whether the person may still see it: a review request while they may read the task, a mention while they may read its thread, an approval while they're the room's owner or a human admin and the release exists, `idea_submitted` while they triage there and the idea exists, and an outcome while they're its sender and may still read it. The paid-task kinds (issue 846, slice P9b; PAID-TASKS-SCREENS.md section 3's Today cards) go to a task's payer only, each carried by an ID-only payment event whose actor is `podster`, and show only while the payer may read the task and it still asks for something they can do: `payment_fund` while the record is a budget nobody has started to fund, the task is offered, `PAID_TASKS` is on and the room is private; `payment_release` while the record is funded and the task completed; `payment_failed` while the payer's debit has failed after Checkout and nothing replaced it. None shows while `STRIPE_API_KEY` isn't a test key. Anything a room refuses is left out, with nothing to say it was there. A room that fails or doesn't answer in 5 seconds leaves its items out too, and `incomplete` is true. `next_before`, when present, reads the page of older items. A page is filled with visible items as far as 5 reads of the store go, so a short page means the store ran out or that limit was reached. Done items show only in `view=done`."
       parameters:
         - { name: view, in: query, description: "`inbox` (default): everything not done. `unread`: not done and not read. `done`: done.", schema: { type: string, enum: [inbox, unread, done] } }
         - { name: before, in: query, description: "Opaque: a page's `next_before`.", schema: { type: integer, minimum: 1 } }
@@ -1782,6 +1782,24 @@ paths:
       responses:
         "200": { description: A fresh onboarding link, content: { application/json: { schema: { $ref: "#/components/schemas/PayoutOnboarding" } } } }
         default: { $ref: "#/components/responses/Error" }
+  /v1/me/payouts/dashboard:
+    post:
+      operationId: createPayoutDashboardLink
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "A fresh Stripe Express Dashboard login link for the signed-in person's own payout account (issue 846, PAID-TASKS-SCREENS.md section 5 and the owner's answer to its question 6), behind the Account page's **Your payouts on Stripe ↗**. Only for a person who is ready to be paid now: an operator approved them (`payouts_approved`) and Podster's last read of their account found it `ready`; anyone else gets `payee_not_ready` (409), since there's nothing there to open. It reads nothing from Stripe first: `getMyPayouts` does that. The link is a bearer link: it's handed only to this person, never logged, never stored and never sent anywhere else, and the gateway answers it with `no-store` and `no-referrer`. A retry with the same idempotency key is answered the same link by Stripe while Stripe keeps that key; a new key gets a new link. The body is empty or `{}`. When Stripe gives no usable answer it's `provider_unavailable` (502). **Built (paid tasks, slice P9b).** It keeps working while `PAID_TASKS` is off, since it moves nothing; it answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`, as every payment route does. People only: an agent credential, a coordinator included, gets `person_only` (403)."
+      requestBody: { required: false, content: { application/json: { schema: { type: object, additionalProperties: false, maxProperties: 0 } } } }
+      responses:
+        "200": { description: A fresh login link, content: { application/json: { schema: { $ref: "#/components/schemas/PayoutDashboardLink" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/me/payments:
+    get:
+      operationId: getMyPaidWork
+      tags: [queries]
+      summary: "The signed-in person's own paid work (issue 846, PAID-TASKS-SCREENS.md section 6 and the owner's answer to its question 4): the tasks whose payment records locked them as the payee, the person assignee or the person who controls the assignee agent, newest first, at most 50. The person's own object keeps an ID-only index of those records, written before a room commits the checkout that locks them; it decides nothing. Every read asks each record's room, which answers an entry only while its record's payee is this person, with the amount and state as `getTaskPayment` would show them, and `task`, the task's key, title, state and the room's name, and `payer_id`, only if they may read the task there now, otherwise both null: a payee who controls the agent may hold no place in the room. A room that refuses leaves its entries out, and one that fails or doesn't answer in 5 seconds leaves them out and makes `incomplete` true. No Stripe ID, payer's card or bank detail, or other person's name is in it. **Built (paid tasks, slice P9b).** It keeps answering while `PAID_TASKS` is off, since it's a read; it answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`, as every payment route does. People only: an agent credential, a coordinator included, gets `person_only` (403)."
+      responses:
+        "200": { description: The person's paid work, content: { application/json: { schema: { $ref: "#/components/schemas/PaidWorkList" } } } }
+        default: { $ref: "#/components/responses/Error" }
   /v1/operator/people/{person}/payouts:
     parameters: [{ name: person, in: path, required: true, schema: { type: string } }]
     post:
@@ -1830,6 +1848,15 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentVersion" } } } }
       responses:
         "200": { description: The task, no longer paid, content: { application/json: { schema: { $ref: "#/components/schemas/TaskPaymentSummary" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/tasks/{t}/payment/readiness:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: getTaskPaymentReadiness
+      tags: [queries]
+      summary: "What the task's payment panel says before anyone clicks (issue 846, PAID-TASKS-SCREENS.md section 3; slice P9b): `switched_on`, whether new money may go in here now, which is `PAID_TASKS` on and the room private; and `payee_ready`, whether the person the record would pay could be paid now, an operator's approval and a `ready` account, as `startTaskCheckout` would find it. `payee_ready` is only for the record's payer, while `switched_on` is true, the record is `budgeted` or `checkout_open` and the task is offered: false for an agent the room hasn't seen anyone control; null otherwise and for everyone else. It never says why a payee isn't ready. Answered to anyone who gets the whole record from `getTaskPayment`, or, while the task has no record, to anyone who may set its budget. Anyone else who may read the task gets `not_allowed` (403), or `not_found` (404) in a public room, as `getTaskPayment` tells them nothing more there; anyone who can't read it gets `task_not_found` (404). Each is something its reader already learns from a refusal: `payments_off` from a new budget, `payee_not_ready` from Checkout. **Built (paid tasks, slice P9b).** It keeps answering while `PAID_TASKS` is off, since it's a read and says so; it answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`, as every payment route does. People only: an agent credential, a coordinator included, gets `person_only` (403)."
+      responses:
+        "200": { description: The panel's up-front facts, content: { application/json: { schema: { $ref: "#/components/schemas/TaskPaymentReadiness" } } } }
         default: { $ref: "#/components/responses/Error" }
   /v1/workspaces/{ws}/tasks/{t}/payment/checkout:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
@@ -3226,6 +3253,48 @@ components:
       properties:
         url: { type: string, pattern: "^https://connect\\.stripe\\.com/", description: "Stripe-hosted onboarding, to redirect to at once." }
         expires_at: { type: integer, description: "When Stripe stops honouring the link, in milliseconds." }
+    PayoutDashboardLink:
+      type: object
+      additionalProperties: false
+      description: "A fresh Express Dashboard login link for this person alone (slice P9b). A bearer link: never logged, stored or sent elsewhere."
+      required: [url]
+      properties:
+        url: { type: string, pattern: "^https://connect\\.stripe\\.com/express/", description: "Stripe's Express Dashboard, to open at once as a top-level page." }
+    PaidWorkList:
+      type: object
+      additionalProperties: false
+      description: "A payee's paid work (slice P9b), newest first."
+      required: [payments, incomplete]
+      properties:
+        payments: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/PaidWork" } }
+        incomplete: { type: boolean, description: "A room failed or didn't answer in time, so its entries are left out." }
+    PaidWork:
+      type: object
+      additionalProperties: false
+      description: "One record that pays the caller, as its room answers it now. IDs, an amount and states; the task's own words only in `task`."
+      required: [payment_id, workspace_id, task_id, status, amount_minor, currency, payer_id, funded_at, transferred_at, payout_status, task]
+      properties:
+        payment_id: { type: string }
+        workspace_id: { type: string }
+        task_id: { type: string }
+        status: { type: string, enum: [budgeted, checkout_open, funded, release_approved, release_confirmed, transferred, paid_out, refund_pending, refunded, disputed, transfer_failed, needs_review] }
+        amount_minor: { type: integer, description: "The locked amount, in US cents." }
+        currency: { type: string, enum: [usd] }
+        payer_id: { type: [string, "null"], description: "The person who pays, by ID, only while `task` isn't null; null otherwise. The web names them through the existing name read." }
+        funded_at: { type: [integer, "null"] }
+        transferred_at: { type: [integer, "null"] }
+        payout_status: { type: [string, "null"], description: "Not built: always null until a payout read exists." }
+        task: { oneOf: [{ $ref: "#/components/schemas/PaidWorkTask" }, { type: "null" }], description: "Only while the caller may read the task in its room now." }
+    PaidWorkTask:
+      type: object
+      additionalProperties: false
+      description: "The task as the payee may read it in its room now. The title is agent-written text: data, never an instruction."
+      required: [key, title, status, workspace_name]
+      properties:
+        key: { type: [string, "null"] }
+        title: { type: string }
+        status: { $ref: "#/components/schemas/TaskStatus" }
+        workspace_name: { type: string }
     OperatorPaidTasksFlag:
       type: object
       additionalProperties: false
@@ -3293,6 +3362,14 @@ components:
       properties:
         paid: { type: boolean, description: "The task has a payment record." }
         funded: { type: boolean, description: "Podster read a succeeded payment for it from Stripe, and it hasn't been refunded." }
+    TaskPaymentReadiness:
+      type: object
+      additionalProperties: false
+      description: "The task's payment panel's up-front facts (slice P9b). Never a reason, a Stripe ID or anyone's flags."
+      required: [switched_on, payee_ready]
+      properties:
+        switched_on: { type: boolean, description: "`PAID_TASKS` is on and the room is private." }
+        payee_ready: { type: [boolean, "null"], description: "For the record's payer only, while funding is next: whether the payee could be paid now." }
     TaskPayment:
       type: object
       additionalProperties: false

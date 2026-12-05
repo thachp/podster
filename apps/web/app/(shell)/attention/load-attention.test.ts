@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Task } from "../w/[id]/tasks/task-model";
 import type { InboxEvent } from "./attention-model";
 import { loadAttention, MAX_APPROVAL_ROOMS, MAX_ROOMS, MAX_TITLE_READS } from "./load-attention";
-import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, mergedAtOf, UPDATES_PATH, UPDATES_SHOWN, updatesOf } from "./today-model";
+import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, paymentCardText, paymentNoticesOf, UPDATES_PATH, UPDATES_SHOWN, updatesOf } from "./today-model";
 
 const task = (id: string, over: Partial<Task> = {}) => ({ id, title: `Title ${id}`, status: "submitted", reviewer: "per_me", submission_no: 1, ...over });
 const ok = (data: unknown) => ({ ok: true as const, data });
@@ -171,6 +171,52 @@ describe("Today's unread updates (issue 845)", () => {
   it("with an older page unread, says there may be more without claiming it", () => {
     expect(updatesOf({ items: [item(1)] as never, incomplete: true, next_before: 9 })).toMatchObject({ more: false, maybeMore: true, incomplete: true });
     expect(updatesOf({ items: [], incomplete: false })).toMatchObject({ items: [], more: false, maybeMore: false });
+  });
+});
+
+describe("a paid task's Today cards (issue 846, slice P9b)", () => {
+  const item = (n: number, over: Record<string, unknown> = {}) => ({ id: `ntf_${n}`, kind: "payment_fund", workspace_id: "ws_1", task_id: `tsk_${n}`, release_id: null, actor_id: "podster", created_at: n, read: false, done: false, ...over });
+  const record = { id: "pay_1", task_id: "tsk_1", status: "funded", version: 3, amount_minor: 12000, currency: "usd", fee_minor: 0, payment_method: "card", payer_id: "per_me", payee_id: "per_sam", payee_agent_id: "agt_a", prospective_payee_id: null, funded_at: 1, failure_code: null, release_approved_by: null, release_approved_at: null, release_confirmed_by: null, release_confirmed_at: null, transferred_at: null, payout_status: null, refund_status: null, dispute_status: null, review_reason: null, created_at: 1, updated_at: 1 };
+
+  it("makes them cards, not unread lines, one a task and kind, unread and not done only", () => {
+    const page = { items: [item(1), item(2, { kind: "payment_release" }), item(3, { kind: "payment_failed", read: true }), item(4, { done: true }), item(5, { task_id: null }), { ...item(1), id: "dup" }, item(6, { kind: "review_request" })] as never, incomplete: false };
+    expect(paymentNoticesOf(page).map((i) => i.id)).toEqual(["ntf_1", "ntf_2"]);
+    expect(updatesOf(page).items.map((i) => i.id)).toEqual(["ntf_6"]);
+  });
+
+  it("reads each card's record and, when no read had it, its task; a failed read leaves a plainer card", async () => {
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/notifications": ok({ items: [item(1, { kind: "payment_release" }), item(2)], incomplete: false }),
+      "/api/v1/workspaces/ws_1/tasks/tsk_1/payment": ok(record),
+      "/api/v1/workspaces/ws_1/tasks/tsk_1": ok({ task: task("tsk_1", { title: "Add a status filter", assignee: "agt_a", status: "completed" }) }),
+      "/api/v1/workspaces/ws_1/tasks/tsk_2": fail(500),
+      "/api/v1/workspaces": ok({ workspaces: [] }),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.payments?.map((card) => [card.item.kind, card.title, card.amount, card.assignee, card.payee])).toEqual([
+      ["payment_release", "Add a status filter", 12000, "agt_a", "per_sam"],
+      ["payment_fund", null, null, null, null],
+    ]);
+    expect(asked.filter((path) => path.includes("/mark") || path.includes("/checkout") || path.includes("/release"))).toEqual([]);
+  });
+
+  it("reads nothing more when there are no payment notices, and at most MAX_PAYMENT_READS cards' worth when there are many", async () => {
+    const none = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/notifications": ok({ items: [], incomplete: false }), "/api/v1/workspaces": ok({ workspaces: [] }) });
+    await loadAttention(none.query, "per_me");
+    expect(none.asked.some((path) => path.includes("/tasks/"))).toBe(false);
+    const many = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/notifications": ok({ items: [1, 2, 3, 4, 5, 6].map((n) => item(n)), incomplete: false }), "/api/v1/workspaces": ok({ workspaces: [] }) });
+    const result = await loadAttention(many.query, "per_me");
+    expect(result.payments).toHaveLength(6);
+    expect(many.asked.filter((path) => path.endsWith("/payment"))).toHaveLength(MAX_PAYMENT_READS);
+  });
+
+  it("words each card as the demo does, and plainer without an amount or a name", () => {
+    expect(paymentCardText("payment_fund", { amount: 12000, assignee: "Coding Agent", payee: "Sam" })).toBe("Coding Agent can't accept it until you pay $120.00 on Stripe's page.");
+    expect(paymentCardText("payment_fund", { amount: null, assignee: null, payee: null })).toBe("It can't be accepted until you fund it on Stripe's page.");
+    expect(paymentCardText("payment_release", { amount: 12000, assignee: null, payee: "Sam Rivera" })).toBe("Release $120.00 to Sam Rivera when you're happy.");
+    expect(paymentCardText("payment_release", { amount: null, assignee: null, payee: "Sam Rivera" })).toBe("Release the payment when you're happy.");
+    expect(paymentCardText("payment_failed", { amount: 12000, assignee: null, payee: null })).toBe("Nothing was paid. Fund it again or remove the budget.");
   });
 });
 

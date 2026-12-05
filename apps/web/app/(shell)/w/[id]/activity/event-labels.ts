@@ -60,6 +60,10 @@ export const EVENT_LABELS = {
   "payment.dispute_closed": "recorded that a dispute on a task's payment closed",
   // Slice P8b: an operator closed a payment held in review, recording how its payer got the money back.
   "payment.closed": "closed a task's payment held in operator review",
+  // Slice P9b: Podster noting, for the payer's Today, that a budgeted task was offered and can be funded, and that a funded
+  // task's work was approved and its payment can be released. IDs only; neither moves money.
+  "payment.fund_due": "noted a task's budget is ready to fund",
+  "payment.release_due": "noted a task's approved work is ready for its payment's release",
 
   // Files.
   "object.upload_created": "started uploading a file",

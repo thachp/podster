@@ -2,7 +2,8 @@ import type { GatewayResult } from "@/lib/gateway/result";
 import { loadTasks } from "../w/[id]/tasks/load-tasks";
 import type { Task } from "../w/[id]/tasks/task-model";
 import type { NotificationPage } from "../notifications/notifications-model";
-import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, mergedAtOf, movingOf, updatesOf, UPDATES_PATH, type RoomTask, type Updates } from "./today-model";
+import { isRecord } from "../w/[id]/tasks/payment-model";
+import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, movingOf, paymentNoticesOf, updatesOf, UPDATES_PATH, type PaymentCard, type RoomTask, type Updates } from "./today-model";
 import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
 
 type Query = <T>(path: string) => Promise<GatewayResult<T>>;
@@ -26,6 +27,10 @@ type Query = <T>(path: string) => Promise<GatewayResult<T>>;
  * then 1 release-status read for each of at most `MAX_LIVE_CHECKS` of those tasks, to say which are approved and not live
  * yet: at most 16. Scoped to a room, it adds that room's read, which the shell's Sidebar shares, and 1 page of its newest
  * tasks, for its flagged tasks and what's moving there: 2. At most 64 a render at these limits.
+ *
+ * A paid task's notices (issue 846, slice P9b) come on the notifications read Today already makes. Only when there are some,
+ * each of at most `MAX_PAYMENT_READS` adds 1 read of its payment record, for the amount and who's paid, and 1 of its task
+ * when no read above had it, for its title and assignee: at most 6, so at most 70 a render at these limits.
  */
 export const MAX_ROOMS = 20;
 
@@ -75,6 +80,8 @@ export type Attention = {
   roomTasksRead: boolean | null;
   /** Rooms whose release configuration said Ship is off (issue 891), so their approval cards offer Decline only (ruling 40). */
   shipOff?: string[];
+  /** A paid task's decisions for its payer (issue 846, slice P9b), from the unread notifications read. Empty when it failed. */
+  payments?: PaymentCard[];
 };
 
 /**
@@ -167,6 +174,7 @@ export async function loadAttention(query: Query, me: string, { room = null, man
   if (room) keep(room, await roomPage);
   const approvals = roomsResult.ok ? await loadApprovals(query, roomsResult.data.workspaces, roomNames) : ({ state: "failed" } as const);
   const shipOn = new Map<string, boolean>();
+  const payments = updatesResult.ok ? await loadPayments(query, paymentNoticesOf(updatesResult.data), seen, roomNames, taskTitles) : [];
   const live = approvals.state === "read" ? await loadLive(query, { roles: roomRoles, archived, approvals, roomNames, taskTitles, first: room, shipOn }) : ({ state: "skipped" } as const);
   const shipOff = approvals.state === "read" ? await shipOffRooms(query, approvals, shipOn) : [];
 
@@ -187,7 +195,36 @@ export async function loadAttention(query: Query, me: string, { room = null, man
     live,
     roomTasksRead,
     shipOff,
+    payments,
   };
+}
+
+/**
+ * Each paid task notice's card: its record's amount and who's paid, and its task's title and assignee, for at most
+ * `MAX_PAYMENT_READS` of them. A read that fails leaves the card's sentence plainer, never a guess, and the card still opens
+ * the task, where the room decides what shows.
+ */
+async function loadPayments(query: Query, notices: ReturnType<typeof paymentNoticesOf>, seen: RoomTask[], roomNames: Record<string, string>, taskTitles: Record<string, string>): Promise<PaymentCard[]> {
+  return Promise.all(
+    notices.map(async (item, index): Promise<PaymentCard> => {
+      const task = item.task_id!;
+      const base = `/api/v1/workspaces/${encodeURIComponent(item.workspace_id)}/tasks/${encodeURIComponent(task)}`;
+      const card: PaymentCard = { item: item as PaymentCard["item"], workspaceName: roomNames[item.workspace_id] ?? "A workroom", title: taskTitles[task] ?? null, amount: null, assignee: null, payee: null };
+      const known = seen.find((held) => held.workspace === item.workspace_id && held.task.id === task)?.task;
+      if (known) card.assignee = known.assignee;
+      if (index >= MAX_PAYMENT_READS) return card;
+      const [record, detail] = await Promise.all([query<unknown>(`${base}/payment`).catch(() => null), known ? Promise.resolve(null) : query<{ task: Task }>(base).catch(() => null)]);
+      if (record?.ok && isRecord(record.data)) {
+        card.amount = record.data.amount_minor;
+        card.payee = record.data.payee_id ?? record.data.prospective_payee_id;
+      }
+      if (detail?.ok && detail.data?.task) {
+        card.title = detail.data.task.title;
+        card.assignee = detail.data.task.assignee;
+      }
+      return card;
+    }),
+  );
 }
 
 /**

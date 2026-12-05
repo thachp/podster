@@ -97,7 +97,9 @@ mod objects;
 mod outputs;
 mod payment_agents;
 mod payment_close;
+mod payment_notices;
 mod payment_operator;
+mod payment_reads;
 mod payment_refunds;
 mod payment_release;
 mod payments;
@@ -787,6 +789,8 @@ fn handle_task_command_with(
     // What a cancel, a material change after acceptance, or the payee giving the task back does to its payment (issue 846,
     // slice P7): a refund before acceptance, operator review after it, in this transaction.
     payment_refunds::after_task_change(sql, &task, &decision.task, verb, &caller.id, now)?;
+    // A budgeted task newly offered, or funded work just approved, asks its payer to act (slice P9b).
+    payment_notices::after_task_change(sql, &task, &decision.task, now)?;
     if let (TaskAction::Assign, Some(assignee)) = (action, &decision.task.assignee) {
         specialists::record_choice(sql, task_id, assignee, chosen.as_deref(), &caller.id, now)?;
     }
@@ -4117,7 +4121,15 @@ impl Workspace {
                     continue;
                 }
             }
-            let body = json!({ "event_id": event_id, "event_seq": row["seq"], "workspace_id": workspace_id, "type": row["type"], "actor_id": row["actor_id"], "task_id": row["task_id"], "created_at": row["created_at"], "notice": row["notice"], "subject_id": row["subject_id"] });
+            // A payment event to the payer it names is their notification (issue 846, slice P9b), with no table of its own.
+            let notice = match &row["notice"] {
+                Value::Null => {
+                    payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
+                        .map_or(Value::Null, Value::from)
+                }
+                kept => kept.clone(),
+            };
+            let body = json!({ "event_id": event_id, "event_seq": row["seq"], "workspace_id": workspace_id, "type": row["type"], "actor_id": row["actor_id"], "task_id": row["task_id"], "created_at": row["created_at"], "notice": notice, "subject_id": row["subject_id"] });
             #[cfg(feature = "failpoints")]
             let _shortened = crate::test_clock::shorten_calls(&sql, &recipient);
             if send_to_inbox(&self.env, &recipient, &body).await {
@@ -5155,7 +5167,18 @@ impl Workspace {
             let body: Value = serde_json::from_str(&req.text().await?)
                 .map_err(|_| ApiError::invalid_argument())?;
             let who = resolve_caller(&sql, &identity)?;
-            return notices::check(&sql, &who, &body);
+            // Whether new money may go in here now, which a payer's "fund it" notification needs (issue 846, slice P9b).
+            // None while the key isn't a test key, when no payment notification shows at all.
+            let payments = crate::stripe::key_is_test(&self.env)
+                .then(|| crate::stripe::paid_tasks_on(&self.env));
+            return notices::check(&sql, &who, &body, payments);
+        }
+        // A payee's paid work from this room, rechecked as they read it (issue 846, slice P9b). The payee may hold no
+        // place here, so the room answers from its records by the verified person, never from a role.
+        if path == payment_reads::INTERNAL_PAID_WORK_CHECK && method == Method::Post {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            return payment_reads::paid_work_check(&sql, &identity, &body);
         }
         if path == crate::INTERNAL_DOWNLOAD {
             let body: Value = serde_json::from_str(&req.text().await?)
@@ -5204,7 +5227,8 @@ impl Workspace {
                 return match rest {
                     // What the agent itself reads, its tasks' cycles included while cycles are on.
                     [] => queries::list_tasks(&sql, &view.caller, &url)
-                        .and_then(|read| cycles::with_tasks(&sql, &view.caller, read)),
+                        .and_then(|read| cycles::with_tasks(&sql, &view.caller, read))
+                        .and_then(|read| payment_reads::with_tasks(&sql, read)),
                     [task] => queries::get_task(&sql, &view, task, true)
                         .and_then(|read| {
                             changes::without_change_when_off(
@@ -5379,7 +5403,9 @@ impl Workspace {
                     provisioning::enabled(&self.env, &sql)?,
                 ),
                 ["tasks"] => queries::list_tasks(&sql, &who.caller, &url)
-                    .and_then(|read| cycles::with_tasks(&sql, &who.caller, read)),
+                    .and_then(|read| cycles::with_tasks(&sql, &who.caller, read))
+                    // Each task's `paid` and `funded`, as get_task has them (issue 846, slice P9b), for the Board's tag.
+                    .and_then(|read| payment_reads::with_tasks(&sql, read)),
                 ["tasks", id] => queries::get_task(&sql, &who, id, false)
                     .and_then(|read| {
                         changes::without_change_when_off(
@@ -5394,6 +5420,10 @@ impl Workspace {
                     .and_then(|read| payments::with_task(&sql, read)),
                 // A task's payment record (issue 846, slice P5): people only, the whole record for its people.
                 ["tasks", id, "payment"] => self.payment_read(&sql, &who, id),
+                // Whether new money may go in and the payee is ready, for the panel's up-front states (slice P9b).
+                ["tasks", id, "payment", "readiness"] => {
+                    self.payment_readiness(&sql, &who, id).await
+                }
                 // What an agent here advertises, what the room grants it and which of its tasks run as which (issue
                 // 749, slice 3): the room's owner and human admins only.
                 ["members", agent, "specialists"] => {

@@ -94,6 +94,15 @@ describe("the board", () => {
     expect(building.getByText("tsk_n")).toHaveAttribute("title", "tsk_n");
   });
 
+  it("tags a paid card Funded or Paid · not funded from the list's two flags, and an unpaid one not at all (issue 846, P9b)", () => {
+    show([task("tsk_f", "offered", { payment: { paid: true, funded: true } }), task("tsk_u", "accepted", { payment: { paid: true, funded: false } }), task("tsk_0", "offered", { payment: { paid: false, funded: false } }), task("tsk_pub", "offered")]);
+    const building = within(column(/^Being built/));
+    expect(building.getByText("Funded")).toHaveAttribute("title", "Paid task");
+    expect(building.getByText("Paid · not funded")).toBeInTheDocument();
+    expect(building.getAllByTitle("Paid task")).toHaveLength(2);
+    expect(document.body.textContent).not.toMatch(/\$\d/);
+  });
+
   it("shows the board key on the list too (issue 793)", async () => {
     const user = userEvent.setup();
     show([task("tsk_k", "open", { key: "CE-7" })]);

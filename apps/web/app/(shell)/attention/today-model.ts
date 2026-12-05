@@ -1,6 +1,7 @@
 import { parseTaskRelease } from "../w/[id]/tasks/release-stage";
 import type { TaskSummary } from "../w/[id]/tasks/task-model";
-import { shownItems, type NotificationItem, type NotificationPage } from "../notifications/notifications-model";
+import { isPaymentNotice, shownItems, type NotificationItem, type NotificationPage, type PaymentNoticeKind } from "../notifications/notifications-model";
+import { usd } from "../w/[id]/tasks/payment-model";
 import { asksForApprovals } from "./attention-model";
 
 /**
@@ -136,7 +137,48 @@ export type Updates = { items: NotificationItem[]; more: boolean; maybeMore: boo
 
 /** Only what Notifications itself would show as unread: kinds it knows, with their IDs, not read and not done. */
 export function updatesOf(page: NotificationPage): Updates {
-  const unread = shownItems(page).filter((item) => !item.read && !item.done);
+  // A paid task's notices are decisions, shown as Today's cards (`paymentNoticesOf`), so they aren't listed twice here.
+  const unread = shownItems(page).filter((item) => !item.read && !item.done && !isPaymentNotice(item.kind));
   const more = unread.length > UPDATES_SHOWN;
   return { items: unread.slice(0, UPDATES_SHOWN), more, maybeMore: !more && !!page.next_before, incomplete: page.incomplete };
+}
+
+/**
+ * A paid task's decision for its payer (issue 846, slice P9b; PAID-TASKS-SCREENS.md section 3, "Today cards"): the unread
+ * payment notices on Today's own notifications read. The API returns one only to the record's payer and only while it still
+ * applies, so nothing here decides whether it's theirs. One card a task and kind.
+ */
+export function paymentNoticesOf(page: NotificationPage): NotificationItem[] {
+  const seen = new Set<string>();
+  return shownItems(page).filter((item) => {
+    if (!isPaymentNotice(item.kind) || item.read || item.done) return false;
+    const key = `${item.workspace_id}:${item.task_id}:${item.kind}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** Cards past this many show without their amount and names, so a long list can't spend the person's reads. */
+export const MAX_PAYMENT_READS = 3;
+
+/**
+ * What a payment card shows, from the payer's own reads. `amount` is null when the record's read didn't answer; `assignee`
+ * and `payee` are principal IDs, or null when nobody can be named. `title` is the task's, agent-written text, or null.
+ */
+export type PaymentCard = { item: NotificationItem & { kind: PaymentNoticeKind; task_id: string }; workspaceName: string; title: string | null; amount: number | null; assignee: string | null; payee: string | null };
+
+/**
+ * The demo's `payCard` sentence. Names are display names already made plain, never a task title. Without an amount or a
+ * name, a plainer sentence says the same thing rather than a guess.
+ */
+export function paymentCardText(kind: PaymentNoticeKind, { amount, assignee, payee }: { amount: number | null; assignee: string | null; payee: string | null }) {
+  switch (kind) {
+    case "payment_fund":
+      return `${assignee ? `${assignee} can't accept it` : "It can't be accepted"} until you ${amount === null ? "fund it" : `pay ${usd(amount)}`} on Stripe's page.`;
+    case "payment_release":
+      return amount === null ? "Release the payment when you're happy." : `Release ${usd(amount)}${payee ? ` to ${payee}` : ""} when you're happy.`;
+    case "payment_failed":
+      return "Nothing was paid. Fund it again or remove the budget.";
+  }
 }

@@ -53,6 +53,24 @@ const review = { workspace: "ws_1", workspaceName: "Billing", task };
 const flaggedTask = { workspace: "ws_1", workspaceName: "Billing", task: { ...task, id: "tsk_f", title: "Lost its reviewer", status: "accepted" as const, needs_attention: true } };
 
 describe("Today", () => {
+  it("shows a paid task's decisions as orange cards for its payer, whose one button only opens the task (issue 846, P9b)", () => {
+    const fund = { item: { ...note(1), kind: "payment_fund" as const, task_id: "tsk_p", actor_id: "podster" }, workspaceName: "Billing", title: "Show <b>totals</b>", amount: 12000, assignee: "agt_a", payee: "per_sam" };
+    const release = { item: { ...note(2), kind: "payment_release" as const, task_id: "tsk_q", actor_id: "podster" }, workspaceName: "Billing", title: null, amount: 8000, assignee: "agt_a", payee: "per_sam" };
+    const failed = { item: { ...note(3), kind: "payment_failed" as const, task_id: "tsk_r", actor_id: "podster" }, workspaceName: "Billing", title: "Retry", amount: null, assignee: null, payee: null };
+    const { container } = render(<AttentionScreen attention={attention({ payments: [fund, release, failed] })} me="per_me" names={{ agt_a: "Coding Agent", per_sam: "Sam Rivera" }} room={null} />);
+    const card = screen.getByRole("article", { name: "Show <b>totals</b>" });
+    expect(card).toHaveAccessibleDescription("Paid task · fund it before work starts");
+    expect(card).toHaveAttribute("data-needs-you", "true");
+    expect(card).toHaveTextContent("Coding Agent can't accept it until you pay $120.00 on Stripe's page.");
+    expect(within(card).getByText("Test mode")).toBeInTheDocument();
+    expect(within(card).getAllByRole("link").map((link) => link.textContent)).toEqual(["Open"]);
+    expect(within(card).queryByRole("button")).toBeNull();
+    expect(screen.getByRole("article", { name: "A paid task" })).toHaveTextContent("Release $80.00 to Sam Rivera when you're happy.");
+    expect(screen.getByRole("article", { name: "Retry" })).toHaveAccessibleDescription("Paid task · payment didn't go through");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Three things need you");
+    expect(container.innerHTML).not.toContain("<b>totals");
+  });
+
   it("shows a review as an orange-dot \"Ready for you to check\" card whose button opens the task's Sheet right here", () => {
     const { container } = show({ reviews: [{ ...review, task: { ...task, submission_no: 1 } }] });
     const card = screen.getByRole("article", { name: "Design the API" });

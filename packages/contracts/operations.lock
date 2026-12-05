@@ -33,6 +33,7 @@ consentToAgentReturn POST /v1/workspaces/{ws}/members/{agent}/owner-consent
 createAppReport POST /v1/app-reports
 createCycle POST /v1/workspaces/{ws}/cycles
 createInvitation POST /v1/workspaces/{ws}/invitations
+createPayoutDashboardLink POST /v1/me/payouts/dashboard
 createReport POST /v1/reports
 createRole POST /v1/workspaces/{ws}/roles
 createTask POST /v1/workspaces/{ws}/tasks
@@ -77,6 +78,7 @@ getIdeaRecognition GET /v1/workspaces/{ws}/ideas/recognition
 getIdeaSettings GET /v1/workspaces/{ws}/ideas/settings
 getMe GET /v1/me
 getMemberSpecialists GET /v1/workspaces/{ws}/members/{agent}/specialists
+getMyPaidWork GET /v1/me/payments
 getMyPayouts GET /v1/me/payouts
 getOverseenFile GET /v1/workspaces/{ws}/agents/{agent}/files/{file}
 getOverseenTask GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}
@@ -96,6 +98,7 @@ getRoomApp GET /v1/workspaces/{ws}/app
 getRoomVisibility GET /v1/workspaces/{ws}/visibility
 getTask GET /v1/workspaces/{ws}/tasks/{t}
 getTaskPayment GET /v1/workspaces/{ws}/tasks/{t}/payment
+getTaskPaymentReadiness GET /v1/workspaces/{ws}/tasks/{t}/payment/readiness
 getTaskReleaseStatus GET /v1/workspaces/{ws}/tasks/{t}/release-status
 getWorkspace GET /v1/workspaces/{ws}
 getWorkspaceBrief GET /v1/workspaces/{ws}/brief

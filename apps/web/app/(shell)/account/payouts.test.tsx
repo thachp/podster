@@ -9,17 +9,29 @@ type Call = { url: string; method: string; key: string | null };
 let calls: Call[];
 let standing: () => Response;
 let onboarding: () => Response;
+let dashboard: () => Response;
+let paidWork: () => Response;
+/** Reads and commands outside the standing and its two links: Paid work and the names it shows. */
+let others: Call[];
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const refused = (status: number, code: string) => json(status, { error: { code, message: code } });
 
 beforeEach(() => {
   calls = [];
+  others = [];
   setUrl("/account");
+  dashboard = () => json(200, { url: "https://connect.stripe.com/express/Ln1Fake" });
+  paidWork = () => json(200, { payments: [], incomplete: false });
   standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "none" });
   onboarding = () => json(200, { url: "https://connect.stripe.com/setup/e/acct_x/secret", expires_at: 9 });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
-    calls.push({ url, method, key: new Headers(init?.headers).get("idempotency-key") });
+    const call = { url, method, key: new Headers(init?.headers).get("idempotency-key") };
+    if (url === "/api/v1/me/payments") return (others.push(call), paidWork());
+    if (url === "/api/orgs") return (others.push(call), json(200, { organizations: [{ id: "org_a", name: "Acme", personal: 0 }] }));
+    if (url.startsWith("/api/orgs/")) return (others.push(call), json(200, { members: [{ person_id: "per_elena", name: "Elena Lopez" }] }));
+    calls.push(call);
+    if (url === "/api/v1/me/payouts/dashboard") return dashboard();
     return method === "GET" ? standing() : onboarding();
   });
 });
@@ -151,8 +163,8 @@ describe("Account's payouts", () => {
     standing = () => json(200, { payouts_approved: true, paid_tasks_payer: true, readiness: "ready" });
     const { unmount } = render(<PaidTasksAccount />);
     expect(await payouts()).toHaveTextContent(PAYOUT_TEXT.ready);
-    // The Express Dashboard link isn't built (question 6), so nothing offers it.
-    expect(within(await payouts()).queryByRole("button")).toBeNull();
+    // A ready payee gets a fresh Express Dashboard link (slice P9b, question 6), and nothing else.
+    expect(within(await payouts()).getAllByRole("button").map((b) => b.textContent)).toEqual(["Your payouts on Stripe ↗"]);
     expect(screen.getByRole("region", { name: "Paid tasks" })).toHaveTextContent(PAYOUT_TEXT.payer);
     unmount();
     standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "restricted" });
@@ -163,12 +175,109 @@ describe("Account's payouts", () => {
     expect(within(panel).getByRole("button", { name: "Update on Stripe ↗" })).toHaveAttribute("data-kind", "need");
   });
 
-  it("shows nothing where payment routes don't answer, and no Paid work list until its read exists", async () => {
+  it("shows nothing where payment routes don't answer, Paid work included", async () => {
     standing = () => refused(404, "payments_off");
     const { container } = render(<PaidTasksAccount />);
     await waitFor(() => expect(calls).toHaveLength(1));
     await waitFor(() => expect(container).toBeEmptyDOMElement());
     expect(screen.queryByText("Paid work")).toBeNull();
+    expect(others).toEqual([]);
+  });
+
+  it("opens a ready payee's Express Dashboard in a new tab, by the address the API answered, and never shows it (P9b)", async () => {
+    const tab = { opener: {} as unknown, closed: false, location: { replace: vi.fn() }, close: vi.fn() };
+    vi.stubGlobal("open", vi.fn(() => tab));
+    standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "ready" });
+    render(<PaidTasksAccount />);
+    await userEvent.click(within(await payouts()).getByRole("button", { name: "Your payouts on Stripe ↗" }));
+    await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("https://connect.stripe.com/express/Ln1Fake"));
+    expect(tab.opener).toBeNull();
+    const command = calls.find((call) => call.method === "POST");
+    expect(command).toMatchObject({ url: "/api/v1/me/payouts/dashboard" });
+    expect(command?.key).toBeTruthy();
+    expect(document.body.innerHTML).not.toContain("Ln1Fake");
+  });
+
+  it("never follows a dashboard address that isn't Stripe's Express Dashboard, onboarding's included", async () => {
+    const tab = { opener: {}, closed: false, location: { replace: vi.fn() }, close: vi.fn() };
+    vi.stubGlobal("open", vi.fn(() => tab));
+    standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "ready" });
+    dashboard = () => json(200, { url: "https://connect.stripe.com/setup/e/acct_x/secret" });
+    render(<PaidTasksAccount />);
+    await userEvent.click(within(await payouts()).getByRole("button", { name: "Your payouts on Stripe ↗" }));
+    await waitFor(() => expect(tab.close).toHaveBeenCalled());
+    expect(tab.location.replace).not.toHaveBeenCalled();
+    expect(await screen.findByText("Couldn't open Stripe's page. Nothing was paid.")).toBeInTheDocument();
+  });
+
+  it("on a dashboard 502 says Stripe couldn't be reached, and Try again keeps the key; on payee_not_ready reads the standing again", async () => {
+    vi.stubGlobal("open", vi.fn(() => null));
+    standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "ready" });
+    dashboard = () => refused(502, "provider_unavailable");
+    const { unmount } = render(<PaidTasksAccount />);
+    await userEvent.click(within(await payouts()).getByRole("button", { name: "Your payouts on Stripe ↗" }));
+    expect(await screen.findByText(/Couldn't reach Stripe just now. Nothing changed./)).toBeInTheDocument();
+    await userEvent.click(within(await payouts()).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(calls.filter((call) => call.method === "POST")).toHaveLength(2));
+    const [first, second] = calls.filter((call) => call.method === "POST");
+    expect(second.key).toBe(first.key);
+    unmount();
+    calls = [];
+    dashboard = () => refused(409, "payee_not_ready");
+    render(<PaidTasksAccount />);
+    await userEvent.click(within(await payouts()).getByRole("button", { name: "Your payouts on Stripe ↗" }));
+    expect(await screen.findByText(PAYOUT_TEXT.dashboardNotReady)).toBeInTheDocument();
+    await waitFor(() => expect(calls.filter((call) => call.method === "GET")).toHaveLength(2));
+  });
+
+  it("keeps the dashboard link while paid tasks are off, only for a ready payee", async () => {
+    vi.stubGlobal("open", vi.fn(() => null));
+    standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "ready" });
+    dashboard = () => refused(404, "payments_off");
+    render(<PaidTasksAccount />);
+    await userEvent.click(within(await payouts()).getByRole("button", { name: "Your payouts on Stripe ↗" }));
+    const panel = await payouts();
+    await waitFor(() => expect(panel).toHaveTextContent(PAYOUT_TEXT.off));
+    expect(within(panel).getByRole("button", { name: "Your payouts on Stripe ↗" })).toBeInTheDocument();
+  });
+
+  it("lists Paid work under Payouts with each row's amount and the payee's word, and names a payer from the person's own organizations (P9b)", async () => {
+    standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "ready" });
+    const row = (over: Record<string, unknown>) => ({ payment_id: "pay_1", workspace_id: "ws_1", task_id: "tsk_1", status: "funded", amount_minor: 8000, currency: "usd", payer_id: "per_elena", funded_at: 1, transferred_at: null, payout_status: null, task: { key: "CO-19", title: "Show order totals per day", status: "accepted", workspace_name: "Customer order tracker" }, ...over });
+    paidWork = () => json(200, { payments: [row({}), row({ payment_id: "pay_2", status: "transferred", amount_minor: 12000, task: { key: "CO-21", title: "Add a status filter", status: "completed", workspace_name: "Customer order tracker" } }), row({ payment_id: "pay_3", payer_id: null, task: null })], incomplete: true });
+    render(<PaidTasksAccount />);
+    const panel = await screen.findByRole("region", { name: "Paid work" });
+    await waitFor(() => expect(panel).toHaveTextContent("Customer order tracker · Elena Lopez pays"));
+    const rows = within(panel).getAllByRole("listitem");
+    expect(rows[0]).toHaveTextContent("#CO-19 Show order totals per day");
+    expect(rows[0]).toHaveTextContent("$80.00");
+    expect(rows[0]).toHaveTextContent("Funded · in progress");
+    expect(rows[1]).toHaveTextContent("Transferred");
+    expect(rows[2]).toHaveTextContent("A task in a workroom you're not in");
+    expect(rows[2]).toHaveTextContent("Funded");
+    expect(rows[2]).not.toHaveTextContent("pays");
+    expect(panel).toHaveTextContent("Some workrooms didn't answer");
+    expect(panel).toHaveTextContent("Transferred means it reached your Stripe account. Paid out means it reached your bank. Your agents never see amounts.");
+  });
+
+  it("says None yet to an invited payee with no paid work, and shows no Paid work to someone not invited or when its read fails", async () => {
+    standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "none" });
+    const { unmount } = render(<PaidTasksAccount />);
+    expect(await screen.findByRole("region", { name: "Paid work" })).toHaveTextContent("None yet.");
+    expect(others.some((call) => call.url === "/api/orgs")).toBe(false);
+    unmount();
+    standing = () => json(200, { payouts_approved: false, paid_tasks_payer: false, readiness: "none" });
+    const second = render(<PaidTasksAccount />);
+    await payouts();
+    await waitFor(() => expect(others.filter((call) => call.url === "/api/v1/me/payments")).toHaveLength(2));
+    expect(screen.queryByRole("region", { name: "Paid work" })).toBeNull();
+    second.unmount();
+    standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "none" });
+    paidWork = () => refused(500, "internal_error");
+    render(<PaidTasksAccount />);
+    await payouts();
+    await waitFor(() => expect(others.filter((call) => call.url === "/api/v1/me/payments")).toHaveLength(3));
+    expect(screen.queryByRole("region", { name: "Paid work" })).toBeNull();
   });
 
   it("has no axe violations", async () => {

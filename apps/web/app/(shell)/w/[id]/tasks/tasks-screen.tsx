@@ -160,7 +160,8 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
     [generation],
   );
   const openedNow = opened.generation === generation ? opened.tasks : {};
-  const current = (list: TaskSummary[]) => list.map((task) => (openedNow[task.id] && openedNow[task.id].version > task.version ? openedNow[task.id] : task));
+  // A single task's read carries `payment` beside the task, not on it, so a newer opened version keeps the list's flags.
+  const current = (list: TaskSummary[]) => list.map((task) => (openedNow[task.id] && openedNow[task.id].version > task.version ? { ...openedNow[task.id], payment: openedNow[task.id].payment ?? task.payment } : task));
 
   // A created task goes on top until a read of the first page has it, which then puts it wherever it belongs.
   const createdNow = made.generation === generation ? made.tasks.filter((task) => !firstPage.some((row) => row.id === task.id)) : [];

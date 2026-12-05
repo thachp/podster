@@ -14,6 +14,7 @@ import {
   explainPaymentRefusal,
   INVITE_ONLY_PAYER,
   inRange,
+  isReadiness,
   isRecord,
   parseBudget,
   PAY_STEPS,
@@ -33,7 +34,9 @@ import {
   type PanelNames,
   type PayoutStanding,
   type TaskPayment,
+  type TaskPaymentReadiness,
   type TaskPaymentSummary,
+  upfrontOf,
 } from "./payment-model";
 import { kindOf, nameOf, type HistoryEvent, type Names, type Task } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
@@ -93,6 +96,11 @@ export type PaymentState = {
   standing: PayoutStanding | null;
   /** The standing's read answered `payments_off`: no payment route works on this deployment. */
   standingOff: boolean;
+  /**
+   * The readiness read (slice P9b), for those who'd get the whole record or could add a budget: whether paid tasks are on
+   * here and whether the payee is ready. Null until it answers, or when it didn't: the panel then learns from refusals.
+   */
+  readiness: TaskPaymentReadiness | null;
   loaded: boolean;
   reload: () => void;
   setRecord: (record: TaskPayment | null) => void;
@@ -110,6 +118,7 @@ export function useTaskPayment(workspace: string, task: Task, summary: TaskPayme
   const [record, setRecord] = useState<TaskPayment | null>(null);
   const [standing, setStanding] = useState<PayoutStanding | null>(null);
   const [standingOff, setStandingOff] = useState(false);
+  const [readiness, setReadiness] = useState<TaskPaymentReadiness | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [tick, setTick] = useState(0);
   const lastRead = useRef(0);
@@ -126,15 +135,24 @@ export function useTaskPayment(workspace: string, task: Task, summary: TaskPayme
     }
     const controller = new AbortController();
     lastRead.current = Date.now();
+    // Asked only of someone the panel shows to: whoever gets the whole record, or could add a budget. A member who gets the
+    // two flags never asks, and would be refused.
+    const readReadiness = async () => {
+      const read = await clientQuery<unknown>(`${path}/readiness`, { signal: controller.signal });
+      if (!controller.signal.aborted) setReadiness(read.ok && isReadiness(read.data) ? read.data : null);
+    };
     void (async () => {
       try {
         if (paid) {
           const read = await clientQuery<unknown>(path, { signal: controller.signal });
           if (controller.signal.aborted) return;
-          setRecord(read.ok && isRecord(read.data) ? read.data : null);
+          const whole = read.ok && isRecord(read.data);
+          setRecord(whole ? (read.data as TaskPayment) : null);
+          if (whole) await readReadiness();
+          else setReadiness(null);
         } else {
           setRecord(null);
-          const read = await clientQuery<PayoutStanding>("/api/v1/me/payouts", { signal: controller.signal });
+          const [read] = await Promise.all([clientQuery<PayoutStanding>("/api/v1/me/payouts", { signal: controller.signal }), readReadiness()]);
           if (controller.signal.aborted) return;
           setStanding(read.ok ? read.data : null);
           setStandingOff(!read.ok && read.code === "payments_off");
@@ -158,7 +176,7 @@ export function useTaskPayment(workspace: string, task: Task, summary: TaskPayme
   }, [paid]);
 
   const reload = useCallback(() => setTick((n) => n + 1), []);
-  return { summary, record, standing, standingOff, loaded, reload, setRecord };
+  return { summary, record, standing, standingOff, readiness, loaded, reload, setRecord };
 }
 
 /** The Payment property: amount and state for those who read the record, "Paid · funded" for anyone else who reads the task. */
@@ -267,6 +285,8 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
   useEffect(() => setLearned(null), [version]);
 
   if (!summary) return null;
+  // What a refusal taught wins; until one does, what the readiness read said up front (slice P9b).
+  const known: Learned = learned ?? upfrontOf(payment.readiness);
   const isPayer = record !== null && record.payer_id === me;
   const manager = role === "owner" || role === "admin";
   const n = panelNames(record, task, history, me, names);
@@ -400,7 +420,7 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
     if (summary.paid) return null;
     if (!mayBudget(task, me, role, archived) || !payment.loaded) return null;
     if (ask === "budget") return budgetForm();
-    const off = payment.standingOff || learned === "off";
+    const off = payment.standingOff || known === "off";
     // A standing that didn't read says nothing about this person, so nothing is shown rather than a guess.
     if (!off && payment.standing === null) return null;
     return (
@@ -421,7 +441,7 @@ export function TaskPaymentPanel({ api, payment, me, names, role, archived }: { 
   if (!isPayer && !manager) return null;
   if (isPayer && ask === "budget") return budgetForm();
   const fundedOn = record.funded_at !== null ? dayOf(record.funded_at) : null;
-  const view = isPayer ? payerView(record, task.status, n, ask, learned, fundedOn) : readOnlyView(record, task.status, n, fundedOn);
+  const view = isPayer ? payerView(record, task.status, n, ask, known, fundedOn) : readOnlyView(record, task.status, n, fundedOn, known === "off" ? "off" : null);
 
   return (
     <Box>

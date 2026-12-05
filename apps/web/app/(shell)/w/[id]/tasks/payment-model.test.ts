@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { explainPaymentRefusal, inRange, isRecord, parseBudget, payerView, payLabel, readOnlyView, reviewSentence, stepsAt, summaryLabel, usd, type PanelNames, type TaskPayment } from "./payment-model";
+import { DASHBOARD_URL, explainPaymentRefusal, inRange, isReadiness, isRecord, upfrontOf, parseBudget, payerView, payLabel, readOnlyView, reviewSentence, stepsAt, summaryLabel, usd, type PanelNames, type TaskPayment } from "./payment-model";
 
 const record = (over: Partial<TaskPayment> = {}): TaskPayment => ({
   id: `pay_${"a".repeat(32)}`,
@@ -198,5 +198,29 @@ describe("refusals", () => {
     expect(explainPaymentRefusal("paid_tasks_limit", 429, context)).toBe("This is over one of the pilot's limits, so it can't be funded right now. Nothing was paid.");
     expect(explainPaymentRefusal("payment_locked", 409, context)).toBe("This task's payment is locked to Sam Rivera while checkout is open or it's funded. Cancel it first to change it.");
     expect(explainPaymentRefusal("not_allowed", 403, context)).toContain("Only Elena Lopez");
+  });
+});
+
+describe("the readiness read (slice P9b)", () => {
+  it("teaches the panel up front what a refusal would have, and nothing when it says nothing new", () => {
+    expect(upfrontOf(null)).toBeNull();
+    expect(upfrontOf({ switched_on: false, payee_ready: null })).toBe("off");
+    expect(upfrontOf({ switched_on: false, payee_ready: true })).toBe("off");
+    expect(upfrontOf({ switched_on: true, payee_ready: false })).toBe("payee_not_ready");
+    expect(upfrontOf({ switched_on: true, payee_ready: true })).toBeNull();
+    expect(upfrontOf({ switched_on: true, payee_ready: null })).toBeNull();
+  });
+
+  it("takes only the contract's shape", () => {
+    expect(isReadiness({ switched_on: true, payee_ready: null })).toBe(true);
+    expect(isReadiness({ switched_on: "yes", payee_ready: null })).toBe(false);
+    expect(isReadiness({ switched_on: true, payee_ready: "no" })).toBe(false);
+    expect(isReadiness({ paid: true, funded: false })).toBe(false);
+  });
+
+  it("follows only Stripe's Express Dashboard for the payouts link", () => {
+    expect(DASHBOARD_URL.test("https://connect.stripe.com/express/Ln1abc")).toBe(true);
+    expect(DASHBOARD_URL.test("https://connect.stripe.com/setup/e/acct_1/x")).toBe(false);
+    expect(DASHBOARD_URL.test("https://connect.stripe.com.evil.example/express/x")).toBe(false);
   });
 });

@@ -2116,6 +2116,13 @@ pub const IDEA_NOTICES: [&str; 5] = [
     NOTICE_IDEA_REOPENED,
 ];
 
+/// The payer's paid-task kinds of a personal notification (issue 846, slice P9b; PAID-TASKS-SCREENS.md section 3's Today
+/// cards). Each is about a task. No table carries them: a payment event names its payer as its subject, and its delivery
+/// to that payer is the notification ([`crate::workspace`]'s outbox, by `podster_core::payment_notices::Notice::of_event`).
+pub const NOTICE_PAYMENT_FUND: &str = "payment_fund";
+pub const NOTICE_PAYMENT_RELEASE: &str = "payment_release";
+pub const NOTICE_PAYMENT_FAILED: &str = "payment_failed";
+
 /// [`mark_notice`] for an Ideas kind, kept in its own table (step 95). Only a person, and only a recipient the event already
 /// goes to.
 pub fn mark_idea_notice(sql: &SqlStorage, event_id: &str, recipient: &str, notice: &str) -> R<()> {

@@ -9,8 +9,11 @@
 //!   off refuses onboarding with `payments_off`; the standing read and the operators' flags keep working.
 //! - **The Account Link is the person's alone.** It goes back in the answer to the person who asked, and nowhere else.
 //!   This file writes no log line at all (`packages/contracts/check.mjs` holds it to that).
+//! - **So is an Express Dashboard login link** (slice P9b, `createPayoutDashboardLink`): a fresh one for a payee who is
+//!   ready now, handed back to them alone, never logged or kept, as onboarding's is. It keeps working while `PAID_TASKS` is
+//!   off, since it moves nothing and lets the person see their own payouts.
 use crate::error::ApiError;
-use crate::principal::payouts::{call, FLAG, FLAG_RECORDED, NUDGE, ONBOARD, STANDING};
+use crate::principal::payouts::{call, DASHBOARD, FLAG, FLAG_RECORDED, NUDGE, ONBOARD, STANDING};
 use crate::stripe::{key_is_test, paid_tasks_on, payments_off};
 use crate::Caller;
 use futures_util::future::{select, Either};
@@ -120,6 +123,46 @@ pub async fn onboard(
         env,
         &caller.id,
         ONBOARD,
+        &json!({ "person": caller.id, "link_step": step }),
+    )
+    .await
+}
+
+/// `POST /v1/me/payouts/dashboard`: a fresh Express Dashboard login link for the caller's own account, when they're ready to
+/// be paid now (slice P9b). The body is empty or `{}`.
+pub async fn dashboard(
+    env: &Env,
+    caller: &Caller,
+    body: Option<&str>,
+    key: Option<String>,
+) -> R<Response> {
+    if let Err(refusal) = authorize_person(kind(caller)) {
+        return Err(refused(refusal));
+    }
+    if !key_is_test(env) {
+        return Err(payments_off());
+    }
+    if !is_person_id(&caller.id) {
+        return Err(ApiError::not_found());
+    }
+    let body = body.unwrap_or("").trim();
+    if !body.is_empty() {
+        let parsed: Value = serde_json::from_str(body).map_err(|_| ApiError::invalid_argument())?;
+        if parsed.as_object().is_none_or(|fields| !fields.is_empty()) {
+            return Err(ApiError::invalid_argument());
+        }
+    }
+    let key = command_key(key)?;
+    // As onboarding's link: Stripe's idempotency key comes from a hash of the caller's, so a retry gets the same link.
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!("payout-dashboard\u{0}{key}").as_bytes())
+    );
+    let step = format!("dash_{}", &digest[..24]);
+    call(
+        env,
+        &caller.id,
+        DASHBOARD,
         &json!({ "person": caller.id, "link_step": step }),
     )
     .await

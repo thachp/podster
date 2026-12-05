@@ -30,11 +30,14 @@ export const PAYMENTS = {
   resumeTaskPayment: ["post", "/v1/operator/payments/{payment}/resume", "P8"],
   refundTaskPaymentAsOperator: ["post", "/v1/operator/payments/{payment}/refund", "P8"],
   closeTaskPayment: ["post", "/v1/operator/payments/{payment}/close", "P8b"],
+  getTaskPaymentReadiness: ["get", "/v1/workspaces/{ws}/tasks/{t}/payment/readiness", "P9b"],
+  getMyPaidWork: ["get", "/v1/me/payments", "P9b"],
+  createPayoutDashboardLink: ["post", "/v1/me/payouts/dashboard", "P9b"],
   receiveStripeNudge: ["post", "/v1/stripe/nudges", "P3"],
 };
 const NUDGE = "receiveStripeNudge";
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer", "getTaskPayment", "setTaskBudget", "removeTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment", "listOperatorPayments", "settleTaskPaymentTransfer", "resumeTaskPayment", "refundTaskPaymentAsOperator", "closeTaskPayment"];
+const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer", "getTaskPayment", "setTaskBudget", "removeTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "refundTaskPayment", "listOperatorPayments", "settleTaskPaymentTransfer", "resumeTaskPayment", "refundTaskPaymentAsOperator", "closeTaskPayment", "getTaskPaymentReadiness", "getMyPaidWork", "createPayoutDashboardLink"];
 /** The kill switch (section 6): these refuse while PAID_TASKS is off; reads, removals, refunds, nudges and operators' flags keep working. */
 const OFF_REFUSES = ["startPayoutOnboarding", "setTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease", "resumeTaskPayment"];
 /** New money goes in only in a private room; what already exists is never blocked by the room's visibility (ruling M1). */
@@ -44,15 +47,19 @@ const VISIBILITY = "The room's visibility never blocks it";
 /** Words a capability's name, operation or path may not hold (ruling L3). */
 export const MONEY_WORDS = /pay|charge|transfer|payee|payout|stripe|budget|checkout|refund|fund/i;
 /** Schemas no capability's operation may reach, at any depth (ruling L2). */
-export const PERSON_SCHEMAS = ["TaskPayment", "OperatorPayment", "TaskCheckout", "PayoutOnboarding", "PayoutStanding", "PaidTasksFlag", "ResumeTaskPayment", "CloseTaskPayment"];
+export const PERSON_SCHEMAS = ["TaskPayment", "OperatorPayment", "TaskCheckout", "PayoutOnboarding", "PayoutStanding", "PaidTasksFlag", "ResumeTaskPayment", "CloseTaskPayment", "PayoutDashboardLink", "PaidWorkList", "PaidWork", "TaskPaymentReadiness"];
 /** Exactly what each holds (ruling L1). */
 export const ALLOWED = {
   TaskPayment: ["id", "task_id", "status", "version", "amount_minor", "currency", "fee_minor", "payment_method", "payer_id", "payee_id", "payee_agent_id", "prospective_payee_id", "funded_at", "failure_code", "release_approved_by", "release_approved_at", "release_confirmed_by", "release_confirmed_at", "transferred_at", "payout_status", "refund_status", "dispute_status", "review_reason", "created_at", "updated_at"],
   PayoutStanding: ["payouts_approved", "paid_tasks_payer", "readiness"],
   TaskPaymentSummary: ["paid", "funded"],
+  TaskPaymentReadiness: ["switched_on", "payee_ready"],
+  PayoutDashboardLink: ["url"],
+  PaidWork: ["payment_id", "workspace_id", "task_id", "status", "amount_minor", "currency", "payer_id", "funded_at", "transferred_at", "payout_status", "task"],
+  PaidWorkTask: ["key", "title", "status", "workspace_name"],
   StripeNudge: ["event_id", "event_type", "object_id", "account_id"],
 };
-const CLOSED = ["PayoutStanding", "PayoutOnboarding", "OperatorPaidTasksFlag", "PaidTasksFlag", "SetTaskBudget", "PaymentVersion", "ResumeTaskPayment", "CloseTaskPayment", "TaskCheckout", "TaskPaymentSummary", "TaskPayment", "OperatorPayment", "OperatorPaymentList", "StripeNudge"];
+const CLOSED = ["PayoutStanding", "PayoutOnboarding", "OperatorPaidTasksFlag", "PaidTasksFlag", "SetTaskBudget", "PaymentVersion", "ResumeTaskPayment", "CloseTaskPayment", "TaskCheckout", "TaskPaymentSummary", "TaskPayment", "OperatorPayment", "OperatorPaymentList", "StripeNudge", "TaskPaymentReadiness", "PayoutDashboardLink", "PaidWorkList", "PaidWork", "PaidWorkTask"];
 const PAYMENT_STATES = "budgeted,checkout_open,funded,release_approved,release_confirmed,transferred,paid_out,refund_pending,refunded,disputed,transfer_failed,needs_review";
 const REASONS = ["payments_off", "payments_open", "payment_not_funded", "payment_locked", "payee_not_ready", "payer_not_approved", "self_payment", "person_only", "release_not_reviewed", "paid_tasks_limit", "transfer_unclear"];
 

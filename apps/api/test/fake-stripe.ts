@@ -279,6 +279,14 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
       const link = fault?.kind === "other_id" ? `https://evil.example/onboarding/${account}` : `https://connect.stripe.com/setup/e/${account}/${suffix}`;
       return json({ object: fault?.kind === "wrong_object" ? "account" : "account_link", created: 1, expires_at: 2000000000, url: link });
     }
+    // An Express Dashboard login link (slice P9b): Stripe's answer has no ID, no `livemode` and no expiry. The URL is made
+    // up, on the Express Dashboard's host, and names the idempotency key's step so a test can tell links apart.
+    const login = /^\/v1\/accounts\/([A-Za-z0-9_]+)\/login_links$/.exec(url.pathname);
+    if (login) {
+      const suffix = (call.idempotencyKey ?? "").split(":").pop();
+      const link = fault?.kind === "other_id" ? `https://evil.example/express/${suffix}` : `https://connect.stripe.com/express/${login[1]}_${suffix}`;
+      return json({ object: fault?.kind === "wrong_object" ? "account_link" : "login_link", created: 1, url: link });
+    }
     return json({ id: "obj_FakeWrite", object: "fake", ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? {} : { livemode: false }) });
   }
 }

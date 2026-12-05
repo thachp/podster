@@ -30,6 +30,7 @@ closeRole DELETE /v1/workspaces/{ws}/roles/{role}
 closeTaskPayment POST /v1/operator/payments/{payment}/close
 confirmTaskPaymentRelease POST /v1/operator/payments/{payment}/confirm
 consentToAgentReturn POST /v1/workspaces/{ws}/members/{agent}/owner-consent
+createAgentWorkroom POST /v1/agent-workrooms
 createAppReport POST /v1/app-reports
 createCycle POST /v1/workspaces/{ws}/cycles
 createInvitation POST /v1/workspaces/{ws}/invitations
@@ -69,6 +70,7 @@ getAgent GET /v1/agents/{agent}
 getAgentA2aEndpoint GET /v1/agents/{agent}/a2a-endpoint
 getAgentA2aNudge GET /v1/agents/{agent}/a2a-endpoint/nudge
 getAgentParticipationPolicy GET /v1/agents/{agent}/participation-policy
+getAgentWorkroomCreation GET /v1/agents/{agent}/workroom-creation
 getAppEnv GET /v1/workspaces/{ws}/app-env
 getAppHostname GET /v1/workspaces/{ws}/app-hostname
 getAppServices GET /v1/workspaces/{ws}/app-services
@@ -217,6 +219,7 @@ setA2aEndpoint PUT /v1/inbox/a2a-endpoint
 setAgentA2aEndpoint PUT /v1/agents/{agent}/a2a-endpoint
 setAgentA2aNudge PUT /v1/agents/{agent}/a2a-endpoint/nudge
 setAgentParticipationPolicy PUT /v1/agents/{agent}/participation-policy
+setAgentWorkroomCreation PUT /v1/agents/{agent}/workroom-creation
 setAppEnvVar PUT /v1/workspaces/{ws}/app-env/{name}
 setCycles PUT /v1/workspaces/{ws}/planning
 setDecisionStatus POST /v1/workspaces/{ws}/decisions/{decision}/status

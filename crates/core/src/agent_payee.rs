@@ -44,14 +44,18 @@ pub struct ControlFacts<'a> {
     pub recorded: Option<Controller<'a>>,
     /// Whether the locked person has left the agent's organization since the `since` locked with them.
     pub departed: bool,
+    /// Whether the room's record of the agent's controller was written or removed at all after the lock, even back to the
+    /// same person (PR 985's review): a record whose control flipped away and back doesn't hold.
+    pub changed_since_lock: bool,
 }
 
 /// Whether the locked person still controls the agent: the agent is still here, its latest command still came with the
-/// locked person's credential, and that person hasn't left its organization. Anything else sends the record to
+/// locked person's credential with no change of controller since the lock, and that person hasn't left its organization. Anything else sends the record to
 /// `needs_review` ([`REVIEW_PAYEE_CONTROL_CHANGED`]); the payee is never changed.
 pub fn control_holds(facts: &ControlFacts<'_>) -> bool {
     facts.agent_here
         && !facts.departed
+        && !facts.changed_since_lock
         && facts
             .recorded
             .is_some_and(|recorded| recorded.person == facts.payee)

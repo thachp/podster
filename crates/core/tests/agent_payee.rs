@@ -20,6 +20,7 @@ fn facts() -> ControlFacts<'static> {
             since: 5,
         }),
         departed: false,
+        changed_since_lock: false,
     }
 }
 
@@ -52,6 +53,11 @@ fn control_holds_only_while_the_agent_is_here_and_still_the_locked_persons() {
         },
         ControlFacts {
             departed: true,
+            ..facts()
+        },
+        // Sam, then someone else, then Sam again: still a change since the lock.
+        ControlFacts {
+            changed_since_lock: true,
             ..facts()
         },
         ControlFacts {

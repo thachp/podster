@@ -258,6 +258,37 @@ describe("funding a task offered to an agent", () => {
   });
 });
 
+describe("what changes while the checks run", () => {
+  /** A change the room applies at the start of the checkout's transaction, as if it landed while the checks awaited. */
+  const meanwhile = (r: Room, statement: string) => inRoom(r.id, (sql) => {
+    sql.exec("CREATE TABLE test_checkout_between (statement TEXT)");
+    sql.exec("INSERT INTO test_checkout_between (statement) VALUES (?)", statement);
+  });
+
+  it("refuses version_conflict, locking nothing, when the task goes to someone else during the checks", async () => {
+    const r = await room();
+    const { who: other } = await readyPerson();
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'member', ?, 1)", other.id, other.org, r.owner.id));
+    const b = await budgeted(r, r.sam);
+    await meanwhile(r, `UPDATE task SET assignee_id = '${other.id}' WHERE id = '${b.task}'`);
+    expect(refused(await api(r.owner, "POST", at(r, `/tasks/${b.task}/payment/checkout`), { version: b.version }))).toEqual([409, "version_conflict"]);
+    expect(await row(r, b.task)).toMatchObject({ status: "budgeted", payee_person_id: null });
+    expect(await sessions(b.pay)).toEqual([]);
+  });
+
+  it("refuses version_conflict, locking nothing, when the agent's controller changes during the checks", async () => {
+    const r = await room();
+    await acts(r, r.agent);
+    const b = await budgeted(r);
+    const { who: alex } = await readyPerson();
+    await meanwhile(r, `UPDATE agent_controller SET person_id = '${alex.id}' WHERE agent_id = '${r.agent.id}'`);
+    expect(refused(await api(r.owner, "POST", at(r, `/tasks/${b.task}/payment/checkout`), { version: b.version }))).toEqual([409, "version_conflict"]);
+    expect(await row(r, b.task)).toMatchObject({ status: "budgeted", payee_person_id: null });
+    expect(await lockRow(r, b.pay)).toEqual([]);
+    expect(await sessions(b.pay)).toEqual([]);
+  });
+});
+
 describe("the way out for an agent's paid task", () => {
   it("lets the agent, or the person paid for its work, give it back once funded, never while Checkout is open", async () => {
     const r = await room();
@@ -295,6 +326,18 @@ describe("the way out for an agent's paid task", () => {
     expect(left.status, left.text).toBe(200);
     expect(await row(r, d.task)).toMatchObject({ status: "needs_review", review_reason: "payee_left", payee_person_id: r.sam.id });
   });
+  it("forgets who controlled an agent once it leaves, and the person can't give back an agent that changed hands", async () => {
+    const r = await room();
+    await acts(r, r.agent);
+    const b = await budgeted(r);
+    await fund(r, b);
+    const { who: alex } = await readyPerson();
+    await acts(r, { ...r.agent, linker: alex.id });
+    expect(refused(await api(r.sam, "POST", at(r, `/tasks/${b.task}/decline`), { version: b.taskVersion, reason: "Too busy" }))).toEqual([403, "not_allowed"]);
+    const policy = (await api(r.owner, "GET", `/v1/workspaces/${r.id}`)).body.policy_version;
+    expect((await api(r.owner, "DELETE", `/v1/workspaces/${r.id}/members/${r.agent.id}`, { policy_version: policy })).status).toBe(200);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM agent_controller WHERE agent_id = ?", r.agent.id).one().n)).toBe(0);
+  });
 });
 
 describe("releasing an agent's paid task", () => {
@@ -319,6 +362,18 @@ describe("releasing an agent's paid task", () => {
     // It's never taken back to funded: an operator refunds it.
     const resumed = await api(OP, "POST", `/v1/operator/payments/${f.pay}/resume`, { version: asked.body.version, reason: "reviewed" });
     expect(resumed.status).not.toBe(200);
+    expect(await transfers(f.pay)).toEqual([]);
+  });
+
+  it("sends the record to review when control went to someone else and back again after funding", async () => {
+    const r = await room();
+    const f = await completed(r);
+    const { who: alex } = await readyPerson();
+    await acts(r, { ...r.agent, linker: alex.id });
+    await acts(r, r.agent);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT person_id FROM agent_controller WHERE agent_id = ?", r.agent.id).one().person_id)).toBe(r.sam.id);
+    const asked = await release(r, f.task, (await row(r, f.task)).version);
+    expect(asked.body).toMatchObject({ status: "needs_review", review_reason: "payee_control_changed", payee_id: r.sam.id });
     expect(await transfers(f.pay)).toEqual([]);
   });
 

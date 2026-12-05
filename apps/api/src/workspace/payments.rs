@@ -75,7 +75,8 @@ pub(super) fn load(sql: &SqlStorage, task_id: &str) -> R<Option<Value>> {
     Ok(rows(
         sql,
         "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures,
-           a.agent_id AS payee_agent_id, a.controller_since AS payee_agent_since
+           a.agent_id AS payee_agent_id, a.controller_since AS payee_agent_since,
+           a.control_changed_at AS payee_agent_changed_at
            FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id
            LEFT JOIN task_payment_agent a ON a.payment_id = p.id WHERE p.task_id = ?",
         vec![task_id.into()],
@@ -88,7 +89,8 @@ pub(super) fn load_by_id(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
     Ok(rows(
         sql,
         "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures,
-           a.agent_id AS payee_agent_id, a.controller_since AS payee_agent_since
+           a.agent_id AS payee_agent_id, a.controller_since AS payee_agent_since,
+           a.control_changed_at AS payee_agent_changed_at
            FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id
            LEFT JOIN task_payment_agent a ON a.payment_id = p.id WHERE p.id = ?",
         vec![id.into()],
@@ -183,11 +185,18 @@ pub(super) fn gives_back_for_agent(sql: &SqlStorage, caller: &Caller, task: &Tas
     let Some(row) = load(sql, &task.id)? else {
         return Ok(false);
     };
+    // On the rows: the agent still here and, by the room's record, unchanged since the lock (PR 985's review).
+    let payee = row["payee_person_id"].as_str();
+    let holds = match (payee, payment_agents::control_rows(sql, &row)?) {
+        (Some(payee), Some(found)) => payment_agents::holds(&found, payee, false),
+        _ => false,
+    };
     Ok(podster_policy::payments::may_give_back_for_agent(
         caller,
-        row["payee_person_id"].as_str(),
+        payee,
         payment_agents::locked_agent(&row),
         task.assignee.as_deref(),
+        holds,
     ))
 }
 
@@ -236,6 +245,21 @@ pub(super) fn ledger_name(sql: &SqlStorage) -> R<String> {
     }
     let _ = sql;
     Ok(payment_ledger::LEDGER.to_string())
+}
+
+/// Test builds only: what a test says happened while `startTaskCheckout` awaited other objects, applied once at the start of
+/// its transaction (a room holding `test_checkout_between` runs each statement it holds, then drops it), so a change that
+/// lands during those awaits is seen. Everywhere else it does nothing.
+fn between_checks_and_commit(sql: &SqlStorage) -> R<()> {
+    #[cfg(feature = "failpoints")]
+    if has_test_table(sql, "test_checkout_between")? {
+        for row in rows(sql, "SELECT statement FROM test_checkout_between", vec![])? {
+            exec(sql, row["statement"].as_str().unwrap_or_default(), vec![])?;
+        }
+        exec(sql, "DROP TABLE test_checkout_between", vec![])?;
+    }
+    let _ = sql;
+    Ok(())
 }
 
 #[cfg(feature = "failpoints")]
@@ -575,6 +599,26 @@ struct CheckoutPlan {
     amount: i64,
 }
 
+/// Who the checks before `startTaskCheckout`'s transaction were made about: the payee, and for a task offered to an agent,
+/// the agent and its controller's `since`.
+#[derive(PartialEq, Eq)]
+struct Checked {
+    payee: String,
+    agent: Option<(String, i64)>,
+}
+
+impl Checked {
+    fn of(plan: &CheckoutPlan) -> Checked {
+        Checked {
+            payee: plan.payee.clone(),
+            agent: plan
+                .agent
+                .as_ref()
+                .map(|(agent, since, _)| (agent.clone(), *since)),
+        }
+    }
+}
+
 /// `startTaskCheckout`'s row checks, as `decide_checkout` makes them.
 fn checkout_rows(
     sql: &SqlStorage,
@@ -624,9 +668,16 @@ fn open_checkout(
     task_id: &str,
     version: i64,
     account: &str,
+    checked: &Checked,
     now: i64,
 ) -> R<Value> {
+    between_checks_and_commit(sql)?;
     let (made, plan) = checkout_rows(sql, caller, task_id, version)?;
+    // The payee, and the agent with them, must be exactly those the checks before the transaction asked about: the task's
+    // assignee or the agent's controller may have changed during those awaits (PR 985's review). Nothing is written.
+    if Checked::of(&plan) != *checked {
+        return Err(refused(PaymentRefusal::VersionConflict));
+    }
     if made == CheckoutMove::Open {
         let row =
             load(sql, task_id)?.ok_or_else(|| ApiError::internal("a checkout of no record"))?;
@@ -1468,10 +1519,11 @@ impl Workspace {
             {
                 return Err(refused(PaymentRefusal::PayeeNotReady));
             }
-            String::new()
+            (String::new(), Checked::of(&plan))
         } else {
             self.checkout_checks(&sql, who, task_id, version).await?
         };
+        let (account, checked) = account;
         // 3. The commit, the rows checked again in its transaction. A retry with the same key answers what it committed.
         let task = task_id.to_string();
         let held_account = account.clone();
@@ -1482,7 +1534,15 @@ impl Workspace {
             stops_when_archived,
             test_fail,
             move |sql, who, now| {
-                open_checkout(sql, &who.caller, &task, version, &held_account, now)
+                open_checkout(
+                    sql,
+                    &who.caller,
+                    &task,
+                    version,
+                    &held_account,
+                    &checked,
+                    now,
+                )
             },
         )?;
         // 4. Stripe: the session on the record, read back, or the attempt's session, made.
@@ -1557,7 +1617,7 @@ impl Workspace {
         who: &Participant,
         task_id: &str,
         version: i64,
-    ) -> R<String> {
+    ) -> R<(String, Checked)> {
         let (_, plan) = checkout_rows(sql, &who.caller, task_id, version)?;
         let payer_approved = self.payer_approved(&plan.payer).await?;
         // For a task offered to an agent, its controlling person must still be in the agent's organization (slice P5b).
@@ -1589,7 +1649,7 @@ impl Workspace {
             within_limits,
         })
         .map_err(refused)?;
-        Ok(account.unwrap_or_default())
+        Ok((account.unwrap_or_default(), Checked::of(&plan)))
     }
 
     /// Makes the attempt's Checkout Session: card for $1,000 or less, ACH Direct Debit over it. The payer comes back to the

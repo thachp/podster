@@ -282,7 +282,8 @@ pub(super) fn on_departure(sql: &SqlStorage, principal: &str, actor: &str, now: 
         };
         apply_change(sql, &row, accepted, change, actor, now)?;
     }
-    Ok(())
+    // An agent leaving: the room forgets who controlled it (PR 985's review).
+    super::payment_agents::on_departure(sql, principal, now)
 }
 
 /// Whether the task is still offered to the record's locked payee, or to the agent locked with them (slice P5b): only then

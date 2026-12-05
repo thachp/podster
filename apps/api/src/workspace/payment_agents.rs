@@ -24,30 +24,55 @@ pub(super) fn record_controller(sql: &SqlStorage, identity: &Identity, now: i64)
     if parse_kind(&identity.kind) != PrincipalKind::Agent {
         return Ok(());
     }
-    match identity
+    let agent = identity.id.as_str();
+    let before = controller_of_agent(sql, agent)?;
+    let after = identity
         .linker
         .as_ref()
         .filter(|linker| crate::valid_id(&linker.person))
-    {
-        Some(linker) => exec(
+        .map(|linker| (linker.person.clone(), linker.since));
+    if before == after {
+        return Ok(());
+    }
+    match &after {
+        Some((person, since)) => exec(
             sql,
             "INSERT INTO agent_controller (agent_id, person_id, since, recorded_at) VALUES (?, ?, ?, ?)
                ON CONFLICT (agent_id) DO UPDATE SET person_id = excluded.person_id, since = excluded.since,
-               recorded_at = excluded.recorded_at
-               WHERE agent_controller.person_id <> excluded.person_id OR agent_controller.since <> excluded.since",
-            vec![
-                identity.id.as_str().into(),
-                linker.person.as_str().into(),
-                linker.since.into(),
-                now.into(),
-            ],
-        ),
-        None => exec(
-            sql,
-            "DELETE FROM agent_controller WHERE agent_id = ?",
-            vec![identity.id.as_str().into()],
-        ),
+               recorded_at = excluded.recorded_at",
+            vec![agent.into(), person.as_str().into(), (*since).into(), now.into()],
+        )?,
+        None => forget(sql, agent)?,
     }
+    mark_changed(sql, agent, now)
+}
+
+/// Marks every record locked to `agent` as having seen its controller change since the lock (PR 985's review), so a
+/// controller that flips away and back never counts as holding.
+fn mark_changed(sql: &SqlStorage, agent: &str, now: i64) -> R<()> {
+    exec(
+        sql,
+        "UPDATE task_payment_agent SET control_changed_at = ? WHERE agent_id = ? AND control_changed_at IS NULL",
+        vec![now.into(), agent.into()],
+    )
+}
+
+fn forget(sql: &SqlStorage, agent: &str) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM agent_controller WHERE agent_id = ?",
+        vec![agent.into()],
+    )
+}
+
+/// An agent leaving the room, or removed from it, in the departure's transaction: the room forgets who controlled it, so
+/// a later return learns it again from its own commands, and any record locked to it counts as changed.
+pub(super) fn on_departure(sql: &SqlStorage, principal: &str, now: i64) -> R<()> {
+    if controller_of_agent(sql, principal)?.is_none() {
+        return Ok(());
+    }
+    forget(sql, principal)?;
+    mark_changed(sql, principal, now)
 }
 
 /// The room's record of who controls an agent: the person and the link's `since`.
@@ -104,13 +129,19 @@ pub(super) fn unlock(sql: &SqlStorage, payment: &str) -> R<()> {
 pub(super) struct ControlRows {
     org: Option<String>,
     recorded: Option<(String, i64)>,
+    changed: bool,
 }
 
-pub(super) fn control_rows(sql: &SqlStorage, agent: &str) -> R<ControlRows> {
-    Ok(ControlRows {
+/// The rows for a record `row` ([`super::payments::load`]) locked to an agent: `None` for any other record.
+pub(super) fn control_rows(sql: &SqlStorage, row: &Value) -> R<Option<ControlRows>> {
+    let Some(agent) = locked_agent(row) else {
+        return Ok(None);
+    };
+    Ok(Some(ControlRows {
         org: agent_org(sql, agent)?,
         recorded: controller_of_agent(sql, agent)?,
-    })
+        changed: !row["payee_agent_changed_at"].is_null(),
+    }))
 }
 
 /// Whether the locked person still controls the record's agent, from the rows and what the person's own object said.
@@ -123,6 +154,7 @@ pub(super) fn holds(rows: &ControlRows, payee: &str, departed: bool) -> bool {
             since: *since,
         }),
         departed,
+        changed_since_lock: rows.changed,
     })
 }
 
@@ -138,12 +170,11 @@ impl Workspace {
     /// For a record locked to an agent: whether its locked person still controls it, read now. `None` for a record whose
     /// payee is a person assignee. A read of the person's object that can't say is `standing_unknown`.
     pub(super) async fn agent_control(&self, row: &Value) -> R<Option<bool>> {
-        let Some(agent) = locked_agent(row) else {
+        let Some(found) = control_rows(&self.state.storage().sql(), row)? else {
             return Ok(None);
         };
         let payee = row["payee_person_id"].as_str().unwrap_or_default();
         let since = row["payee_agent_since"].as_i64().unwrap_or_default();
-        let found = control_rows(&self.state.storage().sql(), agent)?;
         // An agent gone from the room has no organization here to ask about: control doesn't hold, whatever the person.
         let departed = match &found.org {
             Some(org) if !payee.is_empty() => self.controller_departed(payee, org, since).await?,

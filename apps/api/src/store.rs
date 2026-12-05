@@ -1634,7 +1634,9 @@ CREATE TABLE IF NOT EXISTS app_service_resource (service_id TEXT NOT NULL CHECK 
 // someone else's credential, and `recorded_at` says when it last did. A paid task offered to an agent pays that person.
 // `task_payment_agent` is, one row a record, the agent locked with the record's payee when Checkout opened for a task
 // offered to an agent, with the link's `since` the payee was locked under; it goes when the payee is unlocked. A record
-// with no row pays its person assignee, as every record before this step. IDs and times only. No agent's controller was
+// with no row pays its person assignee, as every record before this step. `control_changed_at` is when the agent's
+// controller record was first written or removed after the lock, even back to the same person (PR 985's review): control
+// then never holds again for that record. IDs and times only. No agent's controller was
 // kept and no record was locked to an agent before this step, so nothing needs a backfill: an agent's controller is
 // learned from its next command. New tables, so the step runs again safely; the room's erasure empties them, the second
 // before `task_payment`. Forward-only.
@@ -1646,7 +1648,8 @@ CREATE TABLE IF NOT EXISTS agent_controller (agent_id TEXT PRIMARY KEY CHECK (le
 CREATE TABLE IF NOT EXISTS task_payment_agent (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
   agent_id TEXT NOT NULL CHECK (length(agent_id) BETWEEN 1 AND 128),
   controller_since INTEGER NOT NULL CHECK (typeof(controller_since) = 'integer'),
-  locked_at INTEGER NOT NULL CHECK (typeof(locked_at) = 'integer')) WITHOUT ROWID;
+  locked_at INTEGER NOT NULL CHECK (typeof(locked_at) = 'integer'),
+  control_changed_at INTEGER CHECK (control_changed_at IS NULL OR typeof(control_changed_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

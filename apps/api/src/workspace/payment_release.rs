@@ -161,8 +161,7 @@ fn approve_release(
     let version = version_body(body)?;
     let payment = release_rows(sql, caller, task_id, version)?;
     let row = load_by_id(sql, &payment)?.ok_or_else(|| ApiError::internal("a record not kept"))?;
-    if let Some(agent) = super::payment_agents::locked_agent(&row) {
-        let found = super::payment_agents::control_rows(sql, agent)?;
+    if let Some(found) = super::payment_agents::control_rows(sql, &row)? {
         let payee = row["payee_person_id"].as_str().unwrap_or_default();
         // A record locked to an agent whose person couldn't be asked is never released on the rows alone.
         let departed = departed.ok_or_else(|| ApiError::api(503, "standing_unknown"))?;
@@ -327,8 +326,7 @@ fn begin_attempt(
     };
     // The agent whose work it pays, checked again on the rows (slice P5b): one that left or changed hands since the read
     // makes nothing, and the next confirm sends the record to review.
-    if let Some(agent) = super::payment_agents::locked_agent(&row) {
-        let found = super::payment_agents::control_rows(sql, agent)?;
+    if let Some(found) = super::payment_agents::control_rows(sql, &row)? {
         if !super::payment_agents::holds(
             &found,
             row["payee_person_id"].as_str().unwrap_or_default(),

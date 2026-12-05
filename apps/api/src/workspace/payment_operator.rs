@@ -613,12 +613,8 @@ fn resume_facts<'a>(
     // still here and, by the room's record, still that person's. The person needn't be in the room. The release and the
     // confirm ask their own object again.
     let agent = super::payment_agents::locked_agent(row);
-    let payee_here = match (payee, agent) {
-        (Some(payee), Some(agent)) => super::payment_agents::holds(
-            &super::payment_agents::control_rows(sql, agent)?,
-            payee,
-            false,
-        ),
+    let payee_here = match (payee, super::payment_agents::control_rows(sql, row)?) {
+        (Some(payee), Some(found)) => super::payment_agents::holds(&found, payee, false),
         (Some(payee), None) => participant(sql, payee)?.is_some(),
         (None, _) => false,
     };

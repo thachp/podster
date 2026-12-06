@@ -510,6 +510,15 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 .rchip { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; }
 .rchip:hover { border-color: var(--muted); }
 .rchip .plus { color: var(--faint); font-size: 15px; line-height: 1; }
+.dlv-f { display: flex; flex-direction: column; gap: 8px; }
+form[data-form="newtask"] > * { flex-shrink: 0; }
+.dlv-chip[aria-pressed="true"] { border-color: var(--text); font-weight: 500; }
+.dlv-chip:disabled { opacity: .45; cursor: default; }
+.dlv-tags { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.dlv-tags.start { justify-content: flex-start; }
+.dlv-tag { border: 1px solid var(--line); border-radius: 6px; padding: 1px 7px; font-size: 12px; color: var(--text); white-space: nowrap; }
+.dlv-hint { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--sunk); font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+.linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--text); text-decoration: underline; cursor: pointer; }
 .flag { display: inline-flex; align-items: center; gap: 6px; color: var(--need); font-size: 12.5px; font-weight: 500; }
 
 /* Pairing */
@@ -870,7 +879,7 @@ const S = {
   ] },
   q: { state: 'open', answer: '', custom: '' },
   pairing: { step: 1, kind: 'claude', code: 'KX7P-42QD', name: 'Review Agent', key: 'waiting', ask: true, limit: '30', spend: '2', test: 'none', done: false },
-  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false, ideaRace: false, featureFail: false, ownerOnly: false, svcBound: false, svcFail: false },
+  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false, ideaRace: false, featureFail: false, ownerOnly: false, svcBound: false, svcFail: false, dlvHw18: false },
   notes: [
     { kind: 'Worth fixing', text: 'The status buttons are `24px` tall. On a phone, people need about **44px** to tap them reliably.', fix: 'Make the status buttons at least 44px tall so they are easy to tap on a phone.', st: 'open' },
     { kind: 'Small thing', text: 'With no orders yet, the list shows a blank area. A short \u201cNo orders yet\u201d line would help.', fix: 'Show \u201cNo orders yet\u201d when the list is empty.', st: 'open' }
@@ -903,6 +912,15 @@ const S = {
   design: { on: false, ever: false, as: 'elena', access: 'room', accessBy: '', accessAt: '', accessAsk: null, revs: [], current: null, refs: {}, grants: [], grantPick: null, host: null, hostDraft: '', ask: null, pubAsk: false, mainCommit: '5549cbf95a2a9eca821bd00636fe68f87f05857b', today: 0, tc: { commit: '' }, revF: 'live', refOpen: false, refPick: null, offBy: 'Elena Lopez', seq: 0 },
   // Testing (issue 976, TESTING.md): off by default; as = whom Testing is shown as (demo only); reports newest first; testers by task.
   testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, pick: null, link: null, linkT: null, fu: null, erase: null },
+  // Deliverable (issue 977, DELIVERABLES.md, ruling 81): what each task asks its contributor to hand in. of = saved value by task (none = Not specified);
+  // required = the room's "Require a deliverable on new tasks" switch, off in rooms made before it existed; nt = the New task form; ed = an edit in place.
+  dlv: { required: false, of: {
+    18: { types: ['pull_request'], text: 'A pull request against `main` with the orders page and its tests.', by: 'You' },
+    19: { types: ['pull_request'], text: 'A pull request with the totals above the list and a test for an order moving to Ready.', by: 'You' },
+    21: { types: ['pull_request'], text: 'A pull request with the filter. Keep the chosen status in the page address so it survives a reload.', by: 'Planner' },
+    20: { types: ['test_report'], text: 'A test report on the preview build you tested, with a screenshot of anything cut off.', by: 'You' },
+    16: { types: ['pull_request'], text: 'A pull request with the form and its tests.', by: 'You' }
+  }, nt: null, ed: null },
   toast: '', toastT: null
 };
 
@@ -1102,6 +1120,119 @@ function saveInl() {
   S.inl = null;
 }
 
+/* ---------- Deliverable (issue 977; docs/spec/DELIVERABLES.md, ruling 81) ----------
+   What a task asks its contributor to hand in: one to four types from a fixed list, in the list's order, and an optional text (required with
+   Other). It grants nothing and never sets or blocks No code: no_code alone decides whether handing in needs a commit and a pull request.
+   Podster never checks a submission against it; the reviewer does. The text is task content, shown as inert text whoever wrote it. Tasks
+   made before it existed read "Not specified" and keep working. Role defaults are suggestions in the form, never saved by themselves. */
+const DLV_TYPES = [
+  ['pull_request', 'Pull request', 'A code change in the workroom\'s repository'],
+  ['mockup', 'Mockup', 'A design or a Demo mockup, linked'],
+  ['decision', 'Proposed decision', 'A record on the Decisions page, proposed and linked to the task'],
+  ['document', 'Document', 'A design note, PRD or spec, linked from the Brief'],
+  ['task_plan', 'Tasks and plan', 'Tasks on the Board, a cycle plan or both'],
+  ['code_review', 'Code review', 'A review of a named pull request at a named commit'],
+  ['test_report', 'Test report', 'A test report on the task and the version tested'],
+  ['note', 'Written answer', 'An answer in the submission\'s note'],
+  ['other', 'Other', 'Described in the text']
+];
+const DLV_MAX = 4;
+const dlvLabel = (c) => (DLV_TYPES.find((x) => x[0] === c) || [c, c])[1];
+const dlvSort = (types) => DLV_TYPES.map((x) => x[0]).filter((c) => types.indexOf(c) >= 0);
+/* Role defaults, as packages/contracts/roles.yaml would carry them: a starting value the person edits, never what the task saves by itself. */
+const DLV_ROLES = [
+  ['frontend_engineer', 'Frontend engineer', ['pull_request'], 'A pull request with the page change, its tests and a screenshot at phone width.'],
+  ['backend_engineer', 'Backend engineer', ['pull_request'], 'A pull request with the change, its tests and any migration.'],
+  ['full_stack_engineer', 'Full-stack engineer', ['pull_request'], 'A pull request against `main` with the change and its tests.'],
+  ['architect', 'Architect', ['decision', 'document'], 'Propose an Architecture decision on the Decisions page and link a design note in the Brief. No pull request.'],
+  ['product_manager', 'Product manager', ['decision', 'document'], 'A short PRD linked from the Brief, and a proposed decision for anything it settles.'],
+  ['ui_ux_designer', 'UI/UX designer', ['mockup'], 'A mockup of each screen that changes, linked here.'],
+  ['qa', 'QA', ['test_report'], 'A test report on the preview build you tested.'],
+  ['code_reviewer', 'Code reviewer', ['code_review'], 'A review of the named pull request at the named commit.']
+];
+const dlvOf = (t) => (S.dlv.of || {})[t.id] || null;
+/* The mismatch hint (section 4): a code task whose deliverable asks for no pull request, or a no-code task whose deliverable asks for one.
+   It only says so. Nothing switches by itself. */
+function dlvMismatch(types, nc, where) {
+  if (!types || !types.length) return '';
+  const pr = types.indexOf('pull_request') >= 0;
+  const msg = !nc && !pr ? 'This task is code: handing it in needs a commit and a pull request. The deliverable asks for none.' + (where === 'form' ? ' Tick No code if it\'s notes or design only.' : '')
+    : nc && pr ? 'This task is no code: it\'s handed in without a commit or pull request. The deliverable asks for a pull request.' + (where === 'form' ? ' Untick No code, or change the deliverable.' : '') : '';
+  return msg ? '<div class="dlv-hint" role="note">' + msg + '</div>' : '';
+}
+const dlvTags = (types, start) => '<span class="dlv-tags' + (start ? ' start' : '') + '">' + dlvSort(types).map((c) => '<span class="dlv-tag">' + dlvLabel(c) + '</span>').join('') + '</span>';
+/* The fields New task and an edit in place share: Start from a role, the type chips and the text. F is S.dlv.nt or S.dlv.ed. */
+function dlvFields(F, pre) {
+  const full = F.types.length >= DLV_MAX;
+  const role = DLV_ROLES.find((r) => r[0] === F.role);
+  return '<div class="dlv-f">' +
+    '<label for="' + pre + '-role" class="faint" style="font-size:12.5px">Start from a role</label><select class="in" id="' + pre + '-role" data-act-change="dlv-role">' +
+    '<option value=""' + (F.role ? '' : ' selected') + '>No role</option>' + DLV_ROLES.map((r) => '<option value="' + r[0] + '"' + (F.role === r[0] ? ' selected' : '') + '>' + r[1] + '</option>').join('') + '</select>' +
+    (F.touched && F.role ? '<span class="faint" style="font-size:12.5px">You\'ve changed it, so picking a role doesn\'t replace what\'s here. <button type="button" class="linkbtn" data-act="dlv-clear">Clear it</button> to start from a role again.</span>'
+      : role ? '<span class="faint" style="font-size:12.5px">Suggested for ' + role[1] + '. Change anything; nothing is saved until you ' + (pre === 'nt' ? 'create the task' : 'save') + '.</span>' : '') +
+    '<div class="chips" role="group" aria-label="What to hand in">' + DLV_TYPES.map((x) => { const on = F.types.indexOf(x[0]) >= 0; return '<button type="button" class="rchip dlv-chip" data-act="dlv-type" data-v="' + x[0] + '" aria-pressed="' + on + '" title="' + esc(x[2]) + '"' + (!on && full ? ' disabled' : '') + '>' + (on ? I.check : '<span class="plus" aria-hidden="true">+</span>') + x[1] + '</button>'; }).join('') + '</div>' +
+    (full ? '<span class="faint" style="font-size:12.5px">Up to ' + DLV_MAX + ' types.</span>' : '') +
+    '<textarea class="in" id="' + pre + '-dlv" rows="2" maxlength="4096" data-input="dlv-text" aria-label="What to hand in, and where" placeholder="' + (F.types.indexOf('other') >= 0 ? 'Say what to hand in, and where. Needed with Other.' : 'What to hand in, and where · optional') + '">' + esc(F.text) + '</textarea>' +
+    (F.err ? '<div class="confirm" role="alert" style="border-color:var(--need-line);background:var(--need-soft)"><span>' + F.err + '</span></div>' : '') + '</div>';
+}
+function dlvNewForm() {
+  const r = DLV_ROLES[0];
+  return { title: 'Let customers see their order status', done: 'A customer opens a link and sees New, In progress or Ready.\nThe link only shows their own order.', role: r[0], types: r[2].slice(), text: r[3], touched: false, nc: false, who: 'Coding Agent', err: '' };
+}
+/* What a save would refuse, as the server would: Other needs the text; while the room requires a deliverable, a new task needs a type and an
+   edit can't take away the types a task has. */
+function dlvRefuse(F, had) {
+  if (!F.types.length && F.text.trim()) return 'Pick at least one type for this text, or clear the text. A deliverable is a type with optional words, or nothing.';
+  if (F.types.indexOf('other') >= 0 && !F.text.trim()) return 'Say what to hand in when you pick Other.';
+  if (S.dlv.required && !F.types.length && (had === undefined || had)) return had === undefined ? 'This workroom needs a deliverable on new tasks. Pick at least one type.' : 'This workroom needs a deliverable, so a task that has one keeps at least one type.';
+  return '';
+}
+function dlvAct(a, el) {
+  const F = S.dlv.ed || S.dlv.nt; const v = el.dataset.v;
+  switch (a) {
+    case 'dlv-type': if (!F) break; { const i = F.types.indexOf(v); if (i >= 0) F.types.splice(i, 1); else if (F.types.length < DLV_MAX) F.types.push(v); F.types = dlvSort(F.types); F.touched = true; F.err = ''; } break;
+    case 'dlv-clear': if (F) { F.types = []; F.text = ''; F.touched = false; F.err = ''; F.role = ''; } break;
+    case 'dlv-nc': if (S.dlv.nt) S.dlv.nt.nc = !S.dlv.nt.nc; break;
+    case 'dlv-edit': { if (member() || S.archived) break; const t = T(Number(el.dataset.id)); const d = dlvOf(t); S.dlv.ed = { tid: t.id, role: '', types: d ? d.types.slice() : [], text: d ? d.text : '', touched: !!d, err: '', had: !!(d && d.types.length) }; break; }
+    case 'dlv-cancel': S.dlv.ed = null; break;
+    case 'dlv-save': {
+      const E = S.dlv.ed; if (!E) break; const t = T(E.tid); const err = dlvRefuse(E, E.had); if (err) { E.err = err; break; }
+      if (E.types.length || E.text.trim()) S.dlv.of[t.id] = { types: dlvSort(E.types), text: E.text.trim(), by: 'You' }; else delete S.dlv.of[t.id];
+      (EVENTS[t.id] = EVENTS[t.id] || [['PM', 'Planner created this task', 'this week']]).push(['EL', 'You changed the deliverable', 'just now']);
+      S.dlv.ed = null; toast('Saved. ' + (t.who === 'Nobody yet' || t.who.indexOf('QA') === 0 ? 'Planner' : t.who) + ' is told.'); break;
+    }
+    case 'dlv-req-toggle': {
+      if (member() || !featureSaved('the deliverable requirement', !S.dlv.required)) break;
+      S.dlv.required = !S.dlv.required;
+      toast(S.dlv.required ? 'Deliverables required. Each new task needs at least one type; older tasks are left as they are.' : 'Deliverables optional again. Every task keeps the deliverable it has.'); break;
+    }
+  }
+}
+/* Main body: between What you asked for and Done when, edited in place under the same lock. */
+function dlvSection(t) {
+  const d = dlvOf(t); const lock = t.stage !== 'planned' || S.archived; const can = !lock && !member();
+  const E = S.dlv.ed && S.dlv.ed.tid === t.id ? S.dlv.ed : null;
+  const hint = lock && t.stage !== 'done' ? '<span class="lockhint" style="margin-left:auto">Locked once work starts · <a href="#t-talk" data-act="focus-draft">write a message</a> to change it</span>'
+    : can && !E && d ? '<button class="linkbtn lockhint" style="margin-left:auto" data-act="dlv-edit" data-id="' + t.id + '">Edit</button>' : '';
+  const body = E ? '<div class="inl-ed">' + dlvFields(E, 'ed') + '<div class="inl-bar"><span class="faint">It grants nothing. Whoever does it is told when it changes.</span><span style="flex:1"></span><button class="btn ghost" type="button" data-act="dlv-cancel">Cancel</button><button class="btn primary" type="button" data-act="dlv-save">Save</button></div></div>'
+    : d ? '<div style="display:flex;flex-direction:column;gap:8px">' + dlvTags(d.types, true) + (d.text ? '<div style="font-size:14.5px;line-height:1.6">' + md(d.text, true) + '</div>' : '') + (d.by !== 'You' ? '<span class="faint" style="font-size:12px">Written by ' + esc(d.by) + '</span>' : '') + '</div>'
+      : '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="faint">Not specified</span>' + (can ? '<button class="btn ghost" style="height:28px" data-act="dlv-edit" data-id="' + t.id + '">Add a deliverable</button>' : '') + '</div>';
+  return '<section id="t-dlv"><h2 class="sec" style="display:flex;align-items:center;gap:10px">Deliverable' + hint + '</h2>' + body + '</section>';
+}
+/* Side panel: the compact labels after Work, or Not specified. */
+const dlvProp = (t) => { const d = dlvOf(t); return d && d.types.length ? dlvTags(d.types) : '<span class="faint">Not specified</span>'; };
+/* Settings › General › Features: the owner and human admins see it and change it; members don't see it. */
+function dlvSettingRow() {
+  if (member()) return '';
+  const on = S.dlv.required;
+  return featureRow('Require a deliverable on new tasks', (on ? 'Every new task, from the web, an agent or an accepted idea, says what to hand in: at least one type. Older tasks keep working and read Not specified.'
+    : 'New tasks may leave the deliverable out. Off in workrooms made before deliverables; new workrooms start with it on. A deliverable grants nothing either way.') + ' The owner and human admins can change this.', 'dlv-req-toggle', on);
+}
+/* HW-18 ("What can go wrong"): a design task labelled Proposed decision and Document, still a code task until someone switches it. */
+const DLV_HW18 = { id: 90, title: 'Choose how order status reaches the customer page', stage: 'planned', who: 'Coding Agent', av: '</>', when: 'assigned 10 min ago',
+  ask: 'Polling every 30 seconds, or server-sent events from the Worker? Weigh cost, phones on the shop\'s Wi-Fi, and what we already run.', done: ['A proposed decision on the Decisions page, linked to this task', 'A design note linked from the Brief'] };
+const DLV_HW18_D = { types: ['decision', 'document'], text: 'Propose an Architecture decision on the Decisions page and link a design note in the Brief. No pull request.\n\nStart from [the note template](https://github.com/podsterdev/customer-order-tracker/blob/main/docs/notes/TEMPLATE.md).', by: 'Planner' };
+
 /* ---------- Task page ---------- */
 const CHANGE = { 18: ['Pull request #4', 'agent/coding/orders-page', 'Open \u00b7 checks passed'], 19: ['Pull request #5', 'agent/coding/order-totals', 'Draft'], 16: ['Pull request #3', 'agent/coding/new-order-form', 'Merged'], 15: ['Pull request #2', 'agent/coding/order-list', 'Merged'] };
 const EVENTS = {
@@ -1147,7 +1278,7 @@ function noCodeConfirm(t) {
     (who ? esc(who) + ' stays on it. ' : '') + 'The discussion, files and history stay. Agents\' access to the repository for it ends, and a branch or pull request already made for it stays on GitHub, no longer linked to this task. You can\'t switch it back.</span>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="nc-go" data-id="' + t.id + '">Switch to no code</button><button class="btn ghost" data-act="nc-cancel">Keep it as code</button></div></div>';
 }
-function openTask(id) { S.inl = null; if (S.modal === 'idea') S.modal = null; S.drawerEnter = S.drawer !== id; S.taskId = id; S.drawer = id; S.draft = ''; S.mentionOpen = false; S.assignOpen = false; S.reviewOpen = false; S.editTask = false; S.palette = false; S.modal = null; }
+function openTask(id) { S.inl = null; S.dlv.ed = null; if (S.modal === 'idea') S.modal = null; S.drawerEnter = S.drawer !== id; S.taskId = id; S.drawer = id; S.draft = ''; S.mentionOpen = false; S.assignOpen = false; S.reviewOpen = false; S.editTask = false; S.palette = false; S.modal = null; }
 function taskPage(sheet) {
   const t = T(S.taskId) || T(18);
   const qOpen = t.id === 19 && S.q.state === 'open';
@@ -1186,6 +1317,7 @@ function taskPage(sheet) {
       : '<div style="display:flex;flex-direction:column;gap:8px"><p class="faint" style="margin:0"><a href="#board" style="text-decoration:none">Board</a> / #' + t.id + '</p>' + inl('task', 'title', '<h1 style="font-size:28px">' + esc(t.title) + '</h1>', { single: true, size: '26px', label: 'title', locked: tlock }) + '</div>') +
     callout +
     '<section><h2 class="sec" style="display:flex;align-items:center;gap:10px">What you asked for' + (tlock && t.stage !== 'done' ? '<span class="lockhint" style="margin-left:auto">Locked once work starts \u00b7 <a href="#t-talk" data-act="focus-draft">write a message</a> to change it</span>' : (!tlock ? '<span class="lockhint" style="margin-left:auto">Click to edit</span>' : '')) + '</h2>' + inl('task', 'ask', '<div style="font-size:15px;line-height:1.6">' + md(t.ask) + '</div>', { label: 'what you asked for', rows: 6, locked: tlock }) + '</section>' +
+    dlvSection(t) +
     '<section><h2 class="sec">Done when <span class="faint" style="font-weight:400">' + t.done.filter((d, i) => doneTick(i)).length + ' of ' + t.done.length + (t.stage === 'review' ? ', the agent says' : '') + '</span></h2>' + inl('task', 'done', '<div class="checklist">' + t.done.map((d, i) => '<div class="ci"><span class="cb' + (doneTick(i) ? ' on' : '') + '">' + (doneTick(i) ? I.check : '') + '</span><span>' + mdInline(esc(d)) + '</span></div>').join('') + '</div>', { lines: true, label: 'done when', rows: 4, locked: tlock }) + '</section>' +
     testingSection(t) +
     '<section><h2 class="sec">Files <span class="faint" style="font-weight:400">' + fs.length + '</span></h2><div class="thumbs">' + fs.map((f) => '<button class="thumbf" data-act="toast" data-msg="Opens ' + esc(f[0]) + '."' + (f[3] !== 'Checked' ? ' disabled' : '') + '><span class="tf-type">' + (/\.(png|jpe?g|gif|webp)$/i.test(f[0]) ? 'IMG' : /\.pdf$/i.test(f[0]) ? 'PDF' : 'DOC') + '</span><span class="tf-name">' + esc(f[0]) + '</span><span class="faint" style="font-size:11.5px">' + (f[3] === 'Checked' ? f[1] + ' \u00b7 ' + f[2] : 'Checking\u2026') + '</span></button>').join('') +
@@ -1196,7 +1328,9 @@ function taskPage(sheet) {
     '<div class="side-col"><aside class="props panel">' +
     prop('Stage', stageLabel(t.stage) + ' ' + track(t.stage)) +
     prop('Work', workProp(t)) +
+    (t.stage === 'planned' || t.stage === 'building' ? dlvMismatch((dlvOf(t) || {}).types, noCode(t), 'task') : '') +
     noCodeConfirm(t) +
+    prop('Deliverable', dlvProp(t)) +
     prop('Assigned to', assignee) +
     specProp(t) +
     prop('Reviewer', reviewerPicker(t)) +
@@ -1628,6 +1762,7 @@ function review() {
     (r.view === 'code' ? codeView() + '</div>' : '<div class="stagewrap">' + (r.device === 'phone' ? '<div class="phone">' + orderTracker(true) + '</div>' : '<div style="width:100%;border-radius:10px;overflow:hidden;border:1px solid var(--line)">' + orderTracker(true) + '</div>') + '</div></div>') +
     '<aside class="panel side-panel" id="rv-side" role="dialog" aria-label="Finish your review"><div class="side-head"><b>Finish your review</b><button class="x" data-act="rv-panel" title="Close to see the whole app (] or Esc)" aria-label="Close review">' + I.x + '</button></div>' + roundHtml + '<div style="display:flex;flex-direction:column;gap:2px"><span class="label">Try the app, then check</span><span class="faint" style="font-size:13px">' + n + ' of 4 checked</span></div>' +
     '<div>' + t.done.map((c, i) => '<label class="check"><input type="checkbox" data-act="crit" data-i="' + i + '"' + (r.crit[i] ? ' checked' : '') + (t.stage !== 'review' ? ' disabled' : '') + '><span>' + c + '</span></label>').join('') + '</div>' +
+    dlvReview(t) +
     '<div class="note"><div class="by">Coding Agent wrote</div>' + (r2 ? 'Made the status buttons 44px tall and added a \u201cNo orders yet\u201d line for an empty list. Checked it at phone width this time.' : 'Orders save, so they stay after a reload. I added tests for adding and moving orders. I did not test it on a phone.') + '</div>' +
     fileList(18, t.stage === 'review') +
     wlogReview() +
@@ -1637,6 +1772,15 @@ function review() {
     '<details class="dev"><summary>' + I.check + ' Build, 14 tests and security scan passed</summary><div class="kv mono"><span>Change</span><span>Pull request #4</span><span>Branch</span><span>agent/coding/orders-page</span><span>Files</span><span>3 changed, +186 \u22124</span><span>Commit</span><span>a1b2c3d</span></div></details>' +
     '</aside></div>' +
     (t.stage === 'review' && r.mode === 'review' && !r.failed ? '<div class="mbar monly"><button class="btn" data-act="rv-mode" data-m="changes">Ask for changes</button><button class="btn need" data-act="rv-mode" data-m="confirm"' + (ready ? '' : ' disabled') + '>' + (ready ? 'Approve' : n + ' of 4 checked') + '</button></div>' : '');
+}
+
+/* Review: the deliverable beside the submission, so the reviewer judges against it. Podster doesn't check one against the other. */
+function dlvReview(t) {
+  const d = dlvOf(t);
+  return '<section class="dlv-rv" aria-label="Deliverable" style="display:flex;flex-direction:column;gap:6px"><span class="label">Asked to hand in</span>' +
+    (d && d.types.length ? dlvTags(d.types, true) + (d.text ? '<div style="font-size:13.5px">' + md(d.text, true) + '</div>' : '')
+      : '<span class="faint" style="font-size:13px">Not specified. Judge it against Done when.</span>') +
+    '<span class="faint" style="font-size:12.5px">Handed in: ' + (noCode(t) ? 'a note, no commit' : 'pull request #4 at commit a1b2c3d') + '. Podster doesn\'t check it against the deliverable; you do.</span></section>';
 }
 
 /* ---------- Review: the code behind the change ---------- */
@@ -2800,7 +2944,7 @@ function featuresSection() {
   const cycles = featureRow('Cycles', (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it. Turning it off hides cycles and keeps each task\'s cycle, so they come back when it\'s on.') + ' The owner and human admins can change this.', 'cycles-toggle', S.cyclesOn);
   const decisions = featureRow('Decisions', (S.decisionsOn ? 'The workroom\'s decision log: architecture, product and delivery decisions. Turning this off hides Decisions and keeps every record.' : 'Decisions is off, so nothing can be proposed or changed. Every record is kept, with its history, and comes back when it\'s on.') + ' The owner and human admins can change this.', 'decisions-toggle', S.decisionsOn);
   const ship = shipRow();
-  return '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="features-h"><span class="label" id="features-h">Features</span><div class="panel kvlist" style="padding:4px 18px">' + cycles + ideasSettingRows() + decisions + testingSettingRow() + ship[0] + designRow() + '</div>' + ship[1] + '</section>';
+  return '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="features-h"><span class="label" id="features-h">Features</span><div class="panel kvlist" style="padding:4px 18px">' + cycles + ideasSettingRows() + decisions + testingSettingRow() + dlvSettingRow() + ship[0] + designRow() + '</div>' + ship[1] + '</section>';
 }
 /* One toast per change, naming the feature and its new state, only once it saves. With "A feature switch doesn't save" on, it says so and
    nothing changes. */
@@ -3107,6 +3251,7 @@ function pub() {
 /* ---------- Overlays ---------- */
 function overlays() {
   let h = '';
+  if (S.modal !== 'newtask') S.dlv.nt = null; else if (!S.dlv.nt) S.dlv.nt = dlvNewForm();
   if (S.drawer) {
     const t = T(S.drawer);
     const act = t.blocked ? '<button class="btn primary" data-act="take-back" data-id="' + t.id + '">Take the task back</button><button class="btn ghost" data-act="discuss" data-id="' + t.id + '">Ask Sam in the discussion</button>'
@@ -3120,11 +3265,14 @@ function overlays() {
   }
   if (S.modal === 'newtask') {
     h += '<div class="scrim" data-act="close"></div><form class="modal" data-form="newtask" role="dialog" aria-label="New task"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">New task</h2><button type="button" class="x" data-act="close" aria-label="Close">' + I.x + '</button></div>' +
-      '<label for="nt-title" style="font-weight:500">What should be done?</label><input class="in" id="nt-title" value="Let customers see their order status">' +
-      '<label for="nt-done" style="font-weight:500">How will you know it\'s done?</label><textarea class="in" id="nt-done" rows="3">A customer opens a link and sees New, In progress or Ready.\nThe link only shows their own order.</textarea>' +
+      '<label for="nt-title" style="font-weight:500">What should be done?</label><input class="in" id="nt-title" data-input="nt-title" value="' + esc(S.dlv.nt.title) + '">' +
+      (() => { const F = S.dlv.nt; return '<span style="font-weight:500">Deliverable <span class="faint" style="font-weight:400">\u00b7 ' + (S.dlv.required ? 'required in this workroom' : 'what to hand in, optional') + '</span></span>' + dlvFields(F, 'nt') +
+        '<label class="check" style="margin:0"><input type="checkbox" data-act="dlv-nc"' + (F.nc ? ' checked' : '') + '><span>No code <span class="faint">\u00b7 notes or design only, handed in without a commit or pull request. You can\'t make it code later.</span></span></label>' +
+        dlvMismatch(F.types, F.nc, 'form'); })() +
+      '<label for="nt-done" style="font-weight:500">How will you know it\'s done?</label><textarea class="in" id="nt-done" rows="3" data-input="nt-done">' + esc(S.dlv.nt.done) + '</textarea>' +
       '<span style="font-weight:500">Files <span class="faint" style="font-weight:400">\u00b7 optional</span></span><button type="button" class="addcard" data-act="nt-file" style="text-align:center;padding:14px">' + (S.newFiles ? S.newFiles + ' file' + (S.newFiles > 1 ? 's' : '') + ' attached \u00b7 add another' : '+ Attach a photo, sketch or PDF') + '</button>' +
       (S.cyclesOn ? '<label for="nt-cycle" style="font-weight:500">Cycle</label>' + cycleSelect('nt-cycle', ['all', 'none'].indexOf(S.cycleF) < 0 ? cycSel() : '') : '') +
-      '<label for="nt-who" style="font-weight:500">Who should do it?</label><select class="in" id="nt-who"><option>Coding Agent</option><option>Let Planner decide</option><option>Nobody yet</option></select>' +
+      '<label for="nt-who" style="font-weight:500">Who should do it?</label><select class="in" id="nt-who" data-act-change="nt-who">' + ['Coding Agent', 'Let Planner decide', 'Nobody yet'].map((o) => '<option' + (S.dlv.nt.who === o ? ' selected' : '') + '>' + o + '</option>').join('') + '</select>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit">Create task</button></div></form>';
   }
   if (S.modal === 'cycle') {
@@ -3200,12 +3348,13 @@ function overlays() {
       ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship'],
       ['svcBound', 'A release still uses this database', 'Deleting a database on Ship \u203a Infrastructure is refused while a release or preview is bound to it. Nothing changes, and Infrastructure says what to do first.', 'ship', 'Try it in Ship'],
       ['svcFail', 'Podster can\'t make a database', 'The previews\' database for ORDERS can\'t be made because Podster\'s limit is reached. Infrastructure says so. Nothing else changes.', 'ship', 'See it in Ship'],
-      ['featureFail', 'A feature switch doesn\'t save', 'Turning Cycles, Ideas, Decisions, Testing, Ship or Design on or off fails. A toast says so, and the switch stays where it was.', 'settings', 'Try it in Settings'],
+      ['featureFail', 'A feature switch doesn\'t save', 'Turning Cycles, Ideas, Decisions, Testing, the deliverable requirement, Ship or Design on or off fails. A toast says so, and the switch stays where it was.', 'settings', 'Try it in Settings'],
       ['tstNewBuild', 'A new preview build replaces the tested one', 'The preview now serves bld_2d8f61c4, with #15 and #16. Marco\'s pass on #15 was on bld_7c1e94a0, so #15 shows as not tested on the current build until someone reports again.', 'testing', 'See it in Testing'],
       ['tstStale', 'A task changes while you report', 'The task changes after you open Report a test. Your report is refused, nothing is filed, and the form shows the task as it is now.', 'testing', 'Try it in Testing'],
       ['ideaRace', 'Two people decide on the same idea', 'Ana rejects an idea a moment before you decide on it. Your decision is refused, no task is made, and the idea shows what happened.', 'ideas', 'Try it in Ideas'],
       ['wlogNone', 'An agent sends no work log', 'Coding Agent\'s submission on #18 has no work log, as with older submissions and agents that can\'t send one. Review shows \u201cNot provided\u201d and works as before.', 'review', 'Try it in Review'],
       ['wlogWithdrawn', 'Sam withdraws a shared work log', 'The log on #18 is erased. Review shows only that its owner withdrew it.', 'review', 'Try it in Review'],
+      ['dlvHw18', 'A design task is still a code task', '#90 asks for a proposed decision and a design note, but it was made as code, so handing it in would need a commit and a pull request. The task says so beside Work, with Switch to no code. Nothing switches by itself.', 'task', 'See #90'],
       ['specGone', 'Sam stops offering a specialist', 'Sam turns Full-stack engineer off on his machine. Team \u203a Coding Agent says so, no new task can use it, and #19\'s next run stops and comes back to you.', 'agent', 'See it in Team']
     ];
     h += '<div class="scrim" data-act="close"></div><div class="modal" role="dialog" aria-label="What can go wrong"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">What can go wrong</h2><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div><p class="muted">Demo switches. Turn one on, then try the flow to see how Podster handles it.</p><div class="kvlist">' +
@@ -4385,7 +4534,7 @@ function render() {
 }
 function go(r) { S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (location.hash.slice(1) !== r) location.hash = r; else { S.route = r; render(); } }
 function toast(m) { S.toast = m; clearTimeout(S.toastT); S.toastT = setTimeout(() => { S.toast = ''; render(); }, 2600); }
-function fromHash() { S.inl = null; const h = location.hash.slice(1); S.route = VIEWS[h] ? h : 'home'; S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (S.afterNav) { const f = S.afterNav; S.afterNav = null; f(); } render(); window.scrollTo(0, 0); }
+function fromHash() { S.inl = null; S.dlv.ed = null; const h = location.hash.slice(1); S.route = VIEWS[h] ? h : 'home'; S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (S.afterNav) { const f = S.afterNav; S.afterNav = null; f(); } render(); window.scrollTo(0, 0); }
 
 /* An unfunded paid task can be offered to an agent, but no one accepts it until it's funded (payment_not_funded). */
 function payHold(tid, who, as) {
@@ -4451,6 +4600,7 @@ document.addEventListener('click', (e) => {
   if (a.indexOf('wlog-') === 0) { wlogAct(a, el); render(); return; }
   if (a.indexOf('tst-') === 0) { if (!tstAct(a, el)) render(); return; }
   if (a.indexOf('svc-') === 0) { svcAct(a, el); render(); return; }
+  if (a.indexOf('dlv-') === 0) { dlvAct(a, el); render(); return; }
   switch (a) {
     case 'k-start-go': S.as = 'elena'; go('start'); toast('Demo \u00b7 now shown as Elena, who owns workrooms.'); return;
     case 'add-agent-go': go('k-pair'); toast('Demo \u00b7 now shown as Sam, who runs agents.'); return;
@@ -4775,6 +4925,9 @@ document.addEventListener('click', (e) => {
       const k2 = el.dataset.k; S.trouble[k2] = !S.trouble[k2];
       if (k2 === 'paused') { const t = T(19); if (S.trouble.paused) { t.blocked = 'Coding Agent is paused'; t.blockedWhy = 'Sam Rivera paused it 2 days ago. The task waits until Sam resumes it, or you take it back and offer it again.'; } else { delete t.blocked; } }
       if (k2 === 'check') S.rv.failed = false;
+      if (k2 === 'dlvHw18') { // Only the task this switch made is ever removed: it's marked, and made with id 90 unless that id is taken.
+        const mine = S.tasks.find((t) => t.hw18); if (mine) { S.tasks.splice(S.tasks.indexOf(mine), 1); delete S.dlv.of[mine.id]; delete (S.noCode || {})[mine.id]; delete EVENTS[mine.id]; if (S.taskId === mine.id) S.taskId = 18; }
+        if (S.trouble.dlvHw18) { const id = T(DLV_HW18.id) ? Math.max(...S.tasks.map((t) => t.id)) + 1 : DLV_HW18.id; S.tasks.push(Object.assign({}, DLV_HW18, { id, hw18: true, done: DLV_HW18.done.slice() })); S.dlv.of[id] = Object.assign({}, DLV_HW18_D, { types: DLV_HW18_D.types.slice() }); EVENTS[id] = [['PM', 'Planner created this task', '1 hr ago'], ['EL', 'You assigned it to Coding Agent', '10 min ago']]; S.taskId = id; } }
       if (k2 === 'ownerOnly') S.ownDisc = null;
       const MACH = { offline: 'offline', nodocker: 'docker', update: 'update' };
       if (MACH[k2]) { Object.keys(MACH).forEach((m) => { if (m !== k2) S.trouble[m] = false; }); S.machine = S.trouble[k2] ? MACH[k2] : 'ok'; T(19).offline = S.trouble.offline; }
@@ -4839,9 +4992,12 @@ document.addEventListener('submit', (e) => {
     toast(S.cyc.id ? 'Saved.' : c.name + ' created. Add tasks from each task\'s Cycle.'); S.modal = null; S.cyc = null; render(); return;
   }
   if (k === 'newtask') {
-    const title = document.getElementById('nt-title').value.trim() || 'New task'; const who = document.getElementById('nt-who').value;
-    const nid = Math.max(...S.tasks.map((t) => t.id)) + 1;
-    S.tasks.push({ id: nid, title: title, stage: who === 'Coding Agent' ? 'building' : 'planned', who: who === 'Coding Agent' ? 'Coding Agent' : 'Planner', av: who === 'Coding Agent' ? '</>' : 'PM', when: 'created just now', ask: title + '.', done: document.getElementById('nt-done').value.split('\n').filter(Boolean) });
+    const F = S.dlv.nt || dlvNewForm(); const refused = dlvRefuse(F); if (refused) { F.err = refused; render(); return; }
+    const title = F.title.trim() || 'New task'; const who = F.who;
+    let nid = Math.max(...S.tasks.filter((t) => !t.hw18).map((t) => t.id)) + 1; while (T(nid) || nid === DLV_HW18.id) nid += 1; // never the HW-18 demo task's id, never a taken one
+    S.tasks.push({ id: nid, title: title, stage: who === 'Coding Agent' ? 'building' : 'planned', who: who === 'Coding Agent' ? 'Coding Agent' : 'Planner', av: who === 'Coding Agent' ? '</>' : 'PM', when: 'created just now', ask: title + '.', done: F.done.split('\n').map((x) => x.trim()).filter(Boolean) });
+    if (F.types.length || F.text.trim()) S.dlv.of[nid] = { types: dlvSort(F.types), text: F.text.trim(), by: 'You' };
+    if (F.nc) (S.noCode = S.noCode || {})[nid] = true;
     { const cy = (document.getElementById('nt-cycle') || {}).value; if (cy) S.cycleOf[nid] = cy; }
     if (S.newFiles) { S.files[nid] = Array.from({ length: S.newFiles }, (_, i) => [['order-slip-photo.jpg', 'layout-sketch.png', 'notes.pdf'][i % 3], 'You', '320 KB', 'Checked']); S.newFiles = 0; }
     S.modal = null; toast(who === 'Coding Agent' ? 'Created and assigned to Coding Agent.' : 'Created.');
@@ -4885,6 +5041,8 @@ document.addEventListener('change', (e) => {
   if (c === 'hist-f') { S.hist.f = e.target.value; render(); }
   if (c === 'idea-f') { S.ideas.f = e.target.value; render(); }
   if (c === 'tst-f') { S.testing.f = e.target.value; render(); }
+  if (c === 'dlv-role') { const F = S.dlv.ed || S.dlv.nt; const r = DLV_ROLES.find((x) => x[0] === e.target.value); if (F) { F.role = e.target.value; if (!F.touched) { F.types = r ? r[2].slice() : []; F.text = r ? r[3] : ''; } F.err = ''; } render(); }
+  if (c === 'nt-who' && S.dlv.nt) { const F = S.dlv.nt; F.who = e.target.value; if (!F.touched) { const r = DLV_ROLES.find((x) => x[0] === (F.who === 'Coding Agent' ? 'frontend_engineer' : '')); F.role = r ? r[0] : ''; F.types = r ? r[2].slice() : []; F.text = r ? r[3] : ''; } render(); }
   if (c === 'tst-link-t') S.testing.linkT = Number(e.target.value);
   if (c === 'idea-limit' && !member()) { S.ideas.limit = Number(e.target.value); toast('From the next idea, each person can send ' + S.ideas.limit + ' a month.'); render(); }
   if (c === 'idea-acc-task' && S.ideas.acc) { S.ideas.acc.task = Number(e.target.value); render(); }
@@ -4901,6 +5059,9 @@ document.addEventListener('input', (e) => {
   if (k === 'note') S.rv.note = e.target.value;
   if (k === 'plannote') S.plan.note = e.target.value;
   if (k === 'draft') S.draft = e.target.value;
+  if (S.dlv.nt && k === 'nt-title') S.dlv.nt.title = e.target.value;
+  if (S.dlv.nt && k === 'nt-done') S.dlv.nt.done = e.target.value;
+  if (k === 'dlv-text') { const F = S.dlv.ed || S.dlv.nt; if (F) { F.text = e.target.value; F.touched = true; if (F.err) { F.err = ''; render(); } } }
   if (k === 'idea-title' && S.ideas.form) S.ideas.form.title = e.target.value;
   if (k === 'idea-desc' && S.ideas.form) S.ideas.form.desc = e.target.value;
   if (k === 'idea-acc-title' && S.ideas.acc) S.ideas.acc.title = e.target.value;

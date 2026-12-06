@@ -33,6 +33,7 @@ impl Workspace {
         identity: &Identity,
         body: &Value,
         switch: podster_core::release::ReleaseSwitch,
+        deliverables_on: bool,
     ) -> R<Value> {
         let sql = self.state.storage().sql();
         let key = required(body, "key")?;
@@ -89,6 +90,8 @@ impl Workspace {
                 now,
             )?;
             queue_index(&sql, &owner, &org, Some("owner"), now)?;
+            // The room's "Require a deliverable on new tasks" (issue 977), naming the agent that made it.
+            super::deliverables::on_room_created(&sql, &id.id, deliverables_on, now)?;
             record_event(
                 &sql,
                 "workspace.created",

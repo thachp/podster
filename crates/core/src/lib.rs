@@ -23,6 +23,7 @@ pub mod baseline;
 pub mod custom_marker;
 pub mod cycles;
 pub mod decisions;
+pub mod demo;
 pub mod expected_outputs;
 pub mod field_rules;
 pub mod files;

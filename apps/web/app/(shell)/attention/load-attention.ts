@@ -83,7 +83,7 @@ export type Attention = {
   /** A paid task's decisions for its payer (issue 846, slice P9b), from the unread notifications read. Empty when it failed. */
   payments?: PaymentCard[];
   /** Work logs waiting for the person who controls their agent to check them (issue 980), from the same read. */
-  workLogs?: { item: NotificationItem; workspaceName: string; title: string | null }[];
+  workLogs?: { item: NotificationItem; workspaceName: string; title: string | null; reviewer: string | null }[];
 };
 
 /**
@@ -199,7 +199,15 @@ export async function loadAttention(query: Query, me: string, { room = null, man
     shipOff,
     payments,
     // Names only from what Today already read: a card without its title still opens the review page.
-    workLogs: updatesResult.ok ? workLogNoticesOf(updatesResult.data).map((item) => ({ item, workspaceName: roomNames[item.workspace_id] ?? "A workroom", title: taskTitles[item.task_id ?? ""] ?? null })) : [],
+    workLogs: updatesResult.ok
+      ? workLogNoticesOf(updatesResult.data).map((item) => ({
+          item,
+          workspaceName: roomNames[item.workspace_id] ?? "A workroom",
+          title: taskTitles[item.task_id ?? ""] ?? null,
+          // The reviewer only where Today already read the task; the card says "anyone else" otherwise.
+          reviewer: seen.find((held) => held.workspace === item.workspace_id && held.task.id === item.task_id)?.task.reviewer ?? null,
+        }))
+      : [],
   };
 }
 

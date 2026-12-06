@@ -526,7 +526,7 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
                 role={roleOf(place.room, me)}
                 archived={isArchivedRoom(place.room)}
                 agent={{ name: author(submission.from, me, names, orgNames).name, organization: orgNames[submission.from.org] ?? submission.from.org, external: submission.external }}
-                reviewer={nameOf(task.reviewer, me, names)}
+                reviewer={{ name: nameOf(task.reviewer, me, names), isMe: task.reviewer === me }}
               />
             ) : null}
             <ArtifactList artifacts={data.artifacts.filter((artifact) => artifact.submission_no === submission.submission_no)} me={me} names={names} orgNames={orgNames} />

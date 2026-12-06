@@ -17,5 +17,5 @@ export default async function WorkLogPage({ params }: { params: Promise<{ id: st
   const [room, identity, names] = await Promise.all([loadWorkroom(id), getIdentity(), loadNames(gatewayQuery, orgs)]);
   if (!identity.ok) return <ReadFailure />;
   const me = identity.data.id;
-  return <WorkLogReviewPage key={task} workspace={id} task={task} me={me} names={names} role={roleOf(room as Room, me)} archived={isArchivedRoom(room as Room)} />;
+  return <WorkLogReviewPage key={task} workspace={id} roomName={(room as Room).name} task={task} me={me} names={names} role={roleOf(room as Room, me)} archived={isArchivedRoom(room as Room)} />;
 }

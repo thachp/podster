@@ -8,7 +8,8 @@ export type NotificationKind = "mention" | "review_request" | "approval" | Payme
 
 /**
  * An agent's work-log draft waits for the person who controls it to check it before anyone else sees it (issue 980). The API
- * returns one only to that person, and only while the draft may still be shared; its link opens the task's submissions.
+ * returns one only to that person, and only while the draft may still be shared; its link opens the task's Review work log
+ * page (the demo's `#k-wlog`), and Today shows it as a card rather than an update.
  */
 export const WORK_LOG_REVIEW = "work_log_review";
 

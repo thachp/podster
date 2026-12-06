@@ -190,9 +190,12 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
   }
   // A work log to check before it's shared (issue 980), for the person who controls the agent: the demo's card, opening the
   // review page. Nothing here shares or changes it.
-  for (const { item, workspaceName, title: taskTitle } of attention.workLogs ?? []) {
+  for (const { item, workspaceName, title: taskTitle, reviewer } of attention.workLogs ?? []) {
     if (!shown(item.workspace_id) || !item.task_id) continue;
     const title = titleOf(taskTitle ?? undefined) ?? "A submitted task";
+    // The demo's card: the agent is the notice's actor, the one that sent the log; the reviewer, where Today knows them.
+    const agent = textNameOf(item.actor_id, me, names);
+    const before = reviewer === null ? "anyone else sees it" : reviewer === me ? "you see it" : `${textNameOf(reviewer, me, names)} sees it`;
     cards.push({
       key: `work-log:${item.workspace_id}:${item.task_id}`,
       at: item.created_at,
@@ -201,11 +204,11 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
         <DecisionCard
           small
           needsYou
-          kind="An agent sent a work log · check it before anyone else sees it"
+          kind={`${agent} sent a work log · check it before ${before}`}
           title={title}
           detail={
             <p className="break-words">
-              {plainName(workspaceName)} · Only you and the agent can see the draft. It&apos;s erased in 7 days if you don&apos;t share it.
+              {plainName(workspaceName)}. Only you and {agent} can see the draft. It&apos;s erased in 7 days if you don&apos;t share it.
             </p>
           }
           actions={

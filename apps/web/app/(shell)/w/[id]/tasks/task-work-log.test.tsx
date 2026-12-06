@@ -38,15 +38,19 @@ type Call = { url: string; method: string; body: any; key: string | null };
 let calls: Call[];
 let reads: WorkLog[];
 let command: (url: string, method: string) => Response | Promise<Response>;
+let reviewerId: string;
+let taskAnswer: () => Response;
 
 beforeEach(() => {
   calls = [];
   reads = [log()];
   command = () => json(200, { task_id: "tsk_1", submission_no: 1, state: "shared", version: 3 });
+  reviewerId = "per_own";
+  taskAnswer = () => json(200, { task: { id: "tsk_1", title: "Write the staff setup notes", reviewer: reviewerId, submission_no: 1 }, submissions: [{ submission_no: 1, from: { id: "agt_a", org: "org_b" }, external: true, work_log: { state: "draft", source: "mcp" } }] });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(init.body as string) : undefined, key: new Headers(init?.headers).get("idempotency-key") });
-    if (method === "GET" && url.endsWith("/tasks/tsk_1")) return json(200, { task: { id: "tsk_1", title: "Write the staff setup notes", reviewer: "per_own", submission_no: 1 }, submissions: [{ submission_no: 1, from: { id: "agt_a", org: "org_b" }, external: true, work_log: { state: "draft", source: "mcp" } }] });
+    if (method === "GET" && url.endsWith("/tasks/tsk_1")) return taskAnswer();
     if (method === "GET") return reads.length > 1 ? json(200, reads.shift()) : reads.length ? json(200, reads[0]) : refused(404, "work_log_not_found");
     return command(url, method);
   });
@@ -55,11 +59,11 @@ beforeEach(() => {
 const sent = () => calls.filter((call) => call.method !== "GET");
 
 function page({ me = "per_me", archived = false }: { me?: string; archived?: boolean } = {}) {
-  return render(<WorkLogReviewPage workspace="ws_1" task="tsk_1" me={me} names={{ per_ctl: "Sam Rivera", per_own: "Elena Lopez", agt_a: "Notes Agent" }} role="member" archived={archived} />);
+  return render(<WorkLogReviewPage workspace="ws_1" roomName="Billing" task="tsk_1" me={me} names={{ per_ctl: "Sam Rivera", per_own: "Elena Lopez", agt_a: "Notes Agent" }} role="member" archived={archived} />);
 }
 
 function show(brief: WorkLogBrief, { me = "per_me", role = "member", archived = false }: { me?: string; role?: string; archived?: boolean } = {}) {
-  return render(<SubmissionWorkLog workspace="ws_1" task="tsk_1" submission={1} brief={brief} me={me} names={{ per_ctl: "Sam Rivera", per_own: "Elena Lopez" }} role={role} archived={archived} agent={{ name: "Notes Agent", organization: "Agents Inc", external: true }} reviewer="Elena Lopez" />);
+  return render(<SubmissionWorkLog workspace="ws_1" task="tsk_1" submission={1} brief={brief} me={me} names={{ per_ctl: "Sam Rivera", per_own: "Elena Lopez" }} role={role} archived={archived} agent={{ name: "Notes Agent", organization: "Agents Inc", external: true }} reviewer={{ name: "Elena Lopez", isMe: false }} />);
 }
 
 describe("a submission's work log", () => {
@@ -100,7 +104,8 @@ describe("a submission's work log", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Withdraw…" }));
     await userEvent.click(screen.getByRole("button", { name: "Withdraw and erase" }));
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    await screen.findByText(/Withdrawn by its owner, You\./);
+    expect(await screen.findByText("Withdrawn")).toBeInTheDocument();
+    expect(screen.getByText(/It's erased\. Elena Lopez sees a line saying you withdrew it/)).toBeInTheDocument();
     const [first, second] = sent();
     expect(first.url).toBe(`${PATH}/withdraw`);
     expect(second.key).toBe(first.key);
@@ -115,15 +120,20 @@ describe("a submission's work log", () => {
     page();
     expect(await screen.findByRole("heading", { name: "Review work log" })).toBeInTheDocument();
     expect(await screen.findByText(/Check it before Elena Lopez sees it\./)).toBeInTheDocument();
-    const checked = screen.getByText("Followed each step.").closest("li")!;
+    expect(screen.getByText("Write the staff setup notes · Billing · for Elena Lopez")).toBeInTheDocument();
+    // Two columns: what the agent wrote, to edit, and a live preview of what the reviewer will see.
+    const wrote = () => screen.getByRole("heading", { name: "What Notes Agent wrote" }).closest("section")!;
+    expect(screen.getByRole("heading", { name: "What Elena Lopez will see" })).toBeInTheDocument();
+    expect(screen.getAllByText("Followed each step.")).toHaveLength(2);
+    const checked = within(wrote()).getByText("Followed each step.").closest("li")!;
     await userEvent.click(within(checked).getByRole("button", { name: "Edit" }));
     const box = screen.getByLabelText(/Edit this item/);
     await userEvent.clear(box);
     await userEvent.type(box, "Followed every step.");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await screen.findByText("Followed every step.");
+    expect(await screen.findAllByText("Followed every step.")).toHaveLength(2);
     expect(sent()[0]).toEqual({ url: PATH, method: "PUT", body: { version: 1, instructions: ["Read the brief first."], choices: ["**Five steps**, <b>one</b> page."], checked: ["Followed every step."], unverified: ["No phone check."] }, key: expect.any(String) });
-    const unverified = screen.getByText("No phone check.").closest("li")!;
+    const unverified = within(wrote()).getByText("No phone check.").closest("li")!;
     await userEvent.click(within(unverified).getByRole("button", { name: "Remove this item" }));
     await waitFor(() => expect(sent()).toHaveLength(2));
     expect(sent()[1].body).toMatchObject({ version: 2, unverified: [] });
@@ -131,7 +141,10 @@ describe("a submission's work log", () => {
     await userEvent.click(screen.getByRole("button", { name: "Share with the submission" }));
     await waitFor(() => expect(sent()).toHaveLength(3));
     expect(sent()[2]).toMatchObject({ url: `${PATH}/share`, method: "POST", body: { version: 3 } });
-    expect(await screen.findByText(/Shared\. Elena Lopez and others/)).toBeInTheDocument();
+    // The page moves to the demo's single box for a shared log, which says where it stands.
+    expect(await screen.findByText("Shared with the submission")).toBeInTheDocument();
+    expect(screen.getByText(/Elena Lopez and others who can read the submission see it now/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to Today" })).toHaveAttribute("href", "/attention");
   });
 
   it("leaves a draft out behind a confirmation, and says why a refused share failed", async () => {
@@ -143,7 +156,8 @@ describe("a submission's work log", () => {
     reads = [log({ state: "omitted", reported: null, shared_by: null, shared_at: null, ended_by: "per_me", ended_at: 5, version: 2 })];
     await userEvent.click(screen.getByRole("button", { name: "Leave it out…" }));
     await userEvent.click(within(screen.getByRole("group", { name: "Leave the work log out?" })).getByRole("button", { name: "Leave it out" }));
-    expect(await screen.findByText(/Not shared: you left it out\./)).toBeInTheDocument();
+    expect(await screen.findByText("Not shared")).toBeInTheDocument();
+    expect(screen.getByText(/You left it out\. Elena Lopez sees “Not provided”/)).toBeInTheDocument();
     expect(sent().map((call) => call.url)).toEqual([`${PATH}/share`, `${PATH}/omit`]);
   });
 
@@ -178,7 +192,24 @@ describe("the review page", () => {
   it("says there's nothing to review when the log isn't one the viewer may read", async () => {
     reads = [];
     page();
-    expect(await screen.findByText(/There's no work log here for you to review/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open the task" })).toHaveAttribute("href", "/w/ws_1/tasks/tsk_1");
+    expect(await screen.findByText("The draft was erased")).toBeInTheDocument();
+    expect(screen.getByText(/There's nothing here for you to review/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to Today" })).toHaveAttribute("href", "/attention");
+  });
+
+  it("says there's nothing here when the task itself isn't one the viewer may read", async () => {
+    taskAnswer = () => refused(404, "task_not_found");
+    page();
+    expect(await screen.findByText("The draft was erased")).toBeInTheDocument();
+    expect(screen.queryByText(/couldn't read this/)).toBeNull();
+  });
+
+  it("speaks to the viewer when they are the task's reviewer", async () => {
+    reviewerId = "per_me";
+    reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1 })];
+    page();
+    expect(await screen.findByText(/Check it before you see it\./)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "What you will see" })).toBeInTheDocument();
+    expect(screen.queryByText(/You sees/)).toBeNull();
   });
 });

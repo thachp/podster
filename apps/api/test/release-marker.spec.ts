@@ -512,6 +512,9 @@ describe("the room's stored alarm for the marker", () => {
   /** One run of the room's own alarm, the driver on from it, release allowed; then the alarm it set. */
   async function armedBy(id: string) {
     await inRoom(id, (sql) => void sql.exec("UPDATE test_release_driver SET from_alarm = 1"));
+    // The room is public, so its alarm also carries the discovery index's first check, which the room spreads at random
+    // over the next 6 hours (`index_check_due`). Put that a week off, so only the driver's own due time can set this alarm.
+    await runInDurableObject(stub(id), (_: any, state: any) => state.storage.put("public_index_verify_next", Date.now() + 7 * 24 * 3600_000));
     try {
       const before = Date.now();
       await switchedOn(() => alarmPass(stub(id)));

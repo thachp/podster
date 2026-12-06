@@ -3168,7 +3168,11 @@ mod queries {
         } else {
             super::cycles::hidden_events_sql()
         };
-        let events = rows(sql, &format!("SELECT seq, id, type, actor_id, actor_org, task_id, reason, prior_status, new_status, task_version, created_at FROM event WHERE seq > ? AND (? OR NOT {MANAGED_EVENT_SQL}){cycles} ORDER BY seq LIMIT ?"), vec![after.into(), flag(managed_repositories), PAGE_SIZE.into()])?;
+        // A work-log draft's events (issue 980) are its agent's and controller's alone, as `can_see_event` says for the
+        // room's activity (`podster_policy::work_log::sees_event`): this history is the owner's and human admins', who must
+        // never learn a draft existed. Left out in SQL, so a page isn't left short of its own reach. A shared log's events stay.
+        let drafts = super::work_log::hidden_draft_events_sql();
+        let events = rows(sql, &format!("SELECT seq, id, type, actor_id, actor_org, task_id, reason, prior_status, new_status, task_version, created_at FROM event WHERE seq > ? AND (? OR NOT {MANAGED_EVENT_SQL}){cycles}{drafts} ORDER BY seq LIMIT ?"), vec![after.into(), flag(managed_repositories), PAGE_SIZE.into()])?;
         Ok(json!({ "events": events }))
     }
 

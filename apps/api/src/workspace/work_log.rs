@@ -570,3 +570,9 @@ pub(super) fn read(
         "version": row["version"],
     }))
 }
+
+/// A clause for an event read that leaves a draft's events out (` AND …`), for histories that read every event, such as the
+/// room's event log for its owner and admins.
+pub(super) fn hidden_draft_events_sql() -> String {
+    format!(" AND type NOT IN ('{WORK_LOG_DRAFTED}', '{WORK_LOG_OMITTED}')")
+}

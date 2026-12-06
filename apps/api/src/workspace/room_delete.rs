@@ -51,6 +51,26 @@ pub(super) fn is_deleted(sql: &SqlStorage) -> R<bool> {
         .is_some_and(|room| room["status"].as_str() == Some(DELETED)))
 }
 
+/// Whether the room was deleted and its content not yet erased, read so it holds at any schema a deleted room can be at:
+/// one from before deletion existed has no `room_deletion` table, and isn't.
+fn awaiting_erasure(sql: &SqlStorage) -> R<bool> {
+    if rows(
+        sql,
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_deletion'",
+        vec![],
+    )?
+    .is_empty()
+    {
+        return Ok(false);
+    }
+    Ok(!rows(
+        sql,
+        "SELECT 1 FROM room_deletion WHERE erased_at IS NULL",
+        vec![],
+    )?
+    .is_empty())
+}
+
 /// Whether a deleted room's content was erased, 7 days on, so it can no longer be restored.
 pub(super) fn is_erased(sql: &SqlStorage) -> R<bool> {
     Ok(!rows(
@@ -624,8 +644,17 @@ impl Workspace {
     /// failure is logged by code and tried on the next alarm.
     pub(super) async fn room_delete_upkeep(&self) -> R<()> {
         let sql = self.state.storage().sql();
-        if !store::is_initialized(&sql)? || store::needs_migration(&sql)? {
+        if !store::is_initialized(&sql)? {
             return Ok(());
+        }
+        // A deleted room awaiting its erasure gets no request, every one answering 404, so nothing else would ever migrate
+        // it: its alarm does, as a request would, and then erases. A room whose erasure aborted under step 54's trigger
+        // (fixed by step 111) is one. Any other room keeps the rule that scheduling doesn't migrate.
+        if store::needs_migration(&sql)? {
+            if !awaiting_erasure(&sql)? {
+                return Ok(());
+            }
+            self.migrate_and_replay()?;
         }
         if !is_deleted(&sql)? {
             return self.owed_slot_upkeep(&sql).await;

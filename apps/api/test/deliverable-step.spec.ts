@@ -89,7 +89,8 @@ function rowsAsStored(sql: any) {
 
 /**
  * Puts the room's provenance tables back as they were before step 111: the same rows under step 54's check, which names
- * no `deliverable`, with their triggers. The tables' own schema, from the room, with only the check's list changed back.
+ * no `deliverable`, and step 54's triggers, whose `task_input_author_kept` refused every delete, a deleted room's erasure
+ * included. The tables' own schema, from the room, with only the check's list and that trigger's exception taken out.
  */
 function asBeforeTheStep(sql: any) {
   const triggers = sql.exec("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'task_input_author' ORDER BY name").toArray().map((r: any) => r.sql as string);
@@ -103,7 +104,11 @@ function asBeforeTheStep(sql: any) {
     sql.exec(`INSERT INTO ${table} SELECT * FROM ${table}_held`);
     sql.exec(`DROP TABLE ${table}_held`);
   }
-  for (const trigger of triggers) sql.exec(trigger);
+  for (const trigger of triggers) {
+    const old = trigger.replace(/\s*WHEN NOT EXISTS \(SELECT 1 FROM room_deletion WHERE erased_at IS NULL\)/, "");
+    expect(old === trigger, trigger).toBe(!trigger.includes("task_input_author_kept"));
+    sql.exec(old);
+  }
   rewindTo(sql, STEP);
 }
 
@@ -146,6 +151,8 @@ describe("room step 111: the provenance tables rebuilt for `deliverable`", () =>
     expect(await inRoom(id, schemaVersionOf)).toBe(newest);
     expect(await inRoom(id, rowsAsStored)).toEqual(before);
     expect(await reads()).toEqual(readBefore);
+    // Step 54's trigger was replaced: a deleted room's erasure may delete authors, and nothing else may.
+    expect(await inRoom(id, (sql) => sql.exec("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'task_input_author_kept'").one().sql)).toContain("room_deletion WHERE erased_at IS NULL");
     // No task got a deliverable, or an author of one, from the step.
     for (const table of ["task_deliverable", "deliverable_setting"]) expect(await inRoom(id, (sql) => sql.exec(`SELECT count(*) AS n FROM ${table}`).one().n), table).toBe(0);
     expect(await inRoom(id, (sql) => sql.exec("SELECT count(*) AS n FROM task_input_author WHERE input = 'deliverable'").one().n)).toBe(0);

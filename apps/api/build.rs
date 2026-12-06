@@ -27,52 +27,54 @@ fn parse(name: &str) -> Option<(u32, &str)> {
     Some((number.parse().ok()?, slug))
 }
 
-fn main() {
+fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed={DIR}");
-    let root = Path::new(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join(DIR);
+    let var = |name: &str| env::var(name).map_err(|e| format!("{name}: {e}"));
+    let root = Path::new(&var("CARGO_MANIFEST_DIR")?).join(DIR);
     let mut steps: Vec<(u32, String, String)> = Vec::new();
-    for entry in fs::read_dir(&root).unwrap_or_else(|e| panic!("{DIR}: {e}")) {
-        let entry = entry.unwrap_or_else(|e| panic!("{DIR}: {e}"));
+    for entry in fs::read_dir(&root).map_err(|e| format!("{DIR}: {e}"))? {
+        let entry = entry.map_err(|e| format!("{DIR}: {e}"))?;
         let name = entry
             .file_name()
             .into_string()
-            .unwrap_or_else(|n| panic!("{DIR}: a file name that isn't UTF-8: {n:?}"));
+            .map_err(|n| format!("{DIR}: a file name that isn't UTF-8: {n:?}"))?;
         // Only there so git keeps the folder while it holds no step.
         if name == ".gitkeep" {
             continue;
         }
         let Some((number, slug)) = parse(&name) else {
-            panic!("{DIR}/{name}: a room migration is named NNNN_slug.sql, with a 4-digit step number and a slug of a-z, 0-9 and _");
+            return Err(format!("{DIR}/{name}: a room migration is named NNNN_slug.sql, with a 4-digit step number and a slug of a-z, 0-9 and _"));
         };
         let path = entry.path();
-        let sql = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{DIR}/{name}: {e}"));
+        let sql = fs::read_to_string(&path).map_err(|e| format!("{DIR}/{name}: {e}"))?;
         if sql.trim().is_empty() {
-            panic!("{DIR}/{name}: an empty migration");
+            return Err(format!("{DIR}/{name}: an empty migration"));
         }
-        steps.push((
-            number,
-            slug.to_string(),
-            path.to_str().expect("a UTF-8 path").to_string(),
-        ));
+        let path = path
+            .to_str()
+            .ok_or_else(|| format!("{DIR}/{name}: a path that isn't UTF-8"))?
+            .to_string();
+        steps.push((number, slug.to_string(), path));
     }
     steps.sort();
     let mut out = String::from(
         "/// The room's migration steps from 117 on, from `src/migrations/room/` (apps/api/build.rs): step number, slug and SQL.\npub(crate) const FILE_MIGRATIONS: &[(u32, &str, &str)] = &[\n",
     );
-    for (index, (number, slug, path)) in steps.iter().enumerate() {
-        let expected = FIRST_FILE_STEP + index as u32;
+    let mut previous = None;
+    for (expected, (number, slug, path)) in (FIRST_FILE_STEP..).zip(&steps) {
         if *number != expected {
-            let why = if index > 0 && steps[index - 1].0 == *number {
+            let why = if previous == Some(*number) {
                 "a second file with that number"
             } else {
                 "a gap or a number out of sequence"
             };
-            panic!("{DIR}: step {number:04} ({slug}) is {why}; the next room migration is step {expected:04}");
+            return Err(format!("{DIR}: step {number:04} ({slug}) is {why}; the next room migration is step {expected:04}"));
         }
+        previous = Some(*number);
         writeln!(out, "    ({number}, {slug:?}, include_str!({path:?})),")
-            .expect("write to a String");
+            .map_err(|e| e.to_string())?;
     }
     out.push_str("];\n");
-    let target = Path::new(&env::var("OUT_DIR").expect("OUT_DIR")).join("room_migrations.rs");
-    fs::write(&target, out).unwrap_or_else(|e| panic!("{}: {e}", target.display()));
+    let target = Path::new(&var("OUT_DIR")?).join("room_migrations.rs");
+    fs::write(&target, out).map_err(|e| format!("{}: {e}", target.display()))
 }

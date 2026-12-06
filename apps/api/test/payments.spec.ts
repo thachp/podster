@@ -160,6 +160,11 @@ const checkout = (r: Room, task: string, version: number, who: Who = r.owner, id
 const payment = (r: Room, task: string, who: Who = r.owner) => api(who, "GET", at(r, `/tasks/${task}/payment`));
 const accept = (r: Room, task: { id: string; version: number }) => api(r.payee, "POST", at(r, `/tasks/${task.id}/accept`), { version: task.version });
 const row = (r: Room, task: string) => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT p.*, f.checkout_attempt, f.failure_code FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.task_id = ?", task).toArray()[0] }) as any);
+/** The creates sent under the record's Checkout attempt (step 112). */
+const calls = (r: Room, pay: string) => inRoom(r.id, (sql) => {
+  const found = sql.exec("SELECT attempt, sent, refused FROM task_payment_checkout_call WHERE payment_id = ?", pay).toArray()[0];
+  return found ? { ...found } : null;
+});
 const sessionCalls = async (pay: string) => (await stripeCalls("path=/v1/checkout/sessions")).filter((c) => (c.idempotencyKey ?? "").includes(pay));
 const form = (call: { body: string }) => Object.fromEntries(new URLSearchParams(call.body));
 /** The event IDs of `type` the person's inbox holds. */
@@ -441,11 +446,11 @@ describe("PR 955's security review", () => {
     expect((await stripeCalls("")).filter((c) => c.idempotencyKey === `podster:${pay}:expire_1`)).toHaveLength(1);
   });
 
-  it("a session Stripe refuses as invalid leaves checkout_open with none, and the next checkout makes it under the same key", async () => {
-    // P10's staging run: Stripe's `endive` refused the session's create with a 400 (`payment_method_types`), which keeps no
-    // answer under the idempotency key. The record stays on its attempt, so the payer's next checkout asks again under the
-    // same key, and Stripe makes the session then. The stand-in refuses the removed parameter as Stripe does, so a
-    // regression fails every checkout here rather than on staging.
+  it("a session Stripe refuses as invalid moves the record to its next attempt, and the next checkout makes it under a new key", async () => {
+    // P10's staging run: Stripe's `endive` refused the session's create with a 400 (`payment_method_types`). A 400 is a
+    // definite refusal that made nothing, so the record moves on to its next attempt: the payer's next checkout asks under
+    // a new key, which a later change to the create can't turn into an `idempotency_error`. The stand-in refuses the
+    // removed parameter as Stripe does, so a regression fails every checkout here rather than on staging.
     const oldShape = await fetch("https://api.stripe.com/v1/checkout/sessions", {
       method: "POST",
       headers: { authorization: `Bearer ${BINDINGS.STRIPE_API_KEY}`, "idempotency-key": `podster:pay_oldshape${unique()}:checkout_1`, "content-type": "application/x-www-form-urlencoded" },
@@ -456,21 +461,118 @@ describe("PR 955's security review", () => {
     const task = await offered(r);
     const set = await budget(r, task.id, 2500);
     const pay = set.body.id as string;
-    const stripeKey = `podster:${pay}:checkout_1`;
-    await fault(stripeKey, "invalid");
+    await fault(`podster:${pay}:checkout_1`, "invalid");
     const first = await checkout(r, task.id, set.body.version);
     expect(refused(first)).toEqual([502, "provider_unavailable"]);
     expect(first.text).not.toContain("payment_method_types");
     const stuck = await row(r, task.id);
-    expect([stuck.status, stuck.checkout_session_id, stuck.failure_code, stuck.checkout_attempt]).toEqual(["checkout_open", null, null, 1]);
+    expect([stuck.status, stuck.checkout_session_id, stuck.failure_code, stuck.checkout_attempt]).toEqual(["checkout_open", null, null, 2]);
+    expect(await calls(r, pay)).toEqual({ attempt: 2, sent: 0, refused: 0 });
     const again = await checkout(r, task.id, stuck.version);
     expect(again.status, again.text).toBe(200);
     expect(again.body.url).toMatch(/^https:\/\/checkout\.stripe\.com\//);
     const made = await sessionCalls(pay);
-    expect(made.map((c) => c.idempotencyKey)).toEqual([stripeKey, stripeKey]);
+    expect(made.map((c) => c.idempotencyKey)).toEqual([`podster:${pay}:checkout_1`, `podster:${pay}:checkout_2`]);
     expect(made.every((c) => form(c)["allowed_payment_method_types[0]"] === "card" && !("payment_method_types[0]" in form(c)))).toBe(true);
     const held = await row(r, task.id);
-    expect([held.status, held.checkout_attempt, typeof held.checkout_session_id]).toEqual(["checkout_open", 1, "string"]);
+    expect([held.status, held.checkout_attempt, typeof held.checkout_session_id]).toEqual(["checkout_open", 2, "string"]);
+    expect(await calls(r, pay)).toEqual({ attempt: 2, sent: 1, refused: 0 });
+  });
+
+  it("a create whose outcome is unknown (a 5xx) keeps its key: the retry asks under the same one and gets one session", async () => {
+    const r = await room();
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    const pay = set.body.id as string;
+    const stripeKey = `podster:${pay}:checkout_1`;
+    await fault(stripeKey, "status");
+    expect(refused(await checkout(r, task.id, set.body.version))).toEqual([502, "provider_unavailable"]);
+    const stuck = await row(r, task.id);
+    expect([stuck.status, stuck.checkout_session_id, stuck.checkout_attempt]).toEqual(["checkout_open", null, 1]);
+    expect(await calls(r, pay)).toEqual({ attempt: 1, sent: 1, refused: 0 });
+    // A session may be being made, or may have been: the record can't be removed.
+    expect(refused(await api(r.owner, "DELETE", at(r, `/tasks/${task.id}/payment`), { version: stuck.version }))).toEqual([409, "payment_locked"]);
+    const again = await checkout(r, task.id, stuck.version);
+    expect(again.status, again.text).toBe(200);
+    expect((await sessionCalls(pay)).map((c) => c.idempotencyKey)).toEqual([stripeKey, stripeKey]);
+    expect((await row(r, task.id)).checkout_attempt).toBe(1);
+  });
+
+  it("an idempotency_error moves the record to a new key at once, so a record held by one is unstuck by one checkout", async () => {
+    const r = await room();
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    const pay = set.body.id as string;
+    await fault(`podster:${pay}:checkout_1`, "idempotency");
+    const open = await checkout(r, task.id, set.body.version);
+    expect(open.status, open.text).toBe(200);
+    expect(open.body.url).toMatch(/^https:\/\/checkout\.stripe\.com\//);
+    expect((await sessionCalls(pay)).map((c) => c.idempotencyKey)).toEqual([`podster:${pay}:checkout_1`, `podster:${pay}:checkout_2`]);
+    const held = await row(r, task.id);
+    expect([held.status, held.checkout_attempt, typeof held.checkout_session_id]).toEqual(["checkout_open", 2, "string"]);
+    // An idempotency_error on the new key too: the record is left on its next attempt, nothing sent, and the payer's next
+    // checkout asks under that one.
+    const r2 = await room();
+    const task2 = await offered(r2);
+    const set2 = await budget(r2, task2.id, 2500);
+    const pay2 = set2.body.id as string;
+    await fault(`podster:${pay2}:checkout_1`, "idempotency");
+    await fault(`podster:${pay2}:checkout_2`, "idempotency");
+    expect(refused(await checkout(r2, task2.id, set2.body.version))).toEqual([502, "provider_unavailable"]);
+    const stuck = await row(r2, task2.id);
+    expect([stuck.status, stuck.checkout_session_id, stuck.checkout_attempt]).toEqual(["checkout_open", null, 3]);
+    const again = await checkout(r2, task2.id, stuck.version);
+    expect(again.status, again.text).toBe(200);
+    expect((await sessionCalls(pay2)).map((c) => c.idempotencyKey)).toEqual([1, 2, 3].map((n) => `podster:${pay2}:checkout_${n}`));
+  });
+
+  it("an idempotency_error after an unknown outcome keeps the key, so a funding never has two sessions", async () => {
+    const r = await room();
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    const pay = set.body.id as string;
+    const stripeKey = `podster:${pay}:checkout_1`;
+    // The first create's outcome is unknown (it may have made a session); then the key is refused as reused.
+    await fault(stripeKey, "status");
+    expect(refused(await checkout(r, task.id, set.body.version))).toEqual([502, "provider_unavailable"]);
+    await fault(stripeKey, "idempotency");
+    const second = await checkout(r, task.id, (await row(r, task.id)).version);
+    expect(refused(second)).toEqual([502, "provider_unavailable"]);
+    const stuck = await row(r, task.id);
+    expect([stuck.status, stuck.checkout_session_id, stuck.checkout_attempt]).toEqual(["checkout_open", null, 1]);
+    expect(await calls(r, pay)).toEqual({ attempt: 1, sent: 2, refused: 1 });
+    expect((await sessionCalls(pay)).map((c) => c.idempotencyKey)).toEqual([stripeKey, stripeKey]);
+    expect(refused(await api(r.owner, "DELETE", at(r, `/tasks/${task.id}/payment`), { version: stuck.version }))).toEqual([409, "payment_locked"]);
+  });
+
+  it("a record stuck before step 112 moves on with its next checkout, and one refused definitely can be removed", async () => {
+    // P10's staging records: `checkout_open`, no session, attempt 1, and no row of creates, as before step 112; Stripe
+    // answers the old key with `idempotency_error` since PR 1032 changed the create.
+    const r = await room();
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    const pay = set.body.id as string;
+    await fault(`podster:${pay}:checkout_1`, "status");
+    expect(refused(await checkout(r, task.id, set.body.version))).toEqual([502, "provider_unavailable"]);
+    await inRoom(r.id, (sql) => sql.exec("DELETE FROM task_payment_checkout_call WHERE payment_id = ?", pay));
+    // Before its next checkout it can't be removed: nothing says no create is being made.
+    const stuck = await row(r, task.id);
+    expect(refused(await api(r.owner, "DELETE", at(r, `/tasks/${task.id}/payment`), { version: stuck.version }))).toEqual([409, "payment_locked"]);
+    await fault(`podster:${pay}:checkout_1`, "idempotency");
+    const open = await checkout(r, task.id, stuck.version);
+    expect(open.status, open.text).toBe(200);
+    expect((await sessionCalls(pay)).map((c) => c.idempotencyKey).slice(-2)).toEqual([`podster:${pay}:checkout_1`, `podster:${pay}:checkout_2`]);
+    // A record whose every create was refused, with nothing sent since, holds nothing at Stripe: its payer removes it.
+    const r2 = await room();
+    const task2 = await offered(r2);
+    const set2 = await budget(r2, task2.id, 2500);
+    const pay2 = set2.body.id as string;
+    await fault(`podster:${pay2}:checkout_1`, "invalid");
+    expect(refused(await checkout(r2, task2.id, set2.body.version))).toEqual([502, "provider_unavailable"]);
+    const refusedRow = await row(r2, task2.id);
+    const removed = await api(r2.owner, "DELETE", at(r2, `/tasks/${task2.id}/payment`), { version: refusedRow.version });
+    expect([removed.status, removed.body], removed.text).toEqual([200, { paid: false, funded: false }]);
+    expect(await inRoom(r2.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_payment_checkout_call").one().n)).toBe(0);
   });
 
   it("M2: while Checkout is open or the task is funded, only the locked payee accepts and the task goes to no one else", async () => {

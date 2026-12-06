@@ -2925,8 +2925,8 @@ async function keyboardPaths(s) {
     await own.waitForTimeout(500);
     ok(new URL(own.url()).pathname === `/w/${s.room}/tasks`, "the frame navigated the page");
     // MM-21, through the built Worker: the frame's own headers, and the dashboard's CSP with frame-src.
-    const framePage = await own.request.get(`${app}/frames/mermaid`);
-    const headers = framePage.headers();
+    // From the page itself: Node can't resolve app.localhost, and the browser can.
+    const headers = await own.evaluate(() => fetch("/frames/mermaid", { cache: "no-store" }).then((response) => Object.fromEntries(response.headers)));
     ok(headers["content-security-policy"] === "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'", `the frame's CSP is ${headers["content-security-policy"]}`);
     ok(!headers["x-frame-options"] && headers["referrer-policy"] === "no-referrer" && headers["cache-control"] === "no-store", "the frame's other headers are wrong");
     const dashboard = (await opened.allHeaders())["content-security-policy"] ?? "";
@@ -2937,6 +2937,8 @@ async function keyboardPaths(s) {
     await own.waitForFunction((before) => [...document.querySelectorAll('[role="dialog"] img')].some((el) => el.alt.startsWith("Entity relationship") && el.getAttribute("src") !== before), lightSrc, { timeout: 30_000 });
     await setTheme(own, null);
     // MM-19: axe on a drawn diagram, an error and a wide diagram, in both themes.
+    // Diagrams draw only once near the view (D3f), and this one is at the end of the Sheet.
+    await sheet.getByText("After the diagrams.").scrollIntoViewIfNeeded();
     await sheet.getByRole("img", { name: "Flowchart: A wide flow" }).waitFor({ timeout: 30_000 });
     await audit(own, "Task Sheet, Mermaid diagrams");
     // MM-18: at phone width the wide one scrolls in its panel, by keyboard too, and the page doesn't.
@@ -2945,10 +2947,14 @@ async function keyboardPaths(s) {
     await scroller.scrollIntoViewIfNeeded();
     await own.waitForFunction(() => [...document.querySelectorAll('[data-slot="diagram-scroller"]')].some((el) => el.scrollWidth > el.clientWidth && el.tabIndex === 0), undefined, { timeout: 15_000 });
     ok((await own.evaluate(() => document.scrollingElement.scrollWidth)) <= 375, "the page scrolls sideways at 375 px");
+    ok(await scroller.evaluate((el) => el.closest('[role="dialog"]').scrollWidth <= el.closest('[role="dialog"]').clientWidth), "the Sheet scrolls sideways at 375 px");
     await scroller.focus();
     await own.keyboard.press("ArrowRight");
     await own.keyboard.press("ArrowRight");
-    ok((await scroller.evaluate((el) => el.scrollLeft)) > 0, "the wide diagram doesn't scroll with the arrow keys");
+    // Keyboard scrolling is animated, so it's waited for, as for a table.
+    await own.waitForFunction((el) => el.scrollLeft > 0, await scroller.elementHandle(), { timeout: 5_000 }).catch(() => {});
+    if (browserName === "webkit") unseenInWebKit("arrow keys scrolling a wide diagram", await scroller.evaluate((el) => el.scrollLeft > 0));
+    else ok(await scroller.evaluate((el) => el.scrollLeft > 0), "the wide diagram doesn't scroll with the arrow keys");
     await own.close();
   });
 

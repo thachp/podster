@@ -901,7 +901,9 @@ const S = {
     svcBound: false,
     svcFail: false,
     testfail: false,
-    update: false
+    update: false,
+    wlogNone: false,
+    wlogWithdrawn: false
   },
   notes: [
     { kind: 'Worth fixing', text: 'The status buttons are `24px` tall. On a phone, people need about **44px** to tap them reliably.', fix: 'Make the status buttons at least 44px tall so they are easy to tap on a phone.', st: 'open' },
@@ -930,7 +932,8 @@ const S = {
    "// == feature: <name> ==" and kept in alphabetical order, and hands its state, views and handlers to register()
    in one call. acts are data-act click handlers: a key ending in * matches by prefix; a handler returns true when it
    rendered already. change, input and submit are keyed by data-act-change, data-input and data-form. Core views and
-   handlers stay where they are; a key that two features (or a feature and core state) both claim throws at load. */
+   handlers stay where they are. A key two features claim, or feature state or a view core already has, throws at load;
+   check.cjs (checks/21-registry.cjs) refuses a feature key that matches a core handler's key and overlapping prefixes. */
 const FEATURES = { views: Object.create(null), acts: Object.create(null), change: Object.create(null), input: Object.create(null), submit: Object.create(null) };
 function register(f) {
   for (const k of Object.keys(f.state || {})) { if (k in S) throw new Error('Feature state ' + k + ' is taken'); S[k] = f.state[k]; }
@@ -4585,7 +4588,6 @@ register({
    A short, labelled log beside a submission: what Podster recorded (derived at read, never sent by anyone), what Runner observed
    (only for a Runner-paired agent, as Runner's report), and what the agent says (four short lists). Never a transcript.
    Reviewers see only shared logs. Drafts are seen only by the agent and the person who controls it. Nothing here is ever public. */
-Object.assign(S.trouble, { wlogNone: false, wlogWithdrawn: false });
 const WL_KINDS = [['instr', 'Instructions that shaped the result'], ['choices', 'Choices and changes of plan'], ['checked', 'What it checked'], ['unverified', 'What it couldn\'t check']];
 const WL_SOURCE = { runner: 'Drafted by Runner from what it observed, and reviewed by its owner.', mcp: 'Sent by the agent through MCP. Not a transcript; it may leave things out.' };
 // Coding Agent's shared log on #18 (Runner-paired). Agent-written items are data and render as escaped text.

@@ -74,6 +74,9 @@ It runs every view and the main flows under a small DOM stub. It prints one line
 
 So two PRs that each add a feature don't touch the same lines:
 
-- Put the feature's code in its own section of the script in `index.html`, marked `// == feature: <name> ==`, in alphabetical order among the others. Its state, views and handlers go in one `register({ state, views, acts, change, input, submit })` call at the end of the section. Core views and handlers stay where they are.
-- Put its checks in a new `checks/<feature>.cjs`. Feature files run after the numbered core ones, each on a fresh page with the core groups replayed first, so it can't depend on another feature's checks. `check.cjs` renders every view the registry holds.
-- Add its row to "What's in it" above, in alphabetical order, and keep `trouble` in `index.html` sorted, one key per line.
+- Put the feature's code in its own section of the script in `index.html`, marked `// == feature: <name> ==`, in alphabetical order among the others. Its state, views and handlers go in one `register({ state, views, acts, change, input, submit })` call at the end of the section.
+  - `acts` are `data-act` click handlers. A key ending in `*` matches by prefix (`'tst-*'`). A handler returns true when it has already rendered; otherwise the page renders after it. `change`, `input` and `submit` are keyed by `data-act-change`, `data-input` and `data-form`.
+  - A feature key must not match a core handler's key, and prefixes must not overlap. `checks/21-registry.cjs` refuses both, and the page throws at load on a key two features claim or on state or a view core already has.
+- Core views and handlers stay where they are. Specialists, Release branches, Ship optional, Cycles and the owner's Disconnect are still core code in the page; only their checks have their own files.
+- Put its checks in a new `checks/<feature>.cjs`. Numbered files (`00-views.cjs` …) are core groups, run in order on one page load. A feature file runs after them on a fresh page with the core groups replayed first, so it can't depend on another feature's checks. `check.cjs` renders every view the registry holds.
+- Add its row to "What's in it" above, in alphabetical order after the six general rows, and keep `trouble` in `index.html` sorted, one key per line. `checks/21-registry.cjs` checks the section order, `trouble` and these rows.

@@ -1,5 +1,7 @@
 // Run by ../check.cjs, in sorted file order, against the one page load all the checks share. See check.cjs.
 module.exports = ({ src, indexHtml, views, section }) => {
+// Testing's source carries no money wording, as Ideas' doesn't (main scanned both in one slice).
+{ const MONEY = /\$\s?\d|\brewards?\b|\bpay(s|ment|ments|out|outs|ee|er)?\b|\bpaid\b|\bpoints?\b|\bmoney\b|\bbudgets?\b|\bfund(s|ed|ing)?\b|\bstripe\b|\busd\b|\bdollars?\b|\bprizes?\b|\bbount(y|ies)\b|\bcheckout\b|\bcash\b|\bearn/i; const m = section('Testing').replace(/<[^>]+>/g, ' ').match(MONEY); if (m) throw new Error('testing source: money wording "' + m[0] + '"'); }
 // Testing (issue 976; docs/spec/TESTING.md, ruling 71): off by default and owner or human admin only; a report names exactly one known
 // version, gives a result for every item of Done when, and never moves the task; agents report on commits only; guests only as named
 // testers; the status is the newest report on the current build and never carries a pass to a new one; notes and links stay text.

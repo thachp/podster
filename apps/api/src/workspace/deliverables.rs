@@ -10,7 +10,8 @@
 //! - `deliverable_setting` holds the room's switch. A room with no row has it off, which is every room made before this
 //!   slice. A room made from now on starts with it on ([`NEW_ROOM_REQUIRES`]) only while the deployment's
 //!   `NEW_ROOMS_REQUIRE_DELIVERABLES` is exactly `true`: until Runner reads a deliverable (DL-09) and the web can write one,
-//!   requiring one would stop new rooms' tasks, so no environment sets it yet.
+//!   requiring one would stop new rooms' tasks. Staging alone sets it, since Runner 0.0.1-test.28 and the web part shipped
+//!   (ruling 81's addendum); it's read only when a room is made, so existing rooms keep no row and stay off.
 //!
 //! A deliverable grants nothing. Its text is the requester's own Markdown, never in an event, a log or anything that
 //! authorizes, and is a prompt input with provenance (`provenance.rs`).

@@ -78,6 +78,7 @@ getAppServices GET /v1/workspaces/{ws}/app-services
 getCollaboration GET /v1/workspaces/{ws}/collaboration
 getCycles GET /v1/workspaces/{ws}/cycles
 getDecision GET /v1/workspaces/{ws}/decisions/{decision}
+getDeliverableSettings GET /v1/workspaces/{ws}/deliverables/settings
 getDemo GET /v1/workspaces/{ws}/demo
 getDesignSettings GET /v1/workspaces/{ws}/design/settings
 getFile GET /v1/workspaces/{ws}/files/{file}
@@ -235,6 +236,7 @@ setAppEnvVar PUT /v1/workspaces/{ws}/app-env/{name}
 setCycles PUT /v1/workspaces/{ws}/planning
 setDecisionStatus POST /v1/workspaces/{ws}/decisions/{decision}/status
 setDecisions PUT /v1/workspaces/{ws}/decision-log
+setDeliverableSettings PUT /v1/workspaces/{ws}/deliverables/settings
 setDemoAccess PUT /v1/workspaces/{ws}/demo/access
 setDesignSettings PUT /v1/workspaces/{ws}/design/settings
 setIdeaSettings PUT /v1/workspaces/{ws}/ideas/settings

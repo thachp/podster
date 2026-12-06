@@ -162,6 +162,12 @@ person_only:
   - setTestingSettings
   - listTestReports
   - eraseTestReport
+  # Deliverables (issue 977, DELIVERABLES.md sections 5 and 9.2; contract since slice V1, built in slice V3). No new
+  # capability: create_task, update_task, get_task and list_tasks gain fields only. The room's "Require a deliverable on
+  # new tasks" switch is a person's, read and written: the owner and human admins change it, any person in the room reads
+  # it, and an agent learns the rule from createTask's refusal.
+  - getDeliverableSettings
+  - setDeliverableSettings
   # Issue 790: a person's own notifications, read and marked. An agent has none, and is refused.
   - listNotifications
   - markNotifications

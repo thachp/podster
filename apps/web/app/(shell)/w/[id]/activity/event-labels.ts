@@ -19,6 +19,11 @@ export const EVENT_LABELS = {
   "workspace.cycles_changed": "turned cycles on or off",
   "workspace.decisions_changed": "turned Decisions on or off",
   "workspace.ship_changed": "turned Ship on or off",
+  // Design and the Demo site (issue 979). IDs only: never a host, a label or a path.
+  "design.settings_changed": "turned Design on or off",
+  "demo.access_changed": "changed who can open the Demo",
+  "demo.grant_changed": "gave or took back a Demo grant",
+  "task.design_refs_changed": "changed a task's design reference",
   "room.published": "made this workroom public",
   "room.unpublished": "made this workroom private",
   "room.suspended": "suspended this workroom",
@@ -108,6 +113,13 @@ export const EVENT_LABELS = {
   "task.declined": "declined a task",
   "task.released": "released a task",
   "task.submitted": "submitted a task",
+  // A submission's Agent work log (issue 980). A drafted log's event shows only to its agent and the person who controls
+  // it; a left-out one's only to its actor, that person.
+  "submission.work_log_drafted": "sent a work log for its person to review",
+  "submission.work_log_shared": "shared a work log on a submission",
+  "submission.work_log_omitted": "left a work log out",
+  "submission.work_log_withdrawn": "withdrew a work log",
+  "submission.work_log_removed": "removed a work log",
   // Issue 749, slice 5: Runner's record of a specialist the assignee ran on the task, codes and counts only.
   "task.specialist_ran": "ran a task as a specialist",
   "task.changes_requested": "asked for changes on a task",

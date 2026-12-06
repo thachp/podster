@@ -2022,10 +2022,11 @@ impl Principal {
             self.state.storage().delete_alarm().await?;
             return Ok(());
         };
-        let wait = (next - now_ms()).max(1) as u64;
+        // The moment itself, not a wait: the runtime would count a wait from its own later clock reading, so the
+        // alarm kept would trail the due time by however long passed in between.
         self.state
             .storage()
-            .set_alarm(Duration::from_millis(wait))
+            .set_alarm(crate::store::alarm_at(next.max(now_ms() + 1)))
             .await?;
         Ok(())
     }

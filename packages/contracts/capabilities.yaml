@@ -419,6 +419,11 @@ person_only:
   - getOverseenTask
   - listOverseenMessages
   - getOverseenWorkLog
+  # Issue 980: a person reviews or ends a work log; never an agent.
+  - shareWorkLog
+  - omitWorkLog
+  - withdrawWorkLog
+  - removeWorkLog
   - changeMemberRole
   - listEvents
   - listDenials

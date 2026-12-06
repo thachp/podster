@@ -81,14 +81,40 @@ pub(super) fn is_erased(sql: &SqlStorage) -> R<bool> {
     .is_empty())
 }
 
-/// The tables of the room's content the erasure empties. What its alarm still needs to finish taking things down — the
-/// release, serve, script, hostname, store and preview records, and the outboxes — is kept, as is `room_track_record`.
+/// Each feature's tables of the room's content, emptied by the erasure in this order, before [`ERASED`]. One line per
+/// feature, sorted; a feature's own list is beside its code, where a migration that adds a table to it is made. Each
+/// table goes before any table it names: a feature's tables name its own and the core tables, which go last. What the
+/// room's alarm still needs to finish taking things down — the release, serve, script, hostname, store and preview
+/// records, and the outboxes — is kept, as is `room_track_record`. apps/api/test/room-erase.spec.ts holds every table of
+/// a fully migrated room to being erased or kept with a reason, and the order to the room's own references.
+const FEATURE_ERASED: &[&[&str]] = &[
+    super::cycles::ERASED,
+    super::decisions::ERASED,
+    super::deliverables::ERASED,
+    super::design::ERASED,
+    super::ideas::ERASED,
+    super::merge_when_approved::ERASED,
+    super::no_code_switch::ERASED,
+    super::payments::ERASED,
+    super::preview_access::ERASED,
+    super::public_applications::ERASED,
+    super::release_branch_setup::ERASED,
+    super::repo_tokens::ERASED,
+    super::room_tags::ERASED,
+    super::ship::ERASED,
+    super::specialists::ERASED,
+    super::task_archive::ERASED,
+    crate::task_keys::ERASED,
+    super::testing::ERASED,
+    super::upstream_link::ERASED,
+    super::work_log::ERASED,
+];
+
+/// The core tables of the room's content, emptied last: each feature's tables name them, so they go after those.
 const ERASED: &[&str] = &[
     "message",
     "submission_file",
     "artifact",
-    // A submission's Agent work log (issue 980, step 109): it names the submission, so it goes first.
-    "submission_work_log",
     "submission",
     "task_dependency",
     "task_plan_change",
@@ -112,117 +138,32 @@ const ERASED: &[&str] = &[
     "invitation",
     "idempotency",
     "denial",
-    // A room's cycles (CYCLES.md, section 2.1): each task's first, since it names a cycle and a task.
-    "task_cycle_change",
-    "task_cycle",
-    "cycle",
-    "cycle_settings",
-    // A room with an existing repository (EXISTING-REPO.md, section 9): each names a task, so it goes before the task.
-    "upstream_pr",
-    "task_base",
-    // The room's repository (slice E8): a link request's upstream, which names a person's own repository by `owner/name`,
-    // and the request; the link's source, its daily read's record, and the link. Each source row names its request or link,
-    // so it goes first. A working copy's `copy_retirement` is kept: it's deleted after this, and that row is the record.
-    "repo_request_source",
-    "repo_request_attempt",
-    "repo_request",
-    "upstream_check",
-    "repo_link_source",
-    "repo_link",
-    // The room's tags (issue 782): words its owner or admins wrote.
-    "room_tag",
-    // A room's task keys (issue 793): each number names a task, so it goes before the task, with the board's prefix.
-    "task_key",
-    "task_key_board",
-    // A room's decision log (DECISIONS.md, section 6): each status change names a record, so it goes first. A record links
-    // tasks only by ID inside its own row, so it can go before or after them. An archived record's row (issue 832) too.
-    "decision_status_change",
-    "decision_archive",
-    "decision",
-    // The room's Decisions switch (issue 837): who last changed it, by ID.
-    "decision_settings",
-    // Archived tasks (issue 833): each row names a task, so it goes before the task.
-    "task_archive",
-    "task_no_code",
-    // The record of the Release branch's moves (issue 835): commits and the tasks whose merges made them, by ID.
-    "release_branch_move",
-    // The room's release-branch settings, promotions and what each release's request was decided on (issue 835, step 89):
-    // branch names, commits and IDs. A release is named by ID only, so these go whatever order the release records keep.
-    "release_branches",
-    "release_promotion",
-    "release_candidate",
-    // A promotion's job record (step 96): commits, a pull request's number, IDs and times.
-    "release_promotion_job",
-    // The setup job's record of a separate Release branch (step 92): branch names, a commit and times.
-    "release_branch_setup",
-    // The room's Ship switch (issue 891, step 91): who last changed it, by ID.
-    "ship_setting",
-    // Applications for public openings (issue 894): agents, organizations, openings and people, by ID. The room's switch too,
-    // which names who last changed it.
-    "public_application",
-    "public_claim_setting",
-    // A task's payment record (paid tasks, issue 846): it names the task, so it goes before it, and the erasure never stalls
-    // on it. Slice P5 refuses a room's deletion while any record isn't final, so only a final one is ever erased here. Its
-    // funding row (step 97), its review and transfer rows (step 98) and its refund, earlier-attempt and acceptance rows
-    // (step 99), its review cause, resumes and refund watch (step 100), its operator's close (step 102), the agent it's
-    // locked to (step 104), its remainder refunds (step 105) and its Checkout creates (step 112) name the record, so they go
-    // first. And each agent's controlling person (step 104), by ID.
-    "task_payment_funding",
-    "task_payment_checkout_call",
-    "task_payment_review",
-    "task_payment_transfer",
-    "task_payment_refund",
-    "task_payment_refund_earlier",
-    "task_payment_acceptance",
-    "task_payment_review_cause",
-    "task_payment_resume",
-    "task_payment_refund_watch",
-    "task_payment_close",
-    "task_payment_agent",
-    "task_payment_remainder",
-    "task_payment",
-    "agent_controller",
-    // The room's "Merge when approved" switch (2026-12-03): who last changed it, by ID.
-    "merge_approval_setting",
-    // Specialist grants and each task's choice (issue 749, slice 3): catalog IDs and principal IDs. The choice names a
-    // task, so it goes before the task.
-    "specialist_grant",
-    "task_specialist",
-    // The room's Ideas (IDEAS.md, section 10; issue 919, step 93): each link, file, status change and duplicate names an idea,
-    // and a link names a task, so they go before the ideas, and the ideas before the tasks. An idea names its duplicate
-    // within one statement's delete. The blocks and the switch name people by ID.
-    "task_from_idea",
-    "idea_attachment",
-    "idea_status_change",
-    "idea_agent_controller",
-    "idea",
-    "idea_block",
-    "idea_settings",
-    "idea_agent_settings",
-    // The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence and link names a report,
-    // and a report, a link and a tester name a task, so they go before the reports, and the reports before the tasks. The
-    // switch names who last changed it, by ID.
-    "qa_report_task",
-    "qa_report_evidence",
-    "qa_report_item",
-    "qa_report",
-    "task_tester",
-    "testing_setting",
-    // Design and the Demo site (issue 979, step 110): the switch, the Demo grants and each task's design references, by ID.
-    // A reference names a task, so it goes before the task. The Demo's configuration and its revisions are kept, with the
-    // release and serve records, since they name the scripts and labels the room's takedown still needs.
-    // So are its jobs, its rewrite and its orphans (steps 113 to 115): script names, revision IDs and times only, owed
-    // their takedown whether or not the room is deleted, and each row goes once its script is gone.
-    "task_design_ref",
-    "demo_grant",
-    "design_setting",
-    // A task's deliverable (DELIVERABLES.md section 9.1; issue 977, step 111): the requester's own text, naming the task,
-    // so it goes before the task; and the room's switch, who last changed it by ID. Who wrote each deliverable is the
-    // provenance record's, which `provenance::erase_all` empties with the other prompt inputs.
-    "task_deliverable",
-    "deliverable_setting",
     "task",
 ];
+
+/// The feature lists, then the core list: the tables the erasure empties between the app's variables and services and
+/// the tasks' provenance.
+fn content_tables() -> impl Iterator<Item = &'static str> {
+    FEATURE_ERASED
+        .iter()
+        .flat_map(|tables| tables.iter())
+        .chain(ERASED)
+        .copied()
+}
+
+/// Every table the erasure empties, in the order [`erase_if_due`] empties them, for apps/api/test/room-erase.spec.ts: its
+/// completeness test (every table is erased or kept with a reason) and its order test (each table goes before the tables
+/// it names). Test builds only.
+#[cfg(feature = "failpoints")]
+pub(crate) fn erased_tables() -> Vec<&'static str> {
+    super::app_env::ERASED
+        .iter()
+        .chain(super::app_services::ERASED)
+        .copied()
+        .chain(content_tables())
+        .chain(provenance::ERASED.iter().copied())
+        .collect()
+}
 
 /// `POST delete`, in the room's transaction, for the caller as `resolve_caller` found them. Policy, then the form's version,
 /// then core, then the effects. Answers `{ status: "deleted" }`.
@@ -421,8 +362,9 @@ pub(super) fn next_due(sql: &SqlStorage, now: i64, failures: u32) -> R<Option<i6
     Ok(None)
 }
 
-/// Erases a deleted room's content once it's due, in one transaction: the tables in [`ERASED`] are emptied, every file is
-/// removed so the sweep purges its bytes, and the room's own text is cleared. Answers whether it erased.
+/// Erases a deleted room's content once it's due, in one transaction: the tables in [`FEATURE_ERASED`] and [`ERASED`] are
+/// emptied, every file is removed so the sweep purges its bytes, and the room's own text is cleared. Answers whether it
+/// erased.
 pub(super) fn erase_if_due(sql: &SqlStorage, now: i64) -> R<bool> {
     let Some(row) = rows(
         sql,
@@ -455,7 +397,7 @@ pub(super) fn erase_if_due(sql: &SqlStorage, now: i64) -> R<bool> {
     super::app_env::forget(sql)?;
     // The room's managed services (issue 892); each database's record is kept, IDs only, for its deletion.
     super::app_services::forget(sql)?;
-    for table in ERASED {
+    for table in content_tables() {
         exec(sql, &format!("DELETE FROM {table}"), vec![])?;
     }
     provenance::erase_all(sql)?;

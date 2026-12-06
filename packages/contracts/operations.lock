@@ -156,6 +156,7 @@ listReports GET /v1/moderation/reports
 listRepositoryGrants GET /v1/workspaces/{ws}/repository/grants
 listRoles GET /v1/workspaces/{ws}/roles
 listTakedownFindings GET /v1/moderation/takedown-findings
+listTaskReferences GET /v1/workspaces/{ws}/tasks/{t}/references
 listTaskTestReports GET /v1/workspaces/{ws}/tasks/{t}/test-reports
 listTasks GET /v1/workspaces/{ws}/tasks
 listTestReports GET /v1/workspaces/{ws}/test-reports
@@ -175,6 +176,7 @@ publishDemoRevision POST /v1/workspaces/{ws}/demo/revisions
 putUploadBytes PUT /v1/uploads/{ws}/{object}
 readAgentInbox GET /v1/agents/{agent}/inbox
 readInbox GET /v1/inbox
+readTaskReference GET /v1/workspaces/{ws}/tasks/{t}/references/{ref}
 receiveGithubDelivery POST /v1/provider/github/deliveries
 receiveStripeNudge POST /v1/stripe/nudges
 recheckReleasePromotion POST /v1/workspaces/{ws}/release-promotions/{promotion}/recheck

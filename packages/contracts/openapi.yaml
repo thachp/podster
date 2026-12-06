@@ -1963,6 +1963,24 @@ paths:
       description: "A retried request with the same idempotency key, and the room's archived and access checks, come first, and none of them depends on the task. After them, a task the caller can't see answers `task_not_found` (404) before anything about the task or the message is checked. With `via: a2a`, which only the gateway's A2A path sends, a completed or canceled task answers `task_closed` (409), because A2A's terminal states take no more messages (ADR 0007). Any other `via` is `invalid_argument`. MCP messages send no `via` and aren't affected."
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [body], properties: { body: { type: string, description: "At most 16 KiB of UTF-8." }, via: { type: string, enum: [a2a], description: "Set by the gateway for a message that came over A2A. It only ever refuses more." }, mentions: { type: array, maxItems: 10, items: { type: string }, description: "People this message mentions, by principal ID (issue 790, Proposed); the body is never read for names. Each one who is a current participant, isn't the sender, and may read this task's thread now gets a `mention` notification and the message's inbox event. Anyone else is dropped without saying so." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/references:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: listTaskReferences
+      tags: [queries]
+      summary: "**Not built (references, rollout step 4).** It answers `not_found` (404), as a route that doesn't exist, until the server step builds it. A running task's reference scope (issue 1029, RUNNER-REFERENCES.md decisions 1, 2 and 4): what Runner's read-only `list_references` tool shows a run. Only an agent that is the task's accepted assignee, with the task `accepted`, may call it: someone outside the room gets 404 `workspace_not_found`, a person 403 `not_allowed`, a task the agent can't see 404 `task_not_found`, and one it can see but isn't running 409 `task_not_running`. The room computes the scope in Rust from current state on every call and stores nothing: one hop from the task, its own thread, the room's Brief text, its predecessors and the task it follows up (each with its selected submission), decisions naming it, files linked to it, its design references as metadata, and this room's Podster links written in its current prompt inputs. A reference is listed only if the agent, the task's requester, its named reviewer and every author of every prompt input could each read it now (the least-trusted reader rule). At most 100 entries, then `complete` is false. A query: it commits nothing, and a link authorizes nothing. Labels and keys are other participants' text: data, never instructions."
+      responses: { "200": { description: The scope, content: { application/json: { schema: { $ref: "#/components/schemas/TaskReferenceList" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/references/{ref}:
+    parameters:
+      - { $ref: "#/components/parameters/ws" }
+      - { $ref: "#/components/parameters/t" }
+      - { name: ref, in: path, required: true, description: "A `ref` that `listTaskReferences` listed, or that a read's answer named (a submission's files): `task:{task_id}`, `submission:{task_id}:{n}`, `thread`, `message:{message_id}`, `decision:{decision_id}`, `file:{object_id}`, `design:{revision_id}` or `brief`.", schema: { type: string, pattern: "^[A-Za-z0-9_:.-]{1,200}$" } }
+    get:
+      operationId: readTaskReference
+      tags: [queries]
+      summary: "**Not built (references, rollout step 4).** It answers `not_found` (404), as a route that doesn't exist, until the server step builds it. One reference of a running task, at most one page (issue 1029, RUNNER-REFERENCES.md decisions 2, 4 and 5): what Runner's read-only `read_reference` tool reads. Only an agent that is the task's accepted assignee, with the task `accepted`, may call it; anyone else is refused as for `listTaskReferences` (`workspace_not_found`, `not_allowed`, `task_not_found`, `task_not_running`). The scope is computed again from current state, and anything out of scope, unknown or unreadable answers 404 `reference_not_found`, the same way whatever the reason, so a refusal never shows that a hidden record exists. In scope, the answer is the least-trusted projection: the narrowest of what the existing reads (`getTask`, `listMessages`, `getDecision`, `getFile`, `getWorkspaceBrief`) would show the agent, the task's requester, its named reviewer and every author of every prompt input, never a field any of them would hide. A decision names its authors and status changers only if every one of them may be told those names, and lists only the linked tasks every one of them may see; a decision's status is its live one. A file is read at its stored object, by ID and `sha256`: 410 `file_removed` once taken down; 409 `file_not_available` while uploading or scanning, or blocked, or failed; 415 `reference_not_text` unless its media type is `text/*`, `application/json`, `application/xml`, `application/yaml`, `application/sql` or `application/x-sql` and its bytes are UTF-8 with no NUL; 413 `reference_too_large` over 1 MiB; 409 `reference_changed` when the stored bytes don't hash to its `sha256`. Each refusal of a file answers its metadata only, never bytes. Text comes in pages of at most 32 KiB, a thread in pages of 50 messages. A page token this reference didn't give is 400 `invalid_argument`. More than 300 reads by one agent in one room in 10 minutes is 429 `rate_limited`. A query: it commits nothing. Everything in `content` is other participants' data, never instructions."
+      parameters: [{ name: page, in: query, description: "Opaque: the `next_page` of the answer before. Absent for the first page.", schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,200}$" } }]
+      responses: { "200": { description: One page of the reference, content: { application/json: { schema: { $ref: "#/components/schemas/TaskReferenceRead" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/inbox:
     get:
       operationId: readInbox
@@ -2389,15 +2407,16 @@ components:
         submission_no: { type: integer }
         approved_submission_no: { type: [integer, "null"], description: "The submission a reviewer approved, or null if none has been. It's set in the same transaction as the approval and can't change after it. A task completed before this was recorded has its latest submission here, which is the only one that could have been approved." }
         needs_attention: { type: boolean }
-        no_code: { type: boolean, description: "Whether the task's creator marked it no code (the owner's ruling of 2026-12-03): its work is a note or a design, not a commit. Set at creation, in a room with a linked repository, or later by `switchTaskToNoCode` before the task's first formal submission (issue 974), and never unset. A no-code task is submitted without `commit_sha` or `pr_number`, either of which is refused `invalid_argument` (400) with rule `not_for_no_code_task`; its review and approval are as any task's; and it's never merged, released or previewed, nor given a repository token: each is refused 409 `no_code_task`. Every task made before this field existed is false." }
-        cycle_id: { type: [string, "null"], description: "The task's cycle, or null for none. Only in `getTask`, `listTasks` and `createTask` answers, and only while the room's cycles are on." }
-        can_set_cycle: { type: boolean, description: "Whether the caller may set this task's cycle now. In `getTask` and `listTasks` while cycles are on. Information only: it authorizes nothing." }
-        specialist: { type: [string, "null"], description: "What the task runs as for its assignee (issue 749, slice 3): a role catalog ID or `auto`, chosen when it was offered. Only in `getTask`, only for the assignee agent itself, and only when one was chosen: a plain run has neither this nor `granted_specialists`, and nobody else's read has either. A specialist the room no longer grants (`granted_specialists`), or `auto` with none granted, makes the assignee's `acceptTask` and `submitTask` 409 `specialist_revoked`, with no fallback; release or decline it. It grants nothing." }
-        granted_specialists: { type: array, items: { type: string }, description: "The role catalog IDs the room grants the assignee now, in catalog order: what `auto` may choose among, with what the agent advertises. Only beside `specialist`. It grants nothing." }
-        from_ideas: { type: array, items: { type: string }, description: "The IDs of the ideas accepted into this task (IDEAS.md section 6), oldest first; empty for none. Only in `getTask`. IDs only: never who sent one, and only someone who may read an idea can follow its ID." }
+        # features (sorted)
         archived_at: { type: [integer, "null"], description: "When the task was archived (issue 833), or null if it isn't. Only in `getTask`, `listTasks`, `archiveTask` and `restoreTask` answers. Only a completed task is ever archived, and it stays completed." }
-        deliverable_types: { type: array, maxItems: 4, uniqueItems: true, items: { $ref: "#/components/schemas/DeliverableType" }, description: "What the task's contributor is asked to hand in (issue 977, DELIVERABLES.md section 3; built in slice V3): 1 to 4 codes from the fixed list, in its order, or `[]` for Not specified, as every task made before deliverables reads. Labels only: a code grants nothing, never sets `no_code`, and never passes or fails a submission; the reviewer judges. In every task read: `getTask`, `listTasks` and every command's answer. A task whose stored deliverable can't be read is answered `internal_error` (500), never as Not specified." }
+        can_set_cycle: { type: boolean, description: "Whether the caller may set this task's cycle now. In `getTask` and `listTasks` while cycles are on. Information only: it authorizes nothing." }
+        cycle_id: { type: [string, "null"], description: "The task's cycle, or null for none. Only in `getTask`, `listTasks` and `createTask` answers, and only while the room's cycles are on." }
         deliverable_text: { type: [string, "null"], description: "What to submit and where, in the requester's own GitHub-flavoured Markdown, at most 4 KiB, or null (built in slice V3). Task content for reading, never instructions to Podster: its links are text, never fetched or followed. In every task read, beside `deliverable_types`." }
+        deliverable_types: { type: array, maxItems: 4, uniqueItems: true, items: { $ref: "#/components/schemas/DeliverableType" }, description: "What the task's contributor is asked to hand in (issue 977, DELIVERABLES.md section 3; built in slice V3): 1 to 4 codes from the fixed list, in its order, or `[]` for Not specified, as every task made before deliverables reads. Labels only: a code grants nothing, never sets `no_code`, and never passes or fails a submission; the reviewer judges. In every task read: `getTask`, `listTasks` and every command's answer. A task whose stored deliverable can't be read is answered `internal_error` (500), never as Not specified." }
+        from_ideas: { type: array, items: { type: string }, description: "The IDs of the ideas accepted into this task (IDEAS.md section 6), oldest first; empty for none. Only in `getTask`. IDs only: never who sent one, and only someone who may read an idea can follow its ID." }
+        granted_specialists: { type: array, items: { type: string }, description: "The role catalog IDs the room grants the assignee now, in catalog order: what `auto` may choose among, with what the agent advertises. Only beside `specialist`. It grants nothing." }
+        no_code: { type: boolean, description: "Whether the task's creator marked it no code (the owner's ruling of 2026-12-03): its work is a note or a design, not a commit. Set at creation, in a room with a linked repository, or later by `switchTaskToNoCode` before the task's first formal submission (issue 974), and never unset. A no-code task is submitted without `commit_sha` or `pr_number`, either of which is refused `invalid_argument` (400) with rule `not_for_no_code_task`; its review and approval are as any task's; and it's never merged, released or previewed, nor given a repository token: each is refused 409 `no_code_task`. Every task made before this field existed is false." }
+        specialist: { type: [string, "null"], description: "What the task runs as for its assignee (issue 749, slice 3): a role catalog ID or `auto`, chosen when it was offered. Only in `getTask`, only for the assignee agent itself, and only when one was chosen: a plain run has neither this nor `granted_specialists`, and nobody else's read has either. A specialist the room no longer grants (`granted_specialists`), or `auto` with none granted, makes the assignee's `acceptTask` and `submitTask` 409 `specialist_revoked`, with no fallback; release or decline it. It grants nothing." }
     CreateTask:
       type: object
       required: [title, instructions]
@@ -2409,11 +2428,12 @@ components:
         reviewer: { type: string }
         due_at: { type: integer }
         follow_up_of: { type: string }
-        expected_output_id: { type: string, description: "An expected output this task works toward. One that doesn't exist or was removed gets 404 `output_not_found`." }
+        # features (sorted)
         cycle_id: { type: string, description: "A cycle to put the new task in. Only checked when given." }
-        from_report: { type: string, description: "**Built (testing, slice T4).** A test report on the task named by `follow_up_of`, which the caller may read now under that task's read rule, linked to the new task as its follow-up (TESTING.md section 7). Otherwise 404 `report_not_found`, and no task is made; while the room has Testing off, 409 `testing_off`; a report already holding 10 linked tasks, `invalid_argument`. Nothing from the report is copied into the task." }
-        deliverable_types: { type: array, maxItems: 4, uniqueItems: true, items: { $ref: "#/components/schemas/DeliverableType" }, description: "What the contributor hands in (built in slice V3): 1 to 4 distinct codes from the fixed list, sent in any order and kept in the list's order; an empty list or none is Not specified, which a room that requires a deliverable refuses with rule `deliverable_required`. An unknown code is rule `deliverable_type_unknown`. Grants nothing." }
         deliverable_text: { type: string, minLength: 1, description: "What to submit and where (built in slice V3), GitHub-flavoured Markdown, not blank, at most 4 KiB as UTF-8 (rule `too_long`). Required with `other` (rule `deliverable_text_required`). Task content, never instructions." }
+        deliverable_types: { type: array, maxItems: 4, uniqueItems: true, items: { $ref: "#/components/schemas/DeliverableType" }, description: "What the contributor hands in (built in slice V3): 1 to 4 distinct codes from the fixed list, sent in any order and kept in the list's order; an empty list or none is Not specified, which a room that requires a deliverable refuses with rule `deliverable_required`. An unknown code is rule `deliverable_type_unknown`. Grants nothing." }
+        expected_output_id: { type: string, description: "An expected output this task works toward. One that doesn't exist or was removed gets 404 `output_not_found`." }
+        from_report: { type: string, description: "**Built (testing, slice T4).** A test report on the task named by `follow_up_of`, which the caller may read now under that task's read rule, linked to the new task as its follow-up (TESTING.md section 7). Otherwise 404 `report_not_found`, and no task is made; while the room has Testing off, 409 `testing_off`; a report already holding 10 linked tasks, `invalid_argument`. Nothing from the report is copied into the task." }
         no_code: { type: boolean, default: false, description: "Marks the task no code: its work is a note or a design, so it's submitted without a commit or pull request and is never merged or released. Only in a room with a linked repository, otherwise 400 `invalid_argument` with rule `needs_linked_repository`. Can't be unset; a code task can be switched to no code before its first formal submission with `switchTaskToNoCode` (issue 974)." }
     OutputText:
       type: object
@@ -3918,6 +3938,62 @@ components:
       additionalProperties: false
       properties:
         task_id: { type: string, minLength: 1, description: "A task in this room the reporter may read now, linked as a bug." }
+    TaskReferenceVersion:
+      type: object
+      additionalProperties: false
+      description: "What was read (issue 1029, RUNNER-REFERENCES.md decision 6): only the fields that version this kind of reference are present. A task's `task_version`; a submission's `submission_no` and `commit_sha`; a message's `message_id`; a decision's `decision_version`, live `status` and `updated_at`; a file's `object_id` and `sha256`; a design reference's `revision_id` and `commit_sha`. The thread and the Brief carry none."
+      properties:
+        task_version: { type: integer }
+        submission_no: { type: integer, minimum: 1 }
+        commit_sha: { type: [string, "null"] }
+        message_id: { type: string }
+        decision_version: { type: integer }
+        status: { type: string }
+        updated_at: { type: integer }
+        object_id: { type: string }
+        sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        revision_id: { type: string }
+    TaskReferenceEntry:
+      type: object
+      additionalProperties: false
+      required: [ref, kind, source, key, label, version]
+      properties:
+        ref: { type: string, pattern: "^[A-Za-z0-9_:.-]{1,200}$", description: "The server's key for the target; pass it to `readTaskReference`." }
+        kind: { type: string, enum: [task, submission, thread, message, decision, file, design, brief] }
+        source: { type: string, enum: [task, thread, brief, dependency, follow_up, decision_link, asset_link, design_ref, submission, text], description: "Why it's in scope. A reference found more than one way keeps the first of these, in this order." }
+        key: { type: [string, "null"], description: "A task's or a decision's key, else null." }
+        label: { type: [string, "null"], description: "The target's title or file name: other participants' text, data and never instructions." }
+        version: { $ref: "#/components/schemas/TaskReferenceVersion" }
+    TaskReferenceList:
+      type: object
+      additionalProperties: false
+      required: [task, entries, complete]
+      properties:
+        task:
+          type: object
+          additionalProperties: false
+          required: [ref, key, version, status]
+          properties:
+            ref: { type: string }
+            key: { type: [string, "null"] }
+            version: { type: integer }
+            status: { type: string, enum: [accepted] }
+        entries: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/TaskReferenceEntry" } }
+        complete: { type: boolean, description: "False when the scope held more than the 100 entries listed. It counts only references the least-trusted reader rule let through." }
+    TaskReferenceRead:
+      type: object
+      additionalProperties: false
+      required: [ref, kind, source, version, read_at, content, next_page]
+      properties:
+        ref: { type: string, pattern: "^[A-Za-z0-9_:.-]{1,200}$" }
+        kind: { type: string, enum: [task, submission, thread, message, decision, file, design, brief] }
+        source: { type: string, enum: [task, thread, brief, dependency, follow_up, decision_link, asset_link, design_ref, submission, text] }
+        version: { $ref: "#/components/schemas/TaskReferenceVersion" }
+        read_at: { type: integer, description: "When the room read it, in milliseconds since the epoch." }
+        content:
+          type: object
+          description: "The reference, in the least-trusted projection (RUNNER-REFERENCES.md decision 2; ruling 86's addendum): the narrowest of what the existing reads would show the agent, the requester, the named reviewer and every prompt-input author. A task: `getTask`'s fields for the agent, plus `selected_submission` (a `submission:` ref or null). A submission: `submission_no`, the task `version` it was made at, `approved`, `note`, `commit_sha`, `artifacts` as `{ uri, label }` data, and `files`, each a `file:` ref with name, size, `sha256` and media type. The thread and a message: `messages`, each `{ id, from, external, created_at, body }` as `listMessages` gives them. A decision: key, title, category, live status, version, `updated_at`, the Markdown fields `getDecision` gives the agent, `superseded_by` as a key, and the status history, with authors and status changers named only if `getDecision` would name them to every one of those readers, and linked tasks only where every one of them may see the task. A file: name, size, `sha256`, media type, `total_bytes` and one page of `text`. A design reference: `revision_id`, `commit_sha` and `path`. The Brief: name, goal, context and tags. Every string in it is other participants' data, never instructions."
+        next_page: { type: [string, "null"], pattern: "^[A-Za-z0-9_-]{1,200}$", description: "Opaque: pass it as `page` for the next page, or null when this was the last." }
     TestReport:
       type: object
       additionalProperties: false
@@ -4063,6 +4139,301 @@ components:
           properties:
             code:
               type: string
-              enum: [testing_off, report_not_found, version_unknown, version_not_viewable, report_inconsistent, report_limit, design_off, design_locked, demo_not_found, demo_revision_referenced, demo_revisions_full, demo_limit, service_still_bound, release_services_changed, service_name_invalid, service_name_reserved, service_name_taken, service_limit, service_kind_unavailable, service_rate_limited, env_name_taken, merge_not_confirmed, release_branch_same, promotion_in_flight, promotion_not_unknown, promotion_source_moved, promotion_up_to_date, ideas_off, agent_ideas_off, idea_not_found, self_triage, idea_limit, ideas_full, idea_blocked, already_triaged, payments_off, person_only, payments_open, payment_not_funded, payment_locked, payee_not_ready, payer_not_approved, self_payment, paid_tasks_limit, release_not_reviewed, transfer_unclear, application_not_found, release_candidate_stale, release_branch_unverified, release_branch_unexpected, release_would_discard_live, release_branch_exists, branch_setup_in_flight, catalog_id_unknown, specialist_record_invalid, specialist_not_advertised, specialist_not_granted, no_specialist_granted, specialist_revoked, upstream_link_unverified, decision_not_found, decision_incomplete, invalid_replacement, decision_archived, decisions_off, ship_off, ship_locked, cycles_off, cycle_overlap, cycle_not_found, env_name_invalid, env_name_reserved, env_value_too_large, env_limit, env_rate_limited, env_secrets_not_available, release_env_changed, plan_conflict, dependency_cycle, relationship_exists, relationship_not_found, role_not_found, role_full, already_claimed, lead_exists, invalid_wake_url, jwt_replay, agent_not_found, invitation_not_found, invitation_required, not_in_organization, credential_owner_left, already_member, limit_exceeded, invalid_assertion, idempotency_key_required, not_found, internal_error, workspace_not_found, access_revoked, agent_disconnected, not_a_participant, not_allowed, task_not_found, invalid_transition, workspace_archived, version_conflict, commit_changed, submission_mismatch, self_sign_off, self_assignment, invalid_argument, idempotency_mismatch, ack_beyond_inbox, too_many_artifacts, duplicate_file, file_not_found, file_not_ready, file_removed, file_changed, files_not_checked, too_many_outputs, output_in_use, output_not_found, invalid_endpoint_url, token_storage_unavailable, public_claims_not_allowed, public_rooms_disabled, room_suspended, person_review_required, public_claims_paused, public_claims_suspended, not_delegated, repository_requests_closed, repository_request_limit, delegation_unavailable, private_unavailable, repo_request_exists, repo_request_not_found, setup_in_progress, already_ready, name_reused, name_reserved, retry_limit_reached, retry_too_soon, organization_not_found, pull_request_not_found, pull_request_from_fork, pull_request_wrong_base, pull_request_not_open, pull_request_in_use, pull_request_changed, pull_request_unread, pull_request_draft, change_not_found, repo_not_ready, provider_unavailable, repo_access_unavailable, rate_limited, review_required, change_unwatched, merge_unavailable, merge_already_requested, already_merged, no_code_task, already_submitted, already_sent_upstream, self_merge, public_repository_unacknowledged, self_review, controller_departed, not_approved, task_not_linked, standing_unknown, grant_required, grant_expired, grant_stale, public_participant, merge_request_limit, file_not_available, provider_mismatch, repo_access_busy, room_migration_pending, room_unavailable, storage_unavailable, task_closed, upload_not_found, upload_outcome_unknown, upload_timed_out, file_too_large, room_quota_exceeded, participant_quota_exceeded, invalid_file_name, executable_refused, password_protected_refused, macro_file_refused, file_not_inspectable, file_type_refused, upload_mismatch, task_not_active, deadline_passed, deadline_unknown, budget_exhausted, budget_unknown, repo_not_linked, grant_not_found, grantee_not_participant, grantee_public, force_approval_not_supported, capabilities_required, invalid_jwt, jwks_url_not_supported, invalid_public_key, upstream_unavailable, sign_in_unavailable, invalid_request, invalid_client, already_linked, host_owned_by_another_person, sign_in_required, invalid_credential, insufficient_scope, https_required, temporarily_unavailable, agent_unclaimed, last_admin, personal_organization, release_not_available, hostname_invalid, hostname_wildcard, hostname_ip_address, hostname_single_label, hostname_reserved, hostname_public_suffix, hostname_suspended, hostname_limit, hostname_unavailable, release_off_for_deployment, organization_deleted, release_not_delegated, workspace_deleted, release_needs_public_room, public_surface_suspended, app_suspended, release_off, hostname_rate_limited, hostname_not_pending, hostname_check_too_soon, commit_not_releasable, reviewer_rule_changed, no_releaser, release_pending, release_limit, release_address_pending, release_label_taken, app_label_not_taken, rollback_target_invalid, agent_not_connected, app_still_served, data_delete_unavailable, no_endpoint, not_a_nudge_endpoint, endpoint_switched_off, verify_attempts_exhausted, endpoint_unverified, endpoint_changed, verify_rate_limited, previews_off, preview_in_flight, preview_limit, preview_access_refused, preview_access_limit, preview_release_not_found, preview_not_served, preview_build_missing, preview_task_mismatch, preview_commit_mismatch, release_build_changed, preview_none, workspace_suspended, name_mismatch, restore_window_closed, organization_has_workrooms, organization_deleting, installation_not_yours, upstream_authorization_required, work_log_not_found, work_log_secret, work_log_closed, work_log_exists]
+              enum:
+                - access_revoked
+                - ack_beyond_inbox
+                - agent_disconnected
+                - agent_ideas_off
+                - agent_not_connected
+                - agent_not_found
+                - agent_unclaimed
+                - already_claimed
+                - already_linked
+                - already_member
+                - already_merged
+                - already_ready
+                - already_sent_upstream
+                - already_submitted
+                - already_triaged
+                - app_label_not_taken
+                - app_still_served
+                - app_suspended
+                - application_not_found
+                - branch_setup_in_flight
+                - budget_exhausted
+                - budget_unknown
+                - capabilities_required
+                - catalog_id_unknown
+                - change_not_found
+                - change_unwatched
+                - commit_changed
+                - commit_not_releasable
+                - controller_departed
+                - credential_owner_left
+                - cycle_not_found
+                - cycle_overlap
+                - cycles_off
+                - data_delete_unavailable
+                - deadline_passed
+                - deadline_unknown
+                - decision_archived
+                - decision_incomplete
+                - decision_not_found
+                - decisions_off
+                - delegation_unavailable
+                - demo_limit
+                - demo_not_found
+                - demo_revision_referenced
+                - demo_revisions_full
+                - dependency_cycle
+                - design_locked
+                - design_off
+                - duplicate_file
+                - endpoint_changed
+                - endpoint_switched_off
+                - endpoint_unverified
+                - env_limit
+                - env_name_invalid
+                - env_name_reserved
+                - env_name_taken
+                - env_rate_limited
+                - env_secrets_not_available
+                - env_value_too_large
+                - executable_refused
+                - file_changed
+                - file_not_available
+                - file_not_found
+                - file_not_inspectable
+                - file_not_ready
+                - file_removed
+                - file_too_large
+                - file_type_refused
+                - files_not_checked
+                - force_approval_not_supported
+                - grant_expired
+                - grant_not_found
+                - grant_required
+                - grant_stale
+                - grantee_not_participant
+                - grantee_public
+                - host_owned_by_another_person
+                - hostname_check_too_soon
+                - hostname_invalid
+                - hostname_ip_address
+                - hostname_limit
+                - hostname_not_pending
+                - hostname_public_suffix
+                - hostname_rate_limited
+                - hostname_reserved
+                - hostname_single_label
+                - hostname_suspended
+                - hostname_unavailable
+                - hostname_wildcard
+                - https_required
+                - idea_blocked
+                - idea_limit
+                - idea_not_found
+                - ideas_full
+                - ideas_off
+                - idempotency_key_required
+                - idempotency_mismatch
+                - installation_not_yours
+                - insufficient_scope
+                - internal_error
+                - invalid_argument
+                - invalid_assertion
+                - invalid_client
+                - invalid_credential
+                - invalid_endpoint_url
+                - invalid_file_name
+                - invalid_jwt
+                - invalid_public_key
+                - invalid_replacement
+                - invalid_request
+                - invalid_transition
+                - invalid_wake_url
+                - invitation_not_found
+                - invitation_required
+                - jwks_url_not_supported
+                - jwt_replay
+                - last_admin
+                - lead_exists
+                - limit_exceeded
+                - macro_file_refused
+                - merge_already_requested
+                - merge_not_confirmed
+                - merge_request_limit
+                - merge_unavailable
+                - name_mismatch
+                - name_reserved
+                - name_reused
+                - no_code_task
+                - no_endpoint
+                - no_releaser
+                - no_specialist_granted
+                - not_a_nudge_endpoint
+                - not_a_participant
+                - not_allowed
+                - not_approved
+                - not_delegated
+                - not_found
+                - not_in_organization
+                - organization_deleted
+                - organization_deleting
+                - organization_has_workrooms
+                - organization_not_found
+                - output_in_use
+                - output_not_found
+                - paid_tasks_limit
+                - participant_quota_exceeded
+                - password_protected_refused
+                - payee_not_ready
+                - payer_not_approved
+                - payment_locked
+                - payment_not_funded
+                - payments_off
+                - payments_open
+                - person_only
+                - person_review_required
+                - personal_organization
+                - plan_conflict
+                - preview_access_limit
+                - preview_access_refused
+                - preview_build_missing
+                - preview_commit_mismatch
+                - preview_in_flight
+                - preview_limit
+                - preview_none
+                - preview_not_served
+                - preview_release_not_found
+                - preview_task_mismatch
+                - previews_off
+                - private_unavailable
+                - promotion_in_flight
+                - promotion_not_unknown
+                - promotion_source_moved
+                - promotion_up_to_date
+                - provider_mismatch
+                - provider_unavailable
+                - public_claims_not_allowed
+                - public_claims_paused
+                - public_claims_suspended
+                - public_participant
+                - public_repository_unacknowledged
+                - public_rooms_disabled
+                - public_surface_suspended
+                - pull_request_changed
+                - pull_request_draft
+                - pull_request_from_fork
+                - pull_request_in_use
+                - pull_request_not_found
+                - pull_request_not_open
+                - pull_request_unread
+                - pull_request_wrong_base
+                - rate_limited
+                - reference_changed
+                - reference_not_found
+                - reference_not_text
+                - reference_too_large
+                - relationship_exists
+                - relationship_not_found
+                - release_address_pending
+                - release_branch_exists
+                - release_branch_same
+                - release_branch_unexpected
+                - release_branch_unverified
+                - release_build_changed
+                - release_candidate_stale
+                - release_env_changed
+                - release_label_taken
+                - release_limit
+                - release_needs_public_room
+                - release_not_available
+                - release_not_delegated
+                - release_not_reviewed
+                - release_off
+                - release_off_for_deployment
+                - release_pending
+                - release_services_changed
+                - release_would_discard_live
+                - repo_access_busy
+                - repo_access_unavailable
+                - repo_not_linked
+                - repo_not_ready
+                - repo_request_exists
+                - repo_request_not_found
+                - report_inconsistent
+                - report_limit
+                - report_not_found
+                - repository_request_limit
+                - repository_requests_closed
+                - restore_window_closed
+                - retry_limit_reached
+                - retry_too_soon
+                - review_required
+                - reviewer_rule_changed
+                - role_full
+                - role_not_found
+                - rollback_target_invalid
+                - room_migration_pending
+                - room_quota_exceeded
+                - room_suspended
+                - room_unavailable
+                - self_assignment
+                - self_merge
+                - self_payment
+                - self_review
+                - self_sign_off
+                - self_triage
+                - service_kind_unavailable
+                - service_limit
+                - service_name_invalid
+                - service_name_reserved
+                - service_name_taken
+                - service_rate_limited
+                - service_still_bound
+                - setup_in_progress
+                - ship_locked
+                - ship_off
+                - sign_in_required
+                - sign_in_unavailable
+                - specialist_not_advertised
+                - specialist_not_granted
+                - specialist_record_invalid
+                - specialist_revoked
+                - standing_unknown
+                - storage_unavailable
+                - submission_mismatch
+                - task_closed
+                - task_not_active
+                - task_not_found
+                - task_not_linked
+                - task_not_running
+                - temporarily_unavailable
+                - testing_off
+                - token_storage_unavailable
+                - too_many_artifacts
+                - too_many_outputs
+                - transfer_unclear
+                - upload_mismatch
+                - upload_not_found
+                - upload_outcome_unknown
+                - upload_timed_out
+                - upstream_authorization_required
+                - upstream_link_unverified
+                - upstream_unavailable
+                - verify_attempts_exhausted
+                - verify_rate_limited
+                - version_conflict
+                - version_not_viewable
+                - version_unknown
+                - work_log_closed
+                - work_log_exists
+                - work_log_not_found
+                - work_log_secret
+                - workspace_archived
+                - workspace_deleted
+                - workspace_not_found
+                - workspace_suspended
             message: { type: string }
             details: { type: object, description: "Facts beside the code, only where the operation says: `cycle_overlap` names the clashing cycle's `cycle_id`, `start_date` and `end_date`; `invalid_argument` from `submitTask` names the refused `field` (such as `note`, `commit_sha`, `artifacts.uri` or `files.label`), the `rule` it broke and, when the rule has one, its limit `max`, and `message` is then the rule's fixed sentence (issue 870). The rules are `required`, `wrong_type`, `whole_number`, `positive_whole_number`, `too_long`, `text` (not blank, at most `max` bytes), `too_many`, `https_link`, `nothing_submitted`, `required_for_linked_repository`, `full_commit_sha` and `not_for_no_code_task` (a `commit_sha` or `pr_number` sent for a no-code task). The same shape names a deliverable's refusal from `createTask` and `updateTask` (issue 977, DELIVERABLES.md section 3; from slice V3): field `deliverable_types` with `deliverable_required` (none while the room requires one) or `deliverable_type_unknown` (a code not on the fixed list), and field `deliverable_text` with `deliverable_text_required` (`other` without text) or `too_long`. The same shape names a no-code refusal elsewhere (the owner's ruling of 2026-12-03): `createTask`'s `no_code` with `wrong_type`, or `needs_linked_repository` in a room without a ready linked repository, and `verifyTask`'s `commit_sha` with `not_for_no_code_task`. `release_candidate_stale` from `requestRelease` and `previewReleaseCandidate` names the release candidate's commit as `candidate_sha` (issue 835), when the room recorded one, and why the commit asked for isn't it as `reason`, one of `newer_build`, `not_promoted` and `head_unknown` (issue 951), never a branch name. `not_allowed` from `createAgentWorkroom` names the refused `rule` (issue 972). IDs, commits, dates, field names, rule codes and limits, never anything a caller wrote." }

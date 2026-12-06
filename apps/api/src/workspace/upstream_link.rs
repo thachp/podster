@@ -34,6 +34,22 @@ use podster_core::upstream_link::{
 };
 use podster_policy::repositories::{authorize_repository_admin, UpstreamPick};
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A room with an existing repository (EXISTING-REPO.md, section 9): a task's upstream pull request and base, each naming
+/// the task, so they go before it. The room's repository (slice E8): a link request's upstream, which names a person's own
+/// repository by `owner/name`, and the request; the link's source, its daily read's record, and the link. Each source row
+/// names its request or link, so it goes first. A working copy's `copy_retirement` is kept: it's deleted after this, and
+/// that row is the record.
+pub(super) const ERASED: &[&str] = &[
+    "upstream_pr",
+    "task_base",
+    "repo_request_source",
+    "repo_request_attempt",
+    "repo_request",
+    "upstream_check",
+    "repo_link_source",
+    "repo_link",
+];
+
 const EXISTING_VAR: &str = "EXISTING_REPOSITORIES";
 const FORK_APP_VAR: &str = "FORK_APP";
 const STARTED: &str = "started";

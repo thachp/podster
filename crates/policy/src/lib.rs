@@ -29,6 +29,7 @@ pub mod payouts;
 pub mod preview;
 pub mod provenance;
 pub mod public;
+pub mod references;
 pub mod release;
 pub mod repositories;
 pub mod roster_names;

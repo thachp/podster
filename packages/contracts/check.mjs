@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { columnCheck, coreSets } from "./core-sets.mjs";
-import { collectErrorCodes, compareExcluded, compareWithEnum, readSources } from "./error-codes.mjs";
+import { codeListProblems, collectErrorCodes, compareExcluded, compareWithEnum, readSources } from "./error-codes.mjs";
 import { promptWrites, provenanceInRequests } from "./provenance-checks.mjs";
 import { schemaShapeProblems, unknownKeywordProblems } from "./schema-shape.mjs";
 import { exclusiveSchemeProblems } from "./security-classes.mjs";
@@ -13,8 +13,10 @@ import { payoutLinkLogProblems, previewAccessLogProblems } from "./no-log.mjs";
 import { paidTaskProblems } from "./paid-tasks.mjs";
 import { testingProblems } from "./testing.mjs";
 import { deliverableProblems } from "./deliverables.mjs";
+import { referenceProblems } from "./references.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
+import { contractTailProblems } from "./sorted-tails.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
 
 const api = parse(readFileSync(new URL("openapi.yaml", import.meta.url), "utf8"));
@@ -35,6 +37,9 @@ problems.push(...pinned.problems);
 // Only operations.lock merges by union, from the root .gitattributes; any other union line, in any tracked
 // .gitattributes, is refused (union-attributes.mjs).
 problems.push(...unionProblems(trackedAttributeFiles(new URL("../../", import.meta.url).pathname)));
+// Task's and CreateTask's properties, capabilities and person_only keep their existing entries in order, then a sorted
+// tail after `# features (sorted)` (ruling 82, sorted-tails.mjs), so contract PRs that each add one don't collide.
+problems.push(...contractTailProblems());
 const covered = new Set();
 for (const [name, cap] of Object.entries(capabilities)) {
   const found = operations.get(cap.operation);
@@ -580,6 +585,9 @@ problems.push(...testingProblems(api, parse(readFileSync(new URL("capabilities.y
 // Deliverables (issue 977, DELIVERABLES.md; slice V1, ruling 81): deliverables.mjs says what it holds, and
 // deliverables.test.mjs shows each rule finds what it must.
 problems.push(...deliverableProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
+// Runner reference reads (issue 1029, RUNNER-REFERENCES.md; ruling 86): two query routes, each its own capability, for the
+// task's accepted assignee only; references.mjs has the rules and references.test.mjs shows each finds what it must.
+problems.push(...referenceProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
 
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));
@@ -650,7 +658,10 @@ const EXCLUDED_SURFACES = {
     codes: ["method_not_allowed", "payload_too_large"],
   },
 };
-const errorCodes = new Set(api.components.schemas.Error?.properties?.error?.properties?.code?.enum ?? []);
+const codeList = api.components.schemas.Error?.properties?.error?.properties?.code?.enum ?? [];
+const errorCodes = new Set(codeList);
+// One code per line, sorted, each once (ruling 82), so contract PRs that each add a code don't touch the same line.
+problems.push(...codeListProblems(codeList, apiText));
 const found = collectErrorCodes(readSources(new URL("../../", import.meta.url).pathname), EXCLUDED_SURFACES);
 problems.push(...found.problems, ...compareWithEnum(errorCodes, found, INTERNAL_ONLY), ...compareExcluded(EXCLUDED_SURFACES, found));
 const apart = [...found.excluded.keys()].filter((code) => !found.codes.has(code));

@@ -20,6 +20,9 @@ use super::*;
 use podster_core::ship::{check_on, switch, Ship, ShipError};
 use podster_policy::ship::{may_switch_ship, names_who_switched, SHIP_CHANGED};
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's Ship switch (issue 891, step 91): who last changed it, by ID.
+pub(super) const ERASED: &[&str] = &["ship_setting"];
+
 fn refused(error: ShipError) -> ApiError {
     match error {
         ShipError::Off => ApiError::api(409, "ship_off"),

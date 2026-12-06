@@ -22,6 +22,11 @@ use podster_core::deliverables::{
 };
 use podster_policy::deliverables::{may_read_settings, may_switch_deliverables};
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A task's deliverable (DELIVERABLES.md section 9.1; issue 977, step 111): the requester's own text, naming the task,
+/// so it goes before the task; and the room's switch, who last changed it by ID. Who wrote each deliverable is the
+/// provenance record's, which `provenance::erase_all` empties with the other prompt inputs.
+pub(super) const ERASED: &[&str] = &["task_deliverable", "deliverable_setting"];
+
 /// The Worker variable that starts each new room with the requirement on.
 const NEW_ROOMS_VAR: &str = "NEW_ROOMS_REQUIRE_DELIVERABLES";
 

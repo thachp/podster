@@ -20,6 +20,9 @@ use podster_policy::work_log::{
     WORK_LOG_OMITTED, WORK_LOG_REMOVED, WORK_LOG_SHARED, WORK_LOG_WITHDRAWN,
 };
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A submission's Agent work log (issue 980, step 109): it names the submission, so it goes before it.
+pub(super) const ERASED: &[&str] = &["submission_work_log"];
+
 /// `work_log_not_found`: no log the caller may read. One answer whether there's none or the caller may not see it.
 fn not_found() -> ApiError {
     ApiError::api(404, "work_log_not_found")

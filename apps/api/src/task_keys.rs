@@ -11,6 +11,9 @@ use podster_core::task_key::{format_key, prefix_from_name, valid_prefix, FALLBAC
 use serde_json::Value;
 use worker::SqlStorage;
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A room's task keys (issue 793): each number names a task, so it goes before the task, with the board's prefix.
+pub(crate) const ERASED: &[&str] = &["task_key", "task_key_board"];
+
 type R<T> = std::result::Result<T, ApiError>;
 
 /// A column, for a query over `task` by that name, holding the task's number, or null if it has none.

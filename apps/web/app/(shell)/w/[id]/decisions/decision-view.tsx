@@ -221,7 +221,7 @@ export function DecisionView({ roomId, decision, author, names, tasks, replaceme
           {templateOf(decision.category).map(({ field, label }) => (
             <section key={field} className="flex flex-col gap-1.5" aria-label={label}>
               <h2 className={LABEL}>{label}</h2>
-              {decision[field] ? <AgentContent author={shownAuthor} body={decision[field]} maxLength={MAX_FIELD_CHARACTERS} bare /> : <p className="text-sm text-faint">Not written yet.</p>}
+              {decision[field] ? <AgentContent author={shownAuthor} body={decision[field]} maxLength={MAX_FIELD_CHARACTERS} bare diagrams /> : <p className="text-sm text-faint">Not written yet.</p>}
             </section>
           ))}
           {decision.can.edit && !archived ? (

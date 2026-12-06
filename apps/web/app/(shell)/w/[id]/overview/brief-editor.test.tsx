@@ -144,8 +144,8 @@ describe("the brief", () => {
     const field = screen.getByRole("textbox", { name: "Brief" });
     expect(field.closest('[data-slot="markdown-field"]')).not.toBeNull();
     expect(roundTrips(BRIEF_OUTLINE)).toBe(true);
-    // No separate Write and Preview: the formatting view shows it formatted.
-    expect(screen.queryByRole("group", { name: "Write or preview" })).toBeNull();
+    // The demo's Write | Preview (MERMAID.md D1), which shows diagrams as saving would. Write is where it starts.
+    expect(screen.getByRole("button", { name: "Write" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("rewrites nothing on open: an untouched brief, even one the formatting view can't hold, sends nothing", async () => {

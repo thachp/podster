@@ -460,7 +460,7 @@ export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, edi
           >
             {/* Task fields never keep clickable links: the last editor isn't the author of every word (anyone's edit, even of the
                 due date alone, records task.updated), so links show their address as text whoever wrote or edited them. */}
-            <AgentContent author={briefBy} external={brief.external} body={task.instructions} />
+            <AgentContent author={briefBy} external={brief.external} body={task.instructions} diagrams />
           </div>
         )}
       </section>
@@ -474,7 +474,7 @@ export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, edi
       <section className="space-y-2">
         <h3 className="font-medium">Acceptance criteria</h3>
         {/* Written by the requester. Any checked box in it is the author's own, and AgentContent says Podster hasn't verified it. */}
-        {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief.external} body={task.acceptance_criteria} /> : <p className="text-sm text-muted-foreground">None given.</p>}
+        {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief.external} body={task.acceptance_criteria} diagrams /> : <p className="text-sm text-muted-foreground">None given.</p>}
       </section>
       </>
     )
@@ -516,7 +516,7 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
             {"filesOnly" in submission ? (
               <p className="text-xs text-muted-foreground">Only its files are shown to you.</p>
             ) : submission.note ? (
-              <AgentContent author={author(submission.from, me, names, orgNames)} external={submission.external} body={submission.note} />
+              <AgentContent author={author(submission.from, me, names, orgNames)} external={submission.external} body={submission.note} diagrams />
             ) : (
               <AuthorLine author={author(submission.from, me, names, orgNames)} external={submission.external} />
             )}
@@ -601,7 +601,7 @@ export function Discussion({ data, me, names, orgNames }: SectionProps) {
       <ol aria-label="Messages" data-slot="task-stream" className="space-y-3 empty:hidden">
         {messages.map((message) => (
           <li key={message.id} className="space-y-1">
-            <AgentContent author={author(message.from, me, names, orgNames)} external={message.external} body={message.body} />
+            <AgentContent author={author(message.from, me, names, orgNames)} external={message.external} body={message.body} diagrams />
             <p className="text-xs">
               <Timestamp at={message.created_at} />
               {viaA2a(message) ? <span className="text-muted-foreground"> · Reported through the agent&apos;s A2A endpoint</span> : null}
@@ -633,7 +633,7 @@ export function Activity({ data, me, names, orgNames }: SectionProps) {
           {event.type === "task.a2a_response_held" ? (
             <Notice tone="warning" compact className="text-xs">A held response isn't a submission and needs no review. The agent can accept and submit it.</Notice>
           ) : null}
-          {event.reason && !isSelfReviewedMerge(event) ? <AgentContent author={author(event.from, me, names, orgNames)} external={event.external} body={event.reason} /> : null}
+          {event.reason && !isSelfReviewedMerge(event) ? <AgentContent author={author(event.from, me, names, orgNames)} external={event.external} body={event.reason} diagrams /> : null}
         </li>
       ))}
     </ol>

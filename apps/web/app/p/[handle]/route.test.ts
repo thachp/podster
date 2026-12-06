@@ -35,6 +35,14 @@ describe("GET /p/{handle}", () => {
     expect(body).not.toMatch(/<script/i);
   });
 
+  it("never draws a Mermaid diagram: a fence is escaped code, with no script, frame or image (MERMAID.md D1, MM-06)", async () => {
+    const context = "## Data model\n\n```mermaid\nerDiagram\n  customers ||--o{ orders : places\n  A[\"<img src=x onerror=alert(1)>\"]\n```";
+    env.PUBLIC_READS.getWorkroom = vi.fn(async () => ({ status: 200, view: { ...VIEW, content: { ...VIEW.content, context } } }));
+    const body = await (await get(HANDLE)).text();
+    expect(body).not.toMatch(/<script|<iframe|<img|data:image|frames\/mermaid/i);
+    expect(body).toContain("customers ||--o{ orders : places");
+  });
+
   it("is byte for byte the same with cookies, a session that doesn't check out, or other headers (M4-13)", async () => {
     const bodies = await Promise.all([
       get(HANDLE).then((r) => r.text()),

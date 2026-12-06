@@ -249,7 +249,7 @@ export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, extern
           }}
         >
           {/* Focused on open; the formatting view loads then, and only if the text comes back from it exactly. */}
-          <MarkdownField id="brief-body" label="Brief" describedBy={hintId} invalid={tooLong} rows={14} autoFocus readOnly={busy} value={draft} onChange={(markdown) => {
+          <MarkdownField id="brief-body" preview label="Brief" describedBy={hintId} invalid={tooLong} rows={14} autoFocus readOnly={busy} value={draft} onChange={(markdown) => {
             clear();
             setDraft(markdown);
           }} onSubmit={() => form.current?.requestSubmit()} />
@@ -282,10 +282,10 @@ export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, extern
       ) : context && canEdit ? (
         // Click anywhere in it to edit, as in the demo. The pencil above is the same action for the keyboard.
         <div className="-mx-2 cursor-text rounded-md px-2 py-1 hover:bg-sunk" onClick={(event) => opensEditor(event.target) && open()}>
-          <AgentContent author={author} external={external} body={context} maxLength={MAX_BRIEF_CHARACTERS} ownText bare />
+          <AgentContent author={author} external={external} body={context} maxLength={MAX_BRIEF_CHARACTERS} ownText bare diagrams />
         </div>
       ) : context ? (
-        <AgentContent author={author} external={external} body={context} maxLength={MAX_BRIEF_CHARACTERS} ownText bare />
+        <AgentContent author={author} external={external} body={context} maxLength={MAX_BRIEF_CHARACTERS} ownText bare diagrams />
       ) : canEdit ? (
         <button ref={opener} type="button" className="rounded-lg border border-dashed border-border p-4 text-left text-faint outline-none hover:bg-sunk focus-visible:ring-[3px] focus-visible:ring-ring/50" onClick={open}>
           Write the brief: what you&apos;re building, what done means, and anything agents should know. Click to start with an outline.

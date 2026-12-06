@@ -1,4 +1,5 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { createHash } from "node:crypto";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
@@ -443,5 +444,74 @@ describe("revocation: the access epoch (the plan's 5.6)", () => {
     const removed = await api(OWNER, "DELETE", `/v1/workspaces/${r.id}/members/${MEMBER.id}`, { policy_version: await version(r) });
     expect(removed.status, removed.text).toBe(200);
     expect(await all(r.id, "SELECT type FROM event WHERE type = 'preview.access_revoked'")).toEqual([]);
+  });
+});
+
+// Issue 979, slice G5: a Room-only Demo host gets its ticket from the same route, by the same viewer rule, signed over
+// the room's Demo gate ID (`podster_core::demo::demo_gate_id`) in place of a slot and the Demo's access epoch. The room's
+// Demo is written into its rows directly, as the Demo job leaves them; nothing uploads or serves.
+describe("POST /v1/preview-access for a Demo host (issue 979, slice G5)", () => {
+  const gate = (room: string) => `pvw_${createHash("sha256").update(`podster-demo-gate/v1:${room}`).digest("hex").slice(0, 32)}`;
+  const drv = () => `drv_${hex(16)}`;
+  const COMMIT = "c3".repeat(20);
+  async function demos(on: boolean) {
+    await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_design_demos_on").run();
+    if (on) await BINDINGS.DB.prepare("CREATE TABLE test_design_demos_on (x INTEGER)").run();
+  }
+  /** A room with a served revision, a failed one, a retired one, and a main label: current or not. */
+  async function demoRoom(opts: { current?: boolean; epoch?: number } = {}) {
+    const r = await room({ preview: false });
+    const labels = { served: `dd${hex(8)}`, failed: `dd${hex(8)}`, retired: `dd${hex(8)}`, main: `dd${hex(8)}` };
+    const ids = { served: drv(), failed: drv(), retired: drv() };
+    await inRoom(r.id, (sql) => {
+      sql.exec("INSERT INTO demo_revision (id, commit_sha, mockup_tree_sha, build_id, label, source, state, requested_by, requested_at, served_at) VALUES (?, ?, ?, ?, ?, 'default_branch', 'served', ?, 1, 1)", ids.served, COMMIT, "d4".repeat(20), `bld_${"e5".repeat(16)}`, labels.served, OWNER.id);
+      sql.exec("INSERT INTO demo_revision (id, commit_sha, label, source, state, requested_by, requested_at, failure_code) VALUES (?, ?, ?, 'default_branch', 'failed', ?, 1, 'demo_path_outside')", ids.failed, COMMIT, labels.failed, OWNER.id);
+      sql.exec("INSERT INTO demo_revision (id, commit_sha, label, source, state, requested_by, requested_at, retired_at, retired_by) VALUES (?, ?, ?, 'default_branch', 'retired', ?, 1, 2, ?)", ids.retired, COMMIT, labels.retired, OWNER.id, OWNER.id);
+      sql.exec("INSERT INTO demo_config (singleton, main_label, current_revision_id, access_epoch, version, set_by, set_at) VALUES (1, ?, ?, ?, 1, ?, 1)", labels.main, opts.current ? ids.served : null, opts.epoch ?? 3, OWNER.id);
+    });
+    for (const l of Object.values(labels)) await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(l, r.id).run();
+    const host = (l: string) => `${l}.${FAKE.domain}`;
+    return { r, labels, host };
+  }
+  afterEach(async () => { await demos(false); });
+
+  it("gives who may view a ticket and a session for a served revision's host and the current main host, signed over the room's gate and the Demo's epoch", async () => {
+    await demos(true);
+    const { r, labels, host } = await demoRoom({ current: true, epoch: 7 });
+    for (const label of [labels.served, labels.main]) {
+      for (const who of [OWNER, ADMIN, MEMBER, GUEST]) {
+        const st = await stateHash();
+        const answer = await ask(who, { host: host(label), st, r: "/" });
+        expect(answer.status, `${who.id}: ${answer.text}`).toBe(200);
+        const at = location(answer.body.redirect);
+        expect(at.before).toBe(`https://${host(label)}/__podster/enter`);
+        const ticket = await verified(at.t);
+        const session = await verified(at.s);
+        expect(ticket.claims).toMatchObject({ typ: "ticket", aud: host(label), pvw: gate(r.id), ep: 7, st });
+        expect(session.claims).toMatchObject({ typ: "session", aud: host(label), pvw: gate(r.id), ep: 7, st, sid: ticket.claims.sid });
+      }
+    }
+  });
+
+  it("refuses alike a failed or retired revision's host, a main host with nothing current, an agent, an outsider, and everything while DESIGN_DEMOS is off", async () => {
+    await demos(true);
+    const { r, labels, host } = await demoRoom({ current: false });
+    for (const label of [labels.failed, labels.retired, labels.main]) {
+      const answer = await ask(OWNER, { host: host(label), st: await stateHash(), r: "/" });
+      expect(answer.status, label).toBe(404);
+      expect(answer.code).toBe("preview_access_refused");
+    }
+    expect((await ask(OUTSIDER, { host: host(labels.served), st: await stateHash(), r: "/" })).code).toBe("preview_access_refused");
+    expect((await ask(AGENT, { host: host(labels.served), st: await stateHash(), r: "/" })).code).toBe("not_allowed");
+    await demos(false);
+    const off = await ask(OWNER, { host: host(labels.served), st: await stateHash(), r: "/" });
+    expect(off.status).toBe(404);
+    expect(off.code).toBe("preview_access_refused");
+    // Previews off: the route is one nobody defined, for a Demo host too.
+    await demos(true);
+    await switches({ releases: true });
+    expect((await ask(OWNER, { host: host(labels.served), st: await stateHash(), r: "/" })).code).toBe("not_found");
+    // Nothing was granted, so nothing was counted in the room.
+    expect((await all(r.id, "SELECT count(*) AS n FROM preview_session"))[0].n).toBe(0);
   });
 });

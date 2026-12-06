@@ -8,6 +8,9 @@
 // (decision 258): the preview namespace's binding `PREVIEW_APPS`, the public keys `PREVIEW_PUBLIC_KEYS` and the
 // application host's origin `PREVIEW_ACCESS_ORIGIN`. Any one missing or malformed and previews are off: every preview
 // host is not-found. They are public: the keys can check a token and never make one.
+//
+// **Demos** (issue 979, slice G5) need one more, the Demo namespace's binding `DEMO_APPS`, and the three above for their
+// gate. Unbound, every Demo host is not-found.
 import { capFromSettings } from "./budget";
 import { readCounter, WriteCounter, writeCounter } from "./counter";
 import { CODE_APPS_ENABLED, handle, type Previews, type StopMemory } from "./handle";
@@ -42,6 +45,8 @@ interface Env {
   PREVIEW_PUBLIC_KEYS?: unknown;
   /** The application host's origin, `https://<host>`, where a viewer with no session is sent for a ticket. */
   PREVIEW_ACCESS_ORIGIN?: unknown;
+  /** The Demo namespace (issue 979, slice G5): bound only once the owner's `scripts/deploy-content` bound it. */
+  DEMO_APPS?: DispatchNamespace;
 }
 
 // One for each running copy of the Worker: what it last read of the stop.
@@ -94,6 +99,9 @@ export default {
       log: (line) => console.log(JSON.stringify({ event: line.event, release: line.release })),
       // Previews: the preview namespace, the public keys and the application host's origin, or null while any is unset.
       previews: previewsFrom(env, domain),
+      // Demos (issue 979, slice G5): the Demo namespace, or null while it isn't bound. Its gate uses the previews' keys
+      // and application host, so Demos are served only while previews are configured too.
+      demos: env.DEMO_APPS === undefined || env.DEMO_APPS === null ? null : { get: (name, args, options) => env.DEMO_APPS!.get(name, args, options) },
       random: () => crypto.getRandomValues(new Uint8Array(32)),
     });
   },

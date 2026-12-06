@@ -68,6 +68,7 @@ import { READ_BUDGET_REFUSAL_STATUS, type ReadGate, type ReadRefusal, type Write
 import { HOLD_MS, holdBody } from "./hold";
 import type { DispatchLimits } from "./limits";
 import { customEntryKind, defaultEntryKind, defaultHostLabel, isHost, isWrittenHost, onDomain, scriptLabel, scriptRelease, STOP_KEY } from "./names";
+import { DEMO_MARK, demoEntry, demoSandboxPolicy, demoScriptLabel } from "./demo";
 import { cookiePairs, ENTER_PAGE, ENTER_PATH, ENTER_POLICY, gateCookies, isPodsterPath, MARKER_HEADER, nextRound, PREVIEW_MARK, PREVIEW_ROBOTS, previewCustomEntry, previewEntry, type PreviewEntry, type PreviewKeys, previewSandboxPolicy, readState, refusalCode, returnPathOk, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, setCookie, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, STOPPED_PAGE, base64url, checkClaims, type TokenRefusal, type TokenType, verifiedClaims, writeAllowed, writeState } from "./preview";
 import { allowedMethods, bodyWithinCap, CODE_ALLOW_ORIGIN, checkPreflight, checkRequest, forwardedHeaders, type HostKind, isJsonContentType, READ_HEADERS, REFUSAL_STATUS, type RequestClass } from "./requests";
 
@@ -168,6 +169,11 @@ export interface Deps {
   log: (line: DispatchLog) => void;
   /** Previews, when configured; null and every preview host is not-found. A production host never reads it. */
   previews: Previews | null;
+  /**
+   * The Demo namespace's binding (issue 979, slice G5), once the owner's `scripts/deploy-content` bound it; null and every
+   * Demo host is not-found. Demos also need `previews`, whose public keys and application host their gate uses.
+   */
+  demos: Apps | null;
   /** 32 random bytes, for a new state cookie. Passed in, so a test can tell one from another. */
   random: () => Uint8Array;
 }
@@ -216,7 +222,7 @@ type ReadableBy = "*" | typeof CODE_ALLOW_ORIGIN | null;
 /**
  * The host an answer is for: its origin, which the sandbox names, and whether it is a custom hostname.
  */
-type Site = { origin: string; custom: boolean; preview: boolean };
+type Site = { origin: string; custom: boolean; preview: boolean; demo?: boolean };
 
 /**
  * `Strict-Transport-Security`, for a year. On the content domain, which is Podster's own, it covers every name under the
@@ -254,7 +260,8 @@ function previewFixedHeaders(headers: Headers, site: Site): Headers {
   headers.set("x-content-type-options", "nosniff");
   headers.set("strict-transport-security", hstsFor(site.custom));
   headers.set("cache-control", "private, no-store, no-transform");
-  headers.set("content-security-policy", previewSandboxPolicy(sandboxPolicy(site.origin)));
+  // A Demo host's policy is its own (issue 979, slice G5), with the same sandbox.
+  headers.set("content-security-policy", site.demo ? demoSandboxPolicy(site.origin) : previewSandboxPolicy(sandboxPolicy(site.origin)));
   headers.set("x-robots-tag", "noindex, nofollow, noarchive");
   headers.set("origin-agent-cluster", "?1");
   headers.set("cross-origin-opener-policy", "same-origin");
@@ -564,8 +571,12 @@ async function staticRead(request: Request, url: URL, site: Site, script: string
 // Preview hosts (M8 step 8)
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** A preview host's entry, confirmed: its own form, a script under this host's own label, and previews configured. */
-type PreviewHost = { entry: PreviewEntry; previews: Previews };
+/**
+ * A gated host's entry, confirmed: a preview's, in its own form with a script under this host's own label and previews
+ * configured; or a Room-only Demo's (slice G5), whose `slot` is the room's Demo gate ID and `kind` static, with Demos and
+ * previews configured. The gate reads only the slot and the epoch, so it is the same for both.
+ */
+type PreviewHost = { entry: Pick<PreviewEntry, "slot" | "epoch" | "kind" | "script">; previews: Previews };
 
 /**
  * Which preview host a request is on: a default preview host by its label, or a custom preview hostname (M8 step 10),
@@ -742,9 +753,12 @@ async function podsterPath(request: Request, url: URL, site: Site, label: string
   } catch {
     return notFound(request, site);
   }
-  if (value === null || deps.previews === null || !value.startsWith(PREVIEW_MARK)) return notFound(request, site);
-  const previewSite: Site = { ...site, preview: true };
-  const host = confirmedPreview(value, label === null ? { custom: url.hostname } : { label }, deps);
+  if (value === null || deps.previews === null) return notFound(request, site);
+  const demo = value.startsWith(DEMO_MARK);
+  if (!demo && !value.startsWith(PREVIEW_MARK)) return notFound(request, site);
+  const previewSite: Site = { ...site, preview: true, demo };
+  // A Demo host's way in exists only while it is behind the gate: an open one has nothing to exchange.
+  const host = demo ? (label === null ? null : confirmedDemo(value, label, deps, true)?.gated ?? null) : confirmedPreview(value, label === null ? { custom: url.hostname } : { label }, deps);
   if (host === null || url.pathname !== ENTER_PATH) return notFound(request, previewSite);
   if (request.method === "POST") return await exchange(request, url, previewSite, host, deps);
   if (request.method !== "GET" && request.method !== "HEAD") return own(request, previewSite, 405, "method_not_allowed", { allow: "GET, HEAD, POST" });
@@ -778,6 +792,50 @@ async function previewHost(request: Request, url: URL, site: Site, at: PreviewAt
   if (host.entry.kind === "code") return await codeHost(request, url, site, host.entry.script, inPreview);
   if (!isRead(request.method)) return methodRefused();
   return await staticRead(request, url, site, host.entry.script, inPreview);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Demo hosts (issue 979, slice G5)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** A Demo host's entry, confirmed, with the binding to dispatch through and, for a Room-only one, its gate. */
+type DemoHost = { script: string; apps: Apps; gated: PreviewHost | null };
+
+/**
+ * The entry read as a default Demo host's, or null: not the Demo form, Demos or previews not configured, or a script
+ * under another label than the host's. `roomOnly` asks only for a gated one.
+ */
+function confirmedDemo(value: string, label: string, deps: Deps, roomOnly = false): DemoHost | null {
+  if (deps.demos === null || deps.previews === null) return null;
+  const entry = demoEntry(value);
+  if (entry === null || demoScriptLabel(entry.script) !== label) return null;
+  if (roomOnly && entry.gate !== "room") return null;
+  const gated: PreviewHost | null = entry.gate === "room" ? { entry: { slot: entry.gateId, epoch: entry.epoch, kind: "static", script: entry.script }, previews: deps.previews } : null;
+  return { script: entry.script, apps: deps.demos, gated };
+}
+
+/**
+ * **A Demo host's request** (DESIGN-DEMO.md section 6), after its entry was read and found in the Demo form: not
+ * confirmed, or Demos off, and it is not-found. Then, in order: `robots.txt`, this Worker's own; anything but `GET` and
+ * `HEAD` refused, since a Demo is static; on a Room-only host the preview gate, unchanged, by the room's gate ID and the
+ * Demo's epoch, its marker token included; and only then the static read, dispatched through the Demo namespace's
+ * binding and never production's or the previews', with the preview hosts' headers and the Demo's own policy. An open
+ * host has no gate: anyone with the link is served, still never indexed.
+ */
+async function demoHost(request: Request, url: URL, site: Site, label: string, value: string, deps: Deps, methodRefused: () => Response): Promise<Response> {
+  const host = confirmedDemo(value, label, deps);
+  if (host === null) return isRead(request.method) ? notFound(request, site) : methodRefused();
+  if (isRead(request.method) && url.pathname === "/robots.txt") {
+    const headers = new Headers({ "content-type": "text/plain; charset=utf-8" });
+    fixedHeaders(headers, site, true);
+    return new Response(request.method === "HEAD" ? null : PREVIEW_ROBOTS, { status: 200, headers });
+  }
+  if (!isRead(request.method)) return methodRefused();
+  if (host.gated !== null) {
+    const refused = await gate(request, url, site, host.gated, deps);
+    if (refused !== null) return refused;
+  }
+  return await staticRead(request, url, site, host.script, { ...deps, apps: host.apps });
 }
 
 export async function handle(request: Request, deps: Deps): Promise<Response> {
@@ -831,6 +889,13 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     // While previews are off, nothing here is read in the preview form, so every host answers exactly as before.
     // A custom hostname's entry in the preview form is a custom preview hostname's (M8 step 10), behind the same gate,
     // with its own name as the tokens' `aud`.
+    // A default host's entry in the Demo form is a Demo host's (issue 979, slice G5), served only through the Demo
+    // namespace's binding. While Demos are off it is read by nothing here, so it is not-found as any host with no entry.
+    if (value !== null && deps.demos !== null && deps.previews !== null && value.startsWith(DEMO_MARK) && label !== null) {
+      site.preview = true;
+      site.demo = true;
+      return await demoHost(request, url, site, label, value, deps, methodRefused);
+    }
     if (value !== null && deps.previews !== null && value.startsWith(PREVIEW_MARK) && (label !== null || custom)) {
       site.preview = true;
       return await previewHost(request, url, site, label !== null ? { label } : { custom: host }, value, deps, methodRefused);

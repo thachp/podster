@@ -215,9 +215,9 @@ describe("the Worker reaches nothing but its three bindings", () => {
   const sources = readdirSync(new URL("src/", root)).map((name) => [name, read(`src/${name}`)] as const);
 
   it("reads one namespace, asks one dispatch namespace and its own write counter, and names no other binding, host or secret", () => {
-    expect(sources.map(([name]) => name).sort()).toEqual(["budget.ts", "counter.ts", "handle.ts", "hold.ts", "index.ts", "limits.ts", "names.ts", "preview.ts", "requests.ts"]);
+    expect(sources.map(([name]) => name).sort()).toEqual(["budget.ts", "counter.ts", "demo.ts", "handle.ts", "hold.ts", "index.ts", "limits.ts", "names.ts", "preview.ts", "requests.ts"]);
     const all = sources.map(([, text]) => text).join("\n");
-    expect([...new Set([...all.matchAll(/env\.([A-Z_]+)/g)].map((match) => match[1]))].sort()).toEqual(["APPS", "APP_LIMIT_CPU_MS", "APP_LIMIT_SUBREQUESTS", "CONTENT_DOMAIN", "PREVIEW_ACCESS_ORIGIN", "PREVIEW_APPS", "PREVIEW_PUBLIC_KEYS", "READ_BUDGET_READS", "READ_BUDGET_WINDOW_MS", "SERVE", "WRITE_BUDGET_WINDOW_MS", "WRITE_BUDGET_WRITES", "WRITE_COUNTER"]);
+    expect([...new Set([...all.matchAll(/env\.([A-Z_]+)/g)].map((match) => match[1]))].sort()).toEqual(["APPS", "APP_LIMIT_CPU_MS", "APP_LIMIT_SUBREQUESTS", "CONTENT_DOMAIN", "DEMO_APPS", "PREVIEW_ACCESS_ORIGIN", "PREVIEW_APPS", "PREVIEW_PUBLIC_KEYS", "READ_BUDGET_READS", "READ_BUDGET_WINDOW_MS", "SERVE", "WRITE_BUDGET_WINDOW_MS", "WRITE_BUDGET_WRITES", "WRITE_COUNTER"]);
     // Nothing is logged for a request but a failed dispatch's line (ADR 0010's "Logs"): one console call, in the entry,
     // with the line's two fields and nothing else. The counter logs nothing.
     expect([...all.matchAll(/\bconsole\b/g)]).toHaveLength(1);

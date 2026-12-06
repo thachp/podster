@@ -90,6 +90,7 @@ function world(previews = true): World {
     reads: { admit: async () => ({ ok: true }) },
     log: (line) => w.logged.push(line),
     previews: previews ? { apps: { get: (script) => app(script, "PREVIEW_APPS") }, keys: webCryptoKeys(keys), accessOrigin: ACCESS } : null,
+    demos: null,
     random: () => {
       w.randoms += 1;
       return new Uint8Array(32).fill(w.randoms);

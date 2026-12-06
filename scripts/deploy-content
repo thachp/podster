@@ -152,6 +152,11 @@ No flag or environment variable skips that.
                them, the preview namespace must differ from the dispatch namespace and exist on the
                account, the keys are the public halves of PREVIEW_TICKET_KEY (one, or two while a
                rotation's old key lasts its hour), and the origin is off the content domain.
+               And, for Demos (issue 979, slice G5), only with the preview three:
+               {"demo_namespace": "<name>"}
+               With it, the Demo namespace must differ from both other namespaces and exist on the
+               account, and the content Worker gets the binding DEMO_APPS to it. Demo hosts' gate uses
+               the preview keys and application host. Without it every Demo host is not-found.
 Both paths must be absolute.
 
 The token is never an argument, never printed, never written to a file by this script, and held in
@@ -361,9 +366,10 @@ config=$(cat "$config_file")
 # The four keys every deploy has, and for previews (M8 step 8) three more, read only when present, and then all three:
 # half a preview configuration is refused, never deployed as previews off or on.
 jq -e 'type == "object" and ((keys == ["account_id", "content_domain", "dispatch_namespace", "kv_namespace_id"])
-    or (keys == ["account_id", "content_domain", "dispatch_namespace", "kv_namespace_id", "preview_access_origin", "preview_namespace", "preview_public_keys"]))
+    or (keys == ["account_id", "content_domain", "dispatch_namespace", "kv_namespace_id", "preview_access_origin", "preview_namespace", "preview_public_keys"])
+    or (keys == ["account_id", "content_domain", "demo_namespace", "dispatch_namespace", "kv_namespace_id", "preview_access_origin", "preview_namespace", "preview_public_keys"]))
     and all(.[]; type == "string")' <<< "$config" > /dev/null 2>&1 \
-  || refuse "the configuration must be a JSON object with exactly account_id, content_domain, dispatch_namespace and kv_namespace_id, and for previews preview_namespace, preview_public_keys and preview_access_origin as well (all three or none), each a string"
+  || refuse "the configuration must be a JSON object with exactly account_id, content_domain, dispatch_namespace and kv_namespace_id, and for previews preview_namespace, preview_public_keys and preview_access_origin as well (all three or none), and for Demos demo_namespace as well (only with the preview three), each a string"
 account=$(jq -r .account_id <<< "$config")
 domain=$(jq -r .content_domain <<< "$config")
 kv=$(jq -r .kv_namespace_id <<< "$config")
@@ -397,6 +403,17 @@ if jq -e 'has("preview_namespace")' <<< "$config" > /dev/null; then
   case "${preview_origin#https://}" in
     "$domain" | *".$domain") refuse "preview_access_origin is on the content domain. A viewer is sent for a ticket to the application host, never to an app's." ;;
   esac
+fi
+# Demos (issue 979, slice G5): the Demo namespace's binding DEMO_APPS, only beside previews, whose keys and application
+# host a Room-only Demo host's gate uses. A namespace of its own (the owner's answer to Q1): never production's or the
+# previews', so a Demo entry can never name another namespace's script, nor the reverse.
+demos=false demo_namespace=""
+if jq -e 'has("demo_namespace")' <<< "$config" > /dev/null; then
+  demos=true
+  demo_namespace=$(jq -r .demo_namespace <<< "$config")
+  [[ "$demo_namespace" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || refuse "demo_namespace isn't a namespace's name"
+  [ "$demo_namespace" != "$namespace" ] || refuse "demo_namespace is the dispatch namespace. Demos have a namespace of their own (DESIGN-DEMO.md, Q1): a Demo script must never be in production's."
+  [ "$demo_namespace" != "$preview_namespace" ] || refuse "demo_namespace is the preview namespace. Demos have a namespace of their own (DESIGN-DEMO.md, Q1): a Demo script must never be in the previews'."
 fi
 
 # --- the account isn't the one that holds podster.dev ---
@@ -610,6 +627,14 @@ if [ "$previews" = true ]; then
   echo "ok   the preview namespace exists"
 else
   echo "ok   the configuration names no preview namespace: previews stay off"
+fi
+if [ "$demos" = true ]; then
+  cf "/accounts/$account/workers/dispatch/namespaces/$demo_namespace"
+  [ "$status" = 200 ] || refuse "the Demo namespace wasn't found on that account (HTTP $status)"
+  shaped '(.result | type) == "object" and .result.namespace_name == $n' --arg n "$demo_namespace" || refuse "the answer about the Demo namespace isn't that namespace"
+  echo "ok   the Demo namespace exists"
+else
+  echo "ok   the configuration names no Demo namespace: Demos stay off"
 fi
 
 # The outbound Worker: whether it exists yet, and that no route on the content domain's zone runs it. A deploy with no
@@ -831,6 +856,12 @@ if [ "$previews" = true ]; then
     | .vars += { PREVIEW_PUBLIC_KEYS: $keys, PREVIEW_ACCESS_ORIGIN: $origin }' "$work/wrangler.json" > "$work/wrangler.json.next"
   mv "$work/wrangler.json.next" "$work/wrangler.json"
 fi
+# Demos, only when configured: the Demo namespace's binding, with the same outbound Worker, and no variable of its own.
+if [ "$demos" = true ]; then
+  jq --arg dn "$demo_namespace" --arg outbound "$OUTBOUND" '
+    .dispatch_namespaces += [{ binding: "DEMO_APPS", namespace: $dn, outbound: { service: $outbound } }]' "$work/wrangler.json" > "$work/wrangler.json.next"
+  mv "$work/wrangler.json.next" "$work/wrangler.json"
+fi
 # The outbound Worker's: name, entry point and compatibility date from its file, the owner's account, both public
 # addresses off, and nothing else. No route, no binding, no variable.
 jq -n --argjson c "$outbound_committed" --arg main "$root/apps/outbound/$(jq -r .main <<< "$outbound_committed")" --arg account "$account" '{
@@ -898,6 +929,11 @@ if [ "$previews" = true ]; then
   echo "Previews on: the binding PREVIEW_APPS to the preview namespace $preview_namespace, naming $OUTBOUND as outbound, $(tr -cd , <<< "$preview_keys" | wc -c | awk '{print $1 + 1}') public key(s) by ID ($(tr ',' '\n' <<< "$preview_keys" | cut -d: -f1 | paste -sd ' ' -)), and the application host $preview_origin."
 else
   echo "Previews off: no binding PREVIEW_APPS, no public key and no application host."
+fi
+if [ "$demos" = true ]; then
+  echo "Demos on: the binding DEMO_APPS to the Demo namespace $demo_namespace, naming $OUTBOUND as outbound, gated with the preview keys and application host."
+else
+  echo "Demos off: no binding DEMO_APPS."
 fi
 echo "Before either Worker, it would make sure the zone holds $route_acme and $route_pki, each running no Worker."
 echo "Before either Worker, too, it would make sure the zone's rate limiting rule $RL_REF is $RL_REQUESTS requests per $RL_PERIOD s per IP, blocked for $RL_TIMEOUT s, outside the two validation folders ($rl_state now)."
@@ -1163,11 +1199,27 @@ if [ "$status" = 200 ] && shaped '(.result | type) == "object" and (.result.bind
   else
     fail "podster-content has a deployed PREVIEW_PUBLIC_KEYS or PREVIEW_ACCESS_ORIGIN, but the configuration names no preview namespace"
   fi
+  # The Demo binding (issue 979, slice G5), as configured: there with the Demo namespace and the same outbound Worker,
+  # or not at all.
+  demo_binding=$(jq -c '[.result.bindings[] | select(type == "object" and .name == "DEMO_APPS")]' "$work/body")
+  if [ "$demos" = true ]; then
+    if jq -e --arg n "$demo_namespace" --arg o "$OUTBOUND" 'length == 1 and (.[0] | .type == "dispatch_namespace" and .namespace == $n
+        and (.outbound | type) == "object" and (.outbound.worker | type) == "object" and .outbound.worker.service == $o)' <<< "$demo_binding" > /dev/null; then
+      pass "podster-content's deployed binding DEMO_APPS names the Demo namespace and $OUTBOUND as its outbound Worker"
+    else
+      fail "podster-content's deployed settings have no binding DEMO_APPS to the Demo namespace naming $OUTBOUND as outbound"
+    fi
+  elif [ "$demo_binding" = "[]" ]; then
+    pass "podster-content has no deployed binding DEMO_APPS: Demos are off"
+  else
+    fail "podster-content has a deployed binding DEMO_APPS, but the configuration names no Demo namespace"
+  fi
 else
   not_shown "whether podster-content's deployed binding names $OUTBOUND as outbound: its settings couldn't be read in the shape expected (HTTP $status). Check it in the dashboard."
   not_shown "whether podster-content's deployed limits are $cpu_ms CPU ms and $subrequests subrequests: its settings couldn't be read"
   not_shown "whether podster-content's deployed caps are $writes writes per $window_ms ms and $reads code-running reads per $reads_window_ms ms: its settings couldn't be read"
   if [ "$previews" = true ]; then not_shown "whether podster-content's deployed binding PREVIEW_APPS names the preview namespace and its two preview variables are the configuration's: its settings couldn't be read"; fi
+  if [ "$demos" = true ]; then not_shown "whether podster-content's deployed binding DEMO_APPS names the Demo namespace: its settings couldn't be read"; fi
 fi
 cf "/accounts/$account/workers/domains"
 if [ "$status" = 200 ] && shaped "$DOMAINS_SHAPE"; then

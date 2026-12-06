@@ -399,6 +399,9 @@ pub(crate) const MARKER_TOKEN_HEADER: &str = "x-podster-marker-token";
 /// compares the token with, so it is read rather than assumed. A production host's entry is never in that form, so a
 /// production fetch carries nothing, as before. The token opens the marker's path with `GET` and nothing else.
 async fn marker_token(env: &Env, host: &str) -> Option<String> {
+    if let Some(token) = demo_marker_token(env, host).await {
+        return Some(token);
+    }
     let provider = Provider::for_previews(env)?;
     let label = provider.default_host_label(host)?.to_owned();
     let key = crate::preview_access::signing_key(env).await?;
@@ -413,9 +416,33 @@ async fn marker_token(env: &Env, host: &str) -> Option<String> {
         .flatten()
 }
 
+/// **The marker token for a Room-only Demo host** (issue 979, slice G5), or `None`: only while the Demo provider and the
+/// owner's `PREVIEW_TICKET_KEY` are configured, only for a default host on the content domain, and only when that host's
+/// serve entry, read back from the Demo provider, is in the Demo form (`podster_core::demo::demo_entry_script`), behind
+/// the gate, and names a Demo script under the host's own label: then a token for that host, the room's Demo gate ID and
+/// the epoch the entry names, for 60 seconds, which the content Worker's gate checks exactly as a preview's. An open
+/// Demo host has no gate, so its marker fetch carries nothing.
+async fn demo_marker_token(env: &Env, host: &str) -> Option<String> {
+    let provider = Provider::for_demos(env)?;
+    let label = provider.default_host_label(host)?.to_owned();
+    let Raw::Value(value) = provider.read_raw_entry(host).await else {
+        return None;
+    };
+    let entry = podster_core::demo::demo_entry_script(&value)?;
+    let owned = podster_core::demo::demo_script_owner(entry.script)
+        .is_some_and(|(owner, _)| owner == label);
+    if !owned || entry.gate != podster_core::demo::DemoGate::Room {
+        return None;
+    }
+    let key = crate::preview_access::signing_key(env).await?;
+    let now = i64::try_from(Date::now().as_millis()).ok()?;
+    key.marker_token(host, entry.gate_id, entry.epoch, now)
+}
+
 /// Fetches a release's marker through an app's own host, as a visitor would (M6 step 5; ADR 0010's "The release job",
 /// step 6). `(status, body)`, or `None` when there was no answer to read: unreachable, timed out, or longer than any
-/// marker. **No credential of any kind is sent,** but on a preview host its marker token ([`marker_token`], M8 step 8),
+/// marker. **No credential of any kind is sent,** but on a preview host, or a Room-only Demo host (slice G5), its marker
+/// token ([`marker_token`], M8 step 8),
 /// which opens that one path through the gate; no redirect is followed, and nothing is read but the status and at
 /// most `MARKER_MAX_BYTES` of body. The host is the room's own, checked against its form here; it is never logged,
 /// and nor is the token.

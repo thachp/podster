@@ -355,14 +355,20 @@ async function fakeAppHost(request: Request, url: URL, from: ContentPartition): 
   // the token verifies is the spec's to check, with the public key, and the content Worker's own tests' to enforce.
   const token = request.headers.get(MARKER_TOKEN_HEADER);
   if (token !== null) held.markerTokens.push(token);
-  if (stateOf(from).entries.get(url.hostname)?.startsWith("preview:") && token === null) {
+  const entry = stateOf(from).entries.get(url.hostname);
+  // A Room-only Demo host (issue 979, slice G5) is gated as a preview host is; an open one isn't.
+  if ((entry?.startsWith("preview:") || entry?.startsWith("demo:room:")) && token === null) {
     held.refusedNoToken += 1;
     return new Response("preview_access_required\n", { status: 401 });
   }
   await passGate("marker", held.gates);
   if (held.status !== undefined) return new Response(held.body ?? "", { status: held.status });
   if (held.body !== undefined) return new Response(held.body, { status: 200, headers: { "content-type": "application/json" } });
-  const file = held.script ? uploads.get(held.script)?.written?.files[MARKER_FILE] : undefined;
+  // A Demo host serves the marker of the script its entry names, as the content Worker would, unless a test said
+  // otherwise above: `demo:<gate>:<gate ID>:<epoch>:<script>`.
+  const demoScript = entry?.startsWith("demo:") ? entry.split(":")[4] : undefined;
+  const served = held.script ?? demoScript;
+  const file = served ? uploads.get(served)?.written?.files[MARKER_FILE] : undefined;
   if (file) return new Response(Buffer.from(file.base64, "base64"), { status: 200, headers: { "content-type": file.type } });
   return new Response("not found", { status: 404 });
 }

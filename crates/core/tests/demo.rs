@@ -291,16 +291,16 @@ fn a_drafts_commit_changes_only_mockup() {
         previous_filename: None,
     };
     // An identical compare lists nothing, and changes nothing outside mockup/.
-    assert_eq!(check_compare(&[], 0, 0), Ok(()));
+    assert_eq!(check_compare(&[], 0), Ok(()));
     // A compare that isn't identical but lists nothing isn't whole: refused, never read as "nothing outside".
-    assert_eq!(check_compare(&[], 0, 1), Err(DemoProblem::CompareTooLarge));
-    assert_eq!(check_compare(&[], 0, 7), Err(DemoProblem::CompareTooLarge));
+    assert_eq!(check_compare(&[], 1), Err(DemoProblem::CompareTooLarge));
+    assert_eq!(check_compare(&[], 7), Err(DemoProblem::CompareTooLarge));
     assert_eq!(
-        check_compare(&[f("mockup/index.html"), f("mockup/css/a.css")], 2, 1),
+        check_compare(&[f("mockup/index.html"), f("mockup/css/a.css")], 1),
         Ok(())
     );
     assert_eq!(
-        check_compare(&[f("mockup/index.html"), f("src/app.ts")], 2, 1),
+        check_compare(&[f("mockup/index.html"), f("src/app.ts")], 1),
         Err(DemoProblem::PathOutside)
     );
     for outside in [
@@ -314,7 +314,7 @@ fn a_drafts_commit_changes_only_mockup() {
         "site/index.html",
     ] {
         assert_eq!(
-            check_compare(&[f(outside)], 1, 1),
+            check_compare(&[f(outside)], 1),
             Err(DemoProblem::PathOutside),
             "{outside}"
         );
@@ -332,15 +332,12 @@ fn a_drafts_commit_changes_only_mockup() {
         filename: "mockup/b.html",
         previous_filename: Some("mockup/a.html"),
     };
+    assert_eq!(check_compare(&[moved_in], 1), Err(DemoProblem::PathOutside));
     assert_eq!(
-        check_compare(&[moved_in], 1, 1),
+        check_compare(&[moved_out], 1),
         Err(DemoProblem::PathOutside)
     );
-    assert_eq!(
-        check_compare(&[moved_out], 1, 1),
-        Err(DemoProblem::PathOutside)
-    );
-    assert_eq!(check_compare(&[moved_within], 1, 1), Ok(()));
+    assert_eq!(check_compare(&[moved_within], 1), Ok(()));
     assert_eq!(DemoProblem::PathOutside.code(), "demo_path_outside");
 }
 
@@ -356,16 +353,8 @@ fn a_compare_that_isnt_whole_is_refused_never_guessed() {
             previous_filename: None,
         })
         .collect();
-    assert_eq!(
-        check_compare(&full, MAX_COMPARE_FILES, 1),
-        Err(DemoProblem::CompareTooLarge)
-    );
-    assert_eq!(check_compare(&full[..299], 299, 1), Ok(()));
-    // Fewer listed than GitHub says changed: some are missing.
-    assert_eq!(
-        check_compare(&full[..2], 3, 1),
-        Err(DemoProblem::CompareTooLarge)
-    );
+    assert_eq!(check_compare(&full, 1), Err(DemoProblem::CompareTooLarge));
+    assert_eq!(check_compare(&full[..299], 1), Ok(()));
     assert_eq!(
         DemoProblem::CompareTooLarge.code(),
         "demo_compare_too_large"
@@ -778,4 +767,201 @@ fn a_default_branch_revision_must_be_on_the_default_branch() {
         DemoProblem::NotOnDefaultBranch.code(),
         "demo_not_on_default_branch"
     );
+}
+
+#[test]
+fn demo_scripts_entries_and_markers_have_their_own_forms() {
+    let id = format!("drv_{}", "ab".repeat(16));
+    let script = demo_script_name("dsgdraft", &id).unwrap();
+    assert_eq!(script, format!("dsgdraft.{id}"));
+    assert!(script.len() <= 63);
+    assert_eq!(demo_script_owner(&script), Some(("dsgdraft", id.as_str())));
+    // A release's script is never a Demo's, nor a malformed name.
+    let release = format!("dsgdraft.rel_{}", "ab".repeat(16));
+    assert_eq!(demo_script_owner(&release), None);
+    for bad in [
+        "dsgdraft",
+        "Bad.drv_x",
+        &format!("a.b.{id}"),
+        &format!("UPPER.{id}"),
+    ] {
+        assert_eq!(demo_script_owner(bad), None, "{bad}");
+    }
+    assert_eq!(demo_script_name("Bad-Label", &id), None);
+    assert_eq!(demo_script_name("dsgdraft", "drv_x"), None);
+
+    // The entry: the mark, the gate, the room's gate ID, the epoch, the script, read back exactly; nothing else reads
+    // as one.
+    let gid = demo_gate_id("ws_room").unwrap();
+    let room = demo_entry_value(DemoGate::Room, &gid, 0, &script).unwrap();
+    assert_eq!(room, format!("demo:room:{gid}:0:{script}"));
+    let open = demo_entry_value(DemoGate::Open, &gid, 7, &script).unwrap();
+    assert_eq!(
+        demo_entry_script(&open),
+        Some(DemoEntry {
+            gate: DemoGate::Open,
+            gate_id: &gid,
+            epoch: 7,
+            script: &script
+        })
+    );
+    assert_eq!(
+        demo_entry_script(&room).map(|e| e.gate),
+        Some(DemoGate::Room)
+    );
+    assert_eq!(demo_entry_value(DemoGate::Room, &gid, 0, &release), None);
+    for bad_gate in [
+        "",
+        "pvw_1",
+        "pvs_0123456789abcdef0123456789abcdef",
+        "pvw_0123456789ABCDEF0123456789abcdef",
+    ] {
+        assert_eq!(
+            demo_entry_value(DemoGate::Room, bad_gate, 0, &script),
+            None,
+            "{bad_gate}"
+        );
+    }
+    assert_eq!(
+        demo_entry_value(
+            DemoGate::Room,
+            &gid,
+            podster_core::preview::MAX_ACCESS_EPOCH + 1,
+            &script
+        ),
+        None
+    );
+    for bad in [
+        script.clone(),
+        format!("demo:room:0:{script}"),
+        format!("demo:room:{gid}:0:{release}"),
+        format!("demo:other:{gid}:0:{script}"),
+        format!("demo:room:{gid}:01:{script}"),
+        format!("demo:room:{gid}:-1:{script}"),
+        format!("demo:room:0:{gid}:{script}"),
+        format!("demo:demo:room:{gid}:0:{script}"),
+        format!("preview:{gid}:0:{script}"),
+        format!("code:demo:room:{gid}:0:{script}"),
+    ] {
+        assert_eq!(demo_entry_script(&bad), None, "{bad}");
+    }
+    // A draft's host is always gated, whatever the Demo's access; another's follows it.
+    assert_eq!(DemoGate::for_revision(true, true), DemoGate::Room);
+    assert_eq!(DemoGate::for_revision(false, true), DemoGate::Open);
+    assert_eq!(DemoGate::for_revision(false, false), DemoGate::Room);
+
+    let commit = "a".repeat(40);
+    assert_eq!(
+        demo_marker_body(&id, &commit).unwrap(),
+        format!("{{\"demo_revision\":\"{id}\",\"commit\":\"{commit}\"}}\n")
+    );
+    assert_eq!(demo_marker_body("drv_x", &commit), None);
+    assert_eq!(demo_marker_body(&id, "abc"), None);
+}
+
+#[test]
+fn the_jobs_tries_back_off_to_an_hour() {
+    assert_eq!(job_backoff_ms(0), 30_000);
+    assert_eq!(job_backoff_ms(1), 60_000);
+    assert_eq!(job_backoff_ms(6), 1_920_000);
+    assert_eq!(job_backoff_ms(7), 3_600_000);
+    assert_eq!(job_backoff_ms(40), 3_600_000);
+    assert_eq!(job_backoff_ms(-3), 30_000);
+    assert_eq!(MAX_JOB_ATTEMPTS, 12);
+    for (problem, code) in [
+        (DemoProblem::CommitUnreadable, "demo_commit_unreadable"),
+        (DemoProblem::LabelTaken, "demo_label_taken"),
+        (DemoProblem::FileMismatch, "demo_file_mismatch"),
+        (DemoProblem::Unavailable, "demo_upload_unavailable"),
+    ] {
+        assert_eq!(problem.code(), code);
+    }
+}
+
+#[test]
+fn the_demo_namespace_is_never_productions_or_the_previews() {
+    assert!(!demo_namespace_allowed(
+        "podster-apps",
+        "podster-apps",
+        None
+    ));
+    assert!(!demo_namespace_allowed(
+        "podster-previews",
+        "podster-apps",
+        Some("podster-previews")
+    ));
+    assert!(!demo_namespace_allowed("", "podster-apps", None));
+    // An empty or malformed previews setting names no namespace, so a distinct Demo name stands.
+    for previews in [None, Some(""), Some("Not A Name"), Some("podster-previews")] {
+        assert!(
+            demo_namespace_allowed("podster-demos", "podster-apps", previews),
+            "{previews:?}"
+        );
+    }
+}
+
+/// The room's Demo gate ID: fixed vectors, the slot ID's form, one for each room, and nothing for no room.
+#[test]
+fn the_demo_gate_id_is_derived_from_the_room_alone() {
+    assert_eq!(DEMO_GATE_DOMAIN, "podster-demo-gate/v1:");
+    assert_eq!(
+        demo_gate_id("wks_0123456789abcdef0123456789abcdef").as_deref(),
+        Some("pvw_3412a3d64241af7f3bce1cad94611468")
+    );
+    assert_eq!(
+        demo_gate_id("a").as_deref(),
+        Some("pvw_8cad9c4ea81bb6a617fa72afaa6eb78b")
+    );
+    assert_eq!(demo_gate_id(""), None);
+    let one = demo_gate_id("ws_one").unwrap();
+    assert!(podster_core::preview::is_slot_id(&one));
+    assert_eq!(demo_gate_id("ws_one").unwrap(), one);
+    assert_ne!(demo_gate_id("ws_two").unwrap(), one);
+}
+
+/// An operator's suspension holds every write that may serve, and leaves takedowns and grants alone.
+#[test]
+fn a_suspension_holds_every_write_that_may_serve() {
+    let all = [
+        DemoWrite::Publish,
+        DemoWrite::MakeCurrent,
+        DemoWrite::SetAccess,
+        DemoWrite::GiveGrant,
+        DemoWrite::TakeGrant,
+        DemoWrite::Retire,
+        DemoWrite::LinkReference,
+        DemoWrite::UnlinkReference,
+        DemoWrite::RequestHostname,
+        DemoWrite::CheckHostname,
+        DemoWrite::RemoveHostname,
+    ];
+    for write in all {
+        assert_eq!(check_suspension(write, false, false), Ok(()), "{write:?}");
+        let held = write.may_serve();
+        assert_eq!(
+            held,
+            !write.is_takedown()
+                && !matches!(write, DemoWrite::GiveGrant | DemoWrite::LinkReference),
+            "{write:?}"
+        );
+        assert_eq!(
+            check_suspension(write, true, false).is_err(),
+            held,
+            "{write:?}"
+        );
+        assert_eq!(
+            check_suspension(write, false, true).is_err(),
+            held,
+            "{write:?}"
+        );
+    }
+    assert_eq!(
+        check_suspension(DemoWrite::Publish, true, true).map_err(DemoSuspension::code),
+        Err("public_surface_suspended")
+    );
+    assert_eq!(
+        check_suspension(DemoWrite::MakeCurrent, false, true).map_err(DemoSuspension::code),
+        Err("app_suspended")
+    );
+    assert!(serving_held(true, false) && serving_held(false, true) && !serving_held(false, false));
 }

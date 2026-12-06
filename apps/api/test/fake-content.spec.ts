@@ -32,7 +32,9 @@ describe("the content provider's stand-in, one partition per spec file", () => {
   it("names at least two partitions, the default first, each with its own namespaces and control host", () => {
     expect(partitions.length).toBeGreaterThanOrEqual(2);
     expect(partitions[0][0]).toBe("default");
-    expect(a).toEqual({ namespace: FAKE_CONTENT.namespace, previewNamespace: "podster-test-previews", kvNamespace: FAKE_CONTENT.kvNamespace, control: "content-fake.example.com" });
+    expect(a).toEqual({ namespace: FAKE_CONTENT.namespace, previewNamespace: "podster-test-previews", demoNamespace: "podster-test-demos", kvNamespace: FAKE_CONTENT.kvNamespace, control: "content-fake.example.com" });
+    // Issue 979: each partition's Demo namespace is its own, and never any partition's production or preview namespace.
+    expect(new Set(partitions.flatMap(([, p]) => [p.namespace, p.previewNamespace, p.demoNamespace])).size).toBe(partitions.length * 3);
     // M8 step 6: each partition's preview namespace is its own, and never any partition's production namespace.
     expect(new Set(partitions.flatMap(([, p]) => [p.namespace, p.previewNamespace])).size).toBe(partitions.length * 2);
     for (const field of ["namespace", "previewNamespace", "kvNamespace", "control"] as const) {

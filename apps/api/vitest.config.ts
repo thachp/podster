@@ -296,6 +296,9 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
           // The preview dispatch namespace (M8 step 6), apart from production's in every partition. A test value: no
           // environment binds this name; the real namespace is the owner's to make (decision 258).
           CONTENT_PREVIEW_NAMESPACE: CONTENT_PARTITIONS[partition].previewNamespace,
+          // The Demo dispatch namespace (issue 979), apart from both. A test value: no environment binds this name; the
+          // real namespace is the owner's to make (scripts/wizards/demo-setup.sh).
+          CONTENT_DEMO_NAMESPACE: CONTENT_PARTITIONS[partition].demoNamespace,
           CONTENT_KV_NAMESPACE_ID: CONTENT_PARTITIONS[partition].kvNamespace,
           CONTENT_DOMAIN: FAKE_CONTENT.domain,
           CONTENT_SCRIPTS_TOKEN: FAKE_CONTENT.scriptsToken,

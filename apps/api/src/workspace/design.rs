@@ -320,6 +320,7 @@ pub(super) fn handle_access(
         .ok_or_else(ApiError::invalid_argument)?;
     authorize_access(caller, to_public, payments::is_public(sql)?, holds).map_err(denied)?;
     check_write(state(sql)?, DemoWrite::SetAccess).map_err(refused)?;
+    not_suspended(sql, DemoWrite::SetAccess)?;
     let prior = config(sql)?;
     if version != prior.version {
         return Err(ApiError::api(409, "version_conflict"));
@@ -339,6 +340,8 @@ pub(super) fn handle_access(
     exec(sql, "INSERT INTO demo_config (singleton, access, access_epoch, version, set_by, set_at) VALUES (1, ?1, ?2, ?3, ?4, ?5)
         ON CONFLICT (singleton) DO UPDATE SET access = ?1, access_epoch = ?2, version = ?3, set_by = ?4, set_at = ?5",
         vec![(if to_public { "public" } else { "room" }).into(), epoch.into(), next.into(), caller.id.as_str().into(), now.into()])?;
+    // Every live entry carries the access and epoch it was written with: they're rewritten (H2).
+    owe_rewrite(sql, now)?;
     audit(
         sql,
         caller,
@@ -566,6 +569,94 @@ fn managers(sql: &SqlStorage, except: &str) -> R<Vec<String>> {
     roles::room_approvers(sql, except)
 }
 
+/// Whether a label is one of the room's Demo labels: a revision's own, or the Demo's main label. A revision that failed
+/// `demo_label_taken` never held its label. Labels are never reused, so a label here is never a preview's or an app's.
+pub(super) fn is_demo_label(sql: &SqlStorage, label: &str) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT 1 AS demo FROM demo_revision WHERE label = ?1 AND (failure_code IS NULL OR failure_code <> 'demo_label_taken')
+         UNION ALL SELECT 1 AS demo FROM demo_config WHERE main_label = ?1",
+        vec![label.into()],
+    )?
+    .is_empty())
+}
+
+/// Whether an operator suspended one of the room's Demo labels (step 116), which holds the whole Demo down.
+pub(super) fn demo_suspended(sql: &SqlStorage) -> R<bool> {
+    Ok(!rows(sql, "SELECT 1 AS held FROM demo_suspension LIMIT 1", vec![])?.is_empty())
+}
+
+/// Whether the room's app is held down for the Demo: the app suspended (`takedown::app_suspended`), or a Demo label.
+fn app_held(sql: &SqlStorage) -> R<bool> {
+    Ok(super::takedown::app_suspended(sql)? || demo_suspended(sql)?)
+}
+
+/// Whether the room is held down by an operator now: its public surface, its app, or one of its Demo labels.
+pub(super) fn serving_held(sql: &SqlStorage) -> R<bool> {
+    let surface = rows(sql, "SELECT suspended_at FROM workspace", vec![])?
+        .first()
+        .is_some_and(|row| !row["suspended_at"].is_null());
+    Ok(podster_core::demo::serving_held(surface, app_held(sql)?))
+}
+
+/// When a Demo label was suspended, and the reason's code, if it is.
+pub(super) type DemoSuspensionRow = Option<(i64, String)>;
+/// Whether the label was suspended before, and its row after.
+pub(super) type DemoSuspensionSet = (bool, DemoSuspensionRow);
+
+/// **An operator suspends one of the room's Demo labels, or lifts that** (step 116), in the caller's transaction, for
+/// `takedown::set` when the label isn't one of the room's app labels. Suspending takes the whole Demo down
+/// ([`take_down_all`]) and holds it; lifting serves nothing again by itself. `None` when the label isn't a Demo label of
+/// this room. Answers whether it was suspended before, and the row after.
+pub(super) fn set_suspension(
+    sql: &SqlStorage,
+    label: &str,
+    suspended: bool,
+    reason: &str,
+    now: i64,
+) -> R<Option<DemoSuspensionSet>> {
+    if !is_demo_label(sql, label)? {
+        return Ok(None);
+    }
+    let read = |sql: &SqlStorage| -> R<DemoSuspensionRow> {
+        Ok(rows(
+            sql,
+            "SELECT suspended_at, reason FROM demo_suspension WHERE label = ?",
+            vec![label.into()],
+        )?
+        .first()
+        .and_then(|row| Some((row["suspended_at"].as_i64()?, text(&row["reason"])?))))
+    };
+    let was = read(sql)?.is_some();
+    if was != suspended {
+        if suspended {
+            exec(
+                sql,
+                "INSERT INTO demo_suspension (label, suspended_at, reason) VALUES (?, ?, ?)",
+                vec![label.into(), now.into(), reason.into()],
+            )?;
+            take_down_all(sql, "system", "app_suspended", now)?;
+        } else {
+            exec(
+                sql,
+                "DELETE FROM demo_suspension WHERE label = ?",
+                vec![label.into()],
+            )?;
+        }
+    }
+    Ok(Some((was, read(sql)?)))
+}
+
+/// **An operator's suspension sticks** (the security review of PR 1041, HIGH): a write that may serve something is
+/// refused 409 `public_surface_suspended` or `app_suspended` while either holds (`podster_core::demo::check_suspension`).
+fn not_suspended(sql: &SqlStorage, write: DemoWrite) -> R<()> {
+    let surface = rows(sql, "SELECT suspended_at FROM workspace", vec![])?
+        .first()
+        .is_some_and(|row| !row["suspended_at"].is_null());
+    podster_core::demo::check_suspension(write, surface, app_held(sql)?)
+        .map_err(|held| ApiError::api(409, held.code()))
+}
+
 fn demo_refused(error: DemoError) -> ApiError {
     match error {
         DemoError::InvalidTransition => ApiError::api(409, "invalid_transition"),
@@ -594,7 +685,7 @@ impl Fresh {
 
 /// A new label for a Demo revision: the release labels' space and rule (`podster_core::release::label_from_random`),
 /// never one the room ever had, of any kind. The deployment-wide index takes it when the job uploads (slice G4b-2).
-fn new_label(sql: &SqlStorage, candidates: &[[u8; 16]]) -> R<String> {
+pub(super) fn new_label(sql: &SqlStorage, candidates: &[[u8; 16]]) -> R<String> {
     for random in candidates {
         let label = podster_core::release::label_from_random(*random);
         let used = !rows(
@@ -682,6 +773,7 @@ pub(super) fn handle_publish(
     };
     podster_policy::demo::authorize_publish(caller, of, holds).map_err(denied)?;
     check_write(state(sql)?, DemoWrite::Publish).map_err(refused)?;
+    not_suspended(sql, DemoWrite::Publish)?;
     let count = |query: &str, values: Vec<V>| -> R<i64> {
         Ok(rows(sql, query, values)?
             .first()
@@ -786,6 +878,7 @@ pub(super) fn handle_current(
 ) -> R<Value> {
     authorize_manage(caller, holds).map_err(denied)?;
     check_write(state(sql)?, DemoWrite::MakeCurrent).map_err(refused)?;
+    not_suspended(sql, DemoWrite::MakeCurrent)?;
     let found = revision(sql, id)?;
     podster_core::demo::may_be_current(found.source, found.state).map_err(demo_refused)?;
     if config(sql)?.current.as_deref() == Some(id) {
@@ -978,15 +1071,30 @@ pub(super) fn task_refs(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<V
 /// `room_deleted`; every live revision, served or approved, is retired with a retire row owed to the job, which takes its
 /// script, serve entry and label down; and the Demo has no current revision.
 pub(super) fn on_room_deleted(sql: &SqlStorage, actor: &str, now: i64) -> R<()> {
+    take_down_all(sql, actor, "room_deleted", now)
+}
+
+/// The Demo's whole takedown, in the caller's transaction, by `reason` (`room_deleted` or `room_archived`): no upload or
+/// switch is left waiting, a revision still only asked for fails `reason`, and every served or approved revision is
+/// retired with its takedown owed to the job, the main host's included.
+pub(super) fn take_down_all(sql: &SqlStorage, actor: &str, reason: &str, now: i64) -> R<()> {
     exec(
         sql,
         "DELETE FROM demo_job WHERE kind IN ('upload', 'current')",
         vec![],
     )?;
+    // An upload under way may finish after this (the security review of PR 1039, H1): its revision is owed a cleanup of
+    // whatever it wrote, which the retire job does for a failed revision too.
     exec(
         sql,
-        "UPDATE demo_revision SET state = 'failed', failure_code = 'room_deleted' WHERE state IN ('requested', 'uploading')",
-        vec![],
+        "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at)
+           SELECT id, 'retire', ?1, ?2 FROM demo_revision WHERE state = 'uploading'",
+        vec![actor.into(), now.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE demo_revision SET state = 'failed', failure_code = ? WHERE state IN ('requested', 'uploading')",
+        vec![reason.into()],
     )?;
     exec(
         sql,
@@ -1004,4 +1112,37 @@ pub(super) fn on_room_deleted(sql: &SqlStorage, actor: &str, now: i64) -> R<()> 
         "UPDATE demo_config SET current_revision_id = NULL",
         vec![],
     )
+}
+
+/// Owes a rewrite of every live Demo entry (the security review of PR 1039, H2): an access change or an epoch raise must
+/// reach the hosts' entries, so a host that went back to Room only, or whose people changed, is gated again. One row; a
+/// newer owing starts its tries afresh.
+pub(super) fn owe_rewrite(sql: &SqlStorage, now: i64) -> R<()> {
+    exec(
+        sql,
+        "INSERT INTO demo_rewrite (singleton, owed_at, attempts, next_at) VALUES (1, ?1, 0, NULL)
+         ON CONFLICT (singleton) DO UPDATE SET owed_at = ?1, attempts = 0, next_at = NULL",
+        vec![now.into()],
+    )
+}
+
+/// Raises the Demo's access epoch, as the preview's is raised, whenever who may view can shrink, and owes the rewrite.
+/// A room that never set its Demo's access has no row yet: its entries carry epoch 0, and nothing is owed then unless a
+/// revision is live.
+pub(super) fn raise_epoch(sql: &SqlStorage, now: i64) -> R<()> {
+    exec(
+        sql,
+        "UPDATE demo_config SET access_epoch = access_epoch + 1",
+        vec![],
+    )?;
+    let live = !rows(
+        sql,
+        "SELECT 1 AS live FROM demo_revision WHERE state IN ('served', 'approved') LIMIT 1",
+        vec![],
+    )?
+    .is_empty();
+    if live {
+        owe_rewrite(sql, now)?;
+    }
+    Ok(())
 }

@@ -169,6 +169,64 @@ pub fn check_write(design: Design, write: DemoWrite) -> Result<(), DesignError> 
     }
 }
 
+/// Why a Demo write was refused while an operator holds the room down (the security review of PR 1041).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoSuspension {
+    /// `public_surface_suspended`: an operator suspended the room's public surface.
+    PublicSurface,
+    /// `app_suspended`: an operator suspended the room's app.
+    App,
+}
+
+impl DemoSuspension {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            DemoSuspension::PublicSurface => "public_surface_suspended",
+            DemoSuspension::App => "app_suspended",
+        }
+    }
+}
+
+impl DemoWrite {
+    /// Whether the write can make the Demo serve something, or serve it to more people: publishing, making current,
+    /// changing access and a custom hostname's request or check. These are refused while the room is suspended.
+    pub fn may_serve(self) -> bool {
+        matches!(
+            self,
+            DemoWrite::Publish
+                | DemoWrite::MakeCurrent
+                | DemoWrite::SetAccess
+                | DemoWrite::RequestHostname
+                | DemoWrite::CheckHostname
+        )
+    }
+}
+
+/// **An operator's suspension sticks** (the security review of PR 1041, HIGH): while the room's public surface or its
+/// app is suspended, a write that may serve something is refused, as a release and a preview are; takedowns, grants and
+/// references stay allowed. The Demo job asks [`serving_held`] before an upload or a switch serves anything.
+pub fn check_suspension(
+    write: DemoWrite,
+    public_surface_suspended: bool,
+    app_suspended: bool,
+) -> Result<(), DemoSuspension> {
+    if !write.may_serve() {
+        Ok(())
+    } else if public_surface_suspended {
+        Err(DemoSuspension::PublicSurface)
+    } else if app_suspended {
+        Err(DemoSuspension::App)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the Demo job must serve nothing now: the room's public surface or its app is suspended.
+pub fn serving_held(public_surface_suspended: bool, app_suspended: bool) -> bool {
+    public_surface_suspended || app_suspended
+}
+
 /// Why the Demo job failed a revision. Stored as the revision's `failure_code` and told as `demo.revision_failed`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DemoProblem {
@@ -187,6 +245,14 @@ pub enum DemoProblem {
     /// `build_mismatch`: making a revision current, the build the job recomputed from what it fetched again isn't the
     /// revision's, so the earlier current revision keeps serving.
     BuildMismatch,
+    /// `demo_commit_unreadable`: GitHub has no such commit in the room's repository.
+    CommitUnreadable,
+    /// `demo_label_taken`: the deployment's label index holds the revision's label for another room.
+    LabelTaken,
+    /// `demo_file_mismatch`: a fetched file isn't what the tree said.
+    FileMismatch,
+    /// `demo_upload_unavailable`: the job's tries ran out with nothing to go on.
+    Unavailable,
     /// One of the release tree's own refusals, by its own code.
     Content(ContentProblem),
 }
@@ -202,6 +268,10 @@ impl DemoProblem {
             DemoProblem::CompareTooLarge => "demo_compare_too_large",
             DemoProblem::NotOnDefaultBranch => "demo_not_on_default_branch",
             DemoProblem::BuildMismatch => "build_mismatch",
+            DemoProblem::CommitUnreadable => "demo_commit_unreadable",
+            DemoProblem::LabelTaken => "demo_label_taken",
+            DemoProblem::FileMismatch => "demo_file_mismatch",
+            DemoProblem::Unavailable => "demo_upload_unavailable",
             DemoProblem::Content(problem) => problem.code(),
         }
     }
@@ -260,21 +330,14 @@ pub fn under_mockup(path: &str) -> bool {
         })
 }
 
-/// Whether a draft's commit changes only `mockup/` since its merge base. `files` is the compare's list, `listed` how many
-/// files GitHub says changed, and `ahead_by` how many commits the draft's commit is ahead of its merge base. A list of
-/// [`MAX_COMPARE_FILES`] or more, one shorter than `listed`, or an empty list on a compare that isn't identical
-/// (`ahead_by > 0`) isn't whole and is refused `demo_compare_too_large`, never guessed. A renamed file counts by both its
+/// Whether a draft's commit changes only `mockup/` since its merge base. `files` is the compare's list and `ahead_by` how
+/// many commits the draft's commit is ahead of its merge base. GitHub gives no count of changed files beside the list, so
+/// a list of [`MAX_COMPARE_FILES`] or more (where it stops listing), or an empty list on a compare that isn't identical
+/// (`ahead_by > 0`), isn't whole and is refused `demo_compare_too_large`, never guessed. A renamed file counts by both its
 /// names. **G4 calls GitHub's compare once, without pagination,** so `files` is that one answer's list: a paged read could
 /// stitch together a list GitHub never gave as one.
-pub fn check_compare(
-    files: &[ComparedFile],
-    listed: usize,
-    ahead_by: u64,
-) -> Result<(), DemoProblem> {
-    if files.len() >= MAX_COMPARE_FILES
-        || listed > files.len()
-        || (ahead_by > 0 && files.is_empty())
-    {
+pub fn check_compare(files: &[ComparedFile], ahead_by: u64) -> Result<(), DemoProblem> {
+    if files.len() >= MAX_COMPARE_FILES || (ahead_by > 0 && files.is_empty()) {
         return Err(DemoProblem::CompareTooLarge);
     }
     let outside = files.iter().any(|file| {
@@ -616,4 +679,150 @@ pub fn check_design_refs(
         }
     }
     Ok(())
+}
+
+// ── The Demo job's names, serve entries, marker and backoff (slice G4b-2) ──────────────────────────────────────────
+
+/// A Demo script's name: its label, `.`, and its revision's ID. A Demo revision's own host uses its own label; the main
+/// host uses the Demo's main label with the current revision's ID. `None` unless both parts are of their form, so the
+/// name is at most 63 bytes and nothing else is ever a Demo script's name.
+pub fn demo_script_name(label: &str, revision_id: &str) -> Option<String> {
+    (crate::release::is_label(label) && is_revision_id(revision_id))
+        .then(|| format!("{label}.{revision_id}"))
+}
+
+/// The inverse of [`demo_script_name`]: the label and the revision a name belongs to, or `None` for any other name. A
+/// release's script (`<label>.rel_…`) is never a Demo's, nor the reverse.
+pub fn demo_script_owner(name: &str) -> Option<(&str, &str)> {
+    let (label, revision) = name.split_once('.')?;
+    (crate::release::is_label(label) && is_revision_id(revision)).then_some((label, revision))
+}
+
+/// Before every Demo serve entry. The content Worker dispatches an entry with this mark only through the Demo namespace's
+/// binding (slice G5), so a Demo entry never names a release's or a preview's script, nor the reverse.
+pub const DEMO_MARK: &str = "demo:";
+
+/// Who a Demo host is for, as its serve entry says: behind the access gate, or open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoGate {
+    /// Room only: a person needs a ticket.
+    Room,
+    /// Anyone with the link. Never a draft's.
+    Open,
+}
+
+impl DemoGate {
+    fn word(self) -> &'static str {
+        match self {
+            DemoGate::Room => "room",
+            DemoGate::Open => "open",
+        }
+    }
+
+    /// The gate a revision's host gets: a draft is always Room only (Q2), whatever the Demo's access.
+    pub fn for_revision(draft: bool, public: bool) -> Self {
+        if public && !draft {
+            DemoGate::Open
+        } else {
+            DemoGate::Room
+        }
+    }
+}
+
+/// Before every Demo gate ID's hashed text. A fixed, versioned prefix, so no other SHA-256 Podster takes over a room's ID
+/// can be the same input.
+pub const DEMO_GATE_DOMAIN: &str = "podster-demo-gate/v1:";
+
+/// **The room's Demo gate ID** (slice G5): `pvw_` and the first 32 lower-case hexadecimal characters of SHA-256 over
+/// [`DEMO_GATE_DOMAIN`] and the room's ID. It stands where a preview's slot stands, in a Demo host's serve entry and in
+/// the `pvw` claim of every token signed for one, so a ticket, a session or a marker token for one room's Demo is never
+/// honoured on another room's Demo host, whatever its epoch: the token wire form and the content Worker's checks are the
+/// preview gate's, unchanged. Derived, never stored, and the same for the room's life. It is an identifier, not a
+/// secret: the signed tokens carry the authority. `None` for an empty room ID.
+pub fn demo_gate_id(room_id: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if room_id.is_empty() {
+        return None;
+    }
+    let digest = Sha256::digest(format!("{DEMO_GATE_DOMAIN}{room_id}").as_bytes());
+    let hex: String = digest
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(format!("{}{hex}", crate::preview::SLOT_ID_PREFIX))
+}
+
+/// One Demo entry, read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DemoEntry<'a> {
+    pub gate: DemoGate,
+    /// The room's Demo gate ID ([`demo_gate_id`]), which tokens for this host must name.
+    pub gate_id: &'a str,
+    pub epoch: u64,
+    pub script: &'a str,
+}
+
+/// `demo:<room|open>:<gate ID>:<epoch>:<script>` for a gate ID, an epoch and a Demo script's name each of its form;
+/// `None` otherwise, so nothing else is ever written.
+pub fn demo_entry_value(gate: DemoGate, gate_id: &str, epoch: u64, script: &str) -> Option<String> {
+    (crate::preview::is_slot_id(gate_id)
+        && demo_script_owner(script).is_some()
+        && epoch <= crate::preview::MAX_ACCESS_EPOCH)
+        .then(|| format!("{DEMO_MARK}{}:{gate_id}:{epoch}:{script}", gate.word()))
+}
+
+/// What a Demo entry names, or `None` for any value [`demo_entry_value`] wouldn't write: the mark once, at the start,
+/// each part exactly its written form.
+pub fn demo_entry_script(value: &str) -> Option<DemoEntry<'_>> {
+    let rest = value.strip_prefix(DEMO_MARK)?;
+    let (gate, rest) = rest.split_once(':')?;
+    let (gate_id, rest) = rest.split_once(':')?;
+    let (epoch, script) = rest.split_once(':')?;
+    let gate = match gate {
+        "room" => DemoGate::Room,
+        "open" => DemoGate::Open,
+        _ => return None,
+    };
+    if !crate::preview::is_slot_id(gate_id) {
+        return None;
+    }
+    let digits = !epoch.is_empty()
+        && epoch.len() <= 15
+        && epoch.bytes().all(|b| b.is_ascii_digit())
+        && (epoch == "0" || !epoch.starts_with('0'));
+    let epoch = digits
+        .then(|| epoch.parse::<u64>().ok())
+        .flatten()
+        .filter(|epoch| *epoch <= crate::preview::MAX_ACCESS_EPOCH)?;
+    demo_script_owner(script)?;
+    Some(DemoEntry {
+        gate,
+        gate_id,
+        epoch,
+        script,
+    })
+}
+
+/// What the job's marker file holds in a Demo, at the release marker's path: the revision's ID and its commit, and
+/// nothing else. `None` unless both are of their form.
+pub fn demo_marker_body(revision_id: &str, commit_sha: &str) -> Option<String> {
+    (is_revision_id(revision_id) && is_revision_commit(commit_sha))
+        .then(|| format!("{{\"demo_revision\":\"{revision_id}\",\"commit\":\"{commit_sha}\"}}\n"))
+}
+
+/// Tries a job's work gets before it fails for good.
+pub const MAX_JOB_ATTEMPTS: i64 = 12;
+
+/// How long a job waits after `attempts` tries that came to nothing: 30 seconds, doubling, at most an hour.
+pub fn job_backoff_ms(attempts: i64) -> i64 {
+    let doubled = 30_000_i64.saturating_mul(1_i64 << attempts.clamp(0, 7));
+    doubled.min(3_600_000)
+}
+
+/// Whether the Demo namespace's name may be used (the owner's Q1; the security review of PR 1039): never production's
+/// namespace and never the previews', so a routing bug can't name a release's or a preview's script. `previews` is the
+/// previews' setting as read, if any: an empty or malformed one names no namespace, so it can't be the Demo's.
+pub fn demo_namespace_allowed(demo: &str, production: &str, previews: Option<&str>) -> bool {
+    !demo.is_empty() && demo != production && previews.is_none_or(|previews| previews != demo)
 }

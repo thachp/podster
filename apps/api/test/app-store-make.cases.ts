@@ -827,9 +827,12 @@ export function appCodeUploadCases() {
 
     it("lets nothing but the upload's one path write a script, and that path records its kind first (a tripwire, not a proof)", () => {
       const sources = JSON.parse(BINDINGS.TEST_API_SOURCES) as Record<string, string>;
-      // The provider's script write is named in two files: where it is defined, and the upload's one call.
+      // The provider's script write is named in three files: where it is defined, the upload's one call, and the Demo
+      // job's (issue 979), which writes only through the Demo provider, never a release's script (its own tests).
       const named = Object.entries(sources).filter(([, source]) => /\bwrite_script\s*\(/.test(source)).map(([path]) => path).sort();
-      expect(named).toEqual(["content_provider/upload.rs", "workspace/release_upload.rs"]);
+      expect(named).toEqual(["content_provider/upload.rs", "workspace/demo_job.rs", "workspace/release_upload.rs"]);
+      expect(sources["workspace/demo_job.rs"]).toContain("Provider::for_demos(&self.env)");
+      expect(sources["workspace/demo_job.rs"]).not.toMatch(/Provider::(from_env|for_previews)/);
       expect(sources["content_provider/upload.rs"].match(/\bfn write_script\s*\(/g)).toHaveLength(1);
       expect(sources["content_provider/upload.rs"].match(/\bwrite_script\s*\(/g)).toHaveLength(1);
       const upload = sources["workspace/release_upload.rs"];

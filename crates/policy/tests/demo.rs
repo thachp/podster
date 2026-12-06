@@ -253,3 +253,73 @@ fn a_host_is_shown_to_who_may_view_and_a_drafts_only_to_them() {
         assert!(host_shown(&person, HOLDS, true, true));
     }
 }
+
+/// A ticket for a Room-only Demo host: previews on, Demos on, the room's own serving Demo host, not suspended, and then
+/// the preview viewer rule, people with a role of their own only. Every refusal but previews off is the same answer.
+#[test]
+fn a_demo_ticket_follows_the_preview_gate_and_only_for_the_rooms_own_serving_demo_host() {
+    use podster_core::preview::DeploymentPreviews;
+    use podster_policy::preview::PreviewAccessRefusal;
+    let facts = DemoAccessFacts {
+        demos_on: true,
+        host_is_rooms_demo_host: true,
+        suspended: false,
+    };
+    let owner = caller(Person, Role::Owner);
+    assert_eq!(
+        decide_demo_access(DeploymentPreviews::On, &owner, HOLDS, facts),
+        Ok(())
+    );
+    for previews in [DeploymentPreviews::Off, DeploymentPreviews::Undecided] {
+        assert_eq!(
+            decide_demo_access(previews, &owner, HOLDS, facts),
+            Err(PreviewAccessRefusal::PreviewsOff)
+        );
+    }
+    for (changed, refusal) in [
+        (
+            DemoAccessFacts {
+                demos_on: false,
+                ..facts
+            },
+            PreviewAccessRefusal::NoPreview,
+        ),
+        (
+            DemoAccessFacts {
+                host_is_rooms_demo_host: false,
+                ..facts
+            },
+            PreviewAccessRefusal::NotThisRoomsPreviewHost,
+        ),
+        (
+            DemoAccessFacts {
+                suspended: true,
+                ..facts
+            },
+            PreviewAccessRefusal::Suspended,
+        ),
+    ] {
+        let got = decide_demo_access(DeploymentPreviews::On, &owner, HOLDS, changed);
+        assert_eq!(got, Err(refusal));
+        assert_eq!(got.unwrap_err().code(), "preview_access_refused");
+    }
+    for kind in [Person, Agent] {
+        for role in ROLES {
+            let who = caller(kind, role);
+            assert_eq!(
+                decide_demo_access(DeploymentPreviews::On, &who, HOLDS, facts).is_ok(),
+                may_view(&who, HOLDS).is_ok(),
+                "{kind:?} {role:?}"
+            );
+            assert_eq!(
+                decide_demo_access(DeploymentPreviews::On, &who, HOLDS, facts).is_ok(),
+                kind == Person && role != Role::None
+            );
+        }
+    }
+    let claimed = ViewStanding {
+        through_public_claim: true,
+        place_holds: true,
+    };
+    assert!(decide_demo_access(DeploymentPreviews::On, &owner, claimed, facts).is_err());
+}

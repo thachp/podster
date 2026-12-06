@@ -509,7 +509,44 @@ pub(super) fn set(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         .next())
     };
     let Some(prior) = read(sql)? else {
-        return Err(ApiError::not_found());
+        // One of the room's Demo labels (issue 979; step 116): the same act holds the whole Demo down.
+        let Some((was, after)) =
+            super::design::set_suspension(sql, label, suspended, reason.name(), now)?
+        else {
+            return Err(ApiError::not_found());
+        };
+        if was != suspended {
+            let kind = if suspended {
+                "app.suspended"
+            } else {
+                "app.suspension_lifted"
+            };
+            audit_as(
+                sql,
+                moderation::PODSTER,
+                moderation::PODSTER_KIND,
+                kind,
+                "app",
+                Some(json!({ "suspended": was }).to_string()),
+                Some(json!({ "suspended": suspended, "reason": reason.name() }).to_string()),
+                now,
+            )?;
+            record_event(
+                sql,
+                kind,
+                moderation::PODSTER,
+                None,
+                &Transition::NONE,
+                roles::room_managers(sql, moderation::PODSTER)?,
+                now,
+            )?;
+        }
+        return Ok(json!({
+            "label": label,
+            "suspended": after.is_some(),
+            "reason": after.as_ref().map(|(_, reason)| reason.clone()),
+            "at": after.map(|(at, _)| at),
+        }));
     };
     let was = !prior["suspended_at"].is_null();
     if was != suspended {
@@ -522,6 +559,8 @@ pub(super) fn set(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
             unpublish_app(sql, UnpublishTrigger::AppSuspended, Some(label), now)?;
             // An app suspended, on any of its labels, deletes its preview too (M8 step 6; the preview plan's 3.3).
             super::preview::on_unpublish(sql, UnpublishTrigger::AppSuspended, now)?;
+            // And the room's Demo (issue 979, DESIGN-DEMO.md section 9.5): an operator's takedown covers Demo hosts.
+            super::design::take_down_all(sql, "system", "app_suspended", now)?;
         } else {
             exec(
                 sql,
@@ -1047,6 +1086,14 @@ pub(super) fn check(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
                 .as_str()
                 .ok_or_else(ApiError::invalid_argument)?,
             body["listed_at"].as_i64(),
+            now,
+        )?,
+        // A script listed in the Demo namespace (issue 979, M2): only the Demo's own record answers it.
+        Some("script") if body["namespace"] == "demo" => super::demo_job::check_script(
+            sql,
+            body["script"]
+                .as_str()
+                .ok_or_else(ApiError::invalid_argument)?,
             now,
         )?,
         Some("entry") => check_entry(

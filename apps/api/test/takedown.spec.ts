@@ -192,7 +192,7 @@ async function fresh() {
   await inModeration((sql) => { for (const table of ["takedown_finding", "reconcile_pass", "reconcile_failure"]) sql.exec(`DELETE FROM ${table}`); sql.exec("DROP TABLE IF EXISTS test_reconcile_budget"); });
 }
 /** A list's calls in production's namespace and the serve entries' (the hourly pass lists the preview namespace too, M8 step 6). */
-const listCalls = async (op: string) => (await held()).calls.filter((call) => call.op === op && call.namespace !== "preview").length;
+const listCalls = async (op: string) => (await held()).calls.filter((call) => call.op === op && call.namespace !== "preview" && call.namespace !== "demo").length;
 
 const suspend = (label: string, who: Who = OPERATOR, reason = "abuse") => api(who, "POST", `/v1/moderation/apps/${label}/suspend`, { reason });
 const lift = (label: string, who: Who = OPERATOR, reason = "other") => api(who, "POST", `/v1/moderation/apps/${label}/lift`, { reason });
@@ -1491,7 +1491,8 @@ describe("what step 4(a) adds to the room and the Worker", () => {
 
   it("binds no provider and no token in any environment, and gives each the reconciles' two schedules", () => {
     const names = [...new Set([...(BINDINGS.TEST_CONTENT_PROVIDER_SOURCE as string).matchAll(/const [A-Z_]+: &str = "(CONTENT_[A-Z_]+)";/g)].map((match) => match[1]))].sort();
-    expect(names).toEqual(["CONTENT_ACCOUNT_ID", "CONTENT_DISPATCH_NAMESPACE", "CONTENT_DOMAIN", "CONTENT_KV_NAMESPACE_ID", "CONTENT_PREVIEW_NAMESPACE", "CONTENT_ROUTING_TOKEN", "CONTENT_SCRIPTS_TOKEN"]);
+    // CONTENT_DEMO_NAMESPACE (issue 979) is bound nowhere either: the lines below hold that wrangler.jsonc doesn't name it.
+    expect(names).toEqual(["CONTENT_ACCOUNT_ID", "CONTENT_DEMO_NAMESPACE", "CONTENT_DISPATCH_NAMESPACE", "CONTENT_DOMAIN", "CONTENT_KV_NAMESPACE_ID", "CONTENT_PREVIEW_NAMESPACE", "CONTENT_ROUTING_TOKEN", "CONTENT_SCRIPTS_TOKEN"]);
     const wrangler: string = BINDINGS.TEST_WRANGLER;
     // Not as a variable, not in a comment, not under another spelling: the file doesn't hold the word. One exception (M8
     // step 6): the preview namespace's name, a plain setting, named once in staging's comment and set once, as a staging
@@ -2184,12 +2185,14 @@ describe("the two reconciles", () => {
     expect([await listCalls("entry.list"), await listCalls("script.list")]).toEqual([1, 1]);
     // The hourly pass lists the preview namespace too, apart (M8 step 6).
     expect((await held()).calls.filter((call) => call.op === "script.list" && call.namespace === "preview").length).toBe(1);
+    // And the Demo namespace, apart again (issue 979, M2).
+    expect((await held()).calls.filter((call) => call.op === "script.list" && call.namespace === "demo").length).toBe(1);
     expect(await calls()).toBe(before + 2);
     // And the same with release switched on.
     await switchedOn(() => scheduled(ENTRIES_CRON));
     expect(await calls()).toBe(before + 3);
     // Each list is asked with its own token: the stand-in refuses the other.
-    expect((await held()).calls.filter((call) => call.op.endsWith(".list") && call.namespace !== "preview").map((call) => call.status)).toEqual([200, 200, 200]);
+    expect((await held()).calls.filter((call) => call.op.endsWith(".list") && call.namespace !== "preview" && call.namespace !== "demo").map((call) => call.status)).toEqual([200, 200, 200]);
     await inModeration((sql) => void sql.exec("DROP TABLE test_reconcile_calls"));
     // The schedules the handler knows are the two the plan names, and the two `wrangler.jsonc` gives every
     // environment, as the test of what step 4(a) binds shows.
@@ -2620,6 +2623,117 @@ describe("the two reconciles", () => {
     expect([source.match(/const PASS_BUDGET_MS: i64 = ([0-9_]+);/)?.[1], source.match(/const WAKE_BUDGET_MS: i64 = ([0-9_]+);/)?.[1]]).toEqual(["20_000", "10_000"]);
     await inModeration((sql) => sql.exec("DROP TABLE IF EXISTS test_reconcile_budget"));
     for (const room of [a.room, b.room]) await alarmQuiet(stub(room));
+  });
+});
+
+// The hourly pass over the Demo namespace (issue 979, M2, before Demos are switched on): each Demo script is asked of the
+// room its label names, whose own state decides; an orphan is recorded there and deleted by the room's Demo job through
+// the Demo provider only, after checking again; a release's or a preview's name, or any other, is never deleted.
+describe("the hourly pass over the Demo namespace (issue 979, M2)", () => {
+  const drv = (n: number) => `drv_${n.toString(16).padStart(2, "0").repeat(16)}`;
+  type DemoRoom = { room: string; own: string; stale: string; retired: string; main: string };
+  async function demoRoom(): Promise<DemoRoom> {
+    const room: string = (await api(OWNER, "POST", "/v1/workspaces", { name: "Design" })).body.id;
+    madeApps.push(room);
+    await manualAlarms(stub(room));
+    const [own, stale, retired, main] = [newLabel(), newLabel(), newLabel(), newLabel()];
+    await inRoom(room, (sql) => {
+      const served = (id: string, label: string) => sql.exec(
+        "INSERT INTO demo_revision (id, commit_sha, mockup_tree_sha, build_id, label, source, state, requested_by, requested_at, served_at) VALUES (?, ?, ?, ?, ?, 'default_branch', 'served', 'per_td_owner', 1, 1)",
+        id, SHA, "d4".repeat(20), `bld_${"e5".repeat(16)}`, label);
+      served(drv(1), own);
+      served(drv(2), stale);
+      sql.exec("INSERT INTO demo_revision (id, commit_sha, label, source, state, requested_by, requested_at, retired_at, retired_by) VALUES (?, ?, ?, 'default_branch', 'retired', 'per_td_owner', 1, 2, 'per_td_owner')", drv(3), SHA, retired);
+      // The main host serves revision 1; revision 2 was current once, and its copy there was left behind.
+      sql.exec("INSERT INTO demo_config (singleton, main_label, current_revision_id, version, set_by, set_at) VALUES (1, ?, ?, 1, 'per_td_owner', 1)", main, drv(1));
+    });
+    for (const label of [own, stale, retired, main]) await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, room).run();
+    return { room, own, stale, retired, main };
+  }
+  const orphans = (room: string) => all(room, "SELECT script FROM demo_orphan ORDER BY script").then((rows: any[]) => rows.map((row) => row.script));
+  const demoDeletes = async () => (await held()).calls.filter((call: any) => call.op === "script.delete").map((call: any) => [call.name, call.namespace]);
+
+  it("keeps what the room serves, owes a retired revision its retire and an orphan its deletion, and never deletes another form of name", async () => {
+    await fresh();
+    const d = await demoRoom();
+    const unindexed = newLabel();
+    const keep = [`${d.own}.${drv(1)}`, `${d.main}.${drv(1)}`, `${d.stale}.${drv(2)}`];
+    // (a) no revision of that ID; (c) a live revision's copy under the main label that isn't current, no switch owed.
+    const orphaned = [`${d.own}.${drv(9)}`, `${d.main}.${drv(2)}`];
+    const retired = `${d.retired}.${drv(3)}`;
+    // A release's name and a preview's form under the room's own labels, and names Podster didn't make: never asked
+    // about and never deleted, whatever the room holds.
+    const foreign = [`${d.own}.${rel(1)}`, `${d.main}.${rel(2)}`, "not-podsters", `${d.own}.drv_short`];
+    const noRoom = [`${unindexed}.${drv(4)}`];
+    await fake("/reset", {});
+    await fake("/seed", { demoScripts: [...keep, ...orphaned, retired, ...foreign, ...noRoom] });
+    const summary = await reconcile("scripts");
+    expect(summary).toMatchObject({ ran: true, demos: "ok", unanswered: 0 });
+    expect(await orphans(d.room)).toEqual([...orphaned].sort());
+    expect(await all(d.room, "SELECT revision_id, kind FROM demo_job")).toEqual([{ revision_id: drv(3), kind: "retire" }]);
+    // Nothing is deleted by the pass itself.
+    expect(await demoDeletes()).toEqual([]);
+    // The room's Demo job, one step a pass: the retire, then each orphan.
+    for (let n = 0; n < 4; n += 1) await pass(d.room);
+    const state = (await (await fake("/state")).json()) as { demoScripts: string[] };
+    expect(state.demoScripts).toEqual([...keep, ...foreign, ...noRoom].sort());
+    expect((await demoDeletes()).sort()).toEqual([...orphaned, retired, `${d.main}.${drv(3)}`].sort().map((name) => [name, "demo"]));
+    expect(await orphans(d.room)).toEqual([]);
+    expect(await found()).toEqual([...foreign.map((name) => `script_foreign_name ${name}`), ...noRoom.map((name) => `script_without_room ${name}`)].sort());
+    // A second pass finds nothing more to owe.
+    expect(await reconcile("scripts")).toMatchObject({ demos: "ok" });
+    expect(await orphans(d.room)).toEqual([]);
+    await alarmQuiet(stub(d.room));
+  });
+
+  it("checks again before deleting: a name owned again since (a switch owed meanwhile) is left alone, and its row goes", async () => {
+    await fresh();
+    const d = await demoRoom();
+    const name = `${d.main}.${drv(2)}`;
+    await fake("/reset", {});
+    await fake("/seed", { demoScripts: [name] });
+    await reconcile("scripts");
+    expect(await orphans(d.room)).toEqual([name]);
+    // A switch to revision 2 is owed before the job gets to it: the main label's copy is the room's again.
+    await inRoom(d.room, (sql) => sql.exec("INSERT INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'current', 'per_td_owner', 1)", drv(2)));
+    await pass(d.room);
+    expect(await orphans(d.room)).toEqual([]);
+    expect(await demoDeletes()).toEqual([]);
+    expect(((await (await fake("/state")).json()) as { demoScripts: string[] }).demoScripts).toEqual([name]);
+    await alarmQuiet(stub(d.room));
+  });
+
+  it("never claims a label one of its revisions failed to take (demo_label_taken): another room holds it", async () => {
+    await fresh();
+    const d = await demoRoom();
+    const taken = newLabel();
+    await inRoom(d.room, (sql) => sql.exec("INSERT INTO demo_revision (id, commit_sha, label, source, state, requested_by, requested_at, failure_code) VALUES (?, ?, ?, 'default_branch', 'failed', 'per_td_owner', 1, 'demo_label_taken')", drv(5), SHA, taken));
+    // The lookup names this room for it, as a stale row might: the room still says it isn't its own.
+    await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(taken, d.room).run();
+    const name = `${taken}.${drv(6)}`;
+    await fake("/reset", {});
+    await fake("/seed", { demoScripts: [name] });
+    await reconcile("scripts");
+    expect(await orphans(d.room)).toEqual([]);
+    expect(await found()).toContain(`script_without_room ${name}`);
+    await pass(d.room);
+    expect(await demoDeletes()).toEqual([]);
+    await alarmQuiet(stub(d.room));
+  });
+
+  it("deletes only a Demo script's name, even when a row names another form", async () => {
+    await fresh();
+    const d = await demoRoom();
+    const release = `${d.own}.${rel(5)}`;
+    await fake("/reset", {});
+    await fake("/seed", { scripts: [release], demoScripts: [release] });
+    // The table itself refuses a name of another form; the job would check again anyway.
+    await expect(inRoom(d.room, (sql) => sql.exec("INSERT INTO demo_orphan (script, found_at) VALUES (?, 1)", release))).rejects.toThrow();
+    await reconcile("scripts");
+    await pass(d.room);
+    expect(await demoDeletes()).toEqual([]);
+    expect(await found()).toContain(`script_foreign_name ${release}`);
+    await alarmQuiet(stub(d.room));
   });
 });
 

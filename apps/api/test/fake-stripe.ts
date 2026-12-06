@@ -240,10 +240,13 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
       // Stripe's `endive` versions (Podster pins 2026-11-18.endive) removed `payment_method_types` from a session's create
       // and refuse it with a 400 naming the parameter (Stripe's changelog, 2026-09-30); `allowed_payment_method_types`
       // replaced it. P10's staging run met that refusal, so the stand-in refuses it too. An `invalid` fault answers the same
-      // way for a request that is otherwise fine. Either is a validation failure: nothing is made, and Stripe keeps no
-      // answer under the idempotency key, so a retry under the same key makes the session.
+      // way for a request that is otherwise fine. Either is a validation failure: nothing is made. An `idempotency` fault
+      // answers as Stripe answers a key reused with other parameters, as P10's staging run met it after a deploy changed
+      // the create: a 400 `idempotency_error`, which says nothing of what the key's first request made. This one makes
+      // nothing.
       const asked = new URLSearchParams(call.body);
       const removed = [...asked.keys()].some((name) => name === "payment_method_types" || name.startsWith("payment_method_types["));
+      if (fault?.kind === "idempotency") return json({ error: { type: "idempotency_error", message: "Keys for idempotent requests can only be used with the same parameters they were first used with." } }, 400);
       if (removed || fault?.kind === "invalid") {
         return json({ error: { type: "invalid_request_error", param: "payment_method_types", message: "The `payment_method_types` parameter is no longer supported when creating a Checkout Session. Use `allowed_payment_method_types` instead.", request_log_url: "https://dashboard.stripe.com/test/logs/req_FakeLog" } }, 400);
       }

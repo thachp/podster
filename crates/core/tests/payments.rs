@@ -21,6 +21,7 @@ fn found(status: Status, version: i64) -> Found<'static> {
         payee: None,
         has_session: false,
         failed: false,
+        nothing_sent: false,
     }
 }
 
@@ -138,6 +139,13 @@ fn only_an_unpaid_budget_is_removed() {
         decide_remove(Some(found(Status::CheckoutOpen, 3)), 3),
         Err(PaymentRefusal::Locked)
     );
+    // Once Stripe refused every create of the last attempt and the attempt moved on with nothing sent since, nothing at
+    // Stripe holds the record: its payer may remove it (P10's staging run).
+    let moved_on = Found {
+        nothing_sent: true,
+        ..found(Status::CheckoutOpen, 3)
+    };
+    assert_eq!(decide_remove(Some(moved_on), 3), Ok(()));
     let open = Found {
         has_session: true,
         ..found(Status::CheckoutOpen, 3)
@@ -557,4 +565,22 @@ fn refusals_are_the_contracts_codes() {
     ] {
         assert_eq!((refusal.code(), refusal.status()), (code, status));
     }
+}
+
+#[test]
+fn a_checkout_attempt_moves_on_only_after_definite_refusals() {
+    // A 4xx is a definite refusal, idempotency_error's 400 included, but not 409 (the key still running) or 429.
+    for status in [400, 401, 402, 403, 404] {
+        assert!(create_refused(status), "{status}");
+    }
+    for status in [200, 409, 429, 500, 502, 503, 504] {
+        assert!(!create_refused(status), "{status}");
+    }
+    // Every create sent under the key refused: the next attempt gets a new key.
+    assert!(attempt_moves_on(1, 1));
+    assert!(attempt_moves_on(3, 3));
+    // One whose outcome is unknown keeps the key, however many refusals follow.
+    assert!(!attempt_moves_on(2, 1));
+    assert!(!attempt_moves_on(5, 4));
+    assert!(!attempt_moves_on(0, 0));
 }

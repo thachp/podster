@@ -823,3 +823,25 @@ describe("Ideas notifications (slice I5, IDEAS.md section 11.3)", () => {
     ]);
   });
 });
+
+describe("accepting into a new task in a room that requires a deliverable (issue 977)", () => {
+  it("passes the triager's deliverable to createTask's path, which refuses the accept without one and makes nothing", async () => {
+    const r = await room();
+    await turnOn(r);
+    const required = await api(r.owner, "PUT", path(r, "/deliverables/settings"), { policy_version: await policyVersion(r), enabled: true });
+    expect(required.status, required.text).toBe(200);
+    const idea = await sent(r);
+    const without = await act(r, idea.id, "accept", { version: 1, title: "Customer search", instructions: "Add a search box." });
+    expect([without.status, without.code, without.body?.error?.details?.rule], without.text).toEqual([400, "invalid_argument", "deliverable_required"]);
+    expect((await read(r, idea.id)).body.status).toBe("new");
+    expect(await all(r.id, "SELECT id FROM task")).toEqual([]);
+    // With task_id, the new task's fields, the deliverable included, are refused.
+    const mixed = await act(r, idea.id, "accept", { version: 1, task_id: "tsk_x", deliverable_types: ["note"] });
+    expect(mixed.code).toBe("invalid_argument");
+    const accepted = await act(r, idea.id, "accept", { version: 1, title: "Customer search", instructions: "Add a search box.", deliverable_types: ["pull_request"], deliverable_text: "A pull request with the box." });
+    expect(accepted.status, accepted.text).toBe(200);
+    const task = (await all(r.id, "SELECT id FROM task"))[0].id;
+    const made = await api(r.owner, "GET", path(r, `/tasks/${task}`));
+    expect([made.body.task.deliverable_types, made.body.task.deliverable_text]).toEqual([["pull_request"], "A pull request with the box."]);
+  });
+});

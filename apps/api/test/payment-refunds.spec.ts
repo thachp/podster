@@ -303,6 +303,24 @@ describe("after acceptance nothing moves by itself", () => {
   });
 });
 
+describe("a changed deliverable on an accepted paid task (issue 977, PAID-TASKS.md rule 8)", () => {
+  it("goes to operator review as changed instructions do, and an unchanged one leaves the payment alone", async () => {
+    const r = await room();
+    const f = await funded(r);
+    await accepted(r, f);
+    const t = await task(r, f.task);
+    // The deliverable the task has, sent again: no change, so the task stays accepted and the record funded.
+    const same = await api(r.owner, "POST", at(r, `/tasks/${f.task}/update`), { version: t.version, deliverable_types: [] });
+    expect([same.status, same.body?.status], same.text).toEqual([200, "accepted"]);
+    expect((await row(r, f.task)).status).toBe("funded");
+    const changed = await api(r.owner, "POST", at(r, `/tasks/${f.task}/update`), { version: same.body.version, deliverable_types: ["note"], deliverable_text: "Answer in French." });
+    expect([changed.status, changed.body?.status], changed.text).toEqual([200, "offered"]);
+    expect(await row(r, f.task)).toMatchObject({ status: "needs_review", review_reason: "changed_after_accept" });
+    expect(await refundCalls(f.pay)).toEqual([]);
+    expect(await transferCalls(f.pay)).toEqual([]);
+  });
+});
+
 describe("the payee's way out after funding (ruling 48)", () => {
   it("lets the locked payee decline a funded offer, which goes to review, and the payer then refunds", async () => {
     const r = await room();

@@ -32,7 +32,7 @@ const SVG = '<svg xmlns="http://www.w3.org/2000/svg" id="d1" viewBox="0 0 120 40
  * null. Its probe answers at once, as a frame on its own thread does, unless `sharesThread`, when it blocks this thread for
  * the whole spin, as WebKit's frame blocks the page.
  */
-function frameDriver(draw: (request: RenderRequest) => object | null = (request) => ({ id: request.id, svg: SVG }), hello = true, sharesThread = false) {
+function frameDriver(draw: (request: RenderRequest) => object | null = (request) => ({ id: request.id, svg: SVG }), hello = true, sharesThread: boolean | "never answers" = false) {
   const requests: RenderRequest[] = [];
   const observer = new MutationObserver(() => {
     const frame = document.querySelector<HTMLIFrameElement>(`iframe[src="${FRAME_PATH}"]`);
@@ -44,7 +44,8 @@ function frameDriver(draw: (request: RenderRequest) => object | null = (request)
       const port = transfer[0] as MessagePort;
       port.onmessage = ({ data }: MessageEvent<RenderRequest | { id: number; spin: number }>) => {
         if ("spin" in data) {
-          const until = performance.now() + (sharesThread ? data.spin : 0);
+          if (sharesThread === "never answers") return;
+          const until = performance.now() + (sharesThread === true ? data.spin : 0);
           while (performance.now() < until) {
             // Blocking this thread, on purpose.
           }
@@ -244,6 +245,21 @@ describe("the page's thread, the security review's M1", () => {
     expect(FakeWorker.all[0].terminated).toBe(true);
     expect(FakeWorker.all).toHaveLength(2);
     expect(document.querySelectorAll("iframe")).toHaveLength(1);
+    window.history.pushState({}, "", "/");
+    driver.stop();
+  });
+
+  it("probes again in a fresh frame when a new page cuts the probe off, rather than staying in one mode", async () => {
+    const stuck = frameDriver(undefined, true, "never answers");
+    const first = ask("flowchart LR\n A --> B");
+    await vi.waitFor(() => expect(document.querySelector("iframe")?.dataset.driven).toBe("1"));
+    stuck.stop();
+    const driver = frameDriver();
+    window.history.pushState({}, "", "/w/ws_next/overview");
+    const second = await ask("flowchart LR\n C --> D");
+    expect(await first).toEqual({ error: "unavailable" });
+    // Measured again on the new page's frame, which has its own thread, so it draws without asking.
+    expect(second).toHaveProperty("drawn");
     window.history.pushState({}, "", "/");
     driver.stop();
   });

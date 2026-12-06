@@ -232,7 +232,7 @@ function charge(ms: number, limit: number, timedOut: boolean, asked: boolean) {
  * thread of its own the ticks keep coming; on the page's they stop for the whole spin. A busy page reads as shared, which
  * only means asking before drawing.
  */
-async function probeThread(): Promise<boolean> {
+async function probeThread(): Promise<boolean | null> {
   const id = ++nextId;
   const ticks: number[] = [];
   const timer = setInterval(() => ticks.push(now()), PROBE_TICK_MS);
@@ -243,7 +243,9 @@ async function probeThread(): Promise<boolean> {
   }, START_LIMIT_MS);
   pendingDraw = null;
   clearInterval(timer);
-  if (reply === "timeout" || reply === "aborted" || !("spun" in reply)) return true;
+  // Cut off by a new page: nothing was measured, so the next frame probes again rather than staying in one mode.
+  if (reply === "aborted") return null;
+  if (reply === "timeout" || !("spun" in reply)) return true;
   const marks = [started, ...ticks, now()];
   let gap = 0;
   for (let index = 1; index < marks.length; index += 1) gap = Math.max(gap, marks[index] - marks[index - 1]);
@@ -283,9 +285,13 @@ async function run(job: Job): Promise<Outcome> {
   if (!parse.reply.ok) return parse.reply.error === "syntax" ? { error: "syntax", line: validLine(parse.reply.line) } : { error: parse.reply.error === "config" ? "config" : "unsupported" };
 
   if (!(await startFrame())) return at === generation ? outage() : UNAVAILABLE;
-  if (sharesThread === null) sharesThread = await probeThread();
-  if (at !== generation) return UNAVAILABLE;
-  if (sharesThread && !job.asked) return { error: "ask" };
+  if (sharesThread === null) {
+    const measured = await probeThread();
+    // An answer from before a new page doesn't decide the mode either.
+    if (at !== generation) return UNAVAILABLE;
+    sharesThread = measured;
+  }
+  if (sharesThread !== false && !job.asked) return sharesThread === null ? UNAVAILABLE : { error: "ask" };
   const draw = await withLimit<Exclude<RenderReply, { ready: true }>>((done) => {
     pendingDraw = (reply) => reply.id === id && done(reply);
     port!.postMessage({ id, source: job.source, theme: job.theme });

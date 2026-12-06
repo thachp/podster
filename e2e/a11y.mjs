@@ -2952,6 +2952,16 @@ async function keyboardPaths(s) {
     ok(!headers["x-frame-options"] && headers["referrer-policy"] === "no-referrer" && headers["cache-control"] === "no-store", "the frame's other headers are wrong");
     const dashboard = (await opened.allHeaders())["content-security-policy"] ?? "";
     ok(dashboard.includes("frame-src 'self'"), "the dashboard's CSP has no frame-src");
+    // The frame script and the parse worker at their real hashed addresses, from the static assets, as the browser got them
+    // (security review L3): their own CSP and nosniff, and the immutable cache.
+    const scripts = [...new Set(requested.map(({ url }) => new URL(url).pathname).filter((path) => /^\/_next\/static\/frames\/mermaid-(frame|parse)-[0-9a-f]{16}\.js$/.test(path)))];
+    ok(scripts.some((path) => path.includes("mermaid-frame-")) && scripts.some((path) => path.includes("mermaid-parse-")), `the page didn't load both Mermaid scripts: ${scripts.join(", ")}`);
+    for (const path of scripts) {
+      const served = await own.evaluate((address) => fetch(address).then((response) => Object.fromEntries(response.headers)), path);
+      ok(served["content-security-policy"] === "default-src 'none'", `${path} is served with CSP ${served["content-security-policy"]}`);
+      ok(served["x-content-type-options"] === "nosniff", `${path} is served without nosniff`);
+      ok(served["cache-control"] === "public, max-age=31536000, immutable", `${path} is served with Cache-Control ${served["cache-control"]}`);
+    }
     // MM-17: a theme change draws again.
     const lightSrc = await er.getAttribute("src");
     await setTheme(own, "dark");

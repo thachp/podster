@@ -903,6 +903,7 @@ const S = {
     featureFail: false,
     ideaRace: false,
     limit: false,
+    mmAsk: false,
     mmClick: false,
     mmDirective: false,
     mmLarge: false,
@@ -2937,6 +2938,7 @@ function overlays() {
       ['ideaRace', 'Two people decide on the same idea', 'Ana rejects an idea a moment before you decide on it. Your decision is refused, no task is made, and the idea shows what happened.', 'ideas', 'Try it in Ideas'],
       ['wlogNone', 'An agent sends no work log', 'Coding Agent\'s submission on #18 has no work log, as with older submissions and agents that can\'t send one. Review shows \u201cNot provided\u201d and works as before.', 'review', 'Try it in Review'],
       ['wlogWithdrawn', 'Sam withdraws a shared work log', 'The log on #18 is erased. Review shows only that its owner withdrew it.', 'review', 'Try it in Review'],
+      ['mmAsk', 'This browser draws diagrams on the page', 'In some browsers, Safari among them, the drawing runs on the page itself and can make it stop for a moment. Each diagram shows its source and a Draw diagram button, and only the one you click is drawn.', 'brief', 'See it on the Brief'],
       ['mmSyntax', 'An agent\'s diagram has a mistake', 'Coding Agent posts an entity relationship diagram on #19 that Mermaid can\'t read. Its panel says which line and shows the source. The rest of the message, and every other diagram, is unchanged.', 'task', 'See #19'],
       ['mmUnsupported', 'A kind of diagram Podster doesn\'t draw', 'Planner posts a Gantt chart on #19. Podster draws flowcharts and sequence, entity relationship, class and state diagrams, so this one shows as source.', 'task', 'See #19'],
       ['mmLarge', 'A diagram too large to draw', 'Coding Agent posts an import graph of 411 lines on #19. Podster draws up to 400 lines, 8,000 characters and 300 arrows, so this one shows as source.', 'task', 'See #19'],
@@ -4138,7 +4140,9 @@ function mmThread(id) { // Extra messages on #19 while a "What can go wrong" swi
     R.mmLarge && ['Coding Agent', 'Every import in `src/orders`, so you can see what depends on what:' + fence(MM_LARGE), '7 min ago'], R.mmDirective && ['Coding Agent', 'The same flow, in dark colors:' + fence(MM_DIRECTIVE), '6 min ago'],
     R.mmClick && ['Coding Agent', 'The same flow, linked to the code:' + fence(MM_CLICK), '5 min ago'], R.mmPaused && ['Coding Agent', 'And how placing an order reaches the store:' + fence(MM_SEQ), '4 min ago']].filter(Boolean);
 }
-function mmTrouble(k) { if (S.trouble[k]) S.taskId = 19; }
+function mmTrouble(k) { if (k === 'mmAsk') S.mm.asked = {}; else if (S.trouble[k]) S.taskId = 19; }
+// Where the renderer frame shares the page's thread (WebKit; the web build's security review M1), nothing draws until the reader asks.
+const MM_ASK = 'This browser draws diagrams on the page itself, which can make the page stop for a moment, so each one is drawn when you ask.';
 // D3f: after two diagrams on a page time out, the rest aren't drawn. The demo counts per render: the first drawn diagram stays, the rest pause.
 function mmReset() { S.mm.drawn = 0; }
 
@@ -4202,17 +4206,19 @@ function mmPanel(lines) {
   const raw = lines.join('\n').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
   const key = mmKey(raw); MM_SEEN[key] = raw;
   const c = mmCheck(raw); const bad = c.kind && MM_BAD[raw]; const d = c.kind && !bad && MM_DRAWN[raw];
-  const paused = S.trouble.mmPaused && !c.note && !bad && d && S.mm.drawn >= 1;
+  const ask = !!(S.trouble.mmAsk && d && !c.note && !bad && !S.mm.asked[key]);
+  const paused = !ask && S.trouble.mmPaused && !c.note && !bad && d && S.mm.drawn >= 1;
   const note = c.note || (paused ? 'Diagrams are paused on this page.' : bad ? 'Mermaid couldn’t read line ' + bad + '.' : '');
-  const name = c.kind || 'Diagram'; const draw = d && !note; const src = !draw || !!S.mm.src[key]; if (draw) S.mm.drawn++;
+  const name = c.kind || 'Diagram'; const draw = d && !note && !ask; const src = !draw || !!S.mm.src[key]; if (draw) S.mm.drawn++;
   const title = ((raw.match(/^\s*accTitle\s*:\s*(.+)$/m) || [])[1] || '').trim().slice(0, 120);
   const descr = ((raw.match(/^\s*accDescr\s*:\s*(.+)$/m) || [])[1] || '').trim();
   const alt = esc(name + (title ? ': ' + title : '. Choose Source to read it as text.')).replace(/@/g, '&#64;');
   const img = (dark) => '<img class="' + (dark ? 'mm-d' : 'mm-l') + '" src="' + mmImg(d, dark) + '" width="' + d.w + '" height="' + d.h + '" alt="' + alt + '"' + (descr ? ' aria-describedby="' + key + '-d"' : '') + '>';
   return '<div class="mm" role="group" aria-label="' + esc(name) + '"><div class="mm-hd"><b>' + (note ? 'Can’t draw this diagram' : esc(name)) + '</b>' +
+    (ask ? '<button type="button" class="btn" data-act="mm-draw" data-k="' + key + '">Draw diagram</button>' : '') +
     (draw ? '<div class="seg" role="group" aria-label="Diagram or source"><button type="button" data-act="mm-view" data-k="' + key + '" data-v="diagram" aria-pressed="' + !src + '">Diagram</button><button type="button" data-act="mm-view" data-k="' + key + '" data-v="source" aria-pressed="' + src + '">Source</button></div>' : '') +
     '<button type="button" class="btn ghost" data-act="mm-copy" data-k="' + key + '">' + (S.mm.copied === key ? 'Copied' : 'Copy source') + '</button></div>' +
-    (note ? '<p class="mm-note">' + note + '</p>' : !d ? '<p class="mm-note faint">Demo · the demo draws only its own sample diagrams, so this one shows as source.</p>' : '') +
+    (note ? '<p class="mm-note">' + note + '</p>' : ask ? '<p class="mm-note">' + MM_ASK + '</p>' : !d ? '<p class="mm-note faint">Demo · the demo draws only its own sample diagrams, so this one shows as source.</p>' : '') +
     (src ? '<pre><code>' + esc(raw) + '</code></pre>'
       : '<div class="mm-scroll" role="group" aria-label="Diagram. It may scroll sideways."' + (d.w > 640 ? ' tabindex="0"' : '') + '>' + img(false) + img(true) + '</div>' + (descr ? '<p class="mm-desc" id="' + key + '-d">' + esc(descr) + '</p>' : '')) +
     '</div><!--/mm-->';
@@ -4220,10 +4226,11 @@ function mmPanel(lines) {
 
 register({
   state: {
-    mm: { src: {}, copied: null, copyT: null, drawn: 0 }
+    mm: { src: {}, copied: null, copyT: null, drawn: 0, asked: {} }
   },
   acts: {
     'mm-view': (a, el) => { S.mm.src[el.dataset.k] = el.dataset.v === 'source'; },
+    'mm-draw': (a, el) => { if (MM_SEEN[el.dataset.k] != null) S.mm.asked[el.dataset.k] = true; },
     'mm-copy': (a, el) => {
       const k = el.dataset.k; const s = MM_SEEN[k]; if (s == null) return;
       try { if (navigator.clipboard) navigator.clipboard.writeText(s).catch(() => {}); } catch (err) {}

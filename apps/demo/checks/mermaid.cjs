@@ -8,7 +8,7 @@ module.exports = ({ src, indexHtml, views, section }) => {
   const imgs = () => [...html.matchAll(/<img class="mm-(l|d)" src="data:image\/svg\+xml;base64,([^"]+)" width="(\d+)" height="(\d+)" alt="([^"]*)"/g)].map((m) => ({ theme: m[1], svg: Buffer.from(m[2], 'base64').toString('utf8'), w: Number(m[3]), alt: m[5], src: m[2] }));
   const panels = () => (html.match(/<div class="mm" role="group"/g) || []).length;
   const fence = (s) => { const m = s.match(/```mermaid\n([\s\S]*?)\n```/); if (!m) fail('no fence in seed'); return m[1]; };
-  const NOTES = ['This diagram is too large to draw.', 'Podster doesn’t draw this kind of diagram yet.', 'Diagrams are paused on this page.', 'Demo · the demo draws only its own sample diagrams, so this one shows as source.'];
+  const NOTES = ['This browser draws diagrams on the page itself, which can make the page stop for a moment, so each one is drawn when you ask.', 'This diagram is too large to draw.', 'Podster doesn’t draw this kind of diagram yet.', 'Diagrams are paused on this page.', 'Demo · the demo draws only its own sample diagrams, so this one shows as source.'];
   const notesOk = () => { for (const m of html.matchAll(/<p class="mm-note(?: faint)?">([^<]*)<\/p>/g)) if (NOTES.indexOf(m[1]) < 0 && !/^(Mermaid couldn’t read line \d+\.|Diagrams can’t (change their own settings|have clicks or links), so this one isn’t drawn\. Line \d+ (starts with %%\{|sets something other than a title|has (click|link|links|callback|href))\.)$/.test(m[1])) fail('note outside the fixed list: ' + m[1]); };
   const safeSvg = (x, what) => { if (/<script|<a[\s>]|foreignObject|\shref=|\son[a-z]+=|@import|url\((?!#)/i.test(x.svg)) fail(what + ' SVG has something an image must not'); };
   S.as = 'elena'; S.modal = null; S.drawer = null; S.inl = null;
@@ -104,7 +104,25 @@ module.exports = ({ src, indexHtml, views, section }) => {
     if (pa.indexOf('@Planner &quot;quoted&quot;') < 0 || pa.indexOf('<b style') >= 0 || html.indexOf('<b style="font-weight:600;color:var(--build)">@Planner</b>') < 0) fail('mentions inside a panel'); }
   S.threads[19].pop();
   if (section('Mermaid').indexOf(".replace(/@/g, '&#64;')") < 0) fail('alt text escapes @');
-  S.modal = 'trouble'; __t.render(); for (const k of ['mmSyntax', 'mmUnsupported', 'mmLarge', 'mmDirective', 'mmClick', 'mmPaused']) if (html.indexOf('data-act="trouble-set" data-k="' + k + '"') < 0) fail('what can go wrong lists ' + k);
+  // A browser that draws on the page (WebKit): every drawable diagram waits with its source, the note and Draw diagram; a click draws that one only.
+  const ASK = 'This browser draws diagrams on the page itself, which can make the page stop for a moment, so each one is drawn when you ask.';
+  S.taskId = 18; click({ act: 'trouble-set', k: 'mmAsk' }); if (!S.trouble.mmAsk || S.taskId !== 18) fail('ask switch stays on the page you are on');
+  visit('brief');
+  if (imgs().length || html.indexOf('<p class="mm-note">' + ASK + '</p>') < 0 || html.indexOf('>Draw diagram<') < 0 || html.indexOf('<pre><code>erDiagram') < 0 || html.indexOf('>Entity relationship diagram<') < 0 || html.indexOf('Can’t draw') >= 0 || html.indexOf('data-act="mm-view"') >= 0 || html.indexOf('data-act="mm-copy"') < 0) fail('ask: source, note, Draw diagram, Copy, no toggle');
+  { const hd = html.slice(html.indexOf('<div class="mm-hd">'), html.indexOf('</div>', html.indexOf('data-act="mm-copy"'))); if (hd.indexOf('data-act="mm-draw"') < 0 || hd.indexOf('data-act="mm-draw"') > hd.indexOf('data-act="mm-copy"')) fail('ask: Draw diagram sits before Copy source in the header'); }
+  const bkey = html.match(/data-act="mm-draw" data-k="(mm[a-z0-9]+)"/)[1];
+  click({ act: 'mm-draw', k: 'mmnope' }); if (Object.keys(S.mm.asked).length) fail('ask: unknown key ignored');
+  click({ act: 'mm-draw', k: bkey }); __t.render();
+  if (imgs().length !== 2 || html.indexOf('>Draw diagram<') >= 0 || html.indexOf(ASK) >= 0 || html.indexOf('data-v="diagram" aria-pressed="true"') < 0) fail('ask: the clicked diagram draws');
+  if (S.brief.context !== briefBefore) fail('ask: saved Brief changed');
+  S.taskId = 18; visit('task'); if (imgs().length || html.indexOf('>Draw diagram<') < 0) fail('ask: another page\'s diagram still waits');
+  S.trouble.mmClick = true; S.taskId = 19; visit('task');
+  if ((html.match(/>Draw diagram</g) || []).length !== 1 || html.indexOf('Line 4 has click.') < 0) fail('ask: a refused diagram keeps its note and no button');
+  S.trouble.mmClick = false;
+  click({ act: 'trouble-set', k: 'mmAsk' }); if (S.trouble.mmAsk || Object.keys(S.mm.asked).length) fail('ask off clears');
+  visit('task'); if (imgs().length !== 2 || html.indexOf('>Draw diagram<') >= 0) fail('ask off draws again');
+  notesOk();
+  S.modal = 'trouble'; __t.render(); for (const k of ['mmAsk', 'mmSyntax', 'mmUnsupported', 'mmLarge', 'mmDirective', 'mmClick', 'mmPaused']) if (html.indexOf('data-act="trouble-set" data-k="' + k + '"') < 0) fail('what can go wrong lists ' + k);
   S.modal = null;
   // The feature's code stays in its own section, with its one register() call.
   const sec = section('Mermaid'); if (sec.indexOf('function mmPanel(') < 0 || sec.indexOf('function decisionsPage(') >= 0 || (sec.match(/\nregister\(\{/g) || []).length !== 1) fail('section');

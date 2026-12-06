@@ -1,9 +1,8 @@
 // Testing (issue 976, docs/spec/TESTING.md; slice T1 of section 10, accepted under the architect's ruling 71): the
 // contract only, every route of section 9.2 at once, each built later by the slice its summary names.
 //
-// - Each operation says it isn't built and answers `not_found` until it is. Until slice T4 builds one, it is a person's,
-//   so no agent sees a tool before its route exists; T4 makes five of them capabilities under section 9.3's names, and
-//   each name must then be exactly that operation's. The switch, the room's Testing page and erasure stay people's.
+// - Each operation says whether it's built. Slice T4 built all nine and made five of them capabilities under section 9.3's
+//   names, each exactly that operation's. The switch, the room's Testing page and erasure stay people's.
 // - A report names its reporter only through the assertion: the body is an allow-list with no reporter, organization or
 //   "tested by" field, and no free-text version: its target is one of four kinds the room already knows.
 // - The criteria are copied by the room, never sent: the body has no criteria text.
@@ -25,7 +24,7 @@ export const TESTING = {
   eraseTestReport: ["post", "/v1/workspaces/{ws}/tasks/{t}/test-reports/{report}/erase", "T4"],
 };
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = [];
+const BUILT = Object.keys(TESTING);
 /** Section 9.3: the capability each becomes once built. Every other Testing operation is a person's for good. */
 export const AGENT_NAMES = {
   setTaskTesters: "set_task_testers",

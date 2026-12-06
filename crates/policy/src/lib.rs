@@ -13,6 +13,7 @@ pub mod app_env;
 pub mod app_services;
 pub mod cycles;
 pub mod decisions;
+pub mod demo;
 pub mod files;
 pub mod ideas;
 pub mod invitations;

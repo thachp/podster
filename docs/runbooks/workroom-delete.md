@@ -68,3 +68,17 @@ The room's ID comes from the owner (it's in the room's address). A retry with th
 ## Stopping the erasure
 
 The erasure runs from the room's alarm once 7 days have passed. Nothing stops it from outside the room. To keep a deleted room's content past 7 days, the erasure would have to be held by a code change deployed before then. That's a deploy, so it's the owner's call.
+
+## A room stuck before its erasure
+
+Written on 2026-12-05 with room step 111 (issue 977, PR 1021). Nobody has followed it yet.
+
+**What it was.** Until step 111, the trigger `task_input_author_kept` (step 54) refused every delete of a task input's author. So the erasure aborted for every deleted room whose tasks had a recorded author, which is any room with a task made through the API. Each failed pass logged `room delete upkeep failed` and backed off, up to 5 minutes. Step 111 lets a deleted room that isn't yet erased delete its authors. A room awaiting its erasure gets no request, since every one answers 404, so its alarm now migrates it before the upkeep and then erases it. No request or operator step is needed.
+
+**How to see one.** The logs carry room IDs and codes only:
+
+- `{"at":"workspace.slot_released","ws":…}` is logged once, soon after the delete. `{"at":"workspace.erased","ws":…}` should follow for the same `ws` 7 days later, on the next alarm.
+- A room with `workspace.slot_released` more than 7 days ago and no `workspace.erased` is stuck. While it's stuck, `room delete upkeep failed: <code>` lines repeat about every 5 minutes. The line doesn't name the room, so match by time.
+- `restoreWorkspace` for such a room answers 409 `restore_window_closed`. That only says the 7 days have passed, not that the erasure ran.
+
+**What to do.** Nothing, on a deployment with step 111: the next alarm migrates the room and erases it. If one still doesn't erase, the cause is new: record the code from `room delete upkeep failed` and raise it. Don't reach into the room's storage by hand, and don't restore it to get it moving. A restore past 7 days is refused anyway, and a manual delete of its rows would skip the file purge and the audit scrub the erasure does in one transaction.

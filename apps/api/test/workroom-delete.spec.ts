@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm.ts";
+import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 // Deleting a workroom (decision 276): `POST /v1/workspaces/{ws}/delete`, the owner's alone, as a person. Who may, what it
 // refuses, everything it ends in its one transaction, how a deleted room answers, and its alarm's work after: the
@@ -318,6 +319,9 @@ describe("a deleted workroom", () => {
   // revision the reference names is kept, with the release records, for the takedown.
   const DESIGN_TABLES = ["design_setting", "demo_grant", "task_design_ref"];
   const DEMO_REV = `drv_${"de".repeat(16)}`;
+  // A task's deliverable and the room's "Require a deliverable" switch (DELIVERABLES.md section 9.1; step 111), one row each,
+  // and the provenance step 111 rebuilt: who wrote the kept task's deliverable, and its words' hash.
+  const DELIVERABLE_TABLES = ["task_deliverable", "deliverable_setting", "task_input_author", "task_input_text"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
@@ -394,6 +398,10 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO demo_revision (id, commit_sha, mockup_tree_sha, build_id, label, task_id, submission_no, source, state, requested_by, requested_at, served_at, approved_at) VALUES (?, ?, ?, ?, 'deldemolabel', 'tsk_del_kept', 1, 'draft', 'approved', ?, 1, 2, 3)", DEMO_REV, "e".repeat(40), "f".repeat(40), `bld_${"de".repeat(16)}`, OWNER.id);
       sql.exec("INSERT INTO demo_grant (principal_id, granted_by, granted_at) VALUES (?, ?, 1)", MEMBER.id, OWNER.id);
       sql.exec("INSERT INTO task_design_ref (task_id, revision_id, linked_by, linked_at) VALUES ('tsk_del_kept', ?, ?, 4)", DEMO_REV, OWNER.id);
+      sql.exec("INSERT INTO task_deliverable (task_id, types, text, written_at) VALUES ('tsk_del_kept', 'decision,other', 'SECRET deliverable', 5)");
+      sql.exec("INSERT INTO deliverable_setting (singleton, required, changed_by, changed_at) VALUES (1, 1, ?, 5)", OWNER.id);
+      sql.exec("INSERT INTO task_input_author (task_id, input, author_id, author_org, first_written_at, written_at) VALUES ('tsk_del_kept', 'deliverable', ?, ?, 5, 5)", OWNER.id, ORG);
+      sql.exec("INSERT INTO task_input_text (task_id, input, text_sha256, written_at) VALUES ('tsk_del_kept', 'deliverable', ?, 5)", "d".repeat(64));
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);
@@ -420,12 +428,12 @@ describe("a deleted workroom", () => {
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
     expect(await all(id, "SELECT count(*) AS n FROM task")).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM message")).toEqual([{ n: 1 }]);
-    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES, ...DESIGN_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
+    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES, ...DESIGN_TABLES, ...DELIVERABLE_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM decision")).toEqual([{ n: 2 }]);
     expect(await all(id, "SELECT count(*) AS n FROM idea")).toEqual([{ n: 2 }]);
     await at(deletedAt + sevenDays);
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
-    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES, ...DESIGN_TABLES]) {
+    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES, ...DESIGN_TABLES, ...DELIVERABLE_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
     // A release's record of what it was bound to keeps its IDs and loses its binding names, so the deletion job still holds a
@@ -446,6 +454,65 @@ describe("a deleted workroom", () => {
     await alarmPass(stub(id));
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
     expect((await del(id, OWNER)).code).toBe("workspace_not_found");
+  });
+});
+
+describe("a room deleted before room step 111", () => {
+  // Step 111 (issue 977) rebuilt `task_input_author_kept` so a deleted room's erasure may delete authors; step 54's refused
+  // every delete, so the erasure of a room with a recorded author aborted. Such a room gets no request (each answers 404),
+  // so its alarm migrates it, and only a room awaiting its erasure: any other room's alarm still doesn't migrate.
+  const STEP = 111;
+  const sevenDays = 7 * 24 * 60 * 60 * 1000;
+  const at = async (id: string, now: number) => {
+    await inRoom(id, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
+      sql.exec("DELETE FROM test_deletion_now");
+      sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", now);
+    });
+    await alarmPass(stub(id));
+  };
+  /** Holds the room before step 111, under step 54's trigger. */
+  const beforeTheStep = (sql: any) => {
+    sql.exec("DROP TRIGGER task_input_author_kept");
+    sql.exec("CREATE TRIGGER task_input_author_kept BEFORE DELETE ON task_input_author BEGIN SELECT RAISE(ABORT, 'a task input author is kept'); END");
+    rewindTo(sql, STEP);
+  };
+
+  it("erases on its next alarm once due, with no request, migrating first", async () => {
+    const id = await room();
+    const newest = await inRoom(id, schemaVersionOf);
+    await inRoom(id, (sql) => {
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, assignee_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_del_stuck', 'SECRET title', 'SECRET', ?, ?, ?, 'completed', 3, 1, 7)", OWNER.id, MEMBER.id, ADMIN.id);
+      sql.exec("INSERT INTO task_input_author (task_id, input, author_id, author_org, first_written_at, written_at) VALUES ('tsk_del_stuck', 'title', ?, ?, 1, 1)", OWNER.id, ORG);
+      sql.exec("INSERT INTO task_input_author (task_id, input, author_id, author_org, unknown, first_written_at, written_at) VALUES ('tsk_del_stuck', 'instructions', '', '', 1, 1, 1)");
+      sql.exec("INSERT INTO task_input_text (task_id, input, text_sha256, written_at) VALUES ('tsk_del_stuck', 'title', ?, 1)", "a".repeat(64));
+    });
+    expect((await del(id, OWNER)).status).toBe(200);
+    await drain(id);
+    const deletedAt = (await all(id, "SELECT deleted_at FROM room_deletion"))[0].deleted_at as number;
+    await inRoom(id, beforeTheStep);
+    // Not yet due: the alarm migrates the room and erases nothing.
+    await at(id, deletedAt + sevenDays - 1);
+    expect(await inRoom(id, schemaVersionOf)).toBe(newest);
+    expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
+    expect(await all(id, "SELECT count(*) AS n FROM task_input_author")).toEqual([{ n: 2 }]);
+    // Held back again, as a room the alarm finds on the deploy's first pass once its erasure is due.
+    await inRoom(id, beforeTheStep);
+    await at(id, deletedAt + sevenDays);
+    expect(await inRoom(id, schemaVersionOf)).toBe(newest);
+    expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
+    for (const table of ["task", "task_input_author", "task_input_text"]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
+  });
+
+  it("leaves a room that isn't deleted unmigrated by its alarm", async () => {
+    const id = await room();
+    const newest = await inRoom(id, schemaVersionOf);
+    await inRoom(id, (sql) => rewindTo(sql, STEP));
+    await alarmPass(stub(id));
+    expect(await inRoom(id, schemaVersionOf)).toBe(STEP - 1);
+    // Its next request migrates it, as always.
+    expect((await api(OWNER, "GET", `/v1/workspaces/${id}`)).status).toBe(200);
+    expect(await inRoom(id, schemaVersionOf)).toBe(newest);
   });
 });
 
@@ -528,6 +595,15 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect((await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "x", instructions: "y" })).code).toBe("workspace_archived");
     expect((await restore(id, OPERATOR)).code).toBe("invalid_transition");
     expect((await api(OWNER, "POST", `/v1/workspaces/${id}/unarchive`, { policy_version: await version(id) })).status).toBe(200);
+  });
+
+  it("keeps every task input author again once restored", async () => {
+    const id = await deleted();
+    await inRoom(id, (sql) => sql.exec("INSERT INTO task_input_author (task_id, input, author_id, author_org, first_written_at, written_at) VALUES ('tsk_res_1', 'title', ?, ?, 1, 1)", OWNER.id, ORG));
+    expect((await restore(id, OPERATOR)).status).toBe(200);
+    const refused = await inRoom(id, (sql) => { try { sql.exec("DELETE FROM task_input_author"); return null; } catch (e) { return String(e); } });
+    expect(String(refused)).toMatch(/kept/);
+    expect(await all(id, "SELECT count(*) AS n FROM task_input_author")).toEqual([{ n: 1 }]);
   });
 
   it("is refused once 7 days have passed, or the erasure has run", async () => {

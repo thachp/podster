@@ -53,6 +53,7 @@ fn names_are_fixed_and_round_trip() {
             "title",
             "instructions",
             "acceptance_criteria",
+            "deliverable",
             "change_request"
         ]
     );

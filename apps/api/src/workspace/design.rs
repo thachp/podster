@@ -476,7 +476,7 @@ pub(super) fn handle_refs(
     for id in &ids {
         if let Some(row) = rows(
             sql,
-            "SELECT state, task_id FROM demo_revision WHERE id = ?",
+            "SELECT state, task_id, source FROM demo_revision WHERE id = ?",
             vec![(*id).into()],
         )?
         .first()
@@ -488,17 +488,23 @@ pub(super) fn handle_refs(
                     _ => continue,
                 }
             }
-            known.insert(
-                (*id).to_string(),
-                row["state"].as_str().and_then(RevisionState::parse),
-            );
+            let state = row["state"].as_str().and_then(RevisionState::parse);
+            let target = match (
+                row["source"].as_str().and_then(RevisionSource::parse),
+                state,
+            ) {
+                (Some(RevisionSource::Draft), Some(state)) => RefTarget::Known(state),
+                (Some(RevisionSource::DefaultBranch), Some(state)) => {
+                    RefTarget::DefaultBranch(state)
+                }
+                // A stored source or state the room doesn't recognise is never approved.
+                _ => RefTarget::Known(RevisionState::Failed),
+            };
+            known.insert((*id).to_string(), target);
         }
     }
-    check_design_refs(&ids, |id| match known.get(id) {
-        None => RefTarget::Unknown,
-        Some(Some(state)) => RefTarget::Known(*state),
-        // A stored state the room doesn't recognise is never approved.
-        Some(None) => RefTarget::Known(RevisionState::Failed),
+    check_design_refs(&ids, |id| {
+        known.get(id).copied().unwrap_or(RefTarget::Unknown)
     })
     .map_err(|error| match error {
         DemoError::NotFound => ApiError::api(404, "demo_not_found"),
@@ -866,11 +872,19 @@ pub(super) fn on_verify(
     .and_then(|row| text(&row["commit_sha"]));
     let found = rows(
         sql,
-        "SELECT id, commit_sha, source, state, served_at FROM demo_revision WHERE task_id = ? AND state = 'served'",
+        "SELECT id, commit_sha, source, state, served_at, expires_at FROM demo_revision WHERE task_id = ? AND state = 'served'",
         vec![task.id.as_str().into()],
     )?;
     let ids: Vec<(String, String, Option<i64>, String)> = found
         .iter()
+        // A draft whose 30 days have passed is owed its expiry, never an approval (the security review of PR 1035, L1).
+        .filter(|row| {
+            !podster_core::demo::draft_expired(
+                RevisionState::Served,
+                row["expires_at"].as_i64(),
+                now,
+            )
+        })
         .filter_map(|row| {
             Some((
                 text(&row["id"])?,
@@ -957,4 +971,37 @@ pub(super) fn task_refs(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<V
         }));
     }
     Ok(refs)
+}
+
+/// What deleting the room does to its Demo, in the delete's own transaction (the security review of PR 1035, M1): no
+/// upload or switch is left waiting, so nothing is ever uploaded for a deleted room; a revision still only asked for fails
+/// `room_deleted`; every live revision, served or approved, is retired with a retire row owed to the job, which takes its
+/// script, serve entry and label down; and the Demo has no current revision.
+pub(super) fn on_room_deleted(sql: &SqlStorage, actor: &str, now: i64) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM demo_job WHERE kind IN ('upload', 'current')",
+        vec![],
+    )?;
+    exec(
+        sql,
+        "UPDATE demo_revision SET state = 'failed', failure_code = 'room_deleted' WHERE state IN ('requested', 'uploading')",
+        vec![],
+    )?;
+    exec(
+        sql,
+        "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at)
+           SELECT id, 'retire', ?1, ?2 FROM demo_revision WHERE state IN ('served', 'approved')",
+        vec![actor.into(), now.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE demo_revision SET state = 'retired', retired_at = ?1, retired_by = ?2 WHERE state IN ('served', 'approved')",
+        vec![now.into(), actor.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE demo_config SET current_revision_id = NULL",
+        vec![],
+    )
 }

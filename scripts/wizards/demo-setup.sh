@@ -348,9 +348,9 @@ step "If Cloudflare asks which account, pick the one that holds $CONTENT_DOMAIN_
 step "Workers for Platforms: check the list. If the Demo namespace is already there, note its name and skip on."
 step "Otherwise click Create namespace, name it podster-demos (or the name you choose below), and create it."
 note "Lowercase letters, digits and -, starting and ending with a letter or digit, at most 63 characters."
-[[ -n "$(_existing DEMO_NAMESPACE || true)" ]] || write_env DEMO_NAMESPACE "podster-demos"
+note "Suggested name: podster-demos. Nothing is written until you confirm the name below."
 while :; do
-  ask DEMO_NAMESPACE "The Demo namespace's name:" || { warn "no name read"; return 1; }
+  ask DEMO_NAMESPACE "The Demo namespace's name (type it, for example podster-demos):" || { warn "no name read"; return 1; }
   if ! namespace_ok "$DEMO_NAMESPACE"; then
     warn "That isn't a name both the API and scripts/deploy-content take. Try again."
     continue
@@ -359,10 +359,13 @@ while :; do
     warn "That is production's or the previews' namespace. Demos must have their own, so a routing bug can't reach either."
     continue
   fi
-  break
+  # Written only once you confirm the name and that the namespace exists (the security review of PR 1035, L4).
+  if tty_confirm "Record $DEMO_NAMESPACE as the Demo namespace? Say yes only once it exists on the content account."; then
+    break
+  fi
+  DEMO_NAMESPACE=""
 done
 write_env DEMO_NAMESPACE "$DEMO_NAMESPACE"
-pause "Press Enter once the namespace $DEMO_NAMESPACE exists on the content account"
 
 # ── 3 ────────────────────────────────────────────────────────────────────
 stage "The scripts token reaches the new namespace: check, don't change"

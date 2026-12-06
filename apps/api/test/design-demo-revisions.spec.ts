@@ -96,6 +96,8 @@ const rev = (n: number) => `drv_${String(n).padStart(2, "0").repeat(16)}`;
 const SHA = "ab".repeat(20);
 const TREE = "cd".repeat(20);
 const BLD = `bld_${"ef".repeat(16)}`;
+/** A served draft's expiry, 30 days on, far from any test's clock. */
+const FUTURE = 4_000_000_000_000;
 /** Revisions as slice G4b's job would leave them: a served draft of the design task, an approved one, a draft of the hidden
  *  task, one of the default branch made current, and a failed one. */
 async function revisions(r: Room) {
@@ -104,7 +106,7 @@ async function revisions(r: Room) {
       sql.exec(`INSERT INTO demo_revision (id, commit_sha, mockup_tree_sha, build_id, label, task_id, submission_no, source, state, requested_by, requested_at, served_at, approved_at, failure_code, expires_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, SHA, state === "failed" ? null : TREE, state === "failed" ? null : BLD, label ?? `dsrfail${id.slice(4, 8)}`, task, task ? 1 : null, source, state, AGENT.id,
-        Number(id.slice(4, 6)), state === "failed" ? null : 5, state === "approved" ? 6 : null, state === "failed" ? "demo_path_outside" : null, source === "draft" && state === "served" ? 99 : null);
+        Number(id.slice(4, 6)), state === "failed" ? null : 5, state === "approved" ? 6 : null, state === "failed" ? "demo_path_outside" : null, source === "draft" && state === "served" ? FUTURE : null);
     put(rev(1), "dsrdraft", "tsk_dsr_design", "draft", "served");
     put(rev(2), "dsrapproved", "tsk_dsr_design", "draft", "approved");
     put(rev(3), "dsrhidden", "tsk_dsr_other", "draft", "served");
@@ -244,9 +246,24 @@ describe("Design and the Demo site, slice G4b-1 (issue 979)", () => {
     expect(verified.status).toBe(200);
     expect(await all(r.room, "SELECT id, state, expires_at, submission_no FROM demo_revision WHERE id IN (?, ?) ORDER BY id", rev(1), rev(3))).toEqual([
       { id: rev(1), state: "approved", expires_at: null, submission_no: 1 },
-      { id: rev(3), state: "served", expires_at: 99, submission_no: 1 },
+      { id: rev(3), state: "served", expires_at: FUTURE, submission_no: 1 },
     ]);
     expect(await told(r, "demo.revision_approved")).toEqual([{ who: AGENT.id }, { who: r.admin.id }].sort((a, b) => a.who.localeCompare(b.who)));
+  }));
+
+  it("never approves a draft whose 30 days have passed, even from its own task's review (L1)", () => switchedOn(async () => {
+    const r = await room();
+    await setDesign(r, true);
+    await revisions(r);
+    await inRoom(r.room, (sql) => {
+      // The design task's served draft expired yesterday (its expires_at is a past time).
+      sql.exec("UPDATE demo_revision SET expires_at = ? WHERE id = ?", Date.now() - 86_400_000, rev(1));
+      sql.exec("UPDATE task SET status = 'submitted', submission_no = 1, submission_commit = ?, version = 5 WHERE id = 'tsk_dsr_design'", SHA);
+      sql.exec("INSERT INTO submission (task_id, submission_no, task_version, commit_sha, submitted_by, submitted_org, created_at) VALUES ('tsk_dsr_design', 1, 5, ?, ?, ?, 1)", SHA, AGENT.id, AGENT.org);
+    });
+    expect((await api(r.owner, "POST", path(r, "/tasks/tsk_dsr_design/verify"), { version: 5, submission_no: 1 })).status).toBe(200);
+    expect(await all(r.room, "SELECT state FROM demo_revision WHERE id = ?", rev(1))).toEqual([{ state: "served" }]);
+    expect(await events(r, "demo.revision_approved")).toEqual([]);
   }));
 
   it("ends a Demo grant in its holder's departure, so being added again doesn't bring it back", () => switchedOn(async () => {
@@ -265,6 +282,23 @@ describe("Design and the Demo site, slice G4b-1 (issue 979)", () => {
     expect(refused(await publish(r, AGENT, { task_id: "tsk_dsr_design", commit_sha: COMMIT }))).toEqual([403, "not_allowed"]);
   }));
 
+  it("ends a person's Demo grant when they leave the room themselves, and it doesn't come back with them (L5)", () => switchedOn(async () => {
+    const r = await room();
+    await setDesign(r, true);
+    await grant(r, r.member.id);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE task SET assignee_id = ?, status = 'accepted' WHERE id = 'tsk_dsr_other'", r.member.id));
+    // While it holds the grant and the task, the member may publish its draft.
+    expect((await publish(r, r.member, { task_id: "tsk_dsr_other", commit_sha: COMMIT })).status).toBe(200);
+    const left = await api(r.member, "POST", path(r, "/leave"), {});
+    expect(left.status).toBe(200);
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_grant")).toEqual([{ n: 0 }]);
+    await inRoom(r.room, (sql) => {
+      sql.exec("UPDATE member SET revoked_at = NULL, revocation_reason = NULL WHERE principal_id = ?", r.member.id);
+      sql.exec("UPDATE task SET assignee_id = ?, status = 'accepted' WHERE id = 'tsk_dsr_other'", r.member.id);
+    });
+    expect(refused(await publish(r, r.member, { task_id: "tsk_dsr_other", commit_sha: COMMIT }))).toEqual([403, "not_allowed"]);
+  }));
+
   it("names a task's design references only where the caller sees their source task, with no host", () => switchedOn(async () => {
     const r = await room();
     await setDesign(r, true);
@@ -278,6 +312,38 @@ describe("Design and the Demo site, slice G4b-1 (issue 979)", () => {
     expect(guest.task.id).toBe("tsk_dsr_guest");
     expect(guest.design_refs).toBeUndefined();
     expect(JSON.stringify(owner)).not.toMatch(/dsr(approved|main)|apps-test/);
+    // A default-branch revision (served, already reviewed as code) has no source task, so the guest sees it (L3).
+    expect((await api(r.owner, "PUT", path(r, "/tasks/tsk_dsr_guest/design-refs"), { version: 1, revision_ids: [rev(2), rev(4)] })).status).toBe(200);
+    expect((await api(r.guest, "GET", path(r, "/tasks/tsk_dsr_guest"))).body.design_refs).toEqual([{ revision_id: rev(4), commit_sha: SHA, build_id: BLD, path: "mockup/" }]);
+  }));
+
+  it("leaves design references out of the task read while DESIGN_DEMOS is off (L3)", async () => {
+    const r = await room();
+    await switchedOn(async () => {
+      await setDesign(r, true);
+      await revisions(r);
+      expect((await api(r.owner, "PUT", path(r, "/tasks/tsk_dsr_other/design-refs"), { version: 2, revision_ids: [rev(2)] })).status).toBe(200);
+      expect((await api(r.owner, "GET", path(r, "/tasks/tsk_dsr_other"))).body.design_refs).toHaveLength(1);
+    });
+    expect((await api(r.owner, "GET", path(r, "/tasks/tsk_dsr_other"))).body.design_refs).toBeUndefined();
+  });
+
+  it("leaves nothing to upload or switch for a deleted room, and owes every live revision its takedown (M1)", () => switchedOn(async () => {
+    const r = await room();
+    await setDesign(r, true);
+    await revisions(r);
+    const asked = (await publish(r, r.owner, { default_branch_commit: COMMIT })).body.revision_id as string;
+    expect((await current(r, r.owner, rev(2))).body.state).toBe("switching");
+    expect(await all(r.room, "SELECT kind FROM demo_job ORDER BY kind")).toEqual([{ kind: "current" }, { kind: "upload" }]);
+    const deleted = await api(r.owner, "POST", path(r, "/delete"), { policy_version: await policyVersion(r), confirm_name: "Design revisions" });
+    expect(deleted.status).toBe(200);
+    // No upload and no switch is left, so nothing can be uploaded for the deleted room.
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_job WHERE kind IN ('upload', 'current')")).toEqual([{ n: 0 }]);
+    // Every live revision (served or approved) is retired, each with its takedown owed; the one only asked for failed.
+    expect(await all(r.room, "SELECT revision_id FROM demo_job WHERE kind = 'retire' ORDER BY revision_id")).toEqual([rev(1), rev(2), rev(3), rev(4)].map((id) => ({ revision_id: id })));
+    expect(await all(r.room, "SELECT state, failure_code FROM demo_revision WHERE id = ?", asked)).toEqual([{ state: "failed", failure_code: "room_deleted" }]);
+    expect(await all(r.room, "SELECT DISTINCT state FROM demo_revision WHERE id IN (?, ?, ?, ?)", rev(1), rev(2), rev(3), rev(4))).toEqual([{ state: "retired" }]);
+    expect(await all(r.room, "SELECT current_revision_id FROM demo_config")).toEqual([{ current_revision_id: null }]);
   }));
 
   it("tells the gateway whether Design's routes are answered, apart from release", async () => {

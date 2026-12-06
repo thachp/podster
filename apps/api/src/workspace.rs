@@ -5301,6 +5301,9 @@ impl Workspace {
                     resolve_caller(&sql, &identity)?;
                     return Err(ApiError::not_allowed());
                 };
+                // A task's design references only while `DESIGN_DEMOS` is on (issue 979; the security review of PR 1035, L3).
+                let design_reads_on =
+                    matches!(rest, [_]) && crate::design_demos::switched_on(&self.env).await;
                 return match rest {
                     // What the agent itself reads, its tasks' cycles included while cycles are on.
                     [] => queries::list_tasks(&sql, &view.caller, &url)
@@ -5317,6 +5320,9 @@ impl Workspace {
                         // Its testing summary only where the agent sees the task, never through a tester row.
                         .and_then(|read| testing::with_task(&sql, &view.caller, true, read))
                         .and_then(|mut read| {
+                            if !design_reads_on {
+                                return Ok(read);
+                            }
                             let refs = design::task_refs(&sql, &view.caller, task)?;
                             if !refs.is_empty() {
                                 read["design_refs"] = json!(refs);
@@ -5401,6 +5407,10 @@ impl Workspace {
             && crate::app_services::switched_on(&self.env).await;
         // Design and the Demo site (issue 979, slice G4a) is there only while `DESIGN_DEMOS` is on. Publishing, making a
         // revision current and retiring one aren't built yet, so they answer as unknown paths whatever the switch says.
+        // A task's design references are in its read only while `DESIGN_DEMOS` is on (the security review of PR 1035, L3).
+        let design_reads_on = method == Method::Get
+            && matches!(tail, ["tasks", _])
+            && crate::design_demos::switched_on(&self.env).await;
         let design_route_on = matches!(
             tail,
             ["design", "settings"]
@@ -5541,6 +5551,9 @@ impl Workspace {
                     .and_then(|read| testing::with_task(&sql, &who.caller, false, read))
                     // Its design references (issue 979), only those whose source task the caller can see.
                     .and_then(|mut read| {
+                        if !design_reads_on {
+                            return Ok(read);
+                        }
                         let refs = design::task_refs(&sql, &who.caller, id)?;
                         if !refs.is_empty() {
                             read["design_refs"] = json!(refs);

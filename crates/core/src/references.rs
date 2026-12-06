@@ -26,7 +26,9 @@ pub const MAX_TEXT_REFERENCES: usize = 50;
 pub const MESSAGES_PER_PAGE: usize = 50;
 /// The largest file whose text is served; a larger one answers `reference_too_large`, metadata only.
 pub const MAX_FILE_BYTES: u64 = 1024 * 1024;
-/// The most bytes of UTF-8 a page of a file carries, so a page and its frame fit Runner's 64 KiB tool limit after escaping.
+/// The most bytes of UTF-8 a page of a file carries. JSON escaping can grow a page well past this (a control character
+/// takes six bytes), so a page with its frame isn't promised to fit Runner's 64 KiB tool limit: the server or Runner step
+/// caps the escaped answer and refuses, never truncates, inside the untrusted frame (ruling 86's addendum).
 pub const FILE_PAGE_BYTES: usize = 32 * 1024;
 /// The longest `ref` and the longest page token.
 pub const MAX_TOKEN_CHARS: usize = 200;
@@ -561,6 +563,31 @@ pub fn candidates(
         push(&mut out, reference, Source::Text);
     }
     out
+}
+
+/// Where a stored file came from, as the room recorded it: an input asset, or a file of one submission of one task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileOrigin {
+    Input,
+    Submitted { task_id: String, submission_no: u32 },
+}
+
+/// Whether `file:{object_id}` is reachable from `scope`, the references policy let through for this read (ruling 86's
+/// addendum: decided here, not by the server). An input asset must be in scope itself. A submitted file is reachable only
+/// through the submission the room recorded for it, and only while that submission is in scope; listing the file's own
+/// ref never stands in for it. The server then asks policy about the file itself (`Target::SubmittedFile`).
+pub fn file_in_scope(object_id: &str, origin: &FileOrigin, scope: &[Ref]) -> bool {
+    match origin {
+        FileOrigin::Input => scope
+            .iter()
+            .any(|r| matches!(r, Ref::File(id) if id == object_id)),
+        FileOrigin::Submitted {
+            task_id,
+            submission_no,
+        } => scope
+            .iter()
+            .any(|r| matches!(r, Ref::Submission(t, n) if t == task_id && n == submission_no)),
+    }
 }
 
 /// What a listing shows: at most [`MAX_LISTED`] of the readable entries, in order, and whether that was all of them. Cap
@@ -1332,5 +1359,28 @@ mod tests {
         assert_eq!(file_page("", 0), Ok(("", None)));
         assert_eq!(file_page("é", 1), Err(ReadRefusal::BadPage));
         assert_eq!(file_page("ab", 3), Err(ReadRefusal::BadPage));
+    }
+
+    #[test]
+    fn l2_a_submitted_file_is_in_scope_only_through_its_own_submission() {
+        let scope = vec![
+            Ref::Task("tsk_24".into()),
+            Ref::Submission("tsk_24".into(), 1),
+            Ref::File("obj_ddl".into()),
+        ];
+        let of = |task: &str, n: u32| FileOrigin::Submitted {
+            task_id: task.into(),
+            submission_no: n,
+        };
+        assert!(file_in_scope("obj_sub1", &of("tsk_24", 1), &scope));
+        // Another submission of the same task, another task's, or one not in scope: out.
+        assert!(!file_in_scope("obj_sub2", &of("tsk_24", 2), &scope));
+        assert!(!file_in_scope("obj_x", &of("tsk_9", 1), &scope));
+        // A submitted file never rides on a ref to itself, even if one were in scope.
+        assert!(!file_in_scope("obj_ddl", &of("tsk_9", 1), &scope));
+        // An input asset must be in scope itself.
+        assert!(file_in_scope("obj_ddl", &FileOrigin::Input, &scope));
+        assert!(!file_in_scope("obj_brief", &FileOrigin::Input, &scope));
+        assert!(!file_in_scope("obj_sub1", &FileOrigin::Input, &scope));
     }
 }

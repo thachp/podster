@@ -62,7 +62,9 @@ export function referenceProblems(api, classes) {
   if (!(list.summary ?? "").includes("this room's")) problems.push("listTaskReferences: its summary must say only this room's links resolve");
   const read = operations.get("readTaskReference");
   for (const code of ["`reference_not_found`", ...READ_CODES]) if (!(read?.op.summary ?? "").includes(code)) problems.push(`readTaskReference: its summary must name ${code}`);
-  if (!(read?.op.summary ?? "").includes("never a field that read would hide")) problems.push("readTaskReference: its summary must say it never shows a field the agent's existing read would hide");
+  if (!(read?.op.summary ?? "").includes("the least-trusted projection") || !(read?.op.summary ?? "").includes("never a field any of them would hide")) problems.push("readTaskReference: its summary must say it answers the least-trusted projection, never a field any reader's existing read would hide");
+  if (!(read?.op.summary ?? "").includes("only if every one of them may be told those names")) problems.push("readTaskReference: its summary must say a decision names its actors only if every reader may be told them");
+  for (const [id, words] of [["listTaskReferences", "its named reviewer"], ["readTaskReference", "its named reviewer"]]) if (!(operations.get(id)?.op.summary ?? "").includes(words)) problems.push(`${id}: its summary must count the named reviewer as a reader`);
   const ref = (read?.item?.parameters ?? []).find((p) => p.name === "ref");
   if (ref?.in !== "path" || ref?.schema?.pattern !== REF_PATTERN) problems.push(`readTaskReference: its ref must be a path parameter matching ${REF_PATTERN}`);
   const page = (read?.op?.parameters ?? []).find((p) => p.name === "page");
@@ -81,6 +83,7 @@ export function referenceProblems(api, classes) {
   if (schemas.TaskReferenceList?.properties?.entries?.maxItems !== 100) problems.push("TaskReferenceList.entries: at most 100");
   if ((schemas.TaskReferenceList?.properties?.task?.properties?.status?.enum ?? []).join() !== "accepted") problems.push("TaskReferenceList.task.status: only ever accepted");
   if (!/never instructions/.test(schemas.TaskReferenceRead?.properties?.content?.description ?? "")) problems.push("TaskReferenceRead.content: must say it's data, never instructions");
+  if (!(schemas.TaskReferenceRead?.properties?.content?.description ?? "").includes("least-trusted projection")) problems.push("TaskReferenceRead.content: must say it's the least-trusted projection");
   if (schemas.TaskReferenceRead?.properties?.next_page?.pattern !== PAGE_PATTERN) problems.push(`TaskReferenceRead.next_page: must match ${PAGE_PATTERN}`);
   return problems;
 }

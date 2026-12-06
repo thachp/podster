@@ -3,11 +3,13 @@
 //!
 //! - **Only the run may call** ([`authorize_reference_call`]): an agent that is the task's assignee, with the task
 //!   `accepted`. People keep the existing reads.
-//! - **The least-trusted reader decides** ([`readable`]): a reference is in scope only if the agent, the task's requester and
-//!   every author of every prompt input could each read it now, under the existing rules (`can_see_task`, `task_view`,
-//!   `input_asset_view`, `task_file_view`, and the decisions read rule). A requester or author who has left the room is
-//!   `Role::None` and can read nothing, so what only they could vouch for drops out. The task itself, its thread and the
-//!   Brief always pass: every party to a task may read them.
+//! - **The least-trusted reader decides** ([`readable`]): a reference is in scope only if the agent, the task's requester,
+//!   its named reviewer and every author of every prompt input could each read it now, under the existing rules
+//!   (`can_see_task`, `task_view`, `input_asset_view`, `task_file_view`, and the decisions read rule). A reader who has left
+//!   the room is `Role::None` and can read nothing, so what only they could vouch for drops out. The task itself, its thread
+//!   and the Brief always pass: every party to a task may read them.
+//! - **So does what a read shows** ([`projection`], [`shows_linked_task`]; ruling 86's addendum): the answer is the
+//!   narrowest of those readers' projections, so a run's words can't carry a name or a linked task one of them couldn't see.
 //! - **A Brief-only file** (an input asset with no link to this task) is readable only when the agent already sees the
 //!   whole room and its existing view is `Full`, and every other reader's is too. A link never makes one readable to a guest
 //!   or to an agent limited to its own tasks.
@@ -72,17 +74,21 @@ pub fn authorize_reference_call(caller: &Caller, task: &Task) -> Result<(), Call
     Ok(())
 }
 
-/// Everyone whose reading decides scope: the calling agent, and the active task's requester and every author of every one
-/// of its prompt inputs, each as the room resolves them now. Duplicates do no harm.
+/// Everyone whose reading decides scope and what a read shows: the calling agent, the active task's named reviewer (who
+/// reads the run's result), and its requester and every author of every one of its prompt inputs in `others`, each as the
+/// room resolves them now. Duplicates do no harm.
 #[derive(Clone, Copy, Debug)]
 pub struct Readers<'a> {
     pub agent: &'a Caller,
+    pub reviewer: &'a Caller,
     pub others: &'a [Caller],
 }
 
 impl Readers<'_> {
     fn all(&self) -> impl Iterator<Item = &Caller> {
-        std::iter::once(self.agent).chain(self.others.iter())
+        [self.agent, self.reviewer]
+            .into_iter()
+            .chain(self.others.iter())
     }
 }
 
@@ -146,10 +152,64 @@ pub fn readable(readers: Readers<'_>, active: &Task, target: Target<'_>) -> bool
     }
 }
 
+/// What a reference read may show: the narrowest projection across every reader (ruling 86's addendum). The server builds
+/// each answer from the agent's existing read and then removes whatever a `false` here withholds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Projection {
+    /// Name who wrote a record or changed its status (a decision's authors and status changers), and on a task anyone who
+    /// isn't one of its parties: only when every reader may be told those names (`decisions::names_actors` for a decision,
+    /// `sees_whole_room` for a task, which is the same rule today).
+    pub names_actors: bool,
+    /// A task's thread and the reasons people gave in its history: only when every reader's `task_view` has the
+    /// conversation.
+    pub conversation: bool,
+    /// Every submission's work on a task, not only the reader's own: only when every reader's `task_view` gives `All`.
+    /// Otherwise a submission shows only if [`readable`] lets every reader read it.
+    pub all_artifacts: bool,
+}
+
+/// The projection of a read of `task` (a task, a submission or a message), or of a record with no task (a decision, a
+/// file, a design reference or the Brief) when `task` is `None`.
+pub fn projection(readers: Readers<'_>, task: Option<&Task>) -> Projection {
+    match task {
+        Some(task) => Projection {
+            names_actors: readers.all().all(sees_whole_room),
+            conversation: readers
+                .all()
+                .all(|r| can_see_task(r, task) && task_view(r, task).conversation),
+            all_artifacts: readers.all().all(|r| {
+                can_see_task(r, task) && task_view(r, task).artifacts == crate::ArtifactView::All
+            }),
+        },
+        None => Projection {
+            names_actors: readers
+                .all()
+                .all(|r| r.role != Role::None && decisions::names_actors(r)),
+            conversation: false,
+            all_artifacts: false,
+        },
+    }
+}
+
+/// Whether a read may show `linked` as linked to what it reads, such as one of a decision's linked tasks: only when every
+/// reader may see that task. Any other linked task is left out, with nothing to say it was there.
+pub fn shows_linked_task(readers: Readers<'_>, linked: &Task) -> bool {
+    readers.all().all(|r| can_see_task(r, linked))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{ArtifactScope, Scopes, TaskScope};
+    use std::sync::LazyLock;
+
+    /// The running task's named reviewer: its requester, an owner, who reads everything.
+    static REVIEWER: LazyLock<Caller> = LazyLock::new(|| Caller {
+        id: "per_Req".into(),
+        kind: PrincipalKind::Person,
+        role: Role::Owner,
+        scopes: Scopes::MEMBER,
+    });
 
     fn caller(id: &str, kind: PrincipalKind, role: Role, scopes: Scopes) -> Caller {
         Caller {
@@ -301,6 +361,7 @@ mod tests {
         let others = [departed];
         let readers = Readers {
             agent: &agent,
+            reviewer: &REVIEWER,
             others: &others,
         };
         assert!(readable(readers, &running(), Target::Own));
@@ -313,6 +374,7 @@ mod tests {
         let others = [guest];
         let readers = Readers {
             agent: &agent,
+            reviewer: &REVIEWER,
             others: &others,
         };
         let active = running();
@@ -321,6 +383,7 @@ mod tests {
         assert!(readable(
             Readers {
                 agent: &agent,
+                reviewer: &REVIEWER,
                 others: &[]
             },
             &active,
@@ -349,6 +412,7 @@ mod tests {
         let others = [person("per_Req", Role::Owner, Scopes::MEMBER), gone];
         let readers = Readers {
             agent: &agent,
+            reviewer: &REVIEWER,
             others: &others,
         };
         let active = running();
@@ -373,6 +437,7 @@ mod tests {
         let owner = [person("per_Req", Role::Owner, Scopes::MEMBER)];
         let readers = Readers {
             agent: &agent,
+            reviewer: &REVIEWER,
             others: &owner,
         };
         assert!(readable(
@@ -403,6 +468,7 @@ mod tests {
         );
         let readers = Readers {
             agent: &narrow,
+            reviewer: &REVIEWER,
             others: &owner,
         };
         assert!(!readable(
@@ -432,6 +498,7 @@ mod tests {
         assert!(readable(
             Readers {
                 agent: &agent,
+                reviewer: &REVIEWER,
                 others: &owner
             },
             &active,
@@ -441,6 +508,7 @@ mod tests {
         assert!(!readable(
             Readers {
                 agent: &agent,
+                reviewer: &REVIEWER,
                 others: &guest
             },
             &active,
@@ -459,6 +527,7 @@ mod tests {
         assert!(!readable(
             Readers {
                 agent: &quiet,
+                reviewer: &REVIEWER,
                 others: &owner
             },
             &active,
@@ -484,6 +553,7 @@ mod tests {
         assert!(readable(
             Readers {
                 agent: &room_agent(),
+                reviewer: &REVIEWER,
                 others: &owner
             },
             &active,
@@ -495,6 +565,7 @@ mod tests {
             assert!(!readable(
                 Readers {
                     agent: &agent,
+                    reviewer: &REVIEWER,
                     others: &owner
                 },
                 &active,
@@ -509,6 +580,7 @@ mod tests {
             assert!(!readable(
                 Readers {
                     agent: &agent,
+                    reviewer: &REVIEWER,
                     others: &owner
                 },
                 &active,
@@ -520,6 +592,7 @@ mod tests {
         assert!(!readable(
             Readers {
                 agent: &room_agent(),
+                reviewer: &REVIEWER,
                 others: &guest
             },
             &active,
@@ -539,6 +612,7 @@ mod tests {
         assert!(readable(
             Readers {
                 agent: &guest_agent(),
+                reviewer: &REVIEWER,
                 others: &guest
             },
             &active,
@@ -556,6 +630,7 @@ mod tests {
         assert!(!readable(
             Readers {
                 agent: &guest_agent(),
+                reviewer: &REVIEWER,
                 others: &narrow
             },
             &active,
@@ -570,6 +645,7 @@ mod tests {
         assert!(readable(
             Readers {
                 agent: &guest_agent(),
+                reviewer: &REVIEWER,
                 others: &owner
             },
             &active,
@@ -586,10 +662,137 @@ mod tests {
         assert!(!readable(
             Readers {
                 agent: &guest_agent(),
+                reviewer: &REVIEWER,
                 others: &outsider_author
             },
             &active,
             Target::Design
         ));
+    }
+
+    #[test]
+    fn the_named_reviewer_is_a_reader() {
+        let active = running();
+        let agent = room_agent();
+        let requester = [person("per_Req", Role::Owner, Scopes::MEMBER)];
+        let hidden = task("tsk_9", "per_Other", None, TaskStatus::Completed);
+        // A guest reviewer can't see an unrelated task, so neither the scope nor a read may carry it.
+        let guest_reviewer = person("per_Rev", Role::Guest, Scopes::GUEST);
+        let readers = Readers {
+            agent: &agent,
+            reviewer: &guest_reviewer,
+            others: &requester,
+        };
+        assert!(!readable(readers, &active, Target::Task(&hidden)));
+        assert!(!projection(readers, None).names_actors);
+        // A reviewer who has left reads nothing, so only the task, its thread and the Brief remain.
+        let gone = person("per_Rev", Role::None, Scopes::MEMBER);
+        let readers = Readers {
+            agent: &agent,
+            reviewer: &gone,
+            others: &requester,
+        };
+        assert!(!readable(readers, &active, Target::Decision));
+        assert!(readable(readers, &active, Target::Own));
+        // The same reviewer as an owner changes nothing.
+        let readers = Readers {
+            agent: &agent,
+            reviewer: &REVIEWER,
+            others: &requester,
+        };
+        assert!(readable(readers, &active, Target::Task(&hidden)));
+    }
+
+    #[test]
+    fn m1_a_decision_read_names_actors_only_if_every_reader_may_see_them() {
+        let agent = room_agent();
+        // The agent sees the whole room, so its own getDecision would name the ADR's authors.
+        assert!(decisions::names_actors(&agent));
+        let owner = [person("per_Req", Role::Owner, Scopes::MEMBER)];
+        let all_trusted = Readers {
+            agent: &agent,
+            reviewer: &REVIEWER,
+            others: &owner,
+        };
+        assert!(projection(all_trusted, None).names_actors);
+        // A guest requester's task: the ADR is still in scope, but its authors and status changers aren't named.
+        let guest = [person("per_Req", Role::Guest, Scopes::GUEST)];
+        let readers = Readers {
+            agent: &agent,
+            reviewer: &REVIEWER,
+            others: &guest,
+        };
+        assert!(readable(readers, &running(), Target::Decision));
+        assert_eq!(
+            projection(readers, None),
+            Projection {
+                names_actors: false,
+                conversation: false,
+                all_artifacts: false
+            }
+        );
+        // Its linked tasks show only where every reader sees them.
+        let guests_own = task("tsk_8", "per_Req", None, TaskStatus::Completed);
+        let elsewhere = task("tsk_9", "per_Other", None, TaskStatus::Completed);
+        assert!(shows_linked_task(readers, &guests_own));
+        assert!(!shows_linked_task(readers, &elsewhere));
+        assert!(shows_linked_task(all_trusted, &elsewhere));
+    }
+
+    #[test]
+    fn m1_a_task_read_is_the_narrowest_projection() {
+        let agent = room_agent();
+        let pred = task(
+            "tsk_24",
+            "per_Cece",
+            Some("agt_cece"),
+            TaskStatus::Completed,
+        );
+        let owner = [person("per_Req", Role::Owner, Scopes::MEMBER)];
+        let wide = Readers {
+            agent: &agent,
+            reviewer: &REVIEWER,
+            others: &owner,
+        };
+        assert_eq!(
+            projection(wide, Some(&pred)),
+            Projection {
+                names_actors: true,
+                conversation: true,
+                all_artifacts: true
+            }
+        );
+        // An author limited to its own conversations and to shared artifacts narrows the read for everyone.
+        let narrow = [person(
+            "per_Edit",
+            Role::Member,
+            Scopes {
+                conversations: crate::ConversationScope::Own,
+                artifacts: ArtifactScope::Shared,
+                ..Scopes::MEMBER
+            },
+        )];
+        let readers = Readers {
+            agent: &agent,
+            reviewer: &REVIEWER,
+            others: &narrow,
+        };
+        assert_eq!(
+            projection(readers, Some(&pred)),
+            Projection {
+                names_actors: true,
+                conversation: false,
+                all_artifacts: false
+            }
+        );
+        // A guest requester sees only its own tasks, so nobody beyond a task's parties is named.
+        let guest = [person("per_Req", Role::Guest, Scopes::GUEST)];
+        let own = task("tsk_8", "per_Req", None, TaskStatus::Completed);
+        let readers = Readers {
+            agent: &agent,
+            reviewer: &REVIEWER,
+            others: &guest,
+        };
+        assert!(!projection(readers, Some(&own)).names_actors);
     }
 }

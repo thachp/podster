@@ -12,7 +12,8 @@ import { CompactRow } from "./compact-row";
 import { FeatureToasts } from "./feature-toasts";
 import { availability, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
-import { agentIdeasText, decisionsText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText } from "./planning-text";
+import { agentIdeasText, decisionsText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText, testingText } from "./planning-text";
+import type { TestingSettings } from "../testing/model";
 import { IdeasLimit } from "./ideas-limit";
 import type { IdeaSettings } from "../ideas/model";
 import { ShipSwitch } from "./ship-switch";
@@ -30,7 +31,7 @@ const visibilityAction = (isOwner: boolean, isPublic: boolean) => (isOwner || is
 
 /**
  * Settings · General (after `apps/demo`'s `generalTab()`, 2026-11-29; compact rows since issue 739): the workroom at a glance,
- * its name and owner, Features' Cycles, Ideas, Decisions and Ship switches (issue 958), and "When it's done". Every value comes from a read another screen already
+ * its name and owner, Features' Cycles, Ideas, Decisions, Testing and Ship switches (issues 958 and 976), and "When it's done". Every value comes from a read another screen already
  * makes, and is shown only where that read answers this viewer: who can see it from the visibility read (a member gets the
  * value alone, decision 275; a guest is refused), the repository from its read (refused to anyone who doesn't see the whole
  * room), and where it goes live and who approves a release from release's configuration, which answers only the owner and
@@ -42,14 +43,18 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
   const archived = isArchived(room);
   // `policy_version` comes only to the owner and admins.
   const manages = canManageWorkroom(room) && room.policy_version !== null;
-  const [identity, visibility, repositoryResult, releaseResult, ideasResult] = await Promise.all([
+  const [identity, visibility, repositoryResult, releaseResult, ideasResult, testingResult] = await Promise.all([
     getIdentity(),
     settled(gatewayQuery<RoomVisibility | RoomVisibilityValue>(`/api/v1/workspaces/${id}/visibility`)),
     settled(gatewayQuery<RoomRepository>(`/api/v1/workspaces/${id}/repository`)),
     manages ? settled(gatewayQuery<ReleaseConfig>(`/api/v1/workspaces/${id}/release-config`)) : null,
     // Ideas (issue 919): its switch and limit, for any person in the room; the owner's read carries the policy version.
     settled(gatewayQuery<IdeaSettings>(`/api/v1/workspaces/${id}/ideas/settings`)),
+    // Testing (issue 976): its switch, for any person in the room; the owner's and admins' read carries the policy version.
+    settled(gatewayQuery<TestingSettings>(`/api/v1/workspaces/${id}/testing/settings`)),
   ]);
+  const testing = testingResult.ok ? testingResult.data : null;
+  const testingOutage = !testingResult.ok && (testingResult.status === 0 || testingResult.status === 429 || testingResult.status >= 500);
   const ideas = ideasResult.ok ? ideasResult.data : null;
   // A refusal says this deployment or this person has no Ideas to show: the rows stay out. An outage says so in the row.
   const ideasOutage = !ideasResult.ok && (ideasResult.status === 0 || ideasResult.status === 429 || ideasResult.status >= 500);
@@ -190,6 +195,13 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
           <CompactRow label="Decisions" description={decisionsText(room.decisions_enabled !== false)}>
             <PlanningSwitch setting="decisions" roomId={id} on={room.decisions_enabled !== false} policyVersion={room.policy_version} manages={manages} archived={archived} />
           </CompactRow>
+          {/* Testing (issue 976, the demo's `testingSettingRow()`): off by default, the owner's or a human admin's, as the server's
+              `can.change` says. Off refuses new reports and keeps every one. */}
+          {testing || testingOutage ? (
+            <CompactRow label="Testing" description={testingText(testing?.enabled === true)}>
+              {testing ? <PlanningSwitch setting="testing" roomId={id} on={testing.enabled} policyVersion={testing.policy_version ?? null} manages={testing.can.change && testing.policy_version !== undefined} archived={archived} /> : <ReadFailure />}
+            </CompactRow>
+          ) : null}
           {/* Ship (issue 891, the demo's `shipRow()`): on by default, turned by the owner or a human admin, and off and locked in a
               room on an existing repository. Rust refuses every Ship write while it's off. */}
           <CompactRow label="Ship" description={shipText(shipOn, shipLocked)}>

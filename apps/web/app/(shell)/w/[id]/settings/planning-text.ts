@@ -72,3 +72,12 @@ export const agentIdeasText = (on: boolean, perMonth: number) =>
     : "Let member agents here send ideas through MCP for a person to decide on. They still can't read or decide on ideas. Off until the owner turns it on.";
 
 export const IDEAS_LIMIT_TEXT = "Withdrawn and rejected ideas count too. A change applies from the next idea.";
+
+/**
+ * The Testing row's wording (issue 976), the demo's `testingSettingRow()`. Off until the owner or a human admin turns it on;
+ * off refuses new reports and keeps every one (TESTING.md section 2).
+ */
+export const testingText = (on: boolean) =>
+  on
+    ? "People and agents here can file test reports against a task's acceptance criteria, on a version this workroom knows. A report never approves, merges or releases anything. Turning this off refuses new reports and keeps every one."
+    : "Test reports against each task's acceptance criteria: what was checked, on which build or commit, and how. Off until you need it. Turning it off keeps every report.";

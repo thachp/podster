@@ -26,6 +26,13 @@ describe("the room's pages", () => {
     expect(visibleRoomPages(true, false, false).map((page) => page.label)).toEqual(["Brief", "Board", "History", "Team", "Settings"]);
   });
 
+  it("show Testing after Ideas only while the room has it on (issue 976)", () => {
+    expect(visibleRoomPages(true).map((page) => page.label)).not.toContain("Testing");
+    expect(visibleRoomPages(false, true, true, true, true).map((page) => page.label)).toEqual(["Brief", "Decisions", "Board", "Ideas", "Testing", "Ship", "History", "Team", "Settings"]);
+    expect(visibleRoomPages(false, true, true, false, true).map((page) => page.label)).toEqual(["Brief", "Decisions", "Board", "Testing", "Ship", "History", "Team", "Settings"]);
+    expect(crumbsFor("/w/ws_1/testing", "Room")).toEqual([{ label: "Room" }, { label: "Testing" }]);
+  });
+
   it("show Ideas after the Board only when the room's layout says to (issue 919)", () => {
     expect(visibleRoomPages(true).map((page) => page.label)).not.toContain("Ideas");
     expect(visibleRoomPages(false, true, true, true).map((page) => page.label)).toEqual(["Brief", "Decisions", "Board", "Ideas", "Ship", "History", "Team", "Settings"]);

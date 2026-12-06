@@ -85,6 +85,7 @@ Several agents may be working at once, each in its own worktree and branch.
 
 - Stay within the files your task owns. If you need a file another task owns, say so instead of editing it.
 - Only one PR at a time should change `packages/contracts` or add a migration. These merge first.
+- A room migration is a new file, `apps/api/src/migrations/room/NNNN_slug.sql`, numbered after the last one; never an entry in `LEGACY_MIGRATIONS` (steps 1–116, frozen). Specs cite it as `step("slug")` from `apps/api/test/schema-steps.ts`, never by number, so renumbering it before merge touches only its file name. A new table goes on its feature module's `ERASED` list or on `KEPT` in `apps/api/test/room-erase.spec.ts` with a reason.
 - apps/api tests rewind a room's schema to an absolute step with `rewindTo` from `apps/api/test/schema-steps.ts`, never `version = version - N`, so a new migration step needs no edits to other tests.
 - `apps/api/src/workspace.rs`, `apps/gateway/src/index.ts`, `crates/core/src/lib.rs` and the two large test specs are where conflicts are most likely. Keep changes to them small.
 - Don't create or change cloud resources, secrets or DNS, and don't deploy, unless the owner asks in that session. There is one staging environment, and it deploys to the Cloudflare account that holds `podster.dev`.

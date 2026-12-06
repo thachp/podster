@@ -2,10 +2,10 @@ import { env } from "cloudflare:test";
 
 // Rewinding a room's schema by the step a test means.
 //
-// A room's `schema_version` is the number of `MIGRATIONS` steps (apps/api/src/store.rs) it has run: step K's SQL is the
-// K-th entry, and a room that has run it holds K or more. A test that shows a step runs (or runs again safely) puts the
+// A room's `schema_version` is the number of migration steps it has run (`LEGACY_MIGRATIONS` in apps/api/src/store.rs,
+// then the files in apps/api/src/migrations/room): step K's SQL is the K-th, and a room that has run it holds K or more. A test that shows a step runs (or runs again safely) puts the
 // room back to just before that step with `rewindTo(sql, K)`, and the room's next request runs step K and every step after
-// it. Counting back from the newest step instead (`version = version - 31`) meant every step appended to MIGRATIONS had
+// it. Counting back from the newest step instead (`version = version - 31`) meant every step added had
 // to bump such lines across the specs; e2e/test-timing-check.mjs's relative-rewind rule refuses that form.
 //
 // Steps 1 to 116 are `LEGACY_MIGRATIONS` and never move, so a spec may name one by its number. Steps from 117 on are files
@@ -13,7 +13,7 @@ import { env } from "cloudflare:test";
 // number, so a step renumbered before it merges needs no edit to the specs that cite it.
 //
 // The newest step isn't named here. A test that expects a room back at the newest step reads the room's own version
-// before it rewinds, since a migrated room holds MIGRATIONS' length, and compares with that.
+// before it rewinds, since a migrated room holds the number of steps, and compares with that.
 
 /** A room's SQL storage, as `state.storage.sql` or an `inRoom` callback gives it. */
 type Sql = { exec(query: string, ...bindings: unknown[]): { one(): Record<string, unknown> } };

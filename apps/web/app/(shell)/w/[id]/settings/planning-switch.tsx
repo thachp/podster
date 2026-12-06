@@ -3,6 +3,7 @@
 import { useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { seedIdeasNav } from "@/components/shell/ideas-nav";
+import { seedTestingNav } from "@/components/shell/testing-nav";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
 import { useFeatureToast, useRefocus } from "./feature-toasts";
@@ -20,6 +21,8 @@ const SWITCHES = {
   ideas: { path: "ideas/settings", field: "enabled", label: "Ideas", off: "Ideas turned off. New submissions are closed, and existing ideas are kept.", on: "Ideas turned on. People here can send ideas.", who: IDEAS_WHO },
   // Issue 952: "Allow agent ideas", the owner's alone, on the same route; it counts only while Ideas is on.
   agentIdeas: { path: "ideas/settings", field: "agents_enabled", label: "Allow agent ideas", off: "Agent ideas turned off. New agent ideas are refused, and the ones sent are kept.", on: "Agent ideas turned on. Member agents here can send ideas.", who: IDEAS_WHO },
+  // Testing (issue 976, TESTING.md section 2): the owner's or a human admin's, at the room's policy version, beside Decisions.
+  testing: { path: "testing/settings", field: "enabled", label: "Testing", off: "Testing turned off. New reports are refused, and every report is kept.", on: "Testing turned on. People and agents here can file test reports.", who: WHO_SWITCHES },
   // The owner's decision of 2026-12-03, on Code and releases, as the demo's toggles there: the owner's alone.
   mergeWhenApproved: {
     path: "merge-when-approved",
@@ -64,7 +67,7 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
     refocus();
     // The Sidebar's Ideas follows the switch once it saves (issues 919 and 958): shown while it's on, gone while it's off.
     const next = !on;
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: next }, next ? which.on : which.off, { method: "PUT", focus: !toasts, explain, onOk: setting === "ideas" ? () => seedIdeasNav(roomId, next) : undefined });
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: next }, next ? which.on : which.off, { method: "PUT", focus: !toasts, explain, onOk: setting === "ideas" ? () => seedIdeasNav(roomId, next) : setting === "testing" ? () => seedTestingNav(roomId, next) : undefined });
     setPending(false);
   };
 

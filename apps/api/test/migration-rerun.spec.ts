@@ -5,10 +5,11 @@ import { alarmQuiet, manualAlarms } from "./alarm.ts";
 import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 // Every room migration step from step 48 on (LEGACY_MIGRATIONS in apps/api/src/store.rs, then the files in
-// apps/api/src/migrations/room) must run safely a second time, because tests rewind a room with `rewindTo(sql, K)` and its next request runs step K and every step after it again. A
-// step that couldn't (a bare `ALTER TABLE ... ADD COLUMN`, PR 877) broke about 30 specs on 2026-12-03 before anyone
-// named the rule. This spec holds it for each step, with no list of steps to keep: for every K, it rewinds one fully
-// migrated room to just before step K and lets a request migrate it forward again.
+// apps/api/src/migrations/room) must run safely a second time, because tests rewind a room with `rewindTo(sql, K)` and
+// its next request runs step K and every step after it again. A step that couldn't (a bare `ALTER TABLE ... ADD
+// COLUMN`, PR 877) broke about 30 specs on 2026-12-03 before anyone named the rule. This spec holds it for each step,
+// with no list of steps to keep: for every K, it rewinds one fully migrated room to just before step K and lets a
+// request migrate it forward again.
 //
 // Why each K and not one rewind to the oldest: one long re-run would let an earlier step's re-run hide a later step's
 // fault (a step that rebuilds a table drops the column a later step adds, so the later bare ADD COLUMN then passes).

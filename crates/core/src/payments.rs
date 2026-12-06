@@ -296,6 +296,9 @@ pub struct Found<'a> {
     pub has_session: bool,
     /// Whether a debit failed after Checkout completed (`failure_code` is `payment_failed`).
     pub failed: bool,
+    /// Whether the record's Checkout attempt moved on after Stripe refused every create sent under the one before, and
+    /// nothing has been sent under it since: no session is being made, and none was.
+    pub nothing_sent: bool,
 }
 
 /// Whether a task in this state can still take a budget or a funding: open or offered, never accepted or later.
@@ -359,16 +362,19 @@ pub fn decide_budget(
     Ok(made)
 }
 
-/// `removeTaskBudget`: only a record nobody is paying, `budgeted`, or `checkout_open` after a debit failed, with no session.
-/// A `checkout_open` record with no session and no failure is one whose session is being made: removing it would leave a
-/// payable session with no record (PR 955's review, M1).
+/// `removeTaskBudget`: only a record nobody is paying, `budgeted`, or `checkout_open` with no session after a debit failed or
+/// after Stripe refused every create of its last attempt and nothing was sent since. Any other `checkout_open` record with
+/// no session is one whose session is being made, or may have been: removing it would leave a payable session with no
+/// record (PR 955's review, M1).
 pub fn decide_remove(
     found: Option<Found<'_>>,
     expected_version: i64,
 ) -> Result<(), PaymentRefusal> {
     let found = found.ok_or(PaymentRefusal::NotFound)?;
     let unpaid = found.status == Status::Budgeted
-        || (found.status == Status::CheckoutOpen && !found.has_session && found.failed);
+        || (found.status == Status::CheckoutOpen
+            && !found.has_session
+            && (found.failed || found.nothing_sent));
     if !unpaid {
         return Err(PaymentRefusal::Locked);
     }
@@ -580,4 +586,18 @@ pub fn due_after_nudge(due: Option<i64>, now: i64, backing_off: bool) -> i64 {
 /// payer's command is retried.
 pub fn checkout_step(attempt: i64) -> String {
     format!("checkout_{attempt}")
+}
+
+/// Whether Stripe's answer to a Checkout Session create, by its HTTP status, is a definite refusal: a 4xx other than 409
+/// (a request under the same key still running) or 429 (rate limited), `idempotency_error` included. A refused create made
+/// nothing. Anything else, a 5xx, a timeout, no answer or an answer that couldn't be read, may have made a session.
+pub fn create_refused(status: u16) -> bool {
+    (400..500).contains(&status) && status != 409 && status != 429
+}
+
+/// Whether a record's Checkout attempt moves on to the next, and so to a new idempotency key: only once every create sent
+/// under the attempt's key was definitely refused. A key one of whose creates had an unknown outcome is asked again, never
+/// replaced, so one funding never has two sessions; Stripe forgets a key after a day, when a session it made has expired.
+pub fn attempt_moves_on(sent: i64, refused: i64) -> bool {
+    sent > 0 && refused >= sent
 }

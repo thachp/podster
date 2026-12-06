@@ -35,11 +35,11 @@ use crate::principal::payment_ledger;
 use crate::principal::payouts::{PAYEE_STANDING, PAYER_STANDING};
 use crate::stripe::{key_is_test, paid_tasks_on, payments_off, Failure, Stripe};
 use podster_core::payments::{
-    checkout_step, decide_budget, decide_checkout, decide_remove, decide_standing, due_after_nudge,
-    method_for, observe, summary_funded, task_move_allowed_with, waits_on_stripe, BudgetMove,
-    CheckoutFacts, CheckoutMove, Found, Observed as Seen, PaymentRefusal, ReadMove, Standing,
-    Status, TaskMove, FAILURE_PAYMENT_FAILED, MAX_BUDGET_MINOR, OPEN_RECHECK_MS,
-    REVIEW_AMOUNT_MISMATCH, REVIEW_PAYMENT_FAILED,
+    attempt_moves_on, checkout_step, create_refused, decide_budget, decide_checkout, decide_remove,
+    decide_standing, due_after_nudge, method_for, observe, summary_funded, task_move_allowed_with,
+    waits_on_stripe, BudgetMove, CheckoutFacts, CheckoutMove, Found, Observed as Seen,
+    PaymentRefusal, ReadMove, Standing, Status, TaskMove, FAILURE_PAYMENT_FAILED, MAX_BUDGET_MINOR,
+    OPEN_RECHECK_MS, REVIEW_AMOUNT_MISMATCH, REVIEW_PAYMENT_FAILED,
 };
 use podster_core::stripe_nudges::{acts_on, read_settles, Outcome, MAX_READS_PER_PASS};
 use podster_egress::stripe::{self as policy, Answer, ListKind, ReadKind};
@@ -70,15 +70,17 @@ pub(super) fn refused(refusal: PaymentRefusal) -> ApiError {
     ApiError::api(refusal.status(), refusal.code())
 }
 
-/// The record of a task, with its funding row (step 97) and the agent locked with its payee (step 104) beside it.
+/// The record of a task, with its funding row (step 97), the agent locked with its payee (step 104) and the creates sent
+/// under its Checkout attempt (step 112) beside it.
 pub(super) fn load(sql: &SqlStorage, task_id: &str) -> R<Option<Value>> {
     Ok(rows(
         sql,
         "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures,
            a.agent_id AS payee_agent_id, a.controller_since AS payee_agent_since,
-           a.control_changed_at AS payee_agent_changed_at
+           a.control_changed_at AS payee_agent_changed_at, c.attempt AS call_attempt, c.sent AS call_sent
            FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id
-           LEFT JOIN task_payment_agent a ON a.payment_id = p.id WHERE p.task_id = ?",
+           LEFT JOIN task_payment_agent a ON a.payment_id = p.id
+           LEFT JOIN task_payment_checkout_call c ON c.payment_id = p.id WHERE p.task_id = ?",
         vec![task_id.into()],
     )?
     .into_iter()
@@ -90,9 +92,10 @@ pub(super) fn load_by_id(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
         sql,
         "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures,
            a.agent_id AS payee_agent_id, a.controller_since AS payee_agent_since,
-           a.control_changed_at AS payee_agent_changed_at
+           a.control_changed_at AS payee_agent_changed_at, c.attempt AS call_attempt, c.sent AS call_sent
            FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id
-           LEFT JOIN task_payment_agent a ON a.payment_id = p.id WHERE p.id = ?",
+           LEFT JOIN task_payment_agent a ON a.payment_id = p.id
+           LEFT JOIN task_payment_checkout_call c ON c.payment_id = p.id WHERE p.id = ?",
         vec![id.into()],
     )?
     .into_iter()
@@ -114,6 +117,9 @@ fn found_of(row: &Value) -> R<Found<'_>> {
         payee: row["payee_person_id"].as_str(),
         has_session: row["checkout_session_id"].is_string(),
         failed: row["failure_code"].as_str() == Some(FAILURE_PAYMENT_FAILED),
+        nothing_sent: row["call_attempt"].is_number()
+            && int(&row["call_attempt"]) == int(&row["checkout_attempt"])
+            && int(&row["call_sent"]) == 0,
     })
 }
 
@@ -464,6 +470,11 @@ fn remove_budget(
     exec(
         sql,
         "DELETE FROM task_payment_funding WHERE payment_id = ?",
+        vec![id.as_str().into()],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM task_payment_checkout_call WHERE payment_id = ?",
         vec![id.as_str().into()],
     )?;
     payment_agents::unlock(sql, &id)?;
@@ -1620,11 +1631,12 @@ impl Workspace {
             }
             None => {
                 let room = self.room_id()?;
-                let made = self.make_session(&stripe, &row, &room, task_id).await?;
+                let (made, attempt) = self
+                    .make_attempt_session(&stripe, &payment, &room, task_id)
+                    .await?;
                 // The session is indexed before the room holds it, so its nudges can always find the room.
                 index(&self.env, &made.0, "checkout_session", &room, task_id).await?;
-                let (store, attempt, session) =
-                    (sql.clone(), int(&row["checkout_attempt"]), made.0.clone());
+                let (store, session) = (sql.clone(), made.0.clone());
                 let pay = payment.clone();
                 let stored = Rc::new(RefCell::new(false));
                 let slot = stored.clone();
@@ -1700,6 +1712,75 @@ impl Workspace {
         Ok((account.unwrap_or_default(), Checked::of(&plan)))
     }
 
+    /// Makes the record's Checkout Session under its current attempt, answering the session and the attempt that made it.
+    /// Each create is counted as sent, in its own transaction, before it's sent, so a call cut off by a deploy still counts.
+    /// A definite refusal (`create_refused`) is counted too, and once every create sent under the attempt was refused the
+    /// attempt moves on, so the payer's next checkout asks under a new idempotency key (P10's staging run: a key Stripe
+    /// refused once answers `idempotency_error` for ever after a deploy changes the request). An unknown outcome moves
+    /// nothing: the same key is asked again, so Stripe answers the session it may have made, and a funding never has two.
+    /// After an `idempotency_error` that moved the attempt on, the new attempt is asked once at once, so a record held by
+    /// one is unstuck by a single checkout.
+    async fn make_attempt_session(
+        &self,
+        stripe: &Stripe,
+        payment: &str,
+        room: &str,
+        task_id: &str,
+    ) -> R<((String, String, i64), i64)> {
+        let sql = self.state.storage().sql();
+        let mut asked_again = false;
+        loop {
+            let row =
+                load(&sql, task_id)?.ok_or_else(|| ApiError::internal("a checkout not kept"))?;
+            let attempt = int(&row["checkout_attempt"]).max(1);
+            let (store, pay) = (sql.clone(), payment.to_string());
+            let counted = Rc::new(RefCell::new(false));
+            let slot = counted.clone();
+            transaction_sync(&self.state, move || {
+                *slot.borrow_mut() = count_sent(&store, &pay, attempt)?;
+                Ok(())
+            })?;
+            // The record moved on since its commit: nothing is sent for it.
+            if !*counted.borrow() {
+                return Err(refused(PaymentRefusal::Locked));
+            }
+            let failure = match self
+                .make_session(stripe, &row, room, task_id, attempt)
+                .await?
+            {
+                Ok(made) => return Ok((made, attempt)),
+                Err(failure) => failure,
+            };
+            let definite = match failure {
+                Failure::Status(status) | Failure::Idempotency(status) => create_refused(status),
+                _ => false,
+            };
+            let moved_on = if definite {
+                let (store, pay) = (sql.clone(), payment.to_string());
+                let moved = Rc::new(RefCell::new(false));
+                let slot = moved.clone();
+                transaction_sync(&self.state, move || {
+                    *slot.borrow_mut() = count_refused(&store, &pay, attempt)?;
+                    Ok(())
+                })?;
+                let moved_on = *moved.borrow();
+                moved_on
+            } else {
+                false
+            };
+            console_log!(
+                "{}",
+                json!({ "at": "payments.checkout_create_failed", "payment": payment, "attempt": attempt,
+                    "failure": failure.code(), "definite": definite, "moved_on": moved_on })
+            );
+            if moved_on && !asked_again && matches!(failure, Failure::Idempotency(_)) {
+                asked_again = true;
+                continue;
+            }
+            return Err(unavailable(failure));
+        }
+    }
+
     /// Makes the attempt's Checkout Session: card for $1,000 or less, ACH Direct Debit over it. The payer comes back to the
     /// task's page either way; coming back proves nothing.
     async fn make_session(
@@ -1708,7 +1789,8 @@ impl Workspace {
         row: &Value,
         room: &str,
         task_id: &str,
-    ) -> R<(String, String, i64)> {
+        attempt: i64,
+    ) -> R<std::result::Result<(String, String, i64), Failure>> {
         let payment = text(&row["id"]).unwrap_or_default();
         let amount = int(&row["amount_minor"]);
         let base = self
@@ -1727,8 +1809,8 @@ impl Workspace {
         )
         .ok_or_else(|| ApiError::internal("a checkout that can't be asked for"))?;
         let fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
-        let step = checkout_step(int(&row["checkout_attempt"]).max(1));
-        let answer = stripe
+        let step = checkout_step(attempt);
+        let answer = match stripe
             .write_taking(
                 policy::CHECKOUT_SESSIONS_PATH,
                 &fields,
@@ -1747,12 +1829,15 @@ impl Workspace {
                 },
             )
             .await
-            .map_err(unavailable)?;
-        Ok((
+        {
+            Ok(answer) => answer,
+            Err(failure) => return Ok(Err(failure)),
+        };
+        Ok(Ok((
             text(&answer["id"]).unwrap_or_default(),
             text(&answer["url"]).unwrap_or_default(),
             answer["expires_at"].as_i64().unwrap_or_default(),
-        ))
+        )))
     }
 
     /// Expires a session no record holds, keyed by the record and its attempt. A failure is logged by IDs; the session
@@ -1783,6 +1868,74 @@ impl Workspace {
         })?;
         self.arm(false, false).await
     }
+}
+
+/// Counts one Checkout Session create as sent under `attempt` (step 112), if the record is still `checkout_open` on that
+/// attempt with no session, answering whether it did. A row of an earlier attempt is replaced.
+fn count_sent(sql: &SqlStorage, payment: &str, attempt: i64) -> R<bool> {
+    if !on_attempt(sql, payment, attempt)? {
+        return Ok(false);
+    }
+    exec(
+        sql,
+        "INSERT INTO task_payment_checkout_call (payment_id, attempt, sent, refused) VALUES (?, ?, 1, 0)
+           ON CONFLICT (payment_id) DO UPDATE SET
+             sent = CASE WHEN attempt = excluded.attempt THEN sent + 1 ELSE 1 END,
+             refused = CASE WHEN attempt = excluded.attempt THEN refused ELSE 0 END,
+             attempt = excluded.attempt",
+        vec![payment.into(), attempt.into()],
+    )?;
+    Ok(true)
+}
+
+/// Counts one create under `attempt` as definitely refused, and, once every create sent under it was, moves the record on
+/// to the next attempt with nothing sent under it, answering whether it did. Only while the record is still `checkout_open`
+/// on that attempt with no session. The record's version is left alone: the payer's next checkout names the same one.
+fn count_refused(sql: &SqlStorage, payment: &str, attempt: i64) -> R<bool> {
+    exec(
+        sql,
+        "UPDATE task_payment_checkout_call SET refused = refused + 1 WHERE payment_id = ? AND attempt = ? AND refused < sent",
+        vec![payment.into(), attempt.into()],
+    )?;
+    let call = rows(
+        sql,
+        "SELECT sent, refused FROM task_payment_checkout_call WHERE payment_id = ? AND attempt = ?",
+        vec![payment.into(), attempt.into()],
+    )?;
+    let Some(call) = call.first() else {
+        return Ok(false);
+    };
+    if !attempt_moves_on(int(&call["sent"]), int(&call["refused"]))
+        || !on_attempt(sql, payment, attempt)?
+    {
+        return Ok(false);
+    }
+    exec(
+        sql,
+        "UPDATE task_payment_funding SET checkout_attempt = ? WHERE payment_id = ?",
+        vec![(attempt + 1).into(), payment.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE task_payment_checkout_call SET attempt = ?, sent = 0, refused = 0 WHERE payment_id = ?",
+        vec![(attempt + 1).into(), payment.into()],
+    )?;
+    Ok(true)
+}
+
+/// Whether the record is `checkout_open` on `attempt`, with no session.
+fn on_attempt(sql: &SqlStorage, payment: &str, attempt: i64) -> R<bool> {
+    let held = rows(
+        sql,
+        "SELECT p.status, p.checkout_session_id, COALESCE(f.checkout_attempt, 0) AS attempt FROM task_payment p
+           LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.id = ?",
+        vec![payment.into()],
+    )?;
+    Ok(held.first().is_some_and(|held| {
+        held["status"].as_str() == Some("checkout_open")
+            && !held["checkout_session_id"].is_string()
+            && int(&held["attempt"]).max(1) == attempt
+    }))
 }
 
 /// Keeps a made session on the record, if the record is still on the attempt that made it and holds none, answering whether

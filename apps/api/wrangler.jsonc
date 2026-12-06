@@ -113,6 +113,13 @@
         // need the secret APP_ENV_KEY, which isn't set: the secrets slice isn't built. Production needs its own yes, and a
         // test fails if the top level or any other environment sets it, or staging sets anything but "true".
         "APP_ENV": "true",
+        // NEW_ROOMS_REQUIRE_DELIVERABLES starts each room made from now on with "Require a deliverable on new tasks" on
+        // (issue 977, docs/spec/DELIVERABLES.md; the architect's ruling 81 and its addendum of 2026-12-06). Set for staging
+        // alone once Runner 0.0.1-test.28, which reads a deliverable (DL-09), was out under npm's test tag and the web part
+        // (V6) was deployed. It's read only when a room is made: rooms that already exist have no switch row and stay off.
+        // Exactly "true" is on; anything else, or unset, is off. Production needs its own yes, and a test fails if the top
+        // level or any other environment sets it, or staging sets anything but "true".
+        "NEW_ROOMS_REQUIRE_DELIVERABLES": "true",
         // The DNS-over-HTTPS resolver a custom hostname's proof and recheck ask (M6 step 8), staging only: a test fails
         // if the top level or any other environment sets it. Ruled by the architect on 2026-11-23 (#565, after spike G).
         // The Public Suffix List isn't a setting: it is compiled in from third_party/public-suffix-list.

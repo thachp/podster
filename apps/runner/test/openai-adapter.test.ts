@@ -212,6 +212,12 @@ describe("a run through the OpenAI adapter, offline", () => {
     expect((OPENAI_RESULT_PARAMETERS.properties.summary as { description: string }).description).toContain("At most 2000 characters");
   });
 
+  it("issue 952: offers the idea as a strict, nullable object of a title and a description", () => {
+    expect(OPENAI_RESULT_PARAMETERS.required).toContain("idea");
+    const idea = OPENAI_RESULT_PARAMETERS.properties.idea as { anyOf: Record<string, unknown>[] };
+    expect(idea.anyOf).toEqual([{ type: "object", properties: { title: expect.any(Object), description: expect.any(Object) }, required: ["title", "description"], additionalProperties: false }, { type: "null" }]);
+  });
+
   it("stops on the turn cap, as Runner's broker counts it", async () => {
     const answers = Array.from({ length: 4 }, (_, i) => call(i + 1, "read", { path: "sum.js" }));
     const { handle, upstream } = await runOnce(answers, { ...FACTS, caps: { ...CAPS, turns: 3 } });

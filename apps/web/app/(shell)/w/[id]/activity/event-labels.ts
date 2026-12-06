@@ -23,6 +23,9 @@ export const EVENT_LABELS = {
   "design.settings_changed": "turned Design on or off",
   "demo.access_changed": "changed who can open the Demo",
   "demo.grant_changed": "gave or took back a Demo grant",
+  "demo.revision_requested": "asked to publish a Demo revision",
+  "demo.revision_approved": "approved a Demo revision",
+  "demo.revision_retired": "retired a Demo revision",
   "task.design_refs_changed": "changed a task's design reference",
   "room.published": "made this workroom public",
   "room.unpublished": "made this workroom private",
@@ -152,6 +155,9 @@ export const EVENT_LABELS = {
   "test_report.submitted": "filed a test report",
   "test_report.linked": "linked a task to a test report",
   "test_report.erased": "erased a test report's text",
+
+  // Deliverables (DELIVERABLES.md, issue 977): the room's "Require a deliverable on new tasks". It never touches a task.
+  "deliverables.settings_changed": "changed whether new tasks need a deliverable",
 
   // The Ideas inbox (IDEAS.md, issue 919). The room shows these to its owner, human admins and person Coordinators only.
   "ideas.settings_changed": "changed this workroom's Ideas settings",

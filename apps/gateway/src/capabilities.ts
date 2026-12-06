@@ -118,7 +118,7 @@ export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices
  * disagree. Listing authorizes nothing: the API decides every call, and answers as if the route doesn't exist while its
  * own switch is off, so a mismatch between the two fails closed. Design's capabilities ({@link DESIGN_CAPABILITIES}) are
  * listed only while the API says it answers Design's routes (`design`). The reference reads (issue 1029) are listed nowhere
- * until the API builds their routes ({@link REFERENCES_CAPABILITIES}).
+ * until Runner's step and its security review ({@link REFERENCES_CAPABILITIES}), though the API answers their routes now.
  */
 export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false, appServices = false, design = false }: ListingOptions = {}): Capability[] {
   const managed = env.MANAGED_REPOSITORIES === "true";

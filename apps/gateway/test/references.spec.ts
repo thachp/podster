@@ -1,17 +1,21 @@
-import { describe, expect, it } from "vitest";
+import { env } from "cloudflare:test";
+import { beforeAll, describe, expect, it } from "vitest";
 import { CAPABILITIES, capabilitiesFor, toApiCall } from "../src/capabilities";
+import { callApi, type Env } from "../src/index";
+import { agentOnBoth, dash, mcpTool, setUpSchemas, signUp } from "./oauth-helpers";
 import { REFERENCES_CAPABILITIES } from "../src/capabilities/references";
 import { RUNNER_CAPABILITIES } from "../src/pairing";
 import { A2A_CAPABILITIES } from "../src/a2a/lifecycle";
 
-// Runner reference reads (issue 1029, RUNNER-REFERENCES.md; ruling 86), rollout step 2: the contract names the two tools, so
-// CAPABILITIES carries them, but the API's routes come with step 4. Until then no agent is offered them, by any listing,
-// and so none can call them; Runner's pairing list doesn't name them either.
+// Runner reference reads (issue 1029, RUNNER-REFERENCES.md; ruling 86): the contract names the two tools, so CAPABILITIES
+// carries them, and the API built their routes in rollout step 4. Each tool's own call reaches its route. Still no agent is
+// offered them, by any listing, and so none can call them, until Runner's step and its security review; Runner's pairing
+// list doesn't name them either.
 
 const NAMES = ["list_task_references", "read_task_reference"];
 const tool = (name: string) => CAPABILITIES.find((c) => c.name === name)!;
 
-describe("reference reads before the server step", () => {
+describe("reference reads before Runner's step", () => {
   it("are in CAPABILITIES, as read-only queries on the running task's own routes", () => {
     expect([...REFERENCES_CAPABILITIES].sort()).toEqual(NAMES);
     for (const name of NAMES) {
@@ -43,5 +47,50 @@ describe("reference reads before the server step", () => {
     const call = toApiCall(tool("read_task_reference"), { workspace_id: "ws_1", task_id: "tsk_1", ref: "submission:tsk_2:1", page: "o32768", extra: "x" });
     expect(call).toEqual({ method: "GET", path: "/v1/workspaces/ws_1/tasks/tsk_1/references/submission%3Atsk_2%3A1?page=o32768" });
     expect(toApiCall(tool("list_task_references"), { workspace_id: "ws_1", task_id: "tsk_1", room: "ws_2" })).toEqual({ method: "GET", path: "/v1/workspaces/ws_1/tasks/tsk_1/references" });
+  });
+});
+
+const e = env as unknown as Env;
+
+describe("reference reads, routed to the API's built routes", () => {
+  let room: string;
+  let task: string;
+  let agentId: string;
+  let agentMcp: string;
+  let org: string;
+
+  beforeAll(async () => {
+    await setUpSchemas();
+    const owner = await signUp();
+    org = owner.org;
+    const agent = await agentOnBoth(owner);
+    agentId = agent.id;
+    agentMcp = agent.mcp;
+    room = (await dash(owner, "POST", "/v1/workspaces", { name: "References" })).body.id;
+    const version = (await dash(owner, "GET", `/v1/workspaces/${room}`)).body.policy_version;
+    const added = await dash(owner, "POST", `/v1/workspaces/${room}/members`, { principal_id: agent.id, kind: "agent", org_id: owner.org, role: "member", policy_version: version });
+    expect(added.status, JSON.stringify(added.body)).toBe(200);
+    const made = await dash(owner, "POST", `/v1/workspaces/${room}/tasks`, { title: "Read the brief", instructions: "Follow the Brief.", assignee: agent.id });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    task = made.body.id;
+    const accepted = await mcpTool(agent.mcp, "accept_task", { workspace_id: room, task_id: task, version: made.body.version, idempotency_key: crypto.randomUUID() });
+    expect(accepted.code).toBeUndefined();
+  });
+
+  it("each tool's own call answers from the room, for the running task's assignee", async () => {
+    const identity = { kind: "agent" as const, id: agentId, org, generation: 1 };
+    const listed = await callApi(e, identity, toApiCall(tool("list_task_references"), { workspace_id: room, task_id: task }));
+    expect(listed.status).toBe(200);
+    const scope = await listed.json<any>();
+    expect(scope.task).toMatchObject({ ref: `task:${task}`, status: "accepted" });
+    expect(scope.entries.map((entry: any) => entry.ref)).toEqual([`task:${task}`, "thread", "brief"]);
+    const read = await callApi(e, identity, toApiCall(tool("read_task_reference"), { workspace_id: room, task_id: task, ref: "brief" }));
+    expect(read.status).toBe(200);
+    expect(await read.json<any>()).toMatchObject({ ref: "brief", kind: "brief", source: "brief", next_page: null, content: { name: "References" } });
+  });
+
+  it("still aren't MCP tools", async () => {
+    // An unknown tool answers no data, where a listed one would answer the scope or the Brief.
+    for (const name of NAMES) expect((await mcpTool(agentMcp, name, { workspace_id: room, task_id: task, ref: "brief" })).data, name).toBeUndefined();
   });
 });

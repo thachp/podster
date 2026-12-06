@@ -2,10 +2,10 @@ import { TASK, UNTRUSTED, type Capability } from "./base";
 
 /**
  * Runner reference reads (issue 1029, RUNNER-REFERENCES.md decisions 2 and 4; the architect's ruling 86): two read-only
- * tools for a task's accepted assignee while it runs. The contract has them now; the API's routes come with rollout step
- * 4, and until then they answer `not_found`. So `capabilitiesFor` leaves these names out of every listing, and an agent
- * can't call them, until the server step builds the routes and decides when to list them. Listing authorizes nothing either
- * way: the room decides every call.
+ * tools for a task's accepted assignee while it runs. Each is routed to the API's own route by `toApiCall`, as every
+ * capability is, and the API built both in rollout step 4. Still, `capabilitiesFor` leaves these names out of every
+ * listing, so no agent is offered or can call them, until Runner's step (5) and the security review of steps 4 and 5
+ * (step 6) decide when to list them. Listing authorizes nothing either way: the room decides every call.
  */
 export const REFERENCES_CAPABILITIES = new Set(["list_task_references", "read_task_reference"]);
 

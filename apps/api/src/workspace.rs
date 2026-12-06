@@ -125,6 +125,8 @@ mod public;
 mod public_applications;
 mod public_claims;
 mod readiness_upkeep;
+/// Runner reference reads (issue 1029): a running task's own references, for its accepted assignee agent.
+mod references;
 mod release_approval;
 mod release_approvals;
 mod release_branch_check;
@@ -5686,6 +5688,12 @@ impl Workspace {
                 ["ideas", "recognition"] => ideas::read_recognition(&sql, &who.caller, &url),
                 ["ideas", idea] => ideas::read_one(&sql, &who.caller, idea),
                 ["tasks", id, "messages"] => queries::list_messages(&sql, &who, id, &url),
+                // Runner reference reads (issue 1029): what the running task references, for its accepted assignee agent.
+                ["tasks", id, "references"] => self.list_task_references(&sql, &who, id).await,
+                ["tasks", id, "references", reference] => {
+                    self.read_task_reference(&sql, &who, id, reference, &url)
+                        .await
+                }
                 // A submission's Agent work log (issue 980), as `podster_policy::work_log` lets the caller read it.
                 ["tasks", id, "submissions", number, "work-log"] => {
                     work_log::read(&sql, &who, id, number, now_ms(), false)

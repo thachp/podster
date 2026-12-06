@@ -27,6 +27,17 @@ fn parse(name: &str) -> Option<(u32, &str)> {
     Some((number.parse().ok()?, slug))
 }
 
+/// A file that isn't a step and never will be: `.gitkeep` (so git keeps the folder while it holds no step), any other
+/// hidden file such as `.DS_Store` or an editor's `.name.swp`, and an editor's backup or swap file. Ignored, not refused,
+/// so a stray one on a machine doesn't fail the build. `.github/scripts/check-migrations.mjs` ignores the same names.
+fn ignored(name: &str) -> bool {
+    name.starts_with('.')
+        || name.ends_with('~')
+        || [".swp", ".swo", ".swx", ".bak", ".orig", ".tmp"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+}
+
 fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed={DIR}");
     let var = |name: &str| env::var(name).map_err(|e| format!("{name}: {e}"));
@@ -38,8 +49,7 @@ fn main() -> Result<(), String> {
             .file_name()
             .into_string()
             .map_err(|n| format!("{DIR}: a file name that isn't UTF-8: {n:?}"))?;
-        // Only there so git keeps the folder while it holds no step.
-        if name == ".gitkeep" {
+        if ignored(&name) {
             continue;
         }
         let Some((number, slug)) = parse(&name) else {

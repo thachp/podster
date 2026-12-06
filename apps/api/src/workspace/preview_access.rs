@@ -41,6 +41,10 @@ use podster_egress::preview_key::PreviewKey;
 use podster_policy::preview::{decide_access, AccessFacts, ViewStanding};
 
 /// The Worker's call into the room for `/v1/preview-access`, with the caller's identity and `{ label, st, r }`.
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), before the core tables. A preview session names the
+/// person who viewed the room's preview, and an expired one is only deleted lazily, so the erasure empties them all.
+pub(super) const ERASED: &[&str] = &["preview_session"];
+
 pub(crate) const INTERNAL_PREVIEW_ACCESS: &str = "/internal/preview-access";
 
 /// The one answer to every refusal (the plan's 5.3, step 3).

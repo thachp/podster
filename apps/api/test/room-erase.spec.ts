@@ -8,7 +8,7 @@ import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 //
 // - completeness: every table of a fully migrated room is either erased or in KEPT below, with the reason it stays;
 // - the lists: everything the erasure emptied before each feature got its own `ERASED` list (main at 262b554b) is still
-//   emptied, and anything more is a table a migration file (steps 117 on) made;
+//   emptied, and anything more is in ADDED_SINCE_FEATURE_LISTS or a table a migration file (steps 117 on) made;
 // - order: each table is emptied before any table it names, read from the schema's foreign keys, and a room holding a row
 //   on both sides of every such reference erases with foreign keys enforced.
 //
@@ -60,7 +60,6 @@ const KEPT: Record<string, string> = {
   preview_apply: "a preview slot's apply job, which the takedown still needs",
   preview_merge_check: "a preview's merge check, by release ID",
   preview_merge_mark: "a preview's merge mark, by release ID",
-  preview_session: "preview sessions, IDs and times, until they expire",
   preview_slot: "the room's preview slots, which the takedown removes",
   principal_fence: "an agent's generation fence, by ID",
   provider_delivery: "the provider's webhook deliveries, a hash and times, for replay protection",
@@ -87,8 +86,6 @@ const KEPT: Record<string, string> = {
   release_upload: "a release's upload, for the takedown",
   release_upload_attempt: "a release upload's attempts, for the takedown",
   repo_read: "repository read times, a rate count",
-  repo_token: "repository tokens, sealed, which their own lifecycle revokes",
-  repo_token_mint: "token mint times, a rate count",
   room_deletion: "the deletion's own record, which says when the erasure ran",
   room_slot_owed: "the organization's room slot, owed back",
   room_track_record: "approved work as ID-only lines (decision 276)",
@@ -109,6 +106,15 @@ const KEPT: Record<string, string> = {
 };
 /** KEPT tables a fully migrated room needn't have yet. */
 const LAZY = new Set(["agent_init_abandoned", "held_access", "migration_failure"]);
+
+/**
+ * Tables the erasure empties that it didn't on main at 262b554b, and why (PR 1053's lifecycle review). Sorted.
+ */
+const ADDED_SINCE_FEATURE_LISTS: Record<string, string> = {
+  preview_session: "names who viewed the room's preview, and expired rows are only deleted lazily",
+  repo_token: "defence in depth: every token has expired by the erasure, and repo_token_upkeep deletes each within an hour",
+  repo_token_mint: "names the agent each token was minted for",
+};
 
 /** What the erasure emptied, in order, before each feature got its own list (main at 262b554b). Never edited. */
 const ERASED_BEFORE_FEATURE_LISTS = [
@@ -280,12 +286,13 @@ describe("a deleted room's erasure", () => {
     expect(names, "KEPT is sorted").toEqual(names.toSorted());
   });
 
-  it("empties everything it emptied before the per-feature lists, once each, and more only for tables a migration file makes", async () => {
+  it("empties everything it emptied before the per-feature lists, once each, and more only for tables added since or made by a migration file", async () => {
     const order = await erased();
     expect(order.filter((t, i) => order.indexOf(t) !== i), "a table erased twice").toEqual([]);
     expect(ERASED_BEFORE_FEATURE_LISTS.filter((t) => !order.includes(t)), "a table no longer erased").toEqual([]);
     const fromFiles = tablesMadeByFiles();
-    expect(order.filter((t) => !ERASED_BEFORE_FEATURE_LISTS.includes(t) && !fromFiles.has(t)), "an erased table from nowhere").toEqual([]);
+    expect(order.filter((t) => !ERASED_BEFORE_FEATURE_LISTS.includes(t) && !(t in ADDED_SINCE_FEATURE_LISTS) && !fromFiles.has(t)), "an erased table from nowhere").toEqual([]);
+    expect(Object.keys(ADDED_SINCE_FEATURE_LISTS).filter((t) => !order.includes(t) || ERASED_BEFORE_FEATURE_LISTS.includes(t)), "a stale addition").toEqual([]);
   });
 
   it("empties each table before any table it names, and keeps none that names an erased one", async () => {

@@ -25,12 +25,19 @@ const D1_FOLDERS = ["apps/api/migrations", "apps/gateway/migrations"];
 export const FIRST_FILE_STEP = 117;
 /** The SHA-256 of the legacy list's text as `migrationList` reads it. It never changes. */
 export const LEGACY_SHA256 = "40372178908d8e15671f187bb2e7692154705453ed6b9827e6b3e06f85ffc090";
-/** Only there so git keeps the folder while it holds no step. */
-const KEEP = ".gitkeep";
+/**
+ * A file that isn't a step: `.gitkeep` (so git keeps the folder while it holds no step), any other hidden file such as
+ * `.DS_Store`, and an editor's backup or swap file. apps/api/build.rs ignores the same names.
+ */
+export const ignoredName = (name) => name.startsWith(".") || name.endsWith("~") || /\.(swp|swo|swx|bak|orig|tmp)$/.test(name);
 
-/** The text of the room's list, from a Rust source file: `LEGACY_MIGRATIONS`, or `MIGRATIONS` at a base before the files. */
-export function migrationList(source) {
-  const found = /const (?:LEGACY_)?MIGRATIONS: &\[&str\] = &\[/.exec(source);
+/**
+ * The text of the room's legacy list, from a Rust source file: `const LEGACY_MIGRATIONS` only, unless `base` says the
+ * source is a base from before the rename, where it falls back to the old `const MIGRATIONS`. This checkout is always
+ * read without the fallback, so a `MIGRATIONS` copy beside an edited legacy list can't stand in for it.
+ */
+export function migrationList(source, { base = false } = {}) {
+  const found = /const LEGACY_MIGRATIONS: &\[&str\] = &\[/.exec(source) ?? (base ? /const MIGRATIONS: &\[&str\] = &\[/.exec(source) : null);
   if (!found) return null;
   const open = source.indexOf("[\"", found.index);
   if (open < 0) return null;
@@ -65,13 +72,13 @@ export function roomStepOf(name) {
 export function roomFileProblems(merged, current) {
   const problems = [];
   for (const [name, text] of merged) {
-    if (name === KEEP) continue;
+    if (ignoredName(name)) continue;
     if (!current.has(name)) problems.push(`${ROOM_FOLDER}/${name}: a merged room migration was removed or renamed. Restore it; a fix is a new step.`);
     else if (current.get(name) !== text) problems.push(`${ROOM_FOLDER}/${name}: a merged room migration changed. Restore it exactly and add a new step instead.`);
   }
   const steps = [];
   for (const name of [...current.keys()].sort()) {
-    if (name === KEEP) continue;
+    if (ignoredName(name)) continue;
     const parsed = roomStepOf(name);
     if (!parsed) problems.push(`${ROOM_FOLDER}/${name}: a room migration is named NNNN_slug.sql, with a 4-digit step number and a slug of a-z, 0-9 and _.`);
     else steps.push({ name, ...parsed });
@@ -117,7 +124,7 @@ function currentFolder(folder) {
 
 export function check(base) {
   const problems = [];
-  problems.push(...legacyProblems(migrationList(git("show", `${base}:${STORE}`)), migrationList(readFileSync(STORE, "utf8"))));
+  problems.push(...legacyProblems(migrationList(git("show", `${base}:${STORE}`), { base: true }), migrationList(readFileSync(STORE, "utf8"))));
   problems.push(...roomFileProblems(mergedFolder(base, ROOM_FOLDER), currentFolder(ROOM_FOLDER)));
   for (const folder of D1_FOLDERS) {
     const mergedFiles = git("ls-tree", "--name-only", base, `${folder}/`).split("\n").filter(Boolean);
@@ -145,12 +152,16 @@ function selfTest() {
   const cases = [
     // Reading the legacy list.
     ["found", list === legacy],
-    ["found under the name a base before the files has", migrationList(source(legacy, "MIGRATIONS")) === legacy],
+    ["found under the old name, in a base before the rename", migrationList(source(legacy, "MIGRATIONS"), { base: true }) === legacy],
+    ["not found under the old name in this checkout", migrationList(source(legacy, "MIGRATIONS")) === null],
+    // A decoy: an untouched copy under the old name, above an edited legacy list. This checkout's list is the edited one.
+    ["a MIGRATIONS decoy beside an edited legacy list", legacyFails(legacy, migrationList(`${source(legacy, "MIGRATIONS")}${source(legacy.replace("(z)", "(q)"))}`))],
+    ["a base holding both names reads the legacy one", migrationList(`${source('"\nDECOY;\n"', "MIGRATIONS")}${source(legacy)}`, { base: true }) === legacy],
     ["no list", migrationList("fn a() {}") === null],
     ["a trailing comma in the source", migrationList(source(`${legacy},\n`)) === legacy],
     // The legacy list never changes.
     ["the legacy list unchanged", !legacyFails(legacy, legacy)],
-    ["the legacy list unchanged, from a base that names it MIGRATIONS", !legacyFails(migrationList(source(legacy, "MIGRATIONS")), list)],
+    ["the legacy list unchanged, from a base that names it MIGRATIONS", !legacyFails(migrationList(source(legacy, "MIGRATIONS"), { base: true }), list)],
     ["a step added to the legacy list", legacyFails(legacy, `${legacy}, "\nCREATE TABLE c (w);\n"`)],
     ["a legacy step edited", legacyFails(legacy, legacy.replace("(z)", "(q)"))],
     ["a legacy step removed", legacyFails(legacy, '"\nCREATE TABLE a (x);\n"')],
@@ -161,6 +172,7 @@ function selfTest() {
     ["the real pin is a 64-digit hash", /^[0-9a-f]{64}$/.test(LEGACY_SHA256)],
     // Room migration files.
     ["no files", roomFileProblems(files([]), files([[".gitkeep", ""]])).length === 0],
+    ["stray system and editor files are ignored", roomFileProblems(files([first]), files([first, [".DS_Store", "x"], [".0118_next.sql.swp", "x"], ["0118_next.sql~", "x"], ["0117_first.sql.orig", "x"]])).length === 0],
     ["a first file, step 117", roomFileProblems(files([]), files([first])).length === 0],
     ["a file added after the merged ones", roomFileProblems(files([first]), files([first, second])).length === 0],
     ["a merged file edited", fileFails([first], [[first[0], first[1].replace("(w)", "(q)")]], "changed")],

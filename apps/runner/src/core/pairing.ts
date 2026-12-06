@@ -270,16 +270,23 @@ async function register(deps: PairingDeps, storage: RunnerStorage): Promise<Regi
     // A deployment with managed repositories off doesn't list `get_repo_access` (M7 step 10), and one with Runner's
     // reference reads off doesn't list those (issue 1029): on `invalid_capabilities`, the same list without one set, then
     // the other, then both. Nothing else is ever dropped or added.
+    // Each later list says what it leaves out, and the log names it once Podster takes one (review L4 of PR 1059).
     const without = (drop: readonly string[]) => RUNNER_CAPABILITIES.filter((c) => !drop.includes(c));
-    const lists = [without([]), without(REFERENCE_CAPABILITIES), without(SWITCHED), without([...SWITCHED, ...REFERENCE_CAPABILITIES])];
+    const lists: [string[], string | null][] = [
+      [without([]), null],
+      [without(REFERENCE_CAPABILITIES), "reference_reads_not_offered"],
+      [without(SWITCHED), "managed_repositories_not_offered"],
+      [without([...SWITCHED, ...REFERENCE_CAPABILITIES]), "reference_reads_and_managed_repositories_not_offered"],
+    ];
     let connected;
     for (let i = 0; ; i++) {
       try {
-        connected = await connect(lists[i]);
+        connected = await connect(lists[i][0]);
+        const dropped = lists[i][1];
+        if (dropped !== null) deps.log("pairing.register", "without_switched", { code: dropped });
         break;
       } catch (error) {
         if ((error as { code?: unknown })?.code !== "invalid_capabilities" || stop.signal.aborted || i === lists.length - 1) throw error;
-        deps.log("pairing.register", "without_switched", { code: "invalid_capabilities" });
       }
     }
     if (connected.status !== "active" || !isId(connected.agentId)) return { kind: "ended" };

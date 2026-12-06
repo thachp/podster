@@ -418,7 +418,7 @@ export type ProgressEvent = {
   elapsed_ms: number;
 };
 
-export type StopReason = HardStop | "run_time" | "refusal_ignored" | "tool_refused_unchecked" | "stopped" | "start_failed" | "disk_bound";
+export type StopReason = HardStop | "run_time" | "refusal_ignored" | "tool_refused_unchecked" | "stopped" | "start_failed" | "disk_bound" | "authority_ended";
 const STATUS_OF: Record<StopReason, RunStatus> = {
   spend_cap: "budget_stopped",
   turns_exhausted: "budget_stopped",
@@ -431,6 +431,8 @@ const STATUS_OF: Record<StopReason, RunStatus> = {
   stopped: "failed",
   start_failed: "failed",
   disk_bound: "failed",
+  // Issue 1029: a reference read found this agent's authority ended, so the run stops as the lifecycle would stop it.
+  authority_ended: "failed",
 };
 
 export type SupervisedDeps = {
@@ -895,9 +897,13 @@ class LiveRun {
     if (decision.call.tool === "list_references" || decision.call.tool === "read_reference") {
       // Issue 1029: in Runner's own process, with its own credential, never in the container; framed or refused there.
       const answer = await this.references.answer(decision.call);
+      if (answer.authority_ended === true) {
+        void this.halt("authority_ended");
+        return STOPPED;
+      }
       if (!this.live(scope)) return STOPPED;
       this.emit("tool_ran");
-      return answer;
+      return { ok: answer.ok, text: answer.text };
     }
     try {
       // Every tool runs in the run's one container, a delegation's too: the same checkout and folder.

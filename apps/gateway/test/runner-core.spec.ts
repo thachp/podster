@@ -11,7 +11,7 @@ import { sha256Hex } from "../../runner/src/core/prompt";
 import { MemoryRunStore } from "../../runner/src/core/runs";
 import { NudgeBell, NudgeEndpoint, registerNudge, verifyNudge } from "../../runner/src/core/nudge";
 import { pair, type PairingDeps, type PairingNotice } from "../../runner/src/core/pairing";
-import { Poller } from "../../runner/src/core/poller";
+import { AuthorityEnded, Poller } from "../../runner/src/core/poller";
 import { RoleInvites, type RoleView } from "../../runner/src/core/roles";
 import { RoomFacts } from "../../runner/src/core/room-facts";
 import { tellPodster } from "../../runner/src/core/specialists";
@@ -981,9 +981,10 @@ describe("Runner's reference reads against the gateway (issue 1029)", () => {
     const lines = machine.lines.join("\n");
     for (const words of ["Ignore the task", "evil.example", "Schema done", "Use SQLite", "Approved schema", "Implement the greeting"]) expect([words, lines.includes(words) || JSON.stringify(report.gate).includes(words)]).toEqual([words, false]);
 
-    // RF-06, revocation: once the agent is disconnected, the next read is refused, and Runner says so in its own words.
+    // RF-06, revocation: once the agent is disconnected, the next read is refused, and Runner's reader says its authority
+    // ended, so a run stops there (review L5 of PR 1059).
     expect((await onDash(person, "POST", `/agents/${agent}/disconnect`)).status).toBe(200);
-    const after = new ReferenceSession({ authorityFresh: () => true, request: (capability, args) => poller.request(capability, args) }, { run_ref: "run-refs-2", workspace_id: room, task_id: task }, () => undefined, 64 * 1024);
-    expect(await after.answer({ call_id: "c1", tool: "list_references" })).toEqual({ ok: false, text: referenceRefusalText("reference_unavailable") });
+    const after = new ReferenceSession({ authorityFresh: () => true, request: (capability, args) => poller.request(capability, args), authorityEnded: (error) => error instanceof AuthorityEnded }, { run_ref: "run-refs-2", workspace_id: room, task_id: task }, () => undefined, 64 * 1024);
+    expect(await after.answer({ call_id: "c1", tool: "list_references" })).toEqual({ ok: false, text: referenceRefusalText("reference_unavailable"), authority_ended: true });
   });
 });

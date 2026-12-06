@@ -104,13 +104,26 @@ async function asAgent(g: ReturnType<typeof gateway>, keypair: any, plugin: stri
     expect(res.status).toBe(200);
     return ((await res.json<any>()).capabilities as { name: string }[]).map((c) => c.name);
   };
+  /** Every page of the listing at `limit` a page, by the plugin's cursor. */
+  const page = async (limit: number) => {
+    const pages: string[][] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < 50; i++) {
+      const res = await g.call(`/api/auth/capability/list?limit=${limit}${cursor ? `&cursor=${cursor}` : ""}`, { headers: { authorization: `Bearer ${await token()}` } });
+      const body = await res.json<any>();
+      pages.push((body.capabilities as { name: string }[]).map((c) => c.name));
+      if (!body.has_more) break;
+      cursor = body.next_cursor ?? String(limit * (i + 1));
+    }
+    return pages;
+  };
   const described = async (name: string) => (await g.call(`/api/auth/capability/describe?name=${name}`, { headers: { authorization: `Bearer ${await token()}` } })).status;
   const execute = async (capability: string, args: unknown) => {
     const res = await g.call("/api/auth/capability/execute", { method: "POST", headers: { "content-type": "application/json", origin: BASE, authorization: `Bearer ${await token([capability])}` }, body: JSON.stringify({ capability, arguments: args }) });
     const parsed = await res.json<any>().catch(() => null);
     return { status: res.status, code: parsed?.code ?? parsed?.message, data: parsed?.data };
   };
-  return { listed, described, execute };
+  return { listed, described, execute, page };
 }
 
 /** A room with the agent in it and a task it has accepted, so the reads would answer it. */
@@ -138,9 +151,12 @@ describe("the reference reads' listing", () => {
       const options = { releases: true, appEnv: true, appServices: true, design: true };
       for (const name of NAMES) expect(capabilitiesFor(environment, options).map((c) => c.name)).not.toContain(name);
     }
-    expect(agentAuthCapabilities({ RUNNER_REFERENCES: "true" }).map((c) => c.name).slice(-2)).toEqual(NAMES);
+    // The plugin's list for a request names them only while the switch is on, and only those the caller holds.
+    expect(agentAuthCapabilities({ RUNNER_REFERENCES: "true" }, {}, NAMES).map((c) => c.name).slice(-2)).toEqual(NAMES);
+    expect(agentAuthCapabilities({ RUNNER_REFERENCES: "true" }, {}, ["read_task_reference"]).map((c) => c.name).slice(-1)).toEqual(["read_task_reference"]);
+    expect(agentAuthCapabilities({ RUNNER_REFERENCES: "true" }).map((c) => c.name)).toEqual(capabilitiesFor({}).map((c) => c.name));
     // Only exactly "true" switches it on.
-    for (const value of [undefined, "", "1", "TRUE", "yes", " true"]) for (const name of NAMES) expect(agentAuthCapabilities({ RUNNER_REFERENCES: value }).map((c) => c.name)).not.toContain(name);
+    for (const value of [undefined, "", "1", "TRUE", "yes", " true"]) for (const name of NAMES) expect(agentAuthCapabilities({ RUNNER_REFERENCES: value }, {}, NAMES).map((c) => c.name)).not.toContain(name);
   });
 });
 
@@ -185,9 +201,8 @@ describe("with RUNNER_REFERENCES on", () => {
       expect(listed).toContain(name);
       expect(await as.described(name)).toBe(200);
     }
-    // A query still narrows the listing.
-    expect(await as.listed("_task_reference")).toEqual(["list_task_references", "read_task_reference"]);
-    expect(await as.listed("get_identity")).toEqual(["get_identity"]);
+    // The plugin's own search finds them for it.
+    expect(await as.listed("list_task_references")).toContain("list_task_references");
     const { room, task } = await runningTask(on, person, runner.agent, async (args) => expect((await as.execute("accept_task", args)).status).toBe(200));
     const scope = await as.execute("list_task_references", { workspace_id: room, task_id: task });
     expect(scope.status).toBe(200);
@@ -196,16 +211,22 @@ describe("with RUNNER_REFERENCES on", () => {
     expect([brief.status, brief.data.kind]).toEqual([200, "brief"]);
   });
 
-  it("another Agent Auth client that registers the names, and holds them once claimed, never sees them and can't run them", async () => {
+  it("another Agent Auth client can't register the names, never sees them, and can't run them even holding a grant", async () => {
     const on = gateway(true);
+    const off = gateway(false);
     const person = await signUp(on);
-    const other = await otherClient(on, person, ["get_identity", "get_task", "accept_task", ...NAMES]);
+    // Naming them is refused as it is with the switch off: for this client the plugin doesn't know them.
+    const refused = await otherClient(on, person, ["get_identity", ...NAMES]);
+    expect(refused.res.status).toBe(400);
+    const other = await otherClient(on, person, ["get_identity", "get_task", "accept_task"]);
     expect(other.res.status).toBe(200);
     const claimed = await on.call("/claim", { method: "POST", headers: { "content-type": "application/json", origin: BASE, cookie: person.cookie }, body: JSON.stringify({ agent_id: other.plugin, user_code: other.registered.approval?.user_code, org_id: person.org }) });
     const claimedText = await claimed.text();
     expect(claimed.status, claimedText).toBe(200);
     const agent = JSON.parse(claimedText).agent_id as string;
-    // It holds the grants the plugin gave on its person's approval.
+    // Grants it could only have by some other way: written here, active.
+    const now = new Date().toISOString();
+    for (const name of NAMES) await e.DB.prepare(`INSERT INTO agentCapabilityGrant (id, agentId, capability, createdAt, updatedAt, status) VALUES (?, ?, ?, ?, ?, 'active')`).bind(crypto.randomUUID(), other.plugin, name, now, now).run();
     for (const name of NAMES) expect(await grants(other.plugin)).toContain(name);
     const as = await asAgent(on, other.keypair, other.plugin);
     const listed = await as.listed();
@@ -214,19 +235,28 @@ describe("with RUNNER_REFERENCES on", () => {
       expect(listed).not.toContain(name);
       expect(await as.described(name)).toBe(404);
     }
-    expect(await as.listed("_task_reference")).toEqual([]);
-    // Even running a task of its own in the room, both are refused before they reach the API.
     const { room, task } = await runningTask(on, person, agent, async (args) => expect((await as.execute("accept_task", args)).status).toBe(200));
     for (const name of NAMES) {
       const r = await as.execute(name, { workspace_id: room, task_id: task, ref: "brief" });
-      expect([name, r.status, r.code, r.data]).toEqual([name, 400, "unknown_capability", undefined]);
+      expect([name, r.status, r.data]).toEqual([name, 404, undefined]);
     }
-    expect(await executableFor(on.environment, other.plugin, "read_task_reference", {})).toBeUndefined();
-    // Signed out, nobody is shown them.
-    const anonymous = await on.call("/api/auth/capability/list?limit=500");
-    expect(anonymous.status).toBe(200);
-    const shown = ((await anonymous.json<any>()).capabilities as { name: string }[]).map((c) => c.name);
+    // And were the list ever to name them for it, running one still needs a Runner pairing's host.
+    expect(await executableFor(on.environment, other.plugin, "read_task_reference", {}, NAMES)).toBeUndefined();
+
+    // Review L2 of PR 1059: for this client the switch changes nothing: the plugin's own search, descriptions and pages.
+    const asOff = await asAgent(off, other.keypair, other.plugin);
+    for (const query of ["", "task", "references", "read task", "list_task_references", "/task_ref/", "get_*", "decision"]) expect([query, await as.listed(query)]).toEqual([query, await asOff.listed(query)]);
+    for (const name of ["get_task", "get_decision", ...NAMES]) expect([name, await as.described(name)]).toEqual([name, await asOff.described(name)]);
+    expect(await as.page(10)).toEqual(await asOff.page(10));
+    // Signed out, the same.
+    const anonymous = async (g: ReturnType<typeof gateway>) => {
+      const res = await g.call("/api/auth/capability/list?limit=500");
+      expect(res.status).toBe(200);
+      return ((await res.json<any>()).capabilities as { name: string }[]).map((c) => c.name);
+    };
+    const shown = await anonymous(on);
     expect(shown).toContain("get_task");
     for (const name of NAMES) expect(shown).not.toContain(name);
+    expect(shown).toEqual(await anonymous(off));
   });
 });

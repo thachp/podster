@@ -2,8 +2,11 @@
 // waiting while unclaimed, and a retired key after any pairing that's canceled or refused.
 import { describe, expect, it } from "vitest";
 import { RUNNER_CAPABILITIES } from "../src/core/capabilities.js";
+import { explain, explained } from "../src/core/explain.js";
 
 const REFS: readonly string[] = ["list_task_references", "read_task_reference"];
+/** What the fallback logged it left out, by code. */
+const fallbacks = (logged: string[]) => logged.map((l) => JSON.parse(l)).filter((l) => l.outcome === "without_switched").map((l) => l.code);
 import { pair, type PairingDeps, type PairingNotice } from "../src/core/pairing.js";
 import { MemoryStateStore } from "../src/core/state.js";
 import { MemorySecretStore } from "../src/core/storage.js";
@@ -39,28 +42,36 @@ function setup(consent = true) {
 
 describe("pairing from the machine", () => {
   it("registers without `get_repo_access` only where the deployment doesn't list it, and drops nothing else (M7 step 10)", async () => {
-    const { gateway, deps } = setup();
+    const { gateway, deps, logged } = setup();
     gateway.listed = (c) => c !== "get_repo_access";
     expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
     // The full list, then without the reference reads (still naming `get_repo_access`), then without `get_repo_access`.
     expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES], RUNNER_CAPABILITIES.filter((c) => !REFS.includes(c))]);
     expect(gateway.registrations).toEqual([{ capabilities: RUNNER_CAPABILITIES.filter((c) => c !== "get_repo_access"), name: "Podster Runner" }]);
+    expect(fallbacks(logged)).toEqual(["managed_repositories_not_offered"]);
+    expect(explain("managed_repositories_not_offered").known).toBe(true);
   });
 
   it("registers without the reference reads only where the deployment doesn't list them (issue 1029), and drops nothing else", async () => {
-    const { gateway, deps } = setup();
+    const { gateway, deps, logged } = setup();
     gateway.listed = (c) => !REFS.includes(c);
     expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
     expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES]]);
     expect(gateway.registrations).toEqual([{ capabilities: RUNNER_CAPABILITIES.filter((c) => !REFS.includes(c)), name: "Podster Runner" }]);
+    // The log, and the terminal's explanation, name what was left out (review L4 of PR 1059).
+    expect(fallbacks(logged)).toEqual(["reference_reads_not_offered"]);
+    expect(explain("reference_reads_not_offered").what).toMatch(/reference reads/);
+    expect(explained("without_switched", undefined)).toBe(true);
   });
 
   it("registers without both where the deployment lists neither, and gives up after that", async () => {
-    const { gateway, deps } = setup();
+    const { gateway, deps, logged } = setup();
     gateway.listed = (c) => c !== "get_repo_access" && !REFS.includes(c);
     expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
     expect(gateway.refusedRegistrations).toHaveLength(3);
     expect(gateway.registrations).toEqual([{ capabilities: RUNNER_CAPABILITIES.filter((c) => c !== "get_repo_access" && !REFS.includes(c)), name: "Podster Runner" }]);
+    expect(fallbacks(logged)).toEqual(["reference_reads_and_managed_repositories_not_offered"]);
+    expect(explain("reference_reads_and_managed_repositories_not_offered").known).toBe(true);
   });
 
   it("asks consent, shows the whole thumbprint, redeems with a fresh proof, registers one agent within the allowlist, and waits for confirmation", async () => {

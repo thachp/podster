@@ -18,8 +18,7 @@ import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from ".
 import { handleUpload } from "./uploads";
 import { handleGithubWebhook } from "./github-webhook";
 import { handleStripeWebhook } from "./stripe-webhook";
-import { referencesSwitchedOn } from "./capabilities/references";
-import { agentAuthCapabilities, executableFor, handlePairing, handlePairingRedeem, onPairingHost, runnerReferencesOnly, sweepPairings } from "./pairing";
+import { agentAuthCapabilities, executableFor, handlePairing, handlePairingRedeem, onPairingHost, referencesHeldBy, sweepPairings } from "./pairing";
 import { handleUpstreamApi, handleUpstreamCallback, UPSTREAM_CALLBACK_PATH } from "./upstream";
 import { aliasA2aPath, answerA2a, checkA2aRequest, handleA2aCard, isA2aPath, isCardPath } from "./a2a";
 import type { ApiReads } from "./a2a/reads";
@@ -407,7 +406,7 @@ export async function spendHostToken(env: Pick<Env, "API" | "ASSERTION_SIGNING_J
  * (decision 277), and `design` whether it answers Design's routes: it lists the Demo tools (issue 979). Every other
  * instance lists no release or Design capability.
  */
-export function createAuth(env: Env, { testPeople = false, releases = false, appEnv = false, appServices = false, design = false } = {}) {
+export function createAuth(env: Env, { testPeople = false, releases = false, appEnv = false, appServices = false, design = false, references = [] as readonly string[] } = {}) {
   // Better Auth falls back to a public default outside production, and Workers don't set NODE_ENV.
   if (!env.AUTH_SECRET) throw new Error("AUTH_SECRET is not set");
   const social: Record<string, { clientId: string; clientSecret: string }> = {};
@@ -471,13 +470,12 @@ export function createAuth(env: Env, { testPeople = false, releases = false, app
         absoluteLifetime: 0,
         // Claiming is an explicit action on a signed-in session, so an older session is fine.
         freshSessionWindow: 0,
-        // Runner's reference reads are in the plugin's list only while RUNNER_REFERENCES is on, and listed and run only for a
-        // Runner pairing that holds them (issue 1029; pairing.ts).
-        capabilities: agentAuthCapabilities(env, { releases, appEnv, appServices, design }).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
-        // Only while the switch is on: the plugin skips its own query search when this hook is set (see runnerReferencesOnly).
-        ...(referencesSwitchedOn(env) ? { resolveCapabilities: (context) => runnerReferencesOnly(env, context) } : {}),
+        // Runner's reference reads are in this request's list only while RUNNER_REFERENCES is on and its caller is a Runner
+        // pairing that holds them (issue 1029; pairing.ts's referencesHeldBy). Anyone else gets the list as it is with the
+        // switch off.
+        capabilities: agentAuthCapabilities(env, { releases, appEnv, appServices, design }, references).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
         onExecute: async ({ ctx, capability, arguments: args, agentSession }) => {
-          const definition = await executableFor(env, agentSession.agent.id, capability, { releases, appEnv, appServices, design });
+          const definition = await executableFor(env, agentSession.agent.id, capability, { releases, appEnv, appServices, design }, references);
           if (!definition) throw new APIError("BAD_REQUEST", { message: "unknown_capability" });
           // A download reaches here only once the plugin has checked the agent's get_asset_link grant, as for any call of it.
           const download = ctx.request ? DOWNLOADS.get(ctx.request) : undefined;
@@ -1452,6 +1450,8 @@ const appHandler = {
       if (publicEnv.APP_URL && !onApplicationHost && STARTS_SESSION.test(route)) return denied("not_found", 404);
       // The agent's own routes list and run capabilities, so only they ask the API whether it answers the release routes.
       const listing: ListingOptions = /^\/(agent|capability)\//.test(route) ? await routeListing(publicEnv.API) : {};
+      // Issue 1029: the reference reads a Runner pairing calling here holds, for this request's list; none for anyone else.
+      const references = /^\/(agent|capability)\//.test(route) ? await referencesHeldBy(env, request) : [];
       if (route === "/agent/register" && request.method === "POST") {
         // Read once and passed on, so what we checked is what the plugin parses.
         const text = await request.text();
@@ -1462,9 +1462,9 @@ const appHandler = {
         if (!spend) return denied("invalid_jwt", 401);
         const replayed = await spendHostToken(env, spend);
         if (replayed) return replayed;
-        return createAuth(env, listing).handler(new Request(request, { body: text }));
+        return createAuth(env, { ...listing, references }).handler(new Request(request, { body: text }));
       }
-      return createAuth(env, listing).handler(request);
+      return createAuth(env, { ...listing, references }).handler(request);
     }
 
     const auth = createAuth(env);

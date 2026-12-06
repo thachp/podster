@@ -6,7 +6,7 @@ import { TASK, UNTRUSTED, type Capability } from "./base";
  * capability is, and the API built both in rollout step 4. `capabilitiesFor` leaves these names out of every listing, so
  * MCP, A2A and every Agent Auth client that isn't a Runner pairing never sees or calls them. Runner's step (5) lists them
  * only to a Runner pairing that holds them, and only while this Worker's `RUNNER_REFERENCES` is exactly "true"
- * ({@link referencesSwitchedOn}; `pairing.ts`'s `agentAuthCapabilities`, `runnerReferencesOnly` and `executableFor`).
+ * ({@link referencesSwitchedOn}; `pairing.ts`'s `agentAuthCapabilities`, `referencesHeldBy` and `executableFor`).
  * It's unset everywhere until the security review of steps 4 and 5 (step 6). Listing authorizes nothing either way: the
  * room decides every call.
  */

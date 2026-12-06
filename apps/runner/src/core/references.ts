@@ -18,6 +18,7 @@
  *
  * Pure but for the reader it's handed: no clock, no file, no network of its own.
  */
+import { meaningOf } from "./errors.js";
 import type { Logger } from "./runtime.js";
 
 /** The tools a run sees. */
@@ -93,6 +94,11 @@ export interface ReferenceReader {
   /** `Poller.authorityFresh()`: a call is refused while Runner's view of its authority isn't current. */
   authorityFresh(): boolean;
   request(capability: ReferenceCapability, args: Record<string, unknown>): Promise<unknown>;
+  /**
+   * Whether a call's error says this agent's authority ended (the poller's `AuthorityEnded`). The run then stops, as the
+   * lifecycle stops one when it finds the same at a check-in.
+   */
+  authorityEnded?(error: unknown): boolean;
 }
 
 /** One entry of a run's call record: IDs, versions, codes and counts only. */
@@ -156,6 +162,8 @@ function readFacts(answer: Obj): Pick<ReferenceRecordEntry, "kind" | "target" | 
 
 /** A gateway refusal's code, as one of Runner's; anything else is `reference_unavailable`. */
 function codeOfFailure(error: unknown): ReferenceCode {
+  // A 429, whatever its body called it (the plugin's limiter names it in `error`, not `code`).
+  if (meaningOf(error) === "rate_limited") return "rate_limited";
   const code = isObj(error) && typeof error.code === "string" ? error.code : null;
   if (code === "task_not_found" || code === "workspace_not_found" || code === "not_allowed") return "task_not_running";
   return isCode(code) && code !== "references_limit" ? code : "reference_unavailable";
@@ -184,7 +192,7 @@ export class ReferenceSession {
   }
 
   /** The call's answer for the model, framed or refused. The record and the log line are written first. */
-  async answer(call: ReferenceCall): Promise<{ ok: boolean; text: string }> {
+  async answer(call: ReferenceCall): Promise<{ ok: boolean; text: string; authority_ended?: true }> {
     const empty = { kind: null, target: null, version: null, sha256: null, entries: null };
     const refuse = (code: ReferenceCode) => this.done({ tool: call.tool, outcome: code, ...empty, bytes: 0 }, { ok: false, text: referenceRefusalText(code) });
     if (this.calls >= MAX_REFERENCE_CALLS || this.given >= MAX_REFERENCE_BYTES) return refuse("references_limit");
@@ -196,6 +204,7 @@ export class ReferenceSession {
     try {
       answer = call.tool === "list_references" ? await this.reader.request("list_task_references", ids) : await this.reader.request("read_task_reference", { ...ids, ref: call.ref, ...(call.page === null ? {} : { page: call.page }) });
     } catch (error) {
+      if (this.reader.authorityEnded?.(error) === true) return { ...refuse("reference_unavailable"), authority_ended: true as const };
       return refuse(codeOfFailure(error));
     }
     if (!isObj(answer)) return refuse("reference_unavailable");

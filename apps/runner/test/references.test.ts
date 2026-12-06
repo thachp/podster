@@ -23,6 +23,7 @@ import { logLine, systemClock, type LogFields } from "../src/core/runtime.js";
 import { autoFacts, specialistFacts } from "../src/core/specialists.js";
 import { decideToolCall, type AllowedCall } from "../src/core/tool-policy.js";
 import { explain } from "../src/core/explain.js";
+import { GatewayError } from "../src/core/errors.js";
 
 const enc = new TextEncoder();
 const ROOM = "ws_room_one";
@@ -184,6 +185,25 @@ describe("framing, caps and the record (decisions 6, 8 and 9)", () => {
     }
     // Every code has its explanation for the owner's terminal.
     for (const code of [...REFERENCE_CODES, "pair_again_for_references"]) if (code !== "rate_limited" && code !== "invalid_argument") expect([code, explain(code).known]).toEqual([code, true]);
+  });
+
+  it("answers a 429 as rate_limited whatever its body named, in Runner's words (review L5 of PR 1059)", async () => {
+    for (const code of ["rate_limited", "unknown", "too_many_requests"]) {
+      const r = fakeReader({ answer: () => { throw new GatewayError(429, code, 30); } });
+      expect([code, await session(r.reader).s.answer(read("brief"))]).toEqual([code, { ok: false, text: referenceRefusalText("rate_limited") }]);
+    }
+    expect(explain("authority_ended").known).toBe(true);
+  });
+
+  it("says when this agent's authority ended, so the run stops (review L5 of PR 1059)", async () => {
+    class Ended extends Error {}
+    const r = fakeReader({ answer: () => { throw new Ended(); } });
+    const ended = { ...r.reader, authorityEnded: (e: unknown) => e instanceof Ended };
+    const { s } = session(ended);
+    expect(await s.answer(list)).toEqual({ ok: false, text: referenceRefusalText("reference_unavailable"), authority_ended: true });
+    expect(s.record.map((x) => x.outcome)).toEqual(["reference_unavailable"]);
+    // Without the reader's say, an error is only a refusal.
+    expect(await session(r.reader).s.answer(list)).toEqual({ ok: false, text: referenceRefusalText("reference_unavailable") });
   });
 
   it("calls nothing while Runner's authority isn't fresh, or with no reader", async () => {
@@ -407,6 +427,23 @@ describe("the tools through the run interface", () => {
     expect(report).toMatchObject({ status: "succeeded", result: RESULT });
     // And none of its words reached a log line.
     for (const marker of MARKERS) expect([marker, w.logged.join("\n").includes(marker)]).toEqual([marker, false]);
+  });
+
+  it("stops the run when a reference read finds this agent's authority ended, and answers nothing after (review L5 of PR 1059)", async () => {
+    class Ended extends Error {}
+    let calls = 0;
+    const reader: ReferenceReader = { authorityFresh: () => true, request: async () => { calls++; throw new Ended(); }, authorityEnded: (e) => e instanceof Ended };
+    const outputs: { ok: boolean; text: string }[] = [];
+    const w = wired(async (s) => {
+      outputs.push(await use(s, "c1", "list_references", {}));
+      outputs.push(await use(s, "c2", "read", { path: "a.ts" }));
+      return RESULT;
+    }, ON, reader);
+    const report = await (await w.start()).done;
+    expect(report).toMatchObject({ status: "failed", stop_reason: "authority_ended" });
+    expect(outputs).toEqual([{ ok: false, text: "Runner stopped this run." }, { ok: false, text: "refused:run_stopped" }]);
+    expect(calls).toBe(1);
+    expect(w.sandbox.execs).toEqual([]);
   });
 
   it("gives a specialist the tools under its run's facts and an Auto lead none, counting a specialist's calls in the run's caps", async () => {

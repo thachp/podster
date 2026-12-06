@@ -9,8 +9,11 @@ use worker::{SqlStorage, SqlStorageValue as V, State};
 
 type R<T> = std::result::Result<T, ApiError>;
 
+/// Steps 1 to 116, frozen: a new step is a file in `src/migrations/room/` (apps/api/build.rs), never an entry here.
+/// `.github/scripts/check-migrations.mjs` refuses any change to this list.
+///
 /// Every step from 48 on must run safely a second time, as tests rewind and re-run steps; apps/api/test/migration-rerun.spec.ts enforces it.
-const MIGRATIONS: &[&str] = &["
+const LEGACY_MIGRATIONS: &[&str] = &["
 CREATE TABLE workspace (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_org_id TEXT NOT NULL, owner_person_id TEXT NOT NULL,
   policy_version INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE member (principal_id TEXT PRIMARY KEY, kind TEXT NOT NULL, org_id TEXT NOT NULL, role TEXT NOT NULL,
@@ -2030,6 +2033,25 @@ CREATE TABLE IF NOT EXISTS demo_suspension (label TEXT PRIMARY KEY CHECK (length
   reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 32)) WITHOUT ROWID;
 "];
 
+// The legacy list never grows or shrinks: build.rs numbers the first file step 117.
+const _: () = assert!(LEGACY_MIGRATIONS.len() == 116);
+
+// `FILE_MIGRATIONS`: steps 117 on, one file each, sorted by number, with no gap or duplicate (apps/api/build.rs).
+include!(concat!(env!("OUT_DIR"), "/room_migrations.rs"));
+
+/// How many steps a fully migrated room has run, which is its `schema_version`.
+fn migration_count() -> usize {
+    LEGACY_MIGRATIONS.len() + FILE_MIGRATIONS.len()
+}
+
+/// Every step's SQL, in order: the legacy steps, then the files.
+fn migrations() -> impl Iterator<Item = &'static str> {
+    LEGACY_MIGRATIONS
+        .iter()
+        .copied()
+        .chain(FILE_MIGRATIONS.iter().map(|(_, _, sql)| *sql))
+}
+
 /// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,
 /// decision 285, `workspace::no_code_switch`), and never deleted.
 ///
@@ -2095,7 +2117,7 @@ pub fn is_initialized(sql: &SqlStorage) -> R<bool> {
 /// Whether migrations are pending. This only reads, so queries stay read-only.
 pub fn needs_migration(sql: &SqlStorage) -> R<bool> {
     let found = rows(sql, "SELECT version FROM schema_version", vec![])?;
-    Ok(found.first().map_or(0, |r| int(&r["version"])) < MIGRATIONS.len() as i64)
+    Ok(found.first().map_or(0, |r| int(&r["version"])) < migration_count() as i64)
 }
 
 /// Applies pending migrations. Callers run this inside a transaction, so a failed migration leaves nothing behind.
@@ -2124,7 +2146,7 @@ pub fn migrate(sql: &SqlStorage) -> R<()> {
     // reference is checked at its end, and the setting is turned off on every path out of it, a failed step's included;
     // a reference left unsatisfied fails the migration, which then leaves nothing behind.
     let applied = (|| -> R<()> {
-        for migration in MIGRATIONS.iter().skip(current) {
+        for migration in migrations().skip(current) {
             exec(sql, migration, vec![])?;
         }
         crate::task_keys::settle_after_migration(sql)?;
@@ -2166,7 +2188,7 @@ pub fn migrate(sql: &SqlStorage) -> R<()> {
     exec(
         sql,
         "UPDATE schema_version SET version = ?",
-        vec![(MIGRATIONS.len() as i64).into()],
+        vec![(migration_count() as i64).into()],
     )
 }
 

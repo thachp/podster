@@ -491,3 +491,59 @@ describe("the security review of PR 1025", () => {
     expect(withdrawn.status, withdrawn.text).toBe(200);
   });
 });
+
+describe("the staging check of the work log (PR 1036)", () => {
+  /** A room whose task's reviewer is the other agent, a member, as staging's R was. */
+  async function agentReviewed() {
+    const r = await room();
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET reviewer_id = ? WHERE id = ?", OTHER_AGENT.id, r.task));
+    return r;
+  }
+  const inbox = async (who: Who) => {
+    const read = await api(who, "GET", "/v1/inbox?after=0&limit=50");
+    expect(read.status, read.text).toBe(200);
+    return read.body;
+  };
+  const types = (page: any, room: string) => (page.events as any[]).filter((e) => e.workspace_id === room).map((e) => e.type).filter((t: string) => t.includes("work_log"));
+
+  it("sends shared, withdrawn and removed to the reviewer's inbox, as the contract says", async () => {
+    const r = await agentReviewed();
+    expect((await attach(r)).status).toBe(200);
+    expect((await move(r, r.controller, "share", 1)).status).toBe(200);
+    expect((await move(r, r.controller, "withdraw", 2)).status).toBe(200);
+    const s = await agentReviewed();
+    expect((await attach(s)).status).toBe(200);
+    expect((await move(s, s.controller, "share", 1)).status).toBe(200);
+    expect((await move(s, s.owner, "remove", 2)).status).toBe(200);
+    for (const x of [r, s]) {
+      await alarmPass(stub(x.id));
+      await alarmPass(stub(x.id));
+    }
+    // The staging check saw only `shared` in its reviewer's inbox; the room records and delivers all three to the reviewer,
+    // as `withdrawWorkLog` and `removeWorkLog` say, once its outbox is drained. The check read before delivery had run.
+    const page = await inbox(OTHER_AGENT);
+    expect(types(page, r.id)).toEqual(["submission.work_log_shared", "submission.work_log_withdrawn"]);
+    expect(types(page, s.id)).toEqual(["submission.work_log_shared", "submission.work_log_removed"]);
+    // Never a draft's events, and never anything but IDs.
+    expect(JSON.stringify(page)).not.toContain("local storage");
+  });
+
+  it("hides a draft's events from the owner's room event history, which shows the shared log's", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    expect((await move(r, r.controller, "omit", 1)).status).toBe(200);
+    const s = await room();
+    expect((await attach(s)).status).toBe(200);
+    expect((await move(s, s.controller, "share", 1)).status).toBe(200);
+    const events = async (x: Room, who: Who) => {
+      const read = await api(who, "GET", `/v1/workspaces/${x.id}/events?after=0`);
+      expect(read.status, read.text).toBe(200);
+      return (read.body.events as any[]).map((e) => e.type).filter((t: string) => t.includes("work_log"));
+    };
+    expect(await events(r, r.owner)).toEqual([]);
+    expect(await events(s, s.owner)).toEqual(["submission.work_log_shared"]);
+    // A human admin reads the same history, and sees no draft either.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE member SET role = 'admin' WHERE principal_id = ?", r.member.id));
+    expect(await events(r, r.member)).toEqual([]);
+  });
+});

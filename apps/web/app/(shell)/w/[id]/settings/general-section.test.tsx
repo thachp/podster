@@ -5,7 +5,7 @@ import { routerCalls, setUrl } from "@/test/next-navigation";
 import { boundaryProblems, clientComponents } from "@/test/client-boundary";
 
 const OFF = { ok: false, status: 404, code: "not_found" };
-const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: null as unknown, release: null as unknown, visibility: null as unknown, ideas: null as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: null as unknown, release: null as unknown, visibility: null as unknown, ideas: null as unknown, testing: null as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -15,6 +15,7 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/v1/workspaces/ws_1/release-config") return state.release;
     if (path === "/api/v1/workspaces/ws_1/visibility") return state.visibility;
     if (path === "/api/v1/workspaces/ws_1/ideas/settings" && state.ideas) return state.ideas;
+    if (path === "/api/v1/workspaces/ws_1/testing/settings" && state.testing) return state.testing;
     if (path === "/api/orgs/org_a/members") return { ok: true, data: { members: [{ person_id: "per_admin", name: "Ada" }] } };
     return { ok: false, status: 404, code: "not_found" };
   },
@@ -41,6 +42,7 @@ beforeEach(() => {
   state.release = releaseOn;
   state.visibility = { ok: true, data: fullVisibility() };
   state.ideas = null;
+  state.testing = null;
 });
 
 const preview = { archived: false, context: null, goal: "Ship it", name: "Launch room", openings: [], participant_count: 1, person_review: true, topic: null, workflow: "general" };
@@ -75,7 +77,7 @@ describe("Settings' sections", () => {
 describe("General, for the owner", () => {
   it("shows the workroom at a glance from the reads it already had", async () => {
     await show();
-    expect(state.asked.toSorted()).toEqual(["/api/orgs/org_a/members", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"]);
+    expect(state.asked.toSorted()).toEqual(["/api/orgs/org_a/members", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"]);
     expect(row("Who can see it")).toHaveTextContent("Private");
     expect(row("Code")).toHaveTextContent("podsterdev/launch-room");
     expect(row("Goes live at")).toHaveTextContent("launch-room.podster.site");
@@ -199,7 +201,7 @@ describe("General, for someone who doesn't manage the room", () => {
 
   it("shows a member the values their reads answer, read-only, and spends no release read", async () => {
     await show();
-    expect(state.asked.toSorted()).toEqual(["/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"]);
+    expect(state.asked.toSorted()).toEqual(["/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"]);
     expect(row("Name")).toHaveTextContent("Launch room");
     expect(row("Who can see it")).toHaveTextContent("Public");
     expect(within(row("Who can see it")).queryByRole("link")).toBeNull();
@@ -602,5 +604,33 @@ describe("General's Ideas rows (issue 919)", () => {
     document.body.innerHTML = "";
     await show();
     expect(row("Ideas")).toHaveTextContent("Couldn't refresh.");
+  });
+});
+
+describe("General's Testing row (issue 976)", () => {
+  const testing = (enabled: boolean, change = true) => ({ ok: true, data: { enabled, can: { change }, ...(change ? { policy_version: 3 } : {}) } });
+
+  it("gives the owner the Testing switch, off by default, between Decisions and Ship", async () => {
+    state.testing = testing(false);
+    await show();
+    const testingRow = row("Testing");
+    expect(within(testingRow).getByRole("switch", { name: "Testing" })).toHaveAttribute("aria-checked", "false");
+    expect(testingRow).toHaveTextContent("Off until you need it. Turning it off keeps every report.");
+    expect(testingRow).toHaveTextContent("The owner and human admins can change this.");
+    const labels = [...document.querySelectorAll('[data-slot="compact-row"] h2')].map((heading) => heading.textContent);
+    expect(labels.indexOf("Testing")).toBe(labels.indexOf("Decisions") + 1);
+    expect(labels.indexOf("Ship")).toBe(labels.indexOf("Testing") + 1);
+  });
+
+  it("shows anyone else whether it's on, with no switch, and leaves the row out where the read is refused", async () => {
+    state.testing = testing(true, false);
+    const { unmount } = await show();
+    expect(within(row("Testing")).queryByRole("switch")).toBeNull();
+    expect(row("Testing")).toHaveTextContent("On");
+    expect(row("Testing")).toHaveTextContent("A report never approves, merges or releases anything.");
+    unmount();
+    state.testing = null;
+    await show();
+    expect(screen.queryByRole("region", { name: "Testing" })).toBeNull();
   });
 });

@@ -281,6 +281,22 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 .md a { color: var(--build); }
 .msgbody { margin-top: 2px; }
 .msgbody .md p:last-child, .msgbody .md ul:last-child { margin-bottom: 0; }
+/* Mermaid diagram panel (issue 1027): kind, Diagram | Source, Copy source; the image keeps its natural size and scrolls inside the panel. */
+.mm { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); min-width: 0; max-width: 100%; }
+.mm-hd { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); }
+.mm-hd b { flex: 1; min-width: 150px; font-weight: 600; font-size: 13px; }
+.mm-hd .btn { height: 28px; font-size: 12.5px; }
+.mm-note { margin: 0; padding: 8px 12px; font-size: 13px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.mm-note.faint { color: var(--faint); }
+.mm-desc { margin: 0; padding: 0 12px 10px; font-size: 13px; color: var(--muted); }
+.mm-scroll { max-width: 100%; overflow-x: auto; padding: 12px; }
+.mm-scroll img { display: block; max-width: none; height: auto; }
+.md .mm pre { margin: 0; border-radius: 0 0 9px 9px; max-height: 360px; overflow: auto; }
+.mm-d { display: none !important; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .mm-l { display: none !important; } :root:not([data-theme="light"]) .mm-d { display: block !important; } }
+:root[data-theme="dark"] .mm-l { display: none !important; } :root[data-theme="dark"] .mm-d { display: block !important; }
+.m .mm-hd .btn, .m .mm-hd .seg button { min-height: 44px; }
+@media (max-width: 640px) { .mm-hd .btn, .mm-hd .seg button { min-height: 44px; } }
 .review.codewide { grid-template-columns: minmax(0, 2.3fr) minmax(300px, 1fr); }
 .review.float { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .review.float > .frame { grid-area: 1 / 1; }
@@ -717,7 +733,8 @@ form[data-form="newtask"] > * { flex-shrink: 0; }
 .m .app { flex-direction: column; min-height: 100%; }
 .m .side { position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; top: auto; width: auto; height: auto; flex-direction: row; justify-content: space-around; align-items: stretch; gap: 0; padding-block: 6px max(8px, env(safe-area-inset-bottom, 0px)); padding-left: max(8px, env(safe-area-inset-left, 0px)); padding-right: max(8px, env(safe-area-inset-right, 0px)); border-right: 0; border-top: 1px solid var(--line); background: var(--surface); }
 .m .side > :not(.nav) { display: none; }
-.m .nav { flex: 1; flex-direction: column; gap: 3px; padding: 6px 2px; font-size: 11px; font-weight: 500; justify-content: center; position: relative; text-align: center; }
+.m .side { overflow-x: auto; overscroll-behavior-x: contain; justify-content: flex-start; scrollbar-width: none; }
+.m .nav { flex: 1 0 auto; min-width: 52px; flex-direction: column; gap: 3px; padding: 6px 2px; font-size: 11px; font-weight: 500; justify-content: center; position: relative; text-align: center; }
 .m .nav[aria-current="page"] { background: transparent; color: var(--text); }
 .m .nav svg { width: 20px; height: 20px; }
 .m .nav .n { position: absolute; top: 2px; left: calc(50% + 6px); margin: 0; min-width: 18px; height: 18px; font-size: 10.5px; }
@@ -886,6 +903,12 @@ const S = {
     featureFail: false,
     ideaRace: false,
     limit: false,
+    mmClick: false,
+    mmDirective: false,
+    mmLarge: false,
+    mmPaused: false,
+    mmSyntax: false,
+    mmUnsupported: false,
     nodocker: false,
     offline: false,
     ownerOnly: false,
@@ -1082,14 +1105,14 @@ function mdInline(s, inert) {
   s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   return s.replace(/\u0000(\d+)\u0000/g, (m, i) => '<code>' + codes[Number(i)] + '</code>');
 }
-function md(src, inert) {
+function md(src, inert, diagrams) {
   const L = esc(src || '').split('\n'); let out = ''; let i = 0;
   const isUl = (x) => /^\s*[-*+]\s+/.test(x); const isOl = (x) => /^\s*\d+[.)]\s+/.test(x);
   const isTable = (k) => /^\|.*\|\s*$/.test(L[k] || '') && /^\|?\s*:?-{3,}/.test(L[k + 1] || '');
   const cells = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
   while (i < L.length) {
     const l = L[i]; let m;
-    if (/^```/.test(l)) { const b = []; i++; while (i < L.length && !/^```/.test(L[i])) b.push(L[i++]); i++; out += '<pre><code>' + b.join('\n') + '</code></pre>'; continue; }
+    if (/^```/.test(l)) { const lang = l.slice(3).trim(); const b = []; i++; while (i < L.length && !/^```/.test(L[i])) b.push(L[i++]); i++; out += diagrams && lang === 'mermaid' ? mmPanel(b) : '<pre><code>' + b.join('\n') + '</code></pre>'; continue; }
     if (!l.trim()) { i++; continue; }
     if ((m = l.match(/^(#{1,4})\s+(.*)/))) { out += '<p class="mdh mdh' + m[1].length + '">' + mdInline(m[2], inert) + '</p>'; i++; continue; }
     if (/^(-{3,}|\*{3,})\s*$/.test(l)) { out += '<hr>'; i++; continue; }
@@ -1117,7 +1140,7 @@ function inl(w, f, display, o) {
     if (o.single) return '<form class="inl-ed" data-form="inl-save"><input class="in" id="inl-in" data-input="inl" value="' + esc(v) + '" style="font-size:' + (o.size || '20px') + ';font-weight:600;height:auto;padding:8px 10px" aria-label="' + o.label + '">' + bar('Enter to save \u00b7 Esc to cancel') + '</form>';
     return '<form class="inl-ed" data-form="inl-save">' +
       '<div class="seg" role="group" aria-label="Write or preview" style="align-self:flex-start"><button type="button" data-act="inl-mode" data-v="write" aria-pressed="' + (S.inl.mode === 'write') + '">Write</button><button type="button" data-act="inl-mode" data-v="preview" aria-pressed="' + (S.inl.mode === 'preview') + '">Preview</button></div>' +
-      (S.inl.mode === 'preview' ? '<div class="inl-prev">' + (o.lines ? linesView(v) : (v.trim() ? md(v) : '<span class="faint">Nothing to preview.</span>')) + '</div>'
+      (S.inl.mode === 'preview' ? '<div class="inl-prev">' + (o.lines ? linesView(v) : (v.trim() ? md(v, false, true) : '<span class="faint">Nothing to preview.</span>')) + '</div>'
         : '<textarea class="in mdta" id="inl-in" data-input="inl" rows="' + (o.rows || 5) + '" aria-label="' + o.label + '">' + esc(v) + '</textarea>') +
       bar((o.lines ? 'One per line. **Bold**, `code` and links work.' : 'Markdown: **bold**, _italic_, - lists, - [ ] tasks, `code`, [links](https://\u2026), tables') + ' \u00b7 \u2318\u21b5 to save \u00b7 Esc to cancel') + '</form>';
   }
@@ -1205,7 +1228,7 @@ function taskPage(sheet) {
       ? '<div style="display:flex;flex-direction:column;gap:10px"><div style="display:flex;align-items:center;gap:8px"><span class="mono faint">#' + t.id + '</span><span style="flex:1"></span>' + (() => { const q = needQueue(); if (!q.length || (q.length === 1 && q[0] === t.id)) return ''; const i = q.indexOf(t.id); return '<button class="btn ghost nextneed" data-act="next-need" title="Next that needs you (J)"><span class="dot" style="background:var(--need)"></span>' + (i >= 0 ? (i + 1) + ' of ' + q.length + ' \u00b7 ' : q.length + ' need you \u00b7 ') + 'Next \u203a</button>'; })() + '<button class="x" data-act="expand" aria-label="Open as a page" title="Open as a page"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg></button><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div>' + inl('task', 'title', '<h1 style="font-size:24px">' + esc(t.title) + '</h1>', { single: true, size: '22px', label: 'title', locked: tlock }) + '</div>'
       : '<div style="display:flex;flex-direction:column;gap:8px"><p class="faint" style="margin:0"><a href="#board" style="text-decoration:none">Board</a> / #' + t.id + '</p>' + inl('task', 'title', '<h1 style="font-size:28px">' + esc(t.title) + '</h1>', { single: true, size: '26px', label: 'title', locked: tlock }) + '</div>') +
     callout +
-    '<section><h2 class="sec" style="display:flex;align-items:center;gap:10px">What you asked for' + (tlock && t.stage !== 'done' ? '<span class="lockhint" style="margin-left:auto">Locked once work starts \u00b7 <a href="#t-talk" data-act="focus-draft">write a message</a> to change it</span>' : (!tlock ? '<span class="lockhint" style="margin-left:auto">Click to edit</span>' : '')) + '</h2>' + inl('task', 'ask', '<div style="font-size:15px;line-height:1.6">' + md(t.ask) + '</div>', { label: 'what you asked for', rows: 6, locked: tlock }) + '</section>' +
+    '<section><h2 class="sec" style="display:flex;align-items:center;gap:10px">What you asked for' + (tlock && t.stage !== 'done' ? '<span class="lockhint" style="margin-left:auto">Locked once work starts \u00b7 <a href="#t-talk" data-act="focus-draft">write a message</a> to change it</span>' : (!tlock ? '<span class="lockhint" style="margin-left:auto">Click to edit</span>' : '')) + '</h2>' + inl('task', 'ask', '<div style="font-size:15px;line-height:1.6">' + md(t.ask, false, true) + '</div>', { label: 'what you asked for', rows: 6, locked: tlock }) + '</section>' +
     dlvSection(t) +
     '<section><h2 class="sec">Done when <span class="faint" style="font-weight:400">' + t.done.filter((d, i) => doneTick(i)).length + ' of ' + t.done.length + (t.stage === 'review' ? ', the agent says' : '') + '</span></h2>' + inl('task', 'done', '<div class="checklist">' + t.done.map((d, i) => '<div class="ci"><span class="cb' + (doneTick(i) ? ' on' : '') + '">' + (doneTick(i) ? I.check : '') + '</span><span>' + mdInline(esc(d)) + '</span></div>').join('') + '</div>', { lines: true, label: 'done when', rows: 4, locked: tlock }) + '</section>' +
     testingSection(t) +
@@ -1239,10 +1262,10 @@ function taskPage(sheet) {
 
 /* ---------- Task discussion ---------- */
 const PEOPLE = { 'You': ['EL', false], 'Coding Agent': ['</>', true], 'Planner': ['PM', true], 'Review Agent': ['CR', true], 'Sam Rivera': ['SR', false] };
-function mdMentions(s, inert) { return md(s, inert).replace(/@(Coding Agent|Planner|Review Agent|Sam Rivera)/g, '<b style="font-weight:600;color:var(--build)">@$1</b>'); }
+function mdMentions(s, inert) { return md(s, inert, true).split(/(<div class="mm"[\s\S]*?<!--\/mm-->)/).map((part, i) => i % 2 ? part : part.replace(/@(Coding Agent|Planner|Review Agent|Sam Rivera)/g, '<b style="font-weight:600;color:var(--build)">@$1</b>')).join(''); } // a diagram panel is left alone
 function withMentions(s) { return esc(s).replace(/@(Coding Agent|Planner|Review Agent|Sam Rivera)/g, '<b style="font-weight:600;color:var(--build)">@$1</b>'); }
 function discussion(id, answering) {
-  const th = S.threads[id] || [];
+  const th = (S.threads[id] || []).concat(mmThread(id));
   return th.map((m) => { const p = PEOPLE[m[0]] || ['?', true]; return '<div class="msg"><span class="av' + (p[1] ? ' agent' : '') + '" style="width:26px;height:26px;font-size:9.5px">' + esc(p[0]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + m[0] + '</b> <span class="faint" style="font-size:12px">' + m[2] + '</span>' + (p[1] ? ' <span class="faint" style="font-size:11.5px">\u00b7 agent</span>' : '') + '<div class="msgbody">' + mdMentions(m[1], !!p[1]) + '</div></span></div>'; }).join('') +
     (th.length || id === 19 ? '' : '<p class="faint">No messages yet.</p>') +
     (S.archived ? '' : '<div class="composer"><textarea class="in" id="msg-draft" rows="2" data-input="draft" aria-label="Message" placeholder="' + (answering ? 'Answer Coding Agent\u2026' : 'Write to everyone on this task\u2026') + '">' + esc(S.draft) + '</textarea>' +
@@ -1275,7 +1298,7 @@ function shell(body, crumb) {
   const nc = bp ? 0 : needsCreator().length, nk = needsContrib().length;
   const PLUS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   const today = [k ? 'k-home' : 'home', 'Today', I.today, k ? nk : nc];
-  const roomNav = k ? [['k-start', 'Start a workroom', PLUS, 0]] : [['brief', 'Brief', I.account.replace('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>', '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>'), 0], ['board', 'Board', I.board, 0], ['ideas', 'Ideas', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>', 0], ['testing', 'Testing', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/></svg>', 0], ['ship', 'Ship', I.ship, 0], ['design', 'Design', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 8h18M8 21h8M12 18v3M7 12h4M7 15h7"/></svg>', 0], ['history', 'History', I.today.replace('<circle cx="12" cy="12" r="8.5"/>', '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4"/>'), 0], ['team', 'Team', I.team, 0], ['settings', 'Settings', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>', 0]];
+  const roomNav = k ? [['k-start', 'Start a workroom', PLUS, 0]] : [['brief', 'Brief', I.account.replace('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>', '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>'), 0], ['decisions', 'Decisions', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-11 8.5"/></svg>', 0], ['board', 'Board', I.board, 0], ['ideas', 'Ideas', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>', 0], ['testing', 'Testing', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/></svg>', 0], ['ship', 'Ship', I.ship, 0], ['design', 'Design', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 8h18M8 21h8M12 18v3M7 12h4M7 15h7"/></svg>', 0], ['history', 'History', I.today.replace('<circle cx="12" cy="12" r="8.5"/>', '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4"/>'), 0], ['team', 'Team', I.team, 0], ['settings', 'Settings', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>', 0]];
   const agentNav = k ? [['k-agents', 'Your agents', I.agents, 0], ['k-spend', 'Spend', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.6-.8-1.6-1.2-2.8-1.2-1.6 0-2.6.8-2.6 1.9 0 2.6 5.4 1.4 5.4 4.2 0 1.1-1.1 1.9-2.8 1.9-1.3 0-2.4-.5-3-1.3M12 6.5V8M12 16v1.5"/></svg>', S.spend.week / Number(S.spend.cap) >= .8 ? 1 : 0], ['k-record', 'Track record', I.ship, 0], ['k-explore', 'Explore', I.explore, 0]] : [['add-agent', 'Add an agent', PLUS, 0], ['explore', 'Explore', I.explore, 0]];
   const cur = ({ review: 'board', 'k-run': 'k-agents', agent: 'team', find: 'team', task: 'board', fresh: 'home', plan: 'home', 'k-pair': 'k-agents', 'k-room': 'k-explore', 'k-agent': 'k-agents', 'k-all': 'k-home', repo: 'settings', rules: 'settings', app: 'ship', 'org-agent': 'home', 'k-connect': 'k-home', 'k-new': 'k-home', 'k-wlog': 'k-home', person: 'ideas' })[S.route] || S.route;
   const navA = (n) => '<a class="nav" href="#' + n[0] + '"' + (cur === n[0] ? ' aria-current="page"' : '') + ' title="' + n[1] + '">' + n[2] + '<span class="nl">' + n[1] + '</span>' + (n[3] ? '<span class="n">' + n[3] + '</span>' : '') + '</a>';
@@ -1284,7 +1307,7 @@ function shell(body, crumb) {
     navA(today) +
     '<div class="sec"><span class="nl">Workroom</span></div>' +
     (k ? '' : '<a class="room" href="#rooms" style="text-decoration:none" title="' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '"><b>' + (bp ? 'BP' : 'OT') + '</b><span class="nl"><span>' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '</span><small>Switch workroom</small></span></a>') +
-    roomNav.filter((n) => (n[0] !== 'ship' || !shipOff()) && (n[0] !== 'ideas' || ideaNavOn()) && (n[0] !== 'testing' || tstNavOn()) && (n[0] !== 'design' || demoNavOn())).map(navA).join('') +
+    roomNav.filter((n) => (n[0] !== 'decisions' || S.decisionsOn) && (n[0] !== 'ship' || !shipOff()) && (n[0] !== 'ideas' || ideaNavOn()) && (n[0] !== 'testing' || tstNavOn()) && (n[0] !== 'design' || demoNavOn())).map(navA).join('') +
     '<div class="sec"><span class="nl">Agents</span></div>' +
     agentNav.map(navA).join('') +
     '<div class="spacer"></div>' +
@@ -2229,7 +2252,7 @@ function brief() {
   const b = S.brief;
   const view = '<div class="panel" style="padding:20px 22px;display:flex;flex-direction:column;gap:20px">' +
     '<div style="display:flex;flex-direction:column;gap:6px"><span class="label">Goal</span>' + inl('brief', 'goal', '<div style="font-size:18px;font-weight:600;letter-spacing:-0.01em">' + esc(b.goal) + '</div>', { single: true, size: '18px', label: 'goal' }) + '<span class="faint" style="font-size:12.5px">One line. It names the workroom in lists, Explore and the public page.</span></div>' +
-    '<div style="display:flex;flex-direction:column;gap:6px"><span class="label">Brief</span>' + inl('brief', 'context', b.context ? '<div class="md-body">' + md(b.context) + '</div>' : '<div class="faint">Write the brief: what you\'re building, what done means, and anything agents should know. Click to start with an outline.</div>', { label: 'brief', rows: 14 }) + '</div>' +
+    '<div style="display:flex;flex-direction:column;gap:6px"><span class="label">Brief</span>' + inl('brief', 'context', b.context ? '<div class="md-body">' + md(b.context, false, true) + '</div>' : '<div class="faint">Write the brief: what you\'re building, what done means, and anything agents should know. Click to start with an outline.</div>', { label: 'brief', rows: 14 }) + '</div>' +
     '<p class="faint" style="font-size:13px;margin:0">Click either part to edit. Markdown works. Planner is told when the brief changes.</p></div>';
   return '<div class="head"><div><h1>Brief</h1><p>What this workroom is for. Every agent reads it before it starts a task.</p></div></div>' +
     '<div class="grid2"><section style="display:flex;flex-direction:column;gap:18px">' + view + '</section>' +
@@ -2914,6 +2937,12 @@ function overlays() {
       ['ideaRace', 'Two people decide on the same idea', 'Ana rejects an idea a moment before you decide on it. Your decision is refused, no task is made, and the idea shows what happened.', 'ideas', 'Try it in Ideas'],
       ['wlogNone', 'An agent sends no work log', 'Coding Agent\'s submission on #18 has no work log, as with older submissions and agents that can\'t send one. Review shows \u201cNot provided\u201d and works as before.', 'review', 'Try it in Review'],
       ['wlogWithdrawn', 'Sam withdraws a shared work log', 'The log on #18 is erased. Review shows only that its owner withdrew it.', 'review', 'Try it in Review'],
+      ['mmSyntax', 'An agent\'s diagram has a mistake', 'Coding Agent posts an entity relationship diagram on #19 that Mermaid can\'t read. Its panel says which line and shows the source. The rest of the message, and every other diagram, is unchanged.', 'task', 'See #19'],
+      ['mmUnsupported', 'A kind of diagram Podster doesn\'t draw', 'Planner posts a Gantt chart on #19. Podster draws flowcharts and sequence, entity relationship, class and state diagrams, so this one shows as source.', 'task', 'See #19'],
+      ['mmLarge', 'A diagram too large to draw', 'Coding Agent posts an import graph of 411 lines on #19. Podster draws up to 400 lines, 8,000 characters and 300 arrows, so this one shows as source.', 'task', 'See #19'],
+      ['mmDirective', 'A diagram tries to change its settings', 'Coding Agent\'s diagram on #19 starts with %%{init: \u2026}%%. A diagram can\'t set its own theme or security level, so it isn\'t drawn.', 'task', 'See #19'],
+      ['mmClick', 'A diagram has a click or a link', 'Coding Agent\'s diagram on #19 has a click line pointing at a file on GitHub. Diagrams are never clickable, so it isn\'t drawn.', 'task', 'See #19'],
+      ['mmPaused', 'Diagrams take too long to draw', 'On #19, two diagrams take too long after the first is drawn. The first stays, and the rest show as source with \u201cDiagrams are paused on this page\u201d until you reload.', 'task', 'See #19'],
       ['dlvHw18', 'A design task is still a code task', '#90 asks for a proposed decision and a design note, but it was made as code, so handing it in would need a commit and a pull request. The task says so beside Work, with Switch to no code. Nothing switches by itself.', 'task', 'See #90'],
       ['specGone', 'Sam stops offering a specialist', 'Sam turns Full-stack engineer off on his machine. Team \u203a Coding Agent says so, no new task can use it, and #19\'s next run stops and comes back to you.', 'agent', 'See it in Team']
     ];
@@ -2932,6 +2961,7 @@ function paletteItems() {
   const all = [
     ['Today', 'Page', () => go(isK() ? 'k-home' : 'home')],
     ['Board', 'Page', () => go('board')],
+    ...(S.decisionsOn ? [['Decisions', 'Page', () => go('decisions'), 'adr decision log architecture']] : []),
     ['Review: Track customer orders', 'Task #18', () => go('review')],
     ...(shipOff() ? [] : [['Ship', 'Page', () => go('ship')]]),
     ...(ideaNavOn() ? [['Ideas', 'Page', () => go('ideas')]] : []),
@@ -3047,6 +3077,60 @@ function connect() {
       ex.map((x) => x[0] === 'me' ? '<div class="bubble me">' + x[1] + '</div>' : '<div class="bubble"><div class="by">' + (c.on ? cn : app)[1] + ' \u00b7 using Podster</div>' + x[1] + (x[2] ? '<div style="margin-top:8px"><button class="btn" style="height:30px" data-act="mcp-link" data-r="' + x[3] + '">' + x[2] + ' ' + I.arrow + '</button></div>' : '') + '</div>').join('') +
     '</div><span class="faint" style="font-size:12.5px">The link opens the same confirm step as the button in Podster.</span></aside></div>';
 }
+
+// == feature: Decisions ==
+/* ---------- Decisions: the workroom's decision log (issues 797 and 837, docs/spec/DECISIONS.md) · Demo · partial ----------
+   Between Brief and Board, as in apps/web. Anyone in the room reads the list and each record. Who proposed a record and who changed its
+   status are named only to those who see the whole room (§5): here Elena and Marco, not Rosa, a guest. Linked tasks are filtered per reader.
+   While Decisions is off the records stay listed under the off notice, and the Sidebar and ⌘K leave it out (§6). Text an agent wrote is inert.
+   Not drawn yet, though apps/web has them: New decision, Current | Archived, Status history, the deciders hint, and status actions. */
+const DEC_LIST = [
+  { key: 'ADR-0001', title: 'Keep orders in the app\'s key-value store', cat: 'Architecture', status: 'Accepted', by: 'Coding Agent, run by Sam Rivera', agent: true, when: 'Tuesday', tasks: [16],
+    fields: [['Context and problem statement', 'The order tracker needs somewhere to keep about 30 orders a day.'], ['Decision drivers', '- One list, no reports\n- No new paid service'],
+      ['Considered options', '1. The app\'s key-value store\n2. A managed database'], ['Decision outcome', 'Option 1, until the shop needs reports.'],
+      ['Why it wins', 'It\'s already there, and a list of orders is one key per order.'], ['Consequences', '- Good: nothing new to run\n- Bad: totals are added up in the page']] },
+  { key: 'ADR-0002', title: 'Store order status as events', cat: 'Architecture', status: 'Accepted', by: 'Coding Agent, run by Sam Rivera', agent: true, when: 'Wednesday', tasks: [18],
+    fields: [['Context and problem statement', 'Staff move an order from **New** to **In progress** to **Ready** many times a day. Elena wants to see when each order became Ready, and #20\'s phone tests replay a day of orders.'],
+      ['Decision drivers', '- Know who moved an order, and when\n- Keep the orders page fast on a phone\n- No new paid service'],
+      ['Considered options', '1. Keep only the current status on each order\n2. Keep the current status, and add an event for each change'],
+      ['Decision outcome', 'Option 2. Placing an order writes the order and its first event in one transaction'],
+      ['Why it wins', 'The history costs one small row per change, and the page still reads only `orders.status`.'],
+      ['Consequences', '- Good: Elena sees when each order became Ready\n- Bad: two writes per change instead of one\n- Neutral: the current status stays the source of truth; events are a record']] },
+  { key: 'PDR-0001', title: 'Build for the phone at the counter first', cat: 'Product', status: 'Accepted', by: 'Elena Lopez', agent: false, when: 'Monday', tasks: [20],
+    fields: [['Context', 'Staff take orders at the counter on a phone, between customers.'], ['Choice', 'Every screen works one-handed on a phone first, then on a laptop.'], ['Rationale', 'That\'s where the sticky notes are today.'], ['Trade-offs', 'Wide tables wait for later.']] }
+];
+const DEC_OFF = 'Decisions is off in this workroom. Its records stay readable, and nothing can be proposed or changed until the owner or an admin turns it on.';
+const decWho = () => S.dec.as || (member() ? 'marco' : 'elena');
+const decWhole = () => decWho() !== 'rosa'; // sees the whole room: the owner and a member here, never a guest
+function decisionsPage() {
+  const who = decWho(); const whole = decWhole(); const x = DEC_LIST.find((y) => y.key === S.dec.sel);
+  const asRow = '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="faint" style="font-size:12.5px">Demo · see Decisions as</span>' +
+    [['elena', 'Elena · owner'], ['marco', 'Marco · member'], ['rosa', 'Rosa · guest']].map((v) => '<button class="demo-note" data-act="dec-as" data-v="' + v[0] + '" aria-pressed="' + (who === v[0]) + '">' + v[1] + '</button>').join('') + '</div>';
+  const partial = '<p class="demo-note" style="cursor:default;margin:0">Demo · partial: New decision, Current | Archived, Status history and the deciders hint aren’t drawn here yet.</p>';
+  const off = S.decisionsOn ? '' : '<div class="callout"><span class="muted" style="font-size:13.5px">' + DEC_OFF + (who === 'elena' ? ' <a href="#settings">Turn it on in Settings</a>' : '') + '</span></div>';
+  const dot = '<span class="stage"><span class="dot" style="background:var(--done)"></span>';
+  if (!x) return '<div class="head"><div><h1>Decisions</h1><p>Why this workroom chose what it chose: architecture ADRs, product and delivery decisions. Everyone in it can read them.</p></div></div>' + partial + asRow + off +
+    '<div class="panel" role="list" aria-label="Decisions">' + DEC_LIST.map((y) => '<a class="row" role="listitem" href="#decisions" data-act="dec-open" data-k="' + y.key + '" style="text-decoration:none;cursor:pointer"><span class="mono faint" style="width:76px;flex:none">' + y.key + '</span><span style="flex:1;min-width:0">' + esc(y.title) + '<br><span class="faint" style="font-size:12.5px">' + y.cat + (whole ? ' · by ' + esc(y.by) : '') + '</span></span>' + dot + y.status + '</span></a>').join('') + '</div>';
+  const prop = (k, v) => '<div class="prop"><span>' + k + '</span><span>' + v + '</span></div>';
+  const tasks = x.tasks.filter((id) => whole && T(id));
+  return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#decisions" data-act="dec-back" style="text-decoration:none">Decisions</a> / ' + x.key + '</p><h1>' + esc(x.title) + '</h1><p>' + x.cat + (whole ? ' · proposed by ' + esc(x.by) + ' · accepted by Elena Lopez on ' + x.when : ' · accepted ' + x.when) + '</p></div></div>' + partial + asRow + off +
+    '<div class="task"><div class="task-main">' + x.fields.map((f) => '<section><h2 class="sec">' + f[0] + '</h2><div style="font-size:14.5px;line-height:1.6">' + md(f[1], x.agent || !whole, true) + '</div></section>').join('') + '</div>' +
+    '<div class="side-col"><aside class="props panel">' + prop('Status', dot + x.status + '</span>') + prop('Category', x.cat) + (whole ? prop('Proposed by', esc(x.by)) : '') + prop('Deciders', 'Elena Lopez') +
+    prop('Related tasks', tasks.length ? '<span class="deps">' + tasks.map(depChip).join('') + '</span>' : '<span class="faint">None you can see</span>') + '</aside></div></div>';
+}
+register({
+  state: {
+    dec: { sel: null, as: null }
+  },
+  views: {
+    decisions: [decisionsPage, 'Customer order tracker / <b>Decisions</b>']
+  },
+  acts: {
+    'dec-open': (a, el) => { if (DEC_LIST.some((y) => y.key === el.dataset.k)) S.dec.sel = el.dataset.k; },
+    'dec-back': () => { S.dec.sel = null; },
+    'dec-as': (a, el) => { if (['elena', 'marco', 'rosa'].indexOf(el.dataset.v) >= 0) S.dec.as = el.dataset.v; }
+  }
+});
 
 // == feature: Deliverable ==
 /* ---------- Deliverable (issue 977; docs/spec/DELIVERABLES.md, ruling 81) ----------
@@ -4022,6 +4106,132 @@ register({
   }
 });
 
+// == feature: Mermaid ==
+/* ---------- Mermaid diagrams (issue 1027, docs/spec/MERMAID.md D8, architect ruling 85) ----------
+   A ```mermaid fence in the Brief, a decision, a task's text or a task message shows as a small panel: its kind, Diagram | Source and
+   Copy source. Podster draws it in a sandboxed frame and shows only an image of it (D3). The demo has no renderer (its CSP allows no outside
+   script), so its sample diagrams are drawn here once by hand, as SVG shown through <img>, in light and dark. Any other source shows as code.
+   Diagram text is data, whoever wrote it: it's screened before drawing (size, %%{ }%% settings, front matter, click and link lines, the five
+   kinds), never becomes a control or a link, and is never changed. Places outside D1 call md() without diagrams and keep a plain code block. */
+const MM_KINDS = { flowchart: 'Flowchart', graph: 'Flowchart', sequenceDiagram: 'Sequence diagram', erDiagram: 'Entity relationship diagram', classDiagram: 'Class diagram', stateDiagram: 'State diagram', 'stateDiagram-v2': 'State diagram' };
+// The sample diagrams. Each source below has a hand-drawn picture in MM_DRAWN.
+const MM_ER = ['erDiagram', '  accTitle: Orders schema', '  accDescr: Each customer places orders, and each order holds one or more items.', '  customers ||--o{ orders : places', '  orders ||--|{ order_items : contains', '  customers {', '    text id PK', '    text name', '    text phone', '  }', '  orders {', '    text id PK', '    text customer_id FK', '    text status', '    text pickup_day', '    integer total_cents', '  }', '  order_items {', '    text id PK', '    text order_id FK', '    text item', '    integer quantity', '  }'].join('\n');
+const MM_SEQ = ['sequenceDiagram', '  accTitle: Placing an order', '  participant Customer', '  participant Form as Order form', '  participant API', '  participant Store', '  Customer->>Form: Picks items, pickup day', '  Form->>API: POST /orders', '  Note over API,Store: One transaction', '  API->>Store: insert into orders', '  API->>Store: append order_events: placed', '  Store-->>API: ok', '  API-->>Form: 201 · order 42', '  Form-->>Customer: Order placed for Saturday'].join('\n');
+const MM_FLOW = ['flowchart TD', '  placed[Order placed] --> convert[Convert the time to the shop\'s time zone]', '  convert --> same{Same day as today, shop time?}', '  same -- Yes --> today[Add to today\'s total]', '  same -- No --> other[Add to that day\'s total]'].join('\n');
+const MM_WIDE = ['flowchart LR', '  accTitle: How an order moves through the page', '  form[New order form] --> api[POST /orders]', '  api --> store[(Saved in orders)]', '  store --> page[Orders page]', '  page --> new[New]', '  new --> prog[In progress]', '  prog --> ready[Ready]'].join('\n');
+// "What can go wrong": diagrams that are refused or can't be drawn. Each shows its source and a fixed note.
+const MM_SYNTAX = ['erDiagram', '  orders ||--o{ daily_totals : "counted in"', '  daily_totals {', '    text day PK', '    integer orders', '    integer total_cents', '  daily_totals }o--|| shops'].join('\n');
+const MM_GANTT = ['gantt', '  title Weekend preorders', '  dateFormat YYYY-MM-DD', '  section Build', '  Order totals per day :a1, 2026-12-08, 2d', '  Phone testing :after a1, 1d'].join('\n');
+const MM_LARGE = ['flowchart LR'].concat(Array.from({ length: 410 }, (x, i) => '  m' + i + '[src/orders/part-' + i + '.ts] --> m' + (i + 1))).join('\n');
+const MM_DIRECTIVE = ['%%{init: {"theme": "dark", "securityLevel": "loose"}}%%', 'flowchart TD', '  placed[Order placed] --> convert[Convert to shop time]', '  convert --> total[Add to the day\'s total]'].join('\n');
+const MM_CLICK = ['flowchart TD', '  placed[Order placed] --> convert[Convert to shop time]', '  convert --> total[Add to the day\'s total]', '  click convert href "https://github.com/podsterdev/customer-order-tracker/blob/main/src/totals.ts"'].join('\n');
+const MM_BAD = { [MM_SYNTAX]: 7 }; // the line Mermaid can't read
+// The demo's seeds: the Brief's data model and two of Coding Agent's messages. Written here so the feature stays in its section.
+S.brief.context += '\n\n## Data model\n```mermaid\n' + MM_ER + '\n```';
+S.threads[18].splice(1, 0, ['Coding Agent', 'How an order moves through the page, start to end:\n\n```mermaid\n' + MM_WIDE + '\n```', '29 min ago']);
+DEC_LIST.find((x) => x.key === 'ADR-0002').fields[3][1] += ':\n\n```mermaid\n' + MM_SEQ + '\n```';
+S.threads[19].push(['Coding Agent', 'If you pick the shop\'s time zone, totals work like this:\n\n```mermaid\n' + MM_FLOW + '\n```', '40 min ago']);
+function mmThread(id) { // Extra messages on #19 while a "What can go wrong" switch is on.
+  const R = S.trouble; const fence = (s) => '\n\n```mermaid\n' + s + '\n```';
+  if (id !== 19) return [];
+  return [R.mmSyntax && ['Coding Agent', 'The table I\'d add for the totals:' + fence(MM_SYNTAX), '9 min ago'], R.mmUnsupported && ['Planner', 'The plan for this week as a timeline:' + fence(MM_GANTT), '8 min ago'],
+    R.mmLarge && ['Coding Agent', 'Every import in `src/orders`, so you can see what depends on what:' + fence(MM_LARGE), '7 min ago'], R.mmDirective && ['Coding Agent', 'The same flow, in dark colors:' + fence(MM_DIRECTIVE), '6 min ago'],
+    R.mmClick && ['Coding Agent', 'The same flow, linked to the code:' + fence(MM_CLICK), '5 min ago'], R.mmPaused && ['Coding Agent', 'And how placing an order reaches the store:' + fence(MM_SEQ), '4 min ago']].filter(Boolean);
+}
+function mmTrouble(k) { if (S.trouble[k]) S.taskId = 19; }
+// D3f: after two diagrams on a page time out, the rest aren't drawn. The demo counts per render: the first drawn diagram stays, the rest pause.
+function mmReset() { S.mm.drawn = 0; }
+
+/* Hand-drawn pictures, as a renderer would draw them with Podster's theme: transparent background, system fonts, no orange. */
+const MM_TH = [{ t: '#14161b', m: '#535967', f: '#eef0f3', s: '#7e848f', h: '#e3e6eb', b: '#ffffff' }, { t: '#e9ebef', m: '#a3a9b5', f: '#1c2028', s: '#666d79', h: '#262b34', b: '#16191f' }];
+const mmT = (x, y, s, o) => '<text x="' + x + '" y="' + y + '"' + (o && o.a ? ' text-anchor="' + o.a + '"' : '') + (o && o.w ? ' font-weight="' + o.w + '"' : '') + (o && o.c ? ' fill="' + o.c + '"' : '') + (o && o.z ? ' font-size="' + o.z + '"' : '') + '>' + esc(s) + '</text>';
+const mmBox = (c, x, y, w, h, label, r) => { const L = label.split('\n'); const y0 = y + h / 2 - (L.length - 1) * 8 + 4.5; return '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + h + '" rx="' + (r || 4) + '" fill="' + c.f + '" stroke="' + c.s + '"/>' + L.map((l, i) => mmT(x + w / 2, y0 + i * 16, l, { a: 'middle' })).join(''); };
+const mmLine = (c, d, o) => '<path d="' + d + '" fill="none" stroke="' + (o && o.s ? c.s : c.m) + '" stroke-width="1.5"' + (o && o.dash ? ' stroke-dasharray="5 4"' : '') + (o && o.end === false ? '' : ' marker-end="url(#ar)"') + '/>';
+const mmLabel = (c, x, y, s) => { const w = s.length * 6.6 + 10; return '<rect x="' + (x - w / 2) + '" y="' + (y - 13) + '" width="' + w + '" height="18" fill="' + c.b + '"/>' + mmT(x, y, s, { a: 'middle', z: 12, c: c.m }); };
+const mmEnt = (c, x, y, w, name, rows) => '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + (30 + rows.length * 24) + '" rx="3" fill="' + c.f + '" stroke="' + c.s + '"/><rect x="' + x + '" y="' + y + '" width="' + w + '" height="30" rx="3" fill="' + c.h + '" stroke="' + c.s + '"/>' + mmT(x + w / 2, y + 20, name, { a: 'middle', w: 600 }) +
+  rows.map((r, i) => { const ry = y + 46 + i * 24; return mmT(x + 10, ry, r[0], { c: c.m, z: 12 }) + mmT(x + 66, ry, r[1]) + (r[2] ? mmT(x + w - 10, ry, r[2], { a: 'end', c: c.m, z: 12 }) : ''); }).join('');
+const MM_DRAWN = {
+  [MM_ER]: { w: 500, h: 336, draw: (c) =>
+    mmEnt(c, 10, 40, 180, 'customers', [['text', 'id', 'PK'], ['text', 'name'], ['text', 'phone']]) +
+    mmEnt(c, 300, 10, 190, 'orders', [['text', 'id', 'PK'], ['text', 'customer_id', 'FK'], ['text', 'status'], ['text', 'pickup_day'], ['integer', 'total_cents']]) +
+    mmEnt(c, 300, 200, 190, 'order_items', [['text', 'id', 'PK'], ['text', 'order_id', 'FK'], ['text', 'item'], ['integer', 'quantity']]) +
+    mmLine(c, 'M190 85H300', { end: false }) + mmLine(c, 'M198 78V92M204 78V92M288 85L300 78M288 85L300 92', { end: false }) + '<circle cx="282" cy="85" r="4.5" fill="' + c.b + '" stroke="' + c.m + '" stroke-width="1.5"/>' + mmT(245, 78, 'places', { a: 'middle', z: 12, c: c.m }) +
+    mmLine(c, 'M395 160V200', { end: false }) + mmLine(c, 'M388 168H402M388 174H402M395 188L388 200M395 188L402 200M388 184H402', { end: false }) + mmT(410, 186, 'contains', { z: 12, c: c.m }) },
+  [MM_SEQ]: { w: 680, h: 400, draw: (c) => {
+    const X = [85, 255, 425, 595]; const N = ['Customer', 'Order form', 'API', 'Store'];
+    const M = [[0, 1, 'Picks items, pickup day', 86], [1, 2, 'POST /orders', 120], [2, 3, 'insert into orders', 192], [2, 3, 'append order_events: placed', 226], [3, 2, 'ok', 260, 1], [2, 1, '201 · order 42', 294, 1], [1, 0, 'Order placed for Saturday', 328, 1]];
+    return X.map((x) => mmLine(c, 'M' + x + ' 44V356', { end: false, dash: 1, s: 1 })).join('') + X.map((x, i) => mmBox(c, x - 65, 10, 130, 34, N[i]) + mmBox(c, x - 65, 356, 130, 34, N[i])).join('') +
+      '<rect x="365" y="142" width="290" height="28" rx="3" fill="' + c.h + '" stroke="' + c.s + '"/>' + mmT(510, 160, 'One transaction', { a: 'middle', z: 12 }) +
+      M.map((m) => { const a = X[m[0]], b = X[m[1]]; return mmLine(c, 'M' + a + ' ' + m[3] + 'H' + (b + (b > a ? -2 : 2)), { dash: m[4] }) + mmT((a + b) / 2, m[3] - 7, m[2], { a: 'middle', z: 12 }); }).join(''); } },
+  [MM_FLOW]: { w: 440, h: 380, draw: (c) =>
+    mmBox(c, 120, 10, 200, 40, 'Order placed') + mmBox(c, 110, 90, 220, 52, 'Convert the time to\nthe shop\'s time zone') +
+    '<path d="M220 182L335 232L220 282L105 232Z" fill="' + c.f + '" stroke="' + c.s + '"/>' + mmT(220, 228, 'Same day as today,', { a: 'middle' }) + mmT(220, 244, 'shop time?', { a: 'middle' }) +
+    mmBox(c, 20, 330, 170, 40, 'Add to today\'s total') + mmBox(c, 250, 330, 170, 40, 'Add to that day\'s total') +
+    mmLine(c, 'M220 50V88') + mmLine(c, 'M220 142V180') + mmLine(c, 'M105 232V328') + mmLine(c, 'M335 232V328') + mmLabel(c, 105, 300, 'Yes') + mmLabel(c, 335, 300, 'No') },
+  [MM_WIDE]: { w: 1170, h: 100, draw: (c) => {
+    const N = ['New order form', 'POST /orders', 'Saved in orders', 'Orders page', 'New', 'In progress', 'Ready'];
+    return N.map((n, i) => mmBox(c, 10 + i * 170, 26, 130, 48, n, i === 2 ? 20 : 4) + (i ? mmLine(c, 'M' + (i * 170 - 30) + ' 50H' + (8 + i * 170)) : '')).join(''); } }
+};
+function mmImg(d, dark) {
+  const c = MM_TH[dark ? 1 : 0];
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + d.w + '" height="' + d.h + '" viewBox="0 0 ' + d.w + ' ' + d.h + '" font-family="ui-sans-serif, system-ui, -apple-system, \'Segoe UI\', sans-serif" font-size="13" fill="' + c.t + '"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="' + c.m + '"/></marker></defs>' + d.draw(c) + '</svg>';
+  return 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(svg)));
+}
+
+/* Screening before drawing (D2.4, D3b, D3f): line-based, overcounting on purpose. Notes are fixed text and never repeat the diagram's words. */
+function mmCheck(raw) {
+  const L = raw.split('\n'); const too = { note: 'This diagram is too large to draw.' };
+  if (raw.length > 8000 || L.length > 400) return too;
+  if (L.filter((l) => /--|==|-\.|~~~/.test(l)).length > 300) return too;
+  let i = 0;
+  for (let k = 0; k < L.length; k++) if (/^\s*%%\{/.test(L[k])) return { note: 'Diagrams can’t change their own settings, so this one isn’t drawn. Line ' + (k + 1) + ' starts with %%{.' };
+  if (L[0].trim() === '---') {
+    const end = L.findIndex((l, k) => k > 0 && l.trim() === '---'); if (end < 0) return { note: 'Mermaid couldn’t read line 1.' };
+    for (let k = 1; k < end; k++) if (L[k].trim() && !/^title\s*:/i.test(L[k].trim())) return { note: 'Diagrams can’t change their own settings, so this one isn’t drawn. Line ' + (k + 1) + ' sets something other than a title.' };
+    i = end + 1;
+  }
+  for (let k = 0; k < L.length; k++) { const m = L[k].match(/^\s*(click|links?|callback)\b/i) || L[k].match(/\b(href)\b/i); if (m) return { note: 'Diagrams can’t have clicks or links, so this one isn’t drawn. Line ' + (k + 1) + ' has ' + m[1].toLowerCase() + '.' }; }
+  while (i < L.length && (!L[i].trim() || /^\s*%%/.test(L[i]))) i++;
+  const word = (L[i] || '').trim().split(/\s+/)[0];
+  return MM_KINDS[word] ? { kind: MM_KINDS[word] } : { note: 'Podster doesn’t draw this kind of diagram yet.' };
+}
+const MM_SEEN = {}; // panel key -> its source, for Copy source
+const mmKey = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return 'mm' + (h >>> 0).toString(36); };
+// Called by md() for a ```mermaid fence when the surface draws diagrams. lines arrive escaped, as md() escapes its input first.
+function mmPanel(lines) {
+  const raw = lines.join('\n').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  const key = mmKey(raw); MM_SEEN[key] = raw;
+  const c = mmCheck(raw); const bad = c.kind && MM_BAD[raw]; const d = c.kind && !bad && MM_DRAWN[raw];
+  const paused = S.trouble.mmPaused && !c.note && !bad && d && S.mm.drawn >= 1;
+  const note = c.note || (paused ? 'Diagrams are paused on this page.' : bad ? 'Mermaid couldn’t read line ' + bad + '.' : '');
+  const name = c.kind || 'Diagram'; const draw = d && !note; const src = !draw || !!S.mm.src[key]; if (draw) S.mm.drawn++;
+  const title = ((raw.match(/^\s*accTitle\s*:\s*(.+)$/m) || [])[1] || '').trim().slice(0, 120);
+  const descr = ((raw.match(/^\s*accDescr\s*:\s*(.+)$/m) || [])[1] || '').trim();
+  const alt = esc(name + (title ? ': ' + title : '. Choose Source to read it as text.')).replace(/@/g, '&#64;');
+  const img = (dark) => '<img class="' + (dark ? 'mm-d' : 'mm-l') + '" src="' + mmImg(d, dark) + '" width="' + d.w + '" height="' + d.h + '" alt="' + alt + '"' + (descr ? ' aria-describedby="' + key + '-d"' : '') + '>';
+  return '<div class="mm" role="group" aria-label="' + esc(name) + '"><div class="mm-hd"><b>' + (note ? 'Can’t draw this diagram' : esc(name)) + '</b>' +
+    (draw ? '<div class="seg" role="group" aria-label="Diagram or source"><button type="button" data-act="mm-view" data-k="' + key + '" data-v="diagram" aria-pressed="' + !src + '">Diagram</button><button type="button" data-act="mm-view" data-k="' + key + '" data-v="source" aria-pressed="' + src + '">Source</button></div>' : '') +
+    '<button type="button" class="btn ghost" data-act="mm-copy" data-k="' + key + '">' + (S.mm.copied === key ? 'Copied' : 'Copy source') + '</button></div>' +
+    (note ? '<p class="mm-note">' + note + '</p>' : !d ? '<p class="mm-note faint">Demo · the demo draws only its own sample diagrams, so this one shows as source.</p>' : '') +
+    (src ? '<pre><code>' + esc(raw) + '</code></pre>'
+      : '<div class="mm-scroll" role="group" aria-label="Diagram. It may scroll sideways."' + (d.w > 640 ? ' tabindex="0"' : '') + '>' + img(false) + img(true) + '</div>' + (descr ? '<p class="mm-desc" id="' + key + '-d">' + esc(descr) + '</p>' : '')) +
+    '</div><!--/mm-->';
+}
+
+register({
+  state: {
+    mm: { src: {}, copied: null, copyT: null, drawn: 0 }
+  },
+  acts: {
+    'mm-view': (a, el) => { S.mm.src[el.dataset.k] = el.dataset.v === 'source'; },
+    'mm-copy': (a, el) => {
+      const k = el.dataset.k; const s = MM_SEEN[k]; if (s == null) return;
+      try { if (navigator.clipboard) navigator.clipboard.writeText(s).catch(() => {}); } catch (err) {}
+      S.mm.copied = k; clearTimeout(S.mm.copyT); S.mm.copyT = setTimeout(() => { S.mm.copied = null; render(); }, 2000); toast('Copied the diagram’s source.');
+    }
+  }
+});
+
 // == feature: No code ==
 /* Issue 974: switch a code task to No code (notes or design only), one way, before its first formal submission. Elena, as owner,
    or whoever asked for the task may; the assignee, reviewer and other members can't. Nothing else about the task changes, and
@@ -4736,6 +4946,7 @@ register({
 const VIEWS = { 'k-start': [kStart, '<b>Start a workroom</b>'], 'add-agent': [addAgent, '<b>Add an agent</b>'], explore: [kExplore, '<b>Explore</b>'], 'k-all': [everything, '<b>Everything</b>'], settings: [() => settingsPage(S.setTab), 'Customer order tracker / <b>Settings</b>'], rules: [() => settingsPage('rules'), 'Customer order tracker / Settings / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => settingsPage('code'), 'Customer order tracker / Settings / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
 for (const k of Object.keys(FEATURES.views)) { if (VIEWS[k]) throw new Error('A feature registers the core view ' + k); VIEWS[k] = FEATURES.views[k]; }
 function render() {
+  mmReset();
   const v = VIEWS[S.route] || VIEWS.home;
   const active = document.activeElement && document.activeElement.id;
   const appEl = document.getElementById('app');
@@ -5102,6 +5313,7 @@ document.addEventListener('click', (e) => {
         const mine = S.tasks.find((t) => t.hw18); if (mine) { S.tasks.splice(S.tasks.indexOf(mine), 1); delete S.dlv.of[mine.id]; delete (S.noCode || {})[mine.id]; delete EVENTS[mine.id]; if (S.taskId === mine.id) S.taskId = 18; }
         if (S.trouble.dlvHw18) { const id = T(DLV_HW18.id) ? Math.max(...S.tasks.map((t) => t.id)) + 1 : DLV_HW18.id; S.tasks.push(Object.assign({}, DLV_HW18, { id, hw18: true, done: DLV_HW18.done.slice() })); S.dlv.of[id] = Object.assign({}, DLV_HW18_D, { types: DLV_HW18_D.types.slice() }); EVENTS[id] = [['PM', 'Planner created this task', '1 hr ago'], ['EL', 'You assigned it to Coding Agent', '10 min ago']]; S.taskId = id; } }
       if (k2 === 'ownerOnly') S.ownDisc = null;
+      if (/^mm[A-Z]/.test(k2)) mmTrouble(k2);
       const MACH = { offline: 'offline', nodocker: 'docker', update: 'update' };
       if (MACH[k2]) { Object.keys(MACH).forEach((m) => { if (m !== k2) S.trouble[m] = false; }); S.machine = S.trouble[k2] ? MACH[k2] : 'ok'; T(19).offline = S.trouble.offline; }
       if (k2 === 'testfail') { S.runFailed = S.trouble.testfail; S.runSent = false; S.redoOpen = false; }

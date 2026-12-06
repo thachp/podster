@@ -239,11 +239,29 @@ fn fail(sql: &SqlStorage, job: &Job, problem: DemoProblem, now: i64) -> R<()> {
     )?
     .first()
     .and_then(|row| text(&row["task_id"]));
+    // An upload under way may have written its script and its entry already: whatever it wrote is owed its cleanup
+    // by the retire job, which takes down a failed revision's host and script (the security review of PR 1041, MEDIUM).
+    // It may have when its entry was written (its build is recorded then), or when it fails for want of tries or under
+    // a suspension, which can come after its upload. What the repository holds fails it before anything is written.
+    let was_uploading = rows(
+        sql,
+        "SELECT build_id FROM demo_revision WHERE id = ? AND state = 'uploading'",
+        vec![job.revision.as_str().into()],
+    )?
+    .first()
+    .is_some_and(|row| !row["build_id"].is_null() || problem == DemoProblem::Unavailable);
     exec(
         sql,
         "UPDATE demo_revision SET state = 'failed', failure_code = ? WHERE id = ? AND state IN ('requested', 'uploading')",
         vec![problem.code().into(), job.revision.as_str().into()],
     )?;
+    if was_uploading {
+        exec(
+            sql,
+            "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', ?, ?)",
+            vec![job.revision.as_str().into(), SYSTEM.into(), now.into()],
+        )?;
+    }
     exec(
         sql,
         "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
@@ -672,6 +690,10 @@ impl Workspace {
             // Taken down, failed or already served: nothing left for this job.
             _ => return self.in_tx(move |sql| done(sql, &job)),
         };
+        // Held down by an operator (the security review of PR 1041, HIGH): nothing is served, and what it wrote goes.
+        if design::serving_held(sql)? {
+            return self.in_tx(move |sql| fail(sql, &job, DemoProblem::Unavailable, now));
+        }
         let host = format!("{}.{domain}", found.label);
         // A try after the upload and the entry were written, but before the marker came back through the host (slice
         // G5): the marker is fetched first, and if it is already this revision's, nothing is read or uploaded again. Its
@@ -716,6 +738,11 @@ impl Workspace {
         else {
             return self.in_tx(move |sql| retry(sql, &job, now));
         };
+        // Checked again right before the entry: a suspension since is never served. One that lands after it retires the
+        // revision in its own transaction, which owes this upload's writes their cleanup (H1).
+        if design::serving_held(sql)? {
+            return self.in_tx(move |sql| fail(sql, &job, DemoProblem::Unavailable, now));
+        }
         if !provider.write_demo_entry(&host, &value).await {
             return self.in_tx(move |sql| retry(sql, &job, now));
         }
@@ -837,6 +864,10 @@ impl Workspace {
         if may_be_current(found.source, found.state).is_err() {
             return self.in_tx(move |sql| done(sql, &job));
         }
+        // Held down by an operator (the security review of PR 1041, HIGH): the main host isn't switched.
+        if design::serving_held(sql)? {
+            return self.switch_failed(&job, DemoProblem::Unavailable, now);
+        }
         let Some(recorded) = found.build_id.clone() else {
             return self.in_tx(move |sql| done(sql, &job));
         };
@@ -891,6 +922,9 @@ impl Workspace {
         else {
             return self.in_tx(move |sql| retry(sql, &job, now));
         };
+        if design::serving_held(sql)? {
+            return self.switch_failed(&job, DemoProblem::Unavailable, now);
+        }
         if !provider
             .write_demo_entry(&format!("{main}.{domain}"), &value)
             .await
@@ -1060,7 +1094,9 @@ impl Workspace {
         };
         let live: Vec<(String, String, bool)> = rows(
             sql,
-            "SELECT id, label, source FROM demo_revision WHERE state IN ('served', 'approved')",
+            // An upload whose entry is written and whose marker hasn't come back yet has a live entry too (the
+            // security review of PR 1041, MEDIUM): its build is recorded once the entry is written.
+            "SELECT id, label, source FROM demo_revision WHERE state IN ('served', 'approved') OR (state = 'uploading' AND build_id IS NOT NULL)",
             vec![],
         )?
         .iter()

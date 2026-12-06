@@ -918,3 +918,50 @@ fn the_demo_gate_id_is_derived_from_the_room_alone() {
     assert_eq!(demo_gate_id("ws_one").unwrap(), one);
     assert_ne!(demo_gate_id("ws_two").unwrap(), one);
 }
+
+/// An operator's suspension holds every write that may serve, and leaves takedowns and grants alone.
+#[test]
+fn a_suspension_holds_every_write_that_may_serve() {
+    let all = [
+        DemoWrite::Publish,
+        DemoWrite::MakeCurrent,
+        DemoWrite::SetAccess,
+        DemoWrite::GiveGrant,
+        DemoWrite::TakeGrant,
+        DemoWrite::Retire,
+        DemoWrite::LinkReference,
+        DemoWrite::UnlinkReference,
+        DemoWrite::RequestHostname,
+        DemoWrite::CheckHostname,
+        DemoWrite::RemoveHostname,
+    ];
+    for write in all {
+        assert_eq!(check_suspension(write, false, false), Ok(()), "{write:?}");
+        let held = write.may_serve();
+        assert_eq!(
+            held,
+            !write.is_takedown()
+                && !matches!(write, DemoWrite::GiveGrant | DemoWrite::LinkReference),
+            "{write:?}"
+        );
+        assert_eq!(
+            check_suspension(write, true, false).is_err(),
+            held,
+            "{write:?}"
+        );
+        assert_eq!(
+            check_suspension(write, false, true).is_err(),
+            held,
+            "{write:?}"
+        );
+    }
+    assert_eq!(
+        check_suspension(DemoWrite::Publish, true, true).map_err(DemoSuspension::code),
+        Err("public_surface_suspended")
+    );
+    assert_eq!(
+        check_suspension(DemoWrite::MakeCurrent, false, true).map_err(DemoSuspension::code),
+        Err("app_suspended")
+    );
+    assert!(serving_held(true, false) && serving_held(false, true) && !serving_held(false, false));
+}

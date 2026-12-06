@@ -409,6 +409,75 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
       expect(await jobs(r), how).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
       await alarmPass(stub(r.room));
       expect((await entries())[`${label}.${FAKE.domain}`], how).toBeUndefined();
+      // **The suspension sticks** (the security review of PR 1041, HIGH): publishing, making current and changing access
+      // are refused while it holds, by its own code.
+      const code = how === "room" ? "public_surface_suspended" : "app_suspended";
+      const again = await api(r.owner, "POST", path(r, "/demo/revisions"), { default_branch_commit: COMMIT });
+      expect([again.status, again.code], how).toEqual([409, code]);
+      const current = await api(r.owner, "POST", path(r, `/demo/revisions/${id}/current`));
+      expect([current.status, current.code], how).toEqual([409, code]);
+      const access = await api(r.owner, "PUT", path(r, "/demo/access"), { version: (await api(r.owner, "GET", path(r, "/demo"))).body.version, access: "public" });
+      expect([access.status, access.code], how).toEqual([409, code]);
+      // And the job serves nothing while it holds: a revision and a switch queued under it, as if they had raced it,
+      // upload nothing, write no entry and fail.
+      const before = (await (await fetch("https://content-fake.example.com/state")).json() as { calls: unknown[] }).calls?.length ?? 0;
+      const raced = "drv_" + "7a".repeat(16);
+      const servedRev = "drv_" + "7b".repeat(16);
+      await inRoom(r.room, (sql) => {
+        sql.exec("INSERT INTO demo_revision (id, commit_sha, label, source, state, requested_by, requested_at) VALUES (?, ?, ?, 'default_branch', 'requested', ?, 1)", raced, COMMIT, `${IDS.tag}race${rooms}`, r.owner.id);
+        sql.exec("INSERT INTO demo_revision (id, commit_sha, mockup_tree_sha, build_id, label, source, state, requested_by, requested_at, served_at) VALUES (?, ?, ?, ?, ?, 'default_branch', 'served', ?, 1, 1)", servedRev, COMMIT, MOCKUP, `bld_${"e5".repeat(16)}`, `${IDS.tag}srv${rooms}`, r.owner.id);
+        sql.exec("INSERT INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'upload', ?, 1), (?, 'current', ?, 1)", raced, r.owner.id, servedRev, r.owner.id);
+      });
+      for (let n = 0; n < 3; n += 1) await alarmPass(stub(r.room));
+      expect((await rev(r, raced)).state, how).toBe("failed");
+      expect((await all(r.room, "SELECT current_revision_id FROM demo_config"))[0]?.current_revision_id ?? null, how).not.toBe(servedRev);
+      expect(Object.values(await entries()).filter((value) => value.includes(raced) || value.includes(servedRev)), how).toEqual([]);
+      expect(await uploadOf(`${IDS.tag}race${rooms}.${raced}`).then((u) => u.written), how).toBeNull();
+      void before;
     }
+  }));
+
+  it("takes down what an upload wrote when its marker never comes back: no entry and no script (MEDIUM)", () => switchedOn(async () => {
+    const r = await room();
+    await seed();
+    await design(r);
+    const id = await publishDraft(r);
+    const { label } = await rev(r, id);
+    const host = `${label}.${FAKE.domain}`;
+    // The host never serves this revision's marker.
+    await fetch(`https://content-fake.example.com/marker-serve?host=${host}`, { method: "POST", body: JSON.stringify({ status: 404 }) });
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBeDefined();
+    // Its last try: then it fails, and what it wrote is owed its retire.
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_job SET attempts = 11, next_at = 0"));
+    await alarmPass(stub(r.room));
+    expect(await rev(r, id)).toMatchObject({ state: "failed", failure_code: "demo_upload_unavailable" });
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBeUndefined();
+    expect(((await (await fetch("https://content-fake.example.com/state")).json()) as { demoScripts: string[] }).demoScripts).not.toContain(`${label}.${id}`);
+    expect(await jobs(r)).toEqual([]);
+    await fetch(`https://content-fake.example.com/marker-serve?host=${host}`, { method: "POST", body: JSON.stringify({}) });
+  }));
+
+  it("rewrites the entry of an upload still waiting for its marker when access changes (MEDIUM)", () => switchedOn(async () => {
+    const r = await room();
+    await seed();
+    await design(r);
+    const id = await publishDraft(r);
+    const { label } = await rev(r, id);
+    const host = `${label}.${FAKE.domain}`;
+    await fetch(`https://content-fake.example.com/marker-serve?host=${host}`, { method: "POST", body: JSON.stringify({ status: 404 }) });
+    await alarmPass(stub(r.room));
+    expect((await rev(r, id)).state).toBe("uploading");
+    expect((await entries())[host]).toBe(`demo:room:${gate(r)}:0:${label}.${id}`);
+    // The epoch rises: the waiting upload's live entry is written again with it.
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO demo_config (singleton, version, set_by, set_at, access_epoch) VALUES (1, 1, 'system', 1, 4) ON CONFLICT (singleton) DO UPDATE SET access_epoch = 4");
+      sql.exec("INSERT OR REPLACE INTO demo_rewrite (singleton, owed_at) VALUES (1, 1)");
+    });
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:room:${gate(r)}:4:${label}.${id}`);
+    await fetch(`https://content-fake.example.com/marker-serve?host=${host}`, { method: "POST", body: JSON.stringify({}) });
   }));
 });

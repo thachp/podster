@@ -169,6 +169,64 @@ pub fn check_write(design: Design, write: DemoWrite) -> Result<(), DesignError> 
     }
 }
 
+/// Why a Demo write was refused while an operator holds the room down (the security review of PR 1041).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoSuspension {
+    /// `public_surface_suspended`: an operator suspended the room's public surface.
+    PublicSurface,
+    /// `app_suspended`: an operator suspended the room's app.
+    App,
+}
+
+impl DemoSuspension {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            DemoSuspension::PublicSurface => "public_surface_suspended",
+            DemoSuspension::App => "app_suspended",
+        }
+    }
+}
+
+impl DemoWrite {
+    /// Whether the write can make the Demo serve something, or serve it to more people: publishing, making current,
+    /// changing access and a custom hostname's request or check. These are refused while the room is suspended.
+    pub fn may_serve(self) -> bool {
+        matches!(
+            self,
+            DemoWrite::Publish
+                | DemoWrite::MakeCurrent
+                | DemoWrite::SetAccess
+                | DemoWrite::RequestHostname
+                | DemoWrite::CheckHostname
+        )
+    }
+}
+
+/// **An operator's suspension sticks** (the security review of PR 1041, HIGH): while the room's public surface or its
+/// app is suspended, a write that may serve something is refused, as a release and a preview are; takedowns, grants and
+/// references stay allowed. The Demo job asks [`serving_held`] before an upload or a switch serves anything.
+pub fn check_suspension(
+    write: DemoWrite,
+    public_surface_suspended: bool,
+    app_suspended: bool,
+) -> Result<(), DemoSuspension> {
+    if !write.may_serve() {
+        Ok(())
+    } else if public_surface_suspended {
+        Err(DemoSuspension::PublicSurface)
+    } else if app_suspended {
+        Err(DemoSuspension::App)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the Demo job must serve nothing now: the room's public surface or its app is suspended.
+pub fn serving_held(public_surface_suspended: bool, app_suspended: bool) -> bool {
+    public_surface_suspended || app_suspended
+}
+
 /// Why the Demo job failed a revision. Stored as the revision's `failure_code` and told as `demo.revision_failed`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DemoProblem {

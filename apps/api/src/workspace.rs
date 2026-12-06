@@ -4938,6 +4938,8 @@ impl Workspace {
             return Err(preview_access::refused());
         }
         let previews = crate::previews::setting(&self.env).await;
+        // Demos (issue 979, slice G5): a Demo host gets a ticket only while DESIGN_DEMOS is on.
+        let demos_on = crate::design_demos::switched_on(&self.env).await;
         let Some(key) = crate::preview_access::signing_key(&self.env).await else {
             return Err(ApiError::not_found());
         };
@@ -4971,6 +4973,7 @@ impl Workspace {
                 &store,
                 &identity,
                 previews,
+                demos_on,
                 &key,
                 &domain,
                 &ask,

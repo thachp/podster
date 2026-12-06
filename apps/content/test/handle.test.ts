@@ -93,6 +93,7 @@ function world(): World {
     },
     log: (line) => w.logged.push(line),
     previews: null,
+    demos: null,
     random: () => new Uint8Array(32),
   };
   return w;

@@ -107,6 +107,8 @@ async function room(): Promise<Room> {
   });
   return { room: id, owner, admin };
 }
+/** The room's Demo gate ID, as `podster_core::demo::demo_gate_id` derives it: every Demo entry it writes names it. */
+const gate = (r: Room) => `pvw_${createHash("sha256").update(`podster-demo-gate/v1:${r.room}`).digest("hex").slice(0, 32)}`;
 const path = (r: Room, rest: string) => `/v1/workspaces/${r.room}${rest}`;
 const policyVersion = async (r: Room) => (await api(r.owner, "GET", path(r, ""))).body.policy_version as number;
 const design = async (r: Room) => api(r.owner, "PUT", path(r, "/design/settings"), { policy_version: await policyVersion(r), enabled: true });
@@ -153,11 +155,46 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     const upload = await uploadOf(script);
     expect(upload.namespaces).toEqual(["demo", "demo"]);
     expect(Object.keys(upload.written!.files).sort()).toEqual(["/.well-known/podster-release.json", "/css/app.css", "/index.html"]);
-    expect((await entries())[`${served.label}.${FAKE.domain}`]).toBe(`demo:room:0:${script}`);
+    expect((await entries())[`${served.label}.${FAKE.domain}`]).toBe(`demo:room:${gate(r)}:0:${script}`);
     expect(await all(r.room, "SELECT subject_id FROM event WHERE type = 'demo.revision_served'")).toEqual([{ subject_id: id }]);
     expect(await BINDINGS.DB.prepare("SELECT k.kind FROM app_label_index i JOIN app_label_kind k ON k.label = i.label WHERE i.label = ? AND i.workspace_id = ?").bind(served.label, r.room).first()).toEqual({ kind: "demo" });
     // Events carry IDs and codes only.
     expect(JSON.stringify(await all(r.room, "SELECT * FROM event"))).not.toMatch(new RegExp(`${served.label}|apps-test|mockup/|checkout`));
+  }));
+
+  it("records served only once the revision's own host serves its marker, with a marker token for its gate, and doesn't upload again (G5)", () => switchedOn(async () => {
+    const r = await room();
+    await seed();
+    await design(r);
+    const id = await publishDraft(r);
+    const { label } = await rev(r, id);
+    const host = `${label}.${FAKE.domain}`;
+    const marker = (body: unknown) => fetch(`https://content-fake.example.com/marker-serve?host=${host}`, { method: "POST", body: JSON.stringify(body) });
+    // The host answers with someone else's marker: uploaded and written, but not served, and tried again.
+    await marker({ body: '{"demo_revision":"drv_00000000000000000000000000000000","commit":"x"}' });
+    await alarmPass(stub(r.room));
+    const waiting = await rev(r, id);
+    expect(waiting).toMatchObject({ state: "uploading", mockup_tree_sha: MOCKUP });
+    expect(waiting.build_id).toMatch(/^bld_[0-9a-f]{32}$/);
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "upload", attempts: 1 }]);
+    expect(await all(r.room, "SELECT 1 FROM event WHERE type = 'demo.revision_served'")).toEqual([]);
+    const tokens = (await (await fetch(`https://content-fake.example.com/marker-tokens?host=${host}`)).json()) as { markerTokens: string[]; refusedNoToken: number; credentialed: number };
+    expect(tokens).toMatchObject({ refusedNoToken: 0, credentialed: 0 });
+    expect(tokens.markerTokens).toHaveLength(1);
+    // The token is a marker token for this host, the room's gate and the Demo's epoch: the preview gate's form unchanged.
+    const claims = JSON.parse(Buffer.from(tokens.markerTokens[0].split(".")[0], "base64url").toString("utf8"));
+    expect(claims).toMatchObject({ typ: "marker", aud: host, pvw: gate(r), ep: 0 });
+    // Now the host serves this revision's marker: the next try records it served without reading GitHub or uploading again.
+    await marker({});
+    const readsBefore = (await githubReads()).length;
+    const uploadsBefore = (await uploadOf(`${label}.${id}`)).calls.length;
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_job SET next_at = 0"));
+    await alarmPass(stub(r.room));
+    expect((await rev(r, id)).state).toBe("served");
+    expect(await jobs(r)).toEqual([]);
+    expect((await githubReads()).length).toBe(readsBefore);
+    expect((await uploadOf(`${label}.${id}`)).calls.length).toBe(uploadsBefore);
+    expect(await all(r.room, "SELECT subject_id FROM event WHERE type = 'demo.revision_served'")).toEqual([{ subject_id: id }]);
   }));
 
   it("fails a draft that changes files outside mockup/, holds code, or that GitHub couldn't compare whole; nothing is uploaded", () => switchedOn(async () => {
@@ -215,7 +252,7 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     const [config] = await all(r.room, "SELECT current_revision_id, main_label FROM demo_config");
     expect(config.current_revision_id).toBe(id);
     const mainScript = `${config.main_label}.${id}`;
-    expect((await entries())[`${config.main_label}.${FAKE.domain}`]).toBe(`demo:room:0:${mainScript}`);
+    expect((await entries())[`${config.main_label}.${FAKE.domain}`]).toBe(`demo:room:${gate(r)}:0:${mainScript}`);
     expect((await uploadOf(mainScript)).namespaces).toContain("demo");
     expect((await events(r, "demo.current_changed")).map((e: any) => e.subject_id)).toEqual([id]);
     // Retiring the current revision takes its own host and the main host down, with both scripts.
@@ -297,22 +334,22 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     const { label } = await rev(r, id);
     const host = `${label}.${FAKE.domain}`;
     const script = `${label}.${id}`;
-    expect((await entries())[host]).toBe(`demo:room:0:${script}`);
+    expect((await entries())[host]).toBe(`demo:room:${gate(r)}:0:${script}`);
     const access = async (to: string) => api(r.owner, "PUT", path(r, "/demo/access"), { version: (await api(r.owner, "GET", path(r, "/demo"))).body.version, access: to });
     await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET visibility = 'public', public_handle = ?, published_at = 1", `pub_${crypto.randomUUID().replace(/-/g, "")}`));
     expect((await access("public")).status).toBe(200);
     expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 1 }]);
     await alarmPass(stub(r.room));
-    expect((await entries())[host]).toBe(`demo:open:0:${script}`);
+    expect((await entries())[host]).toBe(`demo:open:${gate(r)}:0:${script}`);
     expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 0 }]);
     // Public → Room only: gated again, at a new epoch.
     expect((await access("room")).status).toBe(200);
     await alarmPass(stub(r.room));
-    expect((await entries())[host]).toBe(`demo:room:1:${script}`);
+    expect((await entries())[host]).toBe(`demo:room:${gate(r)}:1:${script}`);
     // A person removed raises the epoch, as the preview's: the entry is rewritten under it.
     expect((await api(r.owner, "DELETE", path(r, `/members/${r.admin.id}`), { policy_version: await policyVersion(r) })).status).toBe(200);
     await alarmPass(stub(r.room));
-    expect((await entries())[host]).toBe(`demo:room:2:${script}`);
+    expect((await entries())[host]).toBe(`demo:room:${gate(r)}:2:${script}`);
   }));
 
   it("takes down and rewrites with DESIGN_DEMOS off, while the Demo provider is configured (H3)", async () => {
@@ -325,14 +362,14 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
       return [made, (await rev(r, made)).label];
     });
     const host = `${label}.${FAKE.domain}`;
-    expect((await entries())[host]).toBe(`demo:room:0:${label}.${id}`);
+    expect((await entries())[host]).toBe(`demo:room:${gate(r)}:0:${label}.${id}`);
     // Off now. A rewrite owed still runs.
     await inRoom(r.room, (sql) => {
       sql.exec("INSERT INTO demo_config (singleton, version, set_by, set_at, access_epoch) VALUES (1, 1, 'system', 1, 5) ON CONFLICT (singleton) DO UPDATE SET access_epoch = 5");
       sql.exec("INSERT INTO demo_rewrite (singleton, owed_at) VALUES (1, 1)");
     });
     await alarmPass(stub(r.room));
-    expect((await entries())[host]).toBe(`demo:room:5:${label}.${id}`);
+    expect((await entries())[host]).toBe(`demo:room:${gate(r)}:5:${label}.${id}`);
     // And a retire.
     await inRoom(r.room, (sql) => {
       sql.exec("UPDATE demo_revision SET state = 'retired', retired_at = 1 WHERE id = ?", id);

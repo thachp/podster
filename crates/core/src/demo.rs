@@ -671,19 +671,47 @@ impl DemoGate {
     }
 }
 
+/// Before every Demo gate ID's hashed text. A fixed, versioned prefix, so no other SHA-256 Podster takes over a room's ID
+/// can be the same input.
+pub const DEMO_GATE_DOMAIN: &str = "podster-demo-gate/v1:";
+
+/// **The room's Demo gate ID** (slice G5): `pvw_` and the first 32 lower-case hexadecimal characters of SHA-256 over
+/// [`DEMO_GATE_DOMAIN`] and the room's ID. It stands where a preview's slot stands, in a Demo host's serve entry and in
+/// the `pvw` claim of every token signed for one, so a ticket, a session or a marker token for one room's Demo is never
+/// honoured on another room's Demo host, whatever its epoch: the token wire form and the content Worker's checks are the
+/// preview gate's, unchanged. Derived, never stored, and the same for the room's life. It is an identifier, not a
+/// secret: the signed tokens carry the authority. `None` for an empty room ID.
+pub fn demo_gate_id(room_id: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if room_id.is_empty() {
+        return None;
+    }
+    let digest = Sha256::digest(format!("{DEMO_GATE_DOMAIN}{room_id}").as_bytes());
+    let hex: String = digest
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(format!("{}{hex}", crate::preview::SLOT_ID_PREFIX))
+}
+
 /// One Demo entry, read back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DemoEntry<'a> {
     pub gate: DemoGate,
+    /// The room's Demo gate ID ([`demo_gate_id`]), which tokens for this host must name.
+    pub gate_id: &'a str,
     pub epoch: u64,
     pub script: &'a str,
 }
 
-/// `demo:<room|open>:<epoch>:<script>` for a Demo script's name and an epoch of its form; `None` otherwise, so nothing
-/// else is ever written.
-pub fn demo_entry_value(gate: DemoGate, epoch: u64, script: &str) -> Option<String> {
-    (demo_script_owner(script).is_some() && epoch <= crate::preview::MAX_ACCESS_EPOCH)
-        .then(|| format!("{DEMO_MARK}{}:{epoch}:{script}", gate.word()))
+/// `demo:<room|open>:<gate ID>:<epoch>:<script>` for a gate ID, an epoch and a Demo script's name each of its form;
+/// `None` otherwise, so nothing else is ever written.
+pub fn demo_entry_value(gate: DemoGate, gate_id: &str, epoch: u64, script: &str) -> Option<String> {
+    (crate::preview::is_slot_id(gate_id)
+        && demo_script_owner(script).is_some()
+        && epoch <= crate::preview::MAX_ACCESS_EPOCH)
+        .then(|| format!("{DEMO_MARK}{}:{gate_id}:{epoch}:{script}", gate.word()))
 }
 
 /// What a Demo entry names, or `None` for any value [`demo_entry_value`] wouldn't write: the mark once, at the start,
@@ -691,12 +719,16 @@ pub fn demo_entry_value(gate: DemoGate, epoch: u64, script: &str) -> Option<Stri
 pub fn demo_entry_script(value: &str) -> Option<DemoEntry<'_>> {
     let rest = value.strip_prefix(DEMO_MARK)?;
     let (gate, rest) = rest.split_once(':')?;
+    let (gate_id, rest) = rest.split_once(':')?;
     let (epoch, script) = rest.split_once(':')?;
     let gate = match gate {
         "room" => DemoGate::Room,
         "open" => DemoGate::Open,
         _ => return None,
     };
+    if !crate::preview::is_slot_id(gate_id) {
+        return None;
+    }
     let digits = !epoch.is_empty()
         && epoch.len() <= 15
         && epoch.bytes().all(|b| b.is_ascii_digit())
@@ -708,6 +740,7 @@ pub fn demo_entry_script(value: &str) -> Option<DemoEntry<'_>> {
     demo_script_owner(script)?;
     Some(DemoEntry {
         gate,
+        gate_id,
         epoch,
         script,
     })

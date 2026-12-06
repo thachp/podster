@@ -65,6 +65,7 @@ export default {
       domain: DOMAIN,
       codeApps: false,
       previews: null,
+      demos: null,
       random: () => new Uint8Array(32),
       // No limits: with the switch off here no app with code is asked.
       limits: null,

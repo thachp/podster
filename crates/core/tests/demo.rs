@@ -790,14 +790,17 @@ fn demo_scripts_entries_and_markers_have_their_own_forms() {
     assert_eq!(demo_script_name("Bad-Label", &id), None);
     assert_eq!(demo_script_name("dsgdraft", "drv_x"), None);
 
-    // The entry: the mark, the gate, the epoch, the script, read back exactly; nothing else reads as one.
-    let room = demo_entry_value(DemoGate::Room, 0, &script).unwrap();
-    assert_eq!(room, format!("demo:room:0:{script}"));
-    let open = demo_entry_value(DemoGate::Open, 7, &script).unwrap();
+    // The entry: the mark, the gate, the room's gate ID, the epoch, the script, read back exactly; nothing else reads
+    // as one.
+    let gid = demo_gate_id("ws_room").unwrap();
+    let room = demo_entry_value(DemoGate::Room, &gid, 0, &script).unwrap();
+    assert_eq!(room, format!("demo:room:{gid}:0:{script}"));
+    let open = demo_entry_value(DemoGate::Open, &gid, 7, &script).unwrap();
     assert_eq!(
         demo_entry_script(&open),
         Some(DemoEntry {
             gate: DemoGate::Open,
+            gate_id: &gid,
             epoch: 7,
             script: &script
         })
@@ -806,16 +809,39 @@ fn demo_scripts_entries_and_markers_have_their_own_forms() {
         demo_entry_script(&room).map(|e| e.gate),
         Some(DemoGate::Room)
     );
-    assert_eq!(demo_entry_value(DemoGate::Room, 0, &release), None);
+    assert_eq!(demo_entry_value(DemoGate::Room, &gid, 0, &release), None);
+    for bad_gate in [
+        "",
+        "pvw_1",
+        "pvs_0123456789abcdef0123456789abcdef",
+        "pvw_0123456789ABCDEF0123456789abcdef",
+    ] {
+        assert_eq!(
+            demo_entry_value(DemoGate::Room, bad_gate, 0, &script),
+            None,
+            "{bad_gate}"
+        );
+    }
+    assert_eq!(
+        demo_entry_value(
+            DemoGate::Room,
+            &gid,
+            podster_core::preview::MAX_ACCESS_EPOCH + 1,
+            &script
+        ),
+        None
+    );
     for bad in [
         script.clone(),
-        format!("demo:room:0:{release}"),
-        format!("demo:other:0:{script}"),
-        format!("demo:room:01:{script}"),
-        format!("demo:room:-1:{script}"),
-        format!("demo:demo:room:0:{script}"),
-        format!("preview:room:0:{script}"),
-        format!("code:demo:room:0:{script}"),
+        format!("demo:room:0:{script}"),
+        format!("demo:room:{gid}:0:{release}"),
+        format!("demo:other:{gid}:0:{script}"),
+        format!("demo:room:{gid}:01:{script}"),
+        format!("demo:room:{gid}:-1:{script}"),
+        format!("demo:room:0:{gid}:{script}"),
+        format!("demo:demo:room:{gid}:0:{script}"),
+        format!("preview:{gid}:0:{script}"),
+        format!("code:demo:room:{gid}:0:{script}"),
     ] {
         assert_eq!(demo_entry_script(&bad), None, "{bad}");
     }
@@ -872,4 +898,23 @@ fn the_demo_namespace_is_never_productions_or_the_previews() {
             "{previews:?}"
         );
     }
+}
+
+/// The room's Demo gate ID: fixed vectors, the slot ID's form, one for each room, and nothing for no room.
+#[test]
+fn the_demo_gate_id_is_derived_from_the_room_alone() {
+    assert_eq!(DEMO_GATE_DOMAIN, "podster-demo-gate/v1:");
+    assert_eq!(
+        demo_gate_id("wks_0123456789abcdef0123456789abcdef").as_deref(),
+        Some("pvw_3412a3d64241af7f3bce1cad94611468")
+    );
+    assert_eq!(
+        demo_gate_id("a").as_deref(),
+        Some("pvw_8cad9c4ea81bb6a617fa72afaa6eb78b")
+    );
+    assert_eq!(demo_gate_id(""), None);
+    let one = demo_gate_id("ws_one").unwrap();
+    assert!(podster_core::preview::is_slot_id(&one));
+    assert_eq!(demo_gate_id("ws_one").unwrap(), one);
+    assert_ne!(demo_gate_id("ws_two").unwrap(), one);
 }

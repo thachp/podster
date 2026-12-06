@@ -12,8 +12,11 @@
 //!   merge base (`podster_core::demo::check_compare`), and a default-branch revision must be on the branch
 //!   (`check_default_branch_commit`); **the `mockup` directory's two tree reads alone** (`ReleaseReader::plan_mockup`,
 //!   static only); every file fetched and checked against the tree; the build ID over the static path; the upload to
-//!   the Demo namespace with Podster's marker; and the revision's own host's serve entry in the `demo:` form. Then the
-//!   revision is `served`, and a draft expires 30 days on. Every read is reserved from the deployment's budget first.
+//!   the Demo namespace with Podster's marker; and the revision's own host's serve entry in the `demo:` form, naming the
+//!   room's Demo gate ID (`podster_core::demo::demo_gate_id`). Then **the marker, fetched through that host** as a visitor
+//!   would reach it, with a marker token on a Room-only host (slice G5), must be this revision's; only then is the
+//!   revision `served`, and a draft expires 30 days on. Until it is, the job tries again, the marker first, so nothing is
+//!   read or uploaded twice. Every read is reserved from the deployment's budget first.
 //! - **A current switch** (`current`): the same commit's `mockup/` uploaded again under the Demo's main label, and the
 //!   main host switched only if the build recomputed from what was fetched equals the revision's
 //!   (`current_build_check`); otherwise the earlier current revision keeps serving and `demo.current_failed` says why.
@@ -544,6 +547,27 @@ fn access(sql: &SqlStorage) -> R<(bool, i64)> {
     )
 }
 
+/// The room's Demo gate ID (`podster_core::demo::demo_gate_id`), from its own ID: what every Demo entry it writes names,
+/// and every token signed for one of its Demo hosts. An empty string while the room has no ID row, which no entry takes.
+pub(super) fn gate_id(sql: &SqlStorage) -> R<String> {
+    Ok(rows(sql, "SELECT id FROM workspace", vec![])?
+        .first()
+        .and_then(|row| text(&row["id"]))
+        .and_then(|room| podster_core::demo::demo_gate_id(&room))
+        .unwrap_or_default())
+}
+
+/// The `mockup` tree's SHA recorded on a revision, if any.
+fn recorded_tree(sql: &SqlStorage, id: &str) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT mockup_tree_sha FROM demo_revision WHERE id = ?",
+        vec![id.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["mockup_tree_sha"])))
+}
+
 /// Whether a script answer says it's gone or deleted.
 fn deleted(answer: Option<podster_core::release::ScriptAnswer>) -> bool {
     use podster_core::release::ScriptAnswer;
@@ -648,6 +672,19 @@ impl Workspace {
             // Taken down, failed or already served: nothing left for this job.
             _ => return self.in_tx(move |sql| done(sql, &job)),
         };
+        let host = format!("{}.{domain}", found.label);
+        // A try after the upload and the entry were written, but before the marker came back through the host (slice
+        // G5): the marker is fetched first, and if it is already this revision's, nothing is read or uploaded again. Its
+        // entry may have been written under an access or epoch that moved since, so every entry is written again.
+        if state == RevisionState::Uploading {
+            if let (Some(build), Some(tree)) =
+                (found.build_id.clone(), recorded_tree(sql, &found.id)?)
+            {
+                if self.marker_is(&host, &found).await {
+                    return self.mark_served(job, &found, state, build, tree, None, now);
+                }
+            }
+        }
         let room = release_driver::room_id(sql);
         match index_label(&self.env, &room, &found.label, now).await {
             Some(true) => {}
@@ -671,19 +708,60 @@ impl Workspace {
         }
         drop(files);
         let (public, epoch) = access(sql)?;
+        let gate_id = gate_id(sql)?;
         let gate = DemoGate::for_revision(found.source == RevisionSource::Draft, public);
         let Some(value) = u64::try_from(epoch)
             .ok()
-            .and_then(|epoch| demo_entry_value(gate, epoch, &script))
+            .and_then(|epoch| demo_entry_value(gate, &gate_id, epoch, &script))
         else {
             return self.in_tx(move |sql| retry(sql, &job, now));
         };
-        if !provider
-            .write_demo_entry(&format!("{}.{domain}", found.label), &value)
-            .await
-        {
+        if !provider.write_demo_entry(&host, &value).await {
             return self.in_tx(move |sql| retry(sql, &job, now));
         }
+        // What was uploaded, kept on the revision while it is still uploading, so a later try that finds the marker
+        // already served needn't read or upload anything again.
+        let (kept_id, kept_build, kept_tree) = (found.id.clone(), build.clone(), tree.clone());
+        self.in_tx(move |sql| {
+            exec(
+                sql,
+                "UPDATE demo_revision SET build_id = ?, mockup_tree_sha = ? WHERE id = ? AND state = 'uploading'",
+                vec![kept_build.as_str().into(), kept_tree.as_str().into(), kept_id.as_str().into()],
+            )
+        })?;
+        // **Served only once the host says so** (slice G5): the marker fetched through the revision's own host, as a
+        // visitor would reach it, with a marker token on a Room-only host, must be this revision's. Until then the job
+        // tries again, backed off, and after its last try the revision fails `demo_upload_unavailable`.
+        if !self.marker_is(&host, &found).await {
+            return self.in_tx(move |sql| retry(sql, &job, now));
+        }
+        self.mark_served(job, &found, state, build, tree, Some((public, epoch)), now)
+    }
+
+    /// Whether the revision's own host serves its marker now: `200` and exactly `demo_marker_body` of its ID and commit.
+    async fn marker_is(&self, host: &str, found: &Revision) -> bool {
+        let Some(expected) = demo_marker_body(&found.id, &found.commit) else {
+            return false;
+        };
+        matches!(
+            crate::content_provider::fetch_marker(&self.env, host).await,
+            Some((200, body)) if body == expected.as_bytes()
+        )
+    }
+
+    /// The revision recorded `served`, in one transaction, unless it was taken down meanwhile. `written` is the access
+    /// and epoch its entry was written under, or `None` when that isn't known, and then every entry is written again.
+    #[allow(clippy::too_many_arguments)]
+    fn mark_served(
+        &self,
+        job: Job,
+        found: &Revision,
+        state: RevisionState,
+        build: String,
+        tree: String,
+        written: Option<(bool, i64)>,
+        now: i64,
+    ) -> R<()> {
         let Ok((next, expires)) = served(state, found.source, now) else {
             return self.in_tx(move |sql| done(sql, &job));
         };
@@ -717,7 +795,7 @@ impl Workspace {
             }
             // Its entry was written under the access and epoch read before it; if either moved since, every entry is
             // written again (H2).
-            if access(&sql_tx)? != (public, epoch) {
+            if written != Some(access(&sql_tx)?) {
                 design::owe_rewrite(&sql_tx, now)?;
             }
             exec(
@@ -805,10 +883,11 @@ impl Workspace {
         }
         drop(files);
         let (public, epoch) = access(sql)?;
+        let gate_id = gate_id(sql)?;
         let gate = DemoGate::for_revision(false, public);
         let Some(value) = u64::try_from(epoch)
             .ok()
-            .and_then(|epoch| demo_entry_value(gate, epoch, &script))
+            .and_then(|epoch| demo_entry_value(gate, &gate_id, epoch, &script))
         else {
             return self.in_tx(move |sql| retry(sql, &job, now));
         };
@@ -975,6 +1054,7 @@ impl Workspace {
         now: i64,
     ) -> R<()> {
         let (public, epoch) = access(sql)?;
+        let gate_id = gate_id(sql)?;
         let Ok(epoch_u) = u64::try_from(epoch) else {
             return Ok(());
         };
@@ -1008,7 +1088,7 @@ impl Workspace {
         for (id, label, draft) in &live {
             let gate = DemoGate::for_revision(*draft, public);
             let written = match demo_script_name(label, id)
-                .and_then(|script| demo_entry_value(gate, epoch_u, &script))
+                .and_then(|script| demo_entry_value(gate, &gate_id, epoch_u, &script))
             {
                 Some(value) => {
                     provider
@@ -1022,7 +1102,7 @@ impl Workspace {
         if let Some((label, current)) = &main {
             let gate = DemoGate::for_revision(false, public);
             let written = match demo_script_name(label, current)
-                .and_then(|script| demo_entry_value(gate, epoch_u, &script))
+                .and_then(|script| demo_entry_value(gate, &gate_id, epoch_u, &script))
             {
                 Some(value) => {
                     provider

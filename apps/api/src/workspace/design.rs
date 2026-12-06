@@ -21,6 +21,13 @@ use podster_policy::demo::{
 };
 use podster_policy::preview::ViewStanding;
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. Design and the Demo site (issue 979, step 110): each task's design references, the Demo grants and the switch, by ID.
+/// A reference names a task, so it goes before the task. The Demo's configuration and its revisions are kept, with the
+/// release and serve records, since they name the scripts and labels the room's takedown still needs. So are its jobs,
+/// its rewrite and its orphans (steps 113 to 115): script names, revision IDs and times only, owed their takedown whether
+/// or not the room is deleted, and each row goes once its script is gone.
+pub(super) const ERASED: &[&str] = &["task_design_ref", "demo_grant", "design_setting"];
+
 /// The room's Design switch changed. Everyone in the room sees it, as Ship's; which way is in the audit log.
 pub(crate) use podster_policy::demo::DESIGN_CHANGED;
 /// The Demo's access setting changed. IDs only.

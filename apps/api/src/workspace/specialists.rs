@@ -32,6 +32,10 @@ use podster_policy::specialists::{
     SPECIALIST_RAN,
 };
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. Specialist grants and each task's choice (issue 749, slice 3): catalog IDs and principal IDs. The choice names a task,
+/// so it goes before the task.
+pub(super) const ERASED: &[&str] = &["specialist_grant", "task_specialist"];
+
 fn refused(refusal: SpecialistRefusal) -> ApiError {
     // error-codes: type SpecialistRefusal
     ApiError::api(refusal.status(), refusal.code())

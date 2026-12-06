@@ -10,6 +10,9 @@
 use super::*;
 use podster_core::tags::{normalize_tags, TagError};
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's tags (issue 782): words its owner or admins wrote.
+pub(super) const ERASED: &[&str] = &["room_tag"];
+
 /// The room's tags, in the order they were given.
 pub(super) fn read(sql: &SqlStorage) -> R<Vec<String>> {
     Ok(

@@ -39,6 +39,20 @@ use podster_core::release_branches::{
 };
 use podster_core::upstream_send::RefStep;
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The record of the Release branch's moves (issue 835): commits and the tasks whose merges made them, by ID. The room's
+/// release-branch settings, promotions and what each release's request was decided on (issue 835, step 89): branch
+/// names, commits and IDs. A promotion's job record (step 96): commits, a pull request's number, IDs and times. The setup
+/// job's record of a separate Release branch (step 92): branch names, a commit and times. A release is named by ID only,
+/// so these go whatever order the release records keep.
+pub(super) const ERASED: &[&str] = &[
+    "release_branch_move",
+    "release_branches",
+    "release_promotion",
+    "release_candidate",
+    "release_promotion_job",
+    "release_branch_setup",
+];
+
 /// Who a job's events are from: nobody in the room.
 const SYSTEM: &str = "system";
 

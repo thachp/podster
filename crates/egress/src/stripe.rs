@@ -332,7 +332,10 @@ pub const CHECKOUT_ORIGIN: &str = "https://checkout.stripe.com/";
 pub const CHECKOUT_PRODUCT_NAME: &str = "Podster task";
 
 /// The fields of a task's Checkout Session (PAID-TASKS.md sections 2.3 and 4.5; slice P5): `payment` mode, one line of
-/// `amount_minor` US cents, one payment method (`card`, or `us_bank_account` for ACH Direct Debit over $1,000: ruling 43),
+/// `amount_minor` US cents, one payment method (`card`, or `us_bank_account` for ACH Direct Debit over $1,000: ruling 43)
+/// named in `allowed_payment_method_types`, which [`STRIPE_VERSION`] requires: `endive` removed `payment_method_types` from
+/// a session's create, and refuses it with a 400 (Stripe's changelog, 2026-09-30, "Removes the payment method types
+/// parameter from Checkout Sessions"),
 /// the record's ID as the PaymentIntent's `transfer_group` and the session's `client_reference_id`, and the two web pages
 /// to come back to. No email, name, metadata or customer: Stripe's page collects what it needs, and Podster keeps none of
 /// it. `None` if the record isn't a payment's ID, the amount isn't positive, the method isn't one of the two, or either
@@ -370,7 +373,7 @@ pub fn checkout_session_fields(
             "line_items[0][price_data][product_data][name]",
             CHECKOUT_PRODUCT_NAME.to_string(),
         ),
-        ("payment_method_types[0]", method.to_string()),
+        ("allowed_payment_method_types[0]", method.to_string()),
         (
             "payment_intent_data[transfer_group]",
             payment_id.to_string(),
@@ -1189,7 +1192,7 @@ mod tests {
         assert!(has("mode", "payment"));
         assert!(has("line_items[0][price_data][currency]", "usd"));
         assert!(has("line_items[0][price_data][unit_amount]", "2500"));
-        assert!(has("payment_method_types[0]", "card"));
+        assert!(has("allowed_payment_method_types[0]", "card"));
         assert!(has(
             "payment_intent_data[transfer_group]",
             "pay_0123456789abcdef0123456789abcdef"
@@ -1200,10 +1203,14 @@ mod tests {
         ));
         assert_eq!(
             card.iter()
-                .filter(|(n, _)| n.starts_with("payment_method_types"))
+                .filter(|(n, _)| n.starts_with("allowed_payment_method_types"))
                 .count(),
             1
         );
+        // `endive` refuses `payment_method_types` on a session's create, so it's never sent.
+        assert!(!card
+            .iter()
+            .any(|(n, _)| n.starts_with("payment_method_types")));
         let personal = card
             .iter()
             .filter(|(n, _)| {
@@ -1219,7 +1226,13 @@ mod tests {
             "https://a/y",
         )
         .unwrap();
-        assert!(ach.contains(&("payment_method_types[0]", "us_bank_account".to_string())));
+        assert!(ach.contains(&(
+            "allowed_payment_method_types[0]",
+            "us_bank_account".to_string()
+        )));
+        assert!(!ach
+            .iter()
+            .any(|(n, _)| n.starts_with("payment_method_types")));
         for (id, amount, method, ok, cancel) in [
             ("tsk_1", 1, "card", "https://a/x", "https://a/y"),
             ("pay_1", 0, "card", "https://a/x", "https://a/y"),

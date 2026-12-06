@@ -1,0 +1,23 @@
+// Run by ../check.cjs, in sorted file order, against the one page load all the checks share. See check.cjs.
+module.exports = ({ src, indexHtml, views, section }) => {
+__t.S.shipTab = 'releases';
+location.hash = '#home'; __t.fromHash(); if (html.indexOf('2026 OM.Network, LLC') < 0 || html.indexOf('2026 Podster<') >= 0) throw new Error('footer owner');
+// Three-control rule: underline tabs only for different content; a view switch (icon buttons in the header) for another layout; a filter at the right end of an existing row.
+{ const tabOk = (name, id) => { if (html.indexOf('class="tabrow" role="tablist"') < 0 || html.indexOf('role="tab" id="' + id + 'tab-') < 0 || html.indexOf('aria-controls="' + id + 'panel"') < 0 || html.indexOf('id="' + id + 'panel" role="tabpanel"') < 0) throw new Error('tabs ' + name); };
+  for (const t of ['list', 'map']) { __t.S.hist.tab = t; location.hash = '#history'; __t.fromHash(); if (html.indexOf('role="tablist"') >= 0 || html.indexOf('data-act="hist-tab" data-v="' + t + '" aria-pressed="true"') < 0) throw new Error('history view switch ' + t); }
+  __t.S.hist.tab = 'list';
+  { __t.S.hist.tab = 'list'; location.hash = '#history'; __t.fromHash(); if (html.indexOf('data-act="hist-f" data-f=') >= 0 || html.indexOf('<select data-act-change="hist-f">') < 0 || html.indexOf('<option value="all" selected>Everything</option>') < 0 || html.indexOf('class="vswitch"') < 0) throw new Error('history: Show filter and view switch in the header'); __t.S.hist.f = 'releases'; __t.render(); if (html.indexOf('<option value="releases" selected>Releases</option>') < 0) throw new Error('history filter state'); __t.S.hist.f = 'all'; __t.S.hist.tab = 'map'; __t.render(); if (html.indexOf('data-act-change="hist-f"') >= 0) throw new Error('history map has no filter'); __t.S.hist.tab = 'list'; }
+  for (const v of ['board', 'list', 'timeline']) { __t.S.view = v; location.hash = '#board'; __t.fromHash(); if (html.indexOf('role="tablist"') >= 0 || html.indexOf('role="tabpanel"') >= 0) throw new Error('board ' + v + ': no tabs'); const h0 = html.indexOf('<div class="head">'); const h1 = html.indexOf('data-act="newtask"', h0); const head = html.slice(h0, h1); if (head.indexOf('<div class="vswitch" role="group" aria-label="Board layout">') < 0) throw new Error('board ' + v + ': view switch next to New task'); for (const [k, l] of [['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline']]) if (head.indexOf('data-act="view" data-v="' + k + '" aria-pressed="' + (k === v) + '" aria-label="' + l + '" title="' + l + '"><svg') < 0) throw new Error('board view button ' + k); }
+  __t.S.view = 'board';
+  for (const sc of ['room', 'all']) { __t.S.scope = sc; location.hash = '#home'; __t.fromHash(); if (html.indexOf('role="tablist"') >= 0 || html.indexOf('<div class="seg" role="group" aria-label="Which workrooms">') < 0 || html.indexOf('data-act="scope" data-s="' + sc + '" aria-pressed="true"') < 0) throw new Error('today scope seg ' + sc); }
+  __t.S.scope = 'room';
+  location.hash = '#find'; __t.fromHash(); if (html.indexOf('role="tablist"') >= 0 || html.indexOf('<select data-act-change="find-role">') < 0 || html.indexOf('<option value="' + __t.S.findRole + '" selected>') < 0) throw new Error('find role filter');
+  for (const v of ['all', 'waiting', 'done']) { __t.S.orgInbox = v; location.hash = '#org-agent'; __t.fromHash(); tabOk('org inbox ' + v, 'inbox'); if (html.indexOf('id="inboxtab-' + v + '" aria-selected="true"') < 0) throw new Error('org inbox ' + v); }
+  __t.S.orgInbox = 'all';
+  location.hash = '#ship'; __t.fromHash(); if (/tabindex="-1" data-act="ship-tab"/.test(html)) throw new Error('ship tabs reachable by Tab');
+  location.hash = '#board'; __t.fromHash(); __t.S.drawer = 19; __t.render(); if (html.indexOf('role="dialog" aria-label="Task #19"') < 0 || html.indexOf('class="dtabs"') >= 0 || html.indexOf('class="seg"') >= 0) throw new Error('task sheet: one scroll, no old tab or segment styles'); __t.S.drawer = null;
+  __t.S.rv.view = 'preview'; __t.S.tasks.find((t) => t.id === 18).stage = 'review'; location.hash = '#review'; __t.fromHash(); if (!/<div class="framebar"><div class="seg" role="group" aria-label="View"><button data-act="rv-view" data-v="preview" aria-pressed="true">/.test(html) || html.indexOf('role="tablist" aria-label="View"') >= 0) throw new Error('review frame bar keeps .seg');
+  location.hash = '#start'; __t.fromHash(); if (html.indexOf('data-act="st-set" data-k="vis"') < 0 || html.indexOf('<div class="seg" role="group"') < 0) throw new Error('start form keeps .seg');
+  if ((indexHtml.match(/role="tab"/g) || []).length !== 1) throw new Error('one tab helper renders every tab');
+  console.log('TABS-OK'); }
+};

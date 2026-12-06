@@ -30,6 +30,13 @@ const problems = [];
 const apiText = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8");
 const pinned = checkLock(apiText, readFileSync(new URL("operations.lock", import.meta.url), "utf8"));
 problems.push(...pinned.problems);
+// operations.lock is the one file git merges by union (.gitattributes), so two PRs that each add an operation don't
+// conflict on it. That's safe only because checkLock requires the lock to equal openapi.yaml exactly. Any other union
+// line could bring back a capability, route or code that a PR deleted, so none is allowed.
+{
+  const unions = readFileSync(new URL("../../.gitattributes", import.meta.url), "utf8").split("\n").map((l) => l.trim()).filter((l) => !l.startsWith("#") && /\bmerge=union\b/.test(l));
+  if (unions.length !== 1 || unions[0] !== "packages/contracts/operations.lock merge=union") problems.push(`.gitattributes: the only merge=union line must be \`packages/contracts/operations.lock merge=union\`, found ${JSON.stringify(unions)}`);
+}
 const covered = new Set();
 for (const [name, cap] of Object.entries(capabilities)) {
   const found = operations.get(cap.operation);

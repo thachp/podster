@@ -599,6 +599,11 @@ pub(super) fn serving_held(sql: &SqlStorage) -> R<bool> {
     Ok(podster_core::demo::serving_held(surface, app_held(sql)?))
 }
 
+/// When a Demo label was suspended, and the reason's code, if it is.
+pub(super) type DemoSuspensionRow = Option<(i64, String)>;
+/// Whether the label was suspended before, and its row after.
+pub(super) type DemoSuspensionSet = (bool, DemoSuspensionRow);
+
 /// **An operator suspends one of the room's Demo labels, or lifts that** (step 116), in the caller's transaction, for
 /// `takedown::set` when the label isn't one of the room's app labels. Suspending takes the whole Demo down
 /// ([`take_down_all`]) and holds it; lifting serves nothing again by itself. `None` when the label isn't a Demo label of
@@ -609,11 +614,11 @@ pub(super) fn set_suspension(
     suspended: bool,
     reason: &str,
     now: i64,
-) -> R<Option<(bool, Option<(i64, String)>)>> {
+) -> R<Option<DemoSuspensionSet>> {
     if !is_demo_label(sql, label)? {
         return Ok(None);
     }
-    let read = |sql: &SqlStorage| -> R<Option<(i64, String)>> {
+    let read = |sql: &SqlStorage| -> R<DemoSuspensionRow> {
         Ok(rows(
             sql,
             "SELECT suspended_at, reason FROM demo_suspension WHERE label = ?",

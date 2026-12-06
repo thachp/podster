@@ -193,6 +193,11 @@ const ERASED: &[&str] = &[
     "task_design_ref",
     "demo_grant",
     "design_setting",
+    // A task's deliverable (DELIVERABLES.md section 9.1; issue 977, step 111): the requester's own text, naming the task,
+    // so it goes before the task; and the room's switch, who last changed it by ID. Who wrote each deliverable is the
+    // provenance record's, which `provenance::erase_all` empties with the other prompt inputs.
+    "task_deliverable",
+    "deliverable_setting",
     "task",
 ];
 

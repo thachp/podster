@@ -318,6 +318,9 @@ describe("a deleted workroom", () => {
   // revision the reference names is kept, with the release records, for the takedown.
   const DESIGN_TABLES = ["design_setting", "demo_grant", "task_design_ref"];
   const DEMO_REV = `drv_${"de".repeat(16)}`;
+  // A task's deliverable and the room's "Require a deliverable" switch (DELIVERABLES.md section 9.1; step 111), one row each,
+  // and the provenance step 111 rebuilt: who wrote the kept task's deliverable, and its words' hash.
+  const DELIVERABLE_TABLES = ["task_deliverable", "deliverable_setting", "task_input_author", "task_input_text"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
@@ -394,6 +397,10 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO demo_revision (id, commit_sha, mockup_tree_sha, build_id, label, task_id, submission_no, source, state, requested_by, requested_at, served_at, approved_at) VALUES (?, ?, ?, ?, 'deldemolabel', 'tsk_del_kept', 1, 'draft', 'approved', ?, 1, 2, 3)", DEMO_REV, "e".repeat(40), "f".repeat(40), `bld_${"de".repeat(16)}`, OWNER.id);
       sql.exec("INSERT INTO demo_grant (principal_id, granted_by, granted_at) VALUES (?, ?, 1)", MEMBER.id, OWNER.id);
       sql.exec("INSERT INTO task_design_ref (task_id, revision_id, linked_by, linked_at) VALUES ('tsk_del_kept', ?, ?, 4)", DEMO_REV, OWNER.id);
+      sql.exec("INSERT INTO task_deliverable (task_id, types, text, written_at) VALUES ('tsk_del_kept', 'decision,other', 'SECRET deliverable', 5)");
+      sql.exec("INSERT INTO deliverable_setting (singleton, required, changed_by, changed_at) VALUES (1, 1, ?, 5)", OWNER.id);
+      sql.exec("INSERT INTO task_input_author (task_id, input, author_id, author_org, first_written_at, written_at) VALUES ('tsk_del_kept', 'deliverable', ?, ?, 5, 5)", OWNER.id, ORG);
+      sql.exec("INSERT INTO task_input_text (task_id, input, text_sha256, written_at) VALUES ('tsk_del_kept', 'deliverable', ?, 5)", "d".repeat(64));
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);
@@ -420,12 +427,12 @@ describe("a deleted workroom", () => {
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
     expect(await all(id, "SELECT count(*) AS n FROM task")).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM message")).toEqual([{ n: 1 }]);
-    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES, ...DESIGN_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
+    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES, ...DESIGN_TABLES, ...DELIVERABLE_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM decision")).toEqual([{ n: 2 }]);
     expect(await all(id, "SELECT count(*) AS n FROM idea")).toEqual([{ n: 2 }]);
     await at(deletedAt + sevenDays);
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
-    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES, ...DESIGN_TABLES]) {
+    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES, ...TESTING_TABLES, ...WORK_LOG_TABLES, ...DESIGN_TABLES, ...DELIVERABLE_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
     // A release's record of what it was bound to keeps its IDs and loses its binding names, so the deletion job still holds a

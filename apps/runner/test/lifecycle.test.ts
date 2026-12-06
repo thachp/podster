@@ -3193,3 +3193,59 @@ describe("a task's deliverable (issue 977, slice V5)", () => {
     expect(t.adapter.starts[1].facts.deliverable_types).toEqual(["decision"]);
   });
 });
+
+describe("a run's reference reads (issue 1029)", () => {
+  const withReferences = (mode: "ask" | "unattended" = "unattended", references = true) => ({ ...policyConfig(mode), rooms: [{ room_id: ROOM, mode, allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, references }] });
+  const referenceLogs = (t: Awaited<ReturnType<typeof setup>>) => t.logged.map((l) => JSON.parse(l)).filter((l) => l.at === "lifecycle.references");
+  const RECORD = [{ tool: "read_reference" as const, outcome: "ok" as const, kind: "file", target: "obj_1", version: null, sha256: "a".repeat(64), entries: null, bytes: 120 }];
+
+  it("gives a run the fact only where the room says so and this pairing holds both capabilities, and keeps the run's record (RF-12)", async () => {
+    const t = await setup(withReferences());
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 1, result: RESULT, gate: { tool_calls: 1, refusals: 0, references: RECORD } };
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    expect(t.adapter.starts[0].facts.references).toBe(true);
+    expect(t.entry("tsk_one").reference_calls).toEqual(RECORD);
+    expect(referenceLogs(t)).toEqual([]);
+    // A room without the switch: no fact, and no record.
+    const plain = await setup();
+    plain.offer(detail("tsk_one"));
+    await plain.pass();
+    expect(plain.adapter.starts[0].facts).not.toHaveProperty("references");
+    expect(plain.entry("tsk_one").reference_calls ?? null).toBeNull();
+  });
+
+  it("runs without the tools on a pairing made before them, and says once to pair again (RF-12)", async () => {
+    const t = await setup(withReferences());
+    t.poller.granted = async () => new Set(["get_task", "accept_task", "submit_task", "list_task_references"]);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    t.offer(detail("tsk_two"));
+    await t.pass();
+    expect(t.adapter.starts.map((s) => s.facts.references)).toEqual([undefined, undefined]);
+    expect(referenceLogs(t).map((l) => [l.outcome, l.code])).toEqual([["unavailable", "pair_again_for_references"]]);
+    expect(explain("pair_again_for_references").known).toBe(true);
+  });
+
+  it("shows the owner a fixed line when the run would read references", async () => {
+    const t = await setup(withReferences("ask"));
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    expect(t.prompter.asked[0].references).toBe(true);
+    const off = await setup(withReferences("ask", false));
+    off.offer(detail("tsk_one"));
+    await off.pass();
+    expect(off.prompter.asked[0]).not.toHaveProperty("references");
+  });
+
+  it("stops a run going when the switch changes, as for any policy change (RF-12)", async () => {
+    let policy: unknown = withReferences();
+    const t = await setup(() => policy);
+    t.adapter.finishWith = null;
+    t.offer(detail("tsk_one"));
+    t.clock.onIdle = () => void (policy = withReferences("unattended", false));
+    await t.pass();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "policy_changed" });
+    expect(t.adapter.stops).toBeGreaterThanOrEqual(1);
+  });
+});

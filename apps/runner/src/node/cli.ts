@@ -38,7 +38,7 @@
  * `adapter: "openai_agents"` (2026-11-22, off by default), `run` refuses to start unless `experimental_openai: true` is
  * beside it; with it, `run` builds the OpenAI engine (`openai-engine.ts`) instead and prints `OPENAI_WARNING` first.
  */
-import { whyCommand } from "./diagnostics.js";
+import { referenceLines, whyCommand } from "./diagnostics.js";
 import { runLogger } from "./explaining-log.js";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -155,7 +155,15 @@ async function main(argv: string[]) {
 
   if (command === "why") {
     // The newest failure recorded for a task on this machine, from the local diagnostics file. Nothing is sent anywhere.
-    return whyCommand(home, args[args.indexOf("why") + 1], say);
+    const task = args[args.indexOf("why") + 1];
+    const code = whyCommand(home, task, say);
+    // Issue 1029: what the task's last run read through its reference tools, from Runner's own run record.
+    if (code === 0) {
+      const runs = await new FileRunStore(home).load().catch(() => null);
+      const entry = runs ? Object.values(runs.entries).find((e) => e.task_id === task) : undefined;
+      for (const line of referenceLines(entry?.reference_calls)) say(line);
+    }
+    return code;
   }
 
   if (command === "trust") {

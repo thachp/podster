@@ -150,6 +150,8 @@ export function askScreen(view: AskView, width = 80): { screen: string; cut: boo
     // Runner's own labels for the deliverable's codes (issue 977); its words come with the task's, below.
     ...(view.deliverable_types === undefined || view.deliverable_types.length === 0 ? [] : [`  deliverable: ${deliverableLabels(view.deliverable_types)}; it changes nothing Runner allows`]),
     `  tools: ${view.tools.join(", ") || "none"}; network: ${view.network.join(", ") || "none"}`,
+    // Issue 1029: Runner's fixed line, only where the run would have the read-only reference tools.
+    ...(view.references === true ? ["  Reads linked references: yes"] : []),
     `  repository: ${view.repository ? `${view.repository.full_name} (GitHub ID ${view.repository.provider_repo_id}), pushed to ${view.repository.branch} with a pull request` : "none"}`,
     `  caps: ${money(view.caps.spend_micro_usd)}, ${Math.round(view.caps.run_time_ms / 60_000)} min, ${view.caps.turns} turns, ${view.caps.output_tokens} output tokens`,
     "",

@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { DetailedError } from "../core/errors.js";
 import { RepoPathError } from "../core/repository.js";
 import { explain } from "../core/explain.js";
+import { isReferenceRecord } from "../core/references.js";
 import { redactKnown } from "../core/known-secrets.js";
 import { markHidden, redactSecrets } from "../core/results.js";
 import { ownFileSync, ownFolderSync } from "./safe-fs.js";
@@ -179,6 +180,21 @@ export function whyLines(task: string, entry: Record<string, unknown> | null, fi
     `${shaped(entry.time, TIME)} at ${shaped(entry.at, AT)}${typeof entry.stage === "string" && STAGE.test(entry.stage) ? ` (stage ${entry.stage})` : ""}: ${e.what} ${e.todo} (code ${code})`,
     `From ${file}, local to this machine and redacted:`,
     markHidden(JSON.stringify(entry, null, 2)),
+  ];
+}
+
+/**
+ * `podster why`'s lines for the reference reads of a task's last run (issue 1029): one line per call, IDs, versions,
+ * codes and counts only, read back only when the whole record has its fixed shape. Nothing when it made none.
+ */
+export function referenceLines(record: unknown): string[] {
+  if (record === null || record === undefined || (Array.isArray(record) && record.length === 0)) return [];
+  if (!isReferenceRecord(record)) return ["Its last run's reference reads couldn't be read back."];
+  return [
+    `Its last run's reference reads (${record.length}), IDs only:`,
+    ...record.map((r) =>
+      [`  ${r.tool}: ${r.outcome}`, r.kind && `kind ${r.kind}`, r.target && `target ${r.target}`, r.version !== null && `version ${r.version}`, r.sha256 && `sha256 ${r.sha256}`, r.entries !== null && `${r.entries} entries`, `${r.bytes} bytes`].filter(Boolean).join(", "),
+    ),
   ];
 }
 

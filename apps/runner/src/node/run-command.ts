@@ -12,7 +12,8 @@
 import { createInterface } from "node:readline/promises";
 import { Lifecycle, runWithLifecycle, type RepositoryPath } from "../core/lifecycle.js";
 import type { NudgeBell } from "../core/nudge.js";
-import type { LoopOutcome, Poller } from "../core/poller.js";
+import { AuthorityEnded, type LoopOutcome, type Poller } from "../core/poller.js";
+import type { ReferenceCapability } from "../core/references.js";
 import { SupervisedAdapter, type ProgressEvent, type SupervisedDeps } from "../core/run-interface.js";
 import type { Clock, Diagnostics, Logger } from "../core/runtime.js";
 import { FileRunStore } from "./file-runs.js";
@@ -62,7 +63,10 @@ const progressLog = (log: Logger) => (event: ProgressEvent) =>
 export async function runInbox(deps: RunInboxDeps): Promise<LoopOutcome> {
   const engine = deps.engine;
   if (engine === null || !Object.values(engine.drivers).some((driver) => driver !== undefined)) return deps.poller.run(deps.signal, deps.bell);
-  const adapter = new SupervisedAdapter({ ...engine, clock: deps.clock, log: deps.log, progress: progressLog(deps.log), ...(deps.diagnostics ? { diagnostics: deps.diagnostics } : {}) });
+  // Issue 1029: a run's reference tools call the gateway here, in Runner's process, with its own credential; no token,
+  // host or URL reaches a container.
+  const references = { authorityFresh: () => deps.poller.authorityFresh(), request: (capability: ReferenceCapability, args: Record<string, unknown>) => deps.poller.request(capability, args), authorityEnded: (error: unknown) => error instanceof AuthorityEnded };
+  const adapter = new SupervisedAdapter({ ...engine, clock: deps.clock, log: deps.log, progress: progressLog(deps.log), references, ...(deps.diagnostics ? { diagnostics: deps.diagnostics } : {}) });
   const repository = deps.repository !== undefined ? deps.repository : await hostRepositoryPath(deps.home, (capability, args) => deps.poller.request(capability, args), deps.clock, deps.log, { app_origin: appOriginFor(deps.poller.origin) });
   const prompter = new TerminalPrompter(deps.terminal);
   // Role invites are answered by the same owner, on the same terminal, under the same local policy file (issue 522).

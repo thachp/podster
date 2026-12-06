@@ -56,6 +56,14 @@ export type LogFields = {
   /** How many files a succeeded run left in its HOME and in /tmp, where nothing is kept (counts only). */
   home_files?: number;
   tmp_files?: number;
+  /** A reference call (issue 1029): its tool and the answer's kind, fixed words; the target's ID; its version and hash. */
+  tool?: string;
+  kind?: string;
+  target?: string;
+  version?: number;
+  sha256?: string;
+  /** UTF-8 bytes a reference call gave the model. */
+  bytes?: number;
 };
 export type Logger = (at: string, outcome: string, fields?: LogFields) => void;
 
@@ -68,8 +76,10 @@ const PREFIX_VALUE = /^(yes|no)$/;
 const HOST_VALUE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const STAGE_VALUE = /^[a-z]{1,16}$/;
 const TYPE_VALUE = /^(null|array|object|string|number|boolean|undefined|bigint|symbol|function)$/;
-const NUMBER_FIELDS = new Set(["seq", "count", "status", "length", "home_files", "tmp_files"]);
-const ID_FIELDS = new Set(["agent", "plugin_agent", "workspace", "task", "attempt_id", "run"]);
+const SHA_VALUE = /^[0-9a-f]{64}$/;
+const NUMBER_FIELDS = new Set(["seq", "count", "status", "length", "home_files", "tmp_files", "version", "bytes"]);
+const ID_FIELDS = new Set(["agent", "plugin_agent", "workspace", "task", "attempt_id", "run", "target"]);
+const CODE_FIELDS = new Set(["code", "tool", "kind"]);
 
 /** The line a logger writes, with everything that isn't allowed dropped. */
 export function logLine(at: string, outcome: string, fields: LogFields = {}): string {
@@ -81,7 +91,8 @@ export function logLine(at: string, outcome: string, fields: LogFields = {}): st
     else if (name === "host" && typeof value === "string" && HOST_VALUE.test(value)) line[name] = value;
     else if (name === "prefix" && typeof value === "string" && PREFIX_VALUE.test(value)) line[name] = value;
     else if (name === "type" && typeof value === "string" && TYPE_VALUE.test(value)) line[name] = value;
-    else if (name === "code" && typeof value === "string" && CODE_VALUE.test(value)) line[name] = value;
+    else if (CODE_FIELDS.has(name) && typeof value === "string" && CODE_VALUE.test(value)) line[name] = value;
+    else if (name === "sha256" && typeof value === "string" && SHA_VALUE.test(value)) line[name] = value;
     else if (name === "stage" && typeof value === "string" && STAGE_VALUE.test(value)) line[name] = value;
   }
   return JSON.stringify(line);

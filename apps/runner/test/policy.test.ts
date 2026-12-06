@@ -13,6 +13,7 @@ import {
   DEFAULT_TOOLS,
   consumeRunDecision,
   evaluate,
+  factsKey,
   ideasOf,
   issueRunDecision,
   parsePolicyConfig,
@@ -679,6 +680,44 @@ describe("the facts handed to step 9's adapter", () => {
     expect(record.ok && ideasOf(record.record)).toBe(true);
     const off = issueRunDecision(decide(), { task_id: TASK, workspace_id: ROOM, task_version: 2, input_hash: "a".repeat(64), repository_id: null, base_commit: null }, NOW);
     expect(off.ok && ideasOf(off.record)).toBe(false);
+  });
+
+  it("issue 1029 (RF-12): references are a run fact only when the room says so and the pairing holds both capabilities", () => {
+    const plain = parsePolicyConfig(config());
+    expect(plain.ok && plain.value.rooms[0].references).toBe(false);
+    // A room without the switch has the facts, and the facts key, it had before, whatever the pairing holds.
+    const before = decide();
+    for (const held of [undefined, true, false, "true"]) {
+      const d = decide(held === undefined ? {} : { references_held: held });
+      expect(d.facts).not.toHaveProperty("references");
+      expect(factsKey(d)).toBe(factsKey(before));
+    }
+    expect(factsKey(decide({ config: config([room({ extra: { references: false } })]), references_held: true }))).toBe(factsKey(before));
+    const on = config([room({ extra: { references: true } })]);
+    expect(decide({ config: on, references_held: true }).facts?.references).toBe(true);
+    // An older pairing: the switch is on, but the run goes without the tools, and its facts are as before.
+    for (const held of [undefined, false, "true", 1]) {
+      const d = decide({ config: on, ...(held === undefined ? {} : { references_held: held }) });
+      expect(d.facts).not.toHaveProperty("references");
+      expect(factsKey(d)).toBe(factsKey(before));
+    }
+    expect(parsePolicyConfig(config([room({ extra: { references: "yes" } })]))).toEqual({ ok: false, at: "rooms[].references" });
+  });
+
+  it("issue 1029 (RF-12): switching references on or off makes a stored decision facts_changed", () => {
+    const binding: RunBinding = { task_id: TASK, workspace_id: ROOM, task_version: 2, input_hash: "a".repeat(64), repository_id: null, base_commit: null };
+    const on = config([room({ extra: { references: true } })]);
+    const issuedOff = issueRunDecision(decide({ references_held: true }), binding, NOW);
+    expect(issuedOff.ok).toBe(true);
+    if (!issuedOff.ok) return;
+    expect(consumeRunDecision(issuedOff.record, decide({ config: on, references_held: true }), binding, NOW + 1)).toEqual({ ok: false, reason: "facts_changed" });
+    const issuedOn = issueRunDecision(decide({ config: on, references_held: true }), binding, NOW);
+    expect(issuedOn.ok).toBe(true);
+    if (!issuedOn.ok) return;
+    expect(consumeRunDecision(issuedOn.record, decide({ references_held: true }), binding, NOW + 1)).toEqual({ ok: false, reason: "facts_changed" });
+    // So does a pairing that stops holding them.
+    expect(consumeRunDecision(issuedOn.record, decide({ config: on, references_held: false }), binding, NOW + 1)).toEqual({ ok: false, reason: "facts_changed" });
+    expect(consumeRunDecision(issuedOn.record, decide({ config: on, references_held: true }), binding, NOW + 1).ok).toBe(true);
   });
 
   it("carries no facts on a refusal, and only IDs and codes in a decision", () => {

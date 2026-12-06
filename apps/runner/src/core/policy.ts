@@ -32,6 +32,10 @@
  *   the room's Ideas inbox, after the submission and only where that submission's words were shared. Off by default. It's
  *   a run fact only when on (`ideas: true`), so every other room's facts are exactly as before; the room's owner in
  *   Podster must also allow agent ideas, which Podster decides.
+ * - **References** (issue 1029, ruling 86): a room's optional `references: true` gives a run two read-only tools that read
+ *   what its task links to in its own room, through Runner's own credential. Off by default. It's a run fact only when on
+ *   and the caller says this pairing holds both reference capabilities (`references_held`, from Runner's own stored
+ *   grants), so every other room's facts, and a room's whose pairing is older, are exactly as before.
  * - **The prompt's inputs** must be exactly those `provenance` lists, in its order, and a change request exactly the one
  *   whose `event_id` provenance names (M2 on #455's review). Steps 8 and 9 build the prompt from those inputs only, and
  *   the change request from that event only.
@@ -188,6 +192,8 @@ export type RoomPolicy = {
   roles: "ask" | "accept";
   /** Issue 952: whether Runner files a run's proposed idea to the room's Ideas inbox. Off unless the owner set it. */
   ideas: boolean;
+  /** Issue 1029: whether a run may read its task's references, read-only. Off unless the owner set it. */
+  references: boolean;
 };
 export type PolicyConfig = {
   version: 1;
@@ -273,6 +279,12 @@ export type RunFacts = {
    * here, and Runner adds its own fixed sentence for each to the run's frame.
    */
   deliverable_types?: DeliverableType[];
+  /**
+   * Issue 1029: present, and true, only where the room's policy says `references: true` and this pairing holds both
+   * reference capabilities, so the run has `list_references` and `read_reference`. Absent everywhere else, so every other
+   * room's facts are unchanged.
+   */
+  references?: true;
 };
 
 export type Decision =
@@ -309,6 +321,11 @@ export type EvaluateInput = {
    * narrowing S-34). Missing or malformed is none: a public room's words are held.
    */
   shared_public_rooms?: unknown;
+  /**
+   * Whether this pairing's stored grants hold both reference capabilities (issue 1029), from Runner's own credential
+   * record, never from the policy file or Podster's answers. Only `true` counts.
+   */
+  references_held?: unknown;
   /**
    * Spend counted today and budget reserved by runs not yet settled, in micro-USD; at consume, also this decision's own
    * reservation as `own_reservation_micro_usd`, which is left out of the count.
@@ -510,7 +527,7 @@ function parseCaps(v: unknown): Parsed<Caps> {
 }
 
 function parseRoom(v: unknown, ownerOrg: string): Parsed<RoomPolicy> {
-  if (!isObj(v) || !keysAre(v, ["room_id", "allowed_orgs", "acknowledged"], ["mode", "tools", "network", "toolchains", "outputs", "repository", "roles", "ideas"])) return fail("rooms[]");
+  if (!isObj(v) || !keysAre(v, ["room_id", "allowed_orgs", "acknowledged"], ["mode", "tools", "network", "toolchains", "outputs", "repository", "roles", "ideas", "references"])) return fail("rooms[]");
   const roomId = own(v, "room_id");
   if (!isId(roomId)) return fail("rooms[].room_id");
   const mode = Object.hasOwn(v, "mode") ? v.mode : "ask";
@@ -542,7 +559,9 @@ function parseRoom(v: unknown, ownerOrg: string): Parsed<RoomPolicy> {
   if (roles !== "ask" && roles !== "accept") return fail("rooms[].roles");
   const ideas = Object.hasOwn(v, "ideas") ? v.ideas : false;
   if (typeof ideas !== "boolean") return fail("rooms[].ideas");
-  return { ok: true, value: { room_id: roomId, mode, allowed_orgs: allowed, tools, network, toolchains, outputs, acknowledged: { public_room_warning: warning }, repository, roles, ideas } };
+  const references = Object.hasOwn(v, "references") ? v.references : false;
+  if (typeof references !== "boolean") return fail("rooms[].references");
+  return { ok: true, value: { room_id: roomId, mode, allowed_orgs: allowed, tools, network, toolchains, outputs, acknowledged: { public_room_warning: warning }, repository, roles, ideas, references } };
 }
 
 /**
@@ -756,6 +775,7 @@ function decide(input: EvaluateInput): Decision {
     repository: room.repository === null ? null : { ...room.repository, branch: `podster/${ids.task_id}` },
     ...(room.ideas ? { ideas: true as const } : {}),
     ...(prompt.deliverable === null ? {} : { deliverable_types: prompt.deliverable }),
+    ...(room.references && own(given, "references_held") === true ? { references: true as const } : {}),
   };
   // The reservation left out of the day's count, so consume can hold it to the decision's own (L5, bound 2026-11-18).
   const excluded = { excluded_reservation_micro_usd: ownReservation };

@@ -28,6 +28,12 @@
  * before it was listed doesn't hold it; Runner then files nothing and says to pair again. Only `src/core/lifecycle.ts`
  * names it; a test holds that.
  *
+ * `list_task_references` and `read_task_reference` (issue 1029, ruling 86) back a run's two read-only reference tools,
+ * `list_references` and `read_reference`, only where the owner's policy says `references: true` for the room. Runner
+ * calls them in its own process with this key, naming the run's own room and task from its decision, never the model's
+ * words; nothing reaches a container. A pairing made before they were listed doesn't hold them; Runner then runs without
+ * the tools and says to pair again. Only `src/core/references.ts` names them; a test holds that.
+ *
  * Step 6 calls only the reads and the inbox. The lifecycle calls are named now so the registered agent is the one later
  * steps use: Runner registers once per pairing and never again by itself.
  */
@@ -57,6 +63,8 @@ export const RUNNER_CAPABILITIES = [
   "decline_role",
   "set_specialists",
   "submit_idea",
+  "list_task_references",
+  "read_task_reference",
 ] as const;
 
 /**
@@ -103,4 +111,6 @@ export const STORED_CAPABILITY_BITS: readonly string[] = Object.freeze([
   "decline_role",
   "set_specialists",
   "submit_idea",
+  "list_task_references",
+  "read_task_reference",
 ]);

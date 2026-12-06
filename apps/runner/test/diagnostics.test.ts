@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DetailedError } from "../src/core/errors.js";
-import { cutEdge, diagnosticLine, FileDiagnostics, MAX_FIELD_BYTES, MAX_FILE_BYTES, scrub, whyCommand, whyLines } from "../src/node/diagnostics.js";
+import { cutEdge, diagnosticLine, FileDiagnostics, MAX_FIELD_BYTES, MAX_FILE_BYTES, referenceLines, scrub, whyCommand, whyLines } from "../src/node/diagnostics.js";
 import { holdSecret } from "../src/core/known-secrets.js";
 import { runLogger } from "../src/node/explaining-log.js";
 import { chmodSync, linkSync, writeFileSync } from "node:fs";
@@ -152,5 +152,25 @@ describe("run's logger", () => {
     expect(diagnostics.file).toBe(join(h, "logs", "errors.jsonl"));
     log("lifecycle.run", "run_failed", { task: "tsk_one", code: "exec_exited" });
     expect(lines[1]).toBe(`  why: The agent's run failed before it gave a result. The details file has the driver's code; the task is released, and offered again by the room. (code exec_exited; details: ${diagnostics.file})`);
+  });
+});
+
+describe("`why`'s reference lines (issue 1029)", () => {
+  it("shows a run's reference reads by ID, version and code only, and nothing it can't read back", () => {
+    const sha = "b".repeat(64);
+    const record = [
+      { tool: "list_references", outcome: "ok", kind: null, target: null, version: null, sha256: null, entries: 4, bytes: 900 },
+      { tool: "read_reference", outcome: "ok", kind: "file", target: "obj_1", version: null, sha256: sha, entries: null, bytes: 2000 },
+      { tool: "read_reference", outcome: "reference_not_found", kind: null, target: null, version: null, sha256: null, entries: null, bytes: 0 },
+    ];
+    expect(referenceLines(record)).toEqual([
+      "Its last run's reference reads (3), IDs only:",
+      "  list_references: ok, 4 entries, 900 bytes",
+      `  read_reference: ok, kind file, target obj_1, sha256 ${sha}, 2000 bytes`,
+      "  read_reference: reference_not_found, 0 bytes",
+    ]);
+    expect(referenceLines(null)).toEqual([]);
+    expect(referenceLines([])).toEqual([]);
+    expect(referenceLines([{ ...record[1], target: "schema.sql‮" }])).toEqual(["Its last run's reference reads couldn't be read back."]);
   });
 });

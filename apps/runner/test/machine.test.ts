@@ -435,10 +435,11 @@ describe("Runner's own source", () => {
     const connection = { agentId: id, hostId: "B".repeat(32), providerName: "podster", issuer: STAGING_ISSUER, mode: "delegated" as const, agentKeypair: await generateKeypair(), capabilityGrants: grants, createdAt: 1_800_000_000_000 };
     await storage.setAgentConnection(id, connection);
     const line = Buffer.byteLength(lines.at(-1) as string);
-    expect(RUNNER_CAPABILITIES).toHaveLength(25);
+    expect(RUNNER_CAPABILITIES).toHaveLength(27);
     // Measured 2026-11-21 for issue 522 in the slim form: 3,539 of 3,584 bytes, 45 left. Issue 527 stores the grants as
     // a bitset and only the private key: 875 bytes, 2,709 left. Each capability in `STORED_CAPABILITY_BITS` costs at
     // most a hex digit of the bitset, twice over. Issue 952's `submit_idea`, the 25th, took one: 877 bytes.
+    // Issue 1029's two reference reads, the 26th and 27th, fit in the same digits: still 877 bytes.
     expect(line).toBe(877);
     expect(await storage.getAgentConnection(id)).toEqual(connection);
   });

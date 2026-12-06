@@ -1,9 +1,9 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import { loadTasks } from "../w/[id]/tasks/load-tasks";
 import type { Task } from "../w/[id]/tasks/task-model";
-import type { NotificationPage } from "../notifications/notifications-model";
+import type { NotificationItem, NotificationPage } from "../notifications/notifications-model";
 import { isRecord } from "../w/[id]/tasks/payment-model";
-import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, movingOf, paymentNoticesOf, updatesOf, UPDATES_PATH, type PaymentCard, type RoomTask, type Updates } from "./today-model";
+import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, movingOf, paymentNoticesOf, updatesOf, UPDATES_PATH, workLogNoticesOf, type PaymentCard, type RoomTask, type Updates } from "./today-model";
 import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
 
 type Query = <T>(path: string) => Promise<GatewayResult<T>>;
@@ -82,6 +82,8 @@ export type Attention = {
   shipOff?: string[];
   /** A paid task's decisions for its payer (issue 846, slice P9b), from the unread notifications read. Empty when it failed. */
   payments?: PaymentCard[];
+  /** Work logs waiting for the person who controls their agent to check them (issue 980), from the same read. */
+  workLogs?: { item: NotificationItem; workspaceName: string; title: string | null; reviewer: string | null }[];
 };
 
 /**
@@ -196,6 +198,16 @@ export async function loadAttention(query: Query, me: string, { room = null, man
     roomTasksRead,
     shipOff,
     payments,
+    // Names only from what Today already read: a card without its title still opens the review page.
+    workLogs: updatesResult.ok
+      ? workLogNoticesOf(updatesResult.data).map((item) => ({
+          item,
+          workspaceName: roomNames[item.workspace_id] ?? "A workroom",
+          title: taskTitles[item.task_id ?? ""] ?? null,
+          // The reviewer only where Today already read the task; the card says "anyone else" otherwise.
+          reviewer: seen.find((held) => held.workspace === item.workspace_id && held.task.id === item.task_id)?.task.reviewer ?? null,
+        }))
+      : [],
   };
 }
 

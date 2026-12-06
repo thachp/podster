@@ -695,7 +695,7 @@ paths:
     get:
       operationId: listEvents
       tags: [queries]
-      summary: Room event history. Human owners and admins only
+      summary: "Room event history. Human owners and admins only. A work-log draft's events (`submission.work_log_drafted`, `submission.work_log_omitted`) are never listed: only the agent and its controller learn a draft existed (issue 980)"
       parameters: [{ name: after, in: query, schema: { type: integer } }]
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks:

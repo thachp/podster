@@ -2,6 +2,8 @@
 
 import { Component, useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
+import { AgentContent } from "@/components/agent-content/agent-content";
+import { ButtonGroup } from "@/components/design-system/controls";
 import { Button } from "@/components/ui/button";
 import { loadRich, type Rich } from "./rich-loader";
 import type { FieldHandle } from "./rich-editor";
@@ -17,6 +19,19 @@ export const NOTES = {
   largePaste: "That paste was too large for the formatting view, so it went in here, at the end, as plain Markdown.",
   unfaithful: "The formatting view can't show this exactly as it would read, so it's here as plain Markdown. What you see is exactly what's saved.",
 } as const;
+
+/** Diagrams in Preview wait for typing to pause, so each keystroke doesn't draw again (docs/spec/MERMAID.md D1). */
+export const PREVIEW_PAUSE_MS = 600;
+
+function usePaused(value: string, active: boolean) {
+  const [shown, setShown] = useState(value);
+  useEffect(() => {
+    if (!active) return setShown(value);
+    const timer = setTimeout(() => setShown(value), PREVIEW_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [value, active]);
+  return active ? shown : value;
+}
 
 class Boundary extends Component<{ onFailed: () => void; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -53,6 +68,11 @@ export type MarkdownFieldProps = {
    * below the field, as before.
    */
   header?: ReactNode;
+  /**
+   * The demo's Write | Preview (docs/spec/MERMAID.md D1): Preview shows the draft as saving would, diagrams included. Only where
+   * the demo has it, on the brief, a task's fields and a decision's: a thread's box formats as you write (issue 735).
+   */
+  preview?: boolean;
 };
 
 /**
@@ -62,7 +82,7 @@ export type MarkdownFieldProps = {
  * editor can't load, when the text wouldn't come back exactly, and when the person picks Markdown to see and edit what's
  * saved. A note says which, when it wasn't their choice.
  */
-export function MarkdownField({ id, value, onChange, readOnly = false, labelledBy, label, describedBy, rows = 3, autoFocus = false, onSubmit, invalid, required, handle, header }: MarkdownFieldProps) {
+export function MarkdownField({ id, value, onChange, readOnly = false, labelledBy, label, describedBy, rows = 3, autoFocus = false, onSubmit, invalid, required, handle, header, preview = false }: MarkdownFieldProps) {
   const [rich, setRich] = useState<Rich | null>(null);
   const [mode, setMode] = useState<"plain" | "rich">("plain");
   const [note, setNote] = useState<keyof typeof NOTES | null>(null);
@@ -75,6 +95,9 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
   const latest = useRef(value);
   latest.current = value;
   const noteId = `${id}-note`;
+  // The demo's Write | Preview: Preview shows the draft as saving would, diagrams included, through the same inert renderer.
+  const [view, setView] = useState<"write" | "preview">("write");
+  const previewed = usePaused(value, view === "preview");
 
   useImperativeHandle(handle, () => ({ focus: () => (mode === "rich" ? editor.current : textarea.current)?.focus() }), [mode]);
 
@@ -131,15 +154,21 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
       Markdown
     </Button>
   );
+  const writeOrPreview = !preview ? null : <ButtonGroup label="Write or preview" items={[{ value: "write", label: "Write" }, { value: "preview", label: "Preview" }]} value={view} onChange={setView} size="touch" />;
   return (
-    <div className="space-y-1" data-slot="markdown-field" data-mode={mode}>
+    <div className="space-y-1" data-slot="markdown-field" data-mode={mode} data-view={view}>
       {header !== undefined ? (
         <div className="flex min-h-8 flex-wrap items-end justify-between gap-x-2">
           {header}
-          {rich ? markdownToggle : null}
+          {rich && view === "write" ? markdownToggle : null}
         </div>
       ) : null}
-      {mode === "rich" && rich ? (
+      {writeOrPreview}
+      {view === "preview" ? (
+        <div id={`${id}-preview`} data-slot="markdown-preview" className="min-h-[120px] rounded-lg border border-dashed px-3 py-2.5">
+          {previewed.trim() ? <AgentContent author={{ name: "You", kind: "person", viewer: true }} body={previewed} bare diagrams /> : <span className="text-sm text-faint">Nothing to preview.</span>}
+        </div>
+      ) : mode === "rich" && rich ? (
         <Boundary onFailed={fellBack}>
           <rich.RichEditor
             id={id}
@@ -192,7 +221,7 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
         />
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {rich && header === undefined ? markdownToggle : null}
+        {rich && header === undefined && view === "write" ? markdownToggle : null}
         {note ? (
           <p id={noteId} className="text-xs text-muted-foreground">
             {NOTES[note]}

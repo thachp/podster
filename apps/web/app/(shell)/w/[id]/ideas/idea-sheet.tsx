@@ -230,7 +230,7 @@ function IdeaBody({ context, titleRef }: { context: IdeaSheetContext; titleRef: 
         ) : (
           <Section label={own ? "What you wrote" : `What ${first} wrote`}>
             <div className="rounded-lg bg-sunk p-3 text-sm leading-relaxed">
-              <AgentContent author={{ name: senderName, kind: agent ? "agent" : "person", viewer: own }} body={idea.description ?? ""} bare />
+              <AgentContent author={{ name: senderName, kind: agent ? "agent" : "person", viewer: own }} body={idea.description ?? ""} bare diagrams />
             </div>
             {deciding ? <p className="text-[12.5px] text-faint">{LINKS_AS_TEXT}</p> : null}
           </Section>

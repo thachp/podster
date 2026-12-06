@@ -270,7 +270,7 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
                   </ul>
                 </article>
               ) : criteria ? (
-                <AgentContent author={author} external={external} body={criteria} maxLength={4000} />
+                <AgentContent author={author} external={external} body={criteria} maxLength={4000} diagrams />
               ) : (
                 <p className="text-sm text-muted-foreground">None given.</p>
               )}

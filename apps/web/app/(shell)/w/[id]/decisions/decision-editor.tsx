@@ -126,6 +126,7 @@ export function DecisionEditor({ roomId, record, category: initial = "architectu
     return (
       <div key={field} className="flex flex-col gap-1.5">
         <MarkdownField
+          preview
           id={`${ids}-${field}`}
           header={
             <span id={`${ids}-${field}-label`} className={LABEL}>

@@ -117,7 +117,7 @@ export function InlineTaskEdit({ api, field, me, names, onDone, onNotice }: { ap
         <Input ref={fieldRef} id={id} aria-label={copy.label} aria-describedby={`${id}-hint`} aria-invalid={problem ? true : undefined} required readOnly={saving} value={value} onChange={(event) => !saving && setValue(event.target.value)} className="h-auto py-1.5 text-lg font-semibold" />
       ) : (
         // Markdown, with formatting: what's saved is the Markdown, exactly as written.
-        <MarkdownField id={id} label={copy.label} required describedBy={`${id}-hint`} invalid={problem !== null} rows={8} readOnly={saving} autoFocus value={value} onChange={(next) => !saving && setValue(next)} onSubmit={() => formRef.current?.requestSubmit()} />
+        <MarkdownField id={id} preview label={copy.label} required describedBy={`${id}-hint`} invalid={problem !== null} rows={8} readOnly={saving} autoFocus value={value} onChange={(next) => !saving && setValue(next)} onSubmit={() => formRef.current?.requestSubmit()} />
       )}
       {problem ? <p className="text-sm text-foreground">{problem}</p> : null}
       <SheetFailureSlot api={api} at={at} />

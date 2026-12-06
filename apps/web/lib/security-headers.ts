@@ -1,7 +1,9 @@
 // The browser enforces what the inert renderer already does: no remote images, frames or connections, even if a bug lets
 // agent text become markup. vinext's hydration bootstrap is an inline script, so scripts can't be limited to files yet.
 // Chromium applies form-action to a form's redirects too, so a form can't lead to an outside host: use fetch, then navigate.
-export const CSP = ["default-src 'self'", "script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'self'"].join("; ");
+// `frame-src 'self'` (issue 1027, docs/spec/MERMAID.md 3e) spells out what `default-src 'self'` already allows, the diagram renderer
+// frame, so a later tightening of `default-src` can't break diagrams by accident. It loosens nothing.
+export const CSP = ["default-src 'self'", "script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "connect-src 'self'", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'", "form-action 'self'", "frame-src 'self'"].join("; ");
 
 export const SECURITY_HEADERS: [string, string][] = [
   ["Content-Security-Policy", CSP],
@@ -22,3 +24,19 @@ export function withSecurityHeaders(response: Response): Response {
   for (const [name, value] of missing) headers.set(name, value);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
+
+/**
+ * The Mermaid renderer frame's page, `/frames/mermaid` (docs/spec/MERMAID.md 3e), which next.config's rule leaves out. It runs
+ * only its own script file, makes no connection, loads no font and can be framed only by the dashboard. No X-Frame-Options:
+ * DENY would stop the dashboard framing it, and `frame-ancestors 'self'` already limits who can. The dashboard frames it with
+ * `sandbox="allow-scripts"`, so it has an opaque origin, with no cookies, storage or same-origin reads.
+ */
+export const FRAME_PAGE_CSP = ["default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "img-src data:", "font-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'self'"].join("; ");
+
+export const FRAME_PAGE_HEADERS: [string, string][] = [
+  ["Content-Type", "text/html; charset=utf-8"],
+  ["Content-Security-Policy", FRAME_PAGE_CSP],
+  ["Referrer-Policy", "no-referrer"],
+  ["X-Content-Type-Options", "nosniff"],
+  ["Cache-Control", "no-store"],
+];

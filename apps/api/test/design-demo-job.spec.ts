@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { createHash } from "node:crypto";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm";
 import { fakeIds } from "./fake-ids";
 
 // The Demo job, slice G4b-2 (issue 979, docs/spec/DESIGN-DEMO.md): against the stand-ins only (fake-github-release.ts for
@@ -491,6 +491,33 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     // Audited and told as Podster's, IDs only.
     expect((await events(r, "app.suspended")).length).toBe(1);
     expect((await events(r, "app.suspension_lifted")).length).toBe(1);
+  });
+
+  it("arms the Demo's takedown on a Demo-only suspension while DESIGN_DEMOS is off and the provider is set", async () => {
+    const OPERATOR: Who = { id: "per_operator_one", org: "org_podster" };
+    const r = await room();
+    await seed();
+    const [id, label] = await switchedOn(async () => {
+      await design(r);
+      const made = await publishDraft(r);
+      await alarmPass(stub(r.room));
+      return [made, (await rev(r, made)).label as string];
+    });
+    const host = `${label}.${FAKE.domain}`;
+    expect((await entries())[host]).toBeDefined();
+    // DESIGN_DEMOS off; the route is there because release is on, as it may be in a deployment.
+    await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_releases_on (x INTEGER)").run();
+    try {
+      const suspended = await api(OPERATOR, "POST", `/v1/moderation/apps/${label}/suspend`, { reason: "abuse" });
+      expect([suspended.status, suspended.body.suspended]).toEqual([200, true]);
+    } finally { await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_releases_on").run(); }
+    expect((await rev(r, id)).state).toBe("retired");
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+    // The room's alarm is armed for it, and the retire runs with only the Demo provider.
+    expect(await nextAlarm(stub(r.room))).not.toBeNull();
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBeUndefined();
+    expect(await jobs(r)).toEqual([]);
   });
 
   it("takes down what an upload wrote when its marker never comes back: no entry and no script (MEDIUM)", () => switchedOn(async () => {

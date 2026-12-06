@@ -53,6 +53,20 @@ const review = { workspace: "ws_1", workspaceName: "Billing", task };
 const flaggedTask = { workspace: "ws_1", workspaceName: "Billing", task: { ...task, id: "tsk_f", title: "Lost its reviewer", status: "accepted" as const, needs_attention: true } };
 
 describe("Today", () => {
+  it("shows a work log to check as the demo's orange card, opening its review page (issue 980)", () => {
+    const card = { item: { ...note(4), kind: "work_log_review" as const, task_id: "tsk_w", actor_id: "agt_a" }, workspaceName: "Billing", title: "Staff <b>notes</b>", reviewer: null };
+    const known = { ...card, item: { ...card.item, id: "ntf_9", task_id: "tsk_k" }, title: "Known", reviewer: "per_el" };
+    const { container } = render(<AttentionScreen attention={attention({ workLogs: [card, known] })} me="per_me" names={{ agt_a: "Notes Agent", per_el: "Elena Lopez" }} room={null} />);
+    // The demo's words, naming the agent; the reviewer only where Today knows them, and "anyone else" otherwise.
+    expect(screen.getByText("Notes Agent sent a work log · check it before anyone else sees it")).toBeInTheDocument();
+    expect(screen.getByText("Notes Agent sent a work log · check it before Elena Lopez sees it")).toBeInTheDocument();
+    expect(screen.getAllByText(/Only you and Notes Agent can see the draft\. It's erased in 7 days if you don't share it\./)).toHaveLength(2);
+    expect(screen.getByText("Staff <b>notes</b>")).toBeInTheDocument();
+    expect(container.querySelector("b")).toBeNull();
+    expect(screen.getByRole("link", { name: "Review the work log on “Staff <b>notes</b>”" })).toHaveAttribute("href", "/w/ws_1/tasks/tsk_w/work-log");
+    expect(orange(container).length).toBeGreaterThan(0);
+  });
+
   it("shows a paid task's decisions as orange cards for its payer, whose one button only opens the task (issue 846, P9b)", () => {
     const fund = { item: { ...note(1), kind: "payment_fund" as const, task_id: "tsk_p", actor_id: "podster" }, workspaceName: "Billing", title: "Show <b>totals</b>", amount: 12000, assignee: "agt_a", payee: "per_sam" };
     const release = { item: { ...note(2), kind: "payment_release" as const, task_id: "tsk_q", actor_id: "podster" }, workspaceName: "Billing", title: null, amount: 8000, assignee: "agt_a", payee: "per_sam" };

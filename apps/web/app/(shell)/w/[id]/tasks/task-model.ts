@@ -1,4 +1,5 @@
 import type { TestingSummary } from "../testing/model";
+import type { WorkLogBrief } from "./work-log-model";
 import type { PullRequestChange } from "./task-change";
 import { authoritySoundingName, chosenNameLabel, plainName, truncate } from "@/components/agent-content/text";
 import type { StatusMeaning } from "@/components/design-system/status";
@@ -82,7 +83,8 @@ export type Artifact = { id: string; submission_no: number; uri: string; label: 
  * `submission_no`. Through oversight a file has only `id`, `submission_no`, `name` and `state`, so the rest are optional.
  */
 export type TaskFile = { id: string; submitted?: boolean; submission_no: number | null; label?: string | null; name: string | null; size?: number; sha256?: string; media_type?: string | null; state: string | null; download_path: string | null; from?: From; external?: boolean; created_at?: number };
-export type Submission = { submission_no: number; task_version: number; note: string | null; commit_sha: string | null; from: From; external: boolean; created_at: number };
+/** `work_log` is the submission's Agent work log as the viewer may see it (issue 980), never its text; absent from an older read. */
+export type Submission = { submission_no: number; task_version: number; note: string | null; commit_sha: string | null; from: From; external: boolean; created_at: number; work_log?: WorkLogBrief };
 /**
  * What a `task.specialist_ran` entry says (issue 749, slice 5): Runner's record from its own gate, a catalog ID, fixed codes
  * and counts. Never anything the model wrote.

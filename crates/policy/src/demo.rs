@@ -19,6 +19,10 @@ use crate::preview::{PreviewDenial, ViewStanding};
 use crate::release::holds_release_authority;
 use crate::{authorize_workroom, Caller, PrincipalKind, Role, Verdict, WorkroomAction};
 
+/// The room's Design switch was turned on or off (issue 979, DESIGN-DEMO.md section 9.4). Everyone in the room sees it, as
+/// Ship's; which way is in the audit log, and who did it is the event's actor, an ID.
+pub const DESIGN_CHANGED: &str = "design.settings_changed";
+
 /// Why a Demo act was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DemoDenial {

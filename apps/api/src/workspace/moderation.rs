@@ -64,6 +64,8 @@ pub(super) fn set(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
                 json!({}),
                 now,
             )?;
+            // And its Demo (issue 979, DESIGN-DEMO.md section 9.5): every live revision retired and owed its takedown.
+            super::design::take_down_all(sql, "system", "public_surface_suspended", now)?;
         } else {
             exec(
                 sql,

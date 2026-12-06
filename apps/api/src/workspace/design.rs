@@ -339,6 +339,8 @@ pub(super) fn handle_access(
     exec(sql, "INSERT INTO demo_config (singleton, access, access_epoch, version, set_by, set_at) VALUES (1, ?1, ?2, ?3, ?4, ?5)
         ON CONFLICT (singleton) DO UPDATE SET access = ?1, access_epoch = ?2, version = ?3, set_by = ?4, set_at = ?5",
         vec![(if to_public { "public" } else { "room" }).into(), epoch.into(), next.into(), caller.id.as_str().into(), now.into()])?;
+    // Every live entry carries the access and epoch it was written with: they're rewritten (H2).
+    owe_rewrite(sql, now)?;
     audit(
         sql,
         caller,
@@ -990,6 +992,14 @@ pub(super) fn take_down_all(sql: &SqlStorage, actor: &str, reason: &str, now: i6
         "DELETE FROM demo_job WHERE kind IN ('upload', 'current')",
         vec![],
     )?;
+    // An upload under way may finish after this (the security review of PR 1039, H1): its revision is owed a cleanup of
+    // whatever it wrote, which the retire job does for a failed revision too.
+    exec(
+        sql,
+        "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at)
+           SELECT id, 'retire', ?1, ?2 FROM demo_revision WHERE state = 'uploading'",
+        vec![actor.into(), now.into()],
+    )?;
     exec(
         sql,
         "UPDATE demo_revision SET state = 'failed', failure_code = ? WHERE state IN ('requested', 'uploading')",
@@ -1011,4 +1021,37 @@ pub(super) fn take_down_all(sql: &SqlStorage, actor: &str, reason: &str, now: i6
         "UPDATE demo_config SET current_revision_id = NULL",
         vec![],
     )
+}
+
+/// Owes a rewrite of every live Demo entry (the security review of PR 1039, H2): an access change or an epoch raise must
+/// reach the hosts' entries, so a host that went back to Room only, or whose people changed, is gated again. One row; a
+/// newer owing starts its tries afresh.
+pub(super) fn owe_rewrite(sql: &SqlStorage, now: i64) -> R<()> {
+    exec(
+        sql,
+        "INSERT INTO demo_rewrite (singleton, owed_at, attempts, next_at) VALUES (1, ?1, 0, NULL)
+         ON CONFLICT (singleton) DO UPDATE SET owed_at = ?1, attempts = 0, next_at = NULL",
+        vec![now.into()],
+    )
+}
+
+/// Raises the Demo's access epoch, as the preview's is raised, whenever who may view can shrink, and owes the rewrite.
+/// A room that never set its Demo's access has no row yet: its entries carry epoch 0, and nothing is owed then unless a
+/// revision is live.
+pub(super) fn raise_epoch(sql: &SqlStorage, now: i64) -> R<()> {
+    exec(
+        sql,
+        "UPDATE demo_config SET access_epoch = access_epoch + 1",
+        vec![],
+    )?;
+    let live = !rows(
+        sql,
+        "SELECT 1 AS live FROM demo_revision WHERE state IN ('served', 'approved') LIMIT 1",
+        vec![],
+    )?
+    .is_empty();
+    if live {
+        owe_rewrite(sql, now)?;
+    }
+    Ok(())
 }

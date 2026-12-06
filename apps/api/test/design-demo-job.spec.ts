@@ -27,7 +27,8 @@ async function assertion(who: Who) {
 }
 let counter = 0;
 async function api(who: Who, method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who) };
+  // Public rooms switched on for this test build's request, as moderation.spec.ts does, for the room suspension.
+  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who), "x-test-public-rooms": "on" };
   if (method !== "GET") headers["idempotency-key"] = `dj-key-${++counter}`;
   const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
   const text = await res.text();
@@ -260,5 +261,117 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     await alarmPass(stub(r.room));
     expect((await entries())[`${label}.${FAKE.domain}`]).toBeUndefined();
     expect(await jobs(r)).toEqual([]);
+  }));
+
+  it("cleans up what an upload under way wrote when the room is archived meanwhile, and never serves it (H1)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const id = await publishDraft(r);
+    const { label } = await rev(r, id);
+    const script = `${label}.${id}`;
+    const at = (p: string, n?: number) => `https://content-fake.example.com/${p}?script=${script}${n === undefined ? "" : `&id=${n}`}`;
+    const { id: gate } = (await (await fetch(at("upload-gate"), { method: "POST", body: JSON.stringify({ op: "script" }) })).json()) as { id: number };
+    // The script's write is held while the room is archived; then it lands.
+    const pass = alarmPass(stub(r.room));
+    await (await fetch(at("upload-arrived", gate))).json();
+    expect((await api(r.owner, "POST", path(r, "/archive"), { policy_version: await policyVersion(r) })).status).toBe(200);
+    await (await fetch(at("upload-release", gate))).json();
+    await pass;
+    expect((await rev(r, id))).toMatchObject({ state: "failed", failure_code: "room_archived" });
+    expect(await all(r.room, "SELECT count(*) AS n FROM event WHERE type = 'demo.revision_served'")).toEqual([{ n: 0 }]);
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+    // The next pass takes down the entry and the script it wrote.
+    await alarmPass(stub(r.room));
+    expect((await entries())[`${label}.${FAKE.domain}`]).toBeUndefined();
+    expect((await uploadOf(script)).written).toBeNull();
+    expect(await jobs(r)).toEqual([]);
+  }));
+
+  it("rewrites live entries when access changes and when the epoch rises (H2)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed(MOCKUP_FILES, { status: "behind", ahead_by: 0, files: [] });
+    const id = (await api(r.owner, "POST", path(r, "/demo/revisions"), { default_branch_commit: COMMIT })).body.revision_id;
+    await alarmPass(stub(r.room));
+    const { label } = await rev(r, id);
+    const host = `${label}.${FAKE.domain}`;
+    const script = `${label}.${id}`;
+    expect((await entries())[host]).toBe(`demo:room:0:${script}`);
+    const access = async (to: string) => api(r.owner, "PUT", path(r, "/demo/access"), { version: (await api(r.owner, "GET", path(r, "/demo"))).body.version, access: to });
+    await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET visibility = 'public', public_handle = ?, published_at = 1", `pub_${crypto.randomUUID().replace(/-/g, "")}`));
+    expect((await access("public")).status).toBe(200);
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 1 }]);
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:open:0:${script}`);
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 0 }]);
+    // Public → Room only: gated again, at a new epoch.
+    expect((await access("room")).status).toBe(200);
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:room:1:${script}`);
+    // A person removed raises the epoch, as the preview's: the entry is rewritten under it.
+    expect((await api(r.owner, "DELETE", path(r, `/members/${r.admin.id}`), { policy_version: await policyVersion(r) })).status).toBe(200);
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:room:2:${script}`);
+  }));
+
+  it("takes down and rewrites with DESIGN_DEMOS off, while the Demo provider is configured (H3)", async () => {
+    const r = await room();
+    await seed();
+    const [id, label] = await switchedOn(async () => {
+      await design(r);
+      const made = await publishDraft(r);
+      await alarmPass(stub(r.room));
+      return [made, (await rev(r, made)).label];
+    });
+    const host = `${label}.${FAKE.domain}`;
+    expect((await entries())[host]).toBe(`demo:room:0:${label}.${id}`);
+    // Off now. A rewrite owed still runs.
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO demo_config (singleton, version, set_by, set_at, access_epoch) VALUES (1, 1, 'system', 1, 5) ON CONFLICT (singleton) DO UPDATE SET access_epoch = 5");
+      sql.exec("INSERT INTO demo_rewrite (singleton, owed_at) VALUES (1, 1)");
+    });
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:room:5:${label}.${id}`);
+    // And a retire.
+    await inRoom(r.room, (sql) => {
+      sql.exec("UPDATE demo_revision SET state = 'retired', retired_at = 1 WHERE id = ?", id);
+      sql.exec("INSERT INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', 'system', 1)", id);
+    });
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBeUndefined();
+    expect(await jobs(r)).toEqual([]);
+  });
+
+  it("takes the Demo down when an operator suspends the room's public surface or its app (M1)", () => switchedOn(async () => {
+    const OPERATOR: Who = { id: "per_operator_one", org: "org_podster" };
+    for (const how of ["room", "app"] as const) {
+      const r = await room();
+      await design(r);
+      await seed();
+      const id = await publishDraft(r);
+      await alarmPass(stub(r.room));
+      const { label } = await rev(r, id);
+      expect((await entries())[`${label}.${FAKE.domain}`]).toBeDefined();
+      if (how === "room") {
+        const handle = `pub_${crypto.randomUUID().replace(/-/g, "")}`;
+        await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET visibility = 'public', public_handle = ?, published_at = 1", handle));
+        await BINDINGS.DB.prepare("INSERT INTO public_workroom_index (workspace_id, public_handle, published_at, resolvable, listed, updated_seq) VALUES (?, ?, 1, 1, 1, 1)").bind(r.room, handle).run();
+        const suspended = await api(OPERATOR, "POST", `/v1/moderation/rooms/${handle}/suspend`, { reason: "abuse" });
+        expect([suspended.status, suspended.code]).toEqual([200, undefined]);
+      } else {
+        const app = `${IDS.tag}${rooms}x${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
+        await inRoom(r.room, (sql) => sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", app));
+        await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(app, r.room).run();
+        await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_releases_on (x INTEGER)").run();
+        try {
+          expect((await api(OPERATOR, "POST", `/v1/moderation/apps/${app}/suspend`, { reason: "abuse" })).status).toBe(200);
+        } finally { await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_releases_on").run(); }
+      }
+      expect((await rev(r, id)).state, how).toBe("retired");
+      expect(await jobs(r), how).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+      await alarmPass(stub(r.room));
+      expect((await entries())[`${label}.${FAKE.domain}`], how).toBeUndefined();
+    }
   }));
 });

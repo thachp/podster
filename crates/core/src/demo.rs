@@ -272,21 +272,14 @@ pub fn under_mockup(path: &str) -> bool {
         })
 }
 
-/// Whether a draft's commit changes only `mockup/` since its merge base. `files` is the compare's list, `listed` how many
-/// files GitHub says changed, and `ahead_by` how many commits the draft's commit is ahead of its merge base. A list of
-/// [`MAX_COMPARE_FILES`] or more, one shorter than `listed`, or an empty list on a compare that isn't identical
-/// (`ahead_by > 0`) isn't whole and is refused `demo_compare_too_large`, never guessed. A renamed file counts by both its
+/// Whether a draft's commit changes only `mockup/` since its merge base. `files` is the compare's list and `ahead_by` how
+/// many commits the draft's commit is ahead of its merge base. GitHub gives no count of changed files beside the list, so
+/// a list of [`MAX_COMPARE_FILES`] or more (where it stops listing), or an empty list on a compare that isn't identical
+/// (`ahead_by > 0`), isn't whole and is refused `demo_compare_too_large`, never guessed. A renamed file counts by both its
 /// names. **G4 calls GitHub's compare once, without pagination,** so `files` is that one answer's list: a paged read could
 /// stitch together a list GitHub never gave as one.
-pub fn check_compare(
-    files: &[ComparedFile],
-    listed: usize,
-    ahead_by: u64,
-) -> Result<(), DemoProblem> {
-    if files.len() >= MAX_COMPARE_FILES
-        || listed > files.len()
-        || (ahead_by > 0 && files.is_empty())
-    {
+pub fn check_compare(files: &[ComparedFile], ahead_by: u64) -> Result<(), DemoProblem> {
+    if files.len() >= MAX_COMPARE_FILES || (ahead_by > 0 && files.is_empty()) {
         return Err(DemoProblem::CompareTooLarge);
     }
     let outside = files.iter().any(|file| {
@@ -734,4 +727,11 @@ pub const MAX_JOB_ATTEMPTS: i64 = 12;
 pub fn job_backoff_ms(attempts: i64) -> i64 {
     let doubled = 30_000_i64.saturating_mul(1_i64 << attempts.clamp(0, 7));
     doubled.min(3_600_000)
+}
+
+/// Whether the Demo namespace's name may be used (the owner's Q1; the security review of PR 1039): never production's
+/// namespace and never the previews', so a routing bug can't name a release's or a preview's script. `previews` is the
+/// previews' setting as read, if any: an empty or malformed one names no namespace, so it can't be the Demo's.
+pub fn demo_namespace_allowed(demo: &str, production: &str, previews: Option<&str>) -> bool {
+    !demo.is_empty() && demo != production && previews.is_none_or(|previews| previews != demo)
 }

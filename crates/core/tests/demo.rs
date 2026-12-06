@@ -291,16 +291,16 @@ fn a_drafts_commit_changes_only_mockup() {
         previous_filename: None,
     };
     // An identical compare lists nothing, and changes nothing outside mockup/.
-    assert_eq!(check_compare(&[], 0, 0), Ok(()));
+    assert_eq!(check_compare(&[], 0), Ok(()));
     // A compare that isn't identical but lists nothing isn't whole: refused, never read as "nothing outside".
-    assert_eq!(check_compare(&[], 0, 1), Err(DemoProblem::CompareTooLarge));
-    assert_eq!(check_compare(&[], 0, 7), Err(DemoProblem::CompareTooLarge));
+    assert_eq!(check_compare(&[], 1), Err(DemoProblem::CompareTooLarge));
+    assert_eq!(check_compare(&[], 7), Err(DemoProblem::CompareTooLarge));
     assert_eq!(
-        check_compare(&[f("mockup/index.html"), f("mockup/css/a.css")], 2, 1),
+        check_compare(&[f("mockup/index.html"), f("mockup/css/a.css")], 1),
         Ok(())
     );
     assert_eq!(
-        check_compare(&[f("mockup/index.html"), f("src/app.ts")], 2, 1),
+        check_compare(&[f("mockup/index.html"), f("src/app.ts")], 1),
         Err(DemoProblem::PathOutside)
     );
     for outside in [
@@ -314,7 +314,7 @@ fn a_drafts_commit_changes_only_mockup() {
         "site/index.html",
     ] {
         assert_eq!(
-            check_compare(&[f(outside)], 1, 1),
+            check_compare(&[f(outside)], 1),
             Err(DemoProblem::PathOutside),
             "{outside}"
         );
@@ -332,15 +332,12 @@ fn a_drafts_commit_changes_only_mockup() {
         filename: "mockup/b.html",
         previous_filename: Some("mockup/a.html"),
     };
+    assert_eq!(check_compare(&[moved_in], 1), Err(DemoProblem::PathOutside));
     assert_eq!(
-        check_compare(&[moved_in], 1, 1),
+        check_compare(&[moved_out], 1),
         Err(DemoProblem::PathOutside)
     );
-    assert_eq!(
-        check_compare(&[moved_out], 1, 1),
-        Err(DemoProblem::PathOutside)
-    );
-    assert_eq!(check_compare(&[moved_within], 1, 1), Ok(()));
+    assert_eq!(check_compare(&[moved_within], 1), Ok(()));
     assert_eq!(DemoProblem::PathOutside.code(), "demo_path_outside");
 }
 
@@ -356,16 +353,8 @@ fn a_compare_that_isnt_whole_is_refused_never_guessed() {
             previous_filename: None,
         })
         .collect();
-    assert_eq!(
-        check_compare(&full, MAX_COMPARE_FILES, 1),
-        Err(DemoProblem::CompareTooLarge)
-    );
-    assert_eq!(check_compare(&full[..299], 299, 1), Ok(()));
-    // Fewer listed than GitHub says changed: some are missing.
-    assert_eq!(
-        check_compare(&full[..2], 3, 1),
-        Err(DemoProblem::CompareTooLarge)
-    );
+    assert_eq!(check_compare(&full, 1), Err(DemoProblem::CompareTooLarge));
+    assert_eq!(check_compare(&full[..299], 1), Ok(()));
     assert_eq!(
         DemoProblem::CompareTooLarge.code(),
         "demo_compare_too_large"
@@ -860,5 +849,27 @@ fn the_jobs_tries_back_off_to_an_hour() {
         (DemoProblem::Unavailable, "demo_upload_unavailable"),
     ] {
         assert_eq!(problem.code(), code);
+    }
+}
+
+#[test]
+fn the_demo_namespace_is_never_productions_or_the_previews() {
+    assert!(!demo_namespace_allowed(
+        "podster-apps",
+        "podster-apps",
+        None
+    ));
+    assert!(!demo_namespace_allowed(
+        "podster-previews",
+        "podster-apps",
+        Some("podster-previews")
+    ));
+    assert!(!demo_namespace_allowed("", "podster-apps", None));
+    // An empty or malformed previews setting names no namespace, so a distinct Demo name stands.
+    for previews in [None, Some(""), Some("Not A Name"), Some("podster-previews")] {
+        assert!(
+            demo_namespace_allowed("podster-demos", "podster-apps", previews),
+            "{previews:?}"
+        );
     }
 }

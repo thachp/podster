@@ -522,6 +522,8 @@ pub(super) fn set(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
             unpublish_app(sql, UnpublishTrigger::AppSuspended, Some(label), now)?;
             // An app suspended, on any of its labels, deletes its preview too (M8 step 6; the preview plan's 3.3).
             super::preview::on_unpublish(sql, UnpublishTrigger::AppSuspended, now)?;
+            // And the room's Demo (issue 979, DESIGN-DEMO.md section 9.5): an operator's takedown covers Demo hosts.
+            super::design::take_down_all(sql, "system", "app_suspended", now)?;
         } else {
             exec(
                 sql,

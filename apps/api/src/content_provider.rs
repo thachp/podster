@@ -483,12 +483,16 @@ impl Provider {
         let production = Provider::from_env(env)?;
         let namespace = well_formed(crate::setting(env, DEMO_NAMESPACE), namespace_name)?;
         let previews = well_formed(crate::setting(env, PREVIEW_NAMESPACE), namespace_name);
-        (namespace != production.namespace && previews.as_deref() != Some(namespace.as_str()))
-            .then_some(Provider {
-                namespace,
-                scripts: ScriptRule::Demo,
-                ..production
-            })
+        podster_core::demo::demo_namespace_allowed(
+            &namespace,
+            &production.namespace,
+            previews.as_deref(),
+        )
+        .then_some(Provider {
+            namespace,
+            scripts: ScriptRule::Demo,
+            ..production
+        })
     }
 
     /// Whether a name is one this provider may put in a path.
@@ -525,11 +529,19 @@ impl Provider {
         .is_some_and(|answer| answer.status == 200 && answer.json()["success"] == true)
     }
 
-    /// Deletes a Demo host's serve entry. Only the Demo provider deletes one. `true` only when the provider said so.
+    /// Deletes a Demo host's serve entry, **only while it holds a Demo entry** (the security review of PR 1039): `true` once
+    /// none of the Demo's is there, read as absent, or holding something that isn't a Demo's, which is left alone. Only the
+    /// Demo provider deletes one. `false` when that can't be told, or the delete wasn't taken.
     pub(crate) async fn delete_demo_entry(&self, host: &str) -> bool {
-        self.scripts == ScriptRule::Demo
-            && self.default_host_label(host).is_some()
-            && self.delete_entry(host).await
+        if self.scripts != ScriptRule::Demo || self.default_host_label(host).is_none() {
+            return false;
+        }
+        match self.read_raw_entry(host).await {
+            Raw::Absent | Raw::NotText => true,
+            Raw::Value(value) if podster_core::demo::demo_entry_script(&value).is_none() => true,
+            Raw::Value(_) => self.delete_entry(host).await,
+            Raw::Unknown => false,
+        }
     }
 
     /// **The preview provider** (M8 step 6; the preview plan's 3.1, "Namespace"): production's provider in every way

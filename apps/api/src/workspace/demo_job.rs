@@ -44,6 +44,7 @@ use podster_core::preview_build::FetchedFile;
 use podster_core::release_tree::{MARKER_PATH, MARKER_TYPE};
 use podster_core::release_uncertain::{script_write_outcome, WriteOutcome};
 use sha2::{Digest, Sha256};
+use std::ops::Not;
 
 /// Who acts when the job does: nobody's ID.
 const SYSTEM: &str = "system";
@@ -106,13 +107,14 @@ fn revision(sql: &SqlStorage, id: &str) -> R<Option<Revision>> {
     }))
 }
 
-/// The job owed next, takedowns first: a retire, then a switch, then an upload, each by when it was asked.
-fn due_job(sql: &SqlStorage, now: i64) -> R<Option<Job>> {
+/// The job owed next of `kinds`: a retire first, then a switch, then an upload, each by when it was asked.
+fn due_job(sql: &SqlStorage, now: i64, publishing: bool) -> R<Option<Job>> {
     Ok(rows(
         sql,
-        "SELECT revision_id, kind, attempts, requested_by FROM demo_job WHERE next_at IS NULL OR next_at <= ?
+        "SELECT revision_id, kind, attempts, requested_by FROM demo_job WHERE (next_at IS NULL OR next_at <= ?1)
+            AND (kind = 'retire' OR ?2 = 1)
           ORDER BY CASE kind WHEN 'retire' THEN 0 WHEN 'current' THEN 1 ELSE 2 END, requested_at, revision_id LIMIT 1",
-        vec![now.into()],
+        vec![now.into(), flag(publishing)],
     )?
     .first()
     .and_then(|row| {
@@ -125,15 +127,22 @@ fn due_job(sql: &SqlStorage, now: i64) -> R<Option<Job>> {
     }))
 }
 
-/// When the room's alarm is next owed for its Demo: the soonest served draft's expiry, and, only while the job can run
-/// (`jobs`), the soonest job's try.
-pub(super) fn next_due(sql: &SqlStorage, now: i64, jobs: bool) -> R<Option<i64>> {
+/// When the room's alarm is next owed for its Demo: the soonest served draft's expiry; while the Demo provider is
+/// configured (`takedowns`), the soonest retire's or rewrite's try, whatever `DESIGN_DEMOS` says (the security review of
+/// PR 1039, H3); and while `DESIGN_DEMOS` is on too (`publishing`), the soonest upload's or switch's.
+pub(super) fn next_due(
+    sql: &SqlStorage,
+    now: i64,
+    takedowns: bool,
+    publishing: bool,
+) -> R<Option<i64>> {
     let found = rows(
         sql,
         "SELECT min(due) AS due FROM (
-           SELECT COALESCE(next_at, ?1) AS due FROM demo_job WHERE ?2 = 1
+           SELECT COALESCE(next_at, ?1) AS due FROM demo_job WHERE (kind = 'retire' AND ?2 = 1) OR (kind <> 'retire' AND ?3 = 1)
+           UNION ALL SELECT COALESCE(next_at, ?1) AS due FROM demo_rewrite WHERE ?2 = 1
            UNION ALL SELECT expires_at AS due FROM demo_revision WHERE state = 'served' AND expires_at IS NOT NULL)",
-        vec![now.into(), flag(jobs)],
+        vec![now.into(), flag(takedowns), flag(takedowns && publishing)],
     )?;
     Ok(found.first().and_then(|row| row["due"].as_i64()))
 }
@@ -372,7 +381,7 @@ async fn read_with(
                                 previous_filename: previous.as_deref(),
                             })
                             .collect();
-                        check_compare(&compared, compared.len(), ahead_by)
+                        check_compare(&compared, ahead_by)
                     }
                     RevisionSource::DefaultBranch => {
                         check_default_branch_commit(CompareStatus::parse(&status))
@@ -510,13 +519,15 @@ async fn index_label(env: &Env, room: &str, label: &str, now: i64) -> Option<boo
     .await
     .ok()?;
     let holder = db
-        .prepare("SELECT workspace_id FROM app_label_index WHERE label = ?")
+        .prepare("SELECT i.workspace_id, k.kind FROM app_label_index i LEFT JOIN app_label_kind k ON k.label = i.label WHERE i.label = ?")
         .bind(&[label.into()])
         .ok()?
         .first::<Value>(None)
         .await
         .ok()??;
-    Some(holder["workspace_id"].as_str() == Some(room))
+    // This room's, and a Demo's: a label the room holds as another kind (or none, which is production's) is never taken
+    // for a Demo (the security review of PR 1039).
+    Some(holder["workspace_id"].as_str() == Some(room) && holder["kind"].as_str() == Some("demo"))
 }
 
 /// Whether the Demo is public now, and its access epoch.
@@ -553,16 +564,34 @@ impl Workspace {
         let now = release_now(&sql);
         // Drafts expire whatever else is configured, so their takedown is owed in time.
         self.in_tx(move |sql| expire_drafts(sql, now))?;
-        let Some(job) = due_job(&sql, now)? else {
-            return Ok(());
-        };
-        if !crate::design_demos::switched_on(&self.env).await {
-            return Ok(());
-        }
+        // Takedowns (retires, cleanups and rewrites) need only the Demo provider, whatever DESIGN_DEMOS says (H3);
+        // uploads and switches need DESIGN_DEMOS as well.
         let Some(provider) = Provider::for_demos(&self.env) else {
             return Ok(());
         };
         let Some(domain) = crate::content_provider::content_domain(&self.env) else {
+            return Ok(());
+        };
+        if let Some(job) = due_job(&sql, now, false)? {
+            let Some(found) = revision(&sql, &job.revision)? else {
+                return self.in_tx(move |sql| done(sql, &job));
+            };
+            return self
+                .demo_retire(&sql, &provider, &domain, job, &found)
+                .await;
+        }
+        if rows(
+            &sql,
+            "SELECT 1 AS due FROM demo_rewrite WHERE next_at IS NULL OR next_at <= ?",
+            vec![now.into()],
+        )?
+        .is_empty()
+        .not()
+        {
+            return self.demo_rewrite(&sql, &provider, &domain, now).await;
+        }
+        let publishing = crate::design_demos::switched_on(&self.env).await;
+        let Some(job) = due_job(&sql, now, publishing)? else {
             return Ok(());
         };
         let Some(found) = revision(&sql, &job.revision)? else {
@@ -667,6 +696,32 @@ impl Workspace {
         transaction_sync(&self.state, move || {
             exec(
                 &sql_tx,
+                "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
+                vec![job_revision.as_str().into(), job_kind.as_str().into()],
+            )?;
+            // Taken down while it uploaded (archived, deleted, suspended): what it wrote is owed its cleanup, and it is
+            // never served (the security review of PR 1039, H1).
+            let still = rows(
+                &sql_tx,
+                "SELECT 1 AS up FROM demo_revision WHERE id = ? AND state = 'uploading'",
+                vec![id.as_str().into()],
+            )?
+            .is_empty()
+            .not();
+            if !still {
+                return exec(
+                    &sql_tx,
+                    "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', ?, ?)",
+                    vec![id.as_str().into(), SYSTEM.into(), now.into()],
+                );
+            }
+            // Its entry was written under the access and epoch read before it; if either moved since, every entry is
+            // written again (H2).
+            if access(&sql_tx)? != (public, epoch) {
+                design::owe_rewrite(&sql_tx, now)?;
+            }
+            exec(
+                &sql_tx,
                 "UPDATE demo_revision SET state = ?, served_at = ?, build_id = ?, mockup_tree_sha = ?, expires_at = ? WHERE id = ? AND state = 'uploading'",
                 vec![
                     next.as_str().into(),
@@ -676,11 +731,6 @@ impl Workspace {
                     expires.into(),
                     id.as_str().into(),
                 ],
-            )?;
-            exec(
-                &sql_tx,
-                "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
-                vec![job_revision.as_str().into(), job_kind.as_str().into()],
             )?;
             store::record_event_about(
                 &sql_tx,
@@ -773,17 +823,39 @@ impl Workspace {
             .and_then(|row| text(&row["current_revision_id"]));
         let (sql_tx, id) = (self.state.storage().sql(), found.id.clone());
         let (job_revision, job_kind) = (job.revision.clone(), job.kind.clone());
+        let switched = Rc::new(RefCell::new(false));
+        let switched_tx = switched.clone();
         transaction_sync(&self.state, move || {
-            exec(
-                &sql_tx,
-                "UPDATE demo_config SET current_revision_id = ? WHERE singleton = 1",
-                vec![id.as_str().into()],
-            )?;
             exec(
                 &sql_tx,
                 "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
                 vec![job_revision.as_str().into(), job_kind.as_str().into()],
             )?;
+            // Retired while it switched: never made current, and the main host's entry just written for it is owed its
+            // takedown with the revision's (the security review of PR 1039, H1).
+            let servable = rows(
+                &sql_tx,
+                "SELECT 1 AS ok FROM demo_revision WHERE id = ? AND state IN ('served', 'approved')",
+                vec![id.as_str().into()],
+            )?
+            .is_empty()
+            .not();
+            if !servable {
+                return exec(
+                    &sql_tx,
+                    "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', ?, ?)",
+                    vec![id.as_str().into(), SYSTEM.into(), now.into()],
+                );
+            }
+            if access(&sql_tx)? != (public, epoch) {
+                design::owe_rewrite(&sql_tx, now)?;
+            }
+            exec(
+                &sql_tx,
+                "UPDATE demo_config SET current_revision_id = ? WHERE singleton = 1",
+                vec![id.as_str().into()],
+            )?;
+            *switched_tx.borrow_mut() = true;
             store::record_event_about(
                 &sql_tx,
                 DEMO_CURRENT_CHANGED,
@@ -795,6 +867,9 @@ impl Workspace {
                 now,
             )
         })?;
+        if !*switched.borrow() {
+            return Ok(());
+        }
         // The earlier current revision's copy under the main label serves nothing now: it goes, best effort.
         if let Some(earlier) = earlier.filter(|earlier| *earlier != found.id) {
             if let Some(old) = demo_script_name(&main, &earlier) {
@@ -845,7 +920,8 @@ impl Workspace {
         found: &Revision,
     ) -> R<()> {
         let now = release_now(sql);
-        if found.state != RevisionState::Retired {
+        // A retired revision, or one failed while it uploaded, whose writes are owed their cleanup (H1).
+        if !matches!(found.state, RevisionState::Retired | RevisionState::Failed) {
             return self.in_tx(move |sql| done(sql, &job));
         }
         if !provider
@@ -884,5 +960,104 @@ impl Workspace {
             }
         }
         self.in_tx(move |sql| done(sql, &job))
+    }
+}
+
+impl Workspace {
+    /// Every live Demo entry written again with the access and epoch the room holds now (H2): each served or approved
+    /// revision's own host, and the main host while a revision is current. Done when every write was taken; otherwise
+    /// tried again, backed off.
+    async fn demo_rewrite(
+        &self,
+        sql: &SqlStorage,
+        provider: &Provider,
+        domain: &str,
+        now: i64,
+    ) -> R<()> {
+        let (public, epoch) = access(sql)?;
+        let Ok(epoch_u) = u64::try_from(epoch) else {
+            return Ok(());
+        };
+        let live: Vec<(String, String, bool)> = rows(
+            sql,
+            "SELECT id, label, source FROM demo_revision WHERE state IN ('served', 'approved')",
+            vec![],
+        )?
+        .iter()
+        .filter_map(|row| {
+            Some((
+                text(&row["id"])?,
+                text(&row["label"])?,
+                row["source"].as_str()? == "draft",
+            ))
+        })
+        .collect();
+        let main = rows(
+            sql,
+            "SELECT main_label, current_revision_id FROM demo_config",
+            vec![],
+        )?
+        .first()
+        .and_then(|row| {
+            Some((
+                text(&row["main_label"])?,
+                text(&row["current_revision_id"])?,
+            ))
+        });
+        let mut all_written = true;
+        for (id, label, draft) in &live {
+            let gate = DemoGate::for_revision(*draft, public);
+            let written = match demo_script_name(label, id)
+                .and_then(|script| demo_entry_value(gate, epoch_u, &script))
+            {
+                Some(value) => {
+                    provider
+                        .write_demo_entry(&format!("{label}.{domain}"), &value)
+                        .await
+                }
+                None => false,
+            };
+            all_written &= written;
+        }
+        if let Some((label, current)) = &main {
+            let gate = DemoGate::for_revision(false, public);
+            let written = match demo_script_name(label, current)
+                .and_then(|script| demo_entry_value(gate, epoch_u, &script))
+            {
+                Some(value) => {
+                    provider
+                        .write_demo_entry(&format!("{label}.{domain}"), &value)
+                        .await
+                }
+                None => false,
+            };
+            all_written &= written;
+        }
+        self.in_tx(move |sql| {
+            // A newer owing since this pass read the room starts afresh rather than being taken as done.
+            let changed = access(sql)? != (public, epoch);
+            if all_written && !changed {
+                exec(
+                    sql,
+                    "DELETE FROM demo_rewrite WHERE owed_at <= ?",
+                    vec![now.into()],
+                )
+            } else if all_written {
+                Ok(())
+            } else {
+                let attempts = rows(sql, "SELECT attempts FROM demo_rewrite", vec![])?
+                    .first()
+                    .map_or(0, |row| int(&row["attempts"]))
+                    .saturating_add(1);
+                exec(
+                    sql,
+                    "UPDATE demo_rewrite SET attempts = ?, next_at = ?",
+                    vec![
+                        attempts.into(),
+                        now.saturating_add(job_backoff_ms(attempts)).into(),
+                    ],
+                )
+            }
+        })
     }
 }

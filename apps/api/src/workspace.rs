@@ -4413,11 +4413,11 @@ impl Workspace {
         }
         // The Demo job's next try, only while it can run at all, or a served draft's expiry (issue 979), so a room
         // whose Demo waits on a switch or the Demo namespace is never woken for it.
-        let demo_runs = migrated
-            && crate::design_demos::switched_on(&self.env).await
-            && crate::content_provider::Provider::for_demos(&self.env).is_some();
+        let demo_takedowns =
+            migrated && crate::content_provider::Provider::for_demos(&self.env).is_some();
+        let demo_publishing = demo_takedowns && crate::design_demos::switched_on(&self.env).await;
         if let Some(next) = migrated
-            .then(|| demo_job::next_due(&sql, now, demo_runs))
+            .then(|| demo_job::next_due(&sql, now, demo_takedowns, demo_publishing))
             .transpose()?
             .flatten()
         {

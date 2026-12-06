@@ -89,7 +89,8 @@ Several agents may be working at once, each in its own worktree and branch.
 - Lists that every feature adds to are laid out so two PRs touch different lines (ruling 82), and `packages/contracts` checks hold them:
   - `Error.code` in `openapi.yaml` is a sorted block list, one code per line.
   - `Task` and `CreateTask` properties and the `capabilities:` and `person_only:` lists in `capabilities.yaml` keep their existing entries in order. A new entry goes below `# features (sorted)`, in name order (`sorted-tails.mjs`). Keep `capabilities.yaml` one file.
-  - A feature's gateway tools and constants go in `apps/gateway/src/capabilities/<feature>.ts`. `CAPABILITIES` spreads them on one line per feature, in feature-name order, after the entries written there. Never add an entry above the spreads: `capability-order.spec.ts` pins the order agents see.
+  - A new feature's gateway tools and constants go in `apps/gateway/src/capabilities/<feature>.ts`. `CAPABILITIES` spreads them on one line per feature, in feature-name order, after all the entries written there. Never add an entry written in place: `capability-order.spec.ts` pins the order agents see.
+  - The frozen lists, `sorted-tails-heads.json` and that spec's `TODAY`, may only lose entries, and CI's `check-frozen-lists.mjs` refuses one that gains or reorders them.
 - `apps/api/src/workspace.rs`, `apps/gateway/src/index.ts`, `crates/core/src/lib.rs` and the two large test specs are where conflicts are most likely. Keep changes to them small.
 - Don't create or change cloud resources, secrets or DNS, and don't deploy, unless the owner asks in that session. There is one staging environment, and it deploys to the Cloudflare account that holds `podster.dev`.
 - Name a scratch file that sessions might share after its PR number or branch. Two sessions overwrote each other's `pr-body.md`.

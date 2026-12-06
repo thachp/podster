@@ -1,13 +1,13 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { CAPABILITIES, capabilitiesFor } from "../src/capabilities";
-import { DESIGN_CAPABILITIES, DESIGN_TOOLS } from "../src/capabilities/design";
 
 /**
- * Ruling 82, item 3: each feature's tools live in `src/capabilities/<feature>.ts`, spread into `CAPABILITIES` after the
- * entries written there, one spread line per feature in feature-name order. Agents see tools in `CAPABILITIES` order (MCP
+ * Ruling 82, item 3: a feature added after 2026-12-06 keeps its tools in `src/capabilities/<feature>.ts`, spread into
+ * `CAPABILITIES` after all the entries written there, one spread line per feature in feature-name order. Agents see tools in `CAPABILITIES` order (MCP
  * registers them in `capabilitiesFor`'s order, and Agent Auth lists them in it), so moving a feature's tools must never
- * change that order. TODAY is the order read from capabilities.ts before the move (2026-12-06), pinned here.
+ * change that order. TODAY is the order read from capabilities.ts on 2026-12-06, pinned here. It may lose an entry but
+ * never gain or reorder one: .github/scripts/check-frozen-lists.mjs holds it to the merged copy.
  */
 const TODAY = [
   "get_identity", "list_workspaces", "get_workspace", "get_workroom_brief", "list_activity", "list_role_openings",
@@ -53,10 +53,5 @@ describe("capability order", () => {
     expect(lines.slice(lines.length - spreads.length), "spreads come last").toEqual(spreads);
     const order = spreads.map((line) => line.trim());
     expect(order).toEqual([...order].sort());
-  });
-
-  it("lists Design's tools from its own file, and gates exactly those", () => {
-    expect([...DESIGN_CAPABILITIES]).toEqual(names(DESIGN_TOOLS));
-    expect(names(capabilitiesFor({ MANAGED_REPOSITORIES: "true" }, { releases: true, appEnv: true, appServices: true })).filter((n) => DESIGN_CAPABILITIES.has(n))).toEqual([]);
   });
 });

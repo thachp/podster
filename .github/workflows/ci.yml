@@ -61,6 +61,14 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+      # Frozen lists (ruling 82): sorted-tails-heads.json and capability-order.spec.ts's TODAY may lose entries, never gain
+      # or reorder them, against the same base.
+      - run: node .github/scripts/check-frozen-lists.mjs --self-test
+        if: ${{ !cancelled() }}
+      - run: node .github/scripts/check-frozen-lists.mjs "$BASE"
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
       # The outbound Worker (M6 stage 1), which refuses every request an app makes: typecheck and tests only. It is never
       # deployed from here, and its tests fail if this job ever gains a deploy step. No package's install script runs: the
       # tests only read the pinned wrangler's source, and never start it. It and the content Worker come before the two

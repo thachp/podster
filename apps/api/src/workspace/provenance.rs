@@ -181,20 +181,19 @@ pub(super) fn record(
     Ok(())
 }
 
-/// Whether someone is active: a current participant, held now in the organization recorded for them.
+/// The tables [`erase_all`] empties, in order.
+pub(super) const ERASED: &[&str] = &["task_input_author", "task_input_text", "task_requester_org"];
+
 /// Erases every task's provenance, in the caller's transaction: only a deleted room's erasure calls it (decision 276), when
 /// the tasks it was about are erased too.
 pub(super) fn erase_all(sql: &SqlStorage) -> R<()> {
-    for statement in [
-        "DELETE FROM task_input_author",
-        "DELETE FROM task_input_text",
-        "DELETE FROM task_requester_org",
-    ] {
-        exec(sql, statement, vec![])?;
+    for table in ERASED {
+        exec(sql, &format!("DELETE FROM {table}"), vec![])?;
     }
     Ok(())
 }
 
+/// Whether someone is active: a current participant, held now in the organization recorded for them.
 fn active(sql: &SqlStorage, id: &str, recorded_org: Option<&str>) -> R<bool> {
     let participant = participant(sql, id)?.is_some();
     let held = store::principal_org(sql, id)?;

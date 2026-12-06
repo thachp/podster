@@ -224,6 +224,20 @@ const ERASED: &[&str] = &[
     "task",
 ];
 
+/// Every table the erasure empties, in the order [`erase_if_due`] empties them, for apps/api/test/room-erase.spec.ts: its
+/// completeness test (every table is erased or kept with a reason) and its order test (each table goes before the tables
+/// it names). Test builds only.
+#[cfg(feature = "failpoints")]
+pub(crate) fn erased_tables() -> Vec<&'static str> {
+    super::app_env::ERASED
+        .iter()
+        .chain(super::app_services::ERASED)
+        .chain(ERASED)
+        .chain(provenance::ERASED)
+        .copied()
+        .collect()
+}
+
 /// `POST delete`, in the room's transaction, for the caller as `resolve_caller` found them. Policy, then the form's version,
 /// then core, then the effects. Answers `{ status: "deleted" }`.
 pub(super) fn handle(sql: &SqlStorage, who: &Participant, body: &Value, now: i64) -> R<Value> {

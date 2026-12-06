@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev",
-    "build": "vite build",
+    "build": "vite build && node test/build-output.mjs",
     "start": "vite build && wrangler dev --config dist/server/wrangler.json --port 3000 --ip 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
@@ -21,9 +21,11 @@
     "@lexical/utils": "0.53.0",
     "class-variance-authority": "^0.7.1",
     "cn": "0.5.2",
+    "dompurify": "3.5.0",
     "hast-util-to-jsx-runtime": "2.3.7",
     "lexical": "0.53.0",
     "lucide-react": "^1.69.0",
+    "mermaid": "12.3.0",
     "radix-ui": "^1.8.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",

@@ -4,8 +4,11 @@
  * its file and line.
  */
 
-/** Where raw colours are allowed: the tokens themselves, and the public page's own stylesheet, which copies them. */
-export const COLOUR_FILES = ["app/globals.css", "lib/public/render.ts"];
+/**
+ * Where raw colours are allowed: the tokens themselves, the public page's own stylesheet, and the diagram renderer's palette
+ * (MERMAID.md D5), which draws in a frame that can't read the page's CSS. Both copy the tokens, and tests hold them to it.
+ */
+export const COLOUR_FILES = ["app/globals.css", "lib/public/render.ts", "components/agent-content/diagrams/config.ts"];
 
 /** The only folder whose components may use the `need` tokens. */
 export const NEED_FOLDER = "components/design-system/";

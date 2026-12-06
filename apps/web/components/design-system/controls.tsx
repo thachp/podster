@@ -13,12 +13,15 @@ const SEGMENT = "rounded-[6px] border-0 bg-transparent text-muted-foreground out
 
 export type Choice<V extends string> = { value: V; label: string };
 
-/** Picks one value, as toggle buttons with `aria-pressed`. Arrow keys aren't taken over: each button is its own tab stop. */
-export function ButtonGroup<V extends string>({ label, items, value, onChange, size = "default" }: { label: string; items: Choice<V>[]; value: V; onChange: (value: V) => void; size?: "default" | "lg" }) {
+/**
+ * Picks one value, as toggle buttons with `aria-pressed`. Arrow keys aren't taken over: each button is its own tab stop. `touch`
+ * is the default size with 44 px targets on narrow screens.
+ */
+export function ButtonGroup<V extends string>({ label, items, value, onChange, size = "default" }: { label: string; items: Choice<V>[]; value: V; onChange: (value: V) => void; size?: "default" | "lg" | "touch" }) {
   return (
     <div role="group" aria-label={label} data-slot="button-group" className="inline-flex rounded-md border border-border bg-surface p-0.5">
       {items.map((item) => (
-        <button key={item.value} type="button" aria-pressed={item.value === value} onClick={() => item.value !== value && onChange(item.value)} className={cn(SEGMENT, "px-2.5 text-[12.5px] aria-pressed:font-semibold", size === "lg" ? "h-[30px]" : "h-6")}>
+        <button key={item.value} type="button" aria-pressed={item.value === value} onClick={() => item.value !== value && onChange(item.value)} className={cn(SEGMENT, "px-2.5 text-[12.5px] aria-pressed:font-semibold", size === "lg" ? "h-[30px]" : size === "touch" ? "h-11 sm:h-7" : "h-6")}>
           {item.label}
         </button>
       ))}

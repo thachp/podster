@@ -11,8 +11,9 @@ const nextConfig: NextConfig = {
         // Nor the preview access page (M8 step 7), which sends its own, `no-referrer` and `no-store` among them, since its
         // answer carries a ticket in the address it sends the browser to.
         // Nor GitHub's return from the upstream App's install (issue 741), which sends its own, since its address carries a code.
+        // Nor the Mermaid renderer frame's page (issue 1027), which sends its own stricter CSP and must be framable by the dashboard.
         // Exactly those: anything else under `/p/` or `/p-assets/`, such as `/p/x/y`, is the dashboard's and gets its headers.
-        source: "/((?!api/|p/[^/]+$|p-assets/style$|robots\\.txt$|preview-access$|github/upstream/callback$).*)",
+        source: "/((?!api/|p/[^/]+$|p-assets/style$|robots\\.txt$|preview-access$|github/upstream/callback$|frames/mermaid$).*)",
         headers: SECURITY_HEADERS.map(([key, value]) => ({ key, value })),
       },
       {

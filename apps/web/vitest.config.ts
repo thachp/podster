@@ -13,6 +13,8 @@ export default defineConfig({
       "next/navigation": at("./test/next-navigation.ts"),
       "next/link": at("./test/next-link.tsx"),
       "next/headers": at("./test/next-headers.ts"),
+      // The Mermaid frame and parse worker are built by vite.config.ts's plugin, which tests don't run.
+      "virtual:podster-mermaid": at("./test/mermaid-assets.ts"),
       // vinext's own, so middleware's tests run what the Worker runs.
       "next/server": at("./node_modules/vinext/dist/shims/server.js"),
     },

@@ -2,7 +2,7 @@ import { $createLinkNode } from "@lexical/link";
 import { $createListItemNode, $createListNode, type ListType } from "@lexical/list";
 import { $createParagraphNode, $createTextNode, $getRoot, type LexicalEditor, type TextFormatType } from "lexical";
 import { describe, expect, it } from "vitest";
-import { $exportMarkdown, $linesOfEditor, linesOfMarkdown, newEditor, sameLines } from "./markdown";
+import { $exportMarkdown, $linesOfEditor, linesOfMarkdown, newEditor, roundTrips, sameLines, throughEditor } from "./markdown";
 
 /**
  * The property the review asked for (PR 767): what's in the editor, written as Markdown and parsed back the way the renderer
@@ -97,5 +97,14 @@ describe("editor text → Markdown → parse gives back the same text and format
     editor.update(() => void $getRoot().append($createParagraphNode().append($createTextNode("intro")), $createListNode(type).append($createListItemNode())), { discrete: true });
     const { markdown, faithful } = editor.read($exportMarkdown);
     expect(faithful, JSON.stringify(markdown)).toBe(true);
+  });
+});
+
+// MERMAID.md D1, MM-05: the formatting view keeps a ```mermaid fence as an editable code block, and saves it back byte for byte.
+describe("a Mermaid fence through the formatting view", () => {
+  const ER = "erDiagram\n  accTitle: Orders schema\n  customers ||--o{ orders : places\n  orders ||--|{ order_items : contains\n  customers {\n    text id PK\n  }";
+  it.each([`\`\`\`mermaid\n${ER}\n\`\`\``, `## Data model\n\n\`\`\`mermaid\n${ER}\n\`\`\`\n\nAfter the diagram.`, "```mermaid\nflowchart LR\n  A[Start] --> B{Is it?}\n  B -- Yes --> C\n```"])("%j comes back exactly", (markdown) => {
+    expect(roundTrips(markdown)).toBe(true);
+    expect(throughEditor(markdown)).toEqual({ markdown, faithful: true });
   });
 });

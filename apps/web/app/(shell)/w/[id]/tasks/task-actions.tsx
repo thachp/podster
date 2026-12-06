@@ -205,7 +205,7 @@ export function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<P
           Instructions
         </Label>
         {/* Markdown, with formatting: what's saved is the Markdown, exactly as written. */}
-        <MarkdownField id="edit-instructions" labelledBy="edit-instructions-label" required rows={6} readOnly={saving} value={draft.instructions} onChange={(next) => setField("instructions", next)} onSubmit={() => formRef.current?.requestSubmit()} />
+        <MarkdownField id="edit-instructions" preview labelledBy="edit-instructions-label" required rows={6} readOnly={saving} value={draft.instructions} onChange={(next) => setField("instructions", next)} onSubmit={() => formRef.current?.requestSubmit()} />
       </div>
       <CriteriaField id="edit-criteria" rows={criteria} onChange={setRows} readOnly={saving} invalid={tooLong(draft.criteria, LIMITS.criteria)} />
       <div className="space-y-1">

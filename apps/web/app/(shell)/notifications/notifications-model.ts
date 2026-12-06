@@ -105,7 +105,7 @@ export function linkOf(item: NotificationItem): { href: string; label: string } 
   if (item.kind === "approval") return { href: `${room}/ship`, label: "Open Ship" };
   const task = `${room}/tasks/${encodeURIComponent(item.task_id ?? "")}`;
   if (isPaymentNotice(item.kind)) return { href: task, label: "Open" };
-  if (item.kind === WORK_LOG_REVIEW) return { href: task, label: "Review work log" };
+  if (item.kind === WORK_LOG_REVIEW) return { href: `${task}/work-log`, label: "Review work log" };
   return item.kind === "review_request" ? { href: task, label: "Review it" } : { href: task, label: "Open the task" };
 }
 

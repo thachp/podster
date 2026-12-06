@@ -1,13 +1,14 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { SubmissionWorkLog } from "./task-work-log";
+import { SubmissionWorkLog, WorkLogReviewPage } from "./task-work-log";
 import type { WorkLog, WorkLogBrief } from "./work-log-model";
 
-// A submission's Agent work log on the web (issue 980, W6), following apps/demo: "Not provided" with no log; the reviewer's
-// read of a shared log in its labelled parts; the controller's review of a draft (edit, remove, share, leave out); withdraw
-// and remove behind a confirmation. Agent words are plain text. Commands send the log's version, and after an unknown
-// outcome Try again resends the same key. Who may is Rust's.
+// A submission's Agent work log on the web (issue 980, W6), following apps/demo: on the task, "Not provided" with no log, the
+// read-only view of a log in its labelled parts, Remove for the owner, and a link to the review page for the person who
+// controls the agent; on the demo's "Review work log" page, the draft's review (edit, remove, share, leave out) and
+// withdraw. Agent words are plain text. Commands send the log's version, and after an unknown outcome Try again resends the
+// same key. Who may is Rust's.
 
 vi.mock("./go-to-sign-in", () => ({ goToSignIn: vi.fn() }));
 
@@ -45,12 +46,17 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(init.body as string) : undefined, key: new Headers(init?.headers).get("idempotency-key") });
+    if (method === "GET" && url.endsWith("/tasks/tsk_1")) return json(200, { task: { id: "tsk_1", title: "Write the staff setup notes", reviewer: "per_own", submission_no: 1 }, submissions: [{ submission_no: 1, from: { id: "agt_a", org: "org_b" }, external: true, work_log: { state: "draft", source: "mcp" } }] });
     if (method === "GET") return reads.length > 1 ? json(200, reads.shift()) : reads.length ? json(200, reads[0]) : refused(404, "work_log_not_found");
     return command(url, method);
   });
 });
 
 const sent = () => calls.filter((call) => call.method !== "GET");
+
+function page({ me = "per_me", archived = false }: { me?: string; archived?: boolean } = {}) {
+  return render(<WorkLogReviewPage workspace="ws_1" task="tsk_1" me={me} names={{ per_ctl: "Sam Rivera", per_own: "Elena Lopez", agt_a: "Notes Agent" }} role="member" archived={archived} />);
+}
 
 function show(brief: WorkLogBrief, { me = "per_me", role = "member", archived = false }: { me?: string; role?: string; archived?: boolean } = {}) {
   return render(<SubmissionWorkLog workspace="ws_1" task="tsk_1" submission={1} brief={brief} me={me} names={{ per_ctl: "Sam Rivera", per_own: "Elena Lopez" }} role={role} archived={archived} agent={{ name: "Notes Agent", organization: "Agents Inc", external: true }} reviewer="Elena Lopez" />);
@@ -90,7 +96,7 @@ describe("a submission's work log", () => {
     let answers = [json(503, { error: { code: "unavailable", message: "x" } }), json(200, { task_id: "tsk_1", submission_no: 1, state: "withdrawn", version: 3 })];
     command = () => answers.shift()!;
     reads = [log({ shared_by: "per_me" }), log({ state: "withdrawn", reported: null, ended_by: "per_me", ended_at: 5, version: 3 })];
-    show({ state: "shared", source: "mcp" });
+    page();
     await userEvent.click(await screen.findByRole("button", { name: "Withdraw…" }));
     await userEvent.click(screen.getByRole("button", { name: "Withdraw and erase" }));
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
@@ -106,7 +112,8 @@ describe("a submission's work log", () => {
     const draft = log({ state: "draft", shared_at: null, shared_by: null, version: 1 });
     reads = [draft, { ...draft, version: 2, reported: { ...draft.reported!, checked: ["Followed every step."] } }, { ...draft, version: 3, reported: { ...draft.reported!, checked: ["Followed every step."], unverified: [] } }, log({ version: 4 })];
     command = (url, method) => json(200, { task_id: "tsk_1", submission_no: 1, state: url.endsWith("/share") ? "shared" : "draft", version: method === "PUT" ? 2 : 4 });
-    show({ state: "draft", source: "mcp" });
+    page();
+    expect(await screen.findByRole("heading", { name: "Review work log" })).toBeInTheDocument();
     expect(await screen.findByText(/Check it before Elena Lopez sees it\./)).toBeInTheDocument();
     const checked = screen.getByText("Followed each step.").closest("li")!;
     await userEvent.click(within(checked).getByRole("button", { name: "Edit" }));
@@ -130,7 +137,7 @@ describe("a submission's work log", () => {
   it("leaves a draft out behind a confirmation, and says why a refused share failed", async () => {
     reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1 })];
     command = (url) => (url.endsWith("/share") ? refused(409, "work_log_closed") : json(200, { task_id: "tsk_1", submission_no: 1, state: "omitted", version: 2 }));
-    show({ state: "draft", source: "mcp" });
+    page();
     await userEvent.click(await screen.findByRole("button", { name: "Share with the submission" }));
     expect(await screen.findByText(/can't be shared or changed now/)).toBeInTheDocument();
     reads = [log({ state: "omitted", reported: null, shared_by: null, shared_at: null, ended_by: "per_me", ended_at: 5, version: 2 })];
@@ -140,13 +147,38 @@ describe("a submission's work log", () => {
     expect(sent().map((call) => call.url)).toEqual([`${PATH}/share`, `${PATH}/omit`]);
   });
 
+  it("keeps the task's block read-only, pointing the controller to the review page", async () => {
+    reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1 })];
+    show({ state: "draft", source: "mcp" });
+    const link = await screen.findByRole("link", { name: "Review work log" });
+    expect(link).toHaveAttribute("href", "/w/ws_1/tasks/tsk_1/work-log");
+    expect(screen.queryByRole("button", { name: /Share|Leave it out|Edit/ })).toBeNull();
+    expect(screen.queryByText(/Check it before/)).toBeNull();
+  });
+
+  it("points whoever shared a log to the page to withdraw it, and offers withdraw nowhere on the task", async () => {
+    reads = [log({ shared_by: "per_me" })];
+    show({ state: "shared", source: "mcp" });
+    expect(await screen.findByRole("link", { name: "Open the work log page" })).toHaveAttribute("href", "/w/ws_1/tasks/tsk_1/work-log");
+    expect(screen.queryByRole("button", { name: /Withdraw/ })).toBeNull();
+  });
+
   it("offers no review in an archived room, and reads a log that's gone as Not provided", async () => {
     reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1 })];
-    show({ state: "draft", source: "mcp" }, { archived: true });
+    page({ archived: true });
     await screen.findByText("The agent says");
     expect(screen.queryByRole("button", { name: "Share with the submission" })).toBeNull();
     reads = [];
     show({ state: "shared", source: "mcp" });
     expect(await screen.findByText(/There's no work log here for you to read now/)).toBeInTheDocument();
+  });
+});
+
+describe("the review page", () => {
+  it("says there's nothing to review when the log isn't one the viewer may read", async () => {
+    reads = [];
+    page();
+    expect(await screen.findByText(/There's no work log here for you to review/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the task" })).toHaveAttribute("href", "/w/ws_1/tasks/tsk_1");
   });
 });

@@ -21,6 +21,7 @@ import { ApprovalCard, ApprovalNotes, approvalsComplete, APPROVALS_UNAVAILABLE }
 import { flaggedNeedsYou, headingFor, paymentCardText, UPDATES_SHOWN } from "./today-model";
 import { PAYMENT_HEADLINE } from "../notifications/notifications-model";
 import { TestModeTag } from "../w/[id]/tasks/task-payment";
+import { reviewHref } from "../w/[id]/tasks/task-work-log";
 
 /** Today (DEMO-TO-WEB.md slice 4, following `apps/demo` at efda2c06). The route stays `/attention` (decision 261). */
 
@@ -181,6 +182,37 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
               <SheetLink param="task" target={crossRoomTarget(item.workspace_id, item.task_id)} aria-label={`Open “${title}”`}>
                 Open
               </SheetLink>
+            </Button>
+          }
+        />
+      ),
+    });
+  }
+  // A work log to check before it's shared (issue 980), for the person who controls the agent: the demo's card, opening the
+  // review page. Nothing here shares or changes it.
+  for (const { item, workspaceName, title: taskTitle } of attention.workLogs ?? []) {
+    if (!shown(item.workspace_id) || !item.task_id) continue;
+    const title = titleOf(taskTitle ?? undefined) ?? "A submitted task";
+    cards.push({
+      key: `work-log:${item.workspace_id}:${item.task_id}`,
+      at: item.created_at,
+      needsYou: true,
+      node: (
+        <DecisionCard
+          small
+          needsYou
+          kind="An agent sent a work log · check it before anyone else sees it"
+          title={title}
+          detail={
+            <p className="break-words">
+              {plainName(workspaceName)} · Only you and the agent can see the draft. It&apos;s erased in 7 days if you don&apos;t share it.
+            </p>
+          }
+          actions={
+            <Button kind="need" needsYou asChild>
+              <Link href={reviewHref(item.workspace_id, item.task_id)} aria-label={`Review the work log on “${title}”`}>
+                Review work log
+              </Link>
             </Button>
           }
         />

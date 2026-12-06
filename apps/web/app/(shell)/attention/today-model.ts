@@ -1,6 +1,6 @@
 import { parseTaskRelease } from "../w/[id]/tasks/release-stage";
 import type { TaskSummary } from "../w/[id]/tasks/task-model";
-import { isPaymentNotice, shownItems, type NotificationItem, type NotificationPage, type PaymentNoticeKind } from "../notifications/notifications-model";
+import { isPaymentNotice, shownItems, WORK_LOG_REVIEW, type NotificationItem, type NotificationPage, type PaymentNoticeKind } from "../notifications/notifications-model";
 import { usd } from "../w/[id]/tasks/payment-model";
 import { asksForApprovals } from "./attention-model";
 
@@ -137,8 +137,9 @@ export type Updates = { items: NotificationItem[]; more: boolean; maybeMore: boo
 
 /** Only what Notifications itself would show as unread: kinds it knows, with their IDs, not read and not done. */
 export function updatesOf(page: NotificationPage): Updates {
-  // A paid task's notices are decisions, shown as Today's cards (`paymentNoticesOf`), so they aren't listed twice here.
-  const unread = shownItems(page).filter((item) => !item.read && !item.done && !isPaymentNotice(item.kind));
+  // A paid task's notices and a work log to check are decisions, shown as Today's cards (`paymentNoticesOf`,
+  // `workLogNoticesOf`), so they aren't listed twice here.
+  const unread = shownItems(page).filter((item) => !item.read && !item.done && !isPaymentNotice(item.kind) && item.kind !== WORK_LOG_REVIEW);
   const more = unread.length > UPDATES_SHOWN;
   return { items: unread.slice(0, UPDATES_SHOWN), more, maybeMore: !more && !!page.next_before, incomplete: page.incomplete };
 }
@@ -153,6 +154,22 @@ export function paymentNoticesOf(page: NotificationPage): NotificationItem[] {
   return shownItems(page).filter((item) => {
     if (!isPaymentNotice(item.kind) || item.read || item.done) return false;
     const key = `${item.workspace_id}:${item.task_id}:${item.kind}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/**
+ * A work log to check before it's shared (issue 980; the demo's "sent a work log · check it before … sees it" card): the
+ * unread `work_log_review` notices on Today's own notifications read. The API sends one only to the person who controls the
+ * agent, and only while its draft may still be shared, so nothing here decides whether it's theirs. One card a task.
+ */
+export function workLogNoticesOf(page: NotificationPage): NotificationItem[] {
+  const seen = new Set<string>();
+  return shownItems(page).filter((item) => {
+    if (item.kind !== WORK_LOG_REVIEW || item.read || item.done) return false;
+    const key = `${item.workspace_id}:${item.task_id}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

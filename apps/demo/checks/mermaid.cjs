@@ -55,19 +55,12 @@ module.exports = ({ src, indexHtml, views, section }) => {
   S.inl.val = '```mermaid\npie\n  "a": 1\n```'; __t.render(); if (html.indexOf('Podster doesn’t draw this kind of diagram yet.') < 0 || html.indexOf('aria-label="Diagram"') < 0) fail('pie unsupported');
   notesOk(); S.inl = null;
 
-  // Decisions: after Brief in the sidebar while it's on; ADR-0002 carries the checkout sequence diagram, written by an agent and inert.
-  visit('decisions');
-  const side = html.slice(html.indexOf('<aside class="side">'), html.indexOf('</aside>'));
-  const a = side.indexOf('href="#brief"'), b2 = side.indexOf('href="#decisions"'), c2 = side.indexOf('href="#board"'); if (!(a >= 0 && a < b2 && b2 < c2) || side.indexOf('href="#decisions" aria-current="page"') < 0) fail('sidebar Decisions after Brief');
-  if (html.indexOf('Store order status as events') < 0 || html.indexOf('data-act="mm-adr" data-k="ADR-0002"') < 0 || panels()) fail('decision list');
-  click({ act: 'mm-adr', k: 'ADR-0002' }); __t.render(); I = imgs();
-  for (const w of ['>Store order status as events<', 'Decision outcome', 'Consequences', '>Sequence diagram<', 'proposed by Coding Agent, run by Sam Rivera']) if (html.indexOf(w) < 0) fail('ADR ' + w);
-  if (panels() !== 1 || I[0].alt !== 'Sequence diagram: Placing an order' || I[0].svg.indexOf('POST /orders') < 0 || I[0].svg.indexOf('One transaction') < 0 || I[0].w !== 680) fail('ADR sequence diagram');
+  // ADR-0002 (the Decisions feature's record) carries the checkout sequence diagram, written by an agent and inert.
+  S.dec.as = null; S.dec.sel = null; visit('decisions'); if (panels()) fail('the decision list draws nothing');
+  click({ act: 'dec-open', k: 'ADR-0002' }); __t.render(); I = imgs();
+  if (html.indexOf('>Sequence diagram<') < 0 || panels() !== 1 || I[0].alt !== 'Sequence diagram: Placing an order' || I[0].svg.indexOf('POST /orders') < 0 || I[0].svg.indexOf('One transaction') < 0 || I[0].w !== 680) fail('ADR sequence diagram');
   I.forEach((x) => safeSvg(x, 'ADR'));
-  S.as = 'marco'; __t.render(); if (panels() !== 1) fail('a member reads decisions'); S.as = 'elena';
-  click({ act: 'mm-adr-back' }); __t.render(); if (html.indexOf('data-act="mm-adr" data-k="PDR-0001"') < 0) fail('back to the list');
-  S.decisionsOn = false; visit('decisions'); if (html.indexOf('Decisions is off.') < 0 || html.indexOf('href="#decisions"') >= 0 && html.slice(html.indexOf('<aside class="side">'), html.indexOf('</aside>')).indexOf('href="#decisions"') >= 0) fail('Decisions off');
-  S.decisionsOn = true;
+  S.dec.as = 'rosa'; __t.render(); if (panels() !== 1 || !imgs().length) fail('a guest sees the diagram too'); S.dec.as = null; S.dec.sel = null;
 
   // Task discussion: Coding Agent's flowchart on #19, attributed as agent content and not clickable; #18's wide flowchart scrolls in its panel.
   S.taskId = 19; visit('task'); I = imgs();
@@ -98,13 +91,23 @@ module.exports = ({ src, indexHtml, views, section }) => {
     if (html.indexOf('href="https://github.com/podsterdev/customer-order-tracker/blob') >= 0) fail(k + ' a link in a diagram became clickable');
     notesOk(); click({ act: 'trouble-set', k }); if (S.trouble[k]) fail(k + ' off');
   }
-  click({ act: 'trouble-set', k: 'mmPaused' }); visit('brief');
-  if (html.indexOf('<p class="mm-note">Diagrams are paused on this page.</p>') < 0 || imgs().length || html.indexOf('<pre><code>erDiagram') < 0) fail('paused shows source');
-  click({ act: 'trouble-set', k: 'mmPaused' }); __t.render(); if (imgs().length !== 2) fail('unpaused');
+  // Paused (D3f): the first diagram on the page stays drawn; the ones after it show their source and the note.
+  S.taskId = 18; click({ act: 'trouble-set', k: 'mmPaused' }); if (S.taskId !== 19) fail('paused opens #19');
+  visit('task'); I = imgs();
+  if (panels() !== 2 || I.length !== 2 || I[0].alt.indexOf('Flowchart') !== 0 || html.indexOf('<p class="mm-note">Diagrams are paused on this page.</p>') < 0 || html.indexOf('<pre><code>sequenceDiagram') < 0) fail('paused: first drawn, the rest source');
+  if (html.indexOf('Diagrams are paused') > html.indexOf('<pre><code>sequenceDiagram')) fail('paused note belongs to the second diagram');
+  visit('brief'); if (imgs().length !== 2) fail('the only diagram on a page is the drawn one');
+  click({ act: 'trouble-set', k: 'mmPaused' }); visit('task'); if (panels() !== 1 || imgs().length !== 2) fail('unpaused');
+  // Mentions are never highlighted inside a panel, so an @name in diagram text can't break its markup.
+  S.threads[19].push(['Coding Agent', '```mermaid\nflowchart TD\n  accTitle: @Planner \"quoted\"\n  a[@Coding Agent] --> b\n```\n\nOutside: @Planner', 'now']);
+  __t.render(); { const pa = html.slice(html.lastIndexOf('<div class="mm"'), html.lastIndexOf('<!--/mm-->'));
+    if (pa.indexOf('@Planner &quot;quoted&quot;') < 0 || pa.indexOf('<b style') >= 0 || html.indexOf('<b style="font-weight:600;color:var(--build)">@Planner</b>') < 0) fail('mentions inside a panel'); }
+  S.threads[19].pop();
+  if (section('Mermaid').indexOf(".replace(/@/g, '&#64;')") < 0) fail('alt text escapes @');
   S.modal = 'trouble'; __t.render(); for (const k of ['mmSyntax', 'mmUnsupported', 'mmLarge', 'mmDirective', 'mmClick', 'mmPaused']) if (html.indexOf('data-act="trouble-set" data-k="' + k + '"') < 0) fail('what can go wrong lists ' + k);
   S.modal = null;
   // The feature's code stays in its own section, with its one register() call.
-  const sec = section('Mermaid'); if (sec.indexOf('function mmPanel(') < 0 || sec.indexOf('function decisionsPage(') < 0 || (sec.match(/\nregister\(\{/g) || []).length !== 1) fail('section');
+  const sec = section('Mermaid'); if (sec.indexOf('function mmPanel(') < 0 || sec.indexOf('function decisionsPage(') >= 0 || (sec.match(/\nregister\(\{/g) || []).length !== 1) fail('section');
   S.taskId = 18; S.toast = ''; S.mm.copied = null; clearTimeout(S.mm.copyT);
   console.log('MERMAID-OK'); }
 };

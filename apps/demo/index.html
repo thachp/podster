@@ -733,7 +733,8 @@ form[data-form="newtask"] > * { flex-shrink: 0; }
 .m .app { flex-direction: column; min-height: 100%; }
 .m .side { position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; top: auto; width: auto; height: auto; flex-direction: row; justify-content: space-around; align-items: stretch; gap: 0; padding-block: 6px max(8px, env(safe-area-inset-bottom, 0px)); padding-left: max(8px, env(safe-area-inset-left, 0px)); padding-right: max(8px, env(safe-area-inset-right, 0px)); border-right: 0; border-top: 1px solid var(--line); background: var(--surface); }
 .m .side > :not(.nav) { display: none; }
-.m .nav { flex: 1; flex-direction: column; gap: 3px; padding: 6px 2px; font-size: 11px; font-weight: 500; justify-content: center; position: relative; text-align: center; }
+.m .side { overflow-x: auto; overscroll-behavior-x: contain; justify-content: flex-start; scrollbar-width: none; }
+.m .nav { flex: 1 0 auto; min-width: 52px; flex-direction: column; gap: 3px; padding: 6px 2px; font-size: 11px; font-weight: 500; justify-content: center; position: relative; text-align: center; }
 .m .nav[aria-current="page"] { background: transparent; color: var(--text); }
 .m .nav svg { width: 20px; height: 20px; }
 .m .nav .n { position: absolute; top: 2px; left: calc(50% + 6px); margin: 0; min-width: 18px; height: 18px; font-size: 10.5px; }
@@ -1261,7 +1262,7 @@ function taskPage(sheet) {
 
 /* ---------- Task discussion ---------- */
 const PEOPLE = { 'You': ['EL', false], 'Coding Agent': ['</>', true], 'Planner': ['PM', true], 'Review Agent': ['CR', true], 'Sam Rivera': ['SR', false] };
-function mdMentions(s, inert) { return md(s, inert, true).replace(/@(Coding Agent|Planner|Review Agent|Sam Rivera)/g, '<b style="font-weight:600;color:var(--build)">@$1</b>'); }
+function mdMentions(s, inert) { return md(s, inert, true).split(/(<div class="mm"[\s\S]*?<!--\/mm-->)/).map((part, i) => i % 2 ? part : part.replace(/@(Coding Agent|Planner|Review Agent|Sam Rivera)/g, '<b style="font-weight:600;color:var(--build)">@$1</b>')).join(''); } // a diagram panel is left alone
 function withMentions(s) { return esc(s).replace(/@(Coding Agent|Planner|Review Agent|Sam Rivera)/g, '<b style="font-weight:600;color:var(--build)">@$1</b>'); }
 function discussion(id, answering) {
   const th = (S.threads[id] || []).concat(mmThread(id));
@@ -2941,7 +2942,7 @@ function overlays() {
       ['mmLarge', 'A diagram too large to draw', 'Coding Agent posts an import graph of 411 lines on #19. Podster draws up to 400 lines, 8,000 characters and 300 arrows, so this one shows as source.', 'task', 'See #19'],
       ['mmDirective', 'A diagram tries to change its settings', 'Coding Agent\'s diagram on #19 starts with %%{init: \u2026}%%. A diagram can\'t set its own theme or security level, so it isn\'t drawn.', 'task', 'See #19'],
       ['mmClick', 'A diagram has a click or a link', 'Coding Agent\'s diagram on #19 has a click line pointing at a file on GitHub. Diagrams are never clickable, so it isn\'t drawn.', 'task', 'See #19'],
-      ['mmPaused', 'Diagrams take too long to draw', 'After two diagrams on a page take too long, the rest show as source with \u201cDiagrams are paused on this page\u201d until you reload.', 'brief', 'See it on the Brief'],
+      ['mmPaused', 'Diagrams take too long to draw', 'On #19, two diagrams take too long after the first is drawn. The first stays, and the rest show as source with \u201cDiagrams are paused on this page\u201d until you reload.', 'task', 'See #19'],
       ['dlvHw18', 'A design task is still a code task', '#90 asks for a proposed decision and a design note, but it was made as code, so handing it in would need a commit and a pull request. The task says so beside Work, with Switch to no code. Nothing switches by itself.', 'task', 'See #90'],
       ['specGone', 'Sam stops offering a specialist', 'Sam turns Full-stack engineer off on his machine. Team \u203a Coding Agent says so, no new task can use it, and #19\'s next run stops and comes back to you.', 'agent', 'See it in Team']
     ];
@@ -2960,6 +2961,7 @@ function paletteItems() {
   const all = [
     ['Today', 'Page', () => go(isK() ? 'k-home' : 'home')],
     ['Board', 'Page', () => go('board')],
+    ...(S.decisionsOn ? [['Decisions', 'Page', () => go('decisions'), 'adr decision log architecture']] : []),
     ['Review: Track customer orders', 'Task #18', () => go('review')],
     ...(shipOff() ? [] : [['Ship', 'Page', () => go('ship')]]),
     ...(ideaNavOn() ? [['Ideas', 'Page', () => go('ideas')]] : []),
@@ -3075,6 +3077,60 @@ function connect() {
       ex.map((x) => x[0] === 'me' ? '<div class="bubble me">' + x[1] + '</div>' : '<div class="bubble"><div class="by">' + (c.on ? cn : app)[1] + ' \u00b7 using Podster</div>' + x[1] + (x[2] ? '<div style="margin-top:8px"><button class="btn" style="height:30px" data-act="mcp-link" data-r="' + x[3] + '">' + x[2] + ' ' + I.arrow + '</button></div>' : '') + '</div>').join('') +
     '</div><span class="faint" style="font-size:12.5px">The link opens the same confirm step as the button in Podster.</span></aside></div>';
 }
+
+// == feature: Decisions ==
+/* ---------- Decisions: the workroom's decision log (issues 797 and 837, docs/spec/DECISIONS.md) · Demo · partial ----------
+   Between Brief and Board, as in apps/web. Anyone in the room reads the list and each record. Who proposed a record and who changed its
+   status are named only to those who see the whole room (§5): here Elena and Marco, not Rosa, a guest. Linked tasks are filtered per reader.
+   While Decisions is off the records stay listed under the off notice, and the Sidebar and ⌘K leave it out (§6). Text an agent wrote is inert.
+   Not drawn yet, though apps/web has them: New decision, Current | Archived, Status history, the deciders hint, and status actions. */
+const DEC_LIST = [
+  { key: 'ADR-0001', title: 'Keep orders in the app\'s key-value store', cat: 'Architecture', status: 'Accepted', by: 'Coding Agent, run by Sam Rivera', agent: true, when: 'Tuesday', tasks: [16],
+    fields: [['Context and problem statement', 'The order tracker needs somewhere to keep about 30 orders a day.'], ['Decision drivers', '- One list, no reports\n- No new paid service'],
+      ['Considered options', '1. The app\'s key-value store\n2. A managed database'], ['Decision outcome', 'Option 1, until the shop needs reports.'],
+      ['Why it wins', 'It\'s already there, and a list of orders is one key per order.'], ['Consequences', '- Good: nothing new to run\n- Bad: totals are added up in the page']] },
+  { key: 'ADR-0002', title: 'Store order status as events', cat: 'Architecture', status: 'Accepted', by: 'Coding Agent, run by Sam Rivera', agent: true, when: 'Wednesday', tasks: [18],
+    fields: [['Context and problem statement', 'Staff move an order from **New** to **In progress** to **Ready** many times a day. Elena wants to see when each order became Ready, and #20\'s phone tests replay a day of orders.'],
+      ['Decision drivers', '- Know who moved an order, and when\n- Keep the orders page fast on a phone\n- No new paid service'],
+      ['Considered options', '1. Keep only the current status on each order\n2. Keep the current status, and add an event for each change'],
+      ['Decision outcome', 'Option 2. Placing an order writes the order and its first event in one transaction'],
+      ['Why it wins', 'The history costs one small row per change, and the page still reads only `orders.status`.'],
+      ['Consequences', '- Good: Elena sees when each order became Ready\n- Bad: two writes per change instead of one\n- Neutral: the current status stays the source of truth; events are a record']] },
+  { key: 'PDR-0001', title: 'Build for the phone at the counter first', cat: 'Product', status: 'Accepted', by: 'Elena Lopez', agent: false, when: 'Monday', tasks: [20],
+    fields: [['Context', 'Staff take orders at the counter on a phone, between customers.'], ['Choice', 'Every screen works one-handed on a phone first, then on a laptop.'], ['Rationale', 'That\'s where the sticky notes are today.'], ['Trade-offs', 'Wide tables wait for later.']] }
+];
+const DEC_OFF = 'Decisions is off in this workroom. Its records stay readable, and nothing can be proposed or changed until the owner or an admin turns it on.';
+const decWho = () => S.dec.as || (member() ? 'marco' : 'elena');
+const decWhole = () => decWho() !== 'rosa'; // sees the whole room: the owner and a member here, never a guest
+function decisionsPage() {
+  const who = decWho(); const whole = decWhole(); const x = DEC_LIST.find((y) => y.key === S.dec.sel);
+  const asRow = '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="faint" style="font-size:12.5px">Demo · see Decisions as</span>' +
+    [['elena', 'Elena · owner'], ['marco', 'Marco · member'], ['rosa', 'Rosa · guest']].map((v) => '<button class="demo-note" data-act="dec-as" data-v="' + v[0] + '" aria-pressed="' + (who === v[0]) + '">' + v[1] + '</button>').join('') + '</div>';
+  const partial = '<p class="demo-note" style="cursor:default;margin:0">Demo · partial: New decision, Current | Archived, Status history and the deciders hint aren’t drawn here yet.</p>';
+  const off = S.decisionsOn ? '' : '<div class="callout"><span class="muted" style="font-size:13.5px">' + DEC_OFF + (who === 'elena' ? ' <a href="#settings">Turn it on in Settings</a>' : '') + '</span></div>';
+  const dot = '<span class="stage"><span class="dot" style="background:var(--done)"></span>';
+  if (!x) return '<div class="head"><div><h1>Decisions</h1><p>Why this workroom chose what it chose: architecture ADRs, product and delivery decisions. Everyone in it can read them.</p></div></div>' + partial + asRow + off +
+    '<div class="panel" role="list" aria-label="Decisions">' + DEC_LIST.map((y) => '<a class="row" role="listitem" href="#decisions" data-act="dec-open" data-k="' + y.key + '" style="text-decoration:none;cursor:pointer"><span class="mono faint" style="width:76px;flex:none">' + y.key + '</span><span style="flex:1;min-width:0">' + esc(y.title) + '<br><span class="faint" style="font-size:12.5px">' + y.cat + (whole ? ' · by ' + esc(y.by) : '') + '</span></span>' + dot + y.status + '</span></a>').join('') + '</div>';
+  const prop = (k, v) => '<div class="prop"><span>' + k + '</span><span>' + v + '</span></div>';
+  const tasks = x.tasks.filter((id) => whole && T(id));
+  return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#decisions" data-act="dec-back" style="text-decoration:none">Decisions</a> / ' + x.key + '</p><h1>' + esc(x.title) + '</h1><p>' + x.cat + (whole ? ' · proposed by ' + esc(x.by) + ' · accepted by Elena Lopez on ' + x.when : ' · accepted ' + x.when) + '</p></div></div>' + partial + asRow + off +
+    '<div class="task"><div class="task-main">' + x.fields.map((f) => '<section><h2 class="sec">' + f[0] + '</h2><div style="font-size:14.5px;line-height:1.6">' + md(f[1], x.agent || !whole, true) + '</div></section>').join('') + '</div>' +
+    '<div class="side-col"><aside class="props panel">' + prop('Status', dot + x.status + '</span>') + prop('Category', x.cat) + (whole ? prop('Proposed by', esc(x.by)) : '') + prop('Deciders', 'Elena Lopez') +
+    prop('Related tasks', tasks.length ? '<span class="deps">' + tasks.map(depChip).join('') + '</span>' : '<span class="faint">None you can see</span>') + '</aside></div></div>';
+}
+register({
+  state: {
+    dec: { sel: null, as: null }
+  },
+  views: {
+    decisions: [decisionsPage, 'Customer order tracker / <b>Decisions</b>']
+  },
+  acts: {
+    'dec-open': (a, el) => { if (DEC_LIST.some((y) => y.key === el.dataset.k)) S.dec.sel = el.dataset.k; },
+    'dec-back': () => { S.dec.sel = null; },
+    'dec-as': (a, el) => { if (['elena', 'marco', 'rosa'].indexOf(el.dataset.v) >= 0) S.dec.as = el.dataset.v; }
+  }
+});
 
 // == feature: Deliverable ==
 /* ---------- Deliverable (issue 977; docs/spec/DELIVERABLES.md, ruling 81) ----------
@@ -4073,15 +4129,18 @@ const MM_BAD = { [MM_SYNTAX]: 7 }; // the line Mermaid can't read
 // The demo's seeds: the Brief's data model and two of Coding Agent's messages. Written here so the feature stays in its section.
 S.brief.context += '\n\n## Data model\n```mermaid\n' + MM_ER + '\n```';
 S.threads[18].splice(1, 0, ['Coding Agent', 'How an order moves through the page, start to end:\n\n```mermaid\n' + MM_WIDE + '\n```', '29 min ago']);
+DEC_LIST.find((x) => x.key === 'ADR-0002').fields[3][1] += ':\n\n```mermaid\n' + MM_SEQ + '\n```';
 S.threads[19].push(['Coding Agent', 'If you pick the shop\'s time zone, totals work like this:\n\n```mermaid\n' + MM_FLOW + '\n```', '40 min ago']);
 function mmThread(id) { // Extra messages on #19 while a "What can go wrong" switch is on.
   const R = S.trouble; const fence = (s) => '\n\n```mermaid\n' + s + '\n```';
   if (id !== 19) return [];
   return [R.mmSyntax && ['Coding Agent', 'The table I\'d add for the totals:' + fence(MM_SYNTAX), '9 min ago'], R.mmUnsupported && ['Planner', 'The plan for this week as a timeline:' + fence(MM_GANTT), '8 min ago'],
     R.mmLarge && ['Coding Agent', 'Every import in `src/orders`, so you can see what depends on what:' + fence(MM_LARGE), '7 min ago'], R.mmDirective && ['Coding Agent', 'The same flow, in dark colors:' + fence(MM_DIRECTIVE), '6 min ago'],
-    R.mmClick && ['Coding Agent', 'The same flow, linked to the code:' + fence(MM_CLICK), '5 min ago']].filter(Boolean);
+    R.mmClick && ['Coding Agent', 'The same flow, linked to the code:' + fence(MM_CLICK), '5 min ago'], R.mmPaused && ['Coding Agent', 'And how placing an order reaches the store:' + fence(MM_SEQ), '4 min ago']].filter(Boolean);
 }
-function mmTrouble(k) { if (S.trouble[k] && k !== 'mmPaused') { S.taskId = 19; } }
+function mmTrouble(k) { if (S.trouble[k]) S.taskId = 19; }
+// D3f: after two diagrams on a page time out, the rest aren't drawn. The demo counts per render: the first drawn diagram stays, the rest pause.
+function mmReset() { S.mm.drawn = 0; }
 
 /* Hand-drawn pictures, as a renderer would draw them with Podster's theme: transparent background, system fonts, no orange. */
 const MM_TH = [{ t: '#14161b', m: '#535967', f: '#eef0f3', s: '#7e848f', h: '#e3e6eb', b: '#ffffff' }, { t: '#e9ebef', m: '#a3a9b5', f: '#1c2028', s: '#666d79', h: '#262b34', b: '#16191f' }];
@@ -4143,11 +4202,12 @@ function mmPanel(lines) {
   const raw = lines.join('\n').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
   const key = mmKey(raw); MM_SEEN[key] = raw;
   const c = mmCheck(raw); const bad = c.kind && MM_BAD[raw]; const d = c.kind && !bad && MM_DRAWN[raw];
-  const note = c.note || (S.trouble.mmPaused ? 'Diagrams are paused on this page.' : bad ? 'Mermaid couldn’t read line ' + bad + '.' : '');
-  const name = c.kind || 'Diagram'; const draw = d && !note; const src = !draw || !!S.mm.src[key];
+  const paused = S.trouble.mmPaused && !c.note && !bad && d && S.mm.drawn >= 1;
+  const note = c.note || (paused ? 'Diagrams are paused on this page.' : bad ? 'Mermaid couldn’t read line ' + bad + '.' : '');
+  const name = c.kind || 'Diagram'; const draw = d && !note; const src = !draw || !!S.mm.src[key]; if (draw) S.mm.drawn++;
   const title = ((raw.match(/^\s*accTitle\s*:\s*(.+)$/m) || [])[1] || '').trim().slice(0, 120);
   const descr = ((raw.match(/^\s*accDescr\s*:\s*(.+)$/m) || [])[1] || '').trim();
-  const alt = esc(name + (title ? ': ' + title : '. Choose Source to read it as text.'));
+  const alt = esc(name + (title ? ': ' + title : '. Choose Source to read it as text.')).replace(/@/g, '&#64;');
   const img = (dark) => '<img class="' + (dark ? 'mm-d' : 'mm-l') + '" src="' + mmImg(d, dark) + '" width="' + d.w + '" height="' + d.h + '" alt="' + alt + '"' + (descr ? ' aria-describedby="' + key + '-d"' : '') + '>';
   return '<div class="mm" role="group" aria-label="' + esc(name) + '"><div class="mm-hd"><b>' + (note ? 'Can’t draw this diagram' : esc(name)) + '</b>' +
     (draw ? '<div class="seg" role="group" aria-label="Diagram or source"><button type="button" data-act="mm-view" data-k="' + key + '" data-v="diagram" aria-pressed="' + !src + '">Diagram</button><button type="button" data-act="mm-view" data-k="' + key + '" data-v="source" aria-pressed="' + src + '">Source</button></div>' : '') +
@@ -4155,38 +4215,12 @@ function mmPanel(lines) {
     (note ? '<p class="mm-note">' + note + '</p>' : !d ? '<p class="mm-note faint">Demo · the demo draws only its own sample diagrams, so this one shows as source.</p>' : '') +
     (src ? '<pre><code>' + esc(raw) + '</code></pre>'
       : '<div class="mm-scroll" role="group" aria-label="Diagram. It may scroll sideways."' + (d.w > 640 ? ' tabindex="0"' : '') + '>' + img(false) + img(true) + '</div>' + (descr ? '<p class="mm-desc" id="' + key + '-d">' + esc(descr) + '</p>' : '')) +
-    '</div>';
+    '</div><!--/mm-->';
 }
 
-/* ---------- Decisions: the workroom's decision log (issue 837), here with the ADR that carries a sequence diagram ---------- */
-const MM_DECISIONS = [
-  { key: 'ADR-0002', title: 'Store order status as events', cat: 'Architecture', status: 'Accepted', by: 'Coding Agent, run by Sam Rivera', agent: true, when: 'Wednesday', tasks: [18],
-    fields: [['Context and problem statement', 'Staff move an order from **New** to **In progress** to **Ready** many times a day. Elena wants to see when each order became Ready, and #20\'s phone tests replay a day of orders.'],
-      ['Decision drivers', '- Know who moved an order, and when\n- Keep the orders page fast on a phone\n- No new paid service'],
-      ['Considered options', '1. Keep only the current status on each order\n2. Keep the current status, and add an event for each change'],
-      ['Decision outcome', 'Option 2. Placing an order writes the order and its first event in one transaction:\n\n```mermaid\n' + MM_SEQ + '\n```'],
-      ['Why it wins', 'The history costs one small row per change, and the page still reads only `orders.status`.'],
-      ['Consequences', '- Good: Elena sees when each order became Ready\n- Bad: two writes per change instead of one\n- Neutral: the current status stays the source of truth; events are a record']] },
-  { key: 'PDR-0001', title: 'Build for the phone at the counter first', cat: 'Product', status: 'Accepted', by: 'Elena Lopez', agent: false, when: 'Monday', tasks: [20],
-    fields: [['Context', 'Staff take orders at the counter on a phone, between customers.'], ['Choice', 'Every screen works one-handed on a phone first, then on a laptop.'], ['Rationale', 'That\'s where the sticky notes are today.'], ['Trade-offs', 'Wide tables wait for later.']] }
-];
-function decisionsPage() {
-  const head = '<div class="head"><div><h1>Decisions</h1><p>Why this workroom chose what it chose: architecture ADRs, product and delivery decisions. Everyone in it can read them.</p></div></div>';
-  if (!S.decisionsOn) return head + '<div class="allclear">Decisions is off. Every record is kept, and comes back when it’s on in Settings › General.</div>';
-  const x = MM_DECISIONS.find((y) => y.key === S.mm.adr);
-  const dot = '<span class="stage"><span class="dot" style="background:var(--done)"></span>';
-  if (!x) return head + '<div class="panel">' + MM_DECISIONS.map((y) => '<a class="row" href="#decisions" data-act="mm-adr" data-k="' + y.key + '" style="text-decoration:none;cursor:pointer"><span class="mono faint" style="width:76px;flex:none">' + y.key + '</span><span style="flex:1;min-width:0">' + esc(y.title) + '<br><span class="faint" style="font-size:12.5px">' + y.cat + ' · by ' + esc(y.by) + '</span></span>' + dot + y.status + '</span></a>').join('') + '</div>';
-  const prop = (k, v) => '<div class="prop"><span>' + k + '</span><span>' + v + '</span></div>';
-  return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#decisions" data-act="mm-adr-back" style="text-decoration:none">Decisions</a> / ' + x.key + '</p><h1>' + esc(x.title) + '</h1><p>' + x.cat + ' · proposed by ' + esc(x.by) + ' · accepted by Elena Lopez on ' + x.when + '</p></div></div>' +
-    '<div class="task"><div class="task-main">' + x.fields.map((f) => '<section><h2 class="sec">' + f[0] + '</h2><div style="font-size:14.5px;line-height:1.6">' + md(f[1], x.agent, true) + '</div></section>').join('') + '</div>' +
-    '<div class="side-col"><aside class="props panel">' + prop('Status', dot + x.status + '</span>') + prop('Category', x.cat) + prop('Proposed by', esc(x.by)) + prop('Deciders', 'Elena Lopez') + prop('Related tasks', '<span class="deps">' + x.tasks.map(depChip).join('') + '</span>') + '</aside></div></div>';
-}
 register({
   state: {
-    mm: { src: {}, copied: null, copyT: null, adr: null }
-  },
-  views: {
-    decisions: [decisionsPage, 'Customer order tracker / <b>Decisions</b>']
+    mm: { src: {}, copied: null, copyT: null, drawn: 0 }
   },
   acts: {
     'mm-view': (a, el) => { S.mm.src[el.dataset.k] = el.dataset.v === 'source'; },
@@ -4194,9 +4228,7 @@ register({
       const k = el.dataset.k; const s = MM_SEEN[k]; if (s == null) return;
       try { if (navigator.clipboard) navigator.clipboard.writeText(s).catch(() => {}); } catch (err) {}
       S.mm.copied = k; clearTimeout(S.mm.copyT); S.mm.copyT = setTimeout(() => { S.mm.copied = null; render(); }, 2000); toast('Copied the diagram’s source.');
-    },
-    'mm-adr': (a, el) => { S.mm.adr = el.dataset.k; },
-    'mm-adr-back': () => { S.mm.adr = null; }
+    }
   }
 });
 
@@ -4914,6 +4946,7 @@ register({
 const VIEWS = { 'k-start': [kStart, '<b>Start a workroom</b>'], 'add-agent': [addAgent, '<b>Add an agent</b>'], explore: [kExplore, '<b>Explore</b>'], 'k-all': [everything, '<b>Everything</b>'], settings: [() => settingsPage(S.setTab), 'Customer order tracker / <b>Settings</b>'], rules: [() => settingsPage('rules'), 'Customer order tracker / Settings / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => settingsPage('code'), 'Customer order tracker / Settings / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
 for (const k of Object.keys(FEATURES.views)) { if (VIEWS[k]) throw new Error('A feature registers the core view ' + k); VIEWS[k] = FEATURES.views[k]; }
 function render() {
+  mmReset();
   const v = VIEWS[S.route] || VIEWS.home;
   const active = document.activeElement && document.activeElement.id;
   const appEl = document.getElementById('app');

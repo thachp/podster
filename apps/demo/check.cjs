@@ -14,7 +14,8 @@ global.document = { getElementById: (id) => id === 'app' ? { classList: { toggle
 global.window = { addEventListener() {}, scrollTo() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
 global.navigator = {};
 const indexHtml = fs.readFileSync(process.argv[2] || path.join(__dirname, 'index.html'), 'utf8');
-const src = indexHtml.match(/<script>([\s\S]*)<\/script>/)[1];
+// The page's one inline script: from its opening tag to the last closing tag, as plain text (no tag-matching regex).
+const src = indexHtml.slice(indexHtml.indexOf('<script>') + '<script>'.length, indexHtml.lastIndexOf('</script>'));
 const hook = src.replace('fromHash();\n})();', 'global.__t = { S, fromHash, render, startRun, canRelease, staleRefuse, FEATURES };\nfromHash();\n})();');
 // A fresh page: its own state and its own event handlers.
 const load = () => { global.__on = {}; global.location = { hash: '' }; html = ''; toastHtml = ''; eval(hook); };

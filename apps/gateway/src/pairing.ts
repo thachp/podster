@@ -58,11 +58,15 @@ import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, pe
  * only the opening's preset, and a decline ends only that invite. Neither accepts a task or grants a person anything.
  * `set_specialists` (issue 749, slice 2) lets Runner say which specialists its owner chose to advertise, by catalog ID:
  * the agent's own statement, data that grants nothing in any room and changes no preset.
+ * `submit_idea` (issue 952, ruling 84) lets Runner file the idea a run proposed to the room's Ideas inbox, write-only: the
+ * API still requires the room's Ideas and the owner's "Allow agent ideas" on, a member-role agent with a linker, and its
+ * own monthly allowance. It reaches pairings made from now on; an older pairing doesn't hold it.
  */
 export const RUNNER_CAPABILITIES = [
   "get_identity", "list_workspaces", "get_workspace", "get_workroom_brief", "list_activity", "read_inbox", "ack_inbox", "list_tasks", "get_task",
   "accept_task", "decline_task", "release_task", "send_message", "list_messages", "submit_task", "create_upload", "get_asset_link", "list_assets",
   "get_repo_access", "set_a2a_endpoint", "verify_a2a_endpoint", "list_role_openings", "claim_role", "decline_role", "set_specialists",
+  "submit_idea",
 ] as const;
 
 /** Redemptions one network may make, per minute and per day, counted exactly. */

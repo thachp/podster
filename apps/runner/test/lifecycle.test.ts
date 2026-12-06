@@ -1943,6 +1943,193 @@ describe("step 11: results", () => {
   });
 });
 
+describe("an idea for the room's Ideas inbox (issue 952, ruling 84)", () => {
+  const IDEA = { title: "Cache the toolchain downloads", description: "The build fetched the same archive three times.\nA shared cache would help." };
+  const room = (over: Record<string, unknown> = {}) => ({ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, ideas: true, outputs: "share", ...over });
+  const config = (over: Record<string, unknown> = {}) => policyConfig("unattended", { rooms: [room(over)] });
+  const withIdea = (t: Awaited<ReturnType<typeof setup>>, idea: { title: string; description: string } = IDEA) => {
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { ...RESULT, idea } };
+  };
+  const ideaLogs = (t: Awaited<ReturnType<typeof setup>>) => t.logged.map((l) => JSON.parse(l)).filter((l) => l.at === "lifecycle.idea");
+
+  it("files a shared run's idea after its submission, with Runner's own credential, a key from the run, and only a title and a description", async () => {
+    const t = await setup(config());
+    withIdea(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    expect(t.adapter.starts[0].facts.ideas).toBe(true);
+    await t.pass();
+    const order = t.gateway.calls.map((c) => c.capability).filter((c) => c === "submit_task" || c === "submit_idea");
+    expect(order).toEqual(["submit_task", "submit_idea"]);
+    const sent = t.commands("submit_idea");
+    expect(sent[0].arguments).toEqual({ workspace_id: ROOM, title: IDEA.title, description: IDEA.description, idempotency_key: `idea-${t.entry("tsk_one").run_ref}` });
+    expect(t.gateway.ideas).toHaveLength(1);
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { state: "submitted", sharing: "share" } });
+    // IDs only: no word of the idea in a log line or the record.
+    expect(ideaLogs(t)).toEqual([{ at: "lifecycle.idea", outcome: "filed", agent: AGENT, workspace: ROOM, task: "tsk_one" }]);
+    for (const text of [t.runs.text, t.logged.join("\n")]) expect(text).not.toContain("toolchain downloads");
+    await t.pass();
+    expect(t.commands("submit_idea")).toHaveLength(1);
+  });
+
+  it("is off by default: a room without ideas: true files nothing, isn't told it may propose one, and submits as before", async () => {
+    const { ideas: _ideas, ...plain } = room();
+    const t = await setup(policyConfig("unattended", { rooms: [plain] }));
+    withIdea(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    expect(t.adapter.starts[0].facts).not.toHaveProperty("ideas");
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("submit_idea")).toHaveLength(0);
+    expect(ideaLogs(t)).toEqual([{ at: "lifecycle.idea", outcome: "not_filed", agent: AGENT, workspace: ROOM, task: "tsk_one", code: "idea_policy_off" }]);
+  });
+
+  it("files nothing once the owner switches ideas off after the run, and nothing for a run with no idea", async () => {
+    let cfg = config();
+    const t = await setup(() => cfg);
+    withIdea(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    cfg = config({ ideas: false });
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("submit_idea")).toHaveLength(0);
+    expect(ideaLogs(t).map((l) => l.code)).toEqual(["idea_policy_off"]);
+
+    const u = await setup(config());
+    u.offer(detail("tsk_one"));
+    await u.pass();
+    await u.pass();
+    expect(u.commands("submit_task")).toHaveLength(1);
+    expect(u.commands("submit_idea")).toHaveLength(0);
+    expect(ideaLogs(u)).toEqual([]);
+  });
+
+  it("follows the room's output rule: held words show the idea to the owner, and only a yes sends it", async () => {
+    const t = await setup(config({ outputs: "hold" }));
+    withIdea(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    t.prompter.reviewAnswers = ["approve"];
+    await t.pass();
+    expect(t.prompter.reviewed[0].idea).toEqual(IDEA);
+    expect(t.commands("submit_idea").map((c) => c.arguments.title)).toEqual([IDEA.title]);
+
+    const u = await setup(config({ outputs: "hold" }));
+    withIdea(u);
+    u.offer(detail("tsk_two"));
+    await u.pass();
+    u.prompter.reviewAnswers = ["decline"];
+    await u.pass();
+    expect(u.prompter.reviewed[0].idea).toEqual(IDEA);
+    expect(u.commands("submit_task")).toHaveLength(1);
+    expect(u.commands("submit_idea")).toHaveLength(0);
+    expect(ideaLogs(u).map((l) => l.code)).toEqual(["idea_words_withheld"]);
+  });
+
+  it("sends no idea when the held review ran out with no answer, and none a review didn't show", async () => {
+    const t = await setup(config({ outputs: "hold" }));
+    t.prompter.review = undefined;
+    withIdea(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    t.clock.at += REVIEW_HOLD_MS + ASK_AGAIN_MS;
+    await t.pass();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { sharing: "withheld" } });
+    expect(t.commands("submit_idea")).toHaveLength(0);
+
+    // Ideas switched on only after the owner's yes: the review never showed the idea, so the yes doesn't cover it.
+    let cfg = config({ outputs: "hold" });
+    const u = await setup(() => cfg);
+    withIdea(u);
+    u.offer(detail("tsk_two"));
+    await u.pass();
+    cfg = config({ outputs: "hold", ideas: false });
+    u.prompter.reviewAnswers = ["approve"];
+    u.gateway.onCall = (capability) => {
+      if (capability === "submit_task") cfg = config({ outputs: "hold" });
+    };
+    await u.pass();
+    expect(u.prompter.reviewed[0]).not.toHaveProperty("idea");
+    expect(u.commands("submit_task")).toHaveLength(1);
+    expect(u.commands("submit_idea")).toHaveLength(0);
+    expect(ideaLogs(u).map((l) => l.code)).toEqual(["idea_words_withheld"]);
+  });
+
+  it("applies the known-secrets rule: a hidden secret withholds the idea, a plain one is redacted", async () => {
+    const t = await setup(config());
+    withIdea(t, { title: "Rotate the key", description: "It was sk-ant-\u200bapi03-ABCDEFGHIJKLMNOP in the logs." });
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("submit_idea")).toHaveLength(0);
+    expect(ideaLogs(t).map((l) => l.code)).toEqual(["idea_secret_hidden"]);
+
+    const u = await setup(config());
+    withIdea(u, { title: "Rotate the key", description: "It was sk-ant-api03-ABCDEFGHIJKLMNOP in the logs." });
+    u.offer(detail("tsk_one"));
+    await u.pass();
+    await u.pass();
+    expect(u.commands("submit_idea")[0].arguments.description).toBe("It was [redacted] in the logs.");
+  });
+
+  it("never fails, retries or changes the submission when Podster refuses the idea, and logs only its code", async () => {
+    for (const refusal of [{ status: 409, code: "agent_ideas_off" }, { status: 429, code: "idea_limit" }, { status: 403, code: "not_allowed" }]) {
+      const t = await setup(config());
+      withIdea(t);
+      t.gateway.ideaRefusal = refusal;
+      t.offer(detail("tsk_one"));
+      await t.pass();
+      await t.pass();
+      expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { state: "submitted" } });
+      expect(t.commands("submit_idea")).toHaveLength(1);
+      expect(ideaLogs(t)).toEqual([{ at: "lifecycle.idea", outcome: "refused", agent: AGENT, workspace: ROOM, task: "tsk_one", ...refusal }]);
+      await t.pass();
+      expect(t.commands("submit_idea")).toHaveLength(1);
+      expect(t.commands("submit_task")).toHaveLength(1);
+    }
+  });
+
+  it("tries an unknown outcome again under the same key, and Podster counts it once", async () => {
+    const t = await setup(config());
+    withIdea(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    t.gateway.loseAnswers.push("submit_idea");
+    await t.pass();
+    const sent = t.commands("submit_idea");
+    expect(sent).toHaveLength(2);
+    expect(sent[1].arguments.idempotency_key).toBe(sent[0].arguments.idempotency_key);
+    expect(t.gateway.ideas).toHaveLength(1);
+    expect(ideaLogs(t).map((l) => l.outcome)).toEqual(["filed"]);
+  });
+
+  it("calls nothing for a pairing made before Runner named submit_idea, and says to pair again", async () => {
+    const t = await setup(config());
+    withIdea(t);
+    t.poller.granted = async () => new Set(["submit_task"]);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("submit_idea")).toHaveLength(0);
+    expect(ideaLogs(t).map((l) => l.code)).toEqual(["pair_again_for_ideas"]);
+    expect(explain("pair_again_for_ideas").known).toBe(true);
+  });
+
+  it("files nothing for a blocked run", async () => {
+    const t = await setup(config());
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { status: "blocked", summary: "Needs a shell.", files: [], idea: IDEA } };
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    expect(t.commands("submit_idea")).toHaveLength(0);
+  });
+});
+
 /** A poll, for a lifecycle a test opened itself. */
 async function poller(t: Awaited<ReturnType<typeof setup>>) {
   return t.poller.pollOnce();

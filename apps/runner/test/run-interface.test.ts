@@ -27,6 +27,7 @@ import {
   REPOSITORY_GUIDANCE,
   RESULT_SCHEMA,
   runFrame,
+  IDEA_GUIDANCE,
   delegateRefs,
   leadFrame,
   type AgentDriver,
@@ -419,6 +420,25 @@ describe("the run's frame says what happens to the repository (2026-11-22, 0.0.1
     expect(MAX_SUMMARY_CHARS).toBe(2000);
     expect(UNTRUSTED_FRAME).toContain(`The result's summary is at most ${MAX_SUMMARY_CHARS} characters; a longer one is refused`);
     for (const repository of [null, REPO]) expect(runFrame({ ...FACTS, repository }).startsWith(UNTRUSTED_FRAME)).toBe(true);
+  });
+
+  it("issue 952: tells the run it may propose an idea only where the room's policy says ideas: true", () => {
+    expect(runFrame(FACTS)).not.toContain(IDEA_GUIDANCE);
+    expect(runFrame({ ...FACTS, ideas: true })).toContain(IDEA_GUIDANCE);
+    expect(runFrame({ ...FACTS, ideas: true }).endsWith(IDEA_GUIDANCE)).toBe(true);
+    expect(IDEA_GUIDANCE).toContain("optional");
+    expect(IDEA_GUIDANCE).toContain("at most 120 characters");
+    expect(RESULT_SCHEMA.required).not.toContain("idea");
+    expect(RESULT_SCHEMA.properties.idea.required).toEqual(["title", "description"]);
+    expect(RESULT_SCHEMA.properties.idea.additionalProperties).toBe(false);
+    expect(RESULT_SCHEMA.properties.idea.properties.title.maxLength).toBe(120);
+  });
+
+  it("issue 952: keeps a result's idea trimmed, and reads a null idea as none", () => {
+    const base = { status: "completed", summary: "Done.", files: [] };
+    expect(parseRunResult({ ...base, idea: { title: "  Lint  ", description: "\nAdd a lint step.\n" } })).toEqual({ ok: true, value: { ...base, idea: { title: "Lint", description: "Add a lint step." } } });
+    expect(parseRunResult({ ...base, idea: null })).toEqual({ ok: true, value: base });
+    expect(parseRunResult({ ...base, idea: { title: "x".repeat(120), description: "é".repeat(4096) } }).ok).toBe(true);
   });
 
   it("puts the summary's limit in the result schema itself, as a bound and in words (2026-11-27)", () => {
@@ -889,6 +909,17 @@ describe("a refused result names the rule it broke (the owner's report of 2026-1
     ["a file outside the folder", { ...base, files: ["../etc/passwd"] }, "result_file_outside_folder", "not a path inside the task's folder"],
     ["a file not allowed", { ...base, files: [".git/config"] }, "result_file_not_allowed", "isn't allowed"],
     ["a file twice", { ...base, files: ["a.ts", "./a.ts"] }, "result_file_duplicate", "same path twice"],
+    // Issue 952: the optional idea, held to the server's own rules.
+    ["an idea not an object", { ...base, idea: "add a lint step" }, "result_idea_invalid", "exactly a title and a description"],
+    ["an idea with another field", { ...base, idea: { title: "Lint", description: "Add it.", reward: 5 } }, "result_idea_invalid", "exactly a title and a description"],
+    ["an idea with no description", { ...base, idea: { title: "Lint" } }, "result_idea_invalid", "exactly a title and a description"],
+    ["a blank idea title", { ...base, idea: { title: "   ", description: "Add it." } }, "result_idea_title_invalid", "one line of 1 to 120 characters"],
+    ["a long idea title", { ...base, idea: { title: "x".repeat(121), description: "Add it." } }, "result_idea_title_invalid", "one line of 1 to 120 characters"],
+    ["an idea title on two lines", { ...base, idea: { title: "Lint\nnow", description: "Add it." } }, "result_idea_title_invalid", "one line"],
+    ["an idea title with a line separator", { ...base, idea: { title: "Lint\u2028now", description: "Add it." } }, "result_idea_title_invalid", "one line"],
+    ["an empty idea description", { ...base, idea: { title: "Lint", description: " \n " } }, "result_idea_description_invalid", "1 to 8192 bytes"],
+    ["a long idea description", { ...base, idea: { title: "Lint", description: "é".repeat(4097) } }, "result_idea_description_invalid", "1 to 8192 bytes"],
+    ["a control character in an idea", { ...base, idea: { title: "Lint", description: "bell\u0007" } }, "result_idea_description_invalid", "no control characters"],
   ];
   it.each(cases)("%s: refused with its own code and fixed words for the agent", (_name, result, rule, words) => {
     expect(parseRunResult(result)).toEqual({ ok: false, rule });

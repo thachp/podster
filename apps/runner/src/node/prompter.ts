@@ -161,15 +161,23 @@ export function askScreen(view: AskView, width = 80): { screen: string; cut: boo
 
 /** The review screen for a held result, as printed, and whether the words were too long to show whole. */
 export function reviewScreen(view: ResultView, width = 80): { screen: string; cut: boolean } {
-  const total = [...view.summary].length + view.files.reduce((n, f) => n + [...f].length, 0);
-  const words = [...fenced(view.summary, width), ...(view.files.length > 0 ? ["  files the agent named:", ...view.files.flatMap((f) => fenced(f, width))] : [])];
+  const idea = view.idea;
+  const total = [...view.summary].length + view.files.reduce((n, f) => n + [...f].length, 0) + (idea ? [...idea.title].length + [...idea.description].length : 0);
+  const words = [
+    ...fenced(view.summary, width),
+    ...(view.files.length > 0 ? ["  files the agent named:", ...view.files.flatMap((f) => fenced(f, width))] : []),
+    // Issue 952: the idea goes with the words or not at all, so the owner sees it here, laid out as the words are.
+    ...(idea ? ["  idea for the room's Ideas inbox, sent after the result if you share the words:", "  title:", ...fenced(idea.title, width), "  description:", ...fenced(idea.description, width)] : []),
+  ];
   const cut = total > SHOWN_CHARS || words.length > MAX_LINES;
   const pr = view.pull_request;
   const lines = [
     "",
     view.blocked
       ? "A run ended with the agent reporting it is blocked, and its room holds the agent's reason for you before it's shared with Podster."
-      : "A run finished, and its room holds the agent's words for you before they're shared with Podster.",
+      : idea
+        ? "A run finished, and its room holds the agent's words and its idea for you before they're shared with Podster."
+        : "A run finished, and its room holds the agent's words for you before they're shared with Podster.",
     `  room ${view.workspace_id}, task ${view.task_id}`,
     `  pull request: ${pr ? `#${pr.number} in ${pr.full_name}, from ${pr.branch} at ${pr.commit}` : "none"}`,
     `  secrets redacted: ${view.redactions}`,
@@ -367,7 +375,7 @@ export class TerminalPrompter implements OwnerPrompter, RolePrompter, RoomChange
     let answer: string;
     try {
       const without = view.blocked ? "Report it without the agent's reason? [y/N] " : "Submit it without the agent's words? [y/N] ";
-      answer = (await this.terminal.question(cut ? without : "Share the agent's words with Podster? [y/N] ", signal)).trim();
+      answer = (await this.terminal.question(cut ? without : view.idea ? "Share the agent's words and send its idea to the room's Ideas inbox? [y/N] " : "Share the agent's words with Podster? [y/N] ", signal)).trim();
     } catch {
       return "later";
     }

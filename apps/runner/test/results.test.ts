@@ -1,7 +1,7 @@
 // M7 step 11, results: what Runner makes of a run's structured result before anything of it is shown or submitted.
 // Pure: hidden characters made visible, secrets redacted, and the note built from Runner's fixed words around the agent's.
 import { describe, expect, it } from "vitest";
-import { cleanResult, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, redactSecrets } from "../src/core/results.js";
+import { cleanIdea, cleanResult, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, redactSecrets } from "../src/core/results.js";
 import { pullRequestUrl } from "../src/core/repository.js";
 import { checkRuns, emptyRuns, newEntry, owedReport, owedSubmission } from "../src/core/runs.js";
 import { publicationScreen, reviewScreen, SHOWN_CHARS, TerminalPrompter, visible } from "../src/node/prompter.js";
@@ -311,6 +311,21 @@ describe("the owner's review of a held result, at the terminal", () => {
     expect(await new TerminalPrompter(terminal([]).t).review(view)).toBe("decline");
   });
 
+  it("issue 952: shows the idea it would send with the words, laid out as they are, and asks about both", async () => {
+    const asked: string[] = [];
+    const yes = terminal(["y"]);
+    const t = { ...yes.t, question: async (q: string) => (asked.push(q), "y") };
+    const withIdea = { ...view, idea: { title: markHidden("Cache\u202e it"), description: "Line one.\nLine two." } };
+    expect(await new TerminalPrompter(t).review(withIdea)).toBe("approve");
+    const screen = yes.screens.join("");
+    expect(screen).toContain("holds the agent's words and its idea");
+    expect(screen).toContain("idea for the room's Ideas inbox, sent after the result if you share the words:");
+    expect(screen).toContain("Cache⟨U+202E⟩ it");
+    expect(screen).toContain("Line two.");
+    expect(asked).toEqual(["Share the agent's words and send its idea to the room's Ideas inbox? [y/N] "]);
+    expect(reviewScreen(view).screen).not.toContain("Ideas inbox");
+  });
+
   it("F-2: a held publication shows Runner's facts only; `y` publishes, `n` releases, anything else or no terminal leaves it", async () => {
     const pv = { workspace_id: "ws_room_one", task_id: "tsk_one", reason: "repository_public" as const, full_name: "podsterdev/todo-app", branch: "podster/tsk_one", task_folder: "/work/podster/ws_room_one/tsk_one", repository_public: true };
     const yes = terminal(["yes"]);
@@ -379,5 +394,22 @@ describe("the record's blocked report", () => {
     expect(await new TerminalPrompter(t).review(blocked)).toBe("approve");
     expect(screens.join("")).toContain("the agent reporting it is blocked");
     expect(reviewScreen(blocked).screen).toContain("Needs shell to run tests");
+  });
+});
+
+describe("an idea's words (issue 952, ruling 84)", () => {
+  it("cleans an idea as the result's words: plain secrets redacted, hidden characters marked, never cut", () => {
+    expect(cleanIdea({ title: "Rotate", description: "Key sk-ant-api03-ABCDEFGHIJKLMNOP leaked." })).toEqual({ ok: true, idea: { title: "Rotate", description: "Key [redacted] leaked." }, redactions: 1 });
+    expect(cleanIdea({ title: "A\u202eB", description: "x" })).toEqual({ ok: true, idea: { title: "A⟨U+202E⟩B", description: "x" }, redactions: 0 });
+  });
+
+  it("withholds an idea whose secret hides among hidden characters or look-alike letters", () => {
+    expect(cleanIdea({ title: "t", description: "sk-ant-\u200bapi03-ABCDEFGHIJKLMNOP" })).toEqual({ ok: false, reason: "idea_secret_hidden" });
+    expect(cleanIdea({ title: "ghp_\u200bABCDEFGHIJKLMNOPQRSTUVWX", description: "x" })).toEqual({ ok: false, reason: "idea_secret_hidden" });
+  });
+
+  it("refuses rather than cuts an idea its marks push past Podster's limits", () => {
+    expect(cleanIdea({ title: "\u202e".repeat(20), description: "x" })).toEqual({ ok: false, reason: "idea_too_long" });
+    expect(cleanIdea({ title: "t", description: "\u200d".repeat(1000) })).toEqual({ ok: false, reason: "idea_too_long" });
   });
 });

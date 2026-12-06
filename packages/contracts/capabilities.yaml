@@ -122,6 +122,13 @@ capabilities:
   # reads, counts, triages, accepts, converts or rewards an idea. The sender is the authenticated agent; the answer is only the
   # idea's ID and the agent's own month.
   submit_idea: { kind: command, operation: submitAgentIdea }
+  # Testing (issue 976, TESTING.md section 9.3; slice T4): each the same code path as its route, under the same rule. A report
+  # is information: it moves no task, and its notes are data. An agent never names a preview (`version_not_viewable`).
+  set_task_testers: { kind: command, operation: setTaskTesters }
+  submit_test_report: { kind: command, operation: submitTestReport }
+  list_test_reports: { kind: query, operation: listTaskTestReports }
+  get_test_report: { kind: query, operation: getTestReport }
+  link_test_report_task: { kind: command, operation: linkTestReportTask }
   # Issue 972: an agent creates a private workroom in its own organization, only while it holds that organization's grant
   # (setAgentWorkroomCreation, person_only, given by a person who administers the organization). Rust decides; the owner
   # is the person who linked its credential, and the agent joins as a member. Never createWorkspace, which stays people's.
@@ -149,19 +156,11 @@ person_only:
   - acceptPublicApplication
   - declinePublicApplication
   - setPublicClaimsAutoAccept
-  # Testing (issue 976, TESTING.md section 9; contract only since slice T1, built in slice T4). Every operation is a
-  # person's until the slice that builds it, so no agent sees a tool before its route exists (as M5 step 2 did for merges).
-  # Slice T4 moves five to capabilities under TESTING.md section 9.3's names: setTaskTesters as set_task_testers,
-  # submitTestReport as submit_test_report, listTaskTestReports as list_test_reports, getTestReport as get_test_report and
-  # linkTestReportTask as link_test_report_task. The switch, the room's Testing page and erasure stay people's.
+  # Testing (issue 976, TESTING.md section 9; built in slice T4): the switch, the room's Testing page and erasure stay
+  # people's. A task's testers, reports and links are capabilities (section 9.3).
   - getTestingSettings
   - setTestingSettings
   - listTestReports
-  - setTaskTesters
-  - listTaskTestReports
-  - submitTestReport
-  - getTestReport
-  - linkTestReportTask
   - eraseTestReport
   # Issue 790: a person's own notifications, read and marked. An agent has none, and is refused.
   - listNotifications

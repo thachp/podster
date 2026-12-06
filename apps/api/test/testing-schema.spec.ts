@@ -4,8 +4,8 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
 import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
-// The room's Testing tables (issue 976, docs/spec/TESTING.md section 9.1; slice T1): room step 108. Nothing writes them
-// until slice T4, so this holds only that the step reaches a fresh room and a populated room made before it, once, leaving
+// The room's Testing tables (issue 976, docs/spec/TESTING.md section 9.1; slice T1): room step 108. Slice T4 writes them
+// (testing-api.spec.ts); this holds that the step reaches a fresh room and a populated room made before it, once, leaving
 // what the room held as it was; that it runs again safely over rows it holds; that a room whose migration fails keeps no
 // part of it and answers nothing; and that its rows keep to the report's rules: exactly one target of the right shape, no
 // preview for an agent, a tool and a run link only for an automated report, an erased report keeping no text, a blocked
@@ -98,18 +98,26 @@ const dropAll = (sql: any) => { for (const t of [...TABLES].reverse()) sql.exec(
 const empty = Object.fromEntries(TABLES.map((t) => [t, 0]));
 
 describe(`room schema step ${STEP}, Testing (TESTING.md section 9.1)`, () => {
-  it("leaves createTask's from_report unbuilt until slice T4: the task is made and nothing is linked", async () => {
+  it("links createTask's from_report as a follow-up since slice T4, and refuses it while Testing is off with no task made", async () => {
     const id = await room();
     await inRoom(id, (sql) => { seed(sql); report(sql); });
-    const made = await SELF.fetch(`https://api.internal/v1/workspaces/${id}/tasks`, {
+    const create = async () => SELF.fetch(`https://api.internal/v1/workspaces/${id}/tasks`, {
       method: "POST",
       headers: { "x-podster-assertion": await assertion(), "content-type": "application/json", "idempotency-key": `tr-key-${++counter}` },
       body: JSON.stringify({ title: "Fix the Ready button", instructions: "It needs two taps.", follow_up_of: TASK, from_report: REPORT }),
     });
+    const tasks = () => inRoom(id, (sql) => sql.exec("SELECT count(*) AS n FROM task").one().n);
+    const before = await tasks();
+    const off = await create();
+    expect(off.status).toBe(409);
+    expect(((await off.json()) as any).error.code).toBe("testing_off");
+    expect(await tasks()).toBe(before);
+    await inRoom(id, (sql) => sql.exec("INSERT INTO testing_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 1, ?, 1)", OWNER.id));
+    const made = await create();
     expect(made.status).toBe(200);
     const task = ((await made.json()) as any);
     expect(JSON.stringify(task)).not.toContain(REPORT);
-    expect(await inRoom(id, (sql) => sql.exec("SELECT count(*) AS n FROM qa_report_task").one().n)).toBe(0);
+    expect(await inRoom(id, (sql) => sql.exec("SELECT report_id, task_id, relation FROM qa_report_task").toArray())).toEqual([{ report_id: REPORT, task_id: task.id, relation: "follow_up" }]);
   });
 
   it("is in a fresh room, empty", async () => {

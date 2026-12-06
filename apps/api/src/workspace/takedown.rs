@@ -1051,6 +1051,14 @@ pub(super) fn check(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
             body["listed_at"].as_i64(),
             now,
         )?,
+        // A script listed in the Demo namespace (issue 979, M2): only the Demo's own record answers it.
+        Some("script") if body["namespace"] == "demo" => super::demo_job::check_script(
+            sql,
+            body["script"]
+                .as_str()
+                .ok_or_else(ApiError::invalid_argument)?,
+            now,
+        )?,
         Some("entry") => check_entry(
             sql,
             body["host"]

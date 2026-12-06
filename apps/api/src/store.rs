@@ -2002,6 +2002,20 @@ CREATE TABLE IF NOT EXISTS demo_rewrite (singleton INTEGER PRIMARY KEY CHECK (si
   owed_at INTEGER NOT NULL CHECK (typeof(owed_at) = 'integer'),
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
   next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'));
+",
+// Step 115 (issue 979, M2 of the Demo's switch-on: the hourly reconcile of the Demo namespace): `demo_orphan`, one row
+// for each script the hourly pass found in the Demo namespace under one of this room's labels that the room's own state
+// disowns: no revision of that ID, or a live revision's copy under the main label that isn't current and has no switch
+// owed. Inserted only by the room's answer to the pass, from its own state. The Demo job deletes it through the Demo
+// provider alone, takedown first, after checking again in a transaction that the room still disowns it, and only a name
+// of a Demo script's form. When it was found, and the job's tries and next try. Script names (a label and a revision's
+// ID) and times only. A new table, so the step runs again safely; kept through the room's erasure with the Demo's own
+// records, since a deleted room's orphan is still owed its deletion. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS demo_orphan (script TEXT PRIMARY KEY CHECK (length(script) BETWEEN 38 AND 63 AND script GLOB '*.drv_*'),
+  found_at INTEGER NOT NULL CHECK (typeof(found_at) = 'integer'),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
+  next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,

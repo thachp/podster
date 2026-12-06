@@ -211,6 +211,8 @@ const ERASED: &[&str] = &[
     // Design and the Demo site (issue 979, step 110): the switch, the Demo grants and each task's design references, by ID.
     // A reference names a task, so it goes before the task. The Demo's configuration and its revisions are kept, with the
     // release and serve records, since they name the scripts and labels the room's takedown still needs.
+    // So are its jobs, its rewrite and its orphans (steps 113 to 115): script names, revision IDs and times only, owed
+    // their takedown whether or not the room is deleted, and each row goes once its script is gone.
     "task_design_ref",
     "demo_grant",
     "design_setting",

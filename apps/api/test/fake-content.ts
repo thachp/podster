@@ -494,7 +494,7 @@ export async function fakeContent(request: Request, from: ContentPartition = "de
   };
 
   // The two lists. Each takes its own token only, as the calls on one script and one entry do.
-  if (partition && (url.pathname === `${account}/workers/dispatch/namespaces/${namespace}/scripts` || url.pathname === `${account}/workers/dispatch/namespaces/${previewNamespace}/scripts`) && request.method === "GET") {
+  if (partition && (url.pathname === `${account}/workers/dispatch/namespaces/${namespace}/scripts` || url.pathname === `${account}/workers/dispatch/namespaces/${previewNamespace}/scripts` || url.pathname === `${account}/workers/dispatch/namespaces/${demoNamespace}/scripts`) && request.method === "GET") {
     if (bearer !== `Bearer ${FAKE_CONTENT.scriptsToken}`) return answer("script.list", "", failure(403, 10000, "Authentication error"));
     await passGate("script.list", gates);
     const fault = takeFault(faults, "script.list");

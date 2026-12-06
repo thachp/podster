@@ -52,6 +52,7 @@ pub mod provisioning;
 pub mod public_applications;
 pub mod public_claims;
 pub mod rate_limit;
+pub mod references;
 pub mod release;
 pub mod release_branches;
 pub mod release_candidate;

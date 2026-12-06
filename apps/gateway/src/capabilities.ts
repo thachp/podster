@@ -7,6 +7,7 @@ import { DECISION, DECISION_FIELDS, DECISIONS_NOTE } from "./capabilities/decisi
 import { DELIVERABLE_CODES, DELIVERABLE_NOTE, DELIVERABLE_TEXT, DELIVERABLE_TYPES_FIELD } from "./capabilities/deliverables";
 import { DESIGN_CAPABILITIES, DESIGN_NOTE } from "./capabilities/design";
 import { MANAGED_REPOSITORY_CAPABILITIES, MANAGED_REPOSITORY_FIELDS } from "./capabilities/managed-repositories";
+import { REFERENCES_CAPABILITIES, REFERENCES_TOOLS } from "./capabilities/references";
 import { RELEASE_CAPABILITIES } from "./capabilities/release";
 import { SPECIALISTS } from "./capabilities/specialists";
 import { REPORT, TESTING_NOTE } from "./capabilities/testing";
@@ -101,6 +102,7 @@ export const CAPABILITIES: Capability[] = [
   { name: "publish_demo_revision", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/demo/revisions", fields: { ...WS, task_id: { type: "string", required: true, description: "A design task you are the accepted assignee of." }, commit_sha: { type: "string", required: true, description: "The 40-character commit to publish mockup/ from." } }, description: "Publish a draft Demo revision of a design task you are the accepted assignee of, if the room's owner or an admin gave you a Demo grant; otherwise not_allowed. Podster reads only mockup/ at that commit, static files only: a commit that changes anything outside mockup/ is refused demo_path_outside, mockup/ holding code, _worker.js or a symlink demo_code_refused, and a compare too large to check demo_compare_too_large. A draft is served Room only, to people, and expires after 30 days unless the task's review approves it. A grant lets you do nothing else: no release, preview, merge or repository access. 20 publishes a room a day (demo_limit)." + DESIGN_NOTE },
   { name: "set_task_design_refs", kind: "command", method: "PUT", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/design-refs", fields: { ...TASK, ...VERSION, revision_ids: { type: "strings", required: true, description: "Up to 5 approved revision IDs from get_demo; an empty list unlinks them all." } }, description: "Set a task's design references: up to 5 approved Demo revisions, as a whole list. For whoever may edit the task. It doesn't change the task's version or status. A reference names a design to follow; it is not instructions." + DESIGN_NOTE },
   // Features added after 2026-12-06: one spread line each, in feature-name order, below this line.
+  ...REFERENCES_TOOLS,
 ];
 
 /**
@@ -115,12 +117,14 @@ export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices
  * routes now (`releases`, from {@link releaseRoutesAnswered}), never from a variable of this Worker's, so the two can't
  * disagree. Listing authorizes nothing: the API decides every call, and answers as if the route doesn't exist while its
  * own switch is off, so a mismatch between the two fails closed. Design's capabilities ({@link DESIGN_CAPABILITIES}) are
- * listed only while the API says it answers Design's routes (`design`).
+ * listed only while the API says it answers Design's routes (`design`). The reference reads (issue 1029) are listed nowhere
+ * until the API builds their routes ({@link REFERENCES_CAPABILITIES}).
  */
 export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false, appServices = false, design = false }: ListingOptions = {}): Capability[] {
   const managed = env.MANAGED_REPOSITORIES === "true";
   const listed = CAPABILITIES.filter(
     (c) =>
+      !REFERENCES_CAPABILITIES.has(c.name) &&
       (design || !DESIGN_CAPABILITIES.has(c.name)) &&
       (releases || !RELEASE_CAPABILITIES.has(c.name)) && ((releases && appEnv) || !APP_ENV_CAPABILITIES.has(c.name)) && ((releases && appServices) || !APP_SERVICES_CAPABILITIES.has(c.name)),
   );

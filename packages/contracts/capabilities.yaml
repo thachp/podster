@@ -135,6 +135,8 @@ capabilities:
   create_workroom: { kind: command, operation: createAgentWorkroom }
   # Entries above keep their order. A new one goes below the marker, in name order (sorted-tails.mjs, ruling 82).
   # features (sorted)
+  list_task_references: { kind: query, operation: listTaskReferences }
+  read_task_reference: { kind: query, operation: readTaskReference }
 
 # Operations that aren't agent capabilities: dashboard actions for people, plus getAgent, listAgentRooms, readAgentInbox,
 # getAgentParticipationPolicy, getAgentA2aEndpoint, setAgentA2aEndpoint and deleteAgentA2aEndpoint, which are also open to the

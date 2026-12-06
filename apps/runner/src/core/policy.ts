@@ -28,6 +28,10 @@
  *   `outputs: "share"` and every author is internal. A public room also needs the owner's public-sharing acknowledgement
  *   for it (the owner's ruling of 2026-11-27), passed in as `shared_public_rooms` from Runner's own records, like
  *   `trusted_rooms`; without one its words are held, as every public room's were before.
+ * - **Ideas** (issue 952, ruling 84): a room's optional `ideas: true` lets Runner file the idea a run's result proposes to
+ *   the room's Ideas inbox, after the submission and only where that submission's words were shared. Off by default. It's
+ *   a run fact only when on (`ideas: true`), so every other room's facts are exactly as before; the room's owner in
+ *   Podster must also allow agent ideas, which Podster decides.
  * - **The prompt's inputs** must be exactly those `provenance` lists, in its order, and a change request exactly the one
  *   whose `event_id` provenance names (M2 on #455's review). Steps 8 and 9 build the prompt from those inputs only, and
  *   the change request from that event only.
@@ -167,6 +171,8 @@ export type RoomPolicy = {
    * declines an invite by itself: only the owner's answer does.
    */
   roles: "ask" | "accept";
+  /** Issue 952: whether Runner files a run's proposed idea to the room's Ideas inbox. Off unless the owner set it. */
+  ideas: boolean;
 };
 export type PolicyConfig = {
   version: 1;
@@ -241,6 +247,11 @@ export type RunFacts = {
    * advertised on this machine, in catalog order (`autoFacts`). Absent for every other run, so their facts are unchanged.
    */
   delegates?: string[];
+  /**
+   * Issue 952: present, and true, only where the room's policy says `ideas: true`, so the run is told it may propose an
+   * idea and Runner may file it. Absent for every other room, so their facts are unchanged.
+   */
+  ideas?: true;
 };
 
 export type Decision =
@@ -475,7 +486,7 @@ function parseCaps(v: unknown): Parsed<Caps> {
 }
 
 function parseRoom(v: unknown, ownerOrg: string): Parsed<RoomPolicy> {
-  if (!isObj(v) || !keysAre(v, ["room_id", "allowed_orgs", "acknowledged"], ["mode", "tools", "network", "toolchains", "outputs", "repository", "roles"])) return fail("rooms[]");
+  if (!isObj(v) || !keysAre(v, ["room_id", "allowed_orgs", "acknowledged"], ["mode", "tools", "network", "toolchains", "outputs", "repository", "roles", "ideas"])) return fail("rooms[]");
   const roomId = own(v, "room_id");
   if (!isId(roomId)) return fail("rooms[].room_id");
   const mode = Object.hasOwn(v, "mode") ? v.mode : "ask";
@@ -505,7 +516,9 @@ function parseRoom(v: unknown, ownerOrg: string): Parsed<RoomPolicy> {
   if (given !== null && repository === null) return fail("rooms[].repository");
   const roles = Object.hasOwn(v, "roles") ? v.roles : "ask";
   if (roles !== "ask" && roles !== "accept") return fail("rooms[].roles");
-  return { ok: true, value: { room_id: roomId, mode, allowed_orgs: allowed, tools, network, toolchains, outputs, acknowledged: { public_room_warning: warning }, repository, roles } };
+  const ideas = Object.hasOwn(v, "ideas") ? v.ideas : false;
+  if (typeof ideas !== "boolean") return fail("rooms[].ideas");
+  return { ok: true, value: { room_id: roomId, mode, allowed_orgs: allowed, tools, network, toolchains, outputs, acknowledged: { public_room_warning: warning }, repository, roles, ideas } };
 }
 
 /**
@@ -709,6 +722,7 @@ function decide(input: EvaluateInput): Decision {
     requester: label(prov.requester),
     authors: prov.inputs.map((i) => ({ input: i.input, authors: i.authors.map(label) })),
     repository: room.repository === null ? null : { ...room.repository, branch: `podster/${ids.task_id}` },
+    ...(room.ideas ? { ideas: true as const } : {}),
   };
   // The reservation left out of the day's count, so consume can hold it to the decision's own (L5, bound 2026-11-18).
   const excluded = { excluded_reservation_micro_usd: ownReservation };
@@ -951,6 +965,18 @@ export function outputsOf(stored: RunDecisionRecord): "share" | "hold" {
     return isObj(facts) && facts.outputs === "share" ? "share" : "hold";
   } catch {
     return "hold";
+  }
+}
+
+/** Whether a stored decision was made with the room's `ideas` on (issue 952). Anything that doesn't read is off. */
+export function ideasOf(stored: RunDecisionRecord): boolean {
+  try {
+    const record = parseRecord(stored);
+    if (!record) return false;
+    const facts = copy(JSON.parse(record.facts_key));
+    return isObj(facts) && facts.ideas === true;
+  } catch {
+    return false;
   }
 }
 

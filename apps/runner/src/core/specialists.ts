@@ -261,7 +261,8 @@ export function autoFacts(facts: RunFacts, delegates: readonly SpecialistId[]): 
 
 /** The facts one delegation runs on: the Auto run's base, narrowed to the specialist as an explicit run would be. */
 export function delegateFacts(facts: RunFacts, id: SpecialistId): RunFacts {
-  const { specialist: _specialist, delegates: _delegates, ...base } = facts;
+  // A delegated specialist's result goes to the lead, never to Podster, so it isn't told it may propose an idea (issue 952).
+  const { specialist: _specialist, delegates: _delegates, ideas: _ideas, ...base } = facts;
   return specialistFacts(base, id);
 }
 

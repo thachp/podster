@@ -23,7 +23,7 @@
  */
 import { isFullName } from "./policy.js";
 import { pullRequestUrl } from "./repository.js";
-import type { RunResult } from "./tool-policy.js";
+import { MAX_IDEA_DESCRIPTION_BYTES, MAX_IDEA_TITLE_CHARS, type RunIdea, type RunResult } from "./tool-policy.js";
 
 /** The server's limit on a submission's note (`crates/core` `MAX_NOTE_BYTES`). */
 export const MAX_NOTE_BYTES = 16 * 1024;
@@ -118,18 +118,52 @@ export type CleanResult = { ok: true; summary: string; files: string[]; redactio
 export function cleanResult(result: RunResult): CleanResult {
   let redactions = 0;
   const clean = (raw: string): string | null => {
-    if (hasHidden(raw) && holdsSecret(stripHidden(raw))) return null;
-    const redacted = redactSecrets(raw);
-    // A secret only a folded reading shows (a spacing mark inside it, fullwidth letters, a look-alike letter in its name)
-    // can't be redacted in place, so the words are withheld whole, as for hidden characters.
-    if (findsSecret(stripHidden(redacted.text))) return null;
-    redactions += redacted.count;
-    return markHidden(redacted.text);
+    const cleaned = cleanWords(raw);
+    if (cleaned === null) return null;
+    redactions += cleaned.count;
+    return cleaned.text;
   };
   const summary = clean(result.summary);
   const files = result.files.map(clean);
   if (summary === null || files.some((f) => f === null)) return { ok: false, reason: "secret_hidden" };
   return { ok: true, ...cutAgentWords(summary, files as string[]), redactions };
+}
+
+/**
+ * One piece of the agent's words as it may be shown and sent: null when the raw text hides characters and a secret shows
+ * once they're taken out, or a secret shows only folded; otherwise redacted, then marked.
+ */
+function cleanWords(raw: string): { text: string; count: number } | null {
+  if (hasHidden(raw) && holdsSecret(stripHidden(raw))) return null;
+  const redacted = redactSecrets(raw);
+  // A secret only a folded reading shows (a spacing mark inside it, fullwidth letters, a look-alike letter in its name)
+  // can't be redacted in place, so the words are withheld whole, as for hidden characters.
+  if (findsSecret(stripHidden(redacted.text))) return null;
+  return { text: markHidden(redacted.text), count: redacted.count };
+}
+
+/**
+ * The most lines an idea's description may have for the owner's review to show it whole (issue 952, review of PR 1030):
+ * an idea is its own block on the review screen, apart from the words, so one past this isn't shown or sent, and never
+ * keeps the words from being shared. **Proposed** figure.
+ */
+export const MAX_IDEA_REVIEW_LINES = 100;
+export const ideaFitsReview = (idea: RunIdea): boolean => idea.description.split("\n").length <= MAX_IDEA_REVIEW_LINES;
+
+export type CleanIdea = { ok: true; idea: RunIdea; redactions: number } | { ok: false; reason: "idea_secret_hidden" | "idea_too_long" };
+
+/**
+ * The run's idea as it may be shown to the owner and filed (issue 952, ruling 84): the same known-secrets rule as the
+ * result's words, withheld whole where a secret hides, otherwise redacted and marked. Marks and redactions can lengthen
+ * it, so it's held to the server's bounds again, and one that no longer fits isn't filed: never cut, so what the owner
+ * reviews is what's sent.
+ */
+export function cleanIdea(idea: RunIdea): CleanIdea {
+  const title = cleanWords(idea.title);
+  const description = cleanWords(idea.description);
+  if (title === null || description === null) return { ok: false, reason: "idea_secret_hidden" };
+  if ([...title.text].length > MAX_IDEA_TITLE_CHARS || byteLength(description.text) > MAX_IDEA_DESCRIPTION_BYTES) return { ok: false, reason: "idea_too_long" };
+  return { ok: true, idea: { title: title.text, description: description.text }, redactions: title.count + description.count };
 }
 
 export type NotePullRequest = { full_name: string; number: number; branch: string; commit: string };
@@ -277,4 +311,17 @@ export function composeBlockedNote(input: { task_id: string; keep: boolean; word
  * What the owner reviews on this machine before a held result's words are shared: the words exactly as the note would
  * carry them (redacted, marked and cut), and the pull request from Runner's own records. Never stored or logged.
  */
-export type ResultView = { workspace_id: string; task_id: string; pull_request: NotePullRequest | null; summary: string; files: string[]; redactions: number; blocked?: boolean };
+export type ResultView = {
+  workspace_id: string;
+  task_id: string;
+  pull_request: NotePullRequest | null;
+  summary: string;
+  files: string[];
+  redactions: number;
+  blocked?: boolean;
+  /**
+   * Issue 952: the idea Runner would file to the room's Ideas inbox if the owner shares the words, cleaned as it would be
+   * sent. Only where the room's policy says `ideas: true`; one answer covers the words and the idea.
+   */
+  idea?: RunIdea;
+};

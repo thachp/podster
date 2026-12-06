@@ -4,7 +4,13 @@
  * whether this person may still see each one, so this only words and links what came back.
  */
 
-export type NotificationKind = "mention" | "review_request" | "approval" | PaymentNoticeKind;
+export type NotificationKind = "mention" | "review_request" | "approval" | PaymentNoticeKind | typeof WORK_LOG_REVIEW;
+
+/**
+ * An agent's work-log draft waits for the person who controls it to check it before anyone else sees it (issue 980). The API
+ * returns one only to that person, and only while the draft may still be shared; its link opens the task's submissions.
+ */
+export const WORK_LOG_REVIEW = "work_log_review";
 
 /**
  * A paid task's decisions for its payer (issue 846, slice P9b; PAID-TASKS-SCREENS.md section 3, question 5): fund it, release
@@ -74,7 +80,7 @@ export function hrefOf(view: NotificationView, before: number | null = null) {
 
 /** Only kinds this page knows, with the IDs a link needs, are shown; anything else is left out rather than guessed at. */
 export function shownItems(page: NotificationPage): NotificationItem[] {
-  return page.items.filter((item) => (item.kind === "approval" ? !!item.release_id : (item.kind === "mention" || item.kind === "review_request" || isPaymentNotice(item.kind)) && !!item.task_id));
+  return page.items.filter((item) => (item.kind === "approval" ? !!item.release_id : (item.kind === "mention" || item.kind === "review_request" || item.kind === WORK_LOG_REVIEW || isPaymentNotice(item.kind)) && !!item.task_id));
 }
 
 /** The headline, in the demo's words where it has them ("Ready for you to check"). */
@@ -86,6 +92,8 @@ export function headlineOf(item: NotificationItem, actor: string) {
       return `${actor} mentioned you`;
     case "approval":
       return "A release waits for your approval";
+    case WORK_LOG_REVIEW:
+      return "A work log to check before it's shared";
     default:
       return PAYMENT_HEADLINE[item.kind];
   }
@@ -97,6 +105,7 @@ export function linkOf(item: NotificationItem): { href: string; label: string } 
   if (item.kind === "approval") return { href: `${room}/ship`, label: "Open Ship" };
   const task = `${room}/tasks/${encodeURIComponent(item.task_id ?? "")}`;
   if (isPaymentNotice(item.kind)) return { href: task, label: "Open" };
+  if (item.kind === WORK_LOG_REVIEW) return { href: task, label: "Review work log" };
   return item.kind === "review_request" ? { href: task, label: "Review it" } : { href: task, label: "Open the task" };
 }
 

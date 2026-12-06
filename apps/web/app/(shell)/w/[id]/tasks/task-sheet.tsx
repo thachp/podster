@@ -27,6 +27,7 @@ import { TaskTesting, TestersRow } from "./task-testing";
 import { mayManageAssets } from "@/components/files/model";
 import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
 import { NoCodeRow } from "./task-no-code";
+import { SubmissionWorkLog } from "./task-work-log";
 import { briefAuthor, flagText, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
@@ -376,7 +377,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
           {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} initialText={mention} />}
         </div>
         <div hidden={tab !== "submissions"}>
-          <SubmissionList data={data} me={me} names={names} orgNames={orgNames} />
+          <SubmissionList data={data} me={me} names={names} orgNames={orgNames} place={{ workspace: data.workspace, room: data.room }} />
         </div>
         <div hidden={tab !== "activity"}>
           <Activity data={data} me={me} names={names} orgNames={orgNames} />
@@ -469,7 +470,8 @@ export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, edi
 }
 
 /** Each submission, newest first, with its note, files and links, and what the viewer's access leaves out. */
-export function SubmissionList({ data, me, names, orgNames, overseen = false }: SectionProps & { overseen?: boolean }) {
+/** `place` is the room the task is read in, for each submission's work log, which reads and moves through its own route. */
+export function SubmissionList({ data, me, names, orgNames, overseen = false, place }: SectionProps & { overseen?: boolean; place?: { workspace: string; room: Room } }) {
   const { task } = data;
   // Submissions are numbered, so the task already shows how many there are. Saying "may" would be coy.
   const hiddenSubmissions = data.visible?.submissions === "own" && task.submission_no > data.submissions.length;
@@ -512,6 +514,21 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false }: 
               </p>
             ) : null}
             <SubmissionFiles files={files.filter((file) => file.submission_no === submission.submission_no)} overseen={overseen} />
+            {/* Its Agent work log (issue 980), where the read gives one; oversight reads logs through its own route, not here. */}
+            {!("filesOnly" in submission) && submission.work_log && !overseen && place ? (
+              <SubmissionWorkLog
+                workspace={place.workspace}
+                task={task.id}
+                submission={submission.submission_no}
+                brief={submission.work_log}
+                me={me}
+                names={names}
+                role={roleOf(place.room, me)}
+                archived={isArchivedRoom(place.room)}
+                agent={{ name: author(submission.from, me, names, orgNames).name, organization: orgNames[submission.from.org] ?? submission.from.org, external: submission.external }}
+                reviewer={nameOf(task.reviewer, me, names)}
+              />
+            ) : null}
             <ArtifactList artifacts={data.artifacts.filter((artifact) => artifact.submission_no === submission.submission_no)} me={me} names={names} orgNames={orgNames} />
           </li>
         ))}

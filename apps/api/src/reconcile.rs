@@ -63,7 +63,8 @@ pub(crate) const FINDING_OPEN_PATH: &str = "/takedown-finding-open";
 /// `takedown_finding`: what an operator should know, one row for each code and subject, counted and dated each time
 /// it is seen again. The subject is a host, a script's name or a key, as the provider or a room gave it: data, never
 /// read as anything else. `reconcile_pass`: where each pass got to. `reconcile_preview_cursor` (M8 step 6): where the
-/// hourly pass's walk of the preview namespace got to.
+/// hourly pass's walk of the preview namespace got to. `reconcile_demo_cursor` (issue 979, M2): the same for the Demo
+/// namespace.
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS takedown_finding (code TEXT NOT NULL CHECK (length(code) BETWEEN 1 AND 64), subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 253),
   detail TEXT CHECK (detail IS NULL OR length(detail) BETWEEN 1 AND 64), first_seen_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL,
@@ -78,6 +79,8 @@ CREATE TABLE IF NOT EXISTS binding_suspension (seq INTEGER PRIMARY KEY, at INTEG
 CREATE TABLE IF NOT EXISTS binding_slot_kept (seq INTEGER PRIMARY KEY, script TEXT NOT NULL CHECK (length(script) BETWEEN 1 AND 253),
   at INTEGER NOT NULL CHECK (typeof(at) = 'integer'));
 CREATE TABLE IF NOT EXISTS reconcile_preview_cursor (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  cursor TEXT CHECK (cursor IS NULL OR length(cursor) BETWEEN 1 AND 253)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS reconcile_demo_cursor (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   cursor TEXT CHECK (cursor IS NULL OR length(cursor) BETWEEN 1 AND 253)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS binding_unread (script TEXT PRIMARY KEY CHECK (length(script) BETWEEN 1 AND 253),
   passes INTEGER NOT NULL CHECK (typeof(passes) = 'integer' AND passes >= 1), last_at INTEGER NOT NULL CHECK (typeof(last_at) = 'integer')) WITHOUT ROWID;
@@ -1357,6 +1360,8 @@ pub(crate) async fn scripts(sql: &SqlStorage, env: &Env) -> R<Value> {
     set_pass(sql, "scripts", &at, Some(code), now_ms())?;
     // The preview namespace's scripts (M8 step 6), after production's, each asked of its own room by its preview label.
     let previews = preview_scripts(sql, env, &ceiling, deadline, &mut counts).await;
+    // The Demo namespace's scripts (issue 979, M2), after the previews', each asked of the room its label names.
+    let demos = demo_scripts(sql, env, deadline, &mut counts).await;
     // The store reconcile (S5's second PR), after every script's step, so a takedown never waits on it (review standard
     // 4). It tells operators and fails nothing: its summary is its own.
     let stores = crate::store_reconcile::pass(sql, env).await;
@@ -1365,6 +1370,7 @@ pub(crate) async fn scripts(sql: &SqlStorage, env: &Env) -> R<Value> {
     let mut done = with_stores(summary("scripts", code, ids.len(), &counts, woken), stores);
     if let Value::Object(fields) = &mut done {
         fields.insert("previews".into(), Value::from(previews));
+        fields.insert("demos".into(), Value::from(demos));
     }
     Ok(done)
 }
@@ -1439,6 +1445,107 @@ async fn preview_scripts(
     );
     counts.skipped(kept);
     code
+}
+
+/// **The Demo namespace's scripts against their rooms** (issue 979, M2; DESIGN-DEMO.md), in the hourly pass after the
+/// previews', so a script no live revision or entry claims is taken down before Demos are switched on and ever after.
+/// Each listed name of a Demo script's form (`podster_core::demo::demo_script_owner`: a label and a revision's ID) is
+/// asked of the room its label names, with `namespace: "demo"`, and only that room's current state decides
+/// (`workspace::demo_job::check_script`): a retired or failed revision's retire job is owed again, and an orphan is
+/// recorded for the room's Demo job to delete through the Demo provider. **A name of any other form, a release's or a
+/// preview's script among them, is told as `script_foreign_name` and never asked about or deleted;** one no room claims
+/// is told as `script_without_room` and left. Demo scripts hold no binding, so no bindings are read. A slice a pass, from
+/// where the last stopped, kept in `reconcile_demo_cursor`. Answers the step's code.
+async fn demo_scripts(
+    sql: &SqlStorage,
+    env: &Env,
+    deadline: i64,
+    counts: &mut Counts,
+) -> &'static str {
+    if content_stop::provider(env, sql).is_none() {
+        return "no_provider";
+    }
+    let Some(provider) = Provider::for_demos(env) else {
+        return "no_demo_provider";
+    };
+    let listed_at = now_ms();
+    let Some(list) = provider.list_scripts().await else {
+        return "list_failed";
+    };
+    let mut code = "ok";
+    if !list.complete {
+        let told = counts.finding(
+            sql,
+            "demo_script_list_incomplete",
+            "demo-namespace",
+            now_ms(),
+        );
+        counts.skipped(told);
+        code = "list_incomplete";
+    }
+    let mut ids = list.ids;
+    ids.sort();
+    ids.dedup();
+    let after = rows(sql, "SELECT cursor FROM reconcile_demo_cursor", vec![])
+        .ok()
+        .and_then(|found| found.first().and_then(|row| text(&row["cursor"])))
+        .unwrap_or_default();
+    let todo: Vec<&String> = ids
+        .iter()
+        .filter(|id| id.as_str() > after.as_str())
+        .take(SCRIPT_BATCH)
+        .collect();
+    let mut reached_end =
+        ids.iter().filter(|id| id.as_str() > after.as_str()).count() <= SCRIPT_BATCH;
+    let mut cursor = Some(after);
+    for id in todo {
+        if now_ms() > deadline {
+            reached_end = false;
+            code = "out_of_time";
+            break;
+        }
+        cursor = Some(id.clone());
+        let step = one_demo_script(sql, env, id, listed_at, counts).await;
+        counts.settled(sql, "script", id, step, now_ms());
+    }
+    if reached_end {
+        cursor = None;
+    }
+    let kept = exec(
+        sql,
+        "INSERT INTO reconcile_demo_cursor (singleton, cursor) VALUES (1, ?) ON CONFLICT (singleton) DO UPDATE SET cursor = excluded.cursor",
+        vec![cursor.filter(|c| !c.is_empty()).map_or(worker::SqlStorageValue::Null, worker::SqlStorageValue::from)],
+    );
+    counts.skipped(kept);
+    code
+}
+
+/// One script listed in the Demo namespace: a name of a Demo script's form is asked of its label's room; anything else
+/// is told and left alone, never asked about and never deleted.
+async fn one_demo_script(
+    sql: &SqlStorage,
+    env: &Env,
+    id: &str,
+    listed_at: i64,
+    counts: &mut Counts,
+) -> Step {
+    let now = now_ms();
+    let Some((label, _)) = podster_core::demo::demo_script_owner(id) else {
+        return Ok(counts.finding(sql, "script_foreign_name", id, now)?);
+    };
+    let Some(room) = crate::releases::room_for_label(env, label).await? else {
+        return Ok(counts.finding(sql, "script_without_room", id, now)?);
+    };
+    let question =
+        json!({ "kind": "script", "namespace": "demo", "script": id, "listed_at": listed_at });
+    let Some(answer) = ask_room(env, &room, question).await else {
+        return Err(Stopped::Unanswered);
+    };
+    counts.take(sql, &answer, now_ms())?;
+    if answer["known"] != true {
+        counts.finding(sql, "script_without_room", id, now_ms())?;
+    }
+    Ok(())
 }
 
 /// The pass's summary with the store step's own beside it, as `stores`.

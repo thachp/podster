@@ -144,10 +144,125 @@ pub(super) fn next_due(
         "SELECT min(due) AS due FROM (
            SELECT COALESCE(next_at, ?1) AS due FROM demo_job WHERE (kind = 'retire' AND ?2 = 1) OR (kind <> 'retire' AND ?3 = 1)
            UNION ALL SELECT COALESCE(next_at, ?1) AS due FROM demo_rewrite WHERE ?2 = 1
+           UNION ALL SELECT COALESCE(next_at, ?1) AS due FROM demo_orphan WHERE ?2 = 1
            UNION ALL SELECT expires_at AS due FROM demo_revision WHERE state = 'served' AND expires_at IS NOT NULL)",
         vec![now.into(), flag(takedowns), flag(takedowns && publishing)],
     )?;
     Ok(found.first().and_then(|row| row["due"].as_i64()))
+}
+
+/// What the room's own state says of a script in the Demo namespace (M2, the hourly reconcile).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DemoClaim {
+    /// Not a Demo script's name, or not under one of this room's Demo labels: this room says nothing of it.
+    NotOurs,
+    /// A live revision's own script, or the main label's copy of the current revision or of one a switch is owed for.
+    Owns,
+    /// Its revision is retired or failed: the revision's retire job takes it down, its main-label copy too.
+    Retire,
+    /// No revision of that ID, a main-label copy that serves nothing and is owed nothing, or a name under one of the
+    /// room's labels that the room never made: owed its deletion.
+    Orphan,
+}
+
+/// The room's claim on `script`, from its own current state alone. Only a name of a Demo script's form
+/// (`podster_core::demo::demo_script_owner`) can be anything but `NotOurs`, so a release's or a preview's script, or
+/// anything else, is never owed a deletion here.
+fn demo_claim(sql: &SqlStorage, script: &str) -> R<DemoClaim> {
+    let Some((label, revision)) = podster_core::demo::demo_script_owner(script) else {
+        return Ok(DemoClaim::NotOurs);
+    };
+    let main = rows(
+        sql,
+        "SELECT main_label, current_revision_id FROM demo_config",
+        vec![],
+    )?
+    .first()
+    .map(|row| (text(&row["main_label"]), text(&row["current_revision_id"])));
+    let main_label = main.as_ref().and_then(|(label, _)| label.clone());
+    let ours = main_label.as_deref() == Some(label)
+        || !rows(
+            sql,
+            "SELECT 1 AS ours FROM demo_revision WHERE label = ?",
+            vec![label.into()],
+        )?
+        .is_empty();
+    if !ours {
+        return Ok(DemoClaim::NotOurs);
+    }
+    let found = rows(
+        sql,
+        "SELECT label, state FROM demo_revision WHERE id = ?",
+        vec![revision.into()],
+    )?;
+    let Some(found) = found.first() else {
+        return Ok(DemoClaim::Orphan);
+    };
+    let state = found["state"]
+        .as_str()
+        .and_then(RevisionState::parse)
+        .unwrap_or(RevisionState::Failed);
+    if matches!(state, RevisionState::Retired | RevisionState::Failed) {
+        return Ok(DemoClaim::Retire);
+    }
+    if found["label"].as_str() == Some(label) {
+        return Ok(DemoClaim::Owns);
+    }
+    if main_label.as_deref() == Some(label) {
+        let current = main.and_then(|(_, current)| current);
+        let switch_owed = !rows(
+            sql,
+            "SELECT 1 AS owed FROM demo_job WHERE revision_id = ? AND kind = 'current'",
+            vec![revision.into()],
+        )?
+        .is_empty();
+        if current.as_deref() == Some(revision) || switch_owed {
+            return Ok(DemoClaim::Owns);
+        }
+    }
+    Ok(DemoClaim::Orphan)
+}
+
+/// **The room's answer to the hourly reconcile for a script in the Demo namespace** (M2), in the caller's transaction:
+/// `(known, changed)`. Known only for a Demo script under one of this room's labels. A retired or failed revision's is
+/// owed its retire job again; an orphan is recorded in `demo_orphan` for the Demo job to delete; anything the room owns
+/// is left alone. Nothing is deleted here.
+pub(super) fn check_script(sql: &SqlStorage, script: &str, now: i64) -> R<(bool, bool)> {
+    match demo_claim(sql, script)? {
+        DemoClaim::NotOurs => Ok((false, false)),
+        DemoClaim::Owns => Ok((true, false)),
+        DemoClaim::Retire => {
+            let revision = podster_core::demo::demo_script_owner(script)
+                .map(|(_, revision)| revision)
+                .unwrap_or_default();
+            let queued = rows(
+                sql,
+                "SELECT 1 AS q FROM demo_job WHERE revision_id = ? AND kind = 'retire'",
+                vec![revision.into()],
+            )?
+            .is_empty();
+            exec(
+                sql,
+                "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', ?, ?)",
+                vec![revision.into(), SYSTEM.into(), now.into()],
+            )?;
+            Ok((true, queued))
+        }
+        DemoClaim::Orphan => {
+            let fresh = rows(
+                sql,
+                "SELECT 1 AS q FROM demo_orphan WHERE script = ?",
+                vec![script.into()],
+            )?
+            .is_empty();
+            exec(
+                sql,
+                "INSERT OR IGNORE INTO demo_orphan (script, found_at) VALUES (?, ?)",
+                vec![script.into(), now.into()],
+            )?;
+            Ok((true, fresh))
+        }
+    }
 }
 
 /// The parties of a revision's own events: the owner and human admins, and the design task's assignee and reviewer.
@@ -621,6 +736,17 @@ impl Workspace {
                 .demo_retire(&sql, &provider, &domain, job, &found)
                 .await;
         }
+        // An orphan the hourly reconcile found (M2), takedown first too.
+        if let Some(script) = rows(
+            &sql,
+            "SELECT script FROM demo_orphan WHERE next_at IS NULL OR next_at <= ? ORDER BY found_at, script LIMIT 1",
+            vec![now.into()],
+        )?
+        .first()
+        .and_then(|row| text(&row["script"]))
+        {
+            return self.demo_orphan(&provider, script, now).await;
+        }
         if rows(
             &sql,
             "SELECT 1 AS due FROM demo_rewrite WHERE next_at IS NULL OR next_at <= ?",
@@ -652,6 +778,62 @@ impl Workspace {
                     .await
             }
         }
+    }
+
+    /// **An orphan's deletion** (M2): checked again first, in one transaction, so a name the room owns again (a switch
+    /// owed meanwhile, say) or whose revision's retire now owes it is never deleted here; then deleted through the Demo
+    /// provider, the only one this is ever given, and only for a Demo script's name. Counted gone only on the provider's
+    /// answer; otherwise tried again, backed off. The Demo job runs one step at a time from the room's alarm, so a switch
+    /// owed after the check runs only after this deletion, and uploads its script again.
+    async fn demo_orphan(&self, provider: &Provider, script: String, now: i64) -> R<()> {
+        let decided = Rc::new(RefCell::new(DemoClaim::NotOurs));
+        let (out, name) = (decided.clone(), script.clone());
+        self.in_tx(move |sql| {
+            let claim = demo_claim(sql, &name)?;
+            *out.borrow_mut() = claim;
+            if claim == DemoClaim::Orphan {
+                return Ok(());
+            }
+            // Owned again, or the retire's to take down, or never a Demo script's: nothing for this row to do.
+            if claim == DemoClaim::Retire {
+                check_script(sql, &name, now)?;
+            }
+            exec(
+                sql,
+                "DELETE FROM demo_orphan WHERE script = ?",
+                vec![name.as_str().into()],
+            )
+        })?;
+        if *decided.borrow() != DemoClaim::Orphan
+            || podster_core::demo::demo_script_owner(&script).is_none()
+        {
+            return Ok(());
+        }
+        let gone = deleted(provider.delete_script(&script).await);
+        self.in_tx(move |sql| {
+            if gone {
+                return exec(
+                    sql,
+                    "DELETE FROM demo_orphan WHERE script = ?",
+                    vec![script.as_str().into()],
+                );
+            }
+            exec(
+                sql,
+                "UPDATE demo_orphan SET attempts = attempts + 1, next_at = ?2 + ?3 WHERE script = ?1",
+                vec![
+                    script.as_str().into(),
+                    now.into(),
+                    job_backoff_ms(
+                        rows(sql, "SELECT attempts FROM demo_orphan WHERE script = ?", vec![script.as_str().into()])?
+                            .first()
+                            .map_or(0, |row| int(&row["attempts"]))
+                            .saturating_add(1),
+                    )
+                    .into(),
+                ],
+            )
+        })
     }
 
     /// Runs `f` on the room's SQL in one transaction.

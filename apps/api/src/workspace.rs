@@ -191,6 +191,8 @@ pub(crate) use public_applications::{
 };
 pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STATUS};
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
+#[cfg(feature = "failpoints")]
+pub(crate) use room_delete::erased_tables;
 pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
 pub(crate) use service_delete::INTERNAL_APP_SERVICES_DELETE;
 pub(crate) use store_delete::INTERNAL_APP_DATA_DELETE;

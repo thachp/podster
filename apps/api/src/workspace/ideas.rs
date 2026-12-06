@@ -39,6 +39,20 @@ use podster_policy::ideas::{
     IDEA_SUBMITTED, IDEA_UNBLOCKED, IDEA_UPDATED, IDEA_WITHDRAWN,
 };
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's Ideas (IDEAS.md, section 10; issue 919, step 93): each link, file, status change and duplicate names an
+/// idea, and a link names a task, so they go before the ideas, and the ideas before the tasks. An idea names its duplicate
+/// within one statement's delete. The blocks and the switch name people by ID.
+pub(super) const ERASED: &[&str] = &[
+    "task_from_idea",
+    "idea_attachment",
+    "idea_status_change",
+    "idea_agent_controller",
+    "idea",
+    "idea_block",
+    "idea_settings",
+    "idea_agent_settings",
+];
+
 /// A list page's default size, and its largest.
 const PAGE_DEFAULT: i64 = 50;
 const PAGE_MAX: i64 = 100;

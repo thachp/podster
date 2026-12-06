@@ -343,6 +343,9 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
             valid: Object.fromEntries(["operators,test-people", "test-people", "per_owner1", "", "operators,", "everyone"].map((value) => [value, validRequesters(value)])),
           }),
           TEST_D1_SCHEMA: ["0001_membership_index.sql", "0002_room_status.sql", "0003_membership_by_org.sql", "0004_ownerless_rooms.sql", "0005_public_workroom_index.sql", "0006_public_explore_order.sql", "0007_repo_room_index.sql", "0008_app_label_index.sql", "0009_app_label_approved.sql", "0010_app_label_kind.sql", "0011_upstream_repo_routing.sql", "0012_public_index_tags.sql", "0013_stripe_object_index.sql", "0014_app_label_kind_demo.sql"].map((name) => readFileSync(new URL(`./migrations/${name}`, import.meta.url), "utf8")).join("\n").replace(/--.*$/gm, ""),
+          // The room's migration files (src/migrations/room, steps 117 on) by slug, each step's number and SQL, for
+          // `step("slug")` in test/schema-steps.ts.
+          TEST_ROOM_STEPS: JSON.stringify(roomSteps()),
           TEST_SIGNING_JWK: JSON.stringify(privateKey.export({ format: "jwk" })),
           // Every route the contract lists, for the route-list test (M4 step 7), and the public view's schema.
           TEST_API_ROUTES: JSON.stringify(contractRoutes()),
@@ -376,6 +379,22 @@ const LIVE_STRIPE_KEY = "test/stripe-live-key.spec.ts";
 const PAID_TASKS_ON = ["test/payouts.spec.ts", "test/payments.spec.ts", "test/payment-release.spec.ts", "test/payment-refunds.spec.ts", "test/operator-payments.spec.ts", "test/payment-close.spec.ts", "test/payment-agents.spec.ts", "test/paid-tasks-p9b.spec.ts"];
 // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
 const shared = { testTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] };
+
+/**
+ * The room's migration steps from 117 on, one file each in src/migrations/room named `NNNN_slug.sql` (build.rs builds
+ * them in), by slug. A spec cites such a step by its slug, never its number.
+ */
+function roomSteps(): Record<string, { step: number; sql: string }> {
+  const folder = new URL("./src/migrations/room/", import.meta.url);
+  const steps: Record<string, { step: number; sql: string }> = {};
+  for (const name of readdirSync(folder).sort()) {
+    const found = /^(\d{4})_([a-z0-9_]+)\.sql$/.exec(name);
+    if (!found) continue;
+    if (steps[found[2]]) throw new Error(`src/migrations/room: two steps named ${found[2]}`);
+    steps[found[2]] = { step: Number(found[1]), sql: readFileSync(new URL(name, folder), "utf8") };
+  }
+  return steps;
+}
 
 export default defineConfig({
   test: {

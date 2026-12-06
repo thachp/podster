@@ -21,6 +21,9 @@ use super::*;
 use podster_core::no_code_switch::decide_switch_to_no_code;
 use podster_policy::no_code_switch::{authorize_switch_to_no_code, TASK_SWITCHED_TO_NO_CODE};
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A no-code task's mark (step 83, issue 870): it names the task, so it goes before the task.
+pub(super) const ERASED: &[&str] = &["task_no_code"];
+
 /// Whether the caller may still switch this task, run again before a stored answer is replayed, so a retry can't reach
 /// someone who has since lost the right or the sight of the task. It refuses as the live command does.
 pub(super) fn recheck(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<()> {

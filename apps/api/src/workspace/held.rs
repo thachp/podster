@@ -13,7 +13,7 @@
 //! What's held is IDs and numbers only. Each failure logs a code, never the error's text, and counts toward a durable total.
 use super::*;
 
-/// Kept outside `store::MIGRATIONS`, like `schema_version`, so they exist whatever state the room's schema is in.
+/// Kept outside the room's migration steps (`store::LEGACY_MIGRATIONS` and the files), like `schema_version`, so they exist whatever state the room's schema is in.
 const HELD_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS held_access (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, body_json TEXT NOT NULL, held_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS migration_failure (id INTEGER PRIMARY KEY CHECK (id = 1), failures INTEGER NOT NULL, last_failed_at INTEGER NOT NULL, failing INTEGER NOT NULL DEFAULT 1);

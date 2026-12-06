@@ -426,6 +426,14 @@ async fn route(
         return Ok(stripe::test_write(&env, req.json().await?).await?);
     }
 
+    // Test builds only: every table a deleted room's erasure empties, in its order (apps/api/test/room-erase.spec.ts).
+    #[cfg(feature = "failpoints")]
+    if path == "/test/room-erased-tables" {
+        return Ok(Response::from_json(
+            &json!({ "erased": workspace::erased_tables() }),
+        )?);
+    }
+
     #[cfg(feature = "failpoints")]
     if path == "/test/dead-letter-a2a" {
         let body: Value = req.json().await?;

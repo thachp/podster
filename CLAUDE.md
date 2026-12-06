@@ -85,6 +85,7 @@ Several agents may be working at once, each in its own worktree and branch.
 
 - Stay within the files your task owns. If you need a file another task owns, say so instead of editing it.
 - Only one PR at a time should change `packages/contracts` or add a migration. These merge first.
+- A room migration is a new file, `apps/api/src/migrations/room/NNNN_slug.sql`, numbered after the last one; never an entry in `LEGACY_MIGRATIONS` (steps 1–116, frozen). Specs cite it as `step("slug")` from `apps/api/test/schema-steps.ts`, never by number, so renumbering it before merge touches only its file name. A new table goes on its feature module's `ERASED` list or on `KEPT` in `apps/api/test/room-erase.spec.ts` with a reason.
 - apps/api tests rewind a room's schema to an absolute step with `rewindTo` from `apps/api/test/schema-steps.ts`, never `version = version - N`, so a new migration step needs no edits to other tests.
 - Lists that every feature adds to are laid out so two PRs touch different lines (ruling 82), and `packages/contracts` checks hold them:
   - `Error.code` in `openapi.yaml` is a sorted block list, one code per line.

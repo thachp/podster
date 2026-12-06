@@ -416,6 +416,9 @@ fn record_of(service: &Service<'_>) -> Value {
     json!({ "binding": service.binding, "kind": service.kind.name(), "state": service.state.name() })
 }
 
+/// The tables [`forget`] empties, in order.
+pub(super) const ERASED: &[&str] = &["app_service", "app_service_state", "app_service_change"];
+
 /// The room's services and the day's changes, gone at a deleted room's erasure, in its transaction. **Each database's
 /// record (`app_service_resource`, and `app_service_deletion` since slice 3) is kept,** IDs only, so a billed database is
 /// never forgotten: the room's delete owed every one of them at once (`service_delete::on_room_deleted`), and the deletion
@@ -426,7 +429,7 @@ fn record_of(service: &Service<'_>) -> Value {
 /// host, flight, kept script or preview the erasure leaves in place names a release bound to it
 /// (`service_delete::reachable`). A record that isn't of the room's form is left as it is, and so still counts as binding.
 pub(super) fn forget(sql: &SqlStorage) -> R<()> {
-    for table in ["app_service", "app_service_state", "app_service_change"] {
+    for table in ERASED {
         exec(sql, &format!("DELETE FROM {table}"), vec![])?;
     }
     exec(

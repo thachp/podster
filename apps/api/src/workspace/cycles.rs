@@ -19,6 +19,9 @@ use podster_policy::cycles::{
 use std::collections::HashMap;
 use wasm_bindgen::JsCast;
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A room's cycles (CYCLES.md, section 2.1): each task's first, since it names a cycle and a task.
+pub(super) const ERASED: &[&str] = &["task_cycle_change", "task_cycle", "cycle", "cycle_settings"];
+
 const UNFINISHED: &str = "('open', 'offered', 'accepted', 'submitted')";
 
 /// `listTasks`'s `cycle`, three bindings of the same value: a cycle's ID, `none` for No cycle, or null for every task.

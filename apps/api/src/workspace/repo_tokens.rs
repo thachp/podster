@@ -53,6 +53,11 @@ use podster_core::repositories::{GrantAction, LinkStatus, RequestState};
 use podster_egress::endpoint::{open_labeled, parse_key, seal_labeled};
 use podster_policy::repositories::{authorize_repo_access, GrantStanding};
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), before the core tables. Each mint time names the
+/// agent it was minted for. Every token has expired by the erasure, 7 days on, and `repo_token_upkeep` deletes each within
+/// an hour of its expiry; emptying them here too is defence in depth.
+pub(super) const ERASED: &[&str] = &["repo_token", "repo_token_mint"];
+
 /// The Worker secret holding the sealing key, 64 hex characters. The owner sets it. Unset, nothing is minted.
 pub(super) const KEY_SECRET: &str = "REPO_TOKEN_KEY";
 /// **Proposed:** mints an agent may cause in a room in an hour, renewals included. A token lives an hour and is renewed

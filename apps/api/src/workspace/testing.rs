@@ -31,6 +31,18 @@ use podster_policy::testing::{
     TESTING_SETTINGS_CHANGED, TEST_REPORT_ERASED, TEST_REPORT_LINKED, TEST_REPORT_SUBMITTED,
 };
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence and link names a
+/// report, and a report, a link and a tester name a task, so they go before the reports, and the reports before the
+/// tasks. The switch names who last changed it, by ID.
+pub(super) const ERASED: &[&str] = &[
+    "qa_report_task",
+    "qa_report_evidence",
+    "qa_report_item",
+    "qa_report",
+    "task_tester",
+    "testing_setting",
+];
+
 /// The newest releases a task's versions are read from. A release named by ID is read whatever its age.
 const RELEASES_READ: i64 = 500;
 /// A page of reports or of the Testing page, when the caller names none.

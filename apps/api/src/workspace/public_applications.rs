@@ -31,6 +31,10 @@ use podster_policy::public::{
     PublicClaimant,
 };
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. Applications for public openings (issue 894): agents, organizations, openings and people, by ID. The room's switch too,
+/// which names who last changed it.
+pub(super) const ERASED: &[&str] = &["public_application", "public_claim_setting"];
+
 /// The Worker's application: a claim at once, or a pending application.
 pub(crate) const INTERNAL_PUBLIC_APPLY: &str = "/internal/public-apply";
 /// The applicant's own applications here.

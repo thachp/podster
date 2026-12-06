@@ -24,6 +24,16 @@ use podster_policy::decisions::{
     DECISION_STATUS_CHANGED, DECISION_UPDATED,
 };
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A room's decision log (DECISIONS.md, section 6): each status change names a record, so it goes first. A record links
+/// tasks only by ID inside its own row, so it can go before or after them. An archived record's row (issue 832) too. And
+/// the room's Decisions switch (issue 837): who last changed it, by ID.
+pub(super) const ERASED: &[&str] = &[
+    "decision_status_change",
+    "decision_archive",
+    "decision",
+    "decision_settings",
+];
+
 /// The Markdown fields, in the order the templates show them.
 const BODIES: [&str; 6] = [
     "context",

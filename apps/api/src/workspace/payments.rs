@@ -44,6 +44,30 @@ use podster_core::payments::{
 use podster_core::stripe_nudges::{acts_on, read_settles, Outcome, MAX_READS_PER_PASS};
 use podster_egress::stripe::{self as policy, Answer, ListKind, ReadKind};
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A task's payment record (paid tasks, issue 846): it names the task, so it goes before it, and the erasure never stalls
+/// on it. Slice P5 refuses a room's deletion while any record isn't final, so only a final one is ever erased. Its funding
+/// row (step 97), its review and transfer rows (step 98) and its refund, earlier-attempt and acceptance rows (step 99), its
+/// review cause, resumes and refund watch (step 100), its operator's close (step 102), the agent it's locked to (step
+/// 104), its remainder refunds (step 105) and its Checkout creates (step 112) name the record, so they go first. And each
+/// agent's controlling person (step 104), by ID.
+pub(super) const ERASED: &[&str] = &[
+    "task_payment_funding",
+    "task_payment_checkout_call",
+    "task_payment_review",
+    "task_payment_transfer",
+    "task_payment_refund",
+    "task_payment_refund_earlier",
+    "task_payment_acceptance",
+    "task_payment_review_cause",
+    "task_payment_resume",
+    "task_payment_refund_watch",
+    "task_payment_close",
+    "task_payment_agent",
+    "task_payment_remainder",
+    "task_payment",
+    "agent_controller",
+];
+
 /// The actor of what a read of Stripe did: Podster itself, never a person.
 const PODSTER: &str = "podster";
 const BUDGET_SET: &str = "payment.budget_set";

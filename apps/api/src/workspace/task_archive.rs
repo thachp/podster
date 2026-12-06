@@ -11,6 +11,9 @@ use super::*;
 use podster_core::task_archive::{decide_task_archive, ArchiveMove};
 use podster_policy::task_archive::{may_archive_task, TASK_ARCHIVED, TASK_RESTORED};
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. Archived tasks (issue 833): each row names a task, so it goes before the task.
+pub(super) const ERASED: &[&str] = &["task_archive"];
+
 /// `listTasks`'s `archived`, as SQL over `task`: `include` (the default) adds nothing, `exclude` leaves archived tasks out and
 /// `only` keeps only them. Anything else is `invalid_argument`.
 pub(super) fn list_filter(url: &Url) -> R<&'static str> {

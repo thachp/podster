@@ -15,6 +15,9 @@
 use super::*;
 use podster_policy::repositories::authorize_merge_setting;
 
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's "Merge when approved" switch (2026-12-03): who last changed it, by ID.
+pub(super) const ERASED: &[&str] = &["merge_approval_setting"];
+
 /// The switch's event, for everyone in the room. IDs only.
 pub(super) const CHANGED: &str = "room.merge_when_approved_changed";
 /// What an approval records when the switch is on and it asked for no merge, with the refusal's code as its reason.

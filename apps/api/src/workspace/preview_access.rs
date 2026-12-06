@@ -22,6 +22,12 @@
 //! **Revocation** ([`raise_epoch`]): whenever who may view can shrink, the room raises the slot's access epoch in the
 //! same transaction as the change, and owes every preview host its entry again so the applier writes the new epoch. Told as `preview.access_revoked` with the reason's code, IDs only.
 //!
+//! **A Demo host** (issue 979, slice G5; DESIGN-DEMO.md section 6, "the preview gate unchanged"): a label that is one of
+//! the room's Demo labels is decided by `podster_policy::demo::decide_demo_access` instead, from the room's own state
+//! (the main label while a revision is current, or a served or approved revision's own, with `DESIGN_DEMOS` on and the
+//! room's app and public surface not suspended), and counted and signed exactly as a preview's, with the room's Demo
+//! gate ID in the slot's place and the Demo's access epoch, which rises with the preview's ([`raise_epoch`]).
+//!
 //! **Nothing here is logged:** no host, label, ticket, session, state hash or person.
 use super::*;
 use podster_core::preview::{EpochRaise, PreviewDeleteTrigger};
@@ -69,10 +75,12 @@ fn signed(key: &PreviewKey, claims: &Claims) -> Option<String> {
 
 /// **Decides and, on a grant, records and signs**, in the caller's transaction (see the module's notes). Answers
 /// `{ redirect }`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn grant(
     sql: &SqlStorage,
     identity: &Identity,
     previews: podster_core::preview::DeploymentPreviews,
+    demos_on: bool,
     key: &PreviewKey,
     domain: &str,
     ask: &Ask,
@@ -80,6 +88,15 @@ pub(super) fn grant(
 ) -> R<Value> {
     // Anyone the room doesn't know, or whose place no longer holds, is refused the same way as everyone else.
     let who = resolve_caller(sql, identity).map_err(|_| refused())?;
+    // A Demo host (issue 979, slice G5): the preview gate unchanged, its own facts, the room's Demo gate ID for the slot.
+    // Demo labels are the room's own, never in `app_label`: a revision's, or the main label.
+    if let Some(label) = &ask.label {
+        if super::design::is_demo_label(sql, label)? {
+            let (gate, epoch) = demo_host(sql, &who, previews, demos_on, label)?;
+            let host = format!("{label}.{domain}");
+            return issue(sql, &who.caller.id, key, &host, &gate, epoch, ask, now);
+        }
+    }
     let stored = preview::current(sql)?;
     let slot = stored.as_ref().map(|stored| &stored.slot);
     // The label the host names: a default host's own, or for a custom one the slot's, which must hold the name.
@@ -134,7 +151,90 @@ pub(super) fn grant(
         }
     })?;
     let slot = slot.ok_or_else(refused)?;
+    let host = ask
+        .host
+        .clone()
+        .unwrap_or_else(|| format!("{}.{domain}", slot.label()));
+    issue(
+        sql,
+        &who.caller.id,
+        key,
+        &host,
+        slot.id(),
+        slot.access_epoch(),
+        ask,
+        now,
+    )
+}
 
+/// **Whether a Demo host gets a ticket** (slice G5), and if so the room's Demo gate ID and the Demo's access epoch, which
+/// the host's entry names. The host must be the room's and serve now: the main label while a revision is current, or a
+/// served or approved revision's own label. Then
+/// `podster_policy::demo::decide_demo_access` decides, from the room's own state.
+fn demo_host(
+    sql: &SqlStorage,
+    who: &Participant,
+    previews: podster_core::preview::DeploymentPreviews,
+    demos_on: bool,
+    label: &str,
+) -> R<(String, u64)> {
+    let config = rows(
+        sql,
+        "SELECT main_label, current_revision_id, access_epoch FROM demo_config",
+        vec![],
+    )?;
+    let config = config.first();
+    let is_main = config.is_some_and(|row| {
+        row["main_label"].as_str() == Some(label) && !row["current_revision_id"].is_null()
+    });
+    let is_revision = !rows(
+        sql,
+        "SELECT 1 AS live FROM demo_revision WHERE label = ? AND state IN ('served', 'approved')",
+        vec![label.into()],
+    )?
+    .is_empty();
+    let facts = podster_policy::demo::DemoAccessFacts {
+        demos_on,
+        host_is_rooms_demo_host: is_main || is_revision,
+        suspended: super::design::serving_held(sql)?,
+    };
+    let standing = ViewStanding {
+        through_public_claim: public_claims::is_public_participant(sql, &who.caller.id)?,
+        place_holds: true,
+    };
+    podster_policy::demo::decide_demo_access(previews, &who.caller, standing, facts).map_err(
+        |refusal| {
+            if refusal == podster_policy::preview::PreviewAccessRefusal::PreviewsOff {
+                ApiError::not_found()
+            } else {
+                refused()
+            }
+        },
+    )?;
+    let epoch = config
+        .and_then(|row| row["access_epoch"].as_i64())
+        .and_then(|epoch| u64::try_from(epoch).ok())
+        .unwrap_or(0);
+    let gate = super::demo_job::gate_id(sql)?;
+    if gate.is_empty() {
+        return Err(refused());
+    }
+    Ok((gate, epoch))
+}
+
+/// **Counts and signs**, once access was decided: the person's and the room's hours, then a session row and its ticket
+/// and session token over the host, slot (or the Demo's gate ID), epoch and state hash. Answers `{ redirect }`.
+#[allow(clippy::too_many_arguments)]
+fn issue(
+    sql: &SqlStorage,
+    person: &str,
+    key: &PreviewKey,
+    host: &str,
+    slot_id: &str,
+    epoch: u64,
+    ask: &Ask,
+    now: i64,
+) -> R<Value> {
     // Only now the room's hour: asks older than it go, and the rest are counted.
     let start = window_start(now, PER_ROOM_WINDOW_MS);
     exec(
@@ -155,7 +255,7 @@ pub(super) fn grant(
     let given: Vec<i64> = rows(
         sql,
         "SELECT created_at FROM preview_session WHERE person_id = ?",
-        vec![who.caller.id.as_str().into()],
+        vec![person.into()],
     )?
     .iter()
     .filter_map(|row| row["created_at"].as_i64())
@@ -173,17 +273,13 @@ pub(super) fn grant(
             .retry_after(wait_ms.saturating_add(999) / 1000));
     }
 
-    let host = ask
-        .host
-        .clone()
-        .unwrap_or_else(|| format!("{}.{domain}", slot.label()));
     let session = new_session_id();
     let token_ask = TokenAsk {
         kid: key.kid(),
-        host: &host,
-        slot: slot.id(),
+        host,
+        slot: slot_id,
         session: &session,
-        epoch: slot.access_epoch(),
+        epoch,
         state_hash: &ask.state_hash,
         now,
     };
@@ -196,7 +292,7 @@ pub(super) fn grant(
     let (Some(ticket), Some(session_token)) = (ticket, session_token) else {
         return Err(ApiError::internal("a preview token core wouldn't form"));
     };
-    let redirect = enter_location(&host, &ticket, &session_token, &ask.r)
+    let redirect = enter_location(host, &ticket, &session_token, &ask.r)
         .ok_or_else(|| ApiError::internal("a preview location core wouldn't form"))?;
     exec(
         sql,
@@ -208,7 +304,7 @@ pub(super) fn grant(
         "INSERT INTO preview_session (sid, person_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
         vec![
             session.as_str().into(),
-            who.caller.id.as_str().into(),
+            person.into(),
             now.into(),
             now.saturating_add(SESSION_MAX_TTL_MS).into(),
         ],

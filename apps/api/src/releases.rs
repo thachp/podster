@@ -85,6 +85,17 @@ pub(crate) fn route(method: &Method, parts: &[&str]) -> Option<Audience> {
     }
 }
 
+/// The routes an operator holds a Demo down with, and a person reports one by (issue 979): answered while `DESIGN_DEMOS`
+/// is on as well as while release is. Never a room's own route.
+pub(crate) fn demo_lever_route(parts: &[&str]) -> bool {
+    matches!(
+        parts,
+        ["v1", "app-reports"]
+            | ["v1", "moderation", "apps", _, "suspend" | "lift"]
+            | ["v1", "moderation", "app-hosts", _, "suspend" | "lift"]
+    )
+}
+
 /// Whether an M6 route is built in the room that it names, and so goes to that room like any other room route: the room's
 /// release configuration, read and set (step 6), its custom hostname, read, asked for, removed and checked now (step 8;
 /// 2026-11-27), and its

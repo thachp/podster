@@ -141,3 +141,43 @@ pub fn host_shown(caller: &Caller, standing: ViewStanding, demo_public: bool, dr
     }
     may_view(caller, standing).is_ok()
 }
+
+/// What the room knows, from its own state, of a Demo host a ticket is asked for (slice G5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DemoAccessFacts {
+    /// `DESIGN_DEMOS` is exactly `true` for the deployment.
+    pub demos_on: bool,
+    /// The host is one of the room's Demo hosts that serves now: its main host while a revision is current, or a served
+    /// or approved revision's own host. A retired, failed or uploading revision's host, another room's host, a preview
+    /// or production host and an unknown one are all not.
+    pub host_is_rooms_demo_host: bool,
+    /// An operator suspended the host's label, the room's app or its public surface.
+    pub suspended: bool,
+}
+
+/// **Who gets a ticket for a Room-only Demo host** (slice G5; DESIGN-DEMO.md section 6, "the preview gate unchanged"):
+/// the access route's own rule first, previews on for the deployment, as for any ticket; then Demos on; then the host
+/// must be one of the room's serving Demo hosts and not suspended; then [`may_view`], the preview rule. Every refusal but
+/// previews off is one answer, `preview_access_refused`, as the preview's are, so the route never says which hosts exist
+/// or who may see them. A public Demo's host has no gate, so a ticket for it is still decided this way and is harmless.
+pub fn decide_demo_access(
+    previews: podster_core::preview::DeploymentPreviews,
+    caller: &Caller,
+    standing: ViewStanding,
+    facts: DemoAccessFacts,
+) -> Result<(), crate::preview::PreviewAccessRefusal> {
+    use crate::preview::PreviewAccessRefusal;
+    if !previews.allows_previews() {
+        return Err(PreviewAccessRefusal::PreviewsOff);
+    }
+    if !facts.demos_on {
+        return Err(PreviewAccessRefusal::NoPreview);
+    }
+    if !facts.host_is_rooms_demo_host {
+        return Err(PreviewAccessRefusal::NotThisRoomsPreviewHost);
+    }
+    if facts.suspended {
+        return Err(PreviewAccessRefusal::Suspended);
+    }
+    may_view(caller, standing).map_err(PreviewAccessRefusal::Viewer)
+}

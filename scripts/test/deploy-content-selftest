@@ -232,6 +232,7 @@ case "$url" in
       /zones/*/rulesets/*/rules) key=ratelimit-add ;;
       /zones/*/rulesets) key=ratelimit-create ;;
       /accounts/*/workers/dispatch/namespaces/podster-previews) key=namespace-preview ;;
+      /accounts/*/workers/dispatch/namespaces/podster-demos) key=namespace-demo ;;
       /accounts/*/workers/dispatch/namespaces/*) key=namespace ;;
       /accounts/*/storage/kv/namespaces/*) key=kv ;;
       *) echo "stand-in curl: unexpected API path $path" >&2; exit 97 ;;
@@ -361,6 +362,7 @@ healthy() {
   rm -f "$fix"/api-content-*-after.* "$fix"/deployed-message-*
   api namespace 200 '{"success":true,"result":{"namespace_name":"podster-apps"}}'
   api namespace-preview 200 '{"success":true,"result":{"namespace_name":"podster-previews"}}'
+  api namespace-demo 200 '{"success":true,"result":{"namespace_name":"podster-demos"}}'
   api kv 200 "{\"success\":true,\"result\":{\"id\":\"$KV\"}}"
   api ratelimit 200 "$RL_OK"
   api ratelimit-create 200 ECHO
@@ -430,6 +432,11 @@ PREVIEW_ORIGIN=https://app-staging.podster.dev
 preview_config() { # preview_config NAMESPACE KEYS ORIGIN: the owner's configuration, with previews
   jq -c -n --arg a "$ACCOUNT" --arg d "$DOMAIN" --arg kv "$KV" --arg pn "$1" --arg k "$2" --arg o "$3" \
     '{account_id: $a, content_domain: $d, kv_namespace_id: $kv, dispatch_namespace: "podster-apps", preview_namespace: $pn, preview_public_keys: $k, preview_access_origin: $o}' > "$secrets/content-deploy.json"
+  chmod 600 "$secrets/content-deploy.json"
+}
+demo_config() { # demo_config DEMO-NAMESPACE: the owner's configuration, with previews and Demos (issue 979, slice G5)
+  jq -c -n --arg a "$ACCOUNT" --arg d "$DOMAIN" --arg kv "$KV" --arg k "$PREVIEW_KEYS" --arg o "$PREVIEW_ORIGIN" --arg dn "$1" \
+    '{account_id: $a, content_domain: $d, kv_namespace_id: $kv, dispatch_namespace: "podster-apps", preview_namespace: "podster-previews", preview_public_keys: $k, preview_access_origin: $o, demo_namespace: $dn}' > "$secrets/content-deploy.json"
   chmod 600 "$secrets/content-deploy.json"
 }
 
@@ -699,6 +706,27 @@ check "a report with previews: exit 0, the namespace read, and what it would bin
 check "  no deploy, no probe, the token nowhere" unchanged
 fresh; dc 0 "${files[@]}" || true
 check "a report without previews: exit 0, it says previews stay off, and it never asks about a preview namespace" bash -c "[ $LAST -eq 0 ] && grep -q '^ok   the configuration names no preview namespace: previews stay off$' '$tmp/out' && grep -q '^Previews off: no binding PREVIEW_APPS, no public key and no application host.$' '$tmp/out' && ! grep -q 'podster-previews' '$fix/calls'"
+
+# --- Demos' configuration, read only when present and only beside previews (issue 979, slice G5) ---
+bad_demo() { # bad_demo TITLE REASON DEMO-NAMESPACE
+  fresh
+  demo_config "$3"
+  dc 1 "${files[@]}" || true
+  check "$1" refused "$2"
+}
+bad_config "a Demo namespace without previews is refused" "the configuration must be a JSON object with exactly account_id, content_domain, dispatch_namespace and kv_namespace_id, and for previews preview_namespace, preview_public_keys and preview_access_origin as well \\(all three or none\\), and for Demos demo_namespace as well \\(only with the preview three\\)" "{\"account_id\":\"$ACCOUNT\",\"content_domain\":\"$DOMAIN\",\"kv_namespace_id\":\"$KV\",\"dispatch_namespace\":\"a\",\"demo_namespace\":\"d\"}"
+bad_demo "a Demo namespace that isn't a name is refused" "demo_namespace isn't a namespace's name" "a b"
+bad_demo "the dispatch namespace as the Demo namespace is refused" "demo_namespace is the dispatch namespace" podster-apps
+bad_demo "the preview namespace as the Demo namespace is refused" "demo_namespace is the preview namespace" podster-previews
+fresh; demo_config podster-demos; api namespace-demo 404 '{"success":false,"errors":[]}'; dc 1 "${files[@]}" || true
+check "a Demo namespace that isn't on the account is refused" refused "the Demo namespace wasn't found on that account \\(HTTP 404\\)"
+fresh; demo_config podster-demos; api namespace-demo 200 '{"success":true,"result":{"namespace_name":"podster-previews"}}'; dc 1 "${files[@]}" || true
+check "an answer naming another namespace is refused, for the Demo namespace too" refused "the answer about the Demo namespace isn't that namespace"
+fresh; demo_config podster-demos; dc 0 "${files[@]}" || true
+check "a report with Demos: exit 0, the namespace read, and what it would bind said" bash -c "[ $LAST -eq 0 ] && grep -q '^ok   the Demo namespace exists$' '$tmp/out' && grep -q '^Demos on: the binding DEMO_APPS to the Demo namespace podster-demos, naming podster-outbound as outbound, gated with the preview keys and application host.$' '$tmp/out' && grep -q '^curl GET /accounts/$ACCOUNT/workers/dispatch/namespaces/podster-demos ' '$fix/calls'"
+check "  no deploy, no probe, the token nowhere" unchanged
+fresh; preview_config podster-previews "$PREVIEW_KEYS" "$PREVIEW_ORIGIN"; dc 0 "${files[@]}" || true
+check "a report with previews and no Demos: exit 0, Demos stay off, and it never asks about a Demo namespace" bash -c "[ $LAST -eq 0 ] && grep -q '^ok   the configuration names no Demo namespace: Demos stay off$' '$tmp/out' && grep -q '^Demos off: no binding DEMO_APPS.$' '$tmp/out' && ! grep -q 'podster-demos' '$fix/calls'"
 
 # --- the account isn't the one that holds podster.dev ---
 fresh; dc 1 "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT" "${files[@]}" || true
@@ -1076,6 +1104,21 @@ fresh; api content-settings 200 "$(jq -c '.result.bindings += [{"type":"plain_te
 check "--deploy without previews whose deployed settings still hold a preview variable: exit 4" bash -c "[ $LAST -eq 4 ] && grep -q '^FAIL    podster-content has a deployed PREVIEW_PUBLIC_KEYS or PREVIEW_ACCESS_ORIGIN, but the configuration names no preview namespace' '$tmp/out'"
 fresh; api content-settings 200 "$PREVIEW_SETTINGS"; at_terminal 4 "$DOMAIN" -- "${files[@]}" --deploy || true
 check "--deploy without previews whose deployed settings still hold PREVIEW_APPS: exit 4" bash -c "[ $LAST -eq 4 ] && grep -q '^FAIL    podster-content has a deployed binding PREVIEW_APPS, but the configuration names no preview namespace' '$tmp/out'"
+
+# --- a deploy with Demos (issue 979, slice G5) ---
+DEMO_SETTINGS=$(jq -c '.result.bindings += [{"type":"dispatch_namespace","name":"DEMO_APPS","namespace":"podster-demos","outbound":{"worker":{"service":"podster-outbound","environment":"production"},"params":[]}}]' <<< "$PREVIEW_SETTINGS")
+fresh; demo_config podster-demos; api content-settings 200 "$DEMO_SETTINGS"; at_terminal 0 "$DOMAIN" -- "${files[@]}" --deploy || true
+check "--deploy with Demos: exit 0, and the success line" bash -c "[ $LAST -eq 0 ] && grep -q 'deploy-content: deployed podster-outbound .* and every probe passed' '$tmp/out'"
+check "  its configuration adds exactly the binding DEMO_APPS beside the preview binding, naming the outbound Worker, and no variable" \
+  quiet jq -e --arg d "$DOMAIN" --arg k "$PREVIEW_KEYS" --arg o "$PREVIEW_ORIGIN" '.dispatch_namespaces == [{"binding": "APPS", "namespace": "podster-apps", "outbound": {"service": "podster-outbound"}}, {"binding": "PREVIEW_APPS", "namespace": "podster-previews", "outbound": {"service": "podster-outbound"}}, {"binding": "DEMO_APPS", "namespace": "podster-demos", "outbound": {"service": "podster-outbound"}}] and .vars == {"CONTENT_DOMAIN": $d, "WRITE_BUDGET_WRITES": "300", "WRITE_BUDGET_WINDOW_MS": "600000", "READ_BUDGET_READS": "20000", "READ_BUDGET_WINDOW_MS": "600000", "APP_LIMIT_CPU_MS": "50", "APP_LIMIT_SUBREQUESTS": "50", "PREVIEW_PUBLIC_KEYS": $k, "PREVIEW_ACCESS_ORIGIN": $o}' "$fix/deployed-podster-content.json"
+check "  it checked the deployed binding DEMO_APPS by the API" said "^PASS    podster-content's deployed binding DEMO_APPS names the Demo namespace and podster-outbound as its outbound Worker"
+check "  the token is in no argument and no output" no_token
+fresh; demo_config podster-demos; api content-settings 200 "$PREVIEW_SETTINGS"; at_terminal 4 "$DOMAIN" -- "${files[@]}" --deploy || true
+check "--deploy with Demos whose deployed settings lack DEMO_APPS: exit 4" bash -c "[ $LAST -eq 4 ] && grep -q '^FAIL    podster-content.s deployed settings have no binding DEMO_APPS to the Demo namespace naming podster-outbound as outbound' '$tmp/out'"
+fresh; preview_config podster-previews "$PREVIEW_KEYS" "$PREVIEW_ORIGIN"; api content-settings 200 "$DEMO_SETTINGS"; at_terminal 4 "$DOMAIN" -- "${files[@]}" --deploy || true
+check "--deploy without Demos whose deployed settings still hold DEMO_APPS: exit 4" bash -c "[ $LAST -eq 4 ] && grep -q '^FAIL    podster-content has a deployed binding DEMO_APPS, but the configuration names no Demo namespace' '$tmp/out'"
+fresh; preview_config podster-previews "$PREVIEW_KEYS" "$PREVIEW_ORIGIN"; api content-settings 200 "$PREVIEW_SETTINGS"; at_terminal 0 "$DOMAIN" -- "${files[@]}" --deploy || true
+check "--deploy without Demos: no DEMO_APPS deployed, and it checked there is none" said "^PASS    podster-content has no deployed binding DEMO_APPS: Demos are off"
 
 fresh; touch "$fix/deploy-fails-podster-content"; at_terminal 3 "$DOMAIN" -- "${files[@]}" --deploy || true
 check "a failed wrangler deploy of the content Worker: exit 3, stopped part-way, saying the outbound Worker is deployed" bash -c "[ $LAST -eq 3 ] && grep -q 'STOPPED wrangler deploy of the content Worker exited with status 1' '$tmp/out' && grep -q 'podster-outbound is deployed' '$tmp/out' && grep -q 'keeps serving as it was deployed: every deploy by this script names podster-outbound' '$tmp/out'"

@@ -320,6 +320,7 @@ pub(super) fn handle_access(
         .ok_or_else(ApiError::invalid_argument)?;
     authorize_access(caller, to_public, payments::is_public(sql)?, holds).map_err(denied)?;
     check_write(state(sql)?, DemoWrite::SetAccess).map_err(refused)?;
+    not_suspended(sql, DemoWrite::SetAccess)?;
     let prior = config(sql)?;
     if version != prior.version {
         return Err(ApiError::api(409, "version_conflict"));
@@ -568,6 +569,94 @@ fn managers(sql: &SqlStorage, except: &str) -> R<Vec<String>> {
     roles::room_approvers(sql, except)
 }
 
+/// Whether a label is one of the room's Demo labels: a revision's own, or the Demo's main label. A revision that failed
+/// `demo_label_taken` never held its label. Labels are never reused, so a label here is never a preview's or an app's.
+pub(super) fn is_demo_label(sql: &SqlStorage, label: &str) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT 1 AS demo FROM demo_revision WHERE label = ?1 AND (failure_code IS NULL OR failure_code <> 'demo_label_taken')
+         UNION ALL SELECT 1 AS demo FROM demo_config WHERE main_label = ?1",
+        vec![label.into()],
+    )?
+    .is_empty())
+}
+
+/// Whether an operator suspended one of the room's Demo labels (step 116), which holds the whole Demo down.
+pub(super) fn demo_suspended(sql: &SqlStorage) -> R<bool> {
+    Ok(!rows(sql, "SELECT 1 AS held FROM demo_suspension LIMIT 1", vec![])?.is_empty())
+}
+
+/// Whether the room's app is held down for the Demo: the app suspended (`takedown::app_suspended`), or a Demo label.
+fn app_held(sql: &SqlStorage) -> R<bool> {
+    Ok(super::takedown::app_suspended(sql)? || demo_suspended(sql)?)
+}
+
+/// Whether the room is held down by an operator now: its public surface, its app, or one of its Demo labels.
+pub(super) fn serving_held(sql: &SqlStorage) -> R<bool> {
+    let surface = rows(sql, "SELECT suspended_at FROM workspace", vec![])?
+        .first()
+        .is_some_and(|row| !row["suspended_at"].is_null());
+    Ok(podster_core::demo::serving_held(surface, app_held(sql)?))
+}
+
+/// When a Demo label was suspended, and the reason's code, if it is.
+pub(super) type DemoSuspensionRow = Option<(i64, String)>;
+/// Whether the label was suspended before, and its row after.
+pub(super) type DemoSuspensionSet = (bool, DemoSuspensionRow);
+
+/// **An operator suspends one of the room's Demo labels, or lifts that** (step 116), in the caller's transaction, for
+/// `takedown::set` when the label isn't one of the room's app labels. Suspending takes the whole Demo down
+/// ([`take_down_all`]) and holds it; lifting serves nothing again by itself. `None` when the label isn't a Demo label of
+/// this room. Answers whether it was suspended before, and the row after.
+pub(super) fn set_suspension(
+    sql: &SqlStorage,
+    label: &str,
+    suspended: bool,
+    reason: &str,
+    now: i64,
+) -> R<Option<DemoSuspensionSet>> {
+    if !is_demo_label(sql, label)? {
+        return Ok(None);
+    }
+    let read = |sql: &SqlStorage| -> R<DemoSuspensionRow> {
+        Ok(rows(
+            sql,
+            "SELECT suspended_at, reason FROM demo_suspension WHERE label = ?",
+            vec![label.into()],
+        )?
+        .first()
+        .and_then(|row| Some((row["suspended_at"].as_i64()?, text(&row["reason"])?))))
+    };
+    let was = read(sql)?.is_some();
+    if was != suspended {
+        if suspended {
+            exec(
+                sql,
+                "INSERT INTO demo_suspension (label, suspended_at, reason) VALUES (?, ?, ?)",
+                vec![label.into(), now.into(), reason.into()],
+            )?;
+            take_down_all(sql, "system", "app_suspended", now)?;
+        } else {
+            exec(
+                sql,
+                "DELETE FROM demo_suspension WHERE label = ?",
+                vec![label.into()],
+            )?;
+        }
+    }
+    Ok(Some((was, read(sql)?)))
+}
+
+/// **An operator's suspension sticks** (the security review of PR 1041, HIGH): a write that may serve something is
+/// refused 409 `public_surface_suspended` or `app_suspended` while either holds (`podster_core::demo::check_suspension`).
+fn not_suspended(sql: &SqlStorage, write: DemoWrite) -> R<()> {
+    let surface = rows(sql, "SELECT suspended_at FROM workspace", vec![])?
+        .first()
+        .is_some_and(|row| !row["suspended_at"].is_null());
+    podster_core::demo::check_suspension(write, surface, app_held(sql)?)
+        .map_err(|held| ApiError::api(409, held.code()))
+}
+
 fn demo_refused(error: DemoError) -> ApiError {
     match error {
         DemoError::InvalidTransition => ApiError::api(409, "invalid_transition"),
@@ -684,6 +773,7 @@ pub(super) fn handle_publish(
     };
     podster_policy::demo::authorize_publish(caller, of, holds).map_err(denied)?;
     check_write(state(sql)?, DemoWrite::Publish).map_err(refused)?;
+    not_suspended(sql, DemoWrite::Publish)?;
     let count = |query: &str, values: Vec<V>| -> R<i64> {
         Ok(rows(sql, query, values)?
             .first()
@@ -788,6 +878,7 @@ pub(super) fn handle_current(
 ) -> R<Value> {
     authorize_manage(caller, holds).map_err(denied)?;
     check_write(state(sql)?, DemoWrite::MakeCurrent).map_err(refused)?;
+    not_suspended(sql, DemoWrite::MakeCurrent)?;
     let found = revision(sql, id)?;
     podster_core::demo::may_be_current(found.source, found.state).map_err(demo_refused)?;
     if config(sql)?.current.as_deref() == Some(id) {

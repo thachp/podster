@@ -547,7 +547,12 @@ async fn route(
     // M6's routes (steps 2 and 4(a)). Switched off, which is everywhere, none is looked at here at all, so each is
     // answered exactly where an unknown path is: by the match below, or by the room it names.
     if let Some(audience) = releases::route(&method, &parts) {
-        if releases::switched_on(&env).await {
+        // An operator's lever on a Demo (issue 979; the security review of PR 1041): suspending or lifting an app by its
+        // label or its host, and a person's report of an app's address, are also answered while `DESIGN_DEMOS` is on,
+        // so a Demo host can always be reported and held down, whatever `RELEASES` says.
+        let for_demos =
+            releases::demo_lever_route(&parts) && crate::design_demos::switched_on(&env).await;
+        if for_demos || releases::switched_on(&env).await {
             // A room's own built route goes to the room like any other, once an agent is refused by its kind. The room
             // reads the setting itself, so it answers the route only while release is on.
             if !releases::room_route(&parts) {

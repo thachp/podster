@@ -2002,6 +2002,32 @@ CREATE TABLE IF NOT EXISTS demo_rewrite (singleton INTEGER PRIMARY KEY CHECK (si
   owed_at INTEGER NOT NULL CHECK (typeof(owed_at) = 'integer'),
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
   next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'));
+",
+// Step 115 (issue 979, M2 of the Demo's switch-on: the hourly reconcile of the Demo namespace): `demo_orphan`, one row
+// for each script the hourly pass found in the Demo namespace under one of this room's labels that the room's own state
+// disowns: no revision of that ID, or a live revision's copy under the main label that isn't current and has no switch
+// owed. Inserted only by the room's answer to the pass, from its own state. The Demo job deletes it through the Demo
+// provider alone, takedown first, after checking again in a transaction that the room still disowns it, and only a name
+// of a Demo script's form. When it was found, and the job's tries and next try. Script names (a label and a revision's
+// ID) and times only. A new table, so the step runs again safely; kept through the room's erasure with the Demo's own
+// records, since a deleted room's orphan is still owed its deletion. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS demo_orphan (script TEXT PRIMARY KEY CHECK (length(script) BETWEEN 38 AND 63 AND script GLOB '*.drv_*'),
+  found_at INTEGER NOT NULL CHECK (typeof(found_at) = 'integer'),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
+  next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 116 (issue 979; the security review of PR 1041): `demo_suspension`, an operator's suspension of one of the
+// room's Demo labels, by `suspendApp` or `suspendAppHost` on that label or its host, so a Demo always has an operator
+// lever, a private room's included. While any row is here the room's Demo serves nothing: every live revision was
+// retired when it was made, and publishing, making current and access changes are refused `app_suspended`. Lifting
+// deletes the row and serves nothing again by itself. The label, when, and the operator's reason's code. A new table,
+// so the step runs again safely; kept through the room's erasure, as an app label's suspension is, so a restored room
+// is still held. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS demo_suspension (label TEXT PRIMARY KEY CHECK (length(label) BETWEEN 1 AND 26 AND label NOT GLOB '*[^a-z0-9]*'),
+  suspended_at INTEGER NOT NULL CHECK (typeof(suspended_at) = 'integer'),
+  reason TEXT NOT NULL CHECK (length(reason) BETWEEN 1 AND 32)) WITHOUT ROWID;
 "];
 
 /// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,

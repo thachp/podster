@@ -133,6 +133,8 @@ capabilities:
   # (setAgentWorkroomCreation, person_only, given by a person who administers the organization). Rust decides; the owner
   # is the person who linked its credential, and the agent joins as a member. Never createWorkspace, which stays people's.
   create_workroom: { kind: command, operation: createAgentWorkroom }
+  # Entries above keep their order. A new one goes below the marker, in name order (sorted-tails.mjs, ruling 82).
+  # features (sorted)
 
 # Operations that aren't agent capabilities: dashboard actions for people, plus getAgent, listAgentRooms, readAgentInbox,
 # getAgentParticipationPolicy, getAgentA2aEndpoint, setAgentA2aEndpoint and deleteAgentA2aEndpoint, which are also open to the
@@ -455,6 +457,8 @@ person_only:
   - getPairing
   - activatePairing
   - cancelPairing
+  # Entries above keep their order. A new one goes below the marker, in name order (sorted-tails.mjs, ruling 82).
+  # features (sorted)
 # Not a call an agent makes through a tool: raw bytes. An upload goes to the path `create_upload` returned, with its token. A download goes to
 # the path `get_asset_link` returned, with the caller's own credential or session.
 transfer_only:

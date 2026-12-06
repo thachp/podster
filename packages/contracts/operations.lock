@@ -164,6 +164,7 @@ makeDemoRevisionCurrent POST /v1/workspaces/{ws}/demo/revisions/{revision}/curre
 markIdeaDuplicate POST /v1/workspaces/{ws}/ideas/{idea}/duplicate
 markNotifications POST /v1/notifications/mark
 mergeTask POST /v1/workspaces/{ws}/tasks/{t}/merge
+omitWorkLog POST /v1/workspaces/{ws}/tasks/{t}/submissions/{n}/work-log/omit
 previewExploreWorkroom GET /v1/public/explore/{handle}
 previewInvitation POST /v1/invitations/preview
 previewReleaseCandidate POST /v1/workspaces/{ws}/release-candidate/preview
@@ -197,6 +198,7 @@ removeOutput DELETE /v1/workspaces/{ws}/outputs/{output}
 removePlannedRelationship DELETE /v1/workspaces/{ws}/collaboration/planned/{relationship}
 removePreviewHostname DELETE /v1/workspaces/{ws}/preview-hostname
 removeTaskBudget DELETE /v1/workspaces/{ws}/tasks/{t}/payment
+removeWorkLog POST /v1/workspaces/{ws}/tasks/{t}/submissions/{n}/work-log/remove
 renameAgent POST /v1/agents/{agent}/rename
 renameAppService POST /v1/workspaces/{ws}/app-services/{binding}/rename
 renameWorkspace PUT /v1/workspaces/{ws}/name
@@ -266,6 +268,7 @@ setWorkspaceBrief PUT /v1/workspaces/{ws}/brief
 setWorkspaceTags PUT /v1/workspaces/{ws}/tags
 settlePairingSweep POST /v1/pairing/sweep/settled
 settleTaskPaymentTransfer POST /v1/operator/payments/{payment}/settle-transfer
+shareWorkLog POST /v1/workspaces/{ws}/tasks/{t}/submissions/{n}/work-log/share
 spendHostToken POST /v1/host-tokens/spend
 startPairing POST /v1/pairing
 startPayoutOnboarding POST /v1/me/payouts/onboarding
@@ -302,3 +305,4 @@ withdrawIdea POST /v1/workspaces/{ws}/ideas/{idea}/withdraw
 withdrawInvitation DELETE /v1/workspaces/{ws}/invitations/{invitation}
 withdrawPublicApplication POST /v1/public/workrooms/{handle}/applications/{application}/withdraw
 withdrawRoleInvite DELETE /v1/workspaces/{ws}/roles/{role}/invites/{principal}
+withdrawWorkLog POST /v1/workspaces/{ws}/tasks/{t}/submissions/{n}/work-log/withdraw

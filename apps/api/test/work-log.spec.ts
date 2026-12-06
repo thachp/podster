@@ -1,13 +1,15 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 
 // A submission's Agent work log (issue 980; AGENT-WORK-LOG.md): the submitting agent attaches a draft through
 // `attachWorkLog`; only it and the person linked on its credential read the draft; the log's fields are closed; text
 // with a hidden character or a secret is refused whole and kept nowhere; one log a submission, only while it's the latest
-// and waiting for review; a review erases a draft; and no answer, event or replay record carries the text. Sharing and
-// the rest come with later slices. Nothing here has run against staging.
+// and waiting for review; a review erases a draft; and no answer, event or replay record carries the text. The controller
+// is told by a `work_log_review` notification, and edits, shares or omits the draft; a shared log is withdrawn by its
+// controller or removed by the room's owner or a human admin, and ending one erases its text. Nothing here has run
+// against staging.
 
 const BINDINGS = env as any;
 let key: any;
@@ -118,8 +120,11 @@ describe("attaching a work log (attachWorkLog)", () => {
     const [row] = await stored(r);
     expect(row).toMatchObject({ source: "mcp", state: "draft", controller_id: CONTROLLER_ID, attached_by: AGENT.id, has_excerpts: 0, observed_json: null, excerpts_json: null });
     expect(JSON.parse(row.reported_json)).toEqual(LOG);
-    // No event names it, so nobody's history or inbox learns a draft exists, and the stored replay answer has no text.
-    expect(await all(r.id, "SELECT type FROM event WHERE type LIKE '%work_log%'")).toEqual([]);
+    // One ID-only event, about the controller and sent to them alone, and the stored replay answer has no text.
+    expect(await all(r.id, "SELECT type, actor_id, subject_id, reason FROM event WHERE type LIKE '%work_log%'")).toEqual([
+      { type: "submission.work_log_drafted", actor_id: AGENT.id, subject_id: CONTROLLER_ID, reason: null },
+    ]);
+    expect(await all(r.id, "SELECT o.recipient_principal_id AS who FROM outbox o JOIN event e ON e.id = o.event_id WHERE e.type LIKE '%work_log%'")).toEqual([{ who: CONTROLLER_ID }]);
     const replays = await all(r.id, "SELECT * FROM idempotency");
     expect(JSON.stringify(replays)).not.toContain("local storage");
   });
@@ -136,7 +141,8 @@ describe("attaching a work log (attachWorkLog)", () => {
     const r = await room();
     expect(refused(await attach(r, LOG, OTHER_AGENT))).toEqual([403, "not_allowed"]);
     expect(refused(await attach(r, LOG, { ...AGENT, linker: null }))).toEqual([403, "not_allowed"]);
-    for (const person of [r.owner, r.controller, r.member]) expect(refused(await attach(r, LOG, person)), person.id).toEqual([403, "not_allowed"]);
+    // A person's PUT is the controller's edit of a draft: with none to edit, there's no log, whoever asks.
+    for (const person of [r.owner, r.controller, r.member]) expect(refused(await attach(r, LOG, person)), person.id).toEqual([404, "work_log_not_found"]);
     // A submission that doesn't exist is answered as another's.
     expect(refused(await attach(r, LOG, AGENT, 2))).toEqual([403, "not_allowed"]);
     expect(refused(await attach(r, LOG, AGENT, "0"))).toEqual([400, "invalid_argument"]);
@@ -243,4 +249,169 @@ describe("reading a work log (getWorkLog)", () => {
     await inRoom(r.id, (sql) => sql.exec("UPDATE submission_work_log SET state = 'removed', reported_json = NULL, ended_by = ?, ended_at = 9, version = 3", r.owner.id));
     expect((await api(r.member, "GET", logPath(r))).body).toMatchObject({ state: "removed", reported: null, excerpts: null, ended_by: r.owner.id, ended_at: 9 });
   });
+});
+
+const read = (r: Room, who: Who) => api(who, "GET", logPath(r));
+const move = (r: Room, who: Who, verb: string, version: number) => api(who, "POST", `${logPath(r)}/${verb}`, { version });
+const edit = (r: Room, who: Who, body: object) => api(who, "PUT", logPath(r), body);
+/** The work-log state `getTask` shows `who` on submission 1. */
+const shownState = async (r: Room, who: Who) => {
+  const task = await api(who, "GET", `/v1/workspaces/${r.id}/tasks/${r.task}`);
+  expect(task.status, task.text).toBe(200);
+  return task.body.submissions[0].work_log;
+};
+/** The work-log events `who` sees in the task's history. */
+const seenEvents = async (r: Room, who: Who) =>
+  ((await api(who, "GET", `/v1/workspaces/${r.id}/tasks/${r.task}`)).body.history as any[]).map((h) => h.type).filter((t: string) => t.includes("work_log"));
+/** `who`'s work-log notifications from this room. */
+const reviewNotices = async (r: Room, who: Who) => {
+  await alarmPass(stub(r.id));
+  const answer = await api(who, "GET", "/v1/notifications");
+  expect(answer.status, answer.text).toBe(200);
+  return (answer.body.items as any[]).filter((n) => n.kind === "work_log_review" && n.workspace_id === r.id).map((n) => n.task_id);
+};
+
+describe("the controller's review (issue 980, the share slice)", () => {
+  it("tells the controller alone, shows a draft only to the agent and controller, and shares it at its version", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    expect(await reviewNotices(r, r.controller)).toEqual([r.task]);
+    expect(await reviewNotices(r, r.owner)).toEqual([]);
+    expect(await shownState(r, r.owner)).toEqual({ state: "none", source: null });
+    expect(await shownState(r, r.controller)).toEqual({ state: "draft", source: "mcp" });
+    expect(await shownState(r, AGENT)).toEqual({ state: "draft", source: "mcp" });
+    expect(await seenEvents(r, r.owner)).toEqual([]);
+    expect(await seenEvents(r, r.controller)).toEqual(["submission.work_log_drafted"]);
+    // Nobody but the controller moves the draft; the owner and a member can't even see it, and the agent can't share it.
+    for (const who of [r.owner, r.member]) expect(refused(await move(r, who, "share", 1)), who.id).toEqual([404, "work_log_not_found"]);
+    expect(refused(await move(r, AGENT, "share", 1))).toEqual([403, "not_allowed"]);
+    expect(refused(await move(r, r.controller, "share", 7))).toEqual([409, "version_conflict"]);
+    expect(refused(await move(r, r.controller, "withdraw", 1))).toEqual([409, "invalid_transition"]);
+    expect(refused(await api(r.controller, "POST", `${logPath(r)}/share`, { version: 1, note: "x" }))).toEqual([400, "invalid_argument"]);
+    const shared = await move(r, r.controller, "share", 1);
+    expect(shared.status, shared.text).toBe(200);
+    expect(shared.body).toEqual({ task_id: r.task, submission_no: 1, state: "shared", version: 2 });
+    expect((await read(r, r.owner)).body).toMatchObject({ state: "shared", reported: LOG, shared_by: CONTROLLER_ID, version: 2 });
+    expect(await shownState(r, r.owner)).toEqual({ state: "shared", source: "mcp" });
+    expect(await seenEvents(r, r.owner)).toEqual(["submission.work_log_shared"]);
+    // Shared is final: no edit, no second share, and the review notification is gone.
+    expect(refused(await edit(r, r.controller, { ...LOG, version: 2 }))).toEqual([409, "invalid_transition"]);
+    expect(refused(await move(r, r.controller, "share", 2))).toEqual([409, "invalid_transition"]);
+    expect(await reviewNotices(r, r.controller)).toEqual([]);
+  });
+
+  it("lets the controller edit a draft, checked whole, at its version", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    const changed = { ...LOG, choices: ["Kept orders in the key-value store."] };
+    expect(refused(await edit(r, r.owner, { ...changed, version: 1 }))).toEqual([404, "work_log_not_found"]);
+    expect(refused(await edit(r, r.controller, { ...changed, version: 3 }))).toEqual([409, "version_conflict"]);
+    expect(refused(await edit(r, r.controller, { ...changed, checked: ["used token abcdefghijklmnopqrstuvwxyz012345"], version: 1 }))).toEqual([422, "work_log_secret"]);
+    expect(refused(await edit(r, r.controller, { ...changed, transcript: "x", version: 1 }))).toEqual([400, "invalid_argument"]);
+    expect(refused(await edit(r, r.controller, { ...changed, excerpts: ["Keep it short."], version: 1 }))).toEqual([403, "not_allowed"]);
+    const done = await edit(r, r.controller, { ...changed, version: 1 });
+    expect(done.status, done.text).toBe(200);
+    expect(done.body).toEqual({ task_id: r.task, submission_no: 1, state: "draft", version: 2 });
+    expect((await read(r, AGENT)).body.reported).toEqual(changed);
+    // An edit writes no event.
+    expect((await all(r.id, "SELECT type FROM event WHERE type LIKE '%work_log%'")).map((e: any) => e.type)).toEqual(["submission.work_log_drafted"]);
+  });
+
+  it("omits a draft: its text is erased, nobody else learns it existed, and the submission shows none", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    const omitted = await move(r, r.controller, "omit", 1);
+    expect(omitted.status, omitted.text).toBe(200);
+    const [row] = await stored(r);
+    expect(row).toMatchObject({ state: "omitted", reported_json: null, excerpts_json: null, observed_json: null, ended_by: CONTROLLER_ID, version: 2 });
+    expect(refused(await read(r, r.owner))).toEqual([404, "work_log_not_found"]);
+    expect(await shownState(r, r.owner)).toEqual({ state: "none", source: null });
+    expect(await seenEvents(r, r.owner)).toEqual([]);
+    expect(await all(r.id, "SELECT o.recipient_principal_id FROM outbox o JOIN event e ON e.id = o.event_id WHERE e.type = 'submission.work_log_omitted'")).toEqual([]);
+    expect(refused(await attach(r))).toEqual([409, "work_log_exists"]);
+    expect(await reviewNotices(r, r.controller)).toEqual([]);
+  });
+
+  it("is withdrawn by its controller or removed by the owner, at any time, erasing the text and keeping who did it", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    expect((await move(r, r.controller, "share", 1)).status).toBe(200);
+    // The owner reviews; the shared log stays, and is still withdrawn or removed after review.
+    const asked = await api(r.owner, "POST", `/v1/workspaces/${r.id}/tasks/${r.task}/request-changes`, { submission_no: 1, reason: "Bigger buttons." });
+    expect(asked.status, asked.text).toBe(200);
+    expect((await read(r, r.member)).body.state).toBe("shared");
+    // Only the owner or a human admin removes; only the controller withdraws while it controls the agent.
+    expect(refused(await move(r, r.member, "remove", 2))).toEqual([403, "not_allowed"]);
+    expect(refused(await move(r, r.owner, "withdraw", 2))).toEqual([403, "not_allowed"]);
+    expect(refused(await move(r, AGENT, "withdraw", 2))).toEqual([403, "not_allowed"]);
+    const removed = await move(r, r.owner, "remove", 2);
+    expect(removed.status, removed.text).toBe(200);
+    expect((await read(r, r.member)).body).toMatchObject({ state: "removed", reported: null, ended_by: r.owner.id, version: 3 });
+    expect((await stored(r))[0]).toMatchObject({ reported_json: null, excerpts_json: null });
+    expect(refused(await move(r, r.controller, "withdraw", 3))).toEqual([409, "invalid_transition"]);
+    expect(await seenEvents(r, r.member)).toEqual(["submission.work_log_shared", "submission.work_log_removed"]);
+
+    const s = await room();
+    expect((await attach(s)).status).toBe(200);
+    expect((await move(s, s.controller, "share", 1)).status).toBe(200);
+    const withdrawn = await move(s, s.controller, "withdraw", 2);
+    expect(withdrawn.status, withdrawn.text).toBe(200);
+    expect((await read(s, s.owner)).body).toMatchObject({ state: "withdrawn", reported: null, ended_by: CONTROLLER_ID });
+    expect(await shownState(s, s.owner)).toEqual({ state: "withdrawn", source: "mcp" });
+    // No event or replay answer ever held the text.
+    expect(JSON.stringify(await all(s.id, "SELECT * FROM event WHERE type LIKE '%work_log%'"))).not.toContain("local storage");
+    expect(JSON.stringify(await all(s.id, "SELECT * FROM idempotency"))).not.toContain("local storage");
+  });
+});
+
+describe("a person's notification store takes the work-log kind", () => {
+  const PRINCIPAL = (id: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(id));
+  const inPrincipal = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(PRINCIPAL(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+  const PAYMENTS_SHAPE = `CREATE TABLE notice (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
+    workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
+    'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened', 'payment_fund', 'payment_release',
+    'payment_failed')), task_id TEXT,
+    release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT)`;
+  const FIRST_SHAPE = `CREATE TABLE notice (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
+    workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval')), task_id TEXT,
+    release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER)`;
+
+  for (const [name, shape, rows] of [
+    ["the paid-task shape", PAYMENTS_SHAPE, [
+      "INSERT INTO notice (seq, id, event_id, workspace_id, kind, task_id, actor_id, created_at, read_at, done_at) VALUES (7, 'ntf_m', 'evt_m', 'ws_wls', 'mention', 'tsk_a', 'per_x', NOW, 5, NULL)",
+      "INSERT INTO notice (seq, id, event_id, workspace_id, kind, task_id, actor_id, created_at, read_at, done_at, idea_id) VALUES (9, 'ntf_i', 'evt_i', 'ws_wls', 'idea_submitted', NULL, 'per_y', NOW, NULL, 6, 'idea_1')",
+      "INSERT INTO notice (seq, id, event_id, workspace_id, kind, task_id, actor_id, created_at) VALUES (12, 'ntf_p', 'evt_p', 'ws_wls', 'payment_fund', 'tsk_b', 'podster', NOW)",
+    ]],
+    ["the first shape", FIRST_SHAPE, [
+      "INSERT INTO notice (seq, id, event_id, workspace_id, kind, task_id, actor_id, created_at, read_at, done_at) VALUES (7, 'ntf_m', 'evt_m', 'ws_wls', 'mention', 'tsk_a', 'per_x', NOW, 5, NULL)",
+    ]],
+  ] as const) {
+    it(`after a read rebuilds ${name}, keeping every row, its seq and its marks`, async () => {
+      const who: Who = { id: `per_WlsStore${++rooms}`, org: "org_wls_store" };
+      const now = Date.now();
+      await inPrincipal(who.id, (sql) => {
+        sql.exec(shape);
+        sql.exec("CREATE TABLE notice_idempotency (key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, response_json TEXT NOT NULL, expires_at INTEGER NOT NULL)");
+        for (const insert of rows) sql.exec(insert.replace("NOW", String(now)));
+      });
+      const before = await inPrincipal(who.id, (sql) => sql.exec("SELECT seq, id, kind, task_id, read_at, done_at FROM notice ORDER BY seq").toArray().map((r: any) => ({ ...r })));
+      const listed = await api(who, "GET", "/v1/notifications");
+      expect(listed.status, listed.text).toBe(200);
+      const after = await inPrincipal(who.id, (sql) => ({
+        shape: sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notice'").one().sql as string,
+        rows: sql.exec("SELECT seq, id, kind, task_id, read_at, done_at FROM notice ORDER BY seq").toArray().map((r: any) => ({ ...r })),
+        ideas: sql.exec("SELECT idea_id FROM notice WHERE id = 'ntf_i'").toArray().map((r: any) => r.idea_id),
+        leftover: sql.exec("SELECT name FROM sqlite_master WHERE name = 'notice_next'").toArray().length,
+      }));
+      expect(after.shape).toContain("'work_log_review'");
+      expect(after.shape).toContain("'payment_failed'");
+      expect(after.rows).toEqual(before);
+      expect(after.ideas).toEqual(name === "the paid-task shape" ? ["idea_1"] : []);
+      expect(after.leftover).toBe(0);
+      await inPrincipal(who.id, (sql) => sql.exec("INSERT INTO notice (id, event_id, workspace_id, kind, task_id, actor_id, created_at) VALUES ('ntf_w', 'evt_w', 'ws_wls', 'work_log_review', 'tsk_c', 'agt_x', ?)", now));
+      // A second read changes nothing: the store is at the newest shape.
+      expect((await api(who, "GET", "/v1/notifications")).status).toBe(200);
+      expect(await inPrincipal(who.id, (sql) => sql.exec("SELECT count(*) AS n FROM notice").one().n)).toBe(rows.length + 1);
+    });
+  }
 });

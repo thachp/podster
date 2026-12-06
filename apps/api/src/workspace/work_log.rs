@@ -2,19 +2,23 @@
 //! Recorded-by-Podster part derived at read. Policy first (`podster_policy::work_log`), then core
 //! (`podster_core::work_log`), then the write; the body is read only once the caller may attach.
 //!
-//! What this slice has: an agent attaches its own log through MCP as a **draft**, seen only by it and the person linked on
-//! its credential (its controller), and anyone reads what policy lets them. Sharing, omitting, editing, withdrawing and
-//! removing, Runner's observed part, prompt excerpts and the controller's notice come with later slices, so a draft
-//! attached now is seen by no reviewer, and a log with excerpts or an observed part is refused.
+//! An agent attaches its own log through MCP as a **draft**, seen only by it and the person linked on its credential (its
+//! controller), who is told by a `work_log_review` notification. The controller edits, shares or omits the draft
+//! ([`handle_move`]); a shared log never changes again, and is withdrawn by its controller or removed by the room's owner or
+//! a human admin. Omitting, withdrawing and removing erase the text and keep an ID-only row. Anyone reads what policy lets
+//! them. Runner's observed part and prompt excerpts come with later slices, so a log with either is refused.
 //!
 //! **A log's text is data and goes nowhere but its row and the reads policy allows:** no log line, event, notification
 //! or stored replay answer carries it. Every answer of the attach is IDs, a state and a version.
 use super::*;
 use podster_core::work_log::{
-    check, decide_attach, draft_expired, recorded_commit, AttachFacts, LogBody, Reported,
-    WorkLogError, WorkLogSource, WorkLogState,
+    check, decide_attach, decide_move, draft_expired, recorded_commit, AttachFacts, LogBody,
+    MoveFacts, Reported, WorkLogError, WorkLogMove, WorkLogSource, WorkLogState,
 };
-use podster_policy::work_log::{may_attach, reads_log, LogFacts};
+use podster_policy::work_log::{
+    may_attach, may_remove, may_review, may_withdraw, reads_log, LogFacts, WORK_LOG_DRAFTED,
+    WORK_LOG_OMITTED, WORK_LOG_REMOVED, WORK_LOG_SHARED, WORK_LOG_WITHDRAWN,
+};
 
 /// `work_log_not_found`: no log the caller may read. One answer whether there's none or the caller may not see it.
 fn not_found() -> ApiError {
@@ -28,6 +32,12 @@ fn refused(error: WorkLogError) -> ApiError {
         WorkLogError::Closed => ApiError::api(409, "work_log_closed"),
         WorkLogError::Exists => ApiError::api(409, "work_log_exists"),
         WorkLogError::ExcerptsOff => ApiError::not_allowed(),
+        WorkLogError::VersionConflict => {
+            ApiError::from_core(&podster_core::CoreError::VersionConflict)
+        }
+        WorkLogError::InvalidTransition => {
+            ApiError::from_core(&podster_core::CoreError::InvalidTransition)
+        }
     }
 }
 
@@ -161,10 +171,294 @@ pub(super) fn handle_attach(
             now.into(),
         ],
     )?;
+    // The controller is told, and no one else: the event's subject is them, and only they and the agent see it.
+    store::record_event_about(
+        sql,
+        WORK_LOG_DRAFTED,
+        &caller.id,
+        Some(controller),
+        Some(task_id),
+        &Transition::NONE,
+        vec![controller.to_string()],
+        now,
+    )?;
     Ok(json!({
         "task_id": task_id, "submission_no": number, "state": WorkLogState::Draft.name(),
         "source": WorkLogSource::Mcp.name(), "version": 1,
     }))
+}
+
+/// The body of an edit or a move: the version the caller read, and for an edit the four lists.
+fn asked_version(body: &Value) -> R<i64> {
+    body.get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(ApiError::invalid_argument)
+}
+
+/// What a person's work-log command needs from their assertion beyond the room's own state.
+pub(super) struct Asker {
+    /// The organizations the person administers now.
+    pub admin_orgs: Vec<String>,
+}
+
+/// `PUT …/work-log` by a person (the controller's edit) and `POST …/work-log/{share,omit,withdraw,remove}`, in the room's
+/// transaction. The log must be one the caller may read, or `work_log_not_found`, so a refusal never says a draft exists;
+/// then who may make the move; then core's lifecycle and the version; then the write, with its ID-only event. Omitting,
+/// withdrawing and removing erase the text in the same write, and keep an ID-only row of who ended it and when.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn handle_move(
+    sql: &SqlStorage,
+    caller: &Caller,
+    asker: &Asker,
+    task_id: &str,
+    number: &str,
+    mv: WorkLogMove,
+    body: &Value,
+    now: i64,
+) -> R<Value> {
+    let number = submission_no(number)?;
+    let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
+    ApiError::from_verdict(authorize_task(caller, &task, TaskAction::Read))?;
+    let found = rows(
+        sql,
+        "SELECT l.state, l.controller_id, l.attached_by, l.attached_at, l.version, s.submitted_by, s.submitted_org
+         FROM submission_work_log l JOIN submission s ON s.task_id = l.task_id AND s.submission_no = l.submission_no
+         WHERE l.task_id = ? AND l.submission_no = ?",
+        vec![task_id.into(), number.into()],
+    )?;
+    let Some(row) = found.first() else {
+        return Err(not_found());
+    };
+    let state = row["state"].as_str().unwrap_or_default();
+    let controller = row["controller_id"].as_str().unwrap_or_default();
+    let attached_by = row["attached_by"].as_str().unwrap_or_default();
+    let reads_submission = task_view(caller, &task).artifacts == ArtifactView::All
+        || row["submitted_by"].as_str() == Some(caller.id.as_str());
+    let facts = LogFacts {
+        state,
+        attached_by,
+        controller,
+        reads_submission,
+        oversight: false,
+    };
+    if !reads_log(caller, &facts) {
+        return Err(not_found());
+    }
+    let allowed = match mv {
+        WorkLogMove::Edit | WorkLogMove::Share | WorkLogMove::Omit => {
+            may_review(caller, controller)
+        }
+        WorkLogMove::Withdraw => {
+            // Control moved: the agent's latest command here came with another person's credential, or none is recorded.
+            let now_controls = rows(
+                sql,
+                "SELECT person_id FROM agent_controller WHERE agent_id = ?",
+                vec![attached_by.into()],
+            )?;
+            let moved =
+                now_controls.first().and_then(|r| r["person_id"].as_str()) != Some(controller);
+            let org = row["submitted_org"].as_str().unwrap_or_default();
+            may_withdraw(
+                caller,
+                controller,
+                moved,
+                asker.admin_orgs.iter().any(|o| o == org),
+            )
+        }
+        WorkLogMove::Remove => may_remove(caller),
+    };
+    if !allowed {
+        return Err(ApiError::not_allowed());
+    }
+    if mv == WorkLogMove::Edit {
+        only_body(body, true)?;
+    } else {
+        only_body(body, false)?;
+    }
+    let to = decide_move(
+        mv,
+        MoveFacts {
+            state: WorkLogState::from_name(state)
+                .ok_or_else(|| ApiError::internal("work log state"))?,
+            version: int(&row["version"]),
+            asked_version: asked_version(body)?,
+            open: task.status == TaskStatus::Submitted && i64::from(task.submission_no) == number,
+            expired: draft_expired(int(&row["attached_at"]), now),
+        },
+    )
+    .map_err(refused)?;
+    let version = int(&row["version"]) + 1;
+    let keys = || -> Vec<V> { vec![task_id.into(), number.into()] };
+    match mv {
+        WorkLogMove::Edit => {
+            let mut lists = body.clone();
+            if let Some(map) = lists.as_object_mut() {
+                map.remove("version");
+            }
+            if lists.get("excerpts").and_then(Value::as_array).is_some_and(|x| !x.is_empty()) {
+                return Err(refused(WorkLogError::ExcerptsOff));
+            }
+            let log = check(&body_of(&lists)?).map_err(refused)?;
+            exec(
+                sql,
+                "UPDATE submission_work_log SET reported_json = ?, version = ? WHERE task_id = ? AND submission_no = ?",
+                [vec![reported_json(&log.reported).into(), version.into()], keys()].concat(),
+            )?;
+        }
+        WorkLogMove::Share => exec(
+            sql,
+            "UPDATE submission_work_log SET state = 'shared', shared_by = ?, shared_at = ?, version = ? WHERE task_id = ? AND submission_no = ?",
+            [vec![caller.id.as_str().into(), now.into(), version.into()], keys()].concat(),
+        )?,
+        WorkLogMove::Omit | WorkLogMove::Withdraw | WorkLogMove::Remove => exec(
+            sql,
+            "UPDATE submission_work_log SET state = ?, reported_json = NULL, observed_json = NULL, excerpts_json = NULL,
+               ended_by = ?, ended_at = ?, version = ? WHERE task_id = ? AND submission_no = ?",
+            [vec![to.name().into(), caller.id.as_str().into(), now.into(), version.into()], keys()].concat(),
+        )?,
+    }
+    // IDs only. A draft's ending is told to no one: a reviewer must never learn a draft existed. A shared log's moves go to
+    // the reviewer and the agent, and to the controller when someone else moved it.
+    let mut told: Vec<String> = vec![task.reviewer.clone(), attached_by.to_string()];
+    if caller.id != controller {
+        told.push(controller.to_string());
+    }
+    told.retain(|who| who != &caller.id);
+    told.sort();
+    told.dedup();
+    let event = match mv {
+        WorkLogMove::Edit => None,
+        WorkLogMove::Share => Some((WORK_LOG_SHARED, told)),
+        WorkLogMove::Omit => Some((WORK_LOG_OMITTED, vec![])),
+        WorkLogMove::Withdraw => Some((WORK_LOG_WITHDRAWN, told)),
+        WorkLogMove::Remove => Some((WORK_LOG_REMOVED, told)),
+    };
+    if let Some((kind, recipients)) = event {
+        store::record_event_about(
+            sql,
+            kind,
+            &caller.id,
+            Some(controller),
+            Some(task_id),
+            &Transition::NONE,
+            recipients,
+            now,
+        )?;
+    }
+    Ok(
+        json!({ "task_id": task_id, "submission_no": number, "state": to.name(), "version": version }),
+    )
+}
+
+/// Refuses a key a move doesn't take: `version` always, and for an edit the four lists and `excerpts`.
+fn only_body(body: &Value, edit: bool) -> R<()> {
+    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    let fine = |key: &str| key == "version" || (edit && BODY_KEYS.contains(&key));
+    if object.keys().all(|key| fine(key)) {
+        Ok(())
+    } else {
+        Err(ApiError::invalid_argument())
+    }
+}
+
+/// Whether a `work_log_review` notification still shows to this caller, each time they read their list: a person who is
+/// the controller of a draft on this task that may still be shared (its submission the latest, waiting, and the draft
+/// within its week). Anything else doesn't show.
+pub(super) fn notice_visible(
+    sql: &SqlStorage,
+    caller: &Caller,
+    task: Option<&Task>,
+    now: i64,
+) -> R<bool> {
+    let Some(task) = task else {
+        return Ok(false);
+    };
+    if caller.kind != PrincipalKind::Person
+        || caller.role == Role::None
+        || authorize_task(caller, task, TaskAction::Read) != Verdict::Allow
+        || task.status != TaskStatus::Submitted
+    {
+        return Ok(false);
+    }
+    let draft = rows(
+        sql,
+        "SELECT attached_at FROM submission_work_log WHERE task_id = ? AND submission_no = ? AND state = 'draft' AND controller_id = ?",
+        vec![task.id.as_str().into(), i64::from(task.submission_no).into(), caller.id.as_str().into()],
+    )?;
+    Ok(draft
+        .first()
+        .is_some_and(|row| !draft_expired(int(&row["attached_at"]), now)))
+}
+
+/// The notification a delivery of this event is, if any: an attached draft, delivered to the controller it names.
+pub(super) fn notice_of(
+    kind: &str,
+    subject: Option<&str>,
+    recipient: &str,
+) -> Option<&'static str> {
+    (kind == WORK_LOG_DRAFTED
+        && subject == Some(recipient)
+        && !recipient.starts_with(crate::AGENT_ID_PREFIX))
+    .then_some(store::NOTICE_WORK_LOG_REVIEW)
+}
+
+/// `getTask`'s `work_log` on each submission it shows (AGENT-WORK-LOG.md section 9.3): `{ state, source }`, never the text,
+/// which its own route reads. A draft or an omitted log shows only to the agent and its controller, never under oversight;
+/// to anyone else it, and a submission with no log, is `{ state: "none", source: null }`.
+pub(super) fn with_task(
+    sql: &SqlStorage,
+    caller: &Caller,
+    mut read: Value,
+    oversight: bool,
+    now: i64,
+) -> R<Value> {
+    let Some(task_id) = read["task"]["id"].as_str().map(str::to_string) else {
+        return Ok(read);
+    };
+    let task = load_task(sql, &task_id)?;
+    let logs = rows(
+        sql,
+        "SELECT l.submission_no, l.state, l.source, l.controller_id, l.attached_by, l.attached_at, s.submitted_by
+         FROM submission_work_log l JOIN submission s ON s.task_id = l.task_id AND s.submission_no = l.submission_no
+         WHERE l.task_id = ?",
+        vec![task_id.as_str().into()],
+    )?;
+    let Some(submissions) = read["submissions"].as_array_mut() else {
+        return Ok(read);
+    };
+    for submission in submissions.iter_mut() {
+        let number = int(&submission["submission_no"]);
+        let shown = logs
+            .iter()
+            .find(|row| int(&row["submission_no"]) == number)
+            .filter(|row| {
+                let state = row["state"].as_str().unwrap_or_default();
+                let reads_submission = task
+                    .as_ref()
+                    .is_some_and(|task| task_view(caller, task).artifacts == ArtifactView::All)
+                    || row["submitted_by"].as_str() == Some(caller.id.as_str());
+                let facts = LogFacts {
+                    state,
+                    attached_by: row["attached_by"].as_str().unwrap_or_default(),
+                    controller: row["controller_id"].as_str().unwrap_or_default(),
+                    reads_submission,
+                    oversight,
+                };
+                // A draft whose time or review ended reads as none, as the log's own read says.
+                let live_draft = state != WorkLogState::Draft.name()
+                    || task.as_ref().is_some_and(|task| {
+                        task.status == TaskStatus::Submitted
+                            && i64::from(task.submission_no) == number
+                            && !draft_expired(int(&row["attached_at"]), now)
+                    });
+                live_draft && reads_log(caller, &facts)
+            });
+        submission["work_log"] = match shown {
+            Some(row) => json!({ "state": row["state"], "source": row["source"] }),
+            None => json!({ "state": "none", "source": null }),
+        };
+    }
+    Ok(read)
 }
 
 /// Erases the task's drafts that may no longer be shared: one older than its week, or one whose submission isn't the

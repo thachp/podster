@@ -2369,6 +2369,10 @@ pub const IDEA_NOTICES: [&str; 5] = [
 pub const NOTICE_PAYMENT_FUND: &str = "payment_fund";
 pub const NOTICE_PAYMENT_RELEASE: &str = "payment_release";
 pub const NOTICE_PAYMENT_FAILED: &str = "payment_failed";
+/// An agent attached a work-log draft for its controller to review (issue 980, AGENT-WORK-LOG.md section 9.4). About a task.
+/// No table carries it: the `submission.work_log_drafted` event names the controller as its subject, and its delivery to
+/// them is the notification.
+pub const NOTICE_WORK_LOG_REVIEW: &str = "work_log_review";
 
 /// [`mark_notice`] for an Ideas kind, kept in its own table (step 95). Only a person, and only a recipient the event already
 /// goes to.

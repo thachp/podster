@@ -4151,6 +4151,9 @@ impl Workspace {
             let notice = match &row["notice"] {
                 Value::Null => {
                     payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
+                        .or_else(|| {
+                            work_log::notice_of(kind, row["subject_id"].as_str(), &recipient)
+                        })
                         .map_or(Value::Null, Value::from)
                 }
                 kept => kept.clone(),
@@ -5304,7 +5307,10 @@ impl Workspace {
                         .and_then(|read| cycles::with_task(&sql, &view.caller, read))
                         // Its testing summary only where the agent sees the task, never through a tester row.
                         .and_then(|read| testing::with_task(&sql, &view.caller, true, read))
-                        .and_then(|read| payments::with_task(&sql, read)),
+                        .and_then(|read| payments::with_task(&sql, read))
+                        .and_then(|read| {
+                            work_log::with_task(&sql, &view.caller, read, true, now_ms())
+                        }),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     // A shared log as the agent reads it (issue 980); never a draft under oversight.
                     [task, "submissions", number, "work-log"] => {
@@ -5500,6 +5506,8 @@ impl Workspace {
                     .and_then(|read| cycles::with_task(&sql, &who.caller, read))
                     .and_then(|read| specialists::with_task(&sql, &who.caller, read))
                     .and_then(|read| ideas::with_task(&sql, read))
+                    // Each submission's work log, as `{ state, source }` the caller may see (issue 980).
+                    .and_then(|read| work_log::with_task(&sql, &who.caller, read, false, now_ms()))
                     .and_then(|read| testing::with_task(&sql, &who.caller, false, read))
                     // Whether it's paid and funded (issue 846, slice P5), for anyone who reads it, in a private room.
                     .and_then(|read| payments::with_task(&sql, read)),
@@ -6251,6 +6259,68 @@ impl Workspace {
             }
             // Issue 980: the submission's agent attaches its work log as a draft. The person linked on its credential is
             // recorded as the draft's one reviewer; policy and the submission's state are asked before the body is read.
+            // A person's PUT is the controller's edit of a draft, at its version (issue 980).
+            (Method::Put, ["tasks", task, "submissions", number, "work-log"])
+                if identity.kind == "person" =>
+            {
+                let (task, number) = ((*task).to_string(), (*number).to_string());
+                let asker = work_log::Asker {
+                    admin_orgs: identity.admin_orgs.clone(),
+                };
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        work_log::handle_move(
+                            sql,
+                            &who.caller,
+                            &asker,
+                            &task,
+                            &number,
+                            podster_core::work_log::WorkLogMove::Edit,
+                            &body,
+                            now,
+                        )
+                    },
+                )
+            }
+            // A person shares, omits, withdraws or removes a log (issue 980); policy decides who, from the room's state.
+            (Method::Post, ["tasks", task, "submissions", number, "work-log", verb])
+                if matches!(*verb, "share" | "omit" | "withdraw" | "remove") =>
+            {
+                let mv = match *verb {
+                    "share" => podster_core::work_log::WorkLogMove::Share,
+                    "omit" => podster_core::work_log::WorkLogMove::Omit,
+                    "withdraw" => podster_core::work_log::WorkLogMove::Withdraw,
+                    _ => podster_core::work_log::WorkLogMove::Remove,
+                };
+                let (task, number) = ((*task).to_string(), (*number).to_string());
+                let asker = work_log::Asker {
+                    admin_orgs: identity.admin_orgs.clone(),
+                };
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        work_log::handle_move(
+                            sql,
+                            &who.caller,
+                            &asker,
+                            &task,
+                            &number,
+                            mv,
+                            &body,
+                            now,
+                        )
+                    },
+                )
+            }
             (Method::Put, ["tasks", task, "submissions", number, "work-log"]) => {
                 let (task, number) = ((*task).to_string(), (*number).to_string());
                 let controller = changes::controller_of(&identity);

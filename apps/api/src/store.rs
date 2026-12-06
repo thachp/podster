@@ -1890,6 +1890,71 @@ CREATE TABLE IF NOT EXISTS task_design_ref (task_id TEXT NOT NULL CHECK (length(
   linked_at INTEGER NOT NULL CHECK (typeof(linked_at) = 'integer'),
   PRIMARY KEY (task_id, revision_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS task_design_ref_revision ON task_design_ref (revision_id);
+",
+// Step 111 (issue 977, slices V1 and V2 of docs/spec/DELIVERABLES.md section 12; the architect's ruling 81): a task's
+// Deliverable, what its contributor is asked to hand in. Nothing writes these until slice V3.
+// - `task_deliverable`, one row a task that has a deliverable; no row is Not specified, as every task made before this
+//   step reads. `types` is 1 to 4 codes of `crates/core`'s fixed list, comma-separated in the list's order, which core
+//   checks; the table holds only its shape, and that `other` comes with text. `text` is the requester's own Markdown, at
+//   most 4 KiB, never in an event, a log or anything that authorizes. Who wrote it is the provenance record's
+//   (`deliverable` below). Types grant nothing.
+// - `deliverable_setting`, the room's "Require a deliverable on new tasks" switch, one row once someone set it, with who
+//   and when. A room with no row has it off (section 5), so every room that exists when this ships stays off with no
+//   backfill; slice V3's room creation writes the row, on, for each room made after it.
+// - `task_input_author` and `task_input_text` (step 54) are rebuilt so their closed `input` check takes `deliverable`, in
+//   core's order. SQLite can't alter a check, so each is copied whole into a new table under every check it had, and
+//   `task_input_author`'s two triggers come back with it. The copy is a plain `INSERT` of every column, so a row the new
+//   checks refused would abort the step rather than be dropped, and no row is added: no task gets a `deliverable` author.
+//   Run again it rebuilds the same tables from themselves, so a renumbering on rebase can't break a room. Forward-only.
+// - `task_input_author_kept` comes back with one exception: a deleted room not yet erased. Step 54's trigger refused every
+//   delete, so the erasure's `DELETE FROM task_input_author` (decision 276, `provenance::erase_all`) aborted, and with it
+//   the erasure of any room whose tasks had a recorded author. A room in that state answers every request 404 and only its
+//   erasure writes, so the authors are still kept for as long as the room can be read or restored.
+// The room's erasure empties the two new tables, and the provenance tables as before.
+"
+CREATE TABLE IF NOT EXISTS task_deliverable (task_id TEXT PRIMARY KEY REFERENCES task (id),
+  types TEXT NOT NULL CHECK (length(types) BETWEEN 4 AND 64 AND types NOT GLOB '*[^a-z_,]*'
+    AND substr(types, 1, 1) <> ',' AND substr(types, -1, 1) <> ',' AND instr(types, ',,') = 0),
+  text TEXT CHECK (text IS NULL OR (length(CAST(text AS BLOB)) BETWEEN 1 AND 4096 AND trim(text) <> '')),
+  written_at INTEGER NOT NULL CHECK (typeof(written_at) = 'integer'),
+  CHECK (text IS NOT NULL OR instr(',' || types || ',', ',other,') = 0)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS deliverable_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  required INTEGER NOT NULL CHECK (required IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+DROP TABLE IF EXISTS task_input_author_next;
+CREATE TABLE task_input_author_next (task_id TEXT NOT NULL,
+  input TEXT NOT NULL CHECK (input IN ('title', 'instructions', 'acceptance_criteria', 'deliverable', 'change_request')),
+  author_id TEXT NOT NULL CHECK (length(author_id) <= 128),
+  author_org TEXT NOT NULL CHECK (length(author_org) <= 128),
+  unknown INTEGER NOT NULL DEFAULT 0 CHECK (unknown IN (0, 1)),
+  first_written_at INTEGER NOT NULL CHECK (typeof(first_written_at) = 'integer'),
+  written_at INTEGER NOT NULL CHECK (typeof(written_at) = 'integer' AND written_at >= first_written_at),
+  CHECK ((unknown = 1) = (author_id = '')), CHECK (unknown = 0 OR author_org = ''),
+  PRIMARY KEY (task_id, input, author_id, author_org)) WITHOUT ROWID;
+INSERT INTO task_input_author_next (task_id, input, author_id, author_org, unknown, first_written_at, written_at)
+  SELECT task_id, input, author_id, author_org, unknown, first_written_at, written_at FROM task_input_author;
+DROP TABLE task_input_author;
+ALTER TABLE task_input_author_next RENAME TO task_input_author;
+CREATE TRIGGER task_input_author_kept BEFORE DELETE ON task_input_author
+  WHEN NOT EXISTS (SELECT 1 FROM room_deletion WHERE erased_at IS NULL)
+  BEGIN SELECT RAISE(ABORT, 'a task input author is kept'); END;
+CREATE TRIGGER task_input_author_unchanged BEFORE UPDATE ON task_input_author
+  WHEN NEW.task_id IS NOT OLD.task_id OR NEW.input IS NOT OLD.input OR NEW.author_id IS NOT OLD.author_id
+    OR NEW.author_org IS NOT OLD.author_org OR NEW.unknown IS NOT OLD.unknown OR NEW.first_written_at IS NOT OLD.first_written_at
+  BEGIN SELECT RAISE(ABORT, 'a task input author is kept as written'); END;
+DROP TABLE IF EXISTS task_input_text_next;
+CREATE TABLE task_input_text_next (task_id TEXT NOT NULL,
+  input TEXT NOT NULL CHECK (input IN ('title', 'instructions', 'acceptance_criteria', 'deliverable', 'change_request')),
+  text_sha256 TEXT CHECK (text_sha256 IS NULL OR (length(text_sha256) = 64 AND text_sha256 NOT GLOB '*[^0-9a-f]*')),
+  event_id TEXT CHECK (event_id IS NULL OR length(event_id) BETWEEN 1 AND 128),
+  written_at INTEGER NOT NULL CHECK (typeof(written_at) = 'integer'),
+  CHECK ((input = 'change_request') = (event_id IS NOT NULL)), CHECK ((input = 'change_request') = (text_sha256 IS NULL)),
+  PRIMARY KEY (task_id, input)) WITHOUT ROWID;
+INSERT INTO task_input_text_next (task_id, input, text_sha256, event_id, written_at)
+  SELECT task_id, input, text_sha256, event_id, written_at FROM task_input_text;
+DROP TABLE task_input_text;
+ALTER TABLE task_input_text_next RENAME TO task_input_text;
 "];
 
 /// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,

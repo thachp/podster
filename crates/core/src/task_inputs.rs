@@ -13,16 +13,20 @@ pub enum PromptInput {
     Title,
     Instructions,
     AcceptanceCriteria,
+    /// The task's deliverable text (issue 977, DELIVERABLES.md section 10): named here and in the room's column checks since
+    /// room step 111, written by no decision until slice V3 gives a task a deliverable, so no read lists it before then.
+    Deliverable,
     /// The reviewer's latest change request, which is its `task.changes_requested` event's reason.
     ChangeRequest,
 }
 
 impl PromptInput {
     /// In the order a reader is shown them.
-    pub const ALL: [PromptInput; 4] = [
+    pub const ALL: [PromptInput; 5] = [
         PromptInput::Title,
         PromptInput::Instructions,
         PromptInput::AcceptanceCriteria,
+        PromptInput::Deliverable,
         PromptInput::ChangeRequest,
     ];
 
@@ -31,6 +35,7 @@ impl PromptInput {
             PromptInput::Title => "title",
             PromptInput::Instructions => "instructions",
             PromptInput::AcceptanceCriteria => "acceptance_criteria",
+            PromptInput::Deliverable => "deliverable",
             PromptInput::ChangeRequest => "change_request",
         }
     }
@@ -51,6 +56,8 @@ pub fn written(before: Option<&Task>, decision: &Decision) -> Vec<PromptInput> {
             .events
             .iter()
             .any(|e| e.kind == EventKind::TaskChangesRequested),
+        // A task has no deliverable until slice V3, so no decision writes one.
+        (PromptInput::Deliverable, _) => false,
         (PromptInput::AcceptanceCriteria, None) => after.acceptance_criteria.is_some(),
         (_, None) => true,
         (PromptInput::Title, Some(b)) => b.title != after.title,

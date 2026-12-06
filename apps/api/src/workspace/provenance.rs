@@ -30,6 +30,8 @@ fn current_text(task: &Task, input: PromptInput) -> Option<&str> {
         PromptInput::Title => Some(&task.title),
         PromptInput::Instructions => Some(&task.instructions),
         PromptInput::AcceptanceCriteria => task.acceptance_criteria.as_deref(),
+        // No task has a deliverable until slice V3 (issue 977), so none is listed or recorded yet.
+        PromptInput::Deliverable => None,
         PromptInput::ChangeRequest => None,
     }
 }

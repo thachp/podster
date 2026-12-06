@@ -168,9 +168,9 @@ export const APP_ENV_CAPABILITIES = new Set(["list_app_env"]);
 /** Capabilities that exist only while the API answers the managed-services routes too (decision 279, slice 4): reading them. */
 export const APP_SERVICES_CAPABILITIES = new Set(["list_app_services"]);
 /**
- * Capabilities of Design and the Demo site (issue 979, DESIGN-DEMO.md section 9.3). Not built until slice G4: the API
- * doesn't answer their routes yet, so they are never listed or reached, whatever this Worker's configuration says. G4
- * lists them only once the API itself says it answers Design's routes, as `deploy_release` is listed.
+ * Capabilities of Design and the Demo site (issue 979, DESIGN-DEMO.md section 9.3), listed only while the API itself says
+ * it answers Design's routes (`design`, from `/release-routes`'s `"design": true`), as `deploy_release` is listed, never
+ * from a variable of this Worker's. Design doesn't depend on release, so this needs no release answer.
  */
 export const DESIGN_CAPABILITIES = new Set(["get_demo", "publish_demo_revision", "set_task_design_refs"]);
 
@@ -178,7 +178,7 @@ export const DESIGN_CAPABILITIES = new Set(["get_demo", "publish_demo_revision",
  * What the listing is told beside this Worker's own configuration: whether the API answers the release routes now, and
  * whether it answers the app-variable routes (`appEnv`), which it does only while release is on too.
  */
-export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices?: boolean };
+export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices?: boolean; design?: boolean };
 
 /**
  * The capabilities an agent is offered here. A managed-repository tool is listed only when this Worker's own
@@ -186,13 +186,13 @@ export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices
  * routes now (`releases`, from {@link releaseRoutesAnswered}), never from a variable of this Worker's, so the two can't
  * disagree. Listing authorizes nothing: the API decides every call, and answers as if the route doesn't exist while its
  * own switch is off, so a mismatch between the two fails closed. Design's capabilities ({@link DESIGN_CAPABILITIES}) are
- * never listed until slice G4 builds their routes.
+ * listed only while the API says it answers Design's routes (`design`).
  */
-export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false, appServices = false }: ListingOptions = {}): Capability[] {
+export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false, appServices = false, design = false }: ListingOptions = {}): Capability[] {
   const managed = env.MANAGED_REPOSITORIES === "true";
   const listed = CAPABILITIES.filter(
     (c) =>
-      !DESIGN_CAPABILITIES.has(c.name) &&
+      (design || !DESIGN_CAPABILITIES.has(c.name)) &&
       (releases || !RELEASE_CAPABILITIES.has(c.name)) && ((releases && appEnv) || !APP_ENV_CAPABILITIES.has(c.name)) && ((releases && appServices) || !APP_SERVICES_CAPABILITIES.has(c.name)),
   );
   if (managed) return listed;
@@ -213,7 +213,7 @@ export const RELEASE_ROUTES_FAILURE_TTL_MS = 5_000;
 
 type Api = { fetch: (request: Request) => Promise<Response> };
 /** What the API answered: the release routes, the app-variable routes (decision 277) and the managed-services routes (decision 279). */
-type RoutesAnswer = { releases: boolean; appEnv: boolean; appServices: boolean };
+type RoutesAnswer = { releases: boolean; appEnv: boolean; appServices: boolean; design: boolean };
 /** One cached answer per API binding: the read in flight or done, and until when it stands. */
 const routesCache = new WeakMap<object, { answer: Promise<RoutesAnswer>; until: number }>();
 
@@ -222,7 +222,7 @@ const routesCache = new WeakMap<object, { answer: Promise<RoutesAnswer>; until: 
  * exactly `"app_env": true` is yes to the app-variable routes; an answer without it is a clean no to them.
  */
 async function readReleaseRoutes(api: Api): Promise<RoutesAnswer & { clean: boolean }> {
-  const no = { releases: false, appEnv: false, appServices: false, clean: false };
+  const no = { releases: false, appEnv: false, appServices: false, design: false, clean: false };
   try {
     const response = await api.fetch(new Request(`https://api.internal${RELEASE_ROUTES_PATH}`, { method: "GET", signal: AbortSignal.timeout(5000) }));
     if (response.status !== 200) return no;
@@ -233,6 +233,8 @@ async function readReleaseRoutes(api: Api): Promise<RoutesAnswer & { clean: bool
       releases: answered,
       appEnv: answered && (body as { app_env?: unknown }).app_env === true,
       appServices: answered && (body as { app_services?: unknown }).app_services === true,
+      // Design is apart from release (DESIGN-DEMO.md decision 2): only exactly `"design": true` is yes.
+      design: (body as { design?: unknown }).design === true,
       clean: true,
     };
   } catch {
@@ -266,10 +268,10 @@ export async function routeListing(api: Api, clock: () => number = Date.now): Pr
 async function routesAnswered(api: Api, clock: () => number): Promise<RoutesAnswer> {
   const held = routesCache.get(api);
   if (held && clock() < held.until) return held.answer;
-  const entry = { answer: Promise.resolve({ releases: false, appEnv: false, appServices: false }), until: Number.POSITIVE_INFINITY };
-  entry.answer = readReleaseRoutes(api).then(({ releases, appEnv, appServices, clean }) => {
+  const entry = { answer: Promise.resolve({ releases: false, appEnv: false, appServices: false, design: false }), until: Number.POSITIVE_INFINITY };
+  entry.answer = readReleaseRoutes(api).then(({ releases, appEnv, appServices, design, clean }) => {
     entry.until = clock() + (clean ? RELEASE_ROUTES_TTL_MS : RELEASE_ROUTES_FAILURE_TTL_MS);
-    return { releases, appEnv, appServices };
+    return { releases, appEnv, appServices, design };
   });
   routesCache.set(api, entry);
   return entry.answer;

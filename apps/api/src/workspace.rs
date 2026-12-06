@@ -785,8 +785,10 @@ fn handle_task_command_with(
         _ => vec![],
     };
     observed.submission_files = files.len();
+    let mut verified_submission = None;
     if let Command::Verify { submission_no, .. } = &command {
         observed.approved_files = submission_files::approval(sql, &task, *submission_no)?;
+        verified_submission = Some(*submission_no);
     }
     // A linked task's pull request, as Podster just read it, is checked against the room's link here. First the
     // decision is taken once without the read, so a stale or malformed command is answered as that, `version_conflict`
@@ -806,6 +808,10 @@ fn handle_task_command_with(
         decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?;
     specialists::check_record(sql, &task, &ran)?;
     save_task(sql, &decision.task, now)?;
+    // The design task's review approves the served draft its verified submission's commit built (issue 979, decision 6).
+    if let Some(submission_no) = verified_submission {
+        design::on_verify(sql, &decision.task, submission_no, &caller.id, now)?;
+    }
     // What a cancel, a material change after acceptance, or the payee giving the task back does to its payment (issue 846,
     // slice P7): a refund before acceptance, operator review after it, in this transaction.
     payment_refunds::after_task_change(sql, &task, &decision.task, verb, &caller.id, now)?;
@@ -2004,6 +2010,8 @@ fn apply_departure_rules(sql: &SqlStorage, actor: &Caller, principal: &str, now:
     payment_refunds::on_departure(sql, principal, &actor.id, now)?;
     // A named tester who leaves is no longer one (TESTING.md section 9.5).
     testing::on_departure(sql, principal)?;
+    // A Demo grant ends with its holder's place, in this transaction (issue 979; the security review of PR 1024).
+    design::end_grant_for(sql, principal)?;
     let affected = rows(sql, &format!("SELECT *, {} FROM task WHERE status NOT IN ('completed', 'canceled') AND (assignee_id = ? OR reviewer_id = ? OR requester_id = ?)", store::NO_CODE_COLUMN),
         vec![principal.into(), principal.into(), principal.into()])?;
     for row in &affected {
@@ -5297,6 +5305,9 @@ impl Workspace {
                     resolve_caller(&sql, &identity)?;
                     return Err(ApiError::not_allowed());
                 };
+                // A task's design references only while `DESIGN_DEMOS` is on (issue 979; the security review of PR 1035, L3).
+                let design_reads_on =
+                    matches!(rest, [_]) && crate::design_demos::switched_on(&self.env).await;
                 return match rest {
                     // What the agent itself reads, its tasks' cycles included while cycles are on.
                     [] => queries::list_tasks(&sql, &view.caller, &url)
@@ -5312,6 +5323,16 @@ impl Workspace {
                         .and_then(|read| cycles::with_task(&sql, &view.caller, read))
                         // Its testing summary only where the agent sees the task, never through a tester row.
                         .and_then(|read| testing::with_task(&sql, &view.caller, true, read))
+                        .and_then(|mut read| {
+                            if !design_reads_on {
+                                return Ok(read);
+                            }
+                            let refs = design::task_refs(&sql, &view.caller, task)?;
+                            if !refs.is_empty() {
+                                read["design_refs"] = json!(refs);
+                            }
+                            Ok(read)
+                        })
                         .and_then(|read| payments::with_task(&sql, read))
                         .and_then(|read| {
                             work_log::with_task(&sql, &view.caller, read, true, now_ms())
@@ -5390,11 +5411,17 @@ impl Workspace {
             && crate::app_services::switched_on(&self.env).await;
         // Design and the Demo site (issue 979, slice G4a) is there only while `DESIGN_DEMOS` is on. Publishing, making a
         // revision current and retiring one aren't built yet, so they answer as unknown paths whatever the switch says.
+        // A task's design references are in its read only while `DESIGN_DEMOS` is on (the security review of PR 1035, L3).
+        let design_reads_on = method == Method::Get
+            && matches!(tail, ["tasks", _])
+            && crate::design_demos::switched_on(&self.env).await;
         let design_route_on = matches!(
             tail,
             ["design", "settings"]
                 | ["demo"]
                 | ["demo", "access"]
+                | ["demo", "revisions"]
+                | ["demo", "revisions", _, "current" | "retire"]
                 | ["demo", "grants", _]
                 | ["tasks", _, "design-refs"]
         ) && crate::design_demos::switched_on(&self.env).await;
@@ -5526,6 +5553,17 @@ impl Workspace {
                     // Each submission's work log, as `{ state, source }` the caller may see (issue 980).
                     .and_then(|read| work_log::with_task(&sql, &who.caller, read, false, now_ms()))
                     .and_then(|read| testing::with_task(&sql, &who.caller, false, read))
+                    // Its design references (issue 979), only those whose source task the caller can see.
+                    .and_then(|mut read| {
+                        if !design_reads_on {
+                            return Ok(read);
+                        }
+                        let refs = design::task_refs(&sql, &who.caller, id)?;
+                        if !refs.is_empty() {
+                            read["design_refs"] = json!(refs);
+                        }
+                        Ok(read)
+                    })
                     // Whether it's paid and funded (issue 846, slice P5), for anyone who reads it, in a private room.
                     .and_then(|read| payments::with_task(&sql, read)),
                 // A task's payment record (issue 846, slice P5): people only, the whole record for its people.
@@ -7160,6 +7198,58 @@ impl Workspace {
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
                         design::handle_grant(sql, &who.caller, &principal, give, holds, now)
+                    },
+                )
+            }
+            // Publishing a revision (slice G4b-1): the room's rows decide who; an owner's or admin's place is read from their
+            // own record first. It records the request and the job's upload; no GitHub read and no upload happen here.
+            (Method::Post, ["demo", "revisions"]) if design_route_on => {
+                let manages = who.caller.kind == PrincipalKind::Person
+                    && matches!(who.caller.role, Role::Owner | Role::Admin);
+                let reads = if manages {
+                    Some(self.config_reads(&identity.id, false).await?)
+                } else {
+                    None
+                };
+                let caller_id = identity.id.clone();
+                let fresh = design::Fresh::new();
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        let holds = match &reads {
+                            Some(reads) => release_config::caller_holds(sql, reads, &caller_id)?,
+                            None => false,
+                        };
+                        design::handle_publish(sql, &who.caller, &body, &fresh, holds, now)
+                    },
+                )
+            }
+            (Method::Post, ["demo", "revisions", revision, action @ ("current" | "retire")])
+                if design_route_on =>
+            {
+                design::may_manage(&who)?;
+                let reads = self.config_reads(&identity.id, false).await?;
+                let caller_id = identity.id.clone();
+                let revision = (*revision).to_owned();
+                let retire = *action == "retire";
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| design::may_manage(who),
+                    move |sql, who, now| {
+                        let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
+                        if retire {
+                            design::handle_retire(sql, &who.caller, &revision, holds, now)
+                        } else {
+                            design::handle_current(sql, &who.caller, &revision, holds, now)
+                        }
                     },
                 )
             }

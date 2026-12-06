@@ -35,9 +35,9 @@ capabilities:
   update_cycle: { kind: command, operation: updateCycle }
   end_cycle: { kind: command, operation: endCycle }
   set_task_cycle: { kind: command, operation: setTaskCycle }
-  # Design and the Demo site (issue 979, DESIGN-DEMO.md section 9.3; not built until slice G4, behind DESIGN_DEMOS): read the
+  # Design and the Demo site (issue 979, DESIGN-DEMO.md section 9.3; built behind DESIGN_DEMOS since slice G4b-1): read the
   # room's Demo (a host only while it is public), publish a draft of a design task the agent is the accepted assignee of
-  # while it holds a Demo grant, and link approved revisions to a task. The gateway lists none of them until the API says it
+  # while it holds a Demo grant, and link approved revisions to a task. The gateway lists them only while the API says it
   # answers Design's routes. `publish_demo_revision` is never in Runner's list (decision 9; check.mjs holds it).
   get_demo: { kind: query, operation: getDemo }
   publish_demo_revision: { kind: command, operation: publishDemoRevision }

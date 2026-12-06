@@ -100,7 +100,7 @@ function requester(kind: Kind) {
   const external = kind === "says_internal_other_org" ? false : a.external || !a.active;
   return { id: a.id ?? "p_req", org: a.org, external, active: a.active };
 }
-type InputName = "title" | "instructions" | "acceptance_criteria" | "change_request";
+type InputName = "title" | "instructions" | "acceptance_criteria" | "deliverable" | "change_request";
 function input(name: InputName, authors: ReturnType<typeof author>[], external?: boolean, eventId = "ev_1") {
   const folded = authors.some((a) => a.external || !a.active || a.id === null);
   const entry: Record<string, unknown> = { input: name, external: external ?? folded, authors };
@@ -116,11 +116,14 @@ function provenance(opts: { visibility?: "private" | "public"; requester?: Kind;
 }
 const TASK_REF = { id: TASK, workspace_id: ROOM };
 const BUDGET = { spent_today_micro_usd: 0, reserved_micro_usd: 0 };
-/** The prompt a caller would build for this provenance: the inputs it lists, and its change request's event. */
+/** A deliverable's codes, as the prompt carries them while provenance lists the input (issue 977). */
+const DELIVERABLE = ["decision", "document"];
+/** The prompt a caller would build for this provenance: the inputs it lists, its change request's event and its deliverable's codes. */
 function promptOf(p: unknown) {
   try {
     const inputs = (p as { inputs: { input: string; event_id?: string | null }[] }).inputs;
-    return { inputs: inputs.map((i) => i.input), change_request_event_id: inputs.find((i) => i.input === "change_request")?.event_id ?? null };
+    const names = inputs.map((i) => i.input);
+    return { inputs: names, change_request_event_id: inputs.find((i) => i.input === "change_request")?.event_id ?? null, ...(names.includes("deliverable") ? { deliverable_types: [...DELIVERABLE] } : {}) };
   } catch {
     return { inputs: ["title", "instructions"], change_request_event_id: null };
   }
@@ -349,7 +352,9 @@ describe("malformed provenance fails closed", () => {
     ["inputs out of order", { ...good, inputs: [good.inputs[1], good.inputs[0]] }],
     ["a duplicate input", { ...good, inputs: [good.inputs[0], good.inputs[0], good.inputs[1]] }],
     ["an unknown input", { ...good, inputs: [...good.inputs, { input: "thread", external: false, authors: [author("internal")] }] }],
-    ["five inputs", { ...good, inputs: [...good.inputs, input("acceptance_criteria", [author("internal")]), input("change_request", [author("internal")]), input("change_request", [author("internal")])] }],
+    ["six inputs", { ...good, inputs: [...good.inputs, input("acceptance_criteria", [author("internal")]), input("deliverable", [author("internal")]), input("change_request", [author("internal")]), input("change_request", [author("internal")])] }],
+    ["a deliverable after a change request", { ...good, inputs: [...good.inputs, input("change_request", [author("internal")]), input("deliverable", [author("internal")])] }],
+    ["an event ID on a deliverable", { ...good, inputs: [...good.inputs, { ...input("deliverable", [author("internal")]), event_id: "ev" }] }],
     ["an input with no authors", { ...good, inputs: [{ input: "title", external: false, authors: [] }, good.inputs[1]] }],
     ["an unknown visibility", { ...good, room_visibility: "internal" }],
     ["a requester with no id", { ...good, requester: { org: OWNER, external: false, active: true } }],
@@ -403,12 +408,13 @@ describe("every combination the rulings name", () => {
           for (const warning of [false, true])
             for (const visibility of ["private", "public"] as const)
               for (const reqKind of KINDS)
-                for (const position of ["title", "instructions", "acceptance_criteria", "change_request"] as const)
+                for (const position of ["title", "instructions", "acceptance_criteria", "deliverable", "change_request"] as const)
                   for (const kind of KINDS) {
                     const inputs = [
                       input("title", position === "title" ? [author("internal"), author(kind, 1)] : [author("internal")]),
                       input("instructions", position === "instructions" ? [author(kind, 1)] : [author("internal")]),
                       ...(position === "acceptance_criteria" ? [input("acceptance_criteria", [author(kind, 1), author("internal", 2)])] : []),
+                      ...(position === "deliverable" ? [input("deliverable", [author("internal", 2), author(kind, 1)])] : []),
                       ...(position === "change_request" ? [input("change_request", [author(kind, 1)])] : []),
                     ];
                     const prov = provenance({ visibility, requester: reqKind, inputs });
@@ -426,7 +432,7 @@ describe("every combination the rulings name", () => {
                     count++;
                   }
     expect(wrong.slice(0, 5)).toEqual([]);
-    expect(count).toBe(4 * 2 * 2 * 2 * 2 * 2 * KINDS.length * 4 * KINDS.length);
+    expect(count).toBe(4 * 2 * 2 * 2 * 2 * 2 * KINDS.length * 5 * KINDS.length);
     for (const r of ["run:unattended_eligible", "ask:room_ask_first", "ask:author_external", "ask:author_unknown", "ask:author_inactive", "ask:requester_external", "ask:requester_unknown", "ask:requester_inactive", "ask:trust_statement_not_accepted", "ask:public_warning_not_accepted", "refuse:author_out_of_scope", "refuse:requester_out_of_scope", "refuse:room_not_configured", "refuse:authority_stale", "refuse:day_budget_exhausted"])
       expect(seen).toContain(r);
   });
@@ -451,7 +457,7 @@ describe("property: no external, unknown or inactive author or requester ever yi
     let runs = 0;
     for (let i = 0; i < 20_000; i++) {
       const authorsFor = () => Array.from({ length: 1 + Math.floor(rand() * 3) }, (_, n) => author(rand() < 0.7 ? "internal" : pick(KINDS), n));
-      const names: InputName[] = ["title", "instructions", ...(rand() < 0.5 ? ["acceptance_criteria" as const] : []), ...(rand() < 0.5 ? ["change_request" as const] : [])];
+      const names: InputName[] = ["title", "instructions", ...(rand() < 0.5 ? ["acceptance_criteria" as const] : []), ...(rand() < 0.5 ? ["deliverable" as const] : []), ...(rand() < 0.5 ? ["change_request" as const] : [])];
       const inputs = names.map((n) => input(n, authorsFor(), rand() < 0.1 ? false : undefined));
       // Plant at least one untrusted actor somewhere, possibly with the server's own flags flipped to look internal.
       const bad = author(pick(untrusted), 7);
@@ -800,6 +806,64 @@ describe("the deep review of #455, ruled 2026-11-18", () => {
     for (const [what, prov, prompt] of mismatched) expect([what, decide({ provenance: prov, prompt })]).toMatchObject([what, { outcome: "refuse", reason: "prompt_mismatch" }]);
     const ok = decide({ provenance: withRequest });
     expect(ok.facts).toMatchObject({ prompt_inputs: ["title", "instructions", "change_request"], change_request_event_id: "ev_2" });
+  });
+
+  it("issue 977: a deliverable's codes are in the prompt exactly while provenance lists it, and go into the facts as labels only", () => {
+    const base = [input("title", [author("internal")]), input("instructions", [author("internal")])];
+    const withDeliverable = provenance({ inputs: [...base, input("deliverable", [author("internal")])] });
+    const listed = { inputs: ["title", "instructions", "deliverable"], change_request_event_id: null };
+    const mismatched: [string, unknown, unknown][] = [
+      ["a deliverable with no codes", withDeliverable, listed],
+      ["codes with no deliverable listed", provenance(), { inputs: ["title", "instructions"], change_request_event_id: null, deliverable_types: ["decision"] }],
+      ["an empty list", withDeliverable, { ...listed, deliverable_types: [] }],
+      ["an unknown code", withDeliverable, { ...listed, deliverable_types: ["merge"] }],
+      ["codes out of order", withDeliverable, { ...listed, deliverable_types: ["document", "decision"] }],
+      ["a repeated code", withDeliverable, { ...listed, deliverable_types: ["decision", "decision"] }],
+      ["five codes", withDeliverable, { ...listed, deliverable_types: ["pull_request", "mockup", "decision", "document", "task_plan"] }],
+      ["codes as a string", withDeliverable, { ...listed, deliverable_types: "decision" }],
+      ["a deliverable the prompt leaves out", withDeliverable, { inputs: ["title", "instructions"], change_request_event_id: null }],
+    ];
+    for (const [what, prov, prompt] of mismatched) expect([what, decide({ provenance: prov, prompt })]).toMatchObject([what, { outcome: "refuse", reason: "prompt_mismatch" }]);
+    const plain = decide();
+    const ok = decide({ provenance: withDeliverable });
+    expect(ok).toMatchObject({ outcome: "run", reason: "unattended_eligible" });
+    expect(ok.facts).toMatchObject({ prompt_inputs: ["title", "instructions", "deliverable"], deliverable_types: DELIVERABLE, authors: [{ input: "title" }, { input: "instructions" }, { input: "deliverable", authors: [expect.any(String)] }] });
+    // Labels only: everything the run may do is what the same task without one may do.
+    const { deliverable_types: _types, prompt_inputs: _inputs, authors: _authors, ...rest } = ok.facts as NonNullable<Decision["facts"]>;
+    const { prompt_inputs: _plainInputs, authors: _plainAuthors, ...plainRest } = plain.facts as NonNullable<Decision["facts"]>;
+    expect(rest).toEqual(plainRest);
+    expect(plain.facts).not.toHaveProperty("deliverable_types");
+    for (const types of [["pull_request", "code_review"], ["other"], ["test_report"]]) {
+      const d = decide({ provenance: withDeliverable, prompt: { ...listed, deliverable_types: types } });
+      expect(d.facts?.tools).toEqual(plain.facts?.tools);
+      expect(d.facts?.repository).toEqual(plain.facts?.repository);
+      expect(d.facts?.outputs).toEqual(plain.facts?.outputs);
+      expect(d.outcome).toBe(plain.outcome);
+    }
+  });
+
+  it("issue 977: the deliverable's author is weighed as any input's, so an outsider's deliverable asks", () => {
+    const base = [input("title", [author("internal")]), input("instructions", [author("internal")])];
+    const cfg = config([room({ allowed_orgs: [GUEST], trust: true })]);
+    for (const kind of ["guest", "unknown", "inactive"] as const) {
+      const d = decide({ config: cfg, provenance: provenance({ inputs: [...base, input("deliverable", [author("internal", 1), author(kind, 2)])] }) });
+      expect([kind, d.outcome]).toEqual([kind, "ask"]);
+    }
+    const flagged = decide({ config: cfg, provenance: provenance({ inputs: [...base, input("deliverable", [author("internal")], true)] }) });
+    expect(flagged).toMatchObject({ outcome: "ask", reason: "author_external" });
+  });
+
+  it("issue 977: a changed deliverable is different facts, so a consumed decision refuses and a blocked run's same-inputs rule doesn't hold", () => {
+    const base = [input("title", [author("internal")]), input("instructions", [author("internal")])];
+    const prov = provenance({ inputs: [...base, input("deliverable", [author("internal")])] });
+    const listed = { inputs: ["title", "instructions", "deliverable"], change_request_event_id: null };
+    const record = issue(decide({ provenance: prov, prompt: { ...listed, deliverable_types: ["decision"] } }));
+    expect(record.prompt_inputs).toEqual(["title", "instructions", "deliverable"]);
+    expect(record.facts_key).toContain('"deliverable_types":["decision"]');
+    const bound = { ...binding, base_commit: null };
+    expect(consumeRunDecision(record, decide({ provenance: prov, prompt: { ...listed, deliverable_types: ["decision"] } }), bound, NOW + 1).ok).toBe(true);
+    expect(consumeRunDecision(record, decide({ provenance: prov, prompt: { ...listed, deliverable_types: ["decision", "document"] } }), bound, NOW + 1)).toEqual({ ok: false, reason: "facts_changed" });
+    expect(consumeRunDecision(record, decide(), bound, NOW + 1)).toEqual({ ok: false, reason: "facts_changed" });
   });
 
   it("M2: a change request that moves between issue and start refuses the decision (the race)", () => {

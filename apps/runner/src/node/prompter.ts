@@ -37,6 +37,7 @@
  *
  * The words are written to this terminal only, never to a log.
  */
+import { deliverableLabels } from "../core/deliverables.js";
 import { AUTO, isSpecialistId, SPECIALISTS } from "../core/specialists.js";
 
 /** Runner's own labels for what the run would be, never Podster's words: a specialist, or Auto and whom it may delegate to. */
@@ -146,6 +147,8 @@ export function askScreen(view: AskView, width = 80): { screen: string; cut: boo
     ...view.authors.map((a) => `  ${a.input} written by: ${a.authors.join(", ")}`),
     // Runner's own label for the specialist, never Podster's words.
     ...(view.specialist === undefined ? [] : [runsAs(view.specialist, view.delegates)]),
+    // Runner's own labels for the deliverable's codes (issue 977); its words come with the task's, below.
+    ...(view.deliverable_types === undefined || view.deliverable_types.length === 0 ? [] : [`  deliverable: ${deliverableLabels(view.deliverable_types)}; it changes nothing Runner allows`]),
     `  tools: ${view.tools.join(", ") || "none"}; network: ${view.network.join(", ") || "none"}`,
     `  repository: ${view.repository ? `${view.repository.full_name} (GitHub ID ${view.repository.provider_repo_id}), pushed to ${view.repository.branch} with a pull request` : "none"}`,
     `  caps: ${money(view.caps.spend_micro_usd)}, ${Math.round(view.caps.run_time_ms / 60_000)} min, ${view.caps.turns} turns, ${view.caps.output_tokens} output tokens`,

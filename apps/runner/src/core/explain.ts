@@ -36,7 +36,7 @@ const TABLE = new Map<string, Explanation>([
   ...group(["day_budget_exhausted"], "Today's spend cap is used up.", "The task waits for tomorrow, or raise day_caps.spend_micro_usd in policy.json."),
   ...group(["attempts_exhausted"], "This task was tried too many times today.", "It's tried again tomorrow."),
   ...group(["owner_declined"], "You declined the task at the terminal.", "Nothing to do."),
-  ...group(["prompt_unavailable", "provenance_invalid", "prompt_mismatch", "task_invalid"], "The task's inputs couldn't be read exactly as Podster listed them, so no prompt was built.", `Ask the room to check the task; if it happens again, ${SEND}`),
+  ...group(["prompt_unavailable", "provenance_invalid", "prompt_mismatch", "task_invalid"], "The task's inputs couldn't be read exactly as Podster listed them, so no prompt was built.", `Update Runner first: an older Runner can't read an input a newer Podster lists, such as a task's deliverable. Otherwise ask the room to check the task; if it happens again, ${SEND}`),
   ...group(["prompt_too_large", "prompt_invalid"], "The task's words are too large, or not text Runner can hand to the agent.", "Ask the room to shorten the task."),
   ...group(["blocked_same_inputs"], "The agent already answered blocked on these exact inputs, so Runner won't pay for the same answer again.", "Change the task, request changes, post a message on the task, or change the room's policy (such as adding shell), and it runs again."),
   ...group(["run_blocked"], "The agent reported it is blocked and couldn't finish.", "Read its reason on the task's thread. If it needs a shell, add \"shell\" to rooms[].tools in policy.json; if it needs a host on the internet, list that exact host name in rooms[].network."),

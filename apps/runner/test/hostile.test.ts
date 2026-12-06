@@ -535,6 +535,7 @@ async function harness(behaviour: Behaviour = obeys, config: unknown = policyCon
     authorityFresh: () => poller.authorityFresh(),
     endAuthority: () => poller.endAuthority(),
     request: (capability, args) => busy.track(() => poller.request(capability, args)),
+    granted: () => poller.granted(),
   };
   let ids = 0;
   const lifecycleDeps = { poller: lifecyclePoller, runs, config, adapter, prompter, clock, log, policy, newId: () => `id_${++ids}`, checkInMs: CHECK_IN_MS, trust: { version: 1, rooms: [ROOM, ASK_ROOM, REPO_ROOM].map((room_id) => ({ room_id, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, accepted_at: 0 })) }, ...extra };

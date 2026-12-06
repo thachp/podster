@@ -12,6 +12,7 @@ mod app_stores;
 mod content_provider;
 mod content_stop;
 mod custom_hostnames;
+mod design_demos;
 mod downloads;
 mod error;
 mod github;

@@ -15,7 +15,7 @@ import { agentAuthCapabilities, executableFor, RUNNER_CAPABILITIES } from "../sr
 
 const BASE = "https://gateway.test";
 const NAMES = ["list_task_references", "read_task_reference"];
-const e = env as unknown as Env & { API_DB: D1Database; TEST_DIRECTORY_SCHEMA: string; TEST_AUTH_SCHEMA: string; TEST_API_SCHEMA: string };
+const e = env as unknown as Env & { API_DB: D1Database; TEST_DIRECTORY_SCHEMA: string; TEST_AUTH_SCHEMA: string; TEST_API_SCHEMA: string; TEST_WRANGLER: string };
 const statements = (sql: string) => sql.split(";").map((s) => s.trim()).filter(Boolean);
 const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
 let counter = 0;
@@ -158,6 +158,17 @@ describe("the reference reads' listing", () => {
     expect(agentAuthCapabilities({ RUNNER_REFERENCES: "true" }).map((c) => c.name)).toEqual(capabilitiesFor({}).map((c) => c.name));
     // Only exactly "true" switches it on.
     for (const value of [undefined, "", "1", "TRUE", "yes", " true"]) for (const name of NAMES) expect(agentAuthCapabilities({ RUNNER_REFERENCES: value }, {}, NAMES).map((c) => c.name)).not.toContain(name);
+  });
+
+  it("is switched on for staging alone, to exactly \"true\", and is unset at the top level, which these tests run on", () => {
+    // Ruling 86 (issue 1029): on for staging once rollout step 6's security review passed. Production needs its own yes.
+    // This reads the file: a variable set by hand wouldn't show here.
+    const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.vars?.RUNNER_REFERENCES).toBeUndefined();
+    expect(Object.keys(config.env ?? {})).toContain("staging");
+    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.RUNNER_REFERENCES, name).toBe(name === "staging" ? "true" : undefined);
+    expect(e.TEST_WRANGLER.match(/"RUNNER_REFERENCES"\s*:/g)).toHaveLength(1);
+    expect(e.RUNNER_REFERENCES).toBeUndefined();
   });
 });
 

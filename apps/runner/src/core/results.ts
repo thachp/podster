@@ -21,6 +21,7 @@
  *   #465). They're cut once, to `NOTE_WORDS_BYTES` as the note lays them out, never inside a mark, when they're cleaned:
  *   the owner reviews exactly the cut words the note carries.
  */
+import { deliverableLabels, isDeliverableList, type DeliverableType } from "./deliverables.js";
 import { isFullName } from "./policy.js";
 import { pullRequestUrl } from "./repository.js";
 import { MAX_IDEA_DESCRIPTION_BYTES, MAX_IDEA_TITLE_CHARS, type RunIdea, type RunResult } from "./tool-policy.js";
@@ -249,7 +250,7 @@ function agentSection(summary: string, files: string[]): string {
  * The submission's note, as Markdown: Runner's fixed words, and the agent's only when shared, only in a code block and
  * code spans under Runner's headings, so none of theirs can read as Runner's or become anything but text.
  */
-export function composeNote(input: { task_id: string; pull_request: NotePullRequest | null; words: NoteWords; unlinked?: boolean; no_code?: boolean }): string {
+export function composeNote(input: { task_id: string; pull_request: NotePullRequest | null; words: NoteWords; unlinked?: boolean; no_code?: boolean; deliverable?: readonly DeliverableType[] }): string {
   const pr = input.pull_request;
   const words = input.words;
   const linked = pr && isFullName(pr.full_name) && Number.isSafeInteger(pr.number) && pr.number > 0;
@@ -264,6 +265,11 @@ export function composeNote(input: { task_id: string; pull_request: NotePullRequ
         ]
       : [input.no_code ? "- Repository: Podster said this task is marked no code, so Runner ran it without a checkout and pushed nothing." : input.unlinked ? "- Repository: Podster said this task isn't linked to the room's repository, so Runner ran it without a checkout and pushed nothing." : "- Repository: none in this room, so nothing was pushed."]),
     "- Tests: not run by Runner. Anything the agent says about tests is its own claim, not verified.",
+    // Issue 977: which deliverable the task asked for, in Runner's labels for the codes only. Runs have no MCP, so this
+    // note is how the agent hands it in; the reviewer judges whether it does.
+    ...(input.deliverable !== undefined && isDeliverableList(input.deliverable)
+      ? [`- Deliverable asked: ${deliverableLabels(input.deliverable)}. Runner hands in the agent's result as this note only; it proposed, linked or created nothing else in Podster. The reviewer judges the result against the task's deliverable.`]
+      : []),
   ];
   if (words.kind === "shared" && words.redactions > 0) facts.push(`- Secrets: ${words.redactions} thing${words.redactions === 1 ? "" : "s"} that looked like secrets ${words.redactions === 1 ? "is" : "are"} written as ${codeSpan(REDACTED)}.`);
   const head = ["## Result from Podster Runner", "", "Runner wrote this note. Only the section headed as the agent's words is the agent's.", "", ...facts];

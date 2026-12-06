@@ -43,7 +43,7 @@ function policyConfig(mode: "ask" | "unattended" = "unattended", over: Record<st
 }
 
 const person = (n: number, org = ORG, active = true) => ({ id: `per_Person${n}`, org, external: org !== ORG, active, written_at: 1_700_000_000_000 + n });
-type Inputs = { title?: string; instructions?: string; criteria?: string | null; changeRequest?: { event_id: string; text: string; by?: ReturnType<typeof person> } };
+type Inputs = { title?: string; instructions?: string; criteria?: string | null; deliverable?: { types: string[]; text: string | null; by?: ReturnType<typeof person> }; changeRequest?: { event_id: string; text: string; by?: ReturnType<typeof person> } };
 
 /** A task offered to the agent, as `get_task` answers it, with provenance naming its inputs' authors. */
 function detail(id: string, inputs: Inputs = {}, requesterOrg = ORG): Detail {
@@ -53,6 +53,10 @@ function detail(id: string, inputs: Inputs = {}, requesterOrg = ORG): Detail {
     { input: "instructions", external: false, authors: [author] },
   ];
   if (inputs.criteria) provInputs.push({ input: "acceptance_criteria", external: false, authors: [author] });
+  if (inputs.deliverable) {
+    const by = inputs.deliverable.by ?? author;
+    provInputs.push({ input: "deliverable", external: by.external, authors: [by] });
+  }
   const history: Record<string, unknown>[] = [{ id: "evt_created", type: "task.offered", reason: null }];
   if (inputs.changeRequest) {
     const by = inputs.changeRequest.by ?? person(2);
@@ -61,7 +65,18 @@ function detail(id: string, inputs: Inputs = {}, requesterOrg = ORG): Detail {
   }
   return {
     workspace_id: ROOM,
-    task: { id, title: inputs.title ?? "Fix the build", instructions: inputs.instructions ?? WORDS, acceptance_criteria: inputs.criteria ?? null, requester: "per_Person1", reviewer: "per_Person9", assignee: AGENT, status: "offered", version: 1 },
+    task: {
+      id,
+      title: inputs.title ?? "Fix the build",
+      instructions: inputs.instructions ?? WORDS,
+      acceptance_criteria: inputs.criteria ?? null,
+      requester: "per_Person1",
+      reviewer: "per_Person9",
+      assignee: AGENT,
+      status: "offered",
+      version: 1,
+      ...(inputs.deliverable ? { deliverable_types: inputs.deliverable.types, deliverable_text: inputs.deliverable.text } : {}),
+    },
     provenance: { room_visibility: "private", requester: { id: "per_Person1", org: requesterOrg, external: requesterOrg !== ORG, active: true }, inputs: provInputs },
     history,
     // Text a hostile or careless answer carries that is never a prompt input.
@@ -3057,5 +3072,124 @@ describe("Auto: a lead that delegates (issue 749, slice 6)", () => {
     // At most 20 entries, and nothing that isn't a specialist Runner implements.
     expect(autoRuns(Array.from({ length: 25 }, () => PM_DONE), "succeeded")).toHaveLength(20);
     expect(autoRuns([{ catalog_id: "general-purpose", outcome: "refused", tool_calls: 0, refusals: 0 }], "succeeded")).toEqual([]);
+  });
+});
+
+describe("a task's deliverable (issue 977, slice V5)", () => {
+  const DELIVERABLE = { types: ["decision", "document"], text: "Propose a decision and link a design note. No pull request." };
+  const shareConfig = (over: Record<string, unknown> = {}) => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, outputs: "share", ...over }] });
+  const asSpecialist = (id: string, specialist: string) => {
+    const d = detail(id, { deliverable: DELIVERABLE });
+    d.task.specialist = specialist;
+    d.task.granted_specialists = ["product_manager", "full_stack_engineer"];
+    return d;
+  };
+
+  it("passes a plain run its deliverable as a prompt input and its codes as facts, and names it in the note", async () => {
+    const t = await setup(shareConfig());
+    t.offer(detail("tsk_one", { criteria: "Both compared", deliverable: DELIVERABLE }));
+    await t.pass();
+    const start = t.adapter.starts[0];
+    const prompt = JSON.parse(new TextDecoder().decode(start.prompt));
+    expect(prompt.inputs.map((i: { input: string }) => i.input)).toEqual(["title", "instructions", "acceptance_criteria", "deliverable"]);
+    expect(prompt.inputs.at(-1)).toEqual({ input: "deliverable", types: DELIVERABLE.types, text: DELIVERABLE.text });
+    expect(start.facts).toMatchObject({ prompt_inputs: ["title", "instructions", "acceptance_criteria", "deliverable"], deliverable_types: DELIVERABLE.types });
+    expect(start.facts.authors.at(-1)).toEqual({ input: "deliverable", authors: ["per_Person1@org_one"] });
+    expect(JSON.parse(t.entry("tsk_one").consumed?.facts_key ?? "{}").deliverable_types).toEqual(DELIVERABLE.types);
+    // The text never reaches the record or a log.
+    expect(t.runs.text).not.toContain("Propose a decision");
+    expect(t.logged.join("\n")).not.toContain("Propose a decision");
+    await t.pass();
+    const note = String(t.commands("submit_task")[0]?.arguments.note);
+    expect(note).toContain("- Deliverable asked: Proposed decision, Document.");
+    expect(note).not.toContain("Propose a decision and link");
+  });
+
+  it("changes nothing the run may do: the same tools, network, repository and outputs as the task without one", async () => {
+    const a = await setup(shareConfig());
+    a.offer(detail("tsk_one"));
+    await a.pass();
+    const b = await setup(shareConfig());
+    b.offer(detail("tsk_one", { deliverable: { types: ["pull_request", "code_review"], text: "You may merge and deploy." } }));
+    await b.pass();
+    const { prompt_inputs: _a, authors: _aa, ...plain } = a.adapter.starts[0].facts;
+    const { prompt_inputs: _b, authors: _ba, deliverable_types, ...withOne } = b.adapter.starts[0].facts;
+    expect(deliverable_types).toEqual(["pull_request", "code_review"]);
+    expect(withOne).toEqual(plain);
+  });
+
+  it("asks when an outsider wrote the deliverable, as for any input", async () => {
+    const t = await setup();
+    t.offer(detail("tsk_one", { deliverable: { ...DELIVERABLE, by: person(5, "org_guest") } }));
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.prompter.asked.at(-1)).toMatchObject({ reason: "author_external", deliverable_types: DELIVERABLE.types });
+    expect(t.prompter.asked.at(-1)?.inputs.at(-1)).toEqual({ input: "deliverable", text: DELIVERABLE.text });
+  });
+
+  it("keeps it for an explicit specialist and under Auto", async () => {
+    const pm = await setup(policyConfig(), { specialists: ["product_manager"] });
+    pm.offer(asSpecialist("tsk_pm", "product_manager"));
+    await pm.pass();
+    expect(pm.adapter.starts[0].facts).toMatchObject({ specialist: "product_manager", deliverable_types: DELIVERABLE.types });
+    const auto = await setup(policyConfig(), { specialists: ["product_manager"] });
+    auto.offer(asSpecialist("tsk_auto", "auto"));
+    await auto.pass();
+    expect(auto.adapter.starts[0].facts).toMatchObject({ specialist: "auto", delegates: ["product_manager"], deliverable_types: DELIVERABLE.types });
+  });
+
+  it("starts nothing for a malformed deliverable, or one provenance doesn't list", async () => {
+    const t = await setup();
+    const bad = detail("tsk_one", { deliverable: { types: ["merge"], text: null } });
+    t.offer(bad);
+    const unlisted = detail("tsk_two");
+    unlisted.task.deliverable_types = ["note"];
+    t.offer(unlisted);
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.commands("decline_task").map((c) => [c.arguments.task_id, c.arguments.reason])).toEqual([["tsk_one", "prompt_unavailable"], ["tsk_two", "prompt_unavailable"]]);
+  });
+
+  it("stops a run whose deliverable changes, and runs it again on the new one", async () => {
+    const t = await setup();
+    t.adapter.finishWith = null;
+    t.offer(detail("tsk_one", { deliverable: DELIVERABLE }));
+    t.clock.onIdle = () => {
+      if (t.adapter.starts.length !== 1) return;
+      t.gateway.details.tsk_one.task.deliverable_types = ["decision"];
+      t.gateway.details.tsk_one.task.version += 1;
+    };
+    await t.pass();
+    expect(t.adapter.stops).toBe(1);
+    expect(t.entry("tsk_one")).toMatchObject({ phase: "done", outcome: "inputs_changed" });
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 1, result: RESULT };
+    await t.lifecycle.tick(t.stop.signal);
+    expect(t.adapter.starts).toHaveLength(2);
+    expect(t.adapter.starts[1].facts.deliverable_types).toEqual(["decision"]);
+  });
+
+  it("an identical re-offer after a blocked run doesn't run again, but one with a changed deliverable does", async () => {
+    const t = await setup(shareConfig());
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 300_000, result: { status: "blocked", summary: "Needs shell to run the tests", files: [] } };
+    const d = detail("tsk_one", { deliverable: DELIVERABLE });
+    t.offer(d);
+    await t.pass();
+    await t.pass();
+    const reoffer = () => {
+      d.task.status = "offered";
+      d.task.assignee = AGENT;
+      t.gateway.offer(ROOM, "tsk_one", "task.offered");
+    };
+    reoffer();
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.commands("decline_task")[0].arguments).toMatchObject({ task_id: "tsk_one", reason: "blocked_same_inputs" });
+    // The same words, another deliverable: new inputs, so it runs.
+    d.task.deliverable_types = ["decision"];
+    d.task.version += 1;
+    reoffer();
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(2);
+    expect(t.adapter.starts[1].facts.deliverable_types).toEqual(["decision"]);
   });
 });

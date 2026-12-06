@@ -213,6 +213,14 @@ The exact wording is the demo's; the specs still rule authority and data.
 - **Paid tasks.** A changed deliverable on an accepted paid task sends the task back to `offered`, which PAID-TASKS rule 8 already sends to operator review.
 - **Not in V3:** the A2A offer's Deliverable section (section 10) is left for a later slice; an A2A agent reads the deliverable with `get_task` meanwhile.
 
+**Built in V5** (Runner, on the server of V3):
+
+- **The input.** `deliverable` sits after `acceptance_criteria` in `prompt.ts` and the policy's `INPUTS`. Its entry in the prompt's bytes is `{ input, types, text }`, the text empty when the task has codes and none, so the prompt's hash binds both, as the server's provenance hash does. Its authors are weighed by the run policy as any input's.
+- **The facts.** The policy takes the codes beside the prompt's input names and puts them in the facts as `deliverable_types` only while the input is listed, so a task without one has exactly the facts it had before; a consumed decision, a check-in and the blocked same-inputs rule compare them. The policy, which imports nothing, keeps its own copy of the fixed list, and a Runner test holds it equal to `crates/core`'s.
+- **Fails closed.** An unknown code, a list out of order or repeated, more than 4, text with no codes, or codes provenance doesn't list (and the reverse) builds no prompt: nothing starts, and the task is declined or released with `prompt_unavailable`, whose explanation now says to update Runner first.
+- **The frame and the note.** Runner's fixed sentence per code follows the repository lines in a plain run's frame, an explicit specialist's, an Auto lead's and each delegation's (`delegateFacts` keeps the codes), for both the Claude and the OpenAI adapter, which take the frame as is. The submission's note says "Deliverable asked:" with Runner's labels. The ask screen names the labels too. The text never reaches the frame, the note, the record or a log.
+- **Not in V5:** the Runner pre-release itself (the version bump and publish are separate).
+
 **Built in V6** (the web, following the V0 demo screens):
 
 - **New task:** a Deliverable step between the instructions and the acceptance criteria: Start from a role, the nine type chips (four at most) and the words; the No code tick moved into it, with the mismatch hint below in a room with a linked repository. Start from a role is preselected, as the demo does, from the chosen agent's first specialist it offers and the room allows that has a suggestion (the specialists read), and is empty with nobody chosen or once the person has changed the deliverable; role suggestions are a web-local copy of the demo's table until they move into `roles.yaml` (a follow-up). Not specified sends neither field.

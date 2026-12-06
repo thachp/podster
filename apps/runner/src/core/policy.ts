@@ -146,8 +146,23 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const TLD = /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const INPUTS = ["title", "instructions", "acceptance_criteria", "change_request"] as const;
+const INPUTS = ["title", "instructions", "acceptance_criteria", "deliverable", "change_request"] as const;
 type InputName = (typeof INPUTS)[number];
+
+/**
+ * A deliverable's codes (issue 977, DELIVERABLES.md section 3): `crates/core`'s fixed list, in its order. Labels only: the
+ * policy puts them in the run's facts and decides nothing by them.
+ */
+export const DELIVERABLE_TYPES = ["pull_request", "mockup", "decision", "document", "task_plan", "code_review", "test_report", "note", "other"] as const;
+export type DeliverableType = (typeof DELIVERABLE_TYPES)[number];
+/** Labels a deliverable carries, at most. */
+export const MAX_DELIVERABLE_TYPES = 4;
+const isDeliverableCode = (v: unknown): v is DeliverableType => typeof v === "string" && (DELIVERABLE_TYPES as readonly string[]).includes(v);
+/** A specified deliverable's codes: 1 to 4 distinct known codes, in the fixed list's order. */
+export function isDeliverableList(v: unknown): v is DeliverableType[] {
+  if (!Array.isArray(v) || v.length < 1 || v.length > MAX_DELIVERABLE_TYPES || !v.every(isDeliverableCode)) return false;
+  return v.every((c, i) => i === 0 || DELIVERABLE_TYPES.indexOf(c) > DELIVERABLE_TYPES.indexOf(v[i - 1]));
+}
 
 export type Caps = { spend_micro_usd: number; run_time_ms: number; turns: number; output_tokens: number; max_tokens: number };
 /** The repository the owner allowed for one room (L4 on #455's review): GitHub's full name and its numeric ID. */
@@ -252,6 +267,12 @@ export type RunFacts = {
    * idea and Runner may file it. Absent for every other room, so their facts are unchanged.
    */
   ideas?: true;
+  /**
+   * Issue 977: the task's deliverable codes, present only while provenance lists the `deliverable` input, so a task
+   * without one has exactly the facts it had before. Labels only: they change no tool, network, repository, cap or mode
+   * here, and Runner adds its own fixed sentence for each to the run's frame.
+   */
+  deliverable_types?: DeliverableType[];
 };
 
 export type Decision =
@@ -264,7 +285,10 @@ export type EvaluateInput = {
   config: unknown;
   /** `get_task`'s `provenance`. */
   provenance: unknown;
-  /** The inputs the prompt will be built from: `{ inputs: [...names], change_request_event_id }`. */
+  /**
+   * The inputs the prompt will be built from: `{ inputs: [...names], change_request_event_id }`, and `deliverable_types`
+   * exactly while `inputs` names `deliverable`.
+   */
   prompt: unknown;
   /** The task, by its IDs. Anything else on it, its text included, is ignored. */
   task: unknown;
@@ -632,16 +656,24 @@ function parseProvenance(v: unknown): Provenance | null {
   return { room_visibility: visibility, requester: { id, org, external, active }, inputs };
 }
 
-/** The prompt's inputs must be exactly provenance's, and its change request exactly the event provenance names. */
-function promptMatches(v: unknown, prov: Provenance): { inputs: InputName[]; event: string | null } | null {
-  if (!isObj(v) || !keysAre(v, ["inputs", "change_request_event_id"])) return null;
+/**
+ * The prompt's inputs must be exactly provenance's, its change request exactly the event provenance names, and its
+ * deliverable codes present, and a valid list, exactly while it names the `deliverable` input.
+ */
+function promptMatches(v: unknown, prov: Provenance): { inputs: InputName[]; event: string | null; deliverable: DeliverableType[] | null } | null {
+  if (!isObj(v) || !keysAre(v, ["inputs", "change_request_event_id"], ["deliverable_types"])) return null;
   const names = v.inputs;
   const event = v.change_request_event_id;
   if (!isInputList(names) || names.length !== prov.inputs.length || !names.every((n, i) => n === prov.inputs[i].input)) return null;
+  let deliverable: DeliverableType[] | null = null;
+  if (names.includes("deliverable")) {
+    if (!isDeliverableList(v.deliverable_types)) return null;
+    deliverable = [...v.deliverable_types];
+  } else if (Object.hasOwn(v, "deliverable_types")) return null;
   const request = prov.inputs.find((i) => i.input === "change_request");
-  if (request === undefined) return event === null ? { inputs: [...names], event: null } : null;
+  if (request === undefined) return event === null ? { inputs: [...names], event: null, deliverable } : null;
   if (!isId(event) || request.event_id !== event) return null;
-  return { inputs: [...names], event };
+  return { inputs: [...names], event, deliverable };
 }
 
 /** How Runner reads one actor against the owner's organization. The first that applies, in this order. */
@@ -723,6 +755,7 @@ function decide(input: EvaluateInput): Decision {
     authors: prov.inputs.map((i) => ({ input: i.input, authors: i.authors.map(label) })),
     repository: room.repository === null ? null : { ...room.repository, branch: `podster/${ids.task_id}` },
     ...(room.ideas ? { ideas: true as const } : {}),
+    ...(prompt.deliverable === null ? {} : { deliverable_types: prompt.deliverable }),
   };
   // The reservation left out of the day's count, so consume can hold it to the decision's own (L5, bound 2026-11-18).
   const excluded = { excluded_reservation_micro_usd: ownReservation };

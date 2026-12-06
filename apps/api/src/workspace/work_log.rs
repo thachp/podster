@@ -244,24 +244,23 @@ pub(super) fn handle_move(
     if !reads_log(caller, &facts) {
         return Err(not_found());
     }
+    // Who controls the agent now: the person on its latest command's credential here (step 104), if any.
+    let current = rows(
+        sql,
+        "SELECT person_id FROM agent_controller WHERE agent_id = ?",
+        vec![attached_by.into()],
+    )?;
+    let current = current.first().and_then(|r| r["person_id"].as_str());
     let allowed = match mv {
         WorkLogMove::Edit | WorkLogMove::Share | WorkLogMove::Omit => {
-            may_review(caller, controller)
+            may_review(caller, controller, current)
         }
         WorkLogMove::Withdraw => {
-            // Control moved: the agent's latest command here came with another person's credential, or none is recorded.
-            let now_controls = rows(
-                sql,
-                "SELECT person_id FROM agent_controller WHERE agent_id = ?",
-                vec![attached_by.into()],
-            )?;
-            let moved =
-                now_controls.first().and_then(|r| r["person_id"].as_str()) != Some(controller);
             let org = row["submitted_org"].as_str().unwrap_or_default();
             may_withdraw(
                 caller,
                 controller,
-                moved,
+                current,
                 asker.admin_orgs.iter().any(|o| o == org),
             )
         }

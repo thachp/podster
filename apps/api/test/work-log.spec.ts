@@ -415,3 +415,79 @@ describe("a person's notification store takes the work-log kind", () => {
     });
   }
 });
+
+describe("the security review of PR 1025", () => {
+  const setController = (r: Room, person: string | null) =>
+    inRoom(r.id, (sql) => {
+      sql.exec("DELETE FROM agent_controller WHERE agent_id = ?", AGENT.id);
+      if (person !== null) sql.exec("INSERT INTO agent_controller (agent_id, person_id, since, recorded_at) VALUES (?, ?, 1, 1)", AGENT.id, person);
+    });
+  const policyVersion = async (r: Room) => (await api(r.owner, "GET", `/v1/workspaces/${r.id}`)).body.policy_version as number;
+  const shareOne = async (r: Room) => {
+    expect((await attach(r)).status).toBe(200);
+    expect((await move(r, r.controller, "share", 1)).status).toBe(200);
+  };
+
+  it("withdraws and removes a shared log in an archived room (decision 93), and moves nothing else there", async () => {
+    const r = await room();
+    await shareOne(r);
+    expect((await api(r.owner, "POST", `/v1/workspaces/${r.id}/archive`, { policy_version: await policyVersion(r) })).status).toBe(200);
+    const removed = await move(r, r.owner, "remove", 2);
+    expect(removed.status, removed.text).toBe(200);
+    expect((await read(r, r.member)).body).toMatchObject({ state: "removed", reported: null });
+
+    const s = await room();
+    await shareOne(s);
+    expect((await api(s.owner, "POST", `/v1/workspaces/${s.id}/archive`, { policy_version: await policyVersion(s) })).status).toBe(200);
+    const withdrawn = await move(s, s.controller, "withdraw", 2);
+    expect(withdrawn.status, withdrawn.text).toBe(200);
+    expect((await read(s, s.owner)).body).toMatchObject({ state: "withdrawn", reported: null });
+
+    // Sharing, leaving out and editing still stop in an archived room.
+    const t = await room();
+    expect((await attach(t)).status).toBe(200);
+    expect((await api(t.owner, "POST", `/v1/workspaces/${t.id}/archive`, { policy_version: await policyVersion(t) })).status).toBe(200);
+    for (const verb of ["share", "omit"]) expect(refused(await move(t, t.controller, verb, 1)), verb).toEqual([409, "workspace_archived"]);
+    expect(refused(await edit(t, t.controller, { ...LOG, version: 1 }))).toEqual([409, "workspace_archived"]);
+  });
+
+  it("lets the agent's organization admin withdraw only when the record names another person as its controller", async () => {
+    const r = await room();
+    // The org admin is in the room, as a person member.
+    await inRoom(r.id, (sql) => {
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'member', ?, 1)", ORG_ADMIN.id, ORG_ADMIN.org, r.owner.id);
+      sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, 'all_create', 'all', 'all', 'when_named', ?, 1)", ORG_ADMIN.id, r.owner.id);
+    });
+    await shareOne(r);
+    // The record still names the controller, or is gone: no move, so the admin can't. (A record naming nobody can't be
+    // stored, the table's check refuses it; policy's own test holds that it isn't a move either.)
+    expect(refused(await move(r, ORG_ADMIN, "withdraw", 2))).toEqual([403, "not_allowed"]);
+    await setController(r, null);
+    expect(refused(await move(r, ORG_ADMIN, "withdraw", 2))).toEqual([403, "not_allowed"]);
+    // The agent leaving the room isn't a move either.
+    await setController(r, CONTROLLER_ID);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE member SET revoked_at = 1, revocation_reason = 'removed' WHERE principal_id = ?", AGENT.id));
+    expect(refused(await move(r, ORG_ADMIN, "withdraw", 2))).toEqual([403, "not_allowed"]);
+    // Another person now controls the agent: its organization's admin may take the log back.
+    await setController(r, "per_wlog_NextController");
+    const withdrawn = await move(r, ORG_ADMIN, "withdraw", 2);
+    expect(withdrawn.status, withdrawn.text).toBe(200);
+    expect((await stored(r))[0]).toMatchObject({ state: "withdrawn", reported_json: null, ended_by: ORG_ADMIN.id });
+  });
+
+  it("lets the controller share, leave out or edit only while the record still names them, and always withdraw", async () => {
+    for (const current of ["per_wlog_NextController", null]) {
+      const r = await room();
+      expect((await attach(r)).status).toBe(200);
+      await setController(r, current);
+      for (const verb of ["share", "omit"]) expect(refused(await move(r, r.controller, verb, 1)), `${verb} ${current}`).toEqual([403, "not_allowed"]);
+      expect(refused(await edit(r, r.controller, { ...LOG, version: 1 })), `edit ${current}`).toEqual([403, "not_allowed"]);
+      expect((await stored(r))[0]).toMatchObject({ state: "draft", version: 1 });
+    }
+    const s = await room();
+    await shareOne(s);
+    await setController(s, "per_wlog_NextController");
+    const withdrawn = await move(s, s.controller, "withdraw", 2);
+    expect(withdrawn.status, withdrawn.text).toBe(200);
+  });
+});

@@ -5396,6 +5396,8 @@ impl Workspace {
             (Method::Post, ["unarchive"])
                 // Decision 93: archiving doesn't shield harmful content from a takedown.
                 | (Method::Post, ["files", _, "remove"])
+                // Nor a shared work log's withdrawal or removal (issue 980): both only take content back.
+                | (Method::Post, ["tasks", _, "submissions", _, "work-log", "withdraw" | "remove"])
                 // An archived public room stays readable (decision 152), so it can still be made private. Publishing one is
                 // refused by `podster_policy::public::decide_publish`.
                 | (Method::Put, ["visibility"])

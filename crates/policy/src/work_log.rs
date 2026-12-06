@@ -7,12 +7,14 @@
 //! | Read a draft ([`reads_log`]) | That agent, and its controller: the person linked when it attached the log. Never a reviewer, requester, the room's owner or admins, or an organization admin's oversight |
 //! | Read a shared log, or that one was withdrawn or removed ([`reads_log`]) | Whoever reads the submission it belongs to, and its controller |
 //! | Read an omitted log | Only the agent and its controller, as for a draft: nobody else learns a draft existed |
-//! | Edit, share or omit a draft ([`may_review`]) | Its controller, as a person in the room |
-//! | Withdraw a shared log ([`may_withdraw`]) | Its controller; or, once control of the agent moved to someone else, an admin of the agent's organization, as a person |
+//! | Edit, share or omit a draft ([`may_review`]) | Its controller, as a person in the room, while the room's record of the agent's controller still names them |
+//! | Withdraw a shared log ([`may_withdraw`]) | Its controller, as a person in the room, even after control moved; or, once that record names another person, an admin of the agent's organization, as a person in the room |
 //! | Remove a shared log ([`may_remove`]) | The room's owner or a human admin, as a person |
 //!
-//! A log's events ([`sees_event`]) are ID-only. `drafted` and `omitted` are the agent's and its controller's alone, as the
-//! draft is; `shared`, `withdrawn` and `removed` go to whoever reads the submission's work, and to the controller.
+//! A log's events ([`sees_event`]) are ID-only. `drafted` is seen by its actor, the agent that attached the draft, and its
+//! subject, the controller; `omitted` only by its actor, the controller, who left the draft out. Neither is sent to anyone
+//! but the controller. `shared`, `withdrawn` and `removed` go to whoever reads the submission's work, and to the
+//! controller.
 //!
 //! Everyone else is answered as if there were no log (`work_log_not_found`), so a refusal says nothing about whether one
 //! exists. No room visibility, setting or route makes a log public.
@@ -71,24 +73,35 @@ pub fn sees_event(
     }
 }
 
-/// Whether the caller may edit, share or omit a draft whose controller is `controller`: that person alone, as a person.
-pub fn may_review(caller: &Caller, controller: &str) -> bool {
+/// Whether the caller may edit, share or omit a draft whose recorded controller is `controller`: that person alone, as a
+/// person in the room, and only while the room's record of who controls the agent (`current`) still names them. Someone
+/// who no longer controls the agent can't release its words.
+pub fn may_review(caller: &Caller, controller: &str, current: Option<&str>) -> bool {
     caller.kind == PrincipalKind::Person
         && caller.role != Role::None
         && caller.id.as_str() == controller
+        && current == Some(controller)
 }
 
-/// Whether the caller may withdraw a shared log: its controller; or, once someone else controls the agent
-/// (`control_moved`), an admin of the agent's organization (`admins_agent_org`), as a person.
+/// Whether control of the agent moved away from `controller`: the room's record of its controller names another person.
+/// No record, or one that names nobody, isn't a move.
+pub fn control_moved(controller: &str, current: Option<&str>) -> bool {
+    current.is_some_and(|person| !person.is_empty() && person != controller)
+}
+
+/// Whether the caller may withdraw a shared log: its recorded controller, as a person in the room, whoever controls the
+/// agent now (taking content back is the safe direction); or, once [`control_moved`], an admin of the agent's
+/// organization (`admins_agent_org`), as a person in the room.
 pub fn may_withdraw(
     caller: &Caller,
     controller: &str,
-    control_moved: bool,
+    current: Option<&str>,
     admins_agent_org: bool,
 ) -> bool {
     caller.kind == PrincipalKind::Person
         && caller.role != Role::None
-        && (caller.id.as_str() == controller || (control_moved && admins_agent_org))
+        && (caller.id.as_str() == controller
+            || (control_moved(controller, current) && admins_agent_org))
 }
 
 /// Whether the caller may remove a shared log: the room's owner or a human admin.

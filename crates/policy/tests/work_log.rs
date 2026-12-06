@@ -185,62 +185,119 @@ fn submitted() -> podster_core::Task {
 }
 
 #[test]
-fn only_the_controller_reviews_a_draft_as_a_person_in_the_room() {
+fn only_the_controller_reviews_a_draft_while_it_still_controls_the_agent() {
+    let now = Some(CONTROLLER);
     assert!(may_review(
         &who(CONTROLLER, Person, Role::Member),
-        CONTROLLER
+        CONTROLLER,
+        now
     ));
     assert!(may_review(
         &who(CONTROLLER, Person, Role::Guest),
-        CONTROLLER
+        CONTROLLER,
+        now
+    ));
+    // The room's record of the agent's controller must still name them: not another person, not nobody.
+    assert!(!may_review(
+        &who(CONTROLLER, Person, Role::Member),
+        CONTROLLER,
+        Some("per_Next")
+    ));
+    assert!(!may_review(
+        &who(CONTROLLER, Person, Role::Member),
+        CONTROLLER,
+        None
     ));
     assert!(
-        !may_review(&who(CONTROLLER, Person, Role::None), CONTROLLER),
+        !may_review(&who(CONTROLLER, Person, Role::None), CONTROLLER, now),
         "no longer in the room"
     );
     assert!(
-        !may_review(&who(CONTROLLER, Agent, Role::Member), CONTROLLER),
+        !may_review(&who(CONTROLLER, Agent, Role::Member), CONTROLLER, now),
         "an agent under the person's ID"
     );
     assert!(
-        !may_review(&who(AGENT, Agent, Role::Member), CONTROLLER),
+        !may_review(&who(AGENT, Agent, Role::Member), CONTROLLER, now),
         "the agent itself, while share-without-review isn't built"
     );
     assert!(
-        !may_review(&who("per_Owner", Person, Role::Owner), CONTROLLER),
+        !may_review(&who("per_Owner", Person, Role::Owner), CONTROLLER, now),
         "the room's owner"
     );
 }
 
 #[test]
-fn the_controller_withdraws_and_its_org_admins_only_once_control_moved() {
-    let admin = who("per_OrgAdmin", Person, Role::Member);
-    assert!(may_withdraw(
-        &who(CONTROLLER, Person, Role::Member),
-        CONTROLLER,
-        false,
-        false
-    ));
+fn control_moves_only_when_the_record_names_another_person() {
+    assert!(control_moved(CONTROLLER, Some("per_Next")));
+    assert!(!control_moved(CONTROLLER, Some(CONTROLLER)));
+    assert!(!control_moved(CONTROLLER, None), "no record");
     assert!(
-        !may_withdraw(&admin, CONTROLLER, false, true),
+        !control_moved(CONTROLLER, Some("")),
+        "a record naming nobody"
+    );
+}
+
+#[test]
+fn the_controller_always_withdraws_and_its_org_admins_only_once_control_moved() {
+    let admin = who("per_OrgAdmin", Person, Role::Member);
+    // The recorded controller may take content back whoever controls the agent now.
+    for current in [Some(CONTROLLER), Some("per_Next"), None] {
+        assert!(
+            may_withdraw(
+                &who(CONTROLLER, Person, Role::Member),
+                CONTROLLER,
+                current,
+                false
+            ),
+            "{current:?}"
+        );
+    }
+    assert!(
+        !may_withdraw(
+            &who(CONTROLLER, Person, Role::None),
+            CONTROLLER,
+            Some(CONTROLLER),
+            false
+        ),
+        "not in the room"
+    );
+    assert!(
+        !may_withdraw(&admin, CONTROLLER, Some(CONTROLLER), true),
         "control hasn't moved"
     );
-    assert!(may_withdraw(&admin, CONTROLLER, true, true));
     assert!(
-        !may_withdraw(&admin, CONTROLLER, true, false),
+        !may_withdraw(&admin, CONTROLLER, None, true),
+        "no record isn't a move"
+    );
+    assert!(
+        !may_withdraw(&admin, CONTROLLER, Some(""), true),
+        "a record naming nobody isn't a move"
+    );
+    assert!(may_withdraw(&admin, CONTROLLER, Some("per_Next"), true));
+    assert!(
+        !may_withdraw(&admin, CONTROLLER, Some("per_Next"), false),
         "not an admin of the agent's organization"
+    );
+    assert!(
+        !may_withdraw(
+            &who("per_OrgAdmin", Person, Role::None),
+            CONTROLLER,
+            Some("per_Next"),
+            true
+        ),
+        "not in the room"
     );
     assert!(!may_withdraw(
         &who(AGENT, Agent, Role::Member),
         CONTROLLER,
-        true,
+        Some("per_Next"),
         true
     ));
     assert!(
         !may_withdraw(
             &who("per_Owner", Person, Role::Owner),
             CONTROLLER,
-            false,
+            Some(CONTROLLER),
             false
         ),
         "the owner removes, it doesn't withdraw"

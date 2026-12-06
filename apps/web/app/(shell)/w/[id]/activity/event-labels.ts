@@ -108,7 +108,8 @@ export const EVENT_LABELS = {
   "task.declined": "declined a task",
   "task.released": "released a task",
   "task.submitted": "submitted a task",
-  // A submission's Agent work log (issue 980). A draft's events show only to its agent and the person who controls it.
+  // A submission's Agent work log (issue 980). A drafted log's event shows only to its agent and the person who controls
+  // it; a left-out one's only to its actor, that person.
   "submission.work_log_drafted": "sent a work log for its person to review",
   "submission.work_log_shared": "shared a work log on a submission",
   "submission.work_log_omitted": "left a work log out",

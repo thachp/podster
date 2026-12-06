@@ -2120,6 +2120,41 @@ describe("an idea for the room's Ideas inbox (issue 952, ruling 84)", () => {
     expect(explain("pair_again_for_ideas").known).toBe(true);
   });
 
+  it("review of PR 1030: an idea too long to review is dropped and logged, and the words are still offered and shared", async () => {
+    const t = await setup(config({ outputs: "hold" }));
+    const long = Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n");
+    withIdea(t, { title: "Long", description: long });
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    t.prompter.reviewAnswers = ["approve"];
+    await t.pass();
+    expect(t.prompter.reviewed).toHaveLength(1);
+    expect(t.prompter.reviewed[0]).not.toHaveProperty("idea");
+    expect(t.prompter.reviewed[0].summary).toBe(RESULT.summary);
+    expect(String(t.commands("submit_task")[0]?.arguments.note)).toContain(RESULT.summary);
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { sharing: "approved" } });
+    expect(t.commands("submit_idea")).toHaveLength(0);
+    expect(ideaLogs(t)).toEqual([{ at: "lifecycle.idea", outcome: "not_filed", agent: AGENT, workspace: ROOM, task: "tsk_one", code: "idea_too_long" }]);
+  });
+
+  it("review of PR 1030: anything thrown while filing, after the submission is recorded, is logged as unknown and never reaches the tick", async () => {
+    const t = await setup(config());
+    withIdea(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    const request = t.poller.request.bind(t.poller);
+    t.poller.request = async (capability, args) => {
+      if (capability === "submit_idea") throw new Error("boom: Cache the toolchain downloads");
+      return request(capability, args);
+    };
+    await expect(t.pass()).resolves.not.toThrow();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { state: "submitted" } });
+    expect(ideaLogs(t)).toEqual([{ at: "lifecycle.idea", outcome: "unknown", agent: AGENT, workspace: ROOM, task: "tsk_one" }]);
+    expect(t.logged.join("\n")).not.toContain("boom");
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+  });
+
   it("files nothing for a blocked run", async () => {
     const t = await setup(config());
     t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { status: "blocked", summary: "Needs a shell.", files: [], idea: IDEA } };

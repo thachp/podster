@@ -86,7 +86,7 @@ import { consumeRunDecision, evaluate, factsKey, ideasOf, issueRunDecision, outp
 import { pullRequestUrl, RepoPathError } from "./repository.js";
 import { readTaskDetail, sha256Hex, type TaskDetail } from "./prompt.js";
 import { readRoomFacts } from "./setup.js";
-import { cleanIdea, cleanResult, composeBlockedNote, composeNote, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
+import { cleanIdea, cleanResult, ideaFitsReview, composeBlockedNote, composeNote, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
 import { parseRunResult, type RunIdea, type RunResult } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
@@ -391,7 +391,10 @@ export class Lifecycle {
   private readonly scratch = new Map<string, { run_ref: string; counts: ScratchCounts }>();
   /** Each repository run's task title, as its inputs had it, by task, for its pull request: in memory only, never stored or logged. */
   private readonly titles = new Map<string, { run_ref: string; title: string }>();
-  /** Issue 952: the runs whose idea the owner was shown on a held review, so a yes covers it. Memory only, as the words. */
+  /**
+   * Issue 952: the runs whose idea the owner was shown on a held review, so a yes covers it, by run; `dropped:` and the run
+   * for one too long to review, which is never sent. Memory only, as the words.
+   */
   private readonly ideasShown = new Map<string, string>();
   /** The agent's own organization, checked at open: a policy reread later must still name it. */
   private ownerOrg = "";
@@ -1599,8 +1602,13 @@ export class Lifecycle {
       await this.tellHeld(entry);
       const review = this.deps.prompter.review;
       // Issue 952: the idea Runner would file, shown with the words, so the owner's one answer covers both.
-      const proposed = result?.idea && (await this.ideasAllowed(entry.workspace_id, consumed)) ? cleanIdea(result.idea) : null;
-      if (proposed?.ok) this.ideasShown.set(key, entry.run_ref as string);
+      let proposed = result?.idea && (await this.ideasAllowed(entry.workspace_id, consumed)) ? cleanIdea(result.idea) : null;
+      // One too long to review whole is dropped, never shown or sent, and the words are offered as they'd be without it.
+      if (proposed?.ok && !ideaFitsReview(proposed.idea)) {
+        if (this.ideasShown.get(key) !== `dropped:${entry.run_ref}`) this.log("lifecycle.idea", "not_filed", entry, { code: "idea_too_long" });
+        proposed = null;
+        this.ideasShown.set(key, `dropped:${entry.run_ref}`);
+      } else if (proposed?.ok) this.ideasShown.set(key, entry.run_ref as string);
       else this.ideasShown.delete(key);
       const answer = review ? await review.call(this.deps.prompter, { workspace_id: entry.workspace_id, task_id: entry.task_id, pull_request: pr, summary: cleaned.summary, files: cleaned.files, redactions: cleaned.redactions, ...(proposed?.ok ? { idea: proposed.idea } : {}) }, signal) : "later";
       if (signal.aborted) return;
@@ -1809,11 +1817,19 @@ export class Lifecycle {
     const kept = this.results.get(key);
     const idea = kept && kept.run_ref === entry.run_ref ? (kept.result.idea ?? null) : null;
     const shown = !!entry.run_ref && this.ideasShown.get(key) === entry.run_ref;
+    // Dropped at the review as too long to show: already logged, and never sent.
+    const dropped = !!entry.run_ref && this.ideasShown.get(key) === `dropped:${entry.run_ref}`;
     this.forgetWords(key);
     const current = this.current(entry);
     await this.put({ ...current, outcome: "submitted", retry_at: null, submission: { ...(current.submission as Submission), state: "submitted" } });
     this.log("lifecycle.submit", "submitted", entry);
-    if (idea) await this.fileIdea(current, idea, shown, signal);
+    if (!idea || dropped) return;
+    // After the submission is recorded nothing about the idea may reach the tick: anything thrown is logged by IDs only.
+    try {
+      await this.fileIdea(current, idea, shown, signal);
+    } catch {
+      this.log("lifecycle.idea", "unknown", current);
+    }
   }
 
   /**
@@ -1842,6 +1858,7 @@ export class Lifecycle {
         this.log("lifecycle.idea", "filed", entry);
         return;
       } catch (error) {
+        // Not Podster's answer (a revocation the poller met, or something unexpected): logged as unknown by the caller.
         if (!(error instanceof GatewayError)) throw error;
         if (meaningOf(error) !== "transient") {
           // Podster decides: Ideas or agent ideas off, this agent's role, its month's allowance, the room's caps.

@@ -142,6 +142,14 @@ function cleanWords(raw: string): { text: string; count: number } | null {
   return { text: markHidden(redacted.text), count: redacted.count };
 }
 
+/**
+ * The most lines an idea's description may have for the owner's review to show it whole (issue 952, review of PR 1030):
+ * an idea is its own block on the review screen, apart from the words, so one past this isn't shown or sent, and never
+ * keeps the words from being shared. **Proposed** figure.
+ */
+export const MAX_IDEA_REVIEW_LINES = 100;
+export const ideaFitsReview = (idea: RunIdea): boolean => idea.description.split("\n").length <= MAX_IDEA_REVIEW_LINES;
+
 export type CleanIdea = { ok: true; idea: RunIdea; redactions: number } | { ok: false; reason: "idea_secret_hidden" | "idea_too_long" };
 
 /**

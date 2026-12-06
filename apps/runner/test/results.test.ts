@@ -1,7 +1,7 @@
 // M7 step 11, results: what Runner makes of a run's structured result before anything of it is shown or submitted.
 // Pure: hidden characters made visible, secrets redacted, and the note built from Runner's fixed words around the agent's.
 import { describe, expect, it } from "vitest";
-import { cleanIdea, cleanResult, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, redactSecrets } from "../src/core/results.js";
+import { cleanIdea, cleanResult, ideaFitsReview, MAX_IDEA_REVIEW_LINES, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, redactSecrets } from "../src/core/results.js";
 import { pullRequestUrl } from "../src/core/repository.js";
 import { checkRuns, emptyRuns, newEntry, owedReport, owedSubmission } from "../src/core/runs.js";
 import { publicationScreen, reviewScreen, SHOWN_CHARS, TerminalPrompter, visible } from "../src/node/prompter.js";
@@ -319,11 +319,23 @@ describe("the owner's review of a held result, at the terminal", () => {
     expect(await new TerminalPrompter(t).review(withIdea)).toBe("approve");
     const screen = yes.screens.join("");
     expect(screen).toContain("holds the agent's words and its idea");
-    expect(screen).toContain("idea for the room's Ideas inbox, sent after the result if you share the words:");
+    expect(screen).toContain("The agent's idea for the room's Ideas inbox, sent after the result only if you share the words, exactly as it would be sent:");
     expect(screen).toContain("Cache⟨U+202E⟩ it");
     expect(screen).toContain("Line two.");
     expect(asked).toEqual(["Share the agent's words and send its idea to the room's Ideas inbox? [y/N] "]);
     expect(reviewScreen(view).screen).not.toContain("Ideas inbox");
+  });
+
+  it("review of PR 1030: an idea is its own block and never cuts the words; words too long to show take the idea with them", async () => {
+    const long = { ...view, summary: "Short.", idea: { title: "Long", description: Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n") } };
+    const { screen, cut } = reviewScreen(long);
+    expect(cut).toBe(false);
+    expect(screen).toContain("Short.");
+    const words = { ...view, summary: "x".repeat(SHOWN_CHARS + 1), idea: { title: "Lint", description: "Add it." } };
+    expect(reviewScreen(words).cut).toBe(true);
+    expect(reviewScreen(words).screen).not.toContain("Add it.");
+    expect(ideaFitsReview(long.idea)).toBe(false);
+    expect(ideaFitsReview({ title: "t", description: Array.from({ length: MAX_IDEA_REVIEW_LINES }, () => "x").join("\n") })).toBe(true);
   });
 
   it("F-2: a held publication shows Runner's facts only; `y` publishes, `n` releases, anything else or no terminal leaves it", async () => {

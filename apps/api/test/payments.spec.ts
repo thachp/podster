@@ -307,7 +307,7 @@ describe("checkout", () => {
     expect(made.idempotencyKey).toBe(`podster:${pay}:checkout_1`);
     expect(form(made)).toMatchObject({
       mode: "payment", "line_items[0][price_data][currency]": "usd", "line_items[0][price_data][unit_amount]": "100000",
-      "payment_method_types[0]": "card", "payment_intent_data[transfer_group]": pay, "line_items[0][price_data][product_data][name]": "Podster task",
+      "allowed_payment_method_types[0]": "card", "payment_intent_data[transfer_group]": pay, "line_items[0][price_data][product_data][name]": "Podster task",
     });
     // The same key, and a new one while the session is open: the same session, and no second one made.
     const again = await checkout(r, task.id, set.body.version, r.owner, asked);
@@ -366,7 +366,7 @@ describe("ACH Direct Debit over $1,000 (ruling 43)", () => {
     const r = await room({ maxBudget: 200_000 });
     const { task, open, pay, session } = await opened(r, 150_000);
     expect(open.body.payment.payment_method).toBe("us_bank_account");
-    expect(form((await sessionCalls(pay))[0])["payment_method_types[0]"]).toBe("us_bank_account");
+    expect(form((await sessionCalls(pay))[0])["allowed_payment_method_types[0]"]).toBe("us_bank_account");
     const intent = `pi_pmach${unique()}`;
     await paid(session, intent, "processing", 150_000);
     await nudge(session, "checkout.session.completed");
@@ -439,6 +439,38 @@ describe("PR 955's security review", () => {
     expect((await row(r, task.id)).checkout_session_id).toBeNull();
     // The session Stripe made is expired, keyed by the record and its attempt.
     expect((await stripeCalls("")).filter((c) => c.idempotencyKey === `podster:${pay}:expire_1`)).toHaveLength(1);
+  });
+
+  it("a session Stripe refuses as invalid leaves checkout_open with none, and the next checkout makes it under the same key", async () => {
+    // P10's staging run: Stripe's `endive` refused the session's create with a 400 (`payment_method_types`), which keeps no
+    // answer under the idempotency key. The record stays on its attempt, so the payer's next checkout asks again under the
+    // same key, and Stripe makes the session then. The stand-in refuses the removed parameter as Stripe does, so a
+    // regression fails every checkout here rather than on staging.
+    const oldShape = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${BINDINGS.STRIPE_API_KEY}`, "idempotency-key": `podster:pay_oldshape${unique()}:checkout_1`, "content-type": "application/x-www-form-urlencoded" },
+      body: "mode=payment&payment_method_types%5B0%5D=card",
+    });
+    expect([oldShape.status, ((await oldShape.json()) as any).error.param]).toEqual([400, "payment_method_types"]);
+    const r = await room();
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    const pay = set.body.id as string;
+    const stripeKey = `podster:${pay}:checkout_1`;
+    await fault(stripeKey, "invalid");
+    const first = await checkout(r, task.id, set.body.version);
+    expect(refused(first)).toEqual([502, "provider_unavailable"]);
+    expect(first.text).not.toContain("payment_method_types");
+    const stuck = await row(r, task.id);
+    expect([stuck.status, stuck.checkout_session_id, stuck.failure_code, stuck.checkout_attempt]).toEqual(["checkout_open", null, null, 1]);
+    const again = await checkout(r, task.id, stuck.version);
+    expect(again.status, again.text).toBe(200);
+    expect(again.body.url).toMatch(/^https:\/\/checkout\.stripe\.com\//);
+    const made = await sessionCalls(pay);
+    expect(made.map((c) => c.idempotencyKey)).toEqual([stripeKey, stripeKey]);
+    expect(made.every((c) => form(c)["allowed_payment_method_types[0]"] === "card" && !("payment_method_types[0]" in form(c)))).toBe(true);
+    const held = await row(r, task.id);
+    expect([held.status, held.checkout_attempt, typeof held.checkout_session_id]).toEqual(["checkout_open", 1, "string"]);
   });
 
   it("M2: while Checkout is open or the task is funded, only the locked payee accepts and the task goes to no one else", async () => {

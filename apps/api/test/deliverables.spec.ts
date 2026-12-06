@@ -162,6 +162,17 @@ describe("the room's switch", () => {
     expect((await settings(r)).body.enabled).toBe(false);
   });
 
+  it("starts new rooms on for staging alone, to exactly \"true\", and is unset at the top level, which these tests run on", () => {
+    // Ruling 81's addendum (2026-12-06): set once Runner's pre-release read a deliverable and the web could write one. This
+    // reads the file: a variable set by hand wouldn't show here.
+    const wrangler: string = BINDINGS.TEST_WRANGLER;
+    const config = JSON.parse(wrangler.replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.env.staging.vars.NEW_ROOMS_REQUIRE_DELIVERABLES).toBe("true");
+    expect(Object.keys(config.vars ?? {})).not.toContain("NEW_ROOMS_REQUIRE_DELIVERABLES");
+    for (const [name, environment] of Object.entries(config.env) as [string, any][]) if (name !== "staging") expect(Object.keys(environment.vars ?? {}), name).not.toContain("NEW_ROOMS_REQUIRE_DELIVERABLES");
+    expect(wrangler.match(/"NEW_ROOMS_REQUIRE_DELIVERABLES"\s*:/g)).toHaveLength(1);
+    expect(BINDINGS.NEW_ROOMS_REQUIRE_DELIVERABLES).toBeUndefined();
+  });
   it("starts a new room on, naming its creator, while the deployment says so, and never touches an existing task", async () => {
     const before = await room();
     const old = await made_(before);

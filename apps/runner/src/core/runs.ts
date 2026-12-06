@@ -14,6 +14,7 @@
  * reservation and counts what was spent: the adapter's figure when it gives one, the whole reservation when it doesn't
  * (fail closed), and more than the reservation when a run overshot. A decision that never ran settles at zero.
  */
+import { isReferenceRecord, type ReferenceRecordEntry } from "./references.js";
 import type { RunDecisionRecord } from "./policy.js";
 import { isSpecialistRecord, isSpecialistRun, type SpecialistRun } from "./specialists.js";
 
@@ -163,6 +164,11 @@ export type RunEntry = {
    * place of `specialist_run`; null or absent when there's none.
    */
   specialist_runs?: SpecialistRun[] | null;
+  /**
+   * Issue 1029: the last run's reference calls, IDs, versions, codes and counts only, at most 100, for `why`; null or
+   * absent when it made none. It never leaves this machine.
+   */
+  reference_calls?: ReferenceRecordEntry[] | null;
   retry_at: number | null;
   attempts: { day: number; count: number };
   updated_at: number;
@@ -330,6 +336,7 @@ export function checkRuns(v: unknown): string | null {
     if (e.unlinked !== undefined && e.unlinked !== null && typeof e.unlinked !== "boolean") return `${at}.unlinked`;
     if (e.specialist_run !== undefined && e.specialist_run !== null && !isSpecialistRun(e.specialist_run)) return `${at}.specialist_run`;
     if (e.specialist_runs !== undefined && e.specialist_runs !== null && !isSpecialistRecord(e.specialist_runs)) return `${at}.specialist_runs`;
+    if (e.reference_calls !== undefined && e.reference_calls !== null && !isReferenceRecord(e.reference_calls)) return `${at}.reference_calls`;
     if (e.no_code !== undefined && e.no_code !== null && typeof e.no_code !== "boolean") return `${at}.no_code`;
     const blocked = e.blocked;
     if (blocked !== undefined && blocked !== null && (!isObj(blocked) || !isHash(blocked.input_hash) || !isHash(blocked.facts_hash))) return `${at}.blocked`;

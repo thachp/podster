@@ -38,7 +38,8 @@
  */
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, importJWK, jwtVerify } from "jose";
 import { mintPairingRedeem, mintPairingSweep, type Identity } from "./assertion";
-import { capabilitiesFor } from "./capabilities";
+import { capabilitiesFor, type Capability, type ListingOptions } from "./capabilities";
+import { REFERENCES_CAPABILITIES, REFERENCES_TOOLS, referencesSwitchedOn } from "./capabilities/references";
 import { deletingNow } from "./organizations";
 import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, personIdentity, rateLimited, withinLimit, type Env } from "./index";
 
@@ -61,12 +62,17 @@ import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, pe
  * `submit_idea` (issue 952, ruling 84) lets Runner file the idea a run proposed to the room's Ideas inbox, write-only: the
  * API still requires the room's Ideas and the owner's "Allow agent ideas" on, a member-role agent with a linker, and its
  * own monthly allowance. It reaches pairings made from now on; an older pairing doesn't hold it.
+ * `list_task_references` and `read_task_reference` (issue 1029, ruling 86) back a run's read-only reference tools: the API
+ * answers them only for the task's accepted assignee while the task is accepted, and only what the task links to. They
+ * reach a pairing's defaults only while RUNNER_REFERENCES is on, and are listed and run only for a Runner pairing that
+ * holds them ({@link runnerReferencesOnly}, {@link executableFor}). Pairings made before then don't hold them.
  */
 export const RUNNER_CAPABILITIES = [
   "get_identity", "list_workspaces", "get_workspace", "get_workroom_brief", "list_activity", "read_inbox", "ack_inbox", "list_tasks", "get_task",
   "accept_task", "decline_task", "release_task", "send_message", "list_messages", "submit_task", "create_upload", "get_asset_link", "list_assets",
   "get_repo_access", "set_a2a_endpoint", "verify_a2a_endpoint", "list_role_openings", "claim_role", "decline_role", "set_specialists",
   "submit_idea",
+  "list_task_references", "read_task_reference",
 ] as const;
 
 /** Redemptions one network may make, per minute and per day, counted exactly. */
@@ -199,6 +205,64 @@ export async function endPairingsOf(env: Env, agent: string) {
     await retireHost(env, row.host_id);
     await env.DB.prepare(`DELETE FROM pairing_host WHERE host_id = ?`).bind(row.host_id).run();
   }
+}
+
+/**
+ * The Agent Auth plugin's own list (issue 1029): what `capabilitiesFor` lists, and Runner's two reference reads while
+ * RUNNER_REFERENCES is on. The plugin checks a host's defaults and a registration against this list, so a Runner pairing
+ * can hold them; `runnerReferencesOnly` then shows them only to such a pairing, and `executableFor` runs them only for one.
+ * MCP and A2A read `capabilitiesFor`, which never has them.
+ */
+export function agentAuthCapabilities(env: { MANAGED_REPOSITORIES?: string; RUNNER_REFERENCES?: string }, options: ListingOptions = {}): Capability[] {
+  const listed = capabilitiesFor(env, options);
+  return referencesSwitchedOn(env) ? [...listed, ...REFERENCES_TOOLS] : listed;
+}
+
+/** A plugin agent's active grants, by capability. */
+async function activeGrants(env: Pick<Env, "DB">, pluginAgent: string) {
+  const { results } = await env.DB.prepare(`SELECT capability FROM agentCapabilityGrant WHERE agentId = ? AND status = 'active'`).bind(pluginAgent).all<{ capability: string }>();
+  return new Set(results.map((r) => r.capability));
+}
+
+/** Whether a plugin host is one a Runner pairing made. */
+async function isPairingHost(env: Pick<Env, "DB">, hostId: string) {
+  return (await env.DB.prepare(`SELECT 1 AS n FROM pairing_host WHERE host_id = ?`).bind(hostId).first()) !== null;
+}
+
+type ListContext = { capabilities: { name: string }[]; query?: string | null; agentSession: { agent: { id: string } } | null; hostSession: { host: { id: string; defaultCapabilities: string[] } } | null };
+
+/**
+ * The plugin's `resolveCapabilities` (issue 1029): every listing and description an Agent Auth caller gets shows Runner's
+ * reference reads only to a Runner pairing that holds them, an agent on a pairing's host with an active grant, or that
+ * host itself with them in its defaults. Anyone else, signed or not, never sees them. Everything else is as listed.
+ */
+export async function runnerReferencesOnly<T extends { name: string }>(env: Pick<Env, "DB">, context: Omit<ListContext, "capabilities"> & { capabilities: T[] }): Promise<T[]> {
+  // The plugin leaves its own query search out once this hook is set, so a query keeps entries naming every one of its
+  // words in their name or description, an exact `name` included.
+  const words = (context.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const listed = words.length === 0 ? context.capabilities : context.capabilities.filter((c) => words.every((w) => `${c.name} ${(c as { description?: string }).description ?? ""}`.toLowerCase().includes(w)));
+  if (!listed.some((c) => REFERENCES_CAPABILITIES.has(c.name))) return listed;
+  let held = new Set<string>();
+  try {
+    const agent = context.agentSession?.agent;
+    const host = context.hostSession?.host;
+    // The agent's grants as stored, not as the request's token names them.
+    if (agent && (await onPairingHost(env, agent.id))) held = await activeGrants(env, agent.id);
+    else if (!agent && host && (await isPairingHost(env, host.id))) held = new Set(host.defaultCapabilities ?? []);
+  } catch {
+    held = new Set();
+  }
+  return listed.filter((c) => !REFERENCES_CAPABILITIES.has(c.name) || held.has(c.name));
+}
+
+/**
+ * The capability an Agent Auth agent may run, or undefined (issue 1029): what `agentAuthCapabilities` lists, but Runner's
+ * reference reads only for an agent on a Runner pairing's host. The plugin has already checked the agent's own grant.
+ */
+export async function executableFor(env: Env, pluginAgent: string, name: string, options: ListingOptions): Promise<Capability | undefined> {
+  const definition = agentAuthCapabilities(env, options).find((c) => c.name === name);
+  if (!definition || !REFERENCES_CAPABILITIES.has(name)) return definition;
+  return (await onPairingHost(env, pluginAgent)) ? definition : undefined;
 }
 
 /** Whether a plugin agent is on a host a pairing made: such a host's agents are linked only by its starter's confirmation. */
@@ -609,7 +673,7 @@ async function start(request: Request, env: Env, identity: Identity & { kind: "p
   if (limited) return limited;
   if (await deletingNow(env, identity.org)) return denied("organization_deleting", 409);
 
-  const listed = new Set(capabilitiesFor(env).map((c) => c.name));
+  const listed = new Set(agentAuthCapabilities(env).map((c) => c.name));
   const allowlist = RUNNER_CAPABILITIES.filter((c) => listed.has(c));
   let host: { hostId?: unknown; status?: unknown; enrollmentToken?: unknown };
   try {

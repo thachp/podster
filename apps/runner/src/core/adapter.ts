@@ -13,6 +13,7 @@
  * and a spend it doesn't report counts as the whole reservation.
  */
 import type { RunFacts } from "./policy.js";
+import type { ReferenceRecordEntry } from "./references.js";
 import type { Delegation } from "./specialists.js";
 import type { RunResult } from "./tool-policy.js";
 
@@ -39,6 +40,8 @@ export type GateCounts = {
    * ended (`specialists.ts`'s `Delegation`). Catalog IDs, codes and counts only.
    */
   delegations?: Delegation[];
+  /** Issue 1029: the run's reference calls, IDs, versions, codes and counts only, at most 100; absent when there were none. */
+  references?: ReferenceRecordEntry[];
 };
 export type RunReport = { status: RunStatus; spent_micro_usd: number | null; result?: RunResult | null; stop_reason?: string | null; stop_detail?: string | null; scratch?: ScratchCounts | null; gate?: GateCounts | null };
 export type StopResult = "stopped" | "unknown";

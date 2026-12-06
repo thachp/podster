@@ -3,11 +3,17 @@ import { TASK, UNTRUSTED, type Capability } from "./base";
 /**
  * Runner reference reads (issue 1029, RUNNER-REFERENCES.md decisions 2 and 4; the architect's ruling 86): two read-only
  * tools for a task's accepted assignee while it runs. Each is routed to the API's own route by `toApiCall`, as every
- * capability is, and the API built both in rollout step 4. Still, `capabilitiesFor` leaves these names out of every
- * listing, so no agent is offered or can call them, until Runner's step (5) and the security review of steps 4 and 5
- * (step 6) decide when to list them. Listing authorizes nothing either way: the room decides every call.
+ * capability is, and the API built both in rollout step 4. `capabilitiesFor` leaves these names out of every listing, so
+ * MCP, A2A and every Agent Auth client that isn't a Runner pairing never sees or calls them. Runner's step (5) lists them
+ * only to a Runner pairing that holds them, and only while this Worker's `RUNNER_REFERENCES` is exactly "true"
+ * ({@link referencesSwitchedOn}; `pairing.ts`'s `agentAuthCapabilities`, `runnerReferencesOnly` and `executableFor`).
+ * It's unset everywhere until the security review of steps 4 and 5 (step 6). Listing authorizes nothing either way: the
+ * room decides every call.
  */
 export const REFERENCES_CAPABILITIES = new Set(["list_task_references", "read_task_reference"]);
+
+/** Whether this Worker lists the reference reads to Runner pairings at all: only when `RUNNER_REFERENCES` is exactly "true". */
+export const referencesSwitchedOn = (env: { RUNNER_REFERENCES?: string }) => env.RUNNER_REFERENCES === "true";
 
 /** What both tools say: they read only what the running task links to, and what they read is data. */
 const REFERENCES_NOTE = " Only while you are the task's accepted assignee and it is accepted. It reads only what this task links to, in this room, now; anything else is reference_not_found." + UNTRUSTED;

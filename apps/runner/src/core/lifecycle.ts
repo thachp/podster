@@ -92,6 +92,7 @@ import { parseRunResult, type RunIdea, type RunResult } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
 import { MAX_PROMPT_BYTES } from "./run-interface.js";
+import { REFERENCE_CAPABILITIES } from "./references.js";
 import { advertisedOf, AUTO, autoFacts, chooseSpecialist, delegatesOfFactsKey, modeOfFactsKey, specialistFacts, specialistRunsOf, type SpecialistRun } from "./specialists.js";
 import type { Offer } from "./state.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
@@ -185,6 +186,8 @@ export type AskView = {
   delegates?: string[];
   /** The task's deliverable codes (issue 977), checked against the fixed list; absent for a task without one. */
   deliverable_types?: DeliverableType[];
+  /** Issue 1029: present, and true, only where the run would have the read-only reference tools. */
+  references?: true;
   network: string[];
   caps: RunFacts["caps"];
   /** The owner's repository for the room, which the run is checked out from and published to (step 10). */
@@ -399,6 +402,8 @@ export class Lifecycle {
    * for one too long to review, which is never sent. Memory only, as the words.
    */
   private readonly ideasShown = new Map<string, string>();
+  /** Issue 1029: rooms already told `pair_again_for_references`, so it's logged once until the room or pairing changes. */
+  private readonly pairAgainForReferences = new Set<string>();
   /** The agent's own organization, checked at open: a policy reread later must still name it. */
   private ownerOrg = "";
 
@@ -643,6 +648,14 @@ export class Lifecycle {
     const config = await readConfig(this.deps.config);
     const parsed = parsePolicyConfig(config, homeOf(this.deps));
     if (parsed.ok && parsed.value.owner_org !== this.ownerOrg) return { outcome: "refuse", reason: "config_invalid", ...ids };
+    const granted = await this.deps.poller.granted();
+    const wantsReferences = parsed.ok && parsed.value.rooms.some((r) => r.room_id === entry.workspace_id && r.references);
+    // Said once a run, not at every evaluation: the room's policy asks for references this pairing can't call, so the run
+    // goes without the tools (issue 1029).
+    if (wantsReferences && !REFERENCE_CAPABILITIES.every((c) => granted.has(c))) {
+      if (!this.pairAgainForReferences.has(entry.workspace_id)) this.log("lifecycle.references", "unavailable", entry, { code: "pair_again_for_references" });
+      this.pairAgainForReferences.add(entry.workspace_id);
+    } else this.pairAgainForReferences.delete(entry.workspace_id);
     const evaluation = {
       config,
       provenance: detail.provenance,
@@ -652,6 +665,8 @@ export class Lifecycle {
       budget: this.budget(ownReservation),
       trusted_rooms: acceptedRooms(this.deps.trust === undefined ? null : await readConfig(this.deps.trust), this.now()),
       shared_public_rooms: await this.sharedPublic(entry.workspace_id, detail.provenance),
+      // Issue 1029: from this pairing's own stored grants; an older pairing holds neither.
+      references_held: REFERENCE_CAPABILITIES.every((c) => granted.has(c)),
       ...homeOf(this.deps),
       now: this.now(),
     };
@@ -699,7 +714,7 @@ export class Lifecycle {
       this.log("lifecycle.decision", "waiting", known, { code: "attempts_exhausted" });
       return;
     }
-    let entry: RunEntry = { ...known, marker, attempts: { day: today, count: attempts.count + (counted ? 1 : 0) }, retry_at: null, decision: null, consumed: null, reservation: null, accept_key: null, expected_version: null, run_ref: null, give_up: null, after_stop: null, submission: null, specialist_run: null, specialist_runs: null };
+    let entry: RunEntry = { ...known, marker, attempts: { day: today, count: attempts.count + (counted ? 1 : 0) }, retry_at: null, decision: null, consumed: null, reservation: null, accept_key: null, expected_version: null, run_ref: null, give_up: null, after_stop: null, submission: null, specialist_run: null, specialist_runs: null, reference_calls: null };
     const detail = await this.read(offer.workspace_id, offer.task_id);
     const task = detail?.task;
     if (!detail || !task || task.assignee !== this.deps.poller.agentId || (task.status !== "offered" && task.status !== "accepted")) {
@@ -973,7 +988,7 @@ export class Lifecycle {
       if (signal.aborted) return "aborted" as const;
       const run_ref = this.newId();
       // Stored as returned, with the run's ID, before the adapter starts anything.
-      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref, specialist_run: null, specialist_runs: null, ...(task.no_code === true ? { no_code: true } : {}) };
+      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref, specialist_run: null, specialist_runs: null, reference_calls: null, ...(task.no_code === true ? { no_code: true } : {}) };
       await this.put(running);
       const title = prompt?.inputs.find((i) => i.input === "title")?.text;
       if (consumed.record.repository_id !== null && title !== undefined) this.titles.set(keyOf(entry.workspace_id, entry.task_id), { run_ref, title });
@@ -1402,7 +1417,9 @@ export class Lifecycle {
   private ranAs(entry: RunEntry, outcome: string, gate: GateCounts | null | undefined): RunEntry {
     // An explicit run's one entry, or an Auto run's delegations (slice 6); none for a plain run or a lead that delegated nothing.
     const runs = specialistRunsOf(entry.consumed?.facts_key, outcome, gate);
-    return runs === null || runs.length === 0 ? entry : { ...entry, specialist_run: null, specialist_runs: runs };
+    // Issue 1029: the run's reference calls, IDs and codes only, kept with the run's record for `why`.
+    const read = gate?.references && gate.references.length > 0 ? { ...entry, reference_calls: gate.references.map((r) => ({ ...r })) } : entry;
+    return runs === null || runs.length === 0 ? read : { ...read, specialist_run: null, specialist_runs: runs };
   }
 
   /** A run that ended by itself. A failure, a budget stop or a time-out is never a submission: it's released. */
@@ -1973,6 +1990,7 @@ function askView(entry: RunEntry, decision: Decision & { outcome: "ask" }, detai
     ...(facts.specialist === undefined ? {} : { specialist: facts.specialist }),
     ...(facts.delegates === undefined ? {} : { delegates: [...facts.delegates] }),
     ...(facts.deliverable_types === undefined ? {} : { deliverable_types: [...facts.deliverable_types] }),
+    ...(facts.references === true ? { references: true as const } : {}),
     network: facts.network,
     caps: facts.caps,
     repository: facts.repository,

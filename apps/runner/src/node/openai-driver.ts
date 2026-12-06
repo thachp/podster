@@ -37,6 +37,7 @@ import OpenAI from "openai";
 import { upstreamUrl } from "../core/broker.js";
 import { OPENAI_MODEL, OPENAI_MODELS, OPENAI_PROFILE, OPENAI_REASONING_EFFORT, openaiBaseUrl, openaiVersionRefusal } from "../core/openai-profile.js";
 import { RESULT_TOOL } from "../core/policy.js";
+import { LIST_REFERENCES_DESCRIPTION, READ_REFERENCE_DESCRIPTION } from "../core/references.js";
 import { DELEGATE_DESCRIPTION } from "../core/specialists.js";
 import { CHANGE_TYPES } from "../core/pull-text.js";
 import { IDEA_DESCRIPTION_DESCRIPTION, IDEA_TITLE_DESCRIPTION, SUMMARY_FIELD_DESCRIPTION, type AgentDriver, type DriverOutcome, type DriverRun, type DriverSession } from "../core/run-interface.js";
@@ -54,7 +55,7 @@ const STRING = { type: "string" };
 const NULLABLE_STRING = { type: ["string", "null"] };
 
 /** Each of Runner's tools, its strict input schema, and what it tells the model. Fixed. */
-export const OPENAI_TOOL_SHAPES: Readonly<Record<"read" | "search" | "write" | "edit" | "shell" | "delegate", { description: string; parameters: Schema }>> = Object.freeze({
+export const OPENAI_TOOL_SHAPES: Readonly<Record<"read" | "search" | "write" | "edit" | "shell" | "delegate" | "list_references" | "read_reference", { description: string; parameters: Schema }>> = Object.freeze({
   read: { description: "Read a file in the task's folder. Its path is relative to the folder, such as src/a.ts.", parameters: strictSchema({ path: STRING }) },
   search: { description: "Search the task's folder, or a folder in it given by a relative path (null for the whole folder), for a regular expression.", parameters: strictSchema({ pattern: STRING, path: NULLABLE_STRING }) },
   write: { description: "Write a whole file in the task's folder. Its path is relative to the folder, such as notes.txt.", parameters: strictSchema({ path: STRING, content: STRING }) },
@@ -62,6 +63,9 @@ export const OPENAI_TOOL_SHAPES: Readonly<Record<"read" | "search" | "write" | "
   shell: { description: shellDescription([]), parameters: strictSchema({ command: STRING }) },
   // An Auto lead's only tool (issue 749, slice 6): Runner's gate decides it, never the SDK.
   delegate: { description: DELEGATE_DESCRIPTION, parameters: strictSchema({ specialist: STRING, note: STRING }) },
+  // Issue 1029: read-only reference reads, answered in Runner's own process; offered only with `references: true`.
+  list_references: { description: LIST_REFERENCES_DESCRIPTION, parameters: strictSchema({}) },
+  read_reference: { description: READ_REFERENCE_DESCRIPTION, parameters: strictSchema({ ref: STRING, page: NULLABLE_STRING }) },
 });
 
 /**

@@ -53,6 +53,7 @@ import {
   type SpecialistId,
   type SpecialistOutcome,
 } from "./specialists.js";
+import { REFERENCE_TOOLS, REFERENCES_GUIDANCE, ReferenceSession, type ReferenceReader } from "./references.js";
 import { isToolchainList, toolchainEnv, toolchainLine, type Toolchain } from "./toolchains.js";
 import { decideToolCall, MAX_IDEA_DESCRIPTION_BYTES, MAX_IDEA_TITLE_CHARS, MAX_RESULT_FILES, MAX_SUMMARY_CHARS, parseRunResult, TASK_FOLDER_IN_CONTAINER, type AllowedCall, type RunResult, type ToolCall, type ToolDecision } from "./tool-policy.js";
 
@@ -125,7 +126,7 @@ export const IDEA_GUIDANCE =
  * room's repository checked out, Runner's fixed lines for the task's deliverable codes, if it has any (issue 977), and the
  * fixed guidance on limits. A run with no toolchains gets no toolchain line.
  */
-export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"]; specialist?: string; ideas?: true; deliverable_types?: readonly string[] }): string {
+export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"]; specialist?: string; ideas?: true; deliverable_types?: readonly string[]; references?: true }): string {
   const tools = facts.tools.filter((t) => t !== "shell" || facts.shell);
   const shell = tools.includes("shell");
   const toolchains = toolchainLine(facts.toolchains ?? [], shell);
@@ -141,6 +142,8 @@ export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & 
     facts.repository ? REPOSITORY_GUIDANCE : NO_REPOSITORY_GUIDANCE,
     // Only the codes, checked against the fixed list, reach the frame, each as Runner's own sentence: never the task's text.
     ...deliverableGuidance(facts.deliverable_types, !!facts.repository),
+    // Issue 1029: only where the run's facts carry the tools, so the frame never promises tools the run lacks.
+    ...(facts.references === true ? [REFERENCES_GUIDANCE] : []),
     LIMITS_GUIDANCE,
     ...(facts.ideas === true ? [IDEA_GUIDANCE] : []),
   ].join("\n");
@@ -440,6 +443,11 @@ export type SupervisedDeps = {
   progress?: (event: ProgressEvent) => void;
   /** The local diagnostics file: the raw error behind a failure, redacted and bounded there, never sent anywhere. */
   diagnostics?: Diagnostics;
+  /**
+   * Issue 1029: how a run's reference tools reach the gateway, with Runner's own credential, in this process. Absent, a
+   * run whose facts carry `references: true` still gets the tools, and each call is refused in fixed words.
+   */
+  references?: ReferenceReader;
 };
 
 const REFUSED: ToolOutput = { ok: false, text: "Runner refused this call." };
@@ -467,7 +475,7 @@ const isDelegateCall = (call: unknown): call is { call_id: string; tool: typeof 
  */
 type Scope = {
   kind: "run" | "lead" | "delegation";
-  facts: Pick<RunFacts, "tools" | "shell" | "result_tool">;
+  facts: Pick<RunFacts, "tools" | "shell" | "result_tool" | "references">;
   counts: { tool_calls: number; refusals: number };
   refused: Set<string>;
   /**
@@ -591,6 +599,8 @@ class LiveRun {
   private readonly transport: ProviderTransport;
   private readonly broker: RunBroker;
   private readonly deps: SupervisedDeps;
+  /** Issue 1029: the run's reference calls, its caps and record, shared by an Auto run's specialists. */
+  private readonly references: ReferenceSession;
 
   constructor(run: RunStart, prompt: UntrustedPrompt, spec: ContainerSpec, driver: AgentDriver, transport: ProviderTransport, broker: RunBroker, deps: SupervisedDeps) {
     this.run = run;
@@ -601,6 +611,7 @@ class LiveRun {
     this.broker = broker;
     this.deps = deps;
     this.started = deps.clock.now();
+    this.references = new ReferenceSession(deps.references, { run_ref: run.run_ref, workspace_id: run.workspace_id, task_id: run.task_id }, deps.log, MAX_TOOL_OUTPUT_BYTES);
     const done = new Promise<RunReport>((resolve) => (this.resolveDone = resolve));
     this.handle = { done, stop: () => this.halt("stopped"), gate: () => this.gateCounts() };
     const auto = run.facts.specialist === AUTO;
@@ -628,7 +639,11 @@ class LiveRun {
   }
 
   private gateCounts(): GateCounts {
-    return { ...this.counts, ...(this.scope.kind === "lead" ? { delegations: this.delegations.map((d) => ({ ...d })) } : {}) };
+    return {
+      ...this.counts,
+      ...(this.scope.kind === "lead" ? { delegations: this.delegations.map((d) => ({ ...d })) } : {}),
+      ...(this.references.record.length > 0 ? { references: this.references.record.map((r) => ({ ...r })) } : {}),
+    };
   }
 
   /** A driver's session for this run (`scope` "run" or "lead") or one of its delegations. */
@@ -639,7 +654,10 @@ class LiveRun {
       prompt,
       frame,
       toolchains: [...this.spec.toolchains],
-      allowed_tools: scope.kind === "lead" ? [DELEGATE_TOOL, scope.facts.result_tool] : [...scope.facts.tools.filter((t) => t !== "shell" || scope.facts.shell), scope.facts.result_tool],
+      allowed_tools:
+        scope.kind === "lead"
+          ? [DELEGATE_TOOL, scope.facts.result_tool]
+          : [...scope.facts.tools.filter((t) => t !== "shell" || scope.facts.shell), ...(scope.facts.references === true ? REFERENCE_TOOLS : []), scope.facts.result_tool],
       result_schema: RESULT_SCHEMA,
       limits: { turns: facts.caps.turns, max_tokens: facts.caps.max_tokens, output_tokens: facts.caps.output_tokens, run_time_ms: facts.caps.run_time_ms },
       provider: { api_key: PLACEHOLDER_KEY },
@@ -874,6 +892,13 @@ class LiveRun {
     let output: ToolOutput;
     scope.counts.tool_calls += 1;
     if (scope !== this.scope) this.counts.tool_calls += 1;
+    if (decision.call.tool === "list_references" || decision.call.tool === "read_reference") {
+      // Issue 1029: in Runner's own process, with its own credential, never in the container; framed or refused there.
+      const answer = await this.references.answer(decision.call);
+      if (!this.live(scope)) return STOPPED;
+      this.emit("tool_ran");
+      return answer;
+    }
     try {
       // Every tool runs in the run's one container, a delegation's too: the same checkout and folder.
       output = await this.deps.sandbox.exec(this.run.run_ref, decision.call, this.abort.signal);

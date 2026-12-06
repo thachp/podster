@@ -50,6 +50,7 @@ import { createSdkMcpServer, query, tool, type HookCallback, type Options, type 
 import { z } from "zod";
 import { CLAUDE_MODEL, CLAUDE_MODELS, CLAUDE_PROFILE, PINNED_CLAUDE_CODE_VERSION, versionRefusal } from "../core/claude-profile.js";
 import { RESULT_TOOL } from "../core/policy.js";
+import { LIST_REFERENCES_DESCRIPTION, READ_REFERENCE_DESCRIPTION } from "../core/references.js";
 import { DELEGATE_DESCRIPTION } from "../core/specialists.js";
 import { refusalText, TASK_FOLDER_IN_CONTAINER } from "../core/tool-policy.js";
 import type { AgentDriver, DriverOutcome, DriverRun, DriverSession } from "../core/run-interface.js";
@@ -315,6 +316,9 @@ const TOOL_SHAPES = {
   shell: { description: shellDescription([]), shape: { command: z.string() } },
   // An Auto lead's only tool (issue 749, slice 6): Runner's gate decides it, never the SDK.
   delegate: { description: DELEGATE_DESCRIPTION, shape: { specialist: z.string(), note: z.string() } },
+  // Issue 1029: read-only reference reads, answered in Runner's own process; offered only with `references: true`.
+  list_references: { description: LIST_REFERENCES_DESCRIPTION, shape: {} },
+  read_reference: { description: READ_REFERENCE_DESCRIPTION, shape: { ref: z.string(), page: z.string().nullable() } },
 } as const;
 
 /** The same input, written the same way, whatever its key order. */

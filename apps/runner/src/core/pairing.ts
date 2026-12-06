@@ -21,6 +21,7 @@
  */
 import { AgentAuthClient, generateKeypair, signHostJWT, type Keypair } from "@auth/agent";
 import { RUNNER_CAPABILITIES, SWITCHED } from "./capabilities.js";
+import { REFERENCE_CAPABILITIES } from "./references.js";
 import { Connection } from "./connection.js";
 import { errorFrom, GatewayError, meaningOf, readBounded } from "./errors.js";
 import { boundedBodies, gatewayFetch } from "./gateway.js";
@@ -266,14 +267,20 @@ async function register(deps: PairingDeps, storage: RunnerStorage): Promise<Regi
   try {
     await client.init();
     const connect = (capabilities: string[]) => client.connectAgent({ provider: deps.origin, capabilities, mode: "delegated", preferredMethod: "device_authorization", name: RUNNER_NAME, signal: stop.signal });
+    // A deployment with managed repositories off doesn't list `get_repo_access` (M7 step 10), and one with Runner's
+    // reference reads off doesn't list those (issue 1029): on `invalid_capabilities`, the same list without one set, then
+    // the other, then both. Nothing else is ever dropped or added.
+    const without = (drop: readonly string[]) => RUNNER_CAPABILITIES.filter((c) => !drop.includes(c));
+    const lists = [without([]), without(REFERENCE_CAPABILITIES), without(SWITCHED), without([...SWITCHED, ...REFERENCE_CAPABILITIES])];
     let connected;
-    try {
-      connected = await connect([...RUNNER_CAPABILITIES]);
-    } catch (error) {
-      // A deployment with managed repositories off doesn't list `get_repo_access` (M7 step 10): the same list without it.
-      if ((error as { code?: unknown })?.code !== "invalid_capabilities" || stop.signal.aborted) throw error;
-      deps.log("pairing.register", "without_switched", { code: "invalid_capabilities" });
-      connected = await connect(RUNNER_CAPABILITIES.filter((c) => !(SWITCHED as readonly string[]).includes(c)));
+    for (let i = 0; ; i++) {
+      try {
+        connected = await connect(lists[i]);
+        break;
+      } catch (error) {
+        if ((error as { code?: unknown })?.code !== "invalid_capabilities" || stop.signal.aborted || i === lists.length - 1) throw error;
+        deps.log("pairing.register", "without_switched", { code: "invalid_capabilities" });
+      }
     }
     if (connected.status !== "active" || !isId(connected.agentId)) return { kind: "ended" };
     return { kind: "registered", pluginAgentId: connected.agentId };

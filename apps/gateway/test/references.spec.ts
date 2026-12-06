@@ -9,8 +9,8 @@ import { A2A_CAPABILITIES } from "../src/a2a/lifecycle";
 
 // Runner reference reads (issue 1029, RUNNER-REFERENCES.md; ruling 86): the contract names the two tools, so CAPABILITIES
 // carries them, and the API built their routes in rollout step 4. Each tool's own call reaches its route. Still no agent is
-// offered them, by any listing, and so none can call them, until Runner's step and its security review; Runner's pairing
-// list doesn't name them either.
+// offered them by capabilitiesFor, which MCP and A2A read. Runner's step (5) appends them to Runner's pairing list, and
+// lists them only to a Runner pairing that holds them, only while RUNNER_REFERENCES is on: runner-references.spec.ts.
 
 const NAMES = ["list_task_references", "read_task_reference"];
 const tool = (name: string) => CAPABILITIES.find((c) => c.name === name)!;
@@ -36,11 +36,10 @@ describe("reference reads before Runner's step", () => {
     }
   });
 
-  it("aren't in Runner's pairing list or reachable over A2A", () => {
-    for (const name of NAMES) {
-      expect(RUNNER_CAPABILITIES as readonly string[], name).not.toContain(name);
-      expect(A2A_CAPABILITIES as readonly string[], name).not.toContain(name);
-    }
+  it("are appended to Runner's pairing list (step 5), and aren't reachable over A2A", () => {
+    // Runner's pairing holds them only while RUNNER_REFERENCES is on, and only it is shown them (runner-references.spec.ts).
+    expect(RUNNER_CAPABILITIES.slice(-2)).toEqual(NAMES);
+    for (const name of NAMES) expect(A2A_CAPABILITIES as readonly string[], name).not.toContain(name);
   });
 
   it("encode a ref as one path segment, and send the page as a query", () => {

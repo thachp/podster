@@ -25,6 +25,7 @@
  */
 import { RESULT_TOOL, type RunFacts, type Tool } from "./policy.js";
 import { isChangeType, type ChangeType } from "./pull-text.js";
+import { PAGE_PATTERN, REF_PATTERN } from "./references.js";
 
 export const MAX_PATH_CHARS = 1_024;
 export const MAX_CONTENT_CHARS = 1_000_000;
@@ -45,6 +46,9 @@ export type AllowedCall =
   | { call_id: string; tool: "write"; path: string; content: string }
   | { call_id: string; tool: "edit"; path: string; old: string; new: string }
   | { call_id: string; tool: "shell"; command: string }
+  // Issue 1029: read-only reference reads, run in Runner's own process (`references.ts`), never in a container.
+  | { call_id: string; tool: "list_references" }
+  | { call_id: string; tool: "read_reference"; ref: string; page: string | null }
   | { call_id: string; tool: typeof RESULT_TOOL; result: RunResult };
 
 export type ToolRefusal =
@@ -248,7 +252,7 @@ function parseIdea(v: unknown): { ok: true; value: RunIdea | null } | { ok: fals
 }
 
 /** Whether the run's facts allow this call, and the call as Runner will run it. */
-export function decideToolCall(facts: Pick<RunFacts, "tools" | "shell" | "result_tool">, call: unknown): ToolDecision {
+export function decideToolCall(facts: Pick<RunFacts, "tools" | "shell" | "result_tool"> & { references?: true }, call: unknown): ToolDecision {
   const refuse = (reason: ToolRefusal): ToolDecision => ({ allow: false, reason });
   if (!shaped(call, ["call_id", "tool", "input"]) || typeof call.call_id !== "string" || !CALL_ID.test(call.call_id) || typeof call.tool !== "string") return refuse("call_invalid");
   const call_id = call.call_id;
@@ -257,6 +261,16 @@ export function decideToolCall(facts: Pick<RunFacts, "tools" | "shell" | "result
   if (call.tool === facts.result_tool && call.tool === RESULT_TOOL) {
     const result = parseRunResult(input);
     return result.ok ? { allow: true, call: { call_id, tool: RESULT_TOOL, result: result.value } } : { allow: false, reason: "result_invalid", rule: result.rule };
+  }
+  // Issue 1029: only where the run's facts carry `references: true`; exactly `{}`, or exactly a ref and a page (a missing
+  // page is the first, as a strict-schema driver drops a null). The room and the task are never the model's to name.
+  if (call.tool === "list_references" || call.tool === "read_reference") {
+    if (facts.references !== true) return refuse("tool_not_allowed");
+    if (call.tool === "list_references") return shaped(input, []) ? { allow: true, call: { call_id, tool: "list_references" } } : refuse("input_invalid");
+    if (!shaped(input, ["ref"], ["page"]) || typeof input.ref !== "string" || !REF_PATTERN.test(input.ref)) return refuse("input_invalid");
+    const page = input.page ?? null;
+    if (page !== null && (typeof page !== "string" || !PAGE_PATTERN.test(page))) return refuse("input_invalid");
+    return { allow: true, call: { call_id, tool: "read_reference", ref: input.ref, page } };
   }
   const tool = call.tool as Tool;
   if (tool === "shell") {

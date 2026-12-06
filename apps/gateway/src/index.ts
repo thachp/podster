@@ -18,7 +18,8 @@ import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from ".
 import { handleUpload } from "./uploads";
 import { handleGithubWebhook } from "./github-webhook";
 import { handleStripeWebhook } from "./stripe-webhook";
-import { handlePairing, handlePairingRedeem, onPairingHost, sweepPairings } from "./pairing";
+import { referencesSwitchedOn } from "./capabilities/references";
+import { agentAuthCapabilities, executableFor, handlePairing, handlePairingRedeem, onPairingHost, runnerReferencesOnly, sweepPairings } from "./pairing";
 import { handleUpstreamApi, handleUpstreamCallback, UPSTREAM_CALLBACK_PATH } from "./upstream";
 import { aliasA2aPath, answerA2a, checkA2aRequest, handleA2aCard, isA2aPath, isCardPath } from "./a2a";
 import type { ApiReads } from "./a2a/reads";
@@ -66,6 +67,11 @@ export interface Env {
   ENABLE_E2E_SIGNUP?: string;
   /** Lists the managed-repository tools when exactly "true" (M5 step 6). Unset everywhere: the owner switches it on. */
   MANAGED_REPOSITORIES?: string;
+  /**
+   * Lists Runner's two reference reads to Runner pairings that hold them when exactly "true" (issue 1029, step 5); never
+   * to MCP, A2A or other Agent Auth clients. Unset everywhere until the security review (step 6).
+   */
+  RUNNER_REFERENCES?: string;
   E2E_SIGNUP_SECRET?: string;
   /** GitHub's webhook secret, on the gateway only (M5 step 5). Unset, the webhook route refuses everything. See github-webhook.ts. */
   GITHUB_WEBHOOK_SECRET?: string;
@@ -465,9 +471,13 @@ export function createAuth(env: Env, { testPeople = false, releases = false, app
         absoluteLifetime: 0,
         // Claiming is an explicit action on a signed-in session, so an older session is fine.
         freshSessionWindow: 0,
-        capabilities: capabilitiesFor(env, { releases, appEnv, appServices, design }).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
+        // Runner's reference reads are in the plugin's list only while RUNNER_REFERENCES is on, and listed and run only for a
+        // Runner pairing that holds them (issue 1029; pairing.ts).
+        capabilities: agentAuthCapabilities(env, { releases, appEnv, appServices, design }).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
+        // Only while the switch is on: the plugin skips its own query search when this hook is set (see runnerReferencesOnly).
+        ...(referencesSwitchedOn(env) ? { resolveCapabilities: (context) => runnerReferencesOnly(env, context) } : {}),
         onExecute: async ({ ctx, capability, arguments: args, agentSession }) => {
-          const definition = capabilitiesFor(env, { releases, appEnv, appServices, design }).find((c) => c.name === capability);
+          const definition = await executableFor(env, agentSession.agent.id, capability, { releases, appEnv, appServices, design });
           if (!definition) throw new APIError("BAD_REQUEST", { message: "unknown_capability" });
           // A download reaches here only once the plugin has checked the agent's get_asset_link grant, as for any call of it.
           const download = ctx.request ? DOWNLOADS.get(ctx.request) : undefined;

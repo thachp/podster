@@ -2,6 +2,8 @@
 // waiting while unclaimed, and a retired key after any pairing that's canceled or refused.
 import { describe, expect, it } from "vitest";
 import { RUNNER_CAPABILITIES } from "../src/core/capabilities.js";
+
+const REFS: readonly string[] = ["list_task_references", "read_task_reference"];
 import { pair, type PairingDeps, type PairingNotice } from "../src/core/pairing.js";
 import { MemoryStateStore } from "../src/core/state.js";
 import { MemorySecretStore } from "../src/core/storage.js";
@@ -40,8 +42,25 @@ describe("pairing from the machine", () => {
     const { gateway, deps } = setup();
     gateway.listed = (c) => c !== "get_repo_access";
     expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
-    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES]]);
+    // The full list, then without the reference reads (still naming `get_repo_access`), then without `get_repo_access`.
+    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES], RUNNER_CAPABILITIES.filter((c) => !REFS.includes(c))]);
     expect(gateway.registrations).toEqual([{ capabilities: RUNNER_CAPABILITIES.filter((c) => c !== "get_repo_access"), name: "Podster Runner" }]);
+  });
+
+  it("registers without the reference reads only where the deployment doesn't list them (issue 1029), and drops nothing else", async () => {
+    const { gateway, deps } = setup();
+    gateway.listed = (c) => !REFS.includes(c);
+    expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
+    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES]]);
+    expect(gateway.registrations).toEqual([{ capabilities: RUNNER_CAPABILITIES.filter((c) => !REFS.includes(c)), name: "Podster Runner" }]);
+  });
+
+  it("registers without both where the deployment lists neither, and gives up after that", async () => {
+    const { gateway, deps } = setup();
+    gateway.listed = (c) => c !== "get_repo_access" && !REFS.includes(c);
+    expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
+    expect(gateway.refusedRegistrations).toHaveLength(3);
+    expect(gateway.registrations).toEqual([{ capabilities: RUNNER_CAPABILITIES.filter((c) => c !== "get_repo_access" && !REFS.includes(c)), name: "Podster Runner" }]);
   });
 
   it("asks consent, shows the whole thumbprint, redeems with a fresh proof, registers one agent within the allowlist, and waits for confirmation", async () => {

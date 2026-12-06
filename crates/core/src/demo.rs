@@ -585,11 +585,15 @@ pub fn draft_expired(state: RevisionState, expires_at: Option<i64>, now: i64) ->
 pub enum RefTarget {
     /// The room has no such revision.
     Unknown,
+    /// A draft, by its state.
     Known(RevisionState),
+    /// A revision of the default branch, by its state: already merged, so already reviewed as code (section 3).
+    DefaultBranch(RevisionState),
 }
 
 /// Whether a task may name these revisions as its design reference (decision 10): at most [`MAX_DESIGN_REFS`], each a
-/// revision ID once, and each one the room has and has approved, not retired. `lookup` says what the room has.
+/// revision ID once, and each one the room has and has approved, not retired: a draft its review approved, or a served
+/// revision of the default branch, which may be current for the same reason (decision 7). `lookup` says what the room has.
 pub fn check_design_refs(
     ids: &[&str],
     lookup: impl Fn(&str) -> RefTarget,
@@ -604,8 +608,11 @@ pub fn check_design_refs(
     for id in ids {
         match lookup(id) {
             RefTarget::Unknown => return Err(DemoError::NotFound),
-            RefTarget::Known(RevisionState::Approved) => {}
-            RefTarget::Known(_) => return Err(DemoError::InvalidArgument),
+            RefTarget::Known(RevisionState::Approved)
+            | RefTarget::DefaultBranch(RevisionState::Served) => {}
+            RefTarget::Known(_) | RefTarget::DefaultBranch(_) => {
+                return Err(DemoError::InvalidArgument)
+            }
         }
     }
     Ok(())

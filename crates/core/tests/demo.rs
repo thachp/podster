@@ -731,6 +731,25 @@ fn a_task_names_up_to_five_approved_revisions() {
     }
     assert_eq!(MAX_DESIGN_REFS, 5);
     assert_eq!(DemoError::NotFound.code(), "demo_not_found");
+    // A served revision of the default branch may be named, as it may be current; any other of its states may not.
+    assert_eq!(
+        check_design_refs(&refs[..1], |_| RefTarget::DefaultBranch(
+            RevisionState::Served
+        )),
+        Ok(())
+    );
+    for state in [
+        RevisionState::Requested,
+        RevisionState::Uploading,
+        RevisionState::Failed,
+        RevisionState::Retired,
+    ] {
+        assert_eq!(
+            check_design_refs(&refs[..1], |_| RefTarget::DefaultBranch(state)),
+            Err(DemoError::InvalidArgument),
+            "{state:?}"
+        );
+    }
 }
 
 #[test]

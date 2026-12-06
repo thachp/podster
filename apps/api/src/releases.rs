@@ -136,8 +136,11 @@ pub(crate) async fn routes_answered(env: &Env) -> R<Response> {
     // `app_services`: whether the room routes for an app's managed services are answered too (decision 279, slice 4), so
     // the gateway lists `list_app_services` only then.
     let app_services = answered && crate::app_services::switched_on(env).await;
+    // `design`: whether the room's Design routes are answered (issue 979), apart from release (DESIGN-DEMO.md decision 2),
+    // so the gateway lists the Demo tools only then.
+    let design = crate::design_demos::switched_on(env).await;
     Ok(Response::from_json(
-        &json!({ "answered": answered, "app_env": app_env, "app_services": app_services }),
+        &json!({ "answered": answered, "app_env": app_env, "app_services": app_services, "design": design }),
     )?)
 }
 

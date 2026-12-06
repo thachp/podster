@@ -160,6 +160,9 @@ export const EVENT_LABELS = {
   "test_report.linked": "linked a task to a test report",
   "test_report.erased": "erased a test report's text",
 
+  // Deliverables (DELIVERABLES.md, issue 977): the room's "Require a deliverable on new tasks". It never touches a task.
+  "deliverables.settings_changed": "changed whether new tasks need a deliverable",
+
   // The Ideas inbox (IDEAS.md, issue 919). The room shows these to its owner, human admins and person Coordinators only.
   "ideas.settings_changed": "changed this workroom's Ideas settings",
   "idea.submitted": "sent an idea",

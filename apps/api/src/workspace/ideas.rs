@@ -914,13 +914,21 @@ fn accept_target(body: &Value) -> R<AcceptInto> {
             "instructions",
             "acceptance_criteria",
             "attachments",
+            "deliverable_types",
+            "deliverable_text",
         ],
     )?;
     match string(body, "task_id")? {
         Some(task) => {
-            if ["title", "instructions", "acceptance_criteria"]
-                .iter()
-                .any(|field| body.get(*field).is_some())
+            if [
+                "title",
+                "instructions",
+                "acceptance_criteria",
+                "deliverable_types",
+                "deliverable_text",
+            ]
+            .iter()
+            .any(|field| body.get(*field).is_some())
             {
                 return Err(ApiError::invalid_argument());
             }
@@ -936,6 +944,13 @@ fn accept_target(body: &Value) -> R<AcceptInto> {
             });
             if let Some(criteria) = string(body, "acceptance_criteria")? {
                 task["acceptance_criteria"] = json!(criteria);
+            }
+            // The new task's deliverable (issue 977), as the triager wrote it, checked by `createTask`'s own path: a room
+            // that requires one refuses the accept without it, and nothing is made.
+            for field in ["deliverable_types", "deliverable_text"] {
+                if let Some(value) = body.get(field) {
+                    task[field] = value.clone();
+                }
             }
             Ok(AcceptInto::New(task))
         }

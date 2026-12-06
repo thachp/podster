@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { mermaidAssets, stubbed } from "@/lib/build/mermaid-assets";
+import { mermaidAssets, stubbed } from "@/lib/mermaid-assets";
 import { PALETTE } from "./config";
 import { contrast, themes } from "@/test/tokens";
 

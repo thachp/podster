@@ -20,10 +20,11 @@ describe("GET /frames/mermaid (MERMAID.md 3e)", () => {
 
   it("is one page with one script file of its own and nothing inline", async () => {
     const page = await GET().text();
-    expect(page.match(/<script\b/g)).toHaveLength(1);
+    expect(page.match(/<script\b/gi)).toHaveLength(1);
     expect(page).toMatch(/<script src="\/_next\/static\/frames\/mermaid-frame-[\w-]+\.js"><\/script>/);
-    expect(page).not.toMatch(/<script>[^<]/);
-    expect(page).not.toMatch(/https?:|<link|<img|<iframe|style=/);
+    // Nothing between a script tag and its end, in any case.
+    expect(page).not.toMatch(/<script\s*>[^<]/i);
+    expect(page).not.toMatch(/https?:|<link|<img|<iframe|style=/i);
   });
 
   it("is left out of next.config's header rule, and only that exact path", async () => {

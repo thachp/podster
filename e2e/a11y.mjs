@@ -2898,7 +2898,7 @@ async function keyboardPaths(s) {
     const inside = await frame.evaluate(async () => {
       const answer = {};
       try {
-        answer.parent = parent.document ? "read" : "none";
+        answer.parent = window.parent.document ? "read" : "none";
       } catch {
         answer.parent = "threw";
       }
@@ -2914,7 +2914,7 @@ async function keyboardPaths(s) {
         answer.fetch = "refused";
       }
       try {
-        top.location.href = "/attention";
+        window.top.location.href = "/attention";
         answer.top = "allowed";
       } catch {
         answer.top = "threw";

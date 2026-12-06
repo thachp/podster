@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import { defineConfig } from "vite";
 import vinext from "vinext";
-import { mermaidAssetsPlugin } from "./lib/build/mermaid-assets";
+import { mermaidAssetsPlugin } from "./lib/mermaid-assets";
 
 export default defineConfig({
   server: { host: "127.0.0.1", port: 3000, strictPort: true, allowedHosts: ["app.localhost"] },

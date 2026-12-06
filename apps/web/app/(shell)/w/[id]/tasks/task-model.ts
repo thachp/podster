@@ -1,3 +1,4 @@
+import type { TestingSummary } from "../testing/model";
 import type { PullRequestChange } from "./task-change";
 import { authoritySoundingName, chosenNameLabel, plainName, truncate } from "@/components/agent-content/text";
 import type { StatusMeaning } from "@/components/design-system/status";
@@ -95,7 +96,8 @@ export type TaskVisibility = { submissions: "all" | "own"; conversation: boolean
  * read also carries `expected_output`, which the web no longer shows (owner, 2026-11-29: "no longer a thing").
  */
 /** `payment` is whether the task is paid and funded (issue 846), absent in a public room. */
-export type TaskDetail = { task: Task; change?: PullRequestChange | null; payment?: { paid: boolean; funded: boolean }; submissions: Submission[]; artifacts: Artifact[]; files?: TaskFile[]; messages: Message[]; history: HistoryEvent[]; visible?: TaskVisibility };
+/** `testing` is the task's testing summary (issue 976), once the room has switched Testing on; it gates nothing. */
+export type TaskDetail = { task: Task; change?: PullRequestChange | null; payment?: { paid: boolean; funded: boolean }; testing?: TestingSummary; submissions: Submission[]; artifacts: Artifact[]; files?: TaskFile[]; messages: Message[]; history: HistoryEvent[]; visible?: TaskVisibility };
 
 export type Member = { principal_id: string; kind: string; org_id: string; role: string; access?: { review: string; artifacts: string } };
 /** `access` is the viewer's own effective access, as the room read gives it. */

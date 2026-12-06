@@ -2,7 +2,7 @@
 // problems" in check.mjs means something.
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
-import { deliverableProblems } from "./deliverables.mjs";
+import { DELIVERABLE_TYPES, deliverableProblems } from "./deliverables.mjs";
 import { operationsOf } from "./paid-tasks.mjs";
 
 let failed = 0;
@@ -29,7 +29,10 @@ const SETTINGS = "/v1/workspaces/{ws}/deliverables/settings";
 // The settings routes.
 check(finds("setDeliverableSettings: the Deliverables operation is missing", ({ api }) => { delete api.paths[SETTINGS].put; }), "a missing operation is found");
 check(finds("getDeliverableSettings: must be GET", ({ api }) => { api.paths["/v1/workspaces/{ws}/deliverable-settings"] = api.paths[SETTINGS]; delete api.paths[SETTINGS]; }), "a moved operation is found");
-check(finds("getDeliverableSettings: its summary must say slice V3 builds it", ({ api }) => { op(api, "getDeliverableSettings").summary = op(api, "getDeliverableSettings").summary.replace("**Not built (deliverables, slice V3).** ", ""); }), "a summary that doesn't say it isn't built is found");
+check(finds("getDeliverableSettings: its summary must say slice V3 built it", ({ api }) => { op(api, "getDeliverableSettings").summary = op(api, "getDeliverableSettings").summary.replace("**Built (deliverables, slice V3).** ", ""); }), "a summary that doesn't say it's built is found");
+check(finds("setDeliverableSettings: its summary must say slice V3 built it", ({ api }) => { op(api, "setDeliverableSettings").summary = `**Not built (deliverables, slice V3).** ${op(api, "setDeliverableSettings").summary}`; }), "a built summary that still says it isn't built is found");
+// The list is core's: nine codes, in core's order.
+check(DELIVERABLE_TYPES.join() === "pull_request,mockup,decision,document,task_plan,code_review,test_report,note,other", "the fixed list is read from crates/core");
 check(finds("setDeliverableSettings: must be person_only", ({ classes }) => { classes.person_only = classes.person_only.filter((x) => x !== "setDeliverableSettings"); }), "the write left out of person_only is found");
 check(finds("getDeliverableSettings: must be person_only", ({ classes }) => { classes.person_only = classes.person_only.filter((x) => x !== "getDeliverableSettings"); }), "the read left out of person_only is found");
 check(finds("setDeliverableSettings: can't be a capability", ({ classes }) => { classes.capabilities.set_deliverable_settings = { kind: "command", operation: "setDeliverableSettings" }; }), "the switch as a capability is found");

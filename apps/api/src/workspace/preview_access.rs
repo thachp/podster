@@ -229,6 +229,9 @@ pub(super) fn raise_epoch(
     actor_kind: &str,
     now: i64,
 ) -> R<()> {
+    // The Demo's gate follows the same people (issue 979): its epoch rises with the preview's, and its live entries are
+    // owed a rewrite, whether or not the room has a preview.
+    super::design::raise_epoch(sql, now)?;
     let Some(stored) = preview::current(sql)? else {
         return Ok(());
     };

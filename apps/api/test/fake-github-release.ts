@@ -15,7 +15,12 @@ type Tree = { tree: unknown[]; truncated?: boolean };
  * `ancestry[commit]` lists the commits that commit holds, and `apart[commit]` those it doesn't, for the compare a preview's
  * merge check makes. A pair in neither is a commit this stand-in doesn't know: `404`.
  */
-type Repo = { trees: Record<string, Tree>; blobs: Record<string, string>; ancestry?: Record<string, string[]>; apart?: Record<string, string[]> };
+/**
+ * `compares["<base>...<head>"]` is a Demo revision's compare (issue 979): its status, `ahead_by` and changed files, as
+ * GitHub lists them, each `{ filename, previous_filename? }`. A pair there is answered from it, before anything else.
+ */
+type Compared = { status: string; ahead_by: number; files: { filename: string; previous_filename?: string }[] };
+type Repo = { trees: Record<string, Tree>; blobs: Record<string, string>; ancestry?: Record<string, string[]>; apart?: Record<string, string[]>; compares?: Record<string, Compared> };
 /** What a test makes go wrong. Each is one thing GitHub, or something in its place, could answer. */
 type Faults = {
   /**
@@ -87,8 +92,8 @@ export async function fakeGithubRelease(request: Request): Promise<Response | nu
       return json({ ok: true });
     }
     if (url.pathname === "/seed") {
-      const { repo, trees, blobs, ancestry, apart } = (await request.json()) as { repo: number } & Repo;
-      world(repo).repo = { trees, blobs, ancestry, apart };
+      const { repo, trees, blobs, ancestry, apart, compares } = (await request.json()) as { repo: number } & Repo;
+      world(repo).repo = { trees, blobs, ancestry, apart, compares };
       return json({ ok: true });
     }
     if (url.pathname === "/branch") {
@@ -172,6 +177,13 @@ export async function fakeGithubRelease(request: Request): Promise<Response | nu
     if (Number(compare[1]) !== held.repo || (!stored && !(branches && Object.keys(history).length))) return json({ message: "Not Found" }, 404);
     if (typeof faults.compare === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, faults.compare);
     const [base, head] = [compare[2], compare[3]];
+    // A Demo revision's compare (issue 979), with its files, as a test seeded it. Patches and commit text are padding the
+    // room never reads.
+    const seeded = stored?.compares?.[`${base}...${head}`];
+    if (seeded) {
+      const answer = { ...seeded, commits: [{ commit: { message: "SECRET-COMMIT-TEXT" } }], files: seeded.files.map((file) => ({ ...file, patch: "SECRET-PATCH" })) };
+      return json(faults.compare === "too_long" ? { ...answer, padding: "x".repeat(5_000_000) } : answer);
+    }
     // A preview check's seeded sets first, then the branches' history (issue 835: base the live commit, head the candidate).
     // **The history answers any pair it knows**, so a preview merge check whose test wants a pair "not known" (a 404) must
     // keep that pair out of `history`: `syncBranch` records only the merges the room had when it was called, and

@@ -1989,6 +1989,19 @@ CREATE TABLE IF NOT EXISTS demo_job (revision_id TEXT NOT NULL REFERENCES demo_r
   recomputed_build_id TEXT CHECK (recomputed_build_id IS NULL OR (kind = 'current' AND length(recomputed_build_id) = 36 AND substr(recomputed_build_id, 1, 4) = 'bld_' AND substr(recomputed_build_id, 5) NOT GLOB '*[^0-9a-f]*')),
   PRIMARY KEY (revision_id, kind)) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS demo_job_one_current ON demo_job (kind) WHERE kind = 'current';
+",
+// Step 114 (issue 979, slice G4b-2; the security review of PR 1039, H2): `demo_rewrite` is one row, owed when the Demo's
+// access changes or its access epoch rises, or when an upload or a switch finished under an access or an epoch that had
+// moved: every live Demo entry (each served or approved revision's host, and the main host) is written again with the
+// access and epoch the room holds now, so a host that went back to Room only, or whose viewers changed, is gated again.
+// When it was owed, and the job's tries and next try. Worked at takedown priority, whether or not `DESIGN_DEMOS` is on.
+// Times only. A new table, so the step runs again safely; kept through the room's erasure with the Demo's own records.
+// Forward-only.
+"
+CREATE TABLE IF NOT EXISTS demo_rewrite (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  owed_at INTEGER NOT NULL CHECK (typeof(owed_at) = 'integer'),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
+  next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'));
 "];
 
 /// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,

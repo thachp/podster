@@ -128,7 +128,25 @@ pub(crate) struct Provider {
     domain: String,
     scripts_token: String,
     routing_token: String,
+    /// Which scripts' names this provider will put in a path: a release's, or, for the Demo namespace alone, a Demo's
+    /// (issue 979). Neither ever names the other's.
+    scripts: ScriptRule,
 }
+
+/// Which script names a provider takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScriptRule {
+    /// A release's or a preview's: `podster_core::release::script_owner`.
+    Release,
+    /// A Demo's: `podster_core::demo::demo_script_owner`.
+    Demo,
+}
+
+/// The Demo dispatch namespace's name (issue 979, the owner's answer to Q1): a plain setting, not a secret, since a name
+/// grants nothing. **Set in no environment** until the owner has made the namespace through `scripts/wizards/demo-setup.sh`
+/// and the architect's PR names it. With it unset, not a namespace's name, or the same name as production's or the
+/// previews', there is no Demo provider ([`Provider::for_demos`]) and the Demo job does nothing.
+pub(crate) const DEMO_NAMESPACE: &str = "CONTENT_DEMO_NAMESPACE";
 
 /// The key that stops the whole content domain, in the same KV namespace as the serve entries. A host is lower-case
 /// letters, digits, `-` and `.`, so no host can ever be this key. **Proposed here, for step 4(b):** the content
@@ -452,7 +470,78 @@ impl Provider {
             domain,
             scripts_token: well_formed(secret(env, SCRIPTS_TOKEN), token)?,
             routing_token: well_formed(secret(env, ROUTING_TOKEN), token)?,
+            scripts: ScriptRule::Release,
         })
+    }
+
+    /// **The Demo provider** (issue 979, Q1): production's in every way but its dispatch namespace, the Demo namespace
+    /// named by [`DEMO_NAMESPACE`], and the scripts it names, Demo scripts only. So a Demo's script is uploaded, read and
+    /// deleted only there, and no release's or preview's script ever is. `None` when production's provider isn't
+    /// configured, when the setting is unset or isn't a namespace's name, **and when it names production's or the
+    /// previews' namespace,** which fails closed rather than mixing them.
+    pub(crate) fn for_demos(env: &Env) -> Option<Provider> {
+        let production = Provider::from_env(env)?;
+        let namespace = well_formed(crate::setting(env, DEMO_NAMESPACE), namespace_name)?;
+        let previews = well_formed(crate::setting(env, PREVIEW_NAMESPACE), namespace_name);
+        podster_core::demo::demo_namespace_allowed(
+            &namespace,
+            &production.namespace,
+            previews.as_deref(),
+        )
+        .then_some(Provider {
+            namespace,
+            scripts: ScriptRule::Demo,
+            ..production
+        })
+    }
+
+    /// Whether a name is one this provider may put in a path.
+    fn takes_script(&self, name: &str) -> bool {
+        match self.scripts {
+            ScriptRule::Release => matches!(script_owner(name), ScriptOwner::Podster { .. }),
+            ScriptRule::Demo => podster_core::demo::demo_script_owner(name).is_some(),
+        }
+    }
+
+    /// **Writes a Demo host's serve entry** (issue 979), exactly `value`, which must be a Demo entry
+    /// (`podster_core::demo::demo_entry_script`) whose script is under the host's own label. Only the Demo provider writes
+    /// one, so no release's or preview's provider ever does. `true` only when the provider said it was written.
+    pub(crate) async fn write_demo_entry(&self, host: &str, value: &str) -> bool {
+        if self.scripts != ScriptRule::Demo {
+            return false;
+        }
+        let Some(label) = self.default_host_label(host) else {
+            return false;
+        };
+        let own = podster_core::demo::demo_entry_script(value)
+            .and_then(|entry| podster_core::demo::demo_script_owner(entry.script))
+            .is_some_and(|(owner, _)| owner == label);
+        let Some(url) = self.entry_url(host).filter(|_| own) else {
+            return false;
+        };
+        call(
+            Method::Put,
+            url,
+            &self.routing_token,
+            Some(value.to_owned()),
+        )
+        .await
+        .is_some_and(|answer| answer.status == 200 && answer.json()["success"] == true)
+    }
+
+    /// Deletes a Demo host's serve entry, **only while it holds a Demo entry** (the security review of PR 1039): `true` once
+    /// none of the Demo's is there, read as absent, or holding something that isn't a Demo's, which is left alone. Only the
+    /// Demo provider deletes one. `false` when that can't be told, or the delete wasn't taken.
+    pub(crate) async fn delete_demo_entry(&self, host: &str) -> bool {
+        if self.scripts != ScriptRule::Demo || self.default_host_label(host).is_none() {
+            return false;
+        }
+        match self.read_raw_entry(host).await {
+            Raw::Absent | Raw::NotText => true,
+            Raw::Value(value) if podster_core::demo::demo_entry_script(&value).is_none() => true,
+            Raw::Value(_) => self.delete_entry(host).await,
+            Raw::Unknown => false,
+        }
     }
 
     /// **The preview provider** (M8 step 6; the preview plan's 3.1, "Namespace"): production's provider in every way
@@ -587,8 +676,8 @@ impl Provider {
     }
 
     fn script_url(&self, name: &str) -> Option<String> {
-        // Only a name Rust made: nothing else goes into the path, so nothing needs escaping.
-        matches!(script_owner(name), ScriptOwner::Podster { .. }).then(|| {
+        // Only a name Rust made, of this provider's kind: nothing else goes into the path, so nothing needs escaping.
+        self.takes_script(name).then(|| {
             format!(
                 "{API}/accounts/{}/workers/dispatch/namespaces/{}/scripts/{name}",
                 self.account, self.namespace

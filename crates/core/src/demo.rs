@@ -187,6 +187,14 @@ pub enum DemoProblem {
     /// `build_mismatch`: making a revision current, the build the job recomputed from what it fetched again isn't the
     /// revision's, so the earlier current revision keeps serving.
     BuildMismatch,
+    /// `demo_commit_unreadable`: GitHub has no such commit in the room's repository.
+    CommitUnreadable,
+    /// `demo_label_taken`: the deployment's label index holds the revision's label for another room.
+    LabelTaken,
+    /// `demo_file_mismatch`: a fetched file isn't what the tree said.
+    FileMismatch,
+    /// `demo_upload_unavailable`: the job's tries ran out with nothing to go on.
+    Unavailable,
     /// One of the release tree's own refusals, by its own code.
     Content(ContentProblem),
 }
@@ -202,6 +210,10 @@ impl DemoProblem {
             DemoProblem::CompareTooLarge => "demo_compare_too_large",
             DemoProblem::NotOnDefaultBranch => "demo_not_on_default_branch",
             DemoProblem::BuildMismatch => "build_mismatch",
+            DemoProblem::CommitUnreadable => "demo_commit_unreadable",
+            DemoProblem::LabelTaken => "demo_label_taken",
+            DemoProblem::FileMismatch => "demo_file_mismatch",
+            DemoProblem::Unavailable => "demo_upload_unavailable",
             DemoProblem::Content(problem) => problem.code(),
         }
     }
@@ -260,21 +272,14 @@ pub fn under_mockup(path: &str) -> bool {
         })
 }
 
-/// Whether a draft's commit changes only `mockup/` since its merge base. `files` is the compare's list, `listed` how many
-/// files GitHub says changed, and `ahead_by` how many commits the draft's commit is ahead of its merge base. A list of
-/// [`MAX_COMPARE_FILES`] or more, one shorter than `listed`, or an empty list on a compare that isn't identical
-/// (`ahead_by > 0`) isn't whole and is refused `demo_compare_too_large`, never guessed. A renamed file counts by both its
+/// Whether a draft's commit changes only `mockup/` since its merge base. `files` is the compare's list and `ahead_by` how
+/// many commits the draft's commit is ahead of its merge base. GitHub gives no count of changed files beside the list, so
+/// a list of [`MAX_COMPARE_FILES`] or more (where it stops listing), or an empty list on a compare that isn't identical
+/// (`ahead_by > 0`), isn't whole and is refused `demo_compare_too_large`, never guessed. A renamed file counts by both its
 /// names. **G4 calls GitHub's compare once, without pagination,** so `files` is that one answer's list: a paged read could
 /// stitch together a list GitHub never gave as one.
-pub fn check_compare(
-    files: &[ComparedFile],
-    listed: usize,
-    ahead_by: u64,
-) -> Result<(), DemoProblem> {
-    if files.len() >= MAX_COMPARE_FILES
-        || listed > files.len()
-        || (ahead_by > 0 && files.is_empty())
-    {
+pub fn check_compare(files: &[ComparedFile], ahead_by: u64) -> Result<(), DemoProblem> {
+    if files.len() >= MAX_COMPARE_FILES || (ahead_by > 0 && files.is_empty()) {
         return Err(DemoProblem::CompareTooLarge);
     }
     let outside = files.iter().any(|file| {
@@ -616,4 +621,117 @@ pub fn check_design_refs(
         }
     }
     Ok(())
+}
+
+// ── The Demo job's names, serve entries, marker and backoff (slice G4b-2) ──────────────────────────────────────────
+
+/// A Demo script's name: its label, `.`, and its revision's ID. A Demo revision's own host uses its own label; the main
+/// host uses the Demo's main label with the current revision's ID. `None` unless both parts are of their form, so the
+/// name is at most 63 bytes and nothing else is ever a Demo script's name.
+pub fn demo_script_name(label: &str, revision_id: &str) -> Option<String> {
+    (crate::release::is_label(label) && is_revision_id(revision_id))
+        .then(|| format!("{label}.{revision_id}"))
+}
+
+/// The inverse of [`demo_script_name`]: the label and the revision a name belongs to, or `None` for any other name. A
+/// release's script (`<label>.rel_…`) is never a Demo's, nor the reverse.
+pub fn demo_script_owner(name: &str) -> Option<(&str, &str)> {
+    let (label, revision) = name.split_once('.')?;
+    (crate::release::is_label(label) && is_revision_id(revision)).then_some((label, revision))
+}
+
+/// Before every Demo serve entry. The content Worker dispatches an entry with this mark only through the Demo namespace's
+/// binding (slice G5), so a Demo entry never names a release's or a preview's script, nor the reverse.
+pub const DEMO_MARK: &str = "demo:";
+
+/// Who a Demo host is for, as its serve entry says: behind the access gate, or open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoGate {
+    /// Room only: a person needs a ticket.
+    Room,
+    /// Anyone with the link. Never a draft's.
+    Open,
+}
+
+impl DemoGate {
+    fn word(self) -> &'static str {
+        match self {
+            DemoGate::Room => "room",
+            DemoGate::Open => "open",
+        }
+    }
+
+    /// The gate a revision's host gets: a draft is always Room only (Q2), whatever the Demo's access.
+    pub fn for_revision(draft: bool, public: bool) -> Self {
+        if public && !draft {
+            DemoGate::Open
+        } else {
+            DemoGate::Room
+        }
+    }
+}
+
+/// One Demo entry, read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DemoEntry<'a> {
+    pub gate: DemoGate,
+    pub epoch: u64,
+    pub script: &'a str,
+}
+
+/// `demo:<room|open>:<epoch>:<script>` for a Demo script's name and an epoch of its form; `None` otherwise, so nothing
+/// else is ever written.
+pub fn demo_entry_value(gate: DemoGate, epoch: u64, script: &str) -> Option<String> {
+    (demo_script_owner(script).is_some() && epoch <= crate::preview::MAX_ACCESS_EPOCH)
+        .then(|| format!("{DEMO_MARK}{}:{epoch}:{script}", gate.word()))
+}
+
+/// What a Demo entry names, or `None` for any value [`demo_entry_value`] wouldn't write: the mark once, at the start,
+/// each part exactly its written form.
+pub fn demo_entry_script(value: &str) -> Option<DemoEntry<'_>> {
+    let rest = value.strip_prefix(DEMO_MARK)?;
+    let (gate, rest) = rest.split_once(':')?;
+    let (epoch, script) = rest.split_once(':')?;
+    let gate = match gate {
+        "room" => DemoGate::Room,
+        "open" => DemoGate::Open,
+        _ => return None,
+    };
+    let digits = !epoch.is_empty()
+        && epoch.len() <= 15
+        && epoch.bytes().all(|b| b.is_ascii_digit())
+        && (epoch == "0" || !epoch.starts_with('0'));
+    let epoch = digits
+        .then(|| epoch.parse::<u64>().ok())
+        .flatten()
+        .filter(|epoch| *epoch <= crate::preview::MAX_ACCESS_EPOCH)?;
+    demo_script_owner(script)?;
+    Some(DemoEntry {
+        gate,
+        epoch,
+        script,
+    })
+}
+
+/// What the job's marker file holds in a Demo, at the release marker's path: the revision's ID and its commit, and
+/// nothing else. `None` unless both are of their form.
+pub fn demo_marker_body(revision_id: &str, commit_sha: &str) -> Option<String> {
+    (is_revision_id(revision_id) && is_revision_commit(commit_sha))
+        .then(|| format!("{{\"demo_revision\":\"{revision_id}\",\"commit\":\"{commit_sha}\"}}\n"))
+}
+
+/// Tries a job's work gets before it fails for good.
+pub const MAX_JOB_ATTEMPTS: i64 = 12;
+
+/// How long a job waits after `attempts` tries that came to nothing: 30 seconds, doubling, at most an hour.
+pub fn job_backoff_ms(attempts: i64) -> i64 {
+    let doubled = 30_000_i64.saturating_mul(1_i64 << attempts.clamp(0, 7));
+    doubled.min(3_600_000)
+}
+
+/// Whether the Demo namespace's name may be used (the owner's Q1; the security review of PR 1039): never production's
+/// namespace and never the previews', so a routing bug can't name a release's or a preview's script. `previews` is the
+/// previews' setting as read, if any: an empty or malformed one names no namespace, so it can't be the Demo's.
+pub fn demo_namespace_allowed(demo: &str, production: &str, previews: Option<&str>) -> bool {
+    !demo.is_empty() && demo != production && previews.is_none_or(|previews| previews != demo)
 }

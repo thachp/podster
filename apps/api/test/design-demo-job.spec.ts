@@ -1,0 +1,377 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { createHash } from "node:crypto";
+import { importJWK, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
+import { fakeIds } from "./fake-ids";
+
+// The Demo job, slice G4b-2 (issue 979, docs/spec/DESIGN-DEMO.md): against the stand-ins only (fake-github-release.ts for
+// the release App's reads, fake-content.ts's Demo namespace for uploads and serve entries), never Cloudflare or GitHub.
+// A draft's compare must change only mockup/, a default-branch revision must be on the branch, only the mockup directory
+// is read, static only; a served revision's own host gets a `demo:` entry; making one current re-uploads it under the
+// main label and switches only on a matching build; retiring takes the revision's host down, and the main host's when
+// it was current; a draft past its 30 days is retired; archiving a room takes the Demo down. With DESIGN_DEMOS off the
+// job does nothing. Nothing here has run against staging.
+
+const BINDINGS = env as any;
+const FAKE = JSON.parse(BINDINGS.TEST_FAKE_CONTENT) as { domain: string; demoNamespace: string };
+let key: any;
+type Who = { id: string; org: string; adminOrgs?: string[] };
+
+async function assertion(who: Who) {
+  // One clock reading signs the token's issue and expiry.
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({ kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } })
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
+    .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+}
+let counter = 0;
+async function api(who: Who, method: string, path: string, body?: unknown) {
+  // Public rooms switched on for this test build's request, as moderation.spec.ts does, for the room suspension.
+  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who), "x-test-public-rooms": "on" };
+  if (method !== "GET") headers["idempotency-key"] = `dj-key-${++counter}`;
+  const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
+  const text = await res.text();
+  const parsed = text ? JSON.parse(text) : null;
+  return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined };
+}
+const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const all = (room: string, query: string, ...values: unknown[]) => inRoom(room, (sql) => sql.exec(query, ...values).toArray());
+
+// --- GitHub's stand-in, this file's own repository -------------------------------------------------------------------
+const IDS = fakeIds("design-demo-job");
+const REPO = IDS.id(0);
+const HEAD = "a1".repeat(20);
+const COMMIT = "c3".repeat(20);
+const MOCKUP = "d4".repeat(20);
+const github = (path: string, body?: unknown) => fetch(`https://github-release-fake.example.com${path}?repo=${REPO}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
+const bytes = (text: string) => new TextEncoder().encode(text);
+const blobSha = (content: Uint8Array) => createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+const MOCKUP_FILES = { "index.html": "<p>checkout</p>\n", "css/app.css": "p { color: red }\n" };
+type Compare = { status: string; ahead_by: number; files: { filename: string; previous_filename?: string }[] };
+/** The repository at COMMIT: a top tree with `mockup` (and `src`), `mockup`'s own tree, and the compare from HEAD. */
+async function seed(files: Record<string, string> = MOCKUP_FILES, compare: Compare = { status: "ahead", ahead_by: 1, files: [{ filename: "mockup/index.html" }] }) {
+  const blobs: Record<string, string> = {};
+  const tree: { path: string; mode: string; type: string; sha: string; size?: number }[] = [];
+  const folders = new Set<string>();
+  for (const [path, text] of Object.entries(files)) {
+    const content = bytes(text);
+    const id = blobSha(content);
+    blobs[id] = Buffer.from(content).toString("base64");
+    const parts = path.split("/");
+    for (let i = 1; i < parts.length; i += 1) folders.add(parts.slice(0, i).join("/"));
+    tree.push({ path, mode: "100644", type: "blob", sha: id, size: content.length });
+  }
+  let n = 0;
+  for (const folder of folders) tree.push({ path: folder, mode: "040000", type: "tree", sha: (0xe000 + ++n).toString(16).padStart(40, "0") });
+  const top = [{ path: "src", mode: "040000", type: "tree", sha: "b5".repeat(20) }, { path: "mockup", mode: "040000", type: "tree", sha: MOCKUP }];
+  await github("/reset");
+  await github("/seed", { repo: REPO, trees: { [COMMIT]: { tree: top }, [MOCKUP]: { tree } }, blobs, compares: { [`${HEAD}...${COMMIT}`]: compare } });
+  await github("/branch", { heads: { main: HEAD } });
+}
+const githubReads = async () => ((await (await github("/state")).json()) as { calls: { path: string }[] }).calls.map((call) => call.path.replace(String(REPO), "<repo>"));
+
+// --- the content stand-in --------------------------------------------------------------------------------------------
+type Upload = { namespaces: string[]; written: { files: Record<string, unknown> } | null; calls: { op: string }[] };
+const uploadOf = async (script: string) => (await (await fetch(`https://content-fake.example.com/upload-state?script=${script}`)).json()) as Upload;
+const entries = async () => ((await (await fetch("https://content-fake.example.com/state")).json()) as { entries: Record<string, string> }).entries;
+
+/** DESIGN_DEMOS on for the test Worker while `run` runs. */
+async function switchedOn<T>(run: () => Promise<T>): Promise<T> {
+  await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_design_demos_on (x INTEGER)").run();
+  try { return await run(); } finally { await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_design_demos_on").run(); }
+}
+
+/** The job's clock in every room here, which the release commands' clock reads (`test_release_clock`). */
+const T = 1_800_000_000_000;
+const made: string[] = [];
+let rooms = 0;
+type Room = { room: string; owner: Who; admin: Who };
+async function room(): Promise<Room> {
+  const n = ++rooms;
+  const org = `org_dj_${n}`;
+  const owner: Who = { id: `per_dj_owner_${n}`, org, adminOrgs: [org] };
+  const created = await api(owner, "POST", "/v1/workspaces", { name: "Demo job" });
+  expect(created.status).toBe(200);
+  const id: string = created.body.id;
+  made.push(id);
+  await manualAlarms(stub(id));
+  const admin: Who = { id: `per_dj_adm_${n}`, org };
+  await inRoom(id, (sql) => {
+    sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'admin', ?, 1)", admin.id, org, owner.id);
+    sql.exec("INSERT INTO repo_link (id, request_id, provider, provider_repo_id, provider_org_id, full_name, visibility, default_branch, status, created_by, created_at, verified_at, updated_at) VALUES ('rl_dj', 'rr_dj', 'github', ?, 4242, 'podsterdev/demo', 'public', 'main', 'ready', ?, 1, 1, 1)", REPO, owner.id);
+    sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_dj_design', 'Mock up checkout', 'x', ?, ?, 'accepted', 1, 1, 1)", owner.id, owner.id);
+    sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
+    sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
+  });
+  return { room: id, owner, admin };
+}
+const path = (r: Room, rest: string) => `/v1/workspaces/${r.room}${rest}`;
+const policyVersion = async (r: Room) => (await api(r.owner, "GET", path(r, ""))).body.policy_version as number;
+const design = async (r: Room) => api(r.owner, "PUT", path(r, "/design/settings"), { policy_version: await policyVersion(r), enabled: true });
+const publishDraft = async (r: Room) => (await api(r.owner, "POST", path(r, "/demo/revisions"), { task_id: "tsk_dj_design", commit_sha: COMMIT })).body.revision_id as string;
+const rev = (r: Room, id: string) => all(r.room, "SELECT state, failure_code, build_id, mockup_tree_sha, label, expires_at FROM demo_revision WHERE id = ?", id).then((x: any) => x[0]);
+const jobs = (r: Room) => all(r.room, "SELECT revision_id, kind, attempts FROM demo_job ORDER BY kind");
+const events = (r: Room, type: string) => all(r.room, "SELECT subject_id, reason FROM event WHERE type = ? ORDER BY seq", type);
+
+afterEach(async () => {
+  for (const id of made.splice(0)) await alarmQuiet(stub(id));
+});
+beforeAll(async () => {
+  key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+  for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+});
+
+describe("the Demo job (issue 979, slice G4b-2)", () => {
+  it("does nothing while DESIGN_DEMOS is off: the job waits and nothing is asked of GitHub or the provider", async () => {
+    const r = await room();
+    await seed();
+    const id = await switchedOn(async () => { await design(r); return publishDraft(r); });
+    await alarmPass(stub(r.room));
+    expect((await rev(r, id)).state).toBe("requested");
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "upload", attempts: 0 }]);
+    expect(await githubReads()).toEqual([]);
+  });
+
+  it("serves a draft: the compare, mockup/ alone, the upload to the Demo namespace, and its own host's demo: entry", () => switchedOn(async () => {
+    const r = await room();
+    await seed();
+    await design(r);
+    const id = await publishDraft(r);
+    await alarmPass(stub(r.room));
+    const served = await rev(r, id);
+    expect(served).toMatchObject({ state: "served", failure_code: null, mockup_tree_sha: MOCKUP });
+    expect(served.build_id).toMatch(/^bld_[0-9a-f]{32}$/);
+    expect(served.expires_at).toBe(T + 30 * 86_400_000);
+    expect(await jobs(r)).toEqual([]);
+    // Only the branch's head, the compare, mockup's two trees and its files were read: never src/.
+    const reads = await githubReads();
+    expect(reads.some((p) => p.includes("/compare/"))).toBe(true);
+    expect(reads.some((p) => p.includes("b5".repeat(20)))).toBe(false);
+    const script = `${served.label}.${id}`;
+    const upload = await uploadOf(script);
+    expect(upload.namespaces).toEqual(["demo", "demo"]);
+    expect(Object.keys(upload.written!.files).sort()).toEqual(["/.well-known/podster-release.json", "/css/app.css", "/index.html"]);
+    expect((await entries())[`${served.label}.${FAKE.domain}`]).toBe(`demo:room:0:${script}`);
+    expect(await all(r.room, "SELECT subject_id FROM event WHERE type = 'demo.revision_served'")).toEqual([{ subject_id: id }]);
+    expect(await BINDINGS.DB.prepare("SELECT k.kind FROM app_label_index i JOIN app_label_kind k ON k.label = i.label WHERE i.label = ? AND i.workspace_id = ?").bind(served.label, r.room).first()).toEqual({ kind: "demo" });
+    // Events carry IDs and codes only.
+    expect(JSON.stringify(await all(r.room, "SELECT * FROM event"))).not.toMatch(new RegExp(`${served.label}|apps-test|mockup/|checkout`));
+  }));
+
+  it("fails a draft that changes files outside mockup/, holds code, or that GitHub couldn't compare whole; nothing is uploaded", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    const cases: [Record<string, string>, Compare, string][] = [
+      [MOCKUP_FILES, { status: "ahead", ahead_by: 2, files: [{ filename: "mockup/index.html" }, { filename: "src/app.ts" }] }, "demo_path_outside"],
+      [MOCKUP_FILES, { status: "ahead", ahead_by: 1, files: [{ filename: "mockup/a.html", previous_filename: "src/a.html" }] }, "demo_path_outside"],
+      [MOCKUP_FILES, { status: "ahead", ahead_by: 3, files: [] }, "demo_compare_too_large"],
+      [{ "index.html": "<p>x</p>\n", "podster-app.json": "{}" }, { status: "ahead", ahead_by: 1, files: [{ filename: "mockup/index.html" }] }, "demo_code_refused"],
+      [{ "_worker.js": "export default {}\n" }, { status: "ahead", ahead_by: 1, files: [{ filename: "mockup/_worker.js" }] }, "release_refused_name"],
+    ];
+    for (const [files, compare, code] of cases) {
+      await seed(files, compare);
+      const id = await publishDraft(r);
+      await alarmPass(stub(r.room));
+      const failed = await rev(r, id);
+      expect([failed.state, failed.failure_code], code).toEqual(["failed", code]);
+      expect((await uploadOf(`${failed.label}.${id}`)).calls, code).toEqual([]);
+      expect((await events(r, "demo.revision_failed")).at(-1)).toEqual({ subject_id: id, reason: code });
+    }
+  }));
+
+  it("fails a default-branch revision whose commit isn't on the default branch", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed(MOCKUP_FILES, { status: "ahead", ahead_by: 1, files: [] });
+    const id = (await api(r.owner, "POST", path(r, "/demo/revisions"), { default_branch_commit: COMMIT })).body.revision_id;
+    await alarmPass(stub(r.room));
+    expect((await rev(r, id)).failure_code).toBe("demo_not_on_default_branch");
+    await seed(MOCKUP_FILES, { status: "behind", ahead_by: 0, files: [] });
+    const ok = (await api(r.owner, "POST", path(r, "/demo/revisions"), { default_branch_commit: COMMIT })).body.revision_id;
+    await alarmPass(stub(r.room));
+    expect((await rev(r, ok)).state).toBe("served");
+  }));
+
+  it("makes a revision current by uploading it under the main label, only on a matching build, then retires it and the main host", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const id = await publishDraft(r);
+    await alarmPass(stub(r.room));
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_revision SET state = 'approved', approved_at = 1, expires_at = NULL WHERE id = ?", id));
+    // A build that doesn't match: the switch doesn't happen, and the owner and admins are told.
+    const built = (await rev(r, id)).build_id;
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_revision SET build_id = ? WHERE id = ?", `bld_${"0".repeat(32)}`, id));
+    expect((await api(r.owner, "POST", path(r, `/demo/revisions/${id}/current`))).body.state).toBe("switching");
+    await alarmPass(stub(r.room));
+    expect(await all(r.room, "SELECT current_revision_id FROM demo_config")).toEqual([{ current_revision_id: null }]);
+    expect(await events(r, "demo.current_failed")).toEqual([{ subject_id: id, reason: "build_mismatch" }]);
+    // The build it really has: switched.
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_revision SET build_id = ? WHERE id = ?", built, id));
+    await api(r.owner, "POST", path(r, `/demo/revisions/${id}/current`));
+    await alarmPass(stub(r.room));
+    const [config] = await all(r.room, "SELECT current_revision_id, main_label FROM demo_config");
+    expect(config.current_revision_id).toBe(id);
+    const mainScript = `${config.main_label}.${id}`;
+    expect((await entries())[`${config.main_label}.${FAKE.domain}`]).toBe(`demo:room:0:${mainScript}`);
+    expect((await uploadOf(mainScript)).namespaces).toContain("demo");
+    expect((await events(r, "demo.current_changed")).map((e: any) => e.subject_id)).toEqual([id]);
+    // Retiring the current revision takes its own host and the main host down, with both scripts.
+    const { label } = await rev(r, id);
+    expect((await api(r.owner, "POST", path(r, `/demo/revisions/${id}/retire`))).body.state).toBe("retired");
+    await alarmPass(stub(r.room));
+    const now = await entries();
+    expect(now[`${label}.${FAKE.domain}`]).toBeUndefined();
+    expect(now[`${config.main_label}.${FAKE.domain}`]).toBeUndefined();
+    expect((await uploadOf(`${label}.${id}`)).written).toBeNull();
+    expect((await uploadOf(mainScript)).written).toBeNull();
+    expect(await jobs(r)).toEqual([]);
+  }));
+
+  it("retires a draft past its 30 days and takes its host down", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const id = await publishDraft(r);
+    await alarmPass(stub(r.room));
+    const { label } = await rev(r, id);
+    expect((await entries())[`${label}.${FAKE.domain}`]).toBeDefined();
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_revision SET expires_at = 1 WHERE id = ?", id));
+    await alarmPass(stub(r.room));
+    expect((await rev(r, id)).state).toBe("retired");
+    expect(await all(r.room, "SELECT retired_by FROM demo_revision WHERE id = ?", id)).toEqual([{ retired_by: null }]);
+    expect((await entries())[`${label}.${FAKE.domain}`]).toBeUndefined();
+    expect(await jobs(r)).toEqual([]);
+  }));
+
+  it("takes the Demo down when the room is archived, and nothing waits to upload", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const id = await publishDraft(r);
+    await alarmPass(stub(r.room));
+    const { label } = await rev(r, id);
+    const waiting = await publishDraft(r);
+    const archived = await api(r.owner, "POST", path(r, "/archive"), { policy_version: await policyVersion(r) });
+    expect(archived.status).toBe(200);
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+    expect((await rev(r, waiting)).failure_code).toBe("room_archived");
+    await alarmPass(stub(r.room));
+    expect((await entries())[`${label}.${FAKE.domain}`]).toBeUndefined();
+    expect(await jobs(r)).toEqual([]);
+  }));
+
+  it("cleans up what an upload under way wrote when the room is archived meanwhile, and never serves it (H1)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const id = await publishDraft(r);
+    const { label } = await rev(r, id);
+    const script = `${label}.${id}`;
+    const at = (p: string, n?: number) => `https://content-fake.example.com/${p}?script=${script}${n === undefined ? "" : `&id=${n}`}`;
+    const { id: gate } = (await (await fetch(at("upload-gate"), { method: "POST", body: JSON.stringify({ op: "script" }) })).json()) as { id: number };
+    // The script's write is held while the room is archived; then it lands.
+    const pass = alarmPass(stub(r.room));
+    await (await fetch(at("upload-arrived", gate))).json();
+    expect((await api(r.owner, "POST", path(r, "/archive"), { policy_version: await policyVersion(r) })).status).toBe(200);
+    await (await fetch(at("upload-release", gate))).json();
+    await pass;
+    expect((await rev(r, id))).toMatchObject({ state: "failed", failure_code: "room_archived" });
+    expect(await all(r.room, "SELECT count(*) AS n FROM event WHERE type = 'demo.revision_served'")).toEqual([{ n: 0 }]);
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+    // The next pass takes down the entry and the script it wrote.
+    await alarmPass(stub(r.room));
+    expect((await entries())[`${label}.${FAKE.domain}`]).toBeUndefined();
+    expect((await uploadOf(script)).written).toBeNull();
+    expect(await jobs(r)).toEqual([]);
+  }));
+
+  it("rewrites live entries when access changes and when the epoch rises (H2)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed(MOCKUP_FILES, { status: "behind", ahead_by: 0, files: [] });
+    const id = (await api(r.owner, "POST", path(r, "/demo/revisions"), { default_branch_commit: COMMIT })).body.revision_id;
+    await alarmPass(stub(r.room));
+    const { label } = await rev(r, id);
+    const host = `${label}.${FAKE.domain}`;
+    const script = `${label}.${id}`;
+    expect((await entries())[host]).toBe(`demo:room:0:${script}`);
+    const access = async (to: string) => api(r.owner, "PUT", path(r, "/demo/access"), { version: (await api(r.owner, "GET", path(r, "/demo"))).body.version, access: to });
+    await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET visibility = 'public', public_handle = ?, published_at = 1", `pub_${crypto.randomUUID().replace(/-/g, "")}`));
+    expect((await access("public")).status).toBe(200);
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 1 }]);
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:open:0:${script}`);
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 0 }]);
+    // Public → Room only: gated again, at a new epoch.
+    expect((await access("room")).status).toBe(200);
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:room:1:${script}`);
+    // A person removed raises the epoch, as the preview's: the entry is rewritten under it.
+    expect((await api(r.owner, "DELETE", path(r, `/members/${r.admin.id}`), { policy_version: await policyVersion(r) })).status).toBe(200);
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:room:2:${script}`);
+  }));
+
+  it("takes down and rewrites with DESIGN_DEMOS off, while the Demo provider is configured (H3)", async () => {
+    const r = await room();
+    await seed();
+    const [id, label] = await switchedOn(async () => {
+      await design(r);
+      const made = await publishDraft(r);
+      await alarmPass(stub(r.room));
+      return [made, (await rev(r, made)).label];
+    });
+    const host = `${label}.${FAKE.domain}`;
+    expect((await entries())[host]).toBe(`demo:room:0:${label}.${id}`);
+    // Off now. A rewrite owed still runs.
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO demo_config (singleton, version, set_by, set_at, access_epoch) VALUES (1, 1, 'system', 1, 5) ON CONFLICT (singleton) DO UPDATE SET access_epoch = 5");
+      sql.exec("INSERT INTO demo_rewrite (singleton, owed_at) VALUES (1, 1)");
+    });
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:room:5:${label}.${id}`);
+    // And a retire.
+    await inRoom(r.room, (sql) => {
+      sql.exec("UPDATE demo_revision SET state = 'retired', retired_at = 1 WHERE id = ?", id);
+      sql.exec("INSERT INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', 'system', 1)", id);
+    });
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBeUndefined();
+    expect(await jobs(r)).toEqual([]);
+  });
+
+  it("takes the Demo down when an operator suspends the room's public surface or its app (M1)", () => switchedOn(async () => {
+    const OPERATOR: Who = { id: "per_operator_one", org: "org_podster" };
+    for (const how of ["room", "app"] as const) {
+      const r = await room();
+      await design(r);
+      await seed();
+      const id = await publishDraft(r);
+      await alarmPass(stub(r.room));
+      const { label } = await rev(r, id);
+      expect((await entries())[`${label}.${FAKE.domain}`]).toBeDefined();
+      if (how === "room") {
+        const handle = `pub_${crypto.randomUUID().replace(/-/g, "")}`;
+        await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET visibility = 'public', public_handle = ?, published_at = 1", handle));
+        await BINDINGS.DB.prepare("INSERT INTO public_workroom_index (workspace_id, public_handle, published_at, resolvable, listed, updated_seq) VALUES (?, ?, 1, 1, 1, 1)").bind(r.room, handle).run();
+        const suspended = await api(OPERATOR, "POST", `/v1/moderation/rooms/${handle}/suspend`, { reason: "abuse" });
+        expect([suspended.status, suspended.code]).toEqual([200, undefined]);
+      } else {
+        const app = `${IDS.tag}${rooms}x${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
+        await inRoom(r.room, (sql) => sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", app));
+        await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(app, r.room).run();
+        await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_releases_on (x INTEGER)").run();
+        try {
+          expect((await api(OPERATOR, "POST", `/v1/moderation/apps/${app}/suspend`, { reason: "abuse" })).status).toBe(200);
+        } finally { await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_releases_on").run(); }
+      }
+      expect((await rev(r, id)).state, how).toBe("retired");
+      expect(await jobs(r), how).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+      await alarmPass(stub(r.room));
+      expect((await entries())[`${label}.${FAKE.domain}`], how).toBeUndefined();
+    }
+  }));
+});

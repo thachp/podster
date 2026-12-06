@@ -101,7 +101,7 @@ describe("the review popover", () => {
     expect(within(asked).getByRole("heading", { name: "Asked to hand in" })).toBeInTheDocument();
     expect(asked).toHaveTextContent("Pull requestTest report");
     expect(asked).toHaveTextContent("A report on the preview");
-    expect(asked).toHaveTextContent("Podster doesn't check the submission against the deliverable; you do.");
+    expect(asked).toHaveTextContent("Handed in: a note, no commit. Podster doesn't check it against the deliverable; you do.");
   });
 
   it("says Not specified in review for a task made before deliverables (issue 977)", async () => {
@@ -109,7 +109,7 @@ describe("the review popover", () => {
     await open();
     await user.click(reviewButton());
     const asked = within(await screen.findByRole("dialog", { name: "Finish your review" })).getByRole("region", { name: "Deliverable" });
-    expect(asked).toHaveTextContent("Not specified. Judge it against the acceptance criteria.");
+    expect(asked).toHaveTextContent("Not specified. Judge it against Done when.");
   });
 
   it("shows nobody else a Review button", async () => {

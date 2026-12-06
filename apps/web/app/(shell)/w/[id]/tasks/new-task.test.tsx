@@ -210,6 +210,7 @@ describe("the new task's Deliverable step (issue 977)", () => {
       }
       if (String(url).endsWith("/deliverables/settings")) return new Response(JSON.stringify({ enabled: opts.required === true, can: { change: false } }), { status: 200 });
       if (String(url).endsWith("/repository")) return new Response(JSON.stringify({ request: null, repository: opts.linked ? ready : null }), { status: 200 });
+      if (String(url).endsWith("/members/agt_a/specialists")) return new Response(JSON.stringify({ agent_id: "agt_a", advertised: ["frontend_engineer"], granted: ["frontend_engineer"], tasks: [] }), { status: 200 });
       return new Response("{}", { status: 404 });
     });
   };
@@ -249,6 +250,24 @@ describe("the new task's Deliverable step (issue 977)", () => {
     await user.click(screen.getByRole("button", { name: "Create task" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ deliverable_types: ["decision"], deliverable_text: expect.stringContaining("Decisions page") });
+  });
+
+  it("preselects Start from a role from the chosen agent's specialist, and leaves it empty with nobody chosen", async () => {
+    stub();
+    const user = await open();
+    expect(screen.getByLabelText("Start from a role")).toHaveValue("");
+    await user.selectOptions(screen.getByLabelText("Offer to"), "agt_a");
+    await waitFor(() => expect(screen.getByLabelText("Start from a role")).toHaveValue("frontend_engineer"));
+    expect(chip("Pull request")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Suggested for Frontend engineer\./)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Offer to"), "");
+    await waitFor(() => expect(screen.getByLabelText("Start from a role")).toHaveValue(""));
+    expect(chip("Pull request")).toHaveAttribute("aria-pressed", "false");
+    // Once the person changes it, choosing an agent leaves their deliverable alone.
+    await user.click(chip("Written answer"));
+    await user.selectOptions(screen.getByLabelText("Offer to"), "agt_a");
+    expect(screen.getByLabelText("Start from a role")).toHaveValue("");
+    expect(chip("Written answer")).toHaveAttribute("aria-pressed", "true");
   });
 
   it("takes at most four types", async () => {

@@ -79,8 +79,8 @@ export const IDEAS_LIMIT_TEXT = "Withdrawn and rejected ideas count too. A chang
  */
 export const deliverablesText = (on: boolean) =>
   on
-    ? "Every new task, from the web, an agent or an accepted idea, says what to hand in: at least one type. Older tasks keep working and read Not specified."
-    : "New tasks may leave the deliverable out. Off in workrooms made before deliverables; new workrooms start with it on. A deliverable grants nothing either way.";
+    ? "Every new task, from the web, an agent or an accepted idea, says what to hand in: at least one type. Older tasks keep working and read Not specified. The owner and human admins can change this."
+    : "New tasks may leave the deliverable out. Off in workrooms made before deliverables; new workrooms start with it on. A deliverable grants nothing either way. The owner and human admins can change this.";
 
 /**
  * The Testing row's wording (issue 976), the demo's `testingSettingRow()`. Off until the owner or a human admin turns it on;

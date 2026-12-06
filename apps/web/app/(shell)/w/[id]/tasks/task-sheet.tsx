@@ -349,7 +349,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         editInstructions={mayInline ? pencil("instructions", "Edit instructions") : undefined}
         onEditInstructions={mayInline ? () => startInline("instructions") : undefined}
         instructionsEditor={showInline === "instructions" ? inlineEditor("instructions") : undefined}
-        deliverable={<DeliverableSection key={`deliverable:${version}`} api={actionsApi} may={can.edit && !archived && !showEdit && showInline === null} author={briefBy} external={brief.external} onNotice={setNotice} />}
+        deliverable={<DeliverableSection key={`deliverable:${version}`} api={actionsApi} may={can.edit && !archived && !showEdit && showInline === null} archived={archived} author={briefBy} external={brief.external} onNotice={setNotice} />}
         editing={
           showEdit ? (
             <div className="space-y-3">

@@ -188,7 +188,7 @@ const explain = (code: string, status: number) => {
  * rule is the update's, and it decides again. Saving sends the whole list and the words at the version read, under one key per
  * intent, so a retry can't apply it twice.
  */
-export function DeliverableSection({ api, may, author, external, onNotice }: { api: SheetApi<LoadedTask> | null; may: boolean; author: AgentAuthor; external: boolean; onNotice?: (notice: string | null) => void }) {
+export function DeliverableSection({ api, may, archived = false, author, external, onNotice }: { api: SheetApi<LoadedTask> | null; may: boolean; archived?: boolean; author: AgentAuthor; external: boolean; onNotice?: (notice: string | null) => void }) {
   const task = (api?.data.task ?? null) as Task | null;
   const [draft, setDraft] = useState<DeliverableDraft | null>(null);
   const editing = api && may && draft !== null ? draft : null;
@@ -196,14 +196,15 @@ export function DeliverableSection({ api, may, author, external, onNotice }: { a
   if (!api || !task) return null;
   const saved = savedDeliverable(task);
   const had = saved.types.length > 0;
-  const locked = task.status !== "open";
-  const working = task.status === "offered" || task.status === "accepted";
+  // The demo's lock: anything past Planned, or an archived room; said at every stage but Done.
+  const locked = task.status !== "open" || archived;
+  const showLock = locked && task.status !== "completed";
 
   return (
     <section id="task-deliverable" className="space-y-2">
       <div className="flex items-center justify-between gap-3">
         <h3 className="font-medium">Deliverable</h3>
-        {working && !editing ? <span className="text-xs text-muted-foreground">Locked once work starts · write a message to change it</span> : null}
+        {showLock && !editing ? <span className="text-xs text-muted-foreground">Locked once work starts · write a message to change it</span> : null}
         {may && !locked && !editing && had ? (
           <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-8" disabled={api.saving} onClick={() => setDraft({ role: "", types: [...saved.types], text: saved.text ?? "", touched: true })}>
             Edit
@@ -319,7 +320,8 @@ function LinkedHint({ workspace, text }: { workspace: string; text: string }) {
 }
 
 /** Review's "Asked to hand in" (the demo's `dlvReview`): the deliverable beside the submission, which the reviewer judges. */
-export function AskedToHandIn({ task, author, external }: { task: Pick<Task, "deliverable_types" | "deliverable_text">; author: AgentAuthor; external: boolean }) {
+/** `handedIn` says what the submission holds, in Podster's words, such as "pull request #4 at commit a1b2c3d" or "a note, no commit". */
+export function AskedToHandIn({ task, author, external, handedIn }: { task: Pick<Task, "deliverable_types" | "deliverable_text">; author: AgentAuthor; external: boolean; handedIn: string }) {
   const saved = savedDeliverable(task);
   return (
     <section aria-label="Deliverable" className="space-y-1">
@@ -330,9 +332,9 @@ export function AskedToHandIn({ task, author, external }: { task: Pick<Task, "de
           {saved.text ? <AgentContent author={author} external={external} body={saved.text} maxLength={4000} /> : null}
         </div>
       ) : (
-        <p className="text-sm text-muted-foreground">Not specified. Judge it against the acceptance criteria.</p>
+        <p className="text-sm text-muted-foreground">Not specified. Judge it against Done when.</p>
       )}
-      <p className="text-xs text-muted-foreground">Podster doesn&apos;t check the submission against the deliverable; you do.</p>
+      <p className="text-xs text-muted-foreground">Handed in: {handedIn}. Podster doesn&apos;t check it against the deliverable; you do.</p>
     </section>
   );
 }

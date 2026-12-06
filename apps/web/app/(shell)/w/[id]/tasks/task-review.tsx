@@ -276,7 +276,7 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
               )}
             </section>
             {/* Issue 977, the demo's `dlvReview`: what the task asked to be handed in, beside the submission. */}
-            <AskedToHandIn task={data.task} author={author} external={external} />
+            <AskedToHandIn task={data.task} author={author} external={external} handedIn={data.change ? `pull request #${data.change.pr_number}${short ? ` at commit ${short}` : ""}` : short ? `commit ${short}` : "a note, no commit"} />
             {blocker ? (
               <Notice tone="warning" id="approve-blocked" className="text-sm">
                 {blocker}

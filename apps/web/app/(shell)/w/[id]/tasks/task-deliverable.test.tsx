@@ -165,6 +165,22 @@ describe("the task's Deliverable section", () => {
     expect(within(section()).queryByRole("button")).toBeNull();
   });
 
+  it("says it's locked at every stage past Planned but Done, submitted and in an archived room included", async () => {
+    for (const [over, room, locked] of [[{ status: "submitted", assignee: "agt_a", submission_no: 1 }, ROOM, true], [{ status: "completed", assignee: "agt_a", submission_no: 1 }, ROOM, false], [{}, { ...ROOM, status: "archived" }, true]] as const) {
+      answer = () => json(200, detail(over as Partial<Task>));
+      const { unmount } = render(
+        <>
+          <main id="main-content" tabIndex={-1} />
+          <TaskSheet me="per_me" names={{}} room={room as Room} resolve={(target) => ({ workspace: "ws_1", task: target })} />
+        </>,
+      );
+      await screen.findByRole("heading", { name: "Choose a queue" });
+      expect([JSON.stringify(over), section().textContent?.includes("Locked once work starts")]).toEqual([JSON.stringify(over), locked]);
+      expect(within(section()).queryByRole("button", { name: /Edit|Add a deliverable/ })).toBeNull();
+      unmount();
+    }
+  });
+
   it("offers Add a deliverable on an older open task, and nothing to a member who didn't ask for it", async () => {
     answer = () => json(200, detail({ deliverable_types: undefined, deliverable_text: undefined }));
     await open();

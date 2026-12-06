@@ -19,7 +19,10 @@ import { Notice } from "@/components/design-system/layout";
 import { optionLabel, type CyclesOn } from "./cycles-model";
 import { useLinkedRepository } from "./linked-repository";
 import { DeliverableFields, DeliverableHint, useDeliverableRequired } from "./deliverable-field";
-import { createFields, deliverableProblem, deliverableRefusal, emptyDraft, mismatchHint, type DeliverableDraft } from "./deliverable-model";
+import { createFields, deliverableProblem, deliverableRefusal, draftFromRole, emptyDraft, mismatchHint, roleSuggestion, type DeliverableDraft } from "./deliverable-model";
+import { clientQuery } from "@/lib/gateway/client";
+import { specialistsPath } from "../team/specialists-panel";
+import { asSpecialists, usableSpecialists } from "../team/specialists-model";
 
 const PRIMARY = "min-h-11 sm:min-h-9";
 
@@ -103,8 +106,10 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   const [cycle, setCycle] = useState(() => (cycles?.cycles.some((known) => known.id === defaultCycle) ? defaultCycle : ""));
   const linked = useLinkedRepository(room.id);
   const [noCode, setNoCode] = useState(false);
-  // Issue 977: the Deliverable step. No role is preselected: the web doesn't know which role opening an agent fills.
+  // Issue 977: the Deliverable step. Start from a role is preselected, as the demo does, from the chosen agent's specialist.
   const [deliverable, setDeliverable] = useState<DeliverableDraft>(emptyDraft);
+  const touched = useRef(false);
+  touched.current = deliverable.touched;
   const [deliverableRefused, setDeliverableRefused] = useState<string | null>(null);
   const required = useDeliverableRequired(room.id);
   const [saving, setSaving] = useState(false);
@@ -113,6 +118,27 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => titleRef.current?.focus(), []);
+
+  // The demo's `nt-who`: choosing an agent preselects Start from a role from the first specialist it offers and this room
+  // allows that has a suggestion; nobody chosen leaves it empty. Only while the person hasn't changed the deliverable, and a
+  // failed read is no suggestion. A suggestion only: nothing is saved until Create task.
+  useEffect(() => {
+    if (touched.current) return;
+    if (!assignee) {
+      setDeliverable(emptyDraft());
+      return;
+    }
+    const controller = new AbortController();
+    void clientQuery<unknown>(specialistsPath(room.id, assignee), { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted || touched.current) return;
+        const read = result.ok ? asSpecialists(result.data) : null;
+        const role = read ? usableSpecialists(read).find((id) => roleSuggestion(id) !== null) : undefined;
+        setDeliverable(role ? draftFromRole(role) : emptyDraft());
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [assignee, room.id]);
 
   // The same form sent twice is one intent, so a retry after a lost response can't make a second task.
   // Instructions are Markdown, exactly as written. Criteria rows go out as one Markdown list, in their order, empty rows left out.

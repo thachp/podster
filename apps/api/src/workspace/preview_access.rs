@@ -91,7 +91,7 @@ pub(super) fn grant(
     // A Demo host (issue 979, slice G5): the preview gate unchanged, its own facts, the room's Demo gate ID for the slot.
     // Demo labels are the room's own, never in `app_label`: a revision's, or the main label.
     if let Some(label) = &ask.label {
-        if is_demo_label(sql, label)? {
+        if super::design::is_demo_label(sql, label)? {
             let (gate, epoch) = demo_host(sql, &who, previews, demos_on, label)?;
             let host = format!("{label}.{domain}");
             return issue(sql, &who.caller.id, key, &host, &gate, epoch, ask, now);
@@ -167,17 +167,6 @@ pub(super) fn grant(
     )
 }
 
-/// Whether a label is one of the room's Demo labels: a revision's own, or the Demo's main label. Labels are never reused,
-/// so a label here is never a preview's or an app's.
-fn is_demo_label(sql: &SqlStorage, label: &str) -> R<bool> {
-    Ok(!rows(
-        sql,
-        "SELECT 1 AS demo FROM demo_revision WHERE label = ?1 UNION ALL SELECT 1 AS demo FROM demo_config WHERE main_label = ?1",
-        vec![label.into()],
-    )?
-    .is_empty())
-}
-
 /// **Whether a Demo host gets a ticket** (slice G5), and if so the room's Demo gate ID and the Demo's access epoch, which
 /// the host's entry names. The host must be the room's and serve now: the main label while a revision is current, or a
 /// served or approved revision's own label. Then
@@ -207,10 +196,7 @@ fn demo_host(
     let facts = podster_policy::demo::DemoAccessFacts {
         demos_on,
         host_is_rooms_demo_host: is_main || is_revision,
-        suspended: takedown::app_suspended(sql)?
-            || rows(sql, "SELECT suspended_at FROM workspace", vec![])?
-                .first()
-                .is_some_and(|row| !row["suspended_at"].is_null()),
+        suspended: super::design::serving_held(sql)?,
     };
     let standing = ViewStanding {
         through_public_claim: public_claims::is_public_participant(sql, &who.caller.id)?,

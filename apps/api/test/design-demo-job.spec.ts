@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { createHash } from "node:crypto";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm";
 import { fakeIds } from "./fake-ids";
 
 // The Demo job, slice G4b-2 (issue 979, docs/spec/DESIGN-DEMO.md): against the stand-ins only (fake-github-release.ts for
@@ -443,6 +443,82 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
       void before;
     }
   }));
+
+  it("gives an operator a lever on a private room's Demo: suspend one Demo label, it's taken down and held; lift, and the owner republishes", async () => {
+    const OPERATOR: Who = { id: "per_operator_one", org: "org_podster" };
+    const r = await room();
+    await seed();
+    const [id, label] = await switchedOn(async () => {
+      await design(r);
+      const made = await publishDraft(r);
+      await alarmPass(stub(r.room));
+      return [made, (await rev(r, made)).label as string];
+    });
+    const host = `${label}.${FAKE.domain}`;
+    expect((await entries())[host]).toBeDefined();
+    // Release is off (unset), as in every deployment: with DESIGN_DEMOS off too the lever isn't there at all.
+    expect((await api(OPERATOR, "POST", `/v1/moderation/apps/${label}/suspend`, { reason: "abuse" })).status).toBe(404);
+    await switchedOn(async () => {
+      // A person reports the Demo host by its address.
+      const report = await api(r.admin, "POST", "/v1/app-reports", { address: `https://${host}/`, reason: "abuse" });
+      expect(report.status, JSON.stringify(report.body)).toBe(200);
+      // The operator suspends its label: the whole Demo is taken down and held, in a private room with no app.
+      const suspended = await api(OPERATOR, "POST", `/v1/moderation/apps/${label}/suspend`, { reason: "abuse" });
+      expect([suspended.status, suspended.body.suspended, suspended.body.reason]).toEqual([200, true, "abuse"]);
+      expect((await rev(r, id)).state).toBe("retired");
+      await alarmPass(stub(r.room));
+      expect((await entries())[host]).toBeUndefined();
+      const refused = await api(r.owner, "POST", path(r, "/demo/revisions"), { task_id: "tsk_dj_design", commit_sha: COMMIT });
+      expect([refused.status, refused.code]).toEqual([409, "app_suspended"]);
+      // Asking again changes nothing.
+      expect((await api(OPERATOR, "POST", `/v1/moderation/apps/${label}/suspend`, { reason: "abuse" })).body.suspended).toBe(true);
+      // Lifted by its host: nothing is served again by itself.
+      const lifted = await api(OPERATOR, "POST", `/v1/moderation/app-hosts/${host}/lift`, { reason: "other" });
+      expect([lifted.status, lifted.body.suspended, lifted.body.host]).toEqual([200, false, host]);
+      expect((await rev(r, id)).state).toBe("retired");
+      expect((await entries())[host]).toBeUndefined();
+      // The owner publishes again, and it is served on a new label.
+      const again = await publishDraft(r);
+      expect(again).toMatch(/^drv_/);
+      for (let n = 0; n < 3; n += 1) await alarmPass(stub(r.room));
+      const served = await rev(r, again);
+      expect(served.state).toBe("served");
+      expect((await entries())[`${served.label}.${FAKE.domain}`]).toBeDefined();
+      // A label no room has is still not found, and an agent or a non-operator gets nothing.
+      expect((await api(OPERATOR, "POST", "/v1/moderation/apps/nolabelhere/suspend", { reason: "abuse" })).status).toBe(404);
+      expect((await api(r.owner, "POST", `/v1/moderation/apps/${label}/suspend`, { reason: "abuse" })).code).toBe("not_allowed");
+    });
+    // Audited and told as Podster's, IDs only.
+    expect((await events(r, "app.suspended")).length).toBe(1);
+    expect((await events(r, "app.suspension_lifted")).length).toBe(1);
+  });
+
+  it("arms the Demo's takedown on a Demo-only suspension while DESIGN_DEMOS is off and the provider is set", async () => {
+    const OPERATOR: Who = { id: "per_operator_one", org: "org_podster" };
+    const r = await room();
+    await seed();
+    const [id, label] = await switchedOn(async () => {
+      await design(r);
+      const made = await publishDraft(r);
+      await alarmPass(stub(r.room));
+      return [made, (await rev(r, made)).label as string];
+    });
+    const host = `${label}.${FAKE.domain}`;
+    expect((await entries())[host]).toBeDefined();
+    // DESIGN_DEMOS off; the route is there because release is on, as it may be in a deployment.
+    await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_releases_on (x INTEGER)").run();
+    try {
+      const suspended = await api(OPERATOR, "POST", `/v1/moderation/apps/${label}/suspend`, { reason: "abuse" });
+      expect([suspended.status, suspended.body.suspended]).toEqual([200, true]);
+    } finally { await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_releases_on").run(); }
+    expect((await rev(r, id)).state).toBe("retired");
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+    // The room's alarm is armed for it, and the retire runs with only the Demo provider.
+    expect(await nextAlarm(stub(r.room))).not.toBeNull();
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBeUndefined();
+    expect(await jobs(r)).toEqual([]);
+  });
 
   it("takes down what an upload wrote when its marker never comes back: no entry and no script (MEDIUM)", () => switchedOn(async () => {
     const r = await room();

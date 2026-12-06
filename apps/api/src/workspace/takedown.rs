@@ -509,7 +509,44 @@ pub(super) fn set(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         .next())
     };
     let Some(prior) = read(sql)? else {
-        return Err(ApiError::not_found());
+        // One of the room's Demo labels (issue 979; step 116): the same act holds the whole Demo down.
+        let Some((was, after)) =
+            super::design::set_suspension(sql, label, suspended, reason.name(), now)?
+        else {
+            return Err(ApiError::not_found());
+        };
+        if was != suspended {
+            let kind = if suspended {
+                "app.suspended"
+            } else {
+                "app.suspension_lifted"
+            };
+            audit_as(
+                sql,
+                moderation::PODSTER,
+                moderation::PODSTER_KIND,
+                kind,
+                "app",
+                Some(json!({ "suspended": was }).to_string()),
+                Some(json!({ "suspended": suspended, "reason": reason.name() }).to_string()),
+                now,
+            )?;
+            record_event(
+                sql,
+                kind,
+                moderation::PODSTER,
+                None,
+                &Transition::NONE,
+                roles::room_managers(sql, moderation::PODSTER)?,
+                now,
+            )?;
+        }
+        return Ok(json!({
+            "label": label,
+            "suspended": after.is_some(),
+            "reason": after.as_ref().map(|(_, reason)| reason.clone()),
+            "at": after.map(|(at, _)| at),
+        }));
     };
     let was = !prior["suspended_at"].is_null();
     if was != suspended {

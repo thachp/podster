@@ -106,9 +106,15 @@ export function stringArray(source, name) {
   return values;
 }
 
-/** The values of a `column … CHECK (column IN ('a', 'b'))` in the room's migrations, in order. The table may be made `IF NOT EXISTS`. */
+/**
+ * The values of a `column … CHECK (column IN ('a', 'b'))` in the room's migrations, in order. The table may be made `IF NOT
+ * EXISTS`. A later step that rebuilds the table, as `table_next` renamed to `table`, replaces its schema, so the last of
+ * its definitions is read: a check a rebuild widened is the one rooms hold.
+ */
 export function columnCheck(store, table, column) {
-  const create = store.match(new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?${table} \\(([\\s\\S]*?)\\)(?: WITHOUT ROWID)?;\\n`))?.[1];
+  const made = [...store.matchAll(new RegExp(`CREATE TABLE (?:IF NOT EXISTS )?${table}(_next)? \\(([\\s\\S]*?)\\)(?: WITHOUT ROWID)?;\\n`, "g"))]
+    .filter((m) => !m[1] || store.includes(`ALTER TABLE ${table}_next RENAME TO ${table};`));
+  const create = made.at(-1)?.[2];
   if (create === undefined) throw new Error(`${table}: no such table in the room's migrations`);
   const found = [...create.matchAll(new RegExp(`CHECK \\(${column} IN \\(([^)]*)\\)\\)`, "g"))];
   if (found.length !== 1) throw new Error(`${table}.${column}: ${found.length} closed checks, not one`);

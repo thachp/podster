@@ -43,6 +43,12 @@ const store = "CREATE TABLE paint (id TEXT, colour TEXT NOT NULL CHECK (colour I
 check(columnCheck(store, "paint", "colour").join() === "red,dark_blue", "a column's closed check is read, and a tie that names the column isn't taken for it");
 check(throws(() => columnCheck(store, "paint", "id")) && throws(() => columnCheck(store, "canvas", "colour")), "a column with no closed check, and a missing table, are refused");
 check(columnCheck("CREATE TABLE IF NOT EXISTS paint (colour TEXT CHECK (colour IN ('red')), PRIMARY KEY (colour)) WITHOUT ROWID;\n", "paint", "colour").join() === "red", "a table made only if it isn't there is read the same");
+{
+  const made = "CREATE TABLE IF NOT EXISTS paint (colour TEXT CHECK (colour IN ('red')));\n";
+  const rebuilt = `${made}CREATE TABLE paint_next (colour TEXT CHECK (colour IN ('red', 'blue')));\nINSERT INTO paint_next SELECT * FROM paint;\nDROP TABLE paint;\nALTER TABLE paint_next RENAME TO paint;\n`;
+  check(columnCheck(rebuilt, "paint", "colour").join() === "red,blue", "a table a later step rebuilt is read as rebuilt");
+  check(columnCheck(rebuilt.replace("ALTER TABLE paint_next RENAME TO paint;", ""), "paint", "colour").join() === "red", "a `_next` table never renamed into place isn't taken for the table");
+}
 
 const asks = (body) => `pub enum Colour {\n    Red,\n    DarkBlue,\n    Green,\n}\nimpl Colour {\n    pub fn warm(self) -> bool {\n        ${body}\n    }\n}\n`;
 check(subset(asks("matches!(self, Colour::Red | Colour::Green)"), "Colour", "warm", ["red", "dark_blue", "green"]).join() === "red,green", "a question's variants come out by their names");

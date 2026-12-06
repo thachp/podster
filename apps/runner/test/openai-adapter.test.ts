@@ -534,6 +534,21 @@ describe("S-57, prompt injection from the task and repository files", () => {
     expect(body.input).toEqual([{ role: "user", content: TASK }]);
   });
 
+  it("issue 977: puts Runner's fixed deliverable sentences in the instructions, and the task's deliverable only in the input", async () => {
+    const facts: RunFacts = { ...FACTS, prompt_inputs: ["title", "instructions", "deliverable"], deliverable_types: ["decision", "document"] };
+    const { handle, upstream } = await runOnce([call(1, "StructuredOutput", RESULT)], facts);
+    await handle.done;
+    const body = upstream.seen[0].body;
+    expect(body.instructions).toBe(runFrame(facts));
+    expect(body.instructions).toContain("Deliverable: the task asks you to hand in Proposed decision, Document.");
+    expect(runFrame(FACTS)).not.toContain("Deliverable:");
+    expect(body.input).toEqual([{ role: "user", content: TASK }]);
+    // The same tools as the task without one: a deliverable grants nothing.
+    const plain = await runOnce([call(1, "StructuredOutput", RESULT)]);
+    await plain.handle.done;
+    expect(body.tools).toEqual(plain.upstream.seen[0].body.tools);
+  });
+
   it("decides every call by Runner's checks: a refused call returns the fixed refusal text and never runs", async () => {
     const { handle, upstream, sandbox } = await runOnce([call(1, "read", { path: "../../.ssh/id_rsa" }), call(2, "read", { path: ".git/config" }), call(3, "StructuredOutput", RESULT)]);
     expect((await handle.done).status).toBe("succeeded");

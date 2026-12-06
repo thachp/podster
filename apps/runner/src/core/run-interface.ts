@@ -33,6 +33,7 @@
 import type { GateCounts, RunAdapter, RunHandle, RunReport, RunStart, RunStatus, ScratchCounts, StopResult } from "./adapter.js";
 import { RunBroker, type BrokerRefusal, type BrokerRequest, type Forward, type HardStop, type ProviderProfile } from "./broker.js";
 import { RESULT_TOOL, type Adapter, type RunFacts } from "./policy.js";
+import { deliverableGuidance } from "./deliverables.js";
 import { CHANGE_TYPES } from "./pull-text.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
 import {
@@ -121,9 +122,10 @@ export const IDEA_GUIDANCE =
 /**
  * The frame a run's model gets: Runner's fixed frame, the run's exact tools, toolchains and network from its facts (the
  * owner's own policy, as the policy checked it, never the task's words), the fixed lines for a run with or without the
- * room's repository checked out, and the fixed guidance on limits. A run with no toolchains gets no toolchain line.
+ * room's repository checked out, Runner's fixed lines for the task's deliverable codes, if it has any (issue 977), and the
+ * fixed guidance on limits. A run with no toolchains gets no toolchain line.
  */
-export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"]; specialist?: string; ideas?: true }): string {
+export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"]; specialist?: string; ideas?: true; deliverable_types?: readonly string[] }): string {
   const tools = facts.tools.filter((t) => t !== "shell" || facts.shell);
   const shell = tools.includes("shell");
   const toolchains = toolchainLine(facts.toolchains ?? [], shell);
@@ -137,6 +139,8 @@ export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & 
     ...(toolchains === null ? [] : [toolchains]),
     // Only whether a checkout exists is read: the repository's name and branch never reach the frame.
     facts.repository ? REPOSITORY_GUIDANCE : NO_REPOSITORY_GUIDANCE,
+    // Only the codes, checked against the fixed list, reach the frame, each as Runner's own sentence: never the task's text.
+    ...deliverableGuidance(facts.deliverable_types, !!facts.repository),
     LIMITS_GUIDANCE,
     ...(facts.ideas === true ? [IDEA_GUIDANCE] : []),
   ].join("\n");
@@ -154,13 +158,14 @@ function networkLine(network: readonly string[]): string {
  * it may delegate to with that specialist's tools in this run, and the run's network and repository lines, which the
  * specialists work under. The lead itself has only `delegate` and the structured result.
  */
-export function leadFrame(facts: Pick<RunFacts, "tools" | "shell" | "network" | "specialist" | "delegates"> & { repository?: RunFacts["repository"]; ideas?: true }): string {
+export function leadFrame(facts: Pick<RunFacts, "tools" | "shell" | "network" | "specialist" | "delegates"> & { repository?: RunFacts["repository"]; ideas?: true; deliverable_types?: readonly string[] }): string {
   return [
     UNTRUSTED_FRAME,
     autoSkill(facts),
     "Your tools in this run: delegate, and the structured result. You read, change and run nothing yourself.",
     networkLine(facts.network),
     facts.repository ? REPOSITORY_GUIDANCE : NO_REPOSITORY_GUIDANCE,
+    ...deliverableGuidance(facts.deliverable_types, !!facts.repository),
     LIMITS_GUIDANCE,
     ...(facts.ideas === true ? [IDEA_GUIDANCE] : []),
   ].join("\n");

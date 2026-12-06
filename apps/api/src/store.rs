@@ -1955,6 +1955,24 @@ INSERT INTO task_input_text_next (task_id, input, text_sha256, event_id, written
   SELECT task_id, input, text_sha256, event_id, written_at FROM task_input_text;
 DROP TABLE task_input_text;
 ALTER TABLE task_input_text_next RENAME TO task_input_text;
+",
+// Step 112 (issue 979, slice G4b-1 of docs/spec/DESIGN-DEMO.md): `demo_job` is the Demo job's own record, one row for each
+// thing it owes a revision: its `upload` after a publish, a `current` switch (the main host re-uploaded and switched only on
+// a matching build ID), or what a `retire` leaves to take down (its script deleted, its serve entry cleared, its label
+// retired). Who asked, when, the job's tries and next try, and for a switch the build ID it recomputed. IDs, codes and
+// times only. Nothing works the rows until slice G4b-2, behind `DESIGN_DEMOS` and the Demo namespace; until then they wait.
+// Kept through the room's erasure, like the release records, since a retire's row is what the takedown still owes. A new
+// table, so the step runs again safely; forward-only.
+"
+CREATE TABLE IF NOT EXISTS demo_job (revision_id TEXT NOT NULL REFERENCES demo_revision (id),
+  kind TEXT NOT NULL CHECK (kind IN ('upload', 'current', 'retire')),
+  requested_by TEXT NOT NULL CHECK (length(requested_by) BETWEEN 1 AND 128),
+  requested_at INTEGER NOT NULL CHECK (typeof(requested_at) = 'integer'),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
+  next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
+  recomputed_build_id TEXT CHECK (recomputed_build_id IS NULL OR (kind = 'current' AND length(recomputed_build_id) = 36 AND substr(recomputed_build_id, 1, 4) = 'bld_' AND substr(recomputed_build_id, 5) NOT GLOB '*[^0-9a-f]*')),
+  PRIMARY KEY (revision_id, kind)) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS demo_job_one_current ON demo_job (kind) WHERE kind = 'current';
 "];
 
 /// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,

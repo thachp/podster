@@ -274,12 +274,12 @@ describe("the gateway's read of whether the API answers the release routes is ca
   it("lists list_app_env only while the API answers both the release and the app-variable routes (decision 277)", async () => {
     const now = 9_000_000;
     const clock = () => now;
-    const cases: [unknown, { releases: boolean; appEnv: boolean; appServices: boolean }][] = [
-      [{ answered: true, app_env: true }, { releases: true, appEnv: true, appServices: false }],
-      [{ answered: true, app_env: false }, { releases: true, appEnv: false, appServices: false }],
-      [{ answered: true }, { releases: true, appEnv: false, appServices: false }],
-      [{ answered: true, app_env: "true" }, { releases: true, appEnv: false, appServices: false }],
-      [{ answered: false, app_env: true }, { releases: false, appEnv: false, appServices: false }],
+    const cases: [unknown, { releases: boolean; appEnv: boolean; appServices: boolean; design: boolean }][] = [
+      [{ answered: true, app_env: true }, { releases: true, appEnv: true, appServices: false, design: false }],
+      [{ answered: true, app_env: false }, { releases: true, appEnv: false, appServices: false, design: false }],
+      [{ answered: true }, { releases: true, appEnv: false, appServices: false, design: false }],
+      [{ answered: true, app_env: "true" }, { releases: true, appEnv: false, appServices: false, design: false }],
+      [{ answered: false, app_env: true }, { releases: false, appEnv: false, appServices: false, design: false }],
     ];
     for (const [body, expected] of cases) {
       const { api } = fake(() => reply(200, body));
@@ -296,12 +296,12 @@ describe("the gateway's read of whether the API answers the release routes is ca
   it("lists list_app_services only while the API answers both the release and the managed-services routes (decision 279, slice 4)", async () => {
     const now = 9_000_000;
     const clock = () => now;
-    const cases: [unknown, { releases: boolean; appEnv: boolean; appServices: boolean }][] = [
-      [{ answered: true, app_env: false, app_services: true }, { releases: true, appEnv: false, appServices: true }],
-      [{ answered: true, app_env: true, app_services: false }, { releases: true, appEnv: true, appServices: false }],
-      [{ answered: true, app_services: "true" }, { releases: true, appEnv: false, appServices: false }],
-      [{ answered: true, app_services: 1 }, { releases: true, appEnv: false, appServices: false }],
-      [{ answered: false, app_services: true }, { releases: false, appEnv: false, appServices: false }],
+    const cases: [unknown, { releases: boolean; appEnv: boolean; appServices: boolean; design: boolean }][] = [
+      [{ answered: true, app_env: false, app_services: true }, { releases: true, appEnv: false, appServices: true, design: false }],
+      [{ answered: true, app_env: true, app_services: false }, { releases: true, appEnv: true, appServices: false, design: false }],
+      [{ answered: true, app_services: "true" }, { releases: true, appEnv: false, appServices: false, design: false }],
+      [{ answered: true, app_services: 1 }, { releases: true, appEnv: false, appServices: false, design: false }],
+      [{ answered: false, app_services: true }, { releases: false, appEnv: false, appServices: false, design: false }],
     ];
     for (const [body, expected] of cases) {
       const { api } = fake(() => reply(200, body));
@@ -317,13 +317,29 @@ describe("the gateway's read of whether the API answers the release routes is ca
     expect(CAPABILITIES.filter((c) => c.path.includes("/app-services")).map((c) => c.name)).toEqual(["list_app_services"]);
   });
 
-  it("never lists Design's capabilities before slice G4 builds their routes (issue 979)", () => {
+  it("lists Design's capabilities only while the API answers Design's routes, apart from release (issue 979)", async () => {
     const design = ["get_demo", "publish_demo_revision", "set_task_design_refs"];
     for (const options of [{}, { releases: true }, { releases: true, appEnv: true }, { releases: true, appEnv: true, appServices: true }]) {
       for (const env of [{}, { MANAGED_REPOSITORIES: "true" }]) {
         const names = capabilitiesFor(env, options).map((c) => c.name);
         for (const name of design) expect(names, `${name} ${JSON.stringify([env, options])}`).not.toContain(name);
+        const on = capabilitiesFor(env, { ...options, design: true }).map((c) => c.name);
+        for (const name of design) expect(on, `${name} ${JSON.stringify([env, options])}`).toContain(name);
       }
+    }
+    // Only exactly `"design": true` is yes, and it needs no release answer.
+    const now = 9_100_000;
+    const clock = () => now;
+    const cases: [unknown, boolean][] = [
+      [{ answered: false, design: true }, true],
+      [{ answered: true, design: true }, true],
+      [{ answered: true, design: "true" }, false],
+      [{ answered: true, design: 1 }, false],
+      [{ answered: true }, false],
+    ];
+    for (const [body, expected] of cases) {
+      const { api } = fake(() => reply(200, body));
+      expect((await routeListing(api, clock)).design, JSON.stringify(body)).toBe(expected);
     }
     // An agent's publish names a task and a commit, never a folder, a path, a host or the default branch.
     const publish = CAPABILITIES.find((c) => c.name === "publish_demo_revision")!;

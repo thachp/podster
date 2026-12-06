@@ -936,6 +936,10 @@ pub fn can_see_event(
     if payments::is_payment_event(kind) {
         return payments::sees_payment_event(caller, actor, subject);
     }
+    // A submission's work log events (issue 980): a draft's are its agent's and controller's alone.
+    if work_log::is_work_log_event(kind) {
+        return work_log::sees_event(caller, kind, actor, task, subject);
+    }
     if task.is_none() && GRANT_EVENTS.contains(&kind) {
         return is_human_admin(caller) || actor == caller.id || subject == Some(caller.id.as_str());
     }

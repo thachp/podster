@@ -158,3 +158,230 @@ fn organization_oversight_never_sees_a_draft_or_an_omitted_log() {
         &facts("shared", false, true)
     ));
 }
+
+fn submitted() -> podster_core::Task {
+    podster_core::Task {
+        id: "tsk_wl".into(),
+        title: "x".into(),
+        instructions: "y".into(),
+        acceptance_criteria: None,
+        requester: "per_Owner".into(),
+        assignee: Some(AGENT.into()),
+        reviewer: "per_Owner".into(),
+        status: podster_core::TaskStatus::Submitted,
+        version: 3,
+        due_at: None,
+        follow_up_of: None,
+        has_linked_repository: false,
+        no_code: false,
+        submission_no: 1,
+        submission_commit: None,
+        approved_submission_no: None,
+        submission_files: 0,
+        assignee_departed: false,
+        needs_reviewer: false,
+        needs_requester: false,
+    }
+}
+
+#[test]
+fn only_the_controller_reviews_a_draft_while_it_still_controls_the_agent() {
+    let now = Some(CONTROLLER);
+    assert!(may_review(
+        &who(CONTROLLER, Person, Role::Member),
+        CONTROLLER,
+        now
+    ));
+    assert!(may_review(
+        &who(CONTROLLER, Person, Role::Guest),
+        CONTROLLER,
+        now
+    ));
+    // The room's record of the agent's controller must still name them: not another person, not nobody.
+    assert!(!may_review(
+        &who(CONTROLLER, Person, Role::Member),
+        CONTROLLER,
+        Some("per_Next")
+    ));
+    assert!(!may_review(
+        &who(CONTROLLER, Person, Role::Member),
+        CONTROLLER,
+        None
+    ));
+    assert!(
+        !may_review(&who(CONTROLLER, Person, Role::None), CONTROLLER, now),
+        "no longer in the room"
+    );
+    assert!(
+        !may_review(&who(CONTROLLER, Agent, Role::Member), CONTROLLER, now),
+        "an agent under the person's ID"
+    );
+    assert!(
+        !may_review(&who(AGENT, Agent, Role::Member), CONTROLLER, now),
+        "the agent itself, while share-without-review isn't built"
+    );
+    assert!(
+        !may_review(&who("per_Owner", Person, Role::Owner), CONTROLLER, now),
+        "the room's owner"
+    );
+}
+
+#[test]
+fn control_moves_only_when_the_record_names_another_person() {
+    assert!(control_moved(CONTROLLER, Some("per_Next")));
+    assert!(!control_moved(CONTROLLER, Some(CONTROLLER)));
+    assert!(!control_moved(CONTROLLER, None), "no record");
+    assert!(
+        !control_moved(CONTROLLER, Some("")),
+        "a record naming nobody"
+    );
+}
+
+#[test]
+fn the_controller_always_withdraws_and_its_org_admins_only_once_control_moved() {
+    let admin = who("per_OrgAdmin", Person, Role::Member);
+    // The recorded controller may take content back whoever controls the agent now.
+    for current in [Some(CONTROLLER), Some("per_Next"), None] {
+        assert!(
+            may_withdraw(
+                &who(CONTROLLER, Person, Role::Member),
+                CONTROLLER,
+                current,
+                false
+            ),
+            "{current:?}"
+        );
+    }
+    assert!(
+        !may_withdraw(
+            &who(CONTROLLER, Person, Role::None),
+            CONTROLLER,
+            Some(CONTROLLER),
+            false
+        ),
+        "not in the room"
+    );
+    assert!(
+        !may_withdraw(&admin, CONTROLLER, Some(CONTROLLER), true),
+        "control hasn't moved"
+    );
+    assert!(
+        !may_withdraw(&admin, CONTROLLER, None, true),
+        "no record isn't a move"
+    );
+    assert!(
+        !may_withdraw(&admin, CONTROLLER, Some(""), true),
+        "a record naming nobody isn't a move"
+    );
+    assert!(may_withdraw(&admin, CONTROLLER, Some("per_Next"), true));
+    assert!(
+        !may_withdraw(&admin, CONTROLLER, Some("per_Next"), false),
+        "not an admin of the agent's organization"
+    );
+    assert!(
+        !may_withdraw(
+            &who("per_OrgAdmin", Person, Role::None),
+            CONTROLLER,
+            Some("per_Next"),
+            true
+        ),
+        "not in the room"
+    );
+    assert!(!may_withdraw(
+        &who(AGENT, Agent, Role::Member),
+        CONTROLLER,
+        Some("per_Next"),
+        true
+    ));
+    assert!(
+        !may_withdraw(
+            &who("per_Owner", Person, Role::Owner),
+            CONTROLLER,
+            Some(CONTROLLER),
+            false
+        ),
+        "the owner removes, it doesn't withdraw"
+    );
+}
+
+#[test]
+fn the_owner_or_a_human_admin_removes() {
+    assert!(may_remove(&who("per_Owner", Person, Role::Owner)));
+    assert!(may_remove(&who("per_Admin", Person, Role::Admin)));
+    for caller in [
+        who("per_Mem", Person, Role::Member),
+        who("agt_admin", Agent, Role::Admin),
+        who(CONTROLLER, Person, Role::Guest),
+    ] {
+        assert!(!may_remove(&caller), "{}", caller.id);
+    }
+}
+
+#[test]
+fn a_drafts_events_reach_only_its_agent_and_controller() {
+    let task = submitted();
+    let controller = who(CONTROLLER, Person, Role::Member);
+    let agent = who(AGENT, Agent, Role::Member);
+    let owner = who("per_Owner", Person, Role::Owner);
+    let member = who("per_Mem", Person, Role::Member);
+    for kind in [WORK_LOG_DRAFTED, WORK_LOG_OMITTED] {
+        assert!(sees_event(
+            &controller,
+            kind,
+            AGENT,
+            Some(&task),
+            Some(CONTROLLER)
+        ));
+        assert!(
+            !sees_event(&owner, kind, AGENT, Some(&task), Some(CONTROLLER)),
+            "{kind}"
+        );
+        assert!(
+            !sees_event(&member, kind, AGENT, Some(&task), Some(CONTROLLER)),
+            "{kind}"
+        );
+        assert!(can_see_event(
+            &controller,
+            kind,
+            AGENT,
+            Some(&task),
+            Some(CONTROLLER)
+        ));
+        assert!(
+            !can_see_event(&owner, kind, AGENT, Some(&task), Some(CONTROLLER)),
+            "{kind} through can_see_event"
+        );
+    }
+    assert!(
+        sees_event(
+            &agent,
+            WORK_LOG_DRAFTED,
+            AGENT,
+            Some(&task),
+            Some(CONTROLLER)
+        ),
+        "the agent that attached it"
+    );
+    for kind in [WORK_LOG_SHARED, WORK_LOG_WITHDRAWN, WORK_LOG_REMOVED] {
+        assert!(
+            can_see_event(&owner, kind, CONTROLLER, Some(&task), Some(CONTROLLER)),
+            "{kind}"
+        );
+        assert!(
+            can_see_event(&agent, kind, CONTROLLER, Some(&task), Some(CONTROLLER)),
+            "{kind}"
+        );
+        assert!(
+            !can_see_event(
+                &who("per_Gone", Person, Role::None),
+                kind,
+                CONTROLLER,
+                Some(&task),
+                Some(CONTROLLER)
+            ),
+            "{kind}"
+        );
+    }
+    assert!(WORK_LOG_EVENTS.iter().all(|k| is_work_log_event(k)));
+    assert!(!is_work_log_event("task.submitted"));
+}

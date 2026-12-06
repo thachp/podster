@@ -17,7 +17,7 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notice (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
   workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
     'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened', 'payment_fund', 'payment_release',
-    'payment_failed')), task_id TEXT,
+    'payment_failed', 'work_log_review')), task_id TEXT,
   release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT);
 CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
 CREATE TABLE IF NOT EXISTS notice_idempotency (key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, response_json TEXT NOT NULL,
@@ -59,6 +59,23 @@ ALTER TABLE notice_next RENAME TO notice;
 CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
 ";
 
+/// The rebuild of a store of the paid-task shape (P9b's) before the work-log kind (issue 980, AGENT-WORK-LOG.md section
+/// 9.1): its check doesn't allow `work_log_review`. As [`REBUILD_PAYMENTS`] does, the rows move to a table of the new shape
+/// keeping each `seq`, every mark and `idea_id`, in the caller's transaction; a store already rebuilt or never made is left
+/// alone, and an older store takes the earlier rebuilds first, in order. Forward-only.
+const REBUILD_WORK_LOG: &str = "
+CREATE TABLE notice_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
+  workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
+    'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened', 'payment_fund', 'payment_release',
+    'payment_failed', 'work_log_review')), task_id TEXT,
+  release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT);
+INSERT INTO notice_next (seq, id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at, read_at, done_at, idea_id)
+  SELECT seq, id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at, read_at, done_at, idea_id FROM notice;
+DROP TABLE notice;
+ALTER TABLE notice_next RENAME TO notice;
+CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
+";
+
 /// Makes the store, or brings an older one to the current shape, before anything reads or writes it.
 fn ensure(sql: &SqlStorage) -> R<()> {
     let found = rows(
@@ -74,11 +91,14 @@ fn ensure(sql: &SqlStorage) -> R<()> {
         if !shape.contains("payment_failed") {
             exec(sql, REBUILD_PAYMENTS, vec![])?;
         }
+        if !shape.contains("work_log_review") {
+            exec(sql, REBUILD_WORK_LOG, vec![])?;
+        }
     }
     exec(sql, SCHEMA, vec![])
 }
 
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 12] = [
     crate::store::NOTICE_MENTION,
     crate::store::NOTICE_REVIEW_REQUEST,
     crate::store::NOTICE_APPROVAL,
@@ -90,6 +110,7 @@ const KINDS: [&str; 11] = [
     crate::store::NOTICE_PAYMENT_FUND,
     crate::store::NOTICE_PAYMENT_RELEASE,
     crate::store::NOTICE_PAYMENT_FAILED,
+    crate::store::NOTICE_WORK_LOG_REVIEW,
 ];
 /// Items are kept 90 days from their event (the architect's ruling 8, 2026-12-01).
 pub(crate) const KEPT_MS: i64 = 90 * 24 * 60 * 60 * 1000;

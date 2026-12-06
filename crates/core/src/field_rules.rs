@@ -30,6 +30,13 @@ pub enum FieldRule {
     NotForNoCodeTask,
     /// `no_code` on a task in a room with no linked repository, where there's no code to leave out (2026-12-03).
     NeedsLinkedRepository,
+    /// No deliverable label where one is needed (issue 977): a new task in a room that requires a deliverable, an update
+    /// taking a task's labels away there, or a deliverable text with no label beside it.
+    DeliverableRequired,
+    /// A deliverable label that isn't a code on the fixed list (issue 977).
+    DeliverableTypeUnknown,
+    /// A deliverable whose labels include `other` without the text that describes it (issue 977).
+    DeliverableTextRequired,
 }
 
 impl FieldRule {
@@ -49,6 +56,9 @@ impl FieldRule {
             FieldRule::FullCommitSha => "full_commit_sha",
             FieldRule::NotForNoCodeTask => "not_for_no_code_task",
             FieldRule::NeedsLinkedRepository => "needs_linked_repository",
+            FieldRule::DeliverableRequired => "deliverable_required",
+            FieldRule::DeliverableTypeUnknown => "deliverable_type_unknown",
+            FieldRule::DeliverableTextRequired => "deliverable_text_required",
         }
     }
 
@@ -79,6 +89,9 @@ impl FieldRule {
             FieldRule::FullCommitSha => "Must be a full commit ID: 40 or 64 lower-case hex digits.",
             FieldRule::NotForNoCodeTask => "Not taken for a no-code task: its work is a note, links or files, never a commit or a pull request, so leave this field out.",
             FieldRule::NeedsLinkedRepository => "Only a task in a room with a linked repository that's ready can be marked no code.",
+            FieldRule::DeliverableRequired => "Needs at least one deliverable code: this room requires a deliverable on new tasks and keeps a task's once it has one, and a deliverable's text needs a code beside it.",
+            FieldRule::DeliverableTypeUnknown => "Must be codes from the fixed list: pull_request, mockup, decision, document, task_plan, code_review, test_report, note or other.",
+            FieldRule::DeliverableTextRequired => "Required when the deliverable includes other: say what to hand in and where.",
         }
     }
 }

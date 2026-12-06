@@ -23,6 +23,7 @@ pub mod baseline;
 pub mod custom_marker;
 pub mod cycles;
 pub mod decisions;
+pub mod deliverables;
 pub mod demo;
 pub mod expected_outputs;
 pub mod field_rules;
@@ -729,6 +730,18 @@ pub fn decide(
     command: Command,
     observed: &Observed,
 ) -> Result<Decision, CoreError> {
+    decide_with(task, actor, command, observed, None)
+}
+
+/// [`decide`], with what an update did to the task's deliverable (issue 977), which lives beside the task and not on it:
+/// `None` when the update named none, else whether it changed. Only [`deliverables::decide_update`] passes one.
+fn decide_with(
+    task: &Task,
+    actor: &str,
+    command: Command,
+    observed: &Observed,
+    deliverable: Option<bool>,
+) -> Result<Decision, CoreError> {
     let mut next = task.clone();
     let reason = match &command {
         Command::Decline { reason, .. }
@@ -745,7 +758,7 @@ pub fn decide(
                 task,
                 &[TaskStatus::Open, TaskStatus::Offered, TaskStatus::Accepted],
             )?;
-            if patch == TaskPatch::default() {
+            if patch == TaskPatch::default() && deliverable.is_none() {
                 return Err(CoreError::InvalidArgument("patch"));
             }
             require_criteria(&patch.acceptance_criteria)?;
@@ -755,10 +768,12 @@ pub fn decide(
             if let Some(instructions) = &patch.instructions {
                 require_text(instructions, "instructions", MAX_INSTRUCTIONS_BYTES)?;
             }
-            let material = patch
-                .instructions
-                .as_ref()
-                .is_some_and(|v| *v != task.instructions)
+            // A changed deliverable is material too: it's what the work will be judged on.
+            let material = deliverable == Some(true)
+                || patch
+                    .instructions
+                    .as_ref()
+                    .is_some_and(|v| *v != task.instructions)
                 || patch.acceptance_criteria.is_some()
                     && patch.acceptance_criteria != task.acceptance_criteria;
             if let Some(title) = patch.title {

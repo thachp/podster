@@ -13,8 +13,8 @@ pub enum PromptInput {
     Title,
     Instructions,
     AcceptanceCriteria,
-    /// The task's deliverable text (issue 977, DELIVERABLES.md section 10): named here and in the room's column checks since
-    /// room step 111, written by no decision until slice V3 gives a task a deliverable, so no read lists it before then.
+    /// The task's deliverable (issue 977, DELIVERABLES.md section 10), labels and text together: named here and in the room's
+    /// column checks since room step 111. A decision writes it only through [`written_with_deliverable`].
     Deliverable,
     /// The reviewer's latest change request, which is its `task.changes_requested` event's reason.
     ChangeRequest,
@@ -50,14 +50,25 @@ impl PromptInput {
 /// text written again leaves it with whoever wrote it, since the words are still theirs. A change request is written by
 /// the decision that records one.
 pub fn written(before: Option<&Task>, decision: &Decision) -> Vec<PromptInput> {
+    written_with_deliverable(before, decision, false)
+}
+
+/// [`written`], for a decision that may also have written the task's deliverable, which lives beside the task and not on
+/// it. `deliverable` says whether it did: a created task's deliverable is written when it has one, and an update's when it
+/// changed to one (`deliverables::DeliverableDecision::deliverable` holds a specified one). A deliverable sent again
+/// unchanged stays with whoever wrote it, and one cleared has no words left to author.
+pub fn written_with_deliverable(
+    before: Option<&Task>,
+    decision: &Decision,
+    deliverable: bool,
+) -> Vec<PromptInput> {
     let after = &decision.task;
     let changed = |input: PromptInput| match (input, before) {
         (PromptInput::ChangeRequest, _) => decision
             .events
             .iter()
             .any(|e| e.kind == EventKind::TaskChangesRequested),
-        // A task has no deliverable until slice V3, so no decision writes one.
-        (PromptInput::Deliverable, _) => false,
+        (PromptInput::Deliverable, _) => deliverable,
         (PromptInput::AcceptanceCriteria, None) => after.acceptance_criteria.is_some(),
         (_, None) => true,
         (PromptInput::Title, Some(b)) => b.title != after.title,

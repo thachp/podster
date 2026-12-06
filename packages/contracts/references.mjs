@@ -4,7 +4,8 @@
 // - Two query routes under the task, `listTaskReferences` and `readTaskReference`, each the capability of the same name
 //   in snake case (`list_task_references`, `read_task_reference`) and no other capability reaches `/references`. Neither
 //   is person_only: they're an agent's, and a person gets `not_allowed`.
-// - Each says rollout step 4 built it (PR for issue 1029's server step), and names who may call it (only the task's
+// - Each says rollout step 4 built it (PR for issue 1029's server step), that its capability is listed only to a Runner
+//   pairing that holds it while the gateway's RUNNER_REFERENCES is on (staging only), and names who may call it (only the task's
 //   accepted assignee, with the task `accepted`) and the codes it answers. A read names every file refusal.
 // - `ref` and `page` keep decision 2's shapes, and the kinds and sources are exactly crates/core's `Kind` and `Source`
 //   names, read from its source as core-sets.mjs reads core's other closed sets.
@@ -22,8 +23,9 @@ export const REFERENCES = {
 const BUILT = ["listTaskReferences", "readTaskReference"];
 const STEP = "**Not built (references, rollout step 4).**";
 const BUILT_STEP = "**Built (references, rollout step 4).**";
-/** What a built operation's summary says of its capability: listed to no agent until Runner's step and its review. */
-const UNLISTED = "the gateway lists it to nobody until Runner's step and its security review";
+/** What a built operation's summary says of its capability: listed only to a Runner pairing that holds it, while the
+ * gateway's switch is on, which only staging sets (ruling 86, after rollout step 6's security review). */
+const LISTED = "listed only to a Runner pairing that holds them, while the gateway's RUNNER_REFERENCES is on (staging only)";
 const CORE = readFileSync(new URL("../../crates/core/src/references.rs", import.meta.url), "utf8").replace(/\/\/[^\n]*/g, "");
 export const KINDS = enumNames(CORE, "Kind", "name");
 export const SOURCES = enumNames(CORE, "Source", "name");
@@ -47,7 +49,7 @@ export function referenceProblems(api, classes) {
     if ((found.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"))) problems.push(`${id}: a query takes no idempotency key`);
     const summary = found.op.summary ?? "";
     const built = BUILT.includes(id);
-    if (built ? summary.includes("Not built") || !summary.includes(BUILT_STEP) || !summary.includes(UNLISTED) : !summary.includes(STEP) || !summary.includes("`not_found` (404), as a route that doesn't exist")) problems.push(`${id}: its summary must say ${built ? "it's built, and that its capability is listed to nobody yet" : "rollout step 4 builds it, and that it answers `not_found` until then"}`);
+    if (built ? summary.includes("Not built") || !summary.includes(BUILT_STEP) || !summary.includes(LISTED) || summary.includes("lists it to nobody") : !summary.includes(STEP) || !summary.includes("`not_found` (404), as a route that doesn't exist")) problems.push(`${id}: its summary must say ${built ? "it's built, and that its capability is listed only to a Runner pairing that holds it, while RUNNER_REFERENCES is on (staging only)" : "rollout step 4 builds it, and that it answers `not_found` until then"}`);
     if (!summary.includes("accepted assignee") || !summary.includes("`accepted`")) problems.push(`${id}: its summary must say only the task's accepted assignee, with the task \`accepted\`, may call it`);
     for (const code of CALLER_CODES) if (!summary.includes(code)) problems.push(`${id}: its summary must name ${code}`);
     if (!summary.includes("commits nothing")) problems.push(`${id}: its summary must say it commits nothing`);

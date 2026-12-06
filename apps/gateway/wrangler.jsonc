@@ -50,7 +50,13 @@
       // 2026-12-05, "turn on PAID_TASKS for staging". The API's own copy, set beside its other staging variables, decides;
       // test mode only. A test fails if the top level or any other environment sets anything but "false", or staging
       // anything but "true".
-      "vars": { "BASE_URL": "https://gateway-staging.podster.dev", "APP_URL": "https://app-staging.podster.dev", "ENABLE_E2E_SIGNUP": "true", "ENABLE_EMAIL_SIGNIN": "true", "EMAIL_FROM": "sign-in@podster.dev", "MANAGED_REPOSITORIES": "true", "EXISTING_REPOSITORIES": "true", "PAID_TASKS": "true" },
+      // RUNNER_REFERENCES lists Runner's two reference reads, list_task_references and read_task_reference (issue 1029,
+      // docs/spec/RUNNER-REFERENCES.md), to a Runner pairing that holds them, and to nothing else: MCP, A2A and every
+      // other client's lists are unchanged. On for staging alone by the architect's ruling 86, once rollout step 6's
+      // security review passed. Exactly "true" is on; anything else, or unset, is off. The API decides each read's scope
+      // on every call. Production needs its own yes: a test fails if the top level or any other environment sets it, or
+      // staging sets anything but "true".
+      "vars": { "BASE_URL": "https://gateway-staging.podster.dev", "APP_URL": "https://app-staging.podster.dev", "ENABLE_E2E_SIGNUP": "true", "ENABLE_EMAIL_SIGNIN": "true", "EMAIL_FROM": "sign-in@podster.dev", "MANAGED_REPOSITORIES": "true", "EXISTING_REPOSITORIES": "true", "PAID_TASKS": "true", "RUNNER_REFERENCES": "true" },
       // Sign-in links. This binding can only send from that one address.
       "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["sign-in@podster.dev"] }],
       "durable_objects": { "bindings": [{ "name": "STRICT_COUNTER", "class_name": "StrictCounter" }] },

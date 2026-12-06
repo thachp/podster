@@ -23,6 +23,15 @@ const SWITCHES = {
   agentIdeas: { path: "ideas/settings", field: "agents_enabled", label: "Allow agent ideas", off: "Agent ideas turned off. New agent ideas are refused, and the ones sent are kept.", on: "Agent ideas turned on. Member agents here can send ideas.", who: IDEAS_WHO },
   // Testing (issue 976, TESTING.md section 2): the owner's or a human admin's, at the room's policy version, beside Decisions.
   testing: { path: "testing/settings", field: "enabled", label: "Testing", off: "Testing turned off. New reports are refused, and every report is kept.", on: "Testing turned on. People and agents here can file test reports.", who: WHO_SWITCHES },
+  // Deliverables (issue 977, DELIVERABLES.md section 5): the owner's or a human admin's, at the room's policy version, beside Testing.
+  deliverables: {
+    path: "deliverables/settings",
+    field: "enabled",
+    label: "Require a deliverable on new tasks",
+    off: "Deliverables optional again. Every task keeps the deliverable it has.",
+    on: "Deliverables required. Each new task needs at least one type; older tasks are left as they are.",
+    who: WHO_SWITCHES,
+  },
   // The owner's decision of 2026-12-03, on Code and releases, as the demo's toggles there: the owner's alone.
   mergeWhenApproved: {
     path: "merge-when-approved",

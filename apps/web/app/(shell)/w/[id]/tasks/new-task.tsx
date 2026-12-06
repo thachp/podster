@@ -18,6 +18,11 @@ import { criteriaMarkdown } from "./criteria-rows";
 import { Notice } from "@/components/design-system/layout";
 import { optionLabel, type CyclesOn } from "./cycles-model";
 import { useLinkedRepository } from "./linked-repository";
+import { DeliverableFields, DeliverableHint, useDeliverableRequired } from "./deliverable-field";
+import { createFields, deliverableProblem, deliverableRefusal, draftFromRole, emptyDraft, mismatchHint, roleSuggestion, type DeliverableDraft } from "./deliverable-model";
+import { clientQuery } from "@/lib/gateway/client";
+import { specialistsPath } from "../team/specialists-panel";
+import { asSpecialists, usableSpecialists } from "../team/specialists-model";
 
 const PRIMARY = "min-h-11 sm:min-h-9";
 
@@ -101,6 +106,12 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   const [cycle, setCycle] = useState(() => (cycles?.cycles.some((known) => known.id === defaultCycle) ? defaultCycle : ""));
   const linked = useLinkedRepository(room.id);
   const [noCode, setNoCode] = useState(false);
+  // Issue 977: the Deliverable step. Start from a role is preselected, as the demo does, from the chosen agent's specialist.
+  const [deliverable, setDeliverable] = useState<DeliverableDraft>(emptyDraft);
+  const touched = useRef(false);
+  touched.current = deliverable.touched;
+  const [deliverableRefused, setDeliverableRefused] = useState<string | null>(null);
+  const required = useDeliverableRequired(room.id);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -108,10 +119,31 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
 
   useEffect(() => titleRef.current?.focus(), []);
 
+  // The demo's `nt-who`: choosing an agent preselects Start from a role from the first specialist it offers and this room
+  // allows that has a suggestion; nobody chosen leaves it empty. Only while the person hasn't changed the deliverable, and a
+  // failed read is no suggestion. A suggestion only: nothing is saved until Create task.
+  useEffect(() => {
+    if (touched.current) return;
+    if (!assignee) {
+      setDeliverable(emptyDraft());
+      return;
+    }
+    const controller = new AbortController();
+    void clientQuery<unknown>(specialistsPath(room.id, assignee), { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted || touched.current) return;
+        const read = result.ok ? asSpecialists(result.data) : null;
+        const role = read ? usableSpecialists(read).find((id) => roleSuggestion(id) !== null) : undefined;
+        setDeliverable(role ? draftFromRole(role) : emptyDraft());
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [assignee, room.id]);
+
   // The same form sent twice is one intent, so a retry after a lost response can't make a second task.
   // Instructions are Markdown, exactly as written. Criteria rows go out as one Markdown list, in their order, empty rows left out.
   const criteriaText = criteriaMarkdown(criteria.map((row) => row.text));
-  const body = JSON.stringify({ title: title.trim(), instructions: instructions.trim(), acceptance_criteria: criteriaText || undefined, assignee: assignee || undefined, reviewer, cycle_id: cycles && cycle ? cycle : undefined, no_code: linked && noCode ? true : undefined });
+  const body = JSON.stringify({ title: title.trim(), instructions: instructions.trim(), acceptance_criteria: criteriaText || undefined, assignee: assignee || undefined, reviewer, cycle_id: cycles && cycle ? cycle : undefined, no_code: linked && noCode ? true : undefined, ...createFields(deliverable) });
   const intent = useRef({ body, key: crypto.randomUUID() });
   if (intent.current.body !== body) intent.current = { body, key: crypto.randomUUID() };
 
@@ -126,12 +158,20 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!ready || saving) return;
+    // What the server would refuse, said where it's fixed, before anything is sent.
+    const refused = deliverableProblem(deliverable, required);
+    if (refused) {
+      setDeliverableRefused(refused);
+      return;
+    }
     setSaving(true);
     setFailure(null);
     try {
       const result = await clientCommand<Task>(`/api/v1/workspaces/${encodeURIComponent(room.id)}/tasks`, JSON.parse(body), { idempotencyKey: intent.current.key });
       if (!result.ok) {
-        setFailure(createProblem(result.status, result.code));
+        const rule = result.code === "invalid_argument" ? deliverableRefusal(result.details) : null;
+        if (rule) setDeliverableRefused(rule);
+        setFailure(rule ? `That didn't save, and nothing changed. ${rule}` : createProblem(result.status, result.code));
         return;
       }
       // Says what the server did, which is what the list behind this now shows too.
@@ -179,13 +219,22 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
           </p>
         ) : null}
       </div>
-      <div className="space-y-1">
-        <CriteriaField id="task-criteria" rows={criteria} onChange={setCriteria} readOnly={saving} invalid={criteriaTooLong} describedBy={criteriaTooLong ? "task-criteria-long" : undefined} />
-        {criteriaTooLong ? (
-          <p id="task-criteria-long" className="text-sm text-foreground">
-            That's too long. Acceptance criteria can be at most 16 KB in all, so shorten or remove a criterion.
-          </p>
-        ) : null}
+      {/* Issue 977, the demo's Deliverable step: above the acceptance criteria, with role suggestions the person edits. */}
+      <div role="group" aria-labelledby="task-deliverable-label" className="space-y-1">
+        <p id="task-deliverable-label" className="text-sm font-medium">
+          Deliverable <span className="font-normal text-muted-foreground">· {required ? "required in this workroom" : "what to hand in, optional"}</span>
+        </p>
+        <DeliverableFields
+          id="task-deliverable"
+          draft={deliverable}
+          readOnly={saving}
+          saveWord="create the task"
+          problem={deliverableRefused}
+          onChange={(next) => {
+            setDeliverableRefused(null);
+            setDeliverable(next);
+          }}
+        />
       </div>
       {linked ? (
         <label className="flex items-start gap-2 text-sm">
@@ -198,6 +247,15 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
           </span>
         </label>
       ) : null}
+      {linked && mismatchHint(deliverable.types, noCode, "form") ? <DeliverableHint text={mismatchHint(deliverable.types, noCode, "form") as string} /> : null}
+      <div className="space-y-1">
+        <CriteriaField id="task-criteria" rows={criteria} onChange={setCriteria} readOnly={saving} invalid={criteriaTooLong} describedBy={criteriaTooLong ? "task-criteria-long" : undefined} />
+        {criteriaTooLong ? (
+          <p id="task-criteria-long" className="text-sm text-foreground">
+            That's too long. Acceptance criteria can be at most 16 KB in all, so shorten or remove a criterion.
+          </p>
+        ) : null}
+      </div>
       {cycles ? (
         <div className="space-y-1 sm:max-w-[50%] sm:pr-1.5">
           <Label htmlFor="task-cycle-new">Cycle</Label>

@@ -15,8 +15,10 @@ scope.onmessage = async ({ data }) => {
   if (typeof data?.id !== "number" || typeof data.source !== "string") return;
   let reply: ParseReply;
   try {
-    await mermaid.parse(data.source);
-    reply = { id: data.id, ok: true };
+    const parsed = await mermaid.parse(data.source);
+    // Settings in the text, however they reached Mermaid, are refused: diagrams can't change their own settings.
+    const config = parsed && typeof parsed === "object" ? (parsed as { config?: unknown }).config : undefined;
+    reply = config && typeof config === "object" && Object.keys(config).length > 0 ? { id: data.id, ok: false, error: "config" } : { id: data.id, ok: true };
   } catch (error) {
     reply = isUnknownType(error) ? { id: data.id, ok: false, error: "unsupported" } : { id: data.id, ok: false, error: "syntax", line: errorLine(error) };
   }

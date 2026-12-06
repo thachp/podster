@@ -78,6 +78,16 @@ describe("screening a diagram before drawing (MERMAID.md D2.4, D3b, D3f)", () =>
     expect(screen(ER).ok).toBe(true);
   });
 
+  it("refuses an indented or stray --- that could open settings (security review L2)", () => {
+    const indented = "  ---\n  config:\n    theme: dark\n    securityLevel: loose\n  ---\n  flowchart TD\n  A --> B";
+    expect(refused(indented)).toBe("Diagrams can’t change their own settings, so this one isn’t drawn. Line 1 starts a settings block.");
+    expect(refused("\n---\nconfig:\n  theme: dark\n---\nflowchart TD\n A --> B")).toMatch(/Line 2 starts a settings block\.$/);
+    expect(refused("flowchart TD\n A --> B\n---\nconfig: {}\n---")).toMatch(/Line 3 starts a settings block\.$/);
+    expect(refused("---\ntitle: Orders\n---\nflowchart TD\n A --> B\n ---")).toMatch(/Line 6 starts a settings block\.$/);
+    // An edge drawn with dashes isn't a line of its own.
+    expect(screen("flowchart TD\n A --- B").ok).toBe(true);
+  });
+
   it("counts lines after normalising line endings", () => {
     expect(refused("flowchart TD\r\n A --> B\r\n click A call x()")).toMatch(/Line 3 has click\.$/);
   });

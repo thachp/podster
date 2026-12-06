@@ -2862,37 +2862,25 @@ async function keyboardPaths(s) {
     const opened = await own.goto(`${app}/w/${s.room}/tasks?task=${s.diagrams.id}`);
     const sheet = own.getByRole("dialog");
     const er = sheet.getByRole("img", { name: "Entity relationship diagram: Orders schema" });
+    // Where the frame shares the page's thread (WebKit, and Chromium's headless shell), diagrams wait for the reader's click
+    // (security review M1). Either way, every diagram here gets drawn.
+    const askButtons = sheet.getByRole("button", { name: "Draw diagram" });
+    // By keyboard, as this part of the run is about. A pressed button goes; others can appear as panels come near the view.
+    const drawAsked = async () => {
+      for (let round = 0; round < 12 && (await askButtons.count()) > 0; round += 1) {
+        const pressed = await askButtons.first().elementHandle();
+        await pressed.focus();
+        await own.keyboard.press("Enter");
+        await own.waitForFunction((button) => !button.isConnected || button.textContent !== "Draw diagram", pressed, { timeout: 15_000, polling: 250 });
+      }
+    };
+    await askButtons.or(er).first().waitFor({ timeout: 30_000 });
+    const askedHere = (await askButtons.count()) > 0;
+    console.log(`     diagrams here are ${askedHere ? "drawn when asked: the frame shares the page's thread" : "drawn at once: the frame has its own thread"}`);
+    await drawAsked();
     await er.waitFor({ timeout: 30_000 });
-    // MM-01, MM-19: the alt text and the description.
-    ok((await er.getAttribute("aria-describedby")) && (await sheet.getByText("Each customer places orders, and each order holds items.").isVisible()), "the ER diagram's accDescr isn't shown and pointed to");
-    // MM-09, MM-12: the hostile labels draw, and their image holds nothing that can act or load.
-    const hostile = sheet.getByRole("img", { name: "Flowchart: Hostile labels" });
-    await hostile.waitFor({ timeout: 30_000 });
-    // The CSS one may draw or not be read; either way nothing of it may reach the page or load anything.
-    const styles = sheet.getByRole("img", { name: "Flowchart: Hostile styles" });
-    await styles.waitFor({ timeout: 30_000 }).catch(() => {});
-    const between = sheet.getByText("Between the diagrams.");
-    ok((await between.evaluate((el) => getComputedStyle(el).display)) === "block" && (await own.evaluate(() => getComputedStyle(document.body).display)) !== "none", "a diagram's CSS reached the page");
-    for (const image of [er, hostile, ...((await styles.count()) ? [styles] : [])]) {
-      const svg = await image.evaluate((el) => new TextDecoder().decode(Uint8Array.from(atob(el.getAttribute("src").split(",")[1]), (c) => c.charCodeAt(0))));
-      ok((await image.getAttribute("src")).startsWith("data:image/svg+xml;base64,"), "a diagram isn't a data: image");
-      ok(!/<script|<foreignObject|\son\w+=|href=|<a[\s>]|@import|@font-face/i.test(svg), "a diagram's SVG kept something that can act or load");
-      ok(!/url\((?!#)/i.test(svg), "a diagram's SVG kept a url() that isn't a local reference");
-    }
-    ok(dialogs.length === 0, `a diagram opened a dialog: ${dialogs.join(", ")}`);
-    // MM-07, MM-10, D2.4: refused and unreadable ones show a fixed note and their source.
-    for (const note of [/^Mermaid couldn’t read (line \d+|this diagram)\.$/, /^Diagrams can’t have clicks or links, so this one isn’t drawn\. Line 3 has click\.$/, /^Podster doesn’t draw this kind of diagram yet\.$/]) await sheet.getByText(note).first().waitFor({ timeout: 30_000 });
-    ok(await sheet.getByText("After the diagrams.").isVisible(), "the text after the diagrams is gone");
-    // MM-13: everything came from the app, and no request carried the diagrams' text.
-    const origin = new URL(app).origin;
-    ok(requested.some(({ url }) => new URL(url).pathname === "/frames/mermaid"), "the renderer frame was never loaded");
-    ok(requested.some(({ url }) => /^\/_next\/static\/frames\/mermaid-frame-[0-9a-f]{16}\.js$/.test(new URL(url).pathname)), "the frame's script wasn't the app's own");
-    for (const { url, body } of requested) {
-      if (url.startsWith("data:")) continue;
-      ok(new URL(url).origin === origin, `a diagram page asked another host: ${new URL(url).host}`);
-      ok(!/order_items|Hostile labels|Step number/.test(decodeURIComponent(url) + body), "a request carried a diagram's text");
-    }
-    // MM-14: inside the frame, nothing of the page, no cookie, no network, no navigating the page.
+    // MM-14, while the frame is there (it goes after a minute with nothing to draw): inside it, nothing of the page, no
+    // cookie, no network, no navigating the page.
     const frame = own.frames().find((one) => one.url().endsWith("/frames/mermaid"));
     ok(frame, "no renderer frame");
     const inside = await frame.evaluate(async () => {
@@ -2924,28 +2912,64 @@ async function keyboardPaths(s) {
     ok(inside.parent === "threw" && inside.cookie !== "read" && inside.fetch === "refused", `the frame reached the page: ${JSON.stringify(inside)}`);
     await own.waitForTimeout(500);
     ok(new URL(own.url()).pathname === `/w/${s.room}/tasks`, "the frame navigated the page");
+    // MM-01, MM-19: the alt text and the description.
+    ok((await er.getAttribute("aria-describedby")) && (await sheet.getByText("Each customer places orders, and each order holds items.").isVisible()), "the ER diagram's accDescr isn't shown and pointed to");
+    // MM-09, MM-12: the hostile labels draw, and their image holds nothing that can act or load.
+    const hostile = sheet.getByRole("img", { name: "Flowchart: Hostile labels" });
+    await hostile.or(askButtons).first().waitFor({ timeout: 30_000 });
+    await drawAsked();
+    await hostile.waitFor({ timeout: 30_000 });
+    // The CSS one may draw or not be read; either way nothing of it may reach the page or load anything.
+    const styles = sheet.getByRole("img", { name: "Flowchart: Hostile styles" });
+    await styles.or(askButtons).first().waitFor({ timeout: 30_000 }).catch(() => {});
+    await drawAsked();
+    await styles.waitFor({ timeout: 30_000 }).catch(() => {});
+    const between = sheet.getByText("Between the diagrams.");
+    ok((await between.evaluate((el) => getComputedStyle(el).display)) === "block" && (await own.evaluate(() => getComputedStyle(document.body).display)) !== "none", "a diagram's CSS reached the page");
+    for (const image of [er, hostile, ...((await styles.count()) ? [styles] : [])]) {
+      const svg = await image.evaluate((el) => new TextDecoder().decode(Uint8Array.from(atob(el.getAttribute("src").split(",")[1]), (c) => c.charCodeAt(0))));
+      ok((await image.getAttribute("src")).startsWith("data:image/svg+xml;base64,"), "a diagram isn't a data: image");
+      ok(!/<script|<foreignObject|\son\w+=|href=|<a[\s>]|@import|@font-face/i.test(svg), "a diagram's SVG kept something that can act or load");
+      ok(!/url\((?!#)/i.test(svg), "a diagram's SVG kept a url() that isn't a local reference");
+    }
+    ok(dialogs.length === 0, `a diagram opened a dialog: ${dialogs.join(", ")}`);
+    // MM-07, MM-10, D2.4: refused and unreadable ones show a fixed note and their source.
+    for (const note of [/^Mermaid couldn’t read (line \d+|this diagram)\.$/, /^Diagrams can’t have clicks or links, so this one isn’t drawn\. Line 3 has click\.$/, /^Podster doesn’t draw this kind of diagram yet\.$/]) await sheet.getByText(note).first().waitFor({ timeout: 30_000 });
+    ok(await sheet.getByText("After the diagrams.").isVisible(), "the text after the diagrams is gone");
+    // MM-13: everything came from the app, and no request carried the diagrams' text.
+    const origin = new URL(app).origin;
+    ok(requested.some(({ url }) => new URL(url).pathname === "/frames/mermaid"), "the renderer frame was never loaded");
+    ok(requested.some(({ url }) => /^\/_next\/static\/frames\/mermaid-frame-[0-9a-f]{16}\.js$/.test(new URL(url).pathname)), "the frame's script wasn't the app's own");
+    for (const { url, body } of requested) {
+      if (url.startsWith("data:")) continue;
+      ok(new URL(url).origin === origin, `a diagram page asked another host: ${new URL(url).host}`);
+      ok(!/order_items|Hostile labels|Step number/.test(decodeURIComponent(url) + body), "a request carried a diagram's text");
+    }
     // MM-21, through the built Worker: the frame's own headers, and the dashboard's CSP with frame-src.
     // From the page itself: Node can't resolve app.localhost, and the browser can.
     const headers = await own.evaluate(() => fetch("/frames/mermaid", { cache: "no-store" }).then((response) => Object.fromEntries(response.headers)));
-    ok(headers["content-security-policy"] === "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'", `the frame's CSP is ${headers["content-security-policy"]}`);
+    ok(headers["content-security-policy"] === "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts", `the frame's CSP is ${headers["content-security-policy"]}`);
     ok(!headers["x-frame-options"] && headers["referrer-policy"] === "no-referrer" && headers["cache-control"] === "no-store", "the frame's other headers are wrong");
     const dashboard = (await opened.allHeaders())["content-security-policy"] ?? "";
     ok(dashboard.includes("frame-src 'self'"), "the dashboard's CSP has no frame-src");
     // MM-17: a theme change draws again.
     const lightSrc = await er.getAttribute("src");
     await setTheme(own, "dark");
-    await own.waitForFunction((before) => [...document.querySelectorAll('[role="dialog"] img')].some((el) => el.alt.startsWith("Entity relationship") && el.getAttribute("src") !== before), lightSrc, { timeout: 30_000 });
+    await own.waitForFunction((before) => [...document.querySelectorAll('[role="dialog"] img')].some((el) => el.alt.startsWith("Entity relationship") && el.getAttribute("src") !== before), lightSrc, { timeout: 30_000, polling: 250 });
     await setTheme(own, null);
     // MM-19: axe on a drawn diagram, an error and a wide diagram, in both themes.
     // Diagrams draw only once near the view (D3f), and this one is at the end of the Sheet.
     await sheet.getByText("After the diagrams.").scrollIntoViewIfNeeded();
-    await sheet.getByRole("img", { name: "Flowchart: A wide flow" }).waitFor({ timeout: 30_000 });
+    const wide = sheet.getByRole("img", { name: "Flowchart: A wide flow" });
+    await wide.or(askButtons).first().waitFor({ timeout: 30_000 });
+    await drawAsked();
+    await wide.waitFor({ timeout: 30_000 });
     await audit(own, "Task Sheet, Mermaid diagrams");
     // MM-18: at phone width the wide one scrolls in its panel, by keyboard too, and the page doesn't.
     await own.setViewportSize({ width: 375, height: 812 });
     const scroller = sheet.getByRole("group", { name: "Flowchart" }).filter({ has: own.getByRole("img", { name: "Flowchart: A wide flow" }) }).getByRole("group", { name: "Diagram. It may scroll sideways." });
     await scroller.scrollIntoViewIfNeeded();
-    await own.waitForFunction(() => [...document.querySelectorAll('[data-slot="diagram-scroller"]')].some((el) => el.scrollWidth > el.clientWidth && el.tabIndex === 0), undefined, { timeout: 15_000 });
+    await own.waitForFunction(() => [...document.querySelectorAll('[data-slot="diagram-scroller"]')].some((el) => el.scrollWidth > el.clientWidth && el.tabIndex === 0), undefined, { timeout: 15_000, polling: 250 });
     ok((await own.evaluate(() => document.scrollingElement.scrollWidth)) <= 375, "the page scrolls sideways at 375 px");
     ok(await scroller.evaluate((el) => el.closest('[role="dialog"]').scrollWidth <= el.closest('[role="dialog"]').clientWidth), "the Sheet scrolls sideways at 375 px");
     await scroller.focus();

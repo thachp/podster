@@ -1,5 +1,5 @@
 import { FRAME_SCRIPT, PARSE_WORKER } from "virtual:podster-mermaid";
-import { FRAME_HELLO, type DiagramTheme, type ErrorCode, type ParseReply, type RenderReply } from "./protocol";
+import { FRAME_HELLO, validLine, type DiagramTheme, type ErrorCode, type ParseReply, type RenderReply } from "./protocol";
 import { sanitizeSvg, svgDataUrl } from "./sanitize";
 import { LIMITS } from "./screen";
 
@@ -9,6 +9,12 @@ import { LIMITS } from "./screen";
  * A parse or a drawing that runs over is ended, its worker or frame removed, and after two of those no more diagrams are
  * drawn on this page until it reloads. When the worker or frame won't start, every diagram shows as code, and drawing is
  * tried again after 60 seconds.
+ *
+ * WebKit keeps the sandboxed frame on the page's own thread, so a slow drawing there blocks the page until it ends, and the
+ * page's own timer can't fire to stop it (S0, security review M1). So each step's time is measured when its answer arrives,
+ * and a step over its limit counts as a timeout even when the answer beat the timer. The page also has a budget for all its
+ * drawing time, and past it diagrams pause. And when a probe shows the frame shares the page's thread, diagrams are drawn
+ * only when the reader asks, one click per diagram ("ask"), so no diagram can block the page unasked.
  */
 
 export const PARSE_LIMIT_MS = 1_000;
@@ -20,11 +26,17 @@ export const TIMEOUTS_TO_PAUSE = 2;
 export const MAX_CACHED = 100;
 export const MAX_CACHED_BYTES = 20 * 1024 * 1024;
 export const FRAME_PATH = "/frames/mermaid";
+/** All the parse and draw time one page may spend before the rest pause (M1). */
+export const DRAW_BUDGET_MS = 6_000;
+/** The probe keeps the frame busy this long and watches whether the page's timers still run. */
+export const PROBE_SPIN_MS = 80;
+const PROBE_TICK_MS = 10;
 
 export type Drawn = { src: string; width: number; height: number };
-export type Outcome = { drawn: Drawn } | { error: ErrorCode | "paused" | "per_page"; line?: number };
+/** `ask`: this browser draws on the page's own thread, so this diagram waits for the reader to ask. `config`: settings refused. */
+export type Outcome = { drawn: Drawn } | { error: ErrorCode | "paused" | "per_page" | "ask" | "config"; line?: number };
 type Listener = (outcome: Outcome) => void;
-type Job = { key: string; source: string; theme: DiagramTheme; listeners: Set<Listener> };
+type Job = { key: string; source: string; theme: DiagramTheme; asked: boolean; listeners: Set<Listener> };
 
 const cache = new Map<string, Outcome>();
 let cachedBytes = 0;
@@ -34,7 +46,14 @@ let timeouts = 0;
 let unavailableUntil = 0;
 let drawnKeys = new Set<string>();
 let page = "";
-
+/** Parse and draw time spent on this page, measured from send to answer. */
+let spentMs = 0;
+/** Whether the renderer frame shares the page's thread, once measured. Null until then. */
+let sharesThread: boolean | null = null;
+/** Raised whenever the worker and frame are torn down, so an answer from before can't count afterwards. */
+let generation = 0;
+/** Ends whatever step is waiting, as when the page changes. */
+let abortWait: (() => void) | null = null;
 let worker: Worker | null = null;
 let workerReady: Promise<boolean> | null = null;
 let frame: HTMLIFrameElement | null = null;
@@ -51,18 +70,31 @@ export function cacheKey(source: string, theme: DiagramTheme) {
   return `${theme}:${source.length}:${(hash >>> 0).toString(36)}:${source}`;
 }
 
-/** Counts that last until reload are per page: a client navigation to another path starts again. */
+/**
+ * Counts that last until reload are per page: a client navigation to another path starts again, with a new worker and frame,
+ * so nothing a room's diagrams did carries into the next room (security review L1).
+ */
 function samePage() {
   const here = typeof location === "undefined" ? "" : location.pathname;
   if (here === page) return;
+  const first = page === "";
   page = here;
   timeouts = 0;
+  spentMs = 0;
   drawnKeys = new Set();
+  if (!first) tearDown();
+}
+
+function tearDown() {
+  generation += 1;
+  abortWait?.();
+  endWorker();
+  endFrame();
 }
 
 function remember(key: string, outcome: Outcome) {
   // Only finished images and the source's own faults are kept. A timeout or an outage is about this moment, not the text.
-  if (!("drawn" in outcome) && outcome.error !== "syntax" && outcome.error !== "unsupported" && outcome.error !== "too_large") return;
+  if (!("drawn" in outcome) && outcome.error !== "syntax" && outcome.error !== "unsupported" && outcome.error !== "too_large" && outcome.error !== "config") return;
   cache.set(key, outcome);
   cachedBytes += "drawn" in outcome ? outcome.drawn.src.length : 0;
   while (cache.size > MAX_CACHED || cachedBytes > MAX_CACHED_BYTES) {
@@ -72,7 +104,8 @@ function remember(key: string, outcome: Outcome) {
   }
 }
 
-const paused = () => timeouts >= TIMEOUTS_TO_PAUSE;
+/** A diagram the reader asks for isn't held back by the budget, which only bounds drawing nobody asked for. */
+const pausedFor = (asked: boolean) => timeouts >= TIMEOUTS_TO_PAUSE || (!asked && spentMs >= DRAW_BUDGET_MS);
 const unavailable = () => Date.now() < unavailableUntil;
 
 function endWorker() {
@@ -165,15 +198,56 @@ function startFrame(): Promise<boolean> {
 let pendingParse: ((reply: Exclude<ParseReply, { ready: true }>) => void) | null = null;
 let pendingDraw: ((reply: Exclude<RenderReply, { ready: true }>) => void) | null = null;
 
-/** Resolves with the reply, or "timeout" after `limit`. */
-function withLimit<T>(send: (done: (reply: T) => void) => void, limit: number): Promise<T | "timeout"> {
+const now = () => (typeof performance === "undefined" ? Date.now() : performance.now());
+
+/**
+ * Resolves with the reply and how long it took, "timeout" after `limit`, or "aborted" if the page changes. The time is measured
+ * when the answer arrives, because a frame on the page's thread can hold the page's timer back until it's done.
+ */
+function withLimit<T>(send: (done: (reply: T) => void) => void, limit: number): Promise<{ reply: T | "timeout" | "aborted"; ms: number }> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve("timeout"), limit);
-    send((reply) => {
+    const started = now();
+    const finish = (reply: T | "timeout" | "aborted") => {
       clearTimeout(timer);
-      resolve(reply);
-    });
+      abortWait = null;
+      resolve({ reply, ms: now() - started });
+    };
+    const timer = setTimeout(() => finish("timeout"), limit);
+    abortWait = () => finish("aborted");
+    send(finish);
   });
+}
+
+/**
+ * Counts a step over its limit as a timeout, whoever won the race, and its time toward the page's budget. A drawing the reader
+ * asked for is their own choice of time, so it doesn't use up the budget, though it still counts as a timeout if it runs over.
+ */
+function charge(ms: number, limit: number, timedOut: boolean, asked: boolean) {
+  if (!asked) spentMs += Math.max(ms, timedOut ? limit : 0);
+  if (timedOut || ms > limit) timeouts += 1;
+}
+
+/**
+ * Whether the frame runs on the page's thread: the frame busies itself for PROBE_SPIN_MS while the page's timer ticks. On a
+ * thread of its own the ticks keep coming; on the page's they stop for the whole spin. A busy page reads as shared, which
+ * only means asking before drawing.
+ */
+async function probeThread(): Promise<boolean> {
+  const id = ++nextId;
+  const ticks: number[] = [];
+  const timer = setInterval(() => ticks.push(now()), PROBE_TICK_MS);
+  const started = now();
+  const { reply } = await withLimit<Exclude<RenderReply, { ready: true }>>((done) => {
+    pendingDraw = (answer) => answer.id === id && done(answer);
+    port!.postMessage({ id, spin: PROBE_SPIN_MS });
+  }, START_LIMIT_MS);
+  pendingDraw = null;
+  clearInterval(timer);
+  if (reply === "timeout" || reply === "aborted" || !("spun" in reply)) return true;
+  const marks = [started, ...ticks, now()];
+  let gap = 0;
+  for (let index = 1; index < marks.length; index += 1) gap = Math.max(gap, marks[index] - marks[index - 1]);
+  return gap >= PROBE_SPIN_MS * 0.75;
 }
 
 function outage(): Outcome {
@@ -183,12 +257,16 @@ function outage(): Outcome {
   return { error: "unavailable" };
 }
 
+const UNAVAILABLE: Outcome = { error: "unavailable" };
+
 async function run(job: Job): Promise<Outcome> {
-  if (paused()) return { error: "paused" };
-  if (unavailable()) return { error: "unavailable" };
-  if (!(await startWorker())) return outage();
+  if (pausedFor(job.asked)) return { error: "paused" };
+  if (unavailable()) return UNAVAILABLE;
+  if (sharesThread === true && !job.asked) return { error: "ask" };
+  const at = generation;
+  if (!(await startWorker())) return at === generation ? outage() : UNAVAILABLE;
   const id = ++nextId;
-  const parsed = await withLimit<Exclude<ParseReply, { ready: true }>>((done) => {
+  const parse = await withLimit<Exclude<ParseReply, { ready: true }>>((done) => {
     pendingParse = (reply) => reply.id === id && done(reply);
     worker!.onmessage = ({ data }: MessageEvent<ParseReply>) => {
       if (!("ready" in data)) pendingParse?.(data);
@@ -196,25 +274,32 @@ async function run(job: Job): Promise<Outcome> {
     worker!.postMessage({ id, source: job.source });
   }, PARSE_LIMIT_MS);
   pendingParse = null;
-  if (parsed === "timeout") {
+  if (parse.reply === "aborted" || at !== generation) return UNAVAILABLE;
+  charge(parse.ms, PARSE_LIMIT_MS, parse.reply === "timeout", job.asked);
+  if (parse.reply === "timeout") {
     endWorker();
-    timeouts += 1;
     return { error: "timeout" };
   }
-  if (!parsed.ok) return parsed.error === "syntax" ? { error: "syntax", line: parsed.line } : { error: "unsupported" };
+  if (!parse.reply.ok) return parse.reply.error === "syntax" ? { error: "syntax", line: validLine(parse.reply.line) } : { error: parse.reply.error === "config" ? "config" : "unsupported" };
 
-  if (!(await startFrame())) return outage();
-  const drawn = await withLimit<Exclude<RenderReply, { ready: true }>>((done) => {
+  if (!(await startFrame())) return at === generation ? outage() : UNAVAILABLE;
+  if (sharesThread === null) sharesThread = await probeThread();
+  if (at !== generation) return UNAVAILABLE;
+  if (sharesThread && !job.asked) return { error: "ask" };
+  const draw = await withLimit<Exclude<RenderReply, { ready: true }>>((done) => {
     pendingDraw = (reply) => reply.id === id && done(reply);
     port!.postMessage({ id, source: job.source, theme: job.theme });
   }, DRAW_LIMIT_MS);
   pendingDraw = null;
-  if (drawn === "timeout") {
+  if (draw.reply === "aborted" || at !== generation) return UNAVAILABLE;
+  charge(draw.ms, DRAW_LIMIT_MS, draw.reply === "timeout", job.asked);
+  if (draw.reply === "timeout") {
     endFrame();
-    timeouts += 1;
     return { error: "timeout" };
   }
-  if ("error" in drawn) return { error: drawn.error, line: drawn.line };
+  const drawn = draw.reply;
+  if ("spun" in drawn) return UNAVAILABLE;
+  if ("error" in drawn) return { error: drawn.error, line: validLine(drawn.line) };
   const clean = sanitizeSvg(drawn.svg);
   if ("error" in clean) return { error: clean.error };
   return { drawn: { src: svgDataUrl(clean.svg), width: clean.width, height: clean.height } };
@@ -233,13 +318,18 @@ async function pump() {
     outcome = outage();
   }
   remember(job.key, outcome);
+  // Waiting for the reader isn't drawing, so it doesn't use up one of the page's 30.
+  if (!("drawn" in outcome) && outcome.error === "ask") drawnKeys.delete(job.key);
   job.listeners.forEach((listener) => listener(outcome));
   busy = false;
   void pump();
 }
 
-/** Calls back once, never during this call. Returns how to stop waiting. */
-export function requestDiagram(source: string, theme: DiagramTheme, listener: Listener): () => void {
+/**
+ * Calls back once, never during this call. Returns how to stop waiting. `asked` is the reader's own click, which is what draws
+ * a diagram where the frame shares the page's thread.
+ */
+export function requestDiagram(source: string, theme: DiagramTheme, listener: Listener, { asked = false }: { asked?: boolean } = {}): () => void {
   samePage();
   const key = cacheKey(source, theme);
   let live = true;
@@ -249,15 +339,18 @@ export function requestDiagram(source: string, theme: DiagramTheme, listener: Li
     answer(cached);
     return () => void (live = false);
   }
-  if (paused()) answer({ error: "paused" });
+  if (pausedFor(asked)) answer({ error: "paused" });
   else if (unavailable()) answer({ error: "unavailable" });
+  else if (sharesThread === true && !asked) answer({ error: "ask" });
   else if (!drawnKeys.has(key) && drawnKeys.size >= LIMITS.perPage) answer({ error: "per_page" });
   else {
     drawnKeys.add(key);
     const queued = queue.find((job) => job.key === key);
     const wrapped: Listener = (outcome) => live && listener(outcome);
-    if (queued) queued.listeners.add(wrapped);
-    else queue.push({ key, source, theme, listeners: new Set([wrapped]) });
+    if (queued) {
+      queued.listeners.add(wrapped);
+      queued.asked ||= asked;
+    } else queue.push({ key, source, theme, asked, listeners: new Set([wrapped]) });
     void pump();
     return () => {
       live = false;
@@ -284,6 +377,10 @@ export function resetRenderer() {
   unavailableUntil = 0;
   drawnKeys = new Set();
   page = "";
+  spentMs = 0;
+  sharesThread = null;
+  generation = 0;
+  abortWait = null;
   pendingDraw = null;
   pendingParse = null;
 }

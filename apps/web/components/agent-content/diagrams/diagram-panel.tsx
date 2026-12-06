@@ -45,8 +45,10 @@ export function useDiagramTheme(): DiagramTheme {
 }
 
 /** A fixed note for each reason, never Mermaid's own words. */
-export function noteFor(error: ErrorCode | "paused" | "per_page", line?: number): string {
+export function noteFor(error: ErrorCode | "paused" | "per_page" | "config", line?: number): string {
   switch (error) {
+    case "config":
+      return NOTES.settings;
     case "syntax":
       return line ? syntaxNote(line) : NOTES.syntaxNoLine;
     case "unsupported":
@@ -83,7 +85,10 @@ function DiagramScroller({ children }: { children: ReactNode }) {
 }
 
 /** `late` marks a note that came from drawing, which is announced; one decided before drawing is just shown. */
-type Status = { kind: "waiting" } | { kind: "drawing" } | { kind: "drawn"; drawn: Drawn } | { kind: "note"; note: string; late?: boolean };
+type Status = { kind: "waiting" } | { kind: "drawing" } | { kind: "ask" } | { kind: "drawn"; drawn: Drawn } | { kind: "note"; note: string; late?: boolean };
+
+/** Shown where the frame shares the page's thread (security review M1): drawing waits for the reader's click. */
+export const ASK_NOTE = "This browser draws diagrams on the page itself, which can make the page stop for a moment, so each one is drawn when you ask.";
 
 /**
  * A ```mermaid fence, where the surface draws diagrams (docs/spec/MERMAID.md D4, D5, D6; the demo's `mmPanel`): its kind,
@@ -96,6 +101,7 @@ export function DiagramPanel({ source, held }: { source: string; held?: Held }) 
   const [status, setStatus] = useState<Status>(() => (held === "per_body" ? { kind: "note", note: NOTES.perBody } : !screened.ok ? { kind: "note", note: screened.note } : { kind: "waiting" }));
   const [near, setNear] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [asked, setAsked] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const id = useId();
   const drawable = screened.ok && !held;
@@ -120,7 +126,12 @@ export function DiagramPanel({ source, held }: { source: string; held?: Held }) 
     loadRenderer().then(
       ({ requestDiagram }) => {
         if (!live) return;
-        stop = requestDiagram(source, theme, (outcome: Outcome) => setStatus("drawn" in outcome ? { kind: "drawn", drawn: outcome.drawn } : { kind: "note", note: noteFor(outcome.error, outcome.line && screened.ok ? outcome.line + screened.offset : outcome.line), late: true }));
+        stop = requestDiagram(
+          source,
+          theme,
+          (outcome: Outcome) => setStatus("drawn" in outcome ? { kind: "drawn", drawn: outcome.drawn } : outcome.error === "ask" ? { kind: "ask" } : { kind: "note", note: noteFor(outcome.error, outcome.line && screened.ok ? outcome.line + screened.offset : outcome.line), late: true }),
+          { asked },
+        );
       },
       () => live && setStatus({ kind: "note", note: NOTES.unavailable, late: true }),
     );
@@ -128,7 +139,7 @@ export function DiagramPanel({ source, held }: { source: string; held?: Held }) 
       live = false;
       stop?.();
     };
-  }, [drawable, near, source, theme, screened.ok, screened.ok && screened.offset]);
+  }, [drawable, near, source, theme, asked, screened.ok, screened.ok && screened.offset]);
 
   useEffect(() => {
     if (!copied) return;
@@ -158,6 +169,11 @@ export function DiagramPanel({ source, held }: { source: string; held?: Held }) 
           {label}
           {status.kind === "drawing" ? <span className="ml-2 font-normal text-muted-foreground">Drawing…</span> : null}
         </b>
+        {status.kind === "ask" ? (
+          <Button type="button" variant="outline" size="sm" className="min-h-11 text-[12.5px] sm:h-7 sm:min-h-7" onClick={() => setAsked(true)}>
+            Draw diagram
+          </Button>
+        ) : null}
         {drawn ? <ButtonGroup label="Diagram or source" items={[{ value: "diagram", label: "Diagram" }, { value: "source", label: "Source" }]} value={view} onChange={setView} size="touch" /> : null}
         <Button type="button" variant="ghost" size="sm" className="min-h-11 text-[12.5px] sm:h-7 sm:min-h-7" onClick={copy}>
           {copied ? "Copied" : "Copy source"}
@@ -167,6 +183,7 @@ export function DiagramPanel({ source, held }: { source: string; held?: Held }) 
         {announce}
       </span>
       {note ? <p className="m-0 border-b px-3 py-2 text-[13px] text-muted-foreground">{note}</p> : null}
+      {status.kind === "ask" ? <p className="m-0 border-b px-3 py-2 text-[13px] text-muted-foreground">{ASK_NOTE}</p> : null}
       {showImage && kind ? (
         <>
           <DiagramScroller>

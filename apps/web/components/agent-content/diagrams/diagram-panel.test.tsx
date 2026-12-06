@@ -8,8 +8,16 @@ import type { Outcome } from "./renderer";
 /** The renderer, faked: a source containing "bad" fails at line 2, "slow" never answers, "boom" is an outage, the rest draw. */
 const requests: { source: string; theme: DiagramTheme }[] = [];
 vi.mock("@/components/agent-content/diagrams/renderer", () => ({
-  requestDiagram: (source: string, theme: DiagramTheme, listener: (outcome: Outcome) => void) => {
+  requestDiagram: function (source: string, theme: DiagramTheme, listener: (outcome: Outcome) => void) {
     requests.push({ source, theme });
+    if (source.includes("asks") && !(arguments[3] as { asked?: boolean } | undefined)?.asked) {
+      queueMicrotask(() => listener({ error: "ask" }));
+      return () => undefined;
+    }
+    if (source.includes("settings")) {
+      queueMicrotask(() => listener({ error: "config" }));
+      return () => undefined;
+    }
     const outcome: Outcome | null = source.includes("bad") ? { error: "syntax", line: 2 } : source.includes("slow") ? null : source.includes("boom") ? { error: "unavailable" } : { drawn: { src: `data:image/svg+xml;base64,${btoa(`${theme}:${source.length}`)}`, width: 640, height: 120 } };
     if (outcome) queueMicrotask(() => listener(outcome));
     return () => undefined;
@@ -128,6 +136,23 @@ describe("diagram panels in agent text (MERMAID.md D1, D4, D6)", () => {
     await screen.findByRole("img");
     await act(async () => document.documentElement.setAttribute("data-theme", "dark"));
     await waitFor(() => expect(requests.map((request) => request.theme)).toEqual(["light", "dark"]));
+  });
+
+  it("waits for the reader's click where the frame shares the page's thread, then draws (security review M1)", async () => {
+    const user = userEvent.setup();
+    show(fence("flowchart LR\n asks --> B"));
+    const draw = await screen.findByRole("button", { name: "Draw diagram" });
+    expect(screen.getByText(/drawn when you ask\.$/)).toBeInTheDocument();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(draw.className).toMatch(/\bmin-h-11\b/);
+    await user.click(draw);
+    expect(await screen.findByRole("img", { name: /^Flowchart/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Draw diagram" })).toBeNull();
+  });
+
+  it("says settings Mermaid found are refused (security review L2)", async () => {
+    show(fence("flowchart LR\n settings --> B"));
+    expect(await screen.findByText("Diagrams can’t change their own settings, so this one isn’t drawn.", { selector: "p" })).toBeInTheDocument();
   });
 
   it("has 44 px targets on narrow screens for its controls (D5)", async () => {

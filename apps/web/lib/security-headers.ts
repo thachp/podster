@@ -29,9 +29,10 @@ export function withSecurityHeaders(response: Response): Response {
  * The Mermaid renderer frame's page, `/frames/mermaid` (docs/spec/MERMAID.md 3e), which next.config's rule leaves out. It runs
  * only its own script file, makes no connection, loads no font and can be framed only by the dashboard. No X-Frame-Options:
  * DENY would stop the dashboard framing it, and `frame-ancestors 'self'` already limits who can. The dashboard frames it with
- * `sandbox="allow-scripts"`, so it has an opaque origin, with no cookies, storage or same-origin reads.
+ * `sandbox="allow-scripts"`, so it has an opaque origin, with no cookies, storage or same-origin reads. Its CSP says the same
+ * (`sandbox allow-scripts`), so it's sandboxed even when opened on its own, outside the dashboard's frame.
  */
-export const FRAME_PAGE_CSP = ["default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "img-src data:", "font-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'self'"].join("; ");
+export const FRAME_PAGE_CSP = ["default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "img-src data:", "font-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-ancestors 'self'", "sandbox allow-scripts"].join("; ");
 
 export const FRAME_PAGE_HEADERS: [string, string][] = [
   ["Content-Type", "text/html; charset=utf-8"],

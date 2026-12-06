@@ -11,6 +11,8 @@
  * rest of `_next/static` is. Nothing here is in the dashboard's own chunks.
  */
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "vite";
 
@@ -78,6 +80,20 @@ async function bundle(entry: string, name: string, shim: boolean): Promise<Built
   return { fileName: `_next/static/frames/${name}-${hash}.js`, code };
 }
 
+/**
+ * Static-asset headers for both scripts (security review L3), added to the client build's `_headers`, which Workers static
+ * assets serve `_next/static/` with. The worker's own CSP is `default-src 'none'`: it's one file that fetches and imports
+ * nothing. A `<script>`'s response CSP is ignored, so for the frame script this only marks intent. The immutable cache comes
+ * from the `/_next/static/*` rule already there; repeating it here would join the two values.
+ */
+export const FRAME_ASSET_HEADERS = ["# The Mermaid renderer frame's script and parse worker (issue 1027, docs/spec/MERMAID.md §8)", "/_next/static/frames/*", "  Content-Security-Policy: default-src 'none'", "  X-Content-Type-Options: nosniff", ""].join("\n");
+
+/** `_headers` with the frame rule added once. */
+export function withFrameHeaders(existing: string) {
+  if (existing.includes("/_next/static/frames/*")) return existing;
+  return `${existing.replace(/\n*$/, "\n")}${existing.trim() ? "\n" : ""}${FRAME_ASSET_HEADERS}`;
+}
+
 let built: Promise<MermaidAssets> | null = null;
 
 /** Both scripts, built once per process. */
@@ -114,6 +130,29 @@ export function mermaidAssetsPlugin(): Plugin {
           response.end(file.code);
         }, next);
       });
+    },
+  };
+}
+
+/**
+ * Adds the frame rule to the client build's `_headers`. It must run after vinext's own `vinext:cloudflare-build`, which writes
+ * its immutable-cache rule only when there's no `_headers` yet, so it's its own `enforce: "post"` plugin, listed after
+ * vinext() in vite.config.ts.
+ */
+export function mermaidAssetHeadersPlugin(): Plugin {
+  return {
+    name: "podster-mermaid-asset-headers",
+    apply: "build",
+    enforce: "post",
+    closeBundle: {
+      order: "post",
+      sequential: true,
+      handler() {
+        const environment = this.environment;
+        if (environment?.name !== "client") return;
+        const file = join(resolve(environment.config.root, environment.config.build.outDir), "_headers");
+        writeFileSync(file, withFrameHeaders(existsSync(file) ? readFileSync(file, "utf8") : ""));
+      },
     },
   };
 }

@@ -6,7 +6,7 @@
  */
 import mermaid from "mermaid";
 import { mermaidConfig } from "./config";
-import { errorLine, FRAME_HELLO, isUnknownType, type DiagramTheme, type RenderReply, type RenderRequest } from "./protocol";
+import { errorLine, FRAME_HELLO, isUnknownType, type DiagramTheme, type ProbeRequest, type RenderReply, type RenderRequest } from "./protocol";
 
 let theme: DiagramTheme | null = null;
 let port: MessagePort | null = null;
@@ -38,8 +38,18 @@ window.addEventListener("message", (event) => {
   if (port || event.source !== window.parent || !event.ports[0]) return;
   port = event.ports[0];
   // One diagram at a time, in order: the page sends the next only after this one's answer.
-  port.onmessage = ({ data }: MessageEvent<RenderRequest>) => {
-    if (typeof data?.id !== "number" || typeof data.source !== "string") return;
+  port.onmessage = ({ data }: MessageEvent<RenderRequest | ProbeRequest>) => {
+    if (typeof data?.id !== "number") return;
+    // The page's probe: is this frame's thread the page's thread? It's a short, bounded busy wait.
+    if ("spin" in data && typeof data.spin === "number") {
+      const until = performance.now() + Math.min(Math.max(data.spin, 0), 200);
+      while (performance.now() < until) {
+        // Busy on purpose.
+      }
+      port?.postMessage({ id: data.id, spun: true } satisfies RenderReply);
+      return;
+    }
+    if (!("source" in data) || typeof data.source !== "string") return;
     draw(data).then((reply) => port?.postMessage(reply));
   };
   use("light");

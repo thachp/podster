@@ -22,10 +22,11 @@ export const LIMITS = {
   chars: 8_000,
   lines: 400,
   edges: 300,
-  nodes: 200,
+  /** Lowered from D3f's 200 after the security review (M1): layout cost grows with the graph, and WebKit runs it on the page's thread. */
+  nodes: 100,
   /** One line, a label most likely. Long ones make layout measure and wrap text over and over. */
   lineChars: 500,
-  subgraphs: 50,
+  subgraphs: 20,
   /** `subgraph`/composite-state nesting, and brace nesting in class and ER blocks. */
   depth: 6,
   perBody: 10,
@@ -33,6 +34,7 @@ export const LIMITS = {
 } as const;
 
 export const NOTES = {
+  settings: "Diagrams can’t change their own settings, so this one isn’t drawn.",
   tooLarge: "This diagram is too large to draw.",
   unsupported: "Podster doesn’t draw this kind of diagram yet.",
   perBody: "Only the first 10 diagrams here are drawn.",
@@ -91,8 +93,15 @@ export function screen(raw: string): Screened {
     if (/%%\s*\{/.test(lines[index])) return { ok: false, kind: null, note: settingsNote(index + 1, /^\s*%%\s*\{/.test(lines[index]) ? "starts with %%{" : "has %%{") };
   }
   let body = 0;
-  if (lines[0].trim() === "---") {
-    const end = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
+  // Front matter opens on the first line, unindented. A `---` anywhere else, or indented, could open settings Mermaid reads
+  // after taking indentation off, so it's refused.
+  const fenceLine = (line: string) => line.trim() === "---";
+  const opens = lines[0].trimEnd() === "---";
+  const end = opens ? lines.findIndex((line, index) => index > 0 && line.trimEnd() === "---") : -1;
+  for (let index = 0; index < lines.length; index += 1) {
+    if (fenceLine(lines[index]) && !(opens && (index === 0 || index === end))) return { ok: false, kind: null, note: settingsNote(index + 1, "starts a settings block") };
+  }
+  if (opens) {
     if (end < 0) return { ok: false, kind: null, note: syntaxNote(1) };
     for (let index = 1; index < end; index += 1) {
       if (lines[index].trim() && !/^title\s*:/i.test(lines[index])) return { ok: false, kind: null, note: settingsNote(index + 1, "sets something other than a title") };

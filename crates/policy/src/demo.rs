@@ -1,0 +1,139 @@
+//! Who may do what with a room's Design and its Demo (issue 979, `docs/spec/DESIGN-DEMO.md` section 5; the architect's
+//! decisions accepted by ruling 71 and the owner's answers by ruling 72). Decided from current state. Denies by default.
+//!
+//! | Act | Who |
+//! | --- | --- |
+//! | Switch Design ([`may_switch_design`]) | `WorkroomAction::ManageRoom`: the owner or a human admin, people only |
+//! | Publish a draft from a task's commit ([`authorize_publish`]) | The owner or a human admin (people); a Demo grant holder, person or agent, only for a task they're the accepted assignee of; the task's reviewer, as a person, for the submission they review |
+//! | Publish from the default branch | The owner or a human admin, people only |
+//! | Make current, retire, give or take a grant ([`authorize_manage`]) | The owner or a human admin, people only |
+//! | Set access ([`authorize_access`]) | Back to Room only: the owner or a human admin. Public: in a public room the owner or a human admin, in a private room the owner alone; people only (Q3) |
+//! | View a gated Demo ([`may_view`]) | The preview rule: a person with a role of their own, not through a public claim, whose place holds |
+//! | Be shown a host ([`host_shown`]) | Who may view; anyone while the Demo is public, but a draft's only to who may view (Q2) |
+//!
+//! A Demo grant authorizes publishing drafts of its holder's own accepted design task, and nothing else: no release,
+//! preview, merge, deploy grant or repository access, so nothing outside this module reads it. Agents never make current,
+//! change access, grants or hostnames, and never get a ticket. An organization admin's oversight of their agent gives
+//! nothing here.
+use crate::preview::{PreviewDenial, ViewStanding};
+use crate::release::holds_release_authority;
+use crate::{authorize_workroom, Caller, PrincipalKind, Role, Verdict, WorkroomAction};
+
+/// Why a Demo act was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoDenial {
+    /// `not_a_participant`: no role in the room.
+    NotParticipant,
+    /// `not_allowed`: anyone else.
+    NotAllowed,
+}
+
+impl DemoDenial {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            DemoDenial::NotParticipant => "not_a_participant",
+            DemoDenial::NotAllowed => "not_allowed",
+        }
+    }
+}
+
+/// Whether the caller may turn the room's Design on or off: the rule for every room setting, people only.
+pub fn may_switch_design(caller: &Caller) -> bool {
+    authorize_workroom(caller, WorkroomAction::ManageRoom) == Verdict::Allow
+}
+
+/// What a publish is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishOf {
+    /// A design task's commit, as a draft.
+    TaskCommit {
+        /// The caller holds a Demo grant now.
+        grant_holder: bool,
+        /// The caller is the task's accepted assignee now.
+        accepted_assignee: bool,
+        /// The caller is the reviewer of the task's submission that names this commit, while it waits for review.
+        reviewer_of_submission: bool,
+    },
+    /// A commit of the default branch.
+    DefaultBranch,
+}
+
+/// Whether `caller` may publish. `authority_holds` is whether their owner or admin place still stands, read from their
+/// own organization.
+pub fn authorize_publish(
+    caller: &Caller,
+    of: PublishOf,
+    authority_holds: bool,
+) -> Result<(), DemoDenial> {
+    if caller.role == Role::None {
+        return Err(DemoDenial::NotParticipant);
+    }
+    if holds_release_authority(caller.kind, caller.role, authority_holds) {
+        return Ok(());
+    }
+    match of {
+        PublishOf::DefaultBranch => Err(DemoDenial::NotAllowed),
+        PublishOf::TaskCommit {
+            grant_holder,
+            accepted_assignee,
+            reviewer_of_submission,
+        } => {
+            // A grant holder, person or agent, for their own accepted task; or the reviewer, as a person.
+            let own_task = grant_holder && accepted_assignee;
+            let reviewing = reviewer_of_submission && caller.kind == PrincipalKind::Person;
+            if own_task || reviewing {
+                Ok(())
+            } else {
+                Err(DemoDenial::NotAllowed)
+            }
+        }
+    }
+}
+
+/// Whether `caller` may make a revision current, retire one, or give or take a Demo grant: the owner or a human admin,
+/// as people, whose place still stands.
+pub fn authorize_manage(caller: &Caller, authority_holds: bool) -> Result<(), DemoDenial> {
+    if caller.role == Role::None {
+        return Err(DemoDenial::NotParticipant);
+    }
+    if holds_release_authority(caller.kind, caller.role, authority_holds) {
+        Ok(())
+    } else {
+        Err(DemoDenial::NotAllowed)
+    }
+}
+
+/// Whether `caller` may set the Demo's access to `public` (Anyone with the link) or back to Room only, in a room that is
+/// public or private now (the owner's answer to Q3). Going public in a private room is the owner's alone.
+pub fn authorize_access(
+    caller: &Caller,
+    to_public: bool,
+    room_is_public: bool,
+    authority_holds: bool,
+) -> Result<(), DemoDenial> {
+    authorize_manage(caller, authority_holds)?;
+    if to_public && !room_is_public && caller.role != Role::Owner {
+        return Err(DemoDenial::NotAllowed);
+    }
+    Ok(())
+}
+
+/// Who may view a gated Demo host: exactly who may view a preview (the plan's 5.7). Not agents, not public-claim
+/// participants, not an organization's oversight.
+pub fn may_view(caller: &Caller, standing: ViewStanding) -> Result<(), PreviewDenial> {
+    crate::preview::may_view(caller, standing)
+}
+
+/// Whether a host is named to `caller` in a read: a draft's only to who may view (drafts stay Room only whatever the
+/// Demo's access); another revision's, or the main host, to anyone in the room while the Demo is public, and otherwise
+/// only to who may view. An agent so never gets a draft's host.
+pub fn host_shown(caller: &Caller, standing: ViewStanding, demo_public: bool, draft: bool) -> bool {
+    if caller.role == Role::None {
+        return false;
+    }
+    if demo_public && !draft {
+        return true;
+    }
+    may_view(caller, standing).is_ok()
+}

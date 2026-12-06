@@ -19,6 +19,11 @@ export const EVENT_LABELS = {
   "workspace.cycles_changed": "turned cycles on or off",
   "workspace.decisions_changed": "turned Decisions on or off",
   "workspace.ship_changed": "turned Ship on or off",
+  // Design and the Demo site (issue 979). IDs only: never a host, a label or a path.
+  "design.settings_changed": "turned Design on or off",
+  "demo.access_changed": "changed who can open the Demo",
+  "demo.grant_changed": "gave or took back a Demo grant",
+  "task.design_refs_changed": "changed a task's design reference",
   "room.published": "made this workroom public",
   "room.unpublished": "made this workroom private",
   "room.suspended": "suspended this workroom",

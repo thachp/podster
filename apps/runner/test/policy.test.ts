@@ -13,6 +13,7 @@ import {
   DEFAULT_TOOLS,
   consumeRunDecision,
   evaluate,
+  ideasOf,
   issueRunDecision,
   parsePolicyConfig,
   policyProblem,
@@ -309,6 +310,7 @@ describe("malformed configuration fails closed", () => {
     ["a network address with a port", config([room({ extra: { network: ["example.com:443"] } })])],
     ["a network IP literal", config([room({ extra: { network: ["127.0.0.1"] } })])],
     ["an unknown output setting", config([room({ extra: { outputs: "publish" } })])],
+    ["an ideas switch that isn't a boolean", config([room({ extra: { ideas: "yes" } })])],
     ["acknowledgements that aren't booleans", config([{ ...room(), acknowledged: { public_room_warning: "yes" } }])],
     ["no acknowledged block", config([{ room_id: ROOM, mode: "unattended", allowed_orgs: [] }])],
   ];
@@ -658,6 +660,21 @@ describe("the facts handed to step 9's adapter", () => {
     expect(decide({ config: sharePublic, provenance: provenance({ visibility: "public" }) }).facts?.outputs).toBe("hold");
   });
 
+  it("issue 952: a room's ideas are off unless the owner sets ideas: true, and a run fact only then", () => {
+    const plain = parsePolicyConfig(config());
+    expect(plain.ok && plain.value.rooms[0].ideas).toBe(false);
+    expect(decide().facts).not.toHaveProperty("ideas");
+    expect(decide({ config: config([room({ extra: { ideas: false } })]) }).facts).not.toHaveProperty("ideas");
+    const on = config([room({ extra: { ideas: true } })]);
+    const parsed = parsePolicyConfig(on);
+    expect(parsed.ok && parsed.value.rooms[0].ideas).toBe(true);
+    expect(decide({ config: on }).facts?.ideas).toBe(true);
+    const record = issueRunDecision(decide({ config: on }), { task_id: TASK, workspace_id: ROOM, task_version: 2, input_hash: "a".repeat(64), repository_id: null, base_commit: null }, NOW);
+    expect(record.ok && ideasOf(record.record)).toBe(true);
+    const off = issueRunDecision(decide(), { task_id: TASK, workspace_id: ROOM, task_version: 2, input_hash: "a".repeat(64), repository_id: null, base_commit: null }, NOW);
+    expect(off.ok && ideasOf(off.record)).toBe(false);
+  });
+
   it("carries no facts on a refusal, and only IDs and codes in a decision", () => {
     const refused = decide({ authority_fresh: false });
     expect(refused.facts).toBeUndefined();
@@ -750,6 +767,7 @@ describe("the deep review of #455, ruled 2026-11-18", () => {
       ["run time raised", config([room()], { caps: { ...CAPS, run_time_ms: CAPS.run_time_ms + 1 } })],
       ["output tokens raised", config([room()], { caps: { ...CAPS, output_tokens: 50_001 } })],
       ["outputs shared", config([room({ extra: { outputs: "share" } })])],
+      ["ideas switched on", config([room({ extra: { ideas: true } })])],
       ["a network host added", config([room({ extra: { network: ["registry.npmjs.org"] } })])],
       ["a toolchain added", config([room({ extra: { tools: [...DEFAULT_TOOLS, "shell"], toolchains: ["rust"] } })])],
       ["workspace root moved", config([room()], { workspace_root: "/Users/owner/elsewhere" })],

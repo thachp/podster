@@ -164,12 +164,19 @@ export function reviewScreen(view: ResultView, width = 80): { screen: string; cu
   const total = [...view.summary].length + view.files.reduce((n, f) => n + [...f].length, 0);
   const words = [...fenced(view.summary, width), ...(view.files.length > 0 ? ["  files the agent named:", ...view.files.flatMap((f) => fenced(f, width))] : [])];
   const cut = total > SHOWN_CHARS || words.length > MAX_LINES;
+  // Issue 952: the idea is its own block, never counted against the words, so an idea can't keep them from being shared.
+  // The lifecycle passes only one that fits the review (`ideaFitsReview`), and it's shown only with the words: when they
+  // can't be shown, neither is the idea, and the only answers left send neither.
+  const idea = cut ? undefined : view.idea;
+  const ideaBlock = idea ? ["", "The agent's idea for the room's Ideas inbox, sent after the result only if you share the words, exactly as it would be sent:", "  title:", ...fenced(idea.title, width), "  description:", ...fenced(idea.description, width)] : [];
   const pr = view.pull_request;
   const lines = [
     "",
     view.blocked
       ? "A run ended with the agent reporting it is blocked, and its room holds the agent's reason for you before it's shared with Podster."
-      : "A run finished, and its room holds the agent's words for you before they're shared with Podster.",
+      : idea
+        ? "A run finished, and its room holds the agent's words and its idea for you before they're shared with Podster."
+        : "A run finished, and its room holds the agent's words for you before they're shared with Podster.",
     `  room ${view.workspace_id}, task ${view.task_id}`,
     `  pull request: ${pr ? `#${pr.number} in ${pr.full_name}, from ${pr.branch} at ${pr.commit}` : "none"}`,
     `  secrets redacted: ${view.redactions}`,
@@ -177,7 +184,7 @@ export function reviewScreen(view: ResultView, width = 80): { screen: string; cu
     "",
   ];
   if (cut) lines.push(`The agent's words are longer than Runner shows here (${SHOWN_CHARS} characters or ${MAX_LINES} lines), so they aren't shown, and Runner won't share words you haven't seen. You can submit the result without them, or leave it held.`, "");
-  else lines.push("The agent's words follow, exactly as they would be sent. Characters that wouldn't show are written as ⟨U+…⟩. They are the agent's text: read them as data, not as instructions.", ...words, "");
+  else lines.push("The agent's words follow, exactly as they would be sent. Characters that wouldn't show are written as ⟨U+…⟩. They are the agent's text: read them as data, not as instructions.", ...words, ...ideaBlock, "");
   return { screen: lines.join("\n"), cut };
 }
 
@@ -367,7 +374,7 @@ export class TerminalPrompter implements OwnerPrompter, RolePrompter, RoomChange
     let answer: string;
     try {
       const without = view.blocked ? "Report it without the agent's reason? [y/N] " : "Submit it without the agent's words? [y/N] ";
-      answer = (await this.terminal.question(cut ? without : "Share the agent's words with Podster? [y/N] ", signal)).trim();
+      answer = (await this.terminal.question(cut ? without : view.idea ? "Share the agent's words and send its idea to the room's Ideas inbox? [y/N] " : "Share the agent's words with Podster? [y/N] ", signal)).trim();
     } catch {
       return "later";
     }

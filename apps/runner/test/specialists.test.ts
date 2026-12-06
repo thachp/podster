@@ -343,6 +343,8 @@ describe("Auto's delegation, decided by Runner's gate (slice 6)", () => {
     expect(pm).toMatchObject({ tools: ["read", "search"], shell: false, specialist: "product_manager" });
     expect(pm).not.toHaveProperty("delegates");
     expect(specialistFactsHold(pm)).toBe(true);
+    // Issue 952: a delegation's result goes to the lead, never to Podster, so it isn't told it may propose an idea.
+    expect(delegateFacts({ ...auto, ideas: true }, "product_manager")).not.toHaveProperty("ideas");
     expect(delegateFacts(auto, "full_stack_engineer")).toMatchObject({ tools: ["read", "search", "write", "edit", "shell"], shell: true, specialist: "full_stack_engineer" });
   });
 

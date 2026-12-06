@@ -120,6 +120,9 @@ export class FakeGateway {
   challenges: { challenge: string; proof: unknown }[] = [];
   /** Run when a capability is called, before it answers: lets a test act as the person mid-wait. */
   onCall: ((capability: string) => void | Promise<void>) | null = null;
+  /** Ideas the API took (issue 952), and the refusal every one gets instead, as its room's switches or caps would give. */
+  ideas: Record<string, unknown>[] = [];
+  ideaRefusal: { status: number; code: string } | null = null;
   /** How many releases carrying a specialists record to refuse as the API's `specialist_record_invalid` (slice 5). */
   refuseRecords = 0;
 
@@ -345,6 +348,23 @@ export class FakeGateway {
         this.submissions.push(structuredClone(args));
         answer = structuredClone(detail.task);
       }
+      this.stored.set(key, { body, answer: structuredClone(answer) });
+      return answer;
+    }
+    if (capability === "submit_idea") {
+      // Issue 952: write-only, keyed, answering only the idea's ID and the agent's month, as `submitAgentIdea` does.
+      if (typeof args.idempotency_key !== "string" || args.idempotency_key.length === 0) throw new Refusal(400, "idempotency_key_required");
+      const key = `${capability}:${args.idempotency_key}`;
+      const body = JSON.stringify(args);
+      const held = this.stored.get(key) as { body: string; answer: unknown } | undefined;
+      if (held) {
+        if (held.body !== body) throw new Refusal(422, "idempotency_mismatch");
+        return structuredClone(held.answer);
+      }
+      if (this.ideaRefusal) throw new Refusal(this.ideaRefusal.status, this.ideaRefusal.code);
+      if (!this.workspaces.includes(String(args.workspace_id))) throw new Refusal(404, "workspace_not_found");
+      this.ideas.push(structuredClone(args));
+      const answer = { id: `idea_${this.ideas.length}`, remaining: 3 - this.ideas.length, monthly_limit: 3, resets_at: 1_900_000_000_000 };
       this.stored.set(key, { body, answer: structuredClone(answer) });
       return answer;
     }

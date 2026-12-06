@@ -403,6 +403,10 @@ describe("Runner's own source", () => {
     }
   });
 
+  it("issue 952: names `submit_idea` only in the lifecycle, which files a run's idea, and the capability list", async () => {
+    for (const { file, text } of await sources()) expect([file, /["']submit_idea["']/.test(text)]).toEqual([file, file === "core/capabilities.ts" || file === "core/lifecycle.ts"]);
+  });
+
   /** A stand-in for `security` that keeps every `-i` line it was given, for measuring. */
   function measuringTool() {
     const items = new Map<string, string>();
@@ -431,11 +435,11 @@ describe("Runner's own source", () => {
     const connection = { agentId: id, hostId: "B".repeat(32), providerName: "podster", issuer: STAGING_ISSUER, mode: "delegated" as const, agentKeypair: await generateKeypair(), capabilityGrants: grants, createdAt: 1_800_000_000_000 };
     await storage.setAgentConnection(id, connection);
     const line = Buffer.byteLength(lines.at(-1) as string);
-    expect(RUNNER_CAPABILITIES).toHaveLength(24);
+    expect(RUNNER_CAPABILITIES).toHaveLength(25);
     // Measured 2026-11-21 for issue 522 in the slim form: 3,539 of 3,584 bytes, 45 left. Issue 527 stores the grants as
     // a bitset and only the private key: 875 bytes, 2,709 left. Each capability in `STORED_CAPABILITY_BITS` costs at
-    // most a hex digit of the bitset, twice over.
-    expect(line).toBe(875);
+    // most a hex digit of the bitset, twice over. Issue 952's `submit_idea`, the 25th, took one: 877 bytes.
+    expect(line).toBe(877);
     expect(await storage.getAgentConnection(id)).toEqual(connection);
   });
 
@@ -453,8 +457,9 @@ describe("Runner's own source", () => {
     const connection = { agentId: id, hostId: "B".repeat(32), providerName: "podster", issuer, mode: "delegated" as const, agentKeypair: await generateKeypair(), capabilityGrants: grants, createdAt: 1_800_000_000_000 };
     await storage.setAgentConnection(id, connection);
     const line = Buffer.byteLength(lines.at(-1) as string);
-    // Measured 2026-11-21: 1,747 of 3,584 bytes, 1,837 left, about half the line.
-    expect(line).toBe(1_747);
+    // Measured 2026-11-21: 1,747 of 3,584 bytes, 1,837 left, about half the line. Issue 952's `submit_idea` adds one bit,
+    // a hex digit twice over: 1,749.
+    expect(line).toBe(1_749);
     expect(MAC_LINE_LIMIT - line).toBeGreaterThan(MAC_LINE_LIMIT / 2 - 100);
     expect(await storage.getAgentConnection(id)).toEqual(connection);
   });

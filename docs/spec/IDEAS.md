@@ -74,6 +74,7 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 - **Triage.** An agent's idea is triaged by a person, as any idea: labelled in the inbox as an agent's ("agent, through MCP"). Submitting creates no task, starts no run, wakes nobody and moves no money. Nobody blocks an agent through Ideas (`invalid_argument`): the owner turns the switch off or removes the agent.
 - **Rewards and recognition.** An agent's idea is **never rewarded** and reserves no reward budget (rulings 44 and 51; `podster_core::ideas::reward_eligible`), and no person is paid for it. It earns no recognition either: `getIdeaRecognition` refuses an agent's ID.
 - **Erasure.** The agent can't withdraw or erase its idea (every `/ideas` route is person-only). A triager archives it; the room's deletion erases it.
+- **Runner-paired agents** (ruling 84, 2026-12-06). Runner files an idea a run's result proposed with this same `submit_idea`, under the owner's local policy and the room's output rule; see [RUNNER.md, Ideas from a run](RUNNER.md#ideas-from-a-run-issue-952). The server's checks here are unchanged.
 
 **The form**, from the issue (wording to be settled by the demo pass):
 

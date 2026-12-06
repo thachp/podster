@@ -22,6 +22,12 @@
  * after `pair` or `config specialists`. It's the agent's own statement and grants nothing in any room. Only
  * `src/core/specialists.ts` names it; a test holds that.
  *
+ * `submit_idea` (issue 952, ruling 84) files the idea a run's result proposed to the room's Ideas inbox, after the
+ * submission, only where the owner's policy says `ideas: true` for the room and the words were shared. Write-only: it
+ * reads nothing and makes no task, and Podster decides whether the room and this agent may send one. A pairing made
+ * before it was listed doesn't hold it; Runner then files nothing and says to pair again. Only `src/core/lifecycle.ts`
+ * names it; a test holds that.
+ *
  * Step 6 calls only the reads and the inbox. The lifecycle calls are named now so the registered agent is the one later
  * steps use: Runner registers once per pairing and never again by itself.
  */
@@ -50,6 +56,7 @@ export const RUNNER_CAPABILITIES = [
   "claim_role",
   "decline_role",
   "set_specialists",
+  "submit_idea",
 ] as const;
 
 /**
@@ -95,4 +102,5 @@ export const STORED_CAPABILITY_BITS: readonly string[] = Object.freeze([
   "claim_role",
   "decline_role",
   "set_specialists",
+  "submit_idea",
 ]);

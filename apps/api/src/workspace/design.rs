@@ -17,7 +17,7 @@ use podster_core::demo::{
     RevisionSource, RevisionState,
 };
 use podster_policy::demo::{
-    authorize_access, authorize_manage, host_shown, may_switch_design, DemoDenial,
+    authorize_access, authorize_manage, host_shown, may_switch_design, DemoDenial, PublishOf,
 };
 use podster_policy::preview::ViewStanding;
 
@@ -354,7 +354,7 @@ pub(super) fn handle_access(
         &caller.id,
         None,
         &Transition::NONE,
-        Vec::<String>::new(),
+        managers(sql, &caller.id)?,
         now,
     )?;
     Ok(json!({ "access": if to_public { "public" } else { "room" }, "version": next }))
@@ -427,7 +427,7 @@ pub(super) fn handle_grant(
             Some(principal),
             None,
             &Transition::NONE,
-            Vec::<String>::new(),
+            managers(sql, &caller.id)?,
             now,
         )?;
     }
@@ -476,7 +476,7 @@ pub(super) fn handle_refs(
     for id in &ids {
         if let Some(row) = rows(
             sql,
-            "SELECT state, task_id FROM demo_revision WHERE id = ?",
+            "SELECT state, task_id, source FROM demo_revision WHERE id = ?",
             vec![(*id).into()],
         )?
         .first()
@@ -488,17 +488,23 @@ pub(super) fn handle_refs(
                     _ => continue,
                 }
             }
-            known.insert(
-                (*id).to_string(),
-                row["state"].as_str().and_then(RevisionState::parse),
-            );
+            let state = row["state"].as_str().and_then(RevisionState::parse);
+            let target = match (
+                row["source"].as_str().and_then(RevisionSource::parse),
+                state,
+            ) {
+                (Some(RevisionSource::Draft), Some(state)) => RefTarget::Known(state),
+                (Some(RevisionSource::DefaultBranch), Some(state)) => {
+                    RefTarget::DefaultBranch(state)
+                }
+                // A stored source or state the room doesn't recognise is never approved.
+                _ => RefTarget::Known(RevisionState::Failed),
+            };
+            known.insert((*id).to_string(), target);
         }
     }
-    check_design_refs(&ids, |id| match known.get(id) {
-        None => RefTarget::Unknown,
-        Some(Some(state)) => RefTarget::Known(*state),
-        // A stored state the room doesn't recognise is never approved.
-        Some(None) => RefTarget::Known(RevisionState::Failed),
+    check_design_refs(&ids, |id| {
+        known.get(id).copied().unwrap_or(RefTarget::Unknown)
     })
     .map_err(|error| match error {
         DemoError::NotFound => ApiError::api(404, "demo_not_found"),
@@ -544,4 +550,458 @@ pub(super) fn handle_refs(
 /// the transaction: the owner or a human admin, as people.
 pub(super) fn may_manage(who: &Participant) -> R<()> {
     authorize_manage(&who.caller, true).map_err(denied)
+}
+
+// ── Slice G4b-1: publishing, making current, retiring, approval, departures and the task read ──────────────────────
+
+/// A revision was asked for. IDs only; told to the owner and human admins.
+pub(super) const DEMO_REVISION_REQUESTED: &str = "demo.revision_requested";
+/// The design task's review approved a served draft. Told to the owner, human admins and the task's assignee.
+pub(super) const DEMO_REVISION_APPROVED: &str = "demo.revision_approved";
+/// A revision was retired: its host stops serving and its label is never used again. Told to the owner and human admins.
+pub(super) const DEMO_REVISION_RETIRED: &str = "demo.revision_retired";
+
+/// Who hears of the Demo's events: the owner and human admins, people only, but whoever acted.
+fn managers(sql: &SqlStorage, except: &str) -> R<Vec<String>> {
+    roles::room_approvers(sql, except)
+}
+
+fn demo_refused(error: DemoError) -> ApiError {
+    match error {
+        DemoError::InvalidTransition => ApiError::api(409, "invalid_transition"),
+        DemoError::InvalidArgument => ApiError::invalid_argument(),
+        DemoError::NotFound => ApiError::api(404, "demo_not_found"),
+        DemoError::Referenced => ApiError::api(409, "demo_revision_referenced"),
+        DemoError::RevisionsFull => ApiError::api(429, "demo_revisions_full"),
+        DemoError::Limit => ApiError::api(429, "demo_limit"),
+    }
+}
+
+/// Randomness read before the transaction, for a revision's ID and its label.
+pub(super) struct Fresh {
+    pub(super) id: String,
+    pub(super) labels: Vec<[u8; 16]>,
+}
+
+impl Fresh {
+    pub(super) fn new() -> Self {
+        Fresh {
+            id: format!("drv_{}", uuid::Uuid::new_v4().simple()),
+            labels: (0..4).map(|_| uuid::Uuid::new_v4().into_bytes()).collect(),
+        }
+    }
+}
+
+/// A new label for a Demo revision: the release labels' space and rule (`podster_core::release::label_from_random`),
+/// never one the room ever had, of any kind. The deployment-wide index takes it when the job uploads (slice G4b-2).
+fn new_label(sql: &SqlStorage, candidates: &[[u8; 16]]) -> R<String> {
+    for random in candidates {
+        let label = podster_core::release::label_from_random(*random);
+        let used = !rows(
+            sql,
+            "SELECT 1 AS used FROM app_label WHERE label = ?1
+             UNION ALL SELECT 1 AS used FROM demo_revision WHERE label = ?1
+             UNION ALL SELECT 1 AS used FROM demo_config WHERE main_label = ?1",
+            vec![label.as_str().into()],
+        )?
+        .is_empty();
+        if podster_core::release::label_acceptable(&label, &[]) && !used {
+            return Ok(label);
+        }
+    }
+    Err(ApiError::internal("no demo label"))
+}
+
+/// Start of the UTC day `now` (milliseconds) is in.
+fn day_start(now: i64) -> i64 {
+    now - now.rem_euclid(86_400_000)
+}
+
+/// `POST demo/revisions` (`publishDemoRevision`, `publish_demo_revision`): `{ task_id, commit_sha }` for a draft of a
+/// design task, or `{ default_branch_commit }`. Who may is `podster_policy::demo::authorize_publish`, from the room's
+/// current state: a Demo grant held now, the task's accepted assignee now, the reviewer of the waiting submission that
+/// names this commit. Then Design on (`design_off`), a 40-character commit and the room's limits. It records the revision
+/// as `requested` and the job's upload, and nothing else: **no GitHub read and no upload happen here.** Only `mockup/` is
+/// ever read, by the job, never a folder the caller names.
+pub(super) fn handle_publish(
+    sql: &SqlStorage,
+    caller: &Caller,
+    body: &Value,
+    fresh: &Fresh,
+    holds: bool,
+    now: i64,
+) -> R<Value> {
+    if caller.role == Role::None {
+        return Err(ApiError::api(403, "not_a_participant"));
+    }
+    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    let draft = fields.contains_key("task_id") || fields.contains_key("commit_sha");
+    let (task, commit) = if draft {
+        only_keys(body, &["task_id", "commit_sha"])?;
+        let task_id = body
+            .get("task_id")
+            .and_then(Value::as_str)
+            .ok_or_else(ApiError::invalid_argument)?;
+        let commit = body
+            .get("commit_sha")
+            .and_then(Value::as_str)
+            .ok_or_else(ApiError::invalid_argument)?;
+        require_id(task_id)?;
+        let task = store::load_task(sql, task_id)?
+            .filter(|task| can_see_task(caller, task))
+            .ok_or_else(ApiError::task_not_found)?;
+        (Some(task), commit.to_string())
+    } else {
+        only_keys(body, &["default_branch_commit"])?;
+        let commit = body
+            .get("default_branch_commit")
+            .and_then(Value::as_str)
+            .ok_or_else(ApiError::invalid_argument)?;
+        (None, commit.to_string())
+    };
+    let of = match &task {
+        None => PublishOf::DefaultBranch,
+        Some(task) => {
+            let grant_holder = !rows(
+                sql,
+                "SELECT 1 AS held FROM demo_grant WHERE principal_id = ?",
+                vec![caller.id.as_str().into()],
+            )?
+            .is_empty();
+            let accepted_assignee = task.assignee.as_deref() == Some(caller.id.as_str())
+                && matches!(task.status, TaskStatus::Accepted | TaskStatus::Submitted);
+            let reviewer_of_submission = task.reviewer == caller.id
+                && task.status == TaskStatus::Submitted
+                && task.submission_commit.as_deref() == Some(commit.as_str());
+            PublishOf::TaskCommit {
+                grant_holder,
+                accepted_assignee,
+                reviewer_of_submission,
+            }
+        }
+    };
+    podster_policy::demo::authorize_publish(caller, of, holds).map_err(denied)?;
+    check_write(state(sql)?, DemoWrite::Publish).map_err(refused)?;
+    let count = |query: &str, values: Vec<V>| -> R<i64> {
+        Ok(rows(sql, query, values)?
+            .first()
+            .map_or(0, |row| int(&row["n"])))
+    };
+    let today = count(
+        "SELECT count(*) AS n FROM demo_revision WHERE requested_at >= ?",
+        vec![day_start(now).into()],
+    )?;
+    let kept = count(
+        "SELECT count(*) AS n FROM demo_revision WHERE state IN ('requested', 'uploading', 'served', 'approved')",
+        vec![],
+    )?;
+    podster_core::demo::check_publish(
+        &commit,
+        podster_core::demo::PublishCounts {
+            today: u32::try_from(today).unwrap_or(u32::MAX),
+            kept: usize::try_from(kept).unwrap_or(usize::MAX),
+        },
+    )
+    .map_err(demo_refused)?;
+    let label = new_label(sql, &fresh.labels)?;
+    let task_id = task.as_ref().map(|task| task.id.clone());
+    // A draft of the reviewer's waiting submission names that submission.
+    let submission = task
+        .as_ref()
+        .filter(|task| task.submission_commit.as_deref() == Some(commit.as_str()))
+        .map(|task| i64::from(task.submission_no));
+    exec(
+        sql,
+        "INSERT INTO demo_revision (id, commit_sha, label, task_id, submission_no, source, state, requested_by, requested_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, ?)",
+        vec![
+            fresh.id.as_str().into(),
+            commit.as_str().into(),
+            label.as_str().into(),
+            task_id.as_deref().into(),
+            submission.into(),
+            (if task.is_some() { "draft" } else { "default_branch" }).into(),
+            caller.id.as_str().into(),
+            now.into(),
+        ],
+    )?;
+    exec(
+        sql,
+        "INSERT INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'upload', ?, ?)",
+        vec![fresh.id.as_str().into(), caller.id.as_str().into(), now.into()],
+    )?;
+    store::record_event_about(
+        sql,
+        DEMO_REVISION_REQUESTED,
+        &caller.id,
+        Some(&fresh.id),
+        task_id.as_deref(),
+        &Transition::NONE,
+        managers(sql, &caller.id)?,
+        now,
+    )?;
+    Ok(json!({ "revision_id": fresh.id, "state": "requested" }))
+}
+
+/// A revision as the commands read it.
+struct Revision {
+    source: RevisionSource,
+    state: RevisionState,
+}
+
+fn revision(sql: &SqlStorage, id: &str) -> R<Revision> {
+    if !podster_core::demo::is_revision_id(id) {
+        return Err(ApiError::api(404, "demo_not_found"));
+    }
+    let row = rows(
+        sql,
+        "SELECT source, state FROM demo_revision WHERE id = ?",
+        vec![id.into()],
+    )?;
+    let row = row
+        .first()
+        .ok_or_else(|| ApiError::api(404, "demo_not_found"))?;
+    Ok(Revision {
+        source: row["source"]
+            .as_str()
+            .and_then(RevisionSource::parse)
+            .ok_or_else(|| ApiError::internal("demo_revision source"))?,
+        state: row["state"]
+            .as_str()
+            .and_then(RevisionState::parse)
+            .ok_or_else(|| ApiError::internal("demo_revision state"))?,
+    })
+}
+
+/// `POST demo/revisions/{r}/current` (decision 7): the owner or a human admin, as people. Only an approved revision, or
+/// one of the default branch that's served (`invalid_transition` otherwise). It records the job's switch, replacing any
+/// switch still waiting; the job re-uploads that commit's `mockup/` under the main label and switches only on a matching
+/// build ID (slice G4b-2), so the current revision changes only then, and a failed switch leaves the earlier one serving.
+pub(super) fn handle_current(
+    sql: &SqlStorage,
+    caller: &Caller,
+    id: &str,
+    holds: bool,
+    now: i64,
+) -> R<Value> {
+    authorize_manage(caller, holds).map_err(denied)?;
+    check_write(state(sql)?, DemoWrite::MakeCurrent).map_err(refused)?;
+    let found = revision(sql, id)?;
+    podster_core::demo::may_be_current(found.source, found.state).map_err(demo_refused)?;
+    if config(sql)?.current.as_deref() == Some(id) {
+        return Ok(json!({ "revision_id": id, "state": "current" }));
+    }
+    exec(sql, "DELETE FROM demo_job WHERE kind = 'current'", vec![])?;
+    exec(
+        sql,
+        "INSERT INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'current', ?, ?)",
+        vec![id.into(), caller.id.as_str().into(), now.into()],
+    )?;
+    Ok(json!({ "revision_id": id, "state": "switching" }))
+}
+
+/// `POST demo/revisions/{r}/retire`: the owner or a human admin, as people; a takedown, so allowed while Design is off.
+/// A served or approved revision no task references (`demo_revision_referenced`); it's `retired` at once, stops being
+/// current if it was, and the job owes its takedown: the script deleted, the serve entry cleared, the label retired.
+pub(super) fn handle_retire(
+    sql: &SqlStorage,
+    caller: &Caller,
+    id: &str,
+    holds: bool,
+    now: i64,
+) -> R<Value> {
+    authorize_manage(caller, holds).map_err(denied)?;
+    check_write(state(sql)?, DemoWrite::Retire).map_err(refused)?;
+    let found = revision(sql, id)?;
+    let referenced = !rows(
+        sql,
+        "SELECT 1 AS used FROM task_design_ref WHERE revision_id = ?",
+        vec![id.into()],
+    )?
+    .is_empty();
+    podster_core::demo::retire(found.state, referenced).map_err(demo_refused)?;
+    exec(
+        sql,
+        "UPDATE demo_revision SET state = 'retired', retired_at = ?, retired_by = ? WHERE id = ?",
+        vec![now.into(), caller.id.as_str().into(), id.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE demo_config SET current_revision_id = NULL WHERE current_revision_id = ?",
+        vec![id.into()],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM demo_job WHERE revision_id = ? AND kind <> 'retire'",
+        vec![id.into()],
+    )?;
+    exec(
+        sql,
+        "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', ?, ?)",
+        vec![id.into(), caller.id.as_str().into(), now.into()],
+    )?;
+    store::record_event_about(
+        sql,
+        DEMO_REVISION_RETIRED,
+        &caller.id,
+        Some(id),
+        None,
+        &Transition::NONE,
+        managers(sql, &caller.id)?,
+        now,
+    )?;
+    Ok(json!({ "revision_id": id, "state": "retired" }))
+}
+
+/// In `verify_task`'s transaction (decision 6): the served draft of this task built from exactly the verified
+/// submission's commit is approved, the newest if there are several, and no longer expires. Nothing else approves one,
+/// and approving merges, releases and deploys nothing.
+pub(super) fn on_verify(
+    sql: &SqlStorage,
+    task: &Task,
+    submission_no: u32,
+    actor: &str,
+    now: i64,
+) -> R<()> {
+    let commit = rows(
+        sql,
+        "SELECT commit_sha FROM submission WHERE task_id = ? AND submission_no = ?",
+        vec![task.id.as_str().into(), i64::from(submission_no).into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["commit_sha"]));
+    let found = rows(
+        sql,
+        "SELECT id, commit_sha, source, state, served_at, expires_at FROM demo_revision WHERE task_id = ? AND state = 'served'",
+        vec![task.id.as_str().into()],
+    )?;
+    let ids: Vec<(String, String, Option<i64>, String)> = found
+        .iter()
+        // A draft whose 30 days have passed is owed its expiry, never an approval (the security review of PR 1035, L1).
+        .filter(|row| {
+            !podster_core::demo::draft_expired(
+                RevisionState::Served,
+                row["expires_at"].as_i64(),
+                now,
+            )
+        })
+        .filter_map(|row| {
+            Some((
+                text(&row["id"])?,
+                text(&row["commit_sha"])?,
+                row["served_at"].as_i64(),
+                text(&row["source"])?,
+            ))
+        })
+        .collect();
+    let candidates: Vec<podster_core::demo::TaskRevision> = ids
+        .iter()
+        .filter_map(|(id, commit, served_at, source)| {
+            Some(podster_core::demo::TaskRevision {
+                id,
+                task_id: Some(task.id.as_str()),
+                commit_sha: commit,
+                source: RevisionSource::parse(source)?,
+                state: RevisionState::Served,
+                served_at: *served_at,
+            })
+        })
+        .collect();
+    let Some(approved) =
+        podster_core::demo::approved_by_verify(&candidates, &task.id, commit.as_deref())
+    else {
+        return Ok(());
+    };
+    exec(
+        sql,
+        "UPDATE demo_revision SET state = 'approved', approved_at = ?, expires_at = NULL, submission_no = ? WHERE id = ?",
+        vec![now.into(), i64::from(submission_no).into(), approved.into()],
+    )?;
+    let mut told = managers(sql, actor)?;
+    if let Some(assignee) = task.assignee.as_ref().filter(|a| a.as_str() != actor) {
+        if !told.contains(assignee) {
+            told.push(assignee.clone());
+        }
+    }
+    store::record_event_about(
+        sql,
+        DEMO_REVISION_APPROVED,
+        actor,
+        Some(approved),
+        Some(&task.id),
+        &Transition::NONE,
+        told,
+        now,
+    )
+}
+
+/// A Demo grant ends with its holder's place in the room (the security review of PR 1024): dropped in the departure's own
+/// transaction, so a participant added again never regains it.
+pub(super) fn end_grant_for(sql: &SqlStorage, principal: &str) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM demo_grant WHERE principal_id = ?",
+        vec![principal.into()],
+    )
+}
+
+/// The task read's `design_refs` (decision 10): each linked revision's ID, commit, build ID and the path `mockup/`, only
+/// where the caller can see the task it came from (a default-branch revision has none). No host: who may view a Demo
+/// reads its hosts from `getDemo`.
+pub(super) fn task_refs(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<Vec<Value>> {
+    let found = rows(
+        sql,
+        "SELECT r.id, r.commit_sha, r.build_id, r.task_id FROM task_design_ref d JOIN demo_revision r ON r.id = d.revision_id
+          WHERE d.task_id = ? ORDER BY d.linked_at, r.id",
+        vec![task_id.into()],
+    )?;
+    let mut refs = Vec::new();
+    for row in &found {
+        if let Some(source) = text(&row["task_id"]) {
+            match store::load_task(sql, &source)? {
+                Some(source) if can_see_task(caller, &source) => {}
+                _ => continue,
+            }
+        }
+        refs.push(json!({
+            "revision_id": row["id"],
+            "commit_sha": row["commit_sha"],
+            "build_id": row["build_id"],
+            "path": format!("{}/", podster_core::demo::MOCKUP_DIRECTORY),
+        }));
+    }
+    Ok(refs)
+}
+
+/// What deleting the room does to its Demo, in the delete's own transaction (the security review of PR 1035, M1): no
+/// upload or switch is left waiting, so nothing is ever uploaded for a deleted room; a revision still only asked for fails
+/// `room_deleted`; every live revision, served or approved, is retired with a retire row owed to the job, which takes its
+/// script, serve entry and label down; and the Demo has no current revision.
+pub(super) fn on_room_deleted(sql: &SqlStorage, actor: &str, now: i64) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM demo_job WHERE kind IN ('upload', 'current')",
+        vec![],
+    )?;
+    exec(
+        sql,
+        "UPDATE demo_revision SET state = 'failed', failure_code = 'room_deleted' WHERE state IN ('requested', 'uploading')",
+        vec![],
+    )?;
+    exec(
+        sql,
+        "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at)
+           SELECT id, 'retire', ?1, ?2 FROM demo_revision WHERE state IN ('served', 'approved')",
+        vec![actor.into(), now.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE demo_revision SET state = 'retired', retired_at = ?1, retired_by = ?2 WHERE state IN ('served', 'approved')",
+        vec![now.into(), actor.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE demo_config SET current_revision_id = NULL",
+        vec![],
+    )
 }

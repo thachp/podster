@@ -279,3 +279,119 @@ fn only_a_full_commit_id_is_copied() {
     }
     assert_eq!(recorded_commit(None), None);
 }
+
+fn moving(state: WorkLogState) -> MoveFacts {
+    MoveFacts {
+        state,
+        version: 2,
+        asked_version: 2,
+        open: true,
+        expired: false,
+    }
+}
+
+#[test]
+fn a_draft_is_edited_shared_or_omitted_only_while_open_and_fresh() {
+    use WorkLogMove::*;
+    for (mv, to) in [
+        (Edit, WorkLogState::Draft),
+        (Share, WorkLogState::Shared),
+        (Omit, WorkLogState::Omitted),
+    ] {
+        assert_eq!(decide_move(mv, moving(WorkLogState::Draft)), Ok(to));
+        assert_eq!(
+            decide_move(
+                mv,
+                MoveFacts {
+                    open: false,
+                    ..moving(WorkLogState::Draft)
+                }
+            ),
+            Err(WorkLogError::Closed)
+        );
+        assert_eq!(
+            decide_move(
+                mv,
+                MoveFacts {
+                    expired: true,
+                    ..moving(WorkLogState::Draft)
+                }
+            ),
+            Err(WorkLogError::Closed)
+        );
+        for state in [
+            WorkLogState::Shared,
+            WorkLogState::Omitted,
+            WorkLogState::Withdrawn,
+            WorkLogState::Removed,
+        ] {
+            assert_eq!(
+                decide_move(mv, moving(state)),
+                Err(WorkLogError::InvalidTransition),
+                "{mv:?} from {state:?}"
+            );
+        }
+        assert_eq!(
+            decide_move(
+                mv,
+                MoveFacts {
+                    asked_version: 1,
+                    ..moving(WorkLogState::Draft)
+                }
+            ),
+            Err(WorkLogError::VersionConflict)
+        );
+    }
+}
+
+#[test]
+fn a_shared_log_is_immutable_and_only_withdrawn_or_removed_at_any_time() {
+    use WorkLogMove::*;
+    for (mv, to) in [
+        (Withdraw, WorkLogState::Withdrawn),
+        (Remove, WorkLogState::Removed),
+    ] {
+        // At any time: after review too.
+        assert_eq!(
+            decide_move(
+                mv,
+                MoveFacts {
+                    open: false,
+                    expired: true,
+                    ..moving(WorkLogState::Shared)
+                }
+            ),
+            Ok(to)
+        );
+        for state in [
+            WorkLogState::Draft,
+            WorkLogState::Omitted,
+            WorkLogState::Withdrawn,
+            WorkLogState::Removed,
+        ] {
+            assert_eq!(
+                decide_move(mv, moving(state)),
+                Err(WorkLogError::InvalidTransition),
+                "{mv:?} from {state:?}"
+            );
+        }
+        assert_eq!(
+            decide_move(
+                mv,
+                MoveFacts {
+                    asked_version: 3,
+                    ..moving(WorkLogState::Shared)
+                }
+            ),
+            Err(WorkLogError::VersionConflict)
+        );
+    }
+    assert_eq!(
+        decide_move(Edit, moving(WorkLogState::Shared)),
+        Err(WorkLogError::InvalidTransition)
+    );
+    // Every ending move lands in a state that holds no text.
+    for mv in [Omit, Withdraw, Remove] {
+        assert!(!mv.to().holds_content());
+    }
+}

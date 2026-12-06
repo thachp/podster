@@ -329,6 +329,115 @@ pub(super) fn read_one(sql: &SqlStorage, caller: &Caller, id: &str) -> R<Value> 
     full(sql, caller, &one(sql, id)?)
 }
 
+/// A decision's ID from its ID or its key (`ADR-0003`), in this room only, for Runner reference reads (issue 1029). A key
+/// is a label: this finds a record, and whoever reads it is decided apart. `None` for anything the room doesn't hold.
+pub(super) fn id_of(sql: &SqlStorage, id_or_key: &str) -> R<Option<String>> {
+    let by_id = rows(
+        sql,
+        "SELECT id FROM decision WHERE id = ?",
+        vec![id_or_key.into()],
+    )?;
+    if let Some(id) = by_id.first().and_then(|r| text(&r["id"])) {
+        return Ok(Some(id));
+    }
+    let Some((prefix, number)) = id_or_key.split_once('-') else {
+        return Ok(None);
+    };
+    let Some(category) = Category::ALL.into_iter().find(|c| c.prefix() == prefix) else {
+        return Ok(None);
+    };
+    let Ok(number) = number.parse::<i64>() else {
+        return Ok(None);
+    };
+    // Only the key as the room writes it, so `ADR-3` or `ADR-00003` names nothing.
+    if key(category, number) != id_or_key {
+        return Ok(None);
+    }
+    Ok(rows(
+        sql,
+        "SELECT id FROM decision WHERE category = ? AND number = ?",
+        vec![category.name().into(), number.into()],
+    )?
+    .first()
+    .and_then(|r| text(&r["id"])))
+}
+
+/// A decision's key, title and version, as a reference listing names it (issue 1029). `None` for a record the room
+/// doesn't hold.
+pub(super) fn reference_entry(sql: &SqlStorage, id: &str) -> R<Option<(String, Value, Value)>> {
+    let found = rows(
+        sql,
+        &format!("{SELECT} WHERE decision.id = ?"),
+        vec![id.into()],
+    )?;
+    let Some(row) = found.into_iter().next() else {
+        return Ok(None);
+    };
+    let record = stored(row)?;
+    let row = &record.row;
+    let version = json!({ "decision_version": row["version"], "status": record.status.name(), "updated_at": row["updated_at"] });
+    Ok(Some((record.key(), row["title"].clone(), version)))
+}
+
+/// A decision as a Runner reference read shows it (issue 1029, RUNNER-REFERENCES.md decision 2; ruling 86's addendum): its
+/// key, title, category, live status, version, `updated_at`, Markdown fields, deciders, `superseded_by` as a key and its
+/// status history. Authors and status changers are named only when `names` holds for every reader, and a linked task is
+/// listed only where `shows` lets every reader see it. Never its references (references of references are out of scope),
+/// what anyone may do with it, or who archived it. `None` for a record the room doesn't hold.
+pub(super) fn reference_content(
+    sql: &SqlStorage,
+    id: &str,
+    names: bool,
+    shows: impl Fn(&Task) -> bool,
+) -> R<Option<(Value, Value)>> {
+    let found = rows(
+        sql,
+        &format!("{SELECT} WHERE decision.id = ?"),
+        vec![id.into()],
+    )?;
+    let Some(row) = found.into_iter().next() else {
+        return Ok(None);
+    };
+    let record = stored(row)?;
+    let row = &record.row;
+    let named = |value: &Value| if names { value.clone() } else { Value::Null };
+    let superseded_by = match row["superseded_by"].as_str() {
+        Some(other) => link(sql, other)?["key"].clone(),
+        None => Value::Null,
+    };
+    let mut tasks = Vec::new();
+    for task_id in json_list(row, "task_ids_json") {
+        if let Some(task) = store::load_task(sql, &task_id)? {
+            if shows(&task) {
+                tasks.push(
+                    json!({ "id": task.id, "title": task.title, "status": task.status.name() }),
+                );
+            }
+        }
+    }
+    let history: Vec<Value> = rows(
+        sql,
+        "SELECT actor_id, old_status, new_status, created_at FROM decision_status_change WHERE decision_id = ? ORDER BY seq",
+        vec![record.id().into()],
+    )?
+    .iter()
+    .map(|change| {
+        json!({ "from": change["old_status"], "to": change["new_status"], "actor_id": named(&change["actor_id"]), "at": change["created_at"] })
+    })
+    .collect();
+    let mut content = json!({
+        "id": row["id"], "key": record.key(), "title": row["title"], "category": record.category.name(),
+        "status": record.status.name(), "version": row["version"], "updated_at": row["updated_at"],
+        "author_id": named(&row["author_id"]), "superseded_by": superseded_by,
+        "deciders": json_list(row, "deciders_json"), "tasks": tasks, "history": history,
+    });
+    for field in BODIES {
+        content[field] = row[field].clone();
+    }
+    let version = json!({ "decision_version": row["version"], "status": record.status.name(), "updated_at": row["updated_at"] });
+    Ok(Some((content, version)))
+}
+
 /// What a body says of a record's fields, cleaned. `None` is a field the body leaves out.
 #[derive(Default)]
 struct Fields {

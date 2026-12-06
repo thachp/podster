@@ -58,3 +58,20 @@ pub(crate) fn scan_now(sql: &SqlStorage) -> Result<Option<i64>, ApiError> {
         .first()
         .and_then(|row: &Value| row["at"].as_i64()))
 }
+
+/// The room's clock for its reference-read count (issue 1029), `test_references_now (at)`, if a test passed one in, so a
+/// test of the count never meets the edge of a window.
+#[cfg(feature = "failpoints")]
+pub(crate) fn references_now(sql: &SqlStorage) -> Result<Option<i64>, ApiError> {
+    let table = rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_references_now'",
+        vec![],
+    )?;
+    if table.is_empty() {
+        return Ok(None);
+    }
+    Ok(rows(sql, "SELECT at FROM test_references_now", vec![])?
+        .first()
+        .and_then(|row: &Value| row["at"].as_i64()))
+}

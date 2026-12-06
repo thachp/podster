@@ -4,8 +4,8 @@
 // - Two query routes under the task, `listTaskReferences` and `readTaskReference`, each the capability of the same name
 //   in snake case (`list_task_references`, `read_task_reference`) and no other capability reaches `/references`. Neither
 //   is person_only: they're an agent's, and a person gets `not_allowed`.
-// - Each says it isn't built until rollout step 4 and answers `not_found` until then, and names who may call it (only the
-//   task's accepted assignee, with the task `accepted`) and the codes it answers. A read names every file refusal.
+// - Each says rollout step 4 built it (PR for issue 1029's server step), and names who may call it (only the task's
+//   accepted assignee, with the task `accepted`) and the codes it answers. A read names every file refusal.
 // - `ref` and `page` keep decision 2's shapes, and the kinds and sources are exactly crates/core's `Kind` and `Source`
 //   names, read from its source as core-sets.mjs reads core's other closed sets.
 // - Every schema is closed, a listing holds at most 100 entries, and a read says its content is data, never instructions.
@@ -19,8 +19,11 @@ export const REFERENCES = {
   readTaskReference: ["get", "/v1/workspaces/{ws}/tasks/{t}/references/{ref}", "read_task_reference"],
 };
 /** The operations a merged step built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = [];
+const BUILT = ["listTaskReferences", "readTaskReference"];
 const STEP = "**Not built (references, rollout step 4).**";
+const BUILT_STEP = "**Built (references, rollout step 4).**";
+/** What a built operation's summary says of its capability: listed to no agent until Runner's step and its review. */
+const UNLISTED = "the gateway lists it to nobody until Runner's step and its security review";
 const CORE = readFileSync(new URL("../../crates/core/src/references.rs", import.meta.url), "utf8").replace(/\/\/[^\n]*/g, "");
 export const KINDS = enumNames(CORE, "Kind", "name");
 export const SOURCES = enumNames(CORE, "Source", "name");
@@ -44,7 +47,7 @@ export function referenceProblems(api, classes) {
     if ((found.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"))) problems.push(`${id}: a query takes no idempotency key`);
     const summary = found.op.summary ?? "";
     const built = BUILT.includes(id);
-    if (built ? summary.includes("Not built") : !summary.includes(STEP) || !summary.includes("`not_found` (404), as a route that doesn't exist")) problems.push(`${id}: its summary must say ${built ? "it's built" : "rollout step 4 builds it, and that it answers `not_found` until then"}`);
+    if (built ? summary.includes("Not built") || !summary.includes(BUILT_STEP) || !summary.includes(UNLISTED) : !summary.includes(STEP) || !summary.includes("`not_found` (404), as a route that doesn't exist")) problems.push(`${id}: its summary must say ${built ? "it's built, and that its capability is listed to nobody yet" : "rollout step 4 builds it, and that it answers `not_found` until then"}`);
     if (!summary.includes("accepted assignee") || !summary.includes("`accepted`")) problems.push(`${id}: its summary must say only the task's accepted assignee, with the task \`accepted\`, may call it`);
     for (const code of CALLER_CODES) if (!summary.includes(code)) problems.push(`${id}: its summary must name ${code}`);
     if (!summary.includes("commits nothing")) problems.push(`${id}: its summary must say it commits nothing`);
@@ -60,7 +63,9 @@ export function referenceProblems(api, classes) {
   const list = operations.get("listTaskReferences")?.op ?? {};
   if (!(list.summary ?? "").includes("least-trusted reader")) problems.push("listTaskReferences: its summary must name the least-trusted reader rule");
   if (!(list.summary ?? "").includes("this room's")) problems.push("listTaskReferences: its summary must say only this room's links resolve");
+  for (const id of ["listTaskReferences", "readTaskReference"]) if (!(operations.get(id)?.op.summary ?? "").includes("listings and reads") || !(operations.get(id)?.op.summary ?? "").includes("`rate_limited`")) problems.push(`${id}: its summary must say listings and reads share one budget, past which it's \`rate_limited\``);
   const read = operations.get("readTaskReference");
+  if (!(read?.op.summary ?? "").includes("never re-escapes or truncates")) problems.push("readTaskReference: its summary must say Runner never re-escapes or truncates an answer");
   for (const code of ["`reference_not_found`", ...READ_CODES]) if (!(read?.op.summary ?? "").includes(code)) problems.push(`readTaskReference: its summary must name ${code}`);
   if (!(read?.op.summary ?? "").includes("the least-trusted projection") || !(read?.op.summary ?? "").includes("never a field any of them would hide")) problems.push("readTaskReference: its summary must say it answers the least-trusted projection, never a field any reader's existing read would hide");
   if (!(read?.op.summary ?? "").includes("only if every one of them may be told those names")) problems.push("readTaskReference: its summary must say a decision names its actors only if every reader may be told them");

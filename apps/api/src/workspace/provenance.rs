@@ -294,3 +294,86 @@ pub(super) fn of_task(sql: &SqlStorage, who: &Participant, task: &Task) -> R<Val
         "inputs": inputs,
     }))
 }
+
+/// A running task's prompt inputs as Runner reference reads need them (issue 1029, RUNNER-REFERENCES.md decision 1, item
+/// 8): the words of each input the task holds now, in [`PromptInput::ALL`]'s order (a change request's words are its latest
+/// event's reason), every recorded author of those inputs by ID, and whether any input has an author the room doesn't know,
+/// by the same rules as [`of_task`] (G1, F2). Read only: the caller decides scope from it, and it authorizes nothing.
+pub(super) struct PromptInputs {
+    pub texts: Vec<String>,
+    pub authors: Vec<String>,
+    pub unknown_author: bool,
+}
+
+pub(super) fn prompt_inputs(sql: &SqlStorage, task: &Task) -> R<PromptInputs> {
+    let authors = rows(
+        sql,
+        "SELECT input, author_id, unknown FROM task_input_author WHERE task_id = ? ORDER BY first_written_at, author_id, author_org",
+        vec![task.id.as_str().into()],
+    )?;
+    let latest_request = change_requests(sql, &task.id, 1)?.into_iter().next();
+    let deliverable = super::deliverables::of_task(sql, &task.id)?;
+    let mut out = PromptInputs {
+        texts: Vec::new(),
+        authors: Vec::new(),
+        unknown_author: false,
+    };
+    for input in PromptInput::ALL {
+        let text_row = recorded_text(sql, &task.id, input)?;
+        let (words, counted) = match input {
+            PromptInput::ChangeRequest => {
+                let Some(latest) = &latest_request else {
+                    continue;
+                };
+                let reason = rows(
+                    sql,
+                    "SELECT reason FROM event WHERE id = ?",
+                    vec![latest.as_str().into()],
+                )?
+                .first()
+                .and_then(|r| text(&r["reason"]))
+                .unwrap_or_default();
+                let counted = text_row
+                    .as_ref()
+                    .is_some_and(|r| r["event_id"].as_str() == Some(latest.as_str()));
+                (reason, counted)
+            }
+            _ => {
+                let Some(words) = current_text(task, &deliverable, input) else {
+                    continue;
+                };
+                let counted = text_row.as_ref().is_some_and(|r| {
+                    r["text_sha256"].as_str() == Some(sha256_hex(&words).as_str())
+                });
+                // The deliverable's prompt words are its text; its labels are codes, never a link.
+                let words = if input == PromptInput::Deliverable {
+                    deliverable.text.clone().unwrap_or_default()
+                } else {
+                    words
+                };
+                (words, counted)
+            }
+        };
+        let mut listed = false;
+        for row in authors
+            .iter()
+            .filter(|r| r["input"].as_str() == Some(input.name()))
+        {
+            if int(&row["unknown"]) == 1 {
+                out.unknown_author = true;
+                continue;
+            }
+            listed = true;
+            if let Some(id) = text(&row["author_id"]).filter(|id| !id.is_empty()) {
+                if !out.authors.contains(&id) {
+                    out.authors.push(id);
+                }
+            }
+        }
+        if !counted || !listed {
+            out.unknown_author = true;
+        }
+        out.texts.push(words);
+    }
+    Ok(out)
+}

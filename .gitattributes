@@ -1,0 +1,3 @@
+# operations.lock is one sorted line per operation, and packages/contracts/check.mjs requires it to equal openapi.yaml
+# exactly, so a union merge of two PRs' new lines is safe. It's the only union file: check.mjs refuses any other.
+packages/contracts/operations.lock merge=union

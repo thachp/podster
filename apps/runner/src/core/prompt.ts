@@ -10,13 +10,19 @@
  *   the run decision binds their SHA-256 (`input_hash`). The bytes are held in memory for the run's start and never
  *   stored or logged; only the hash is kept. Step 9's adapter marks them untrusted.
  *
+ * - **A deliverable** (issue 977) is the input `deliverable`, listed while the task has one: its codes from the task's
+ *   `deliverable_types`, checked against the fixed list, and its words from `deliverable_text`, empty when it has none.
+ *   Its entry in the bytes carries both, as Podster hashes both as one input. A malformed list, or a task whose codes
+ *   provenance doesn't list, is no prompt.
+ *
  * The words are data. Nothing here reads them for meaning, and nothing they say changes what Runner does.
  */
+import { isDeliverableList, type DeliverableType } from "./deliverables.js";
 import type { TaskSpecialist } from "./specialists.js";
 import { isId } from "./state.js";
 
-export type InputName = "title" | "instructions" | "acceptance_criteria" | "change_request";
-const INPUTS: readonly string[] = ["title", "instructions", "acceptance_criteria", "change_request"];
+export type InputName = "title" | "instructions" | "acceptance_criteria" | "deliverable" | "change_request";
+const INPUTS: readonly string[] = ["title", "instructions", "acceptance_criteria", "deliverable", "change_request"];
 const STATUS = /^[a-z_]{1,32}$/;
 
 /**
@@ -48,11 +54,17 @@ function specialistOf(task: Record<string, unknown>): TaskSpecialist {
   };
 }
 
+/** One input's words; the deliverable's carries its codes too. */
+export type PromptInput = { input: InputName; text: string; types?: DeliverableType[] };
+
 export type Prompt = {
-  /** The policy's `prompt` input: the names provenance lists, and the change request's event. */
-  shape: { inputs: InputName[]; change_request_event_id: string | null };
+  /**
+   * The policy's `prompt` input: the names provenance lists, the change request's event and, only while the deliverable
+   * is listed, its codes, which the policy puts in the run's facts.
+   */
+  shape: { inputs: InputName[]; change_request_event_id: string | null; deliverable_types?: DeliverableType[] };
   /** The inputs' words, for the owner's ask screen and the adapter. In memory only. */
-  inputs: { input: InputName; text: string }[];
+  inputs: PromptInput[];
   bytes: Uint8Array;
   /** SHA-256 of `bytes`, lower-case hex. */
   hash: string;
@@ -74,9 +86,21 @@ export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The prompt's bytes for these inputs, in this order. */
-export function promptBytes(inputs: { input: InputName; text: string }[]): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify({ inputs: inputs.map(({ input, text }) => ({ input, text })) }));
+/** The prompt's bytes for these inputs, in this order. Only the deliverable's entry carries `types`, before its text. */
+export function promptBytes(inputs: PromptInput[]): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({ inputs: inputs.map(({ input, text, types }) => (input === "deliverable" ? { input, types: [...(types ?? [])], text } : { input, text })) }));
+}
+
+/**
+ * The task's deliverable: `[]` and null for Not specified, absent fields included (a Podster before issue 977), or null
+ * for a malformed one, which builds no prompt.
+ */
+function deliverableOf(task: Record<string, unknown>): { types: DeliverableType[]; text: string | null } | null {
+  const types = own(task, "deliverable_types");
+  const text = own(task, "deliverable_text");
+  if (!(text === undefined || text === null || typeof text === "string")) return null;
+  if (types === undefined || (Array.isArray(types) && types.length === 0)) return text === undefined || text === null ? { types: [], text: null } : null;
+  return isDeliverableList(types) ? { types: [...types], text: typeof text === "string" ? text : null } : null;
 }
 
 /** The names and change-request event provenance lists, or null when it isn't shaped as a list of inputs. */
@@ -110,10 +134,20 @@ export async function readTaskDetail(answer: unknown): Promise<TaskDetail | null
   const names = listed(provenance);
   if (!names) return { task: view, provenance, prompt: null };
 
-  const inputs: { input: InputName; text: string }[] = [];
+  // A deliverable that isn't one Podster could keep, or one provenance doesn't list, is no prompt: a run never goes ahead
+  // without the deliverable the task has.
+  const deliverable = deliverableOf(task);
+  const listsDeliverable = names.some((n) => n.input === "deliverable");
+  if (deliverable === null || listsDeliverable !== deliverable.types.length > 0) return { task: view, provenance, prompt: null };
+
+  const inputs: PromptInput[] = [];
   let changeRequestEvent: string | null = null;
   for (const { input, event_id } of names) {
     let text: unknown;
+    if (input === "deliverable") {
+      inputs.push({ input, text: deliverable.text ?? "", types: [...deliverable.types] });
+      continue;
+    }
     if (input === "change_request") {
       if (event_id === null) return { task: view, provenance, prompt: null };
       const history = own(answer, "history");
@@ -132,6 +166,11 @@ export async function readTaskDetail(answer: unknown): Promise<TaskDetail | null
   return {
     task: view,
     provenance,
-    prompt: { shape: { inputs: names.map((n) => n.input), change_request_event_id: changeRequestEvent }, inputs, bytes, hash: await sha256Hex(bytes) },
+    prompt: {
+      shape: { inputs: names.map((n) => n.input), change_request_event_id: changeRequestEvent, ...(listsDeliverable ? { deliverable_types: [...deliverable.types] } : {}) },
+      inputs,
+      bytes,
+      hash: await sha256Hex(bytes),
+    },
   };
 }

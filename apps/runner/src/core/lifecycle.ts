@@ -84,6 +84,7 @@ import { GatewayError, meaningOf } from "./errors.js";
 import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
 import { consumeRunDecision, evaluate, factsKey, ideasOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
+import { deliverableOfFactsKey, type DeliverableType } from "./deliverables.js";
 import { readTaskDetail, sha256Hex, type TaskDetail } from "./prompt.js";
 import { readRoomFacts } from "./setup.js";
 import { cleanIdea, cleanResult, ideaFitsReview, composeBlockedNote, composeNote, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
@@ -182,6 +183,8 @@ export type AskView = {
   specialist?: string;
   /** Under Auto: the specialists the lead may delegate to, by catalog ID. */
   delegates?: string[];
+  /** The task's deliverable codes (issue 977), checked against the fixed list; absent for a task without one. */
+  deliverable_types?: DeliverableType[];
   network: string[];
   caps: RunFacts["caps"];
   /** The owner's repository for the room, which the run is checked out from and published to (step 10). */
@@ -1621,7 +1624,9 @@ export class Lifecycle {
       await this.put({ ...this.current(entry), submission: sub });
     }
     const words: NoteWords = !result || !cleaned ? { kind: "lost" } : !cleaned.ok ? { kind: "secret_hidden" } : sub.sharing === "share" || sub.sharing === "approved" ? { kind: "shared", ...cleaned } : { kind: "withheld" };
-    const note = composeNote({ task_id: entry.task_id, pull_request: pr, words, unlinked: pr === null && this.current(entry).unlinked === true, no_code: pr === null && this.current(entry).no_code === true });
+    // The deliverable the run was decided on (issue 977), from its consumed facts: only codes, in Runner's own labels.
+    const deliverable = deliverableOfFactsKey(consumed.facts_key);
+    const note = composeNote({ task_id: entry.task_id, pull_request: pr, words, unlinked: pr === null && this.current(entry).unlinked === true, no_code: pr === null && this.current(entry).no_code === true, ...(deliverable.length > 0 ? { deliverable } : {}) });
     const noteHash = await sha256Hex(new TextEncoder().encode(note));
     if (sub.key === null || sub.note_hash !== noteHash) {
       // Stored before it's first sent. A different note gets a new key, so a replay never carries another body.
@@ -1967,6 +1972,7 @@ function askView(entry: RunEntry, decision: Decision & { outcome: "ask" }, detai
     tools: facts.tools,
     ...(facts.specialist === undefined ? {} : { specialist: facts.specialist }),
     ...(facts.delegates === undefined ? {} : { delegates: [...facts.delegates] }),
+    ...(facts.deliverable_types === undefined ? {} : { deliverable_types: [...facts.deliverable_types] }),
     network: facts.network,
     caps: facts.caps,
     repository: facts.repository,

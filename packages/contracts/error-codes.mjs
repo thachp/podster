@@ -607,3 +607,35 @@ export function compareWithEnum(enumCodes, found, internalOnly) {
   }
   return problems;
 }
+
+/**
+ * The problems with how `Error.code` is written (ruling 82): a block list, one code per line, in name order, each once.
+ * One code per line and sorted, so two PRs that each add a code touch different lines instead of the same flow array.
+ * `codes` is the parsed enum, duplicates kept; `text` is openapi.yaml's raw text, or omitted to skip the layout check.
+ */
+export function codeListProblems(codes, text) {
+  const problems = [];
+  const seen = new Set();
+  for (const [at, code] of codes.entries()) {
+    if (seen.has(code)) problems.push(`Error.code: lists ${code} twice`);
+    else if (at > 0 && !(codes[at - 1] < code)) problems.push(`Error.code: ${code} is out of order after ${codes[at - 1]}; keep the list sorted`);
+    seen.add(code);
+  }
+  if (text !== undefined) {
+    const lines = text.split("\n");
+    const start = lines.findIndex((line, at) => /^ {4}Error:\s*$/.test(line) && lines.slice(at).some((l) => /^ {12}code:\s*$/.test(l)));
+    const code = start < 0 ? -1 : lines.findIndex((line, at) => at > start && /^ {12}code:\s*$/.test(line));
+    const enumAt = code < 0 ? -1 : lines.findIndex((line, at) => at > code && /^ {14}enum:/.test(line));
+    if (enumAt < 0) problems.push("Error.code: no `enum:` found under the Error schema's code");
+    else if (!/^ {14}enum:\s*$/.test(lines[enumAt])) problems.push("Error.code: write the enum as a block list, `enum:` on its own line and one `- code` per line");
+    else {
+      let listed = 0;
+      for (let at = enumAt + 1; at < lines.length && /^ {16}- /.test(lines[at]); at++) {
+        if (!/^ {16}- [a-z0-9_]+\s*$/.test(lines[at])) problems.push(`Error.code: line ${at + 1} must hold one code and nothing else`);
+        listed++;
+      }
+      if (listed !== codes.length) problems.push(`Error.code: ${codes.length} codes parsed but ${listed} block-list lines read; write one \`- code\` per line`);
+    }
+  }
+  return problems;
+}

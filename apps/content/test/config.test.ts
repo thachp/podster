@@ -195,6 +195,8 @@ describe("the package can't be deployed by accident", () => {
     expect([...job.matchAll(/- run: (.+)/g)].map((match) => match[1])).toEqual([
       "node .github/scripts/check-migrations.mjs --self-test",
       'node .github/scripts/check-migrations.mjs "$BASE"',
+      "node .github/scripts/check-frozen-lists.mjs --self-test",
+      'node .github/scripts/check-frozen-lists.mjs "$BASE"',
       "../../scripts/ci-npm-ci --ignore-scripts",
       "npm run typecheck",
       "npm test",

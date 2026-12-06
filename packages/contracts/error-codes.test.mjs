@@ -3,7 +3,7 @@
 //
 //   node error-codes.test.mjs
 import assert from "node:assert/strict";
-import { collectErrorCodes, compareExcluded, compareWithEnum } from "./error-codes.mjs";
+import { codeListProblems, collectErrorCodes, compareExcluded, compareWithEnum } from "./error-codes.mjs";
 
 let failed = 0;
 const check = (name, fn) => {
@@ -271,6 +271,34 @@ check("6: the scanner reads past raw strings, char literals and quotes in commen
   const ts = collectErrorCodes(gateway(`function say(note: string, code: string) { return json({ error: { code } }); }\nexport function a() { return say('it\\'s, ")', "ts_after_quotes"); }\nexport function b() { return say(/["')]/.source, "ts_after_regex"); }`));
   assert.deepEqual(codes(ts), ["ts_after_quotes", "ts_after_regex"]);
   assert.deepEqual(ts.problems, []);
+});
+
+// Ruling 82: `Error.code` is a sorted block list, one code per line, each once.
+const errorSchema = (enumLines) => ["    Error:", "      type: object", "      properties:", "        error:", "          properties:", "            code:", "              type: string", ...enumLines, "            message: { type: string }"].join("\n");
+const block = (codes) => errorSchema(["              enum:", ...codes.map((code) => `                - ${code}`)]);
+
+check("ruling 82: a sorted block list with each code once passes", () => {
+  assert.deepEqual(codeListProblems(["a_code", "b_code", "c_code"], block(["a_code", "b_code", "c_code"])), []);
+});
+
+check("ruling 82: a code out of order is refused", () => {
+  assert.match(codeListProblems(["a_code", "c_code", "b_code"]).join("\n"), /b_code is out of order after c_code/);
+});
+
+check("ruling 82: a code listed twice is refused", () => {
+  const problems = codeListProblems(["a_code", "a_code", "b_code"]);
+  assert.match(problems.join("\n"), /lists a_code twice/);
+  assert.equal(problems.length, 1);
+});
+
+check("ruling 82: a flow array, or two codes on one line, is refused", () => {
+  assert.match(codeListProblems(["a_code", "b_code"], errorSchema(["              enum: [a_code, b_code]"])).join("\n"), /block list/);
+  const twoOnOne = errorSchema(["              enum:", "                - a_code, b_code"]);
+  assert.match(codeListProblems(["a_code", "b_code"], twoOnOne).join("\n"), /must hold one code/);
+});
+
+check("ruling 82: no enum under Error's code is a problem, not a pass", () => {
+  assert.match(codeListProblems([], errorSchema([])).join("\n"), /no `enum:` found/);
 });
 
 console.log(failed ? `${failed} failed` : "error-codes selftest passed");

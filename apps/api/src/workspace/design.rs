@@ -109,6 +109,10 @@ pub(super) fn read_settings(sql: &SqlStorage, who: &Participant) -> R<Value> {
     if who.caller.role == Role::None {
         return Err(ApiError::api(403, "not_a_participant"));
     }
+    // People only (ruling 78), held here as well as by the gateway's person-only filter: an agent reads `get_demo`.
+    if who.caller.kind != PrincipalKind::Person {
+        return Err(ApiError::not_allowed());
+    }
     let design = state(sql)?;
     let (changed_by, changed_at) = match stored(sql)? {
         Some((_, by, at)) => (json!(by), json!(at)),
@@ -240,6 +244,9 @@ pub(super) fn read(
         vec![before.as_deref().into(), (PAGE + 1).into()],
     )?;
     let more = found.len() as i64 > PAGE;
+    // The cursor is the last row this page scanned, shown or not, so a page whose rows were all left out still lets the
+    // caller page on.
+    let cursor = found.get(PAGE as usize - 1).map(|row| row["id"].clone());
     let mut revisions = Vec::new();
     for row in found.iter().take(PAGE as usize) {
         let source = row["source"]
@@ -286,7 +293,7 @@ pub(super) fn read(
         "current_revision_id": config.current,
         "host": if main_shown { host(config.main_label.as_deref(), domain) } else { Value::Null },
         "revisions": revisions,
-        "next_before": if more { revisions.last().map(|r| r["id"].clone()).unwrap_or(Value::Null) } else { Value::Null },
+        "next_before": if more { cursor.unwrap_or(Value::Null) } else { Value::Null },
     }))
 }
 
@@ -469,11 +476,18 @@ pub(super) fn handle_refs(
     for id in &ids {
         if let Some(row) = rows(
             sql,
-            "SELECT state FROM demo_revision WHERE id = ?",
+            "SELECT state, task_id FROM demo_revision WHERE id = ?",
             vec![(*id).into()],
         )?
         .first()
         {
+            // A revision of a task the caller can't see is one they're never told exists.
+            if let Some(source) = text(&row["task_id"]) {
+                match store::load_task(sql, &source)? {
+                    Some(source) if can_see_task(caller, &source) => {}
+                    _ => continue,
+                }
+            }
             known.insert(
                 (*id).to_string(),
                 row["state"].as_str().and_then(RevisionState::parse),

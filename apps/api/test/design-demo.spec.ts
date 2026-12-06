@@ -143,6 +143,8 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     const r = await room();
     expect((await api(r.member, "GET", path(r, "/design/settings"))).body).toEqual({ enabled: false, locked: false, changed_by: null, changed_at: null, can: { switch: false } });
     for (const who of [r.member, r.guest, AGENT]) expect(refused(await setDesign(r, true, who)), who.id).toEqual([403, "not_allowed"]);
+    // The settings read is people's (ruling 78), held by the API itself and not only by the gateway's filter.
+    expect(refused(await api(AGENT, "GET", path(r, "/design/settings")))).toEqual([403, "not_allowed"]);
     // Someone outside the room isn't told it exists.
     expect(refused(await setDesign(r, true, r.outsider))).toEqual([404, "workspace_not_found"]);
     const on = await setDesign(r, true, r.admin);
@@ -226,6 +228,14 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     // The guest can't see the task; the agent can't edit a task it doesn't request.
     expect(refused(await refs([], r.guest))).toEqual([404, "task_not_found"]);
     expect(refused(await refs([], AGENT))).toEqual([403, "not_allowed"]);
+    // A revision of a task the caller can't see is one they aren't told exists: the guest edits their own task and is
+    // refused an approved revision of the design task they can't see, as if it were unknown; the owner may link it.
+    await inRoom(r.room, (sql) => sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_dsg_guest', 'Guest task', 'x', ?, ?, 'open', 1, 1, 1)", r.guest.id, r.owner.id));
+    const guestRefs = (ids: string[]) => api(r.guest, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: ids });
+    expect(refused(await guestRefs([rev(2)]))).toEqual([404, "demo_not_found"]);
+    expect(refused(await guestRefs([rev(9)]))).toEqual([404, "demo_not_found"]);
+    expect((await api(r.owner, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: [rev(2)] })).status).toBe(200);
+    await api(r.owner, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: [] });
     expect(await all(r.room, "SELECT version, status FROM task WHERE id = 'tsk_dsg_other'")).toEqual([{ version: 2, status: "open" }]);
     await setDesign(r, false);
     expect(refused(await refs([rev(2)], r.owner, 2))).toEqual([409, "design_off"]);
@@ -233,6 +243,8 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     expect(await all(r.room, "SELECT count(*) AS n FROM task_design_ref")).toEqual([{ n: 0 }]);
     expect(await events(r, "task.design_refs_changed")).toEqual([
       { actor_id: r.owner.id, task_id: "tsk_dsg_other", subject_id: null },
+      { actor_id: r.owner.id, task_id: "tsk_dsg_guest", subject_id: null },
+      { actor_id: r.owner.id, task_id: "tsk_dsg_guest", subject_id: null },
       { actor_id: r.owner.id, task_id: "tsk_dsg_other", subject_id: null },
     ]);
   }));
@@ -263,6 +275,17 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     expect(JSON.stringify(open)).not.toContain("dsgdraft");
     expect(refused(await demo(r, r.outsider))).toEqual([404, "workspace_not_found"]);
     expect(refused(await api(r.owner, "GET", path(r, "/demo?before=nope")))).toEqual([400, "invalid_argument"]);
+    // A page whose every row the caller may not see still names where to page on, so a guest reaches what they may see.
+    await inRoom(r.room, (sql) => {
+      for (let n = 0; n < 60; n++) {
+        sql.exec("INSERT INTO demo_revision (id, commit_sha, label, task_id, source, state, requested_by, requested_at, failure_code) VALUES (?, ?, ?, 'tsk_dsg_other', 'draft', 'failed', ?, ?, 'demo_path_outside')",
+          `drv_${(0xa000 + n).toString(16).repeat(8)}`, SHA, `dsgpage${n}`, r.owner.id, 1000 + n);
+      }
+    });
+    const first = (await demo(r, r.guest)).body;
+    expect([first.revisions.length, typeof first.next_before]).toEqual([0, "string"]);
+    const second = (await api(r.guest, "GET", path(r, `/demo?before=${first.next_before}`))).body;
+    expect([second.revisions.map((x: any) => x.id), second.next_before]).toEqual([[rev(4)], null]);
     // Events and logs carry IDs only: no host or label in any event.
     expect(JSON.stringify(await all(r.room, "SELECT * FROM event"))).not.toMatch(/dsg(main|draft|approved|hidden)|apps-test/);
   }));

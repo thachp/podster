@@ -1500,3 +1500,39 @@ describe("an Auto run: a lead that delegates, decided by Runner's gate (issue 74
     }
   });
 });
+
+describe("a task's deliverable in every kind of run (issue 977, slice V5)", () => {
+  const SHELL_FACTS: RunFacts = { ...FACTS, tools: ["read", "search", "write", "edit", "shell"], shell: true, prompt_inputs: ["title", "instructions", "deliverable"], deliverable_types: ["decision", "other"] };
+  const line = "Deliverable: the task asks you to hand in Proposed decision, Other.";
+
+  it("gives a plain run and an explicit specialist Runner's fixed sentences, with the same tools as without one", async () => {
+    for (const facts of [SHELL_FACTS, specialistFacts(SHELL_FACTS, "product_manager"), specialistFacts(SHELL_FACTS, "full_stack_engineer")]) {
+      const t = setup(async () => RESULT, facts);
+      await (await t.start()).done;
+      const { deliverable_types: _d, ...without } = facts;
+      const u = setup(async () => RESULT, without as RunFacts);
+      await (await u.start()).done;
+      expect(t.driver.sessions[0].frame).toContain(line);
+      expect(t.driver.sessions[0].frame).toContain("- Other: hand in what the task's deliverable text describes, in your result.");
+      expect(u.driver.sessions[0].frame).not.toContain("Deliverable:");
+      expect(t.driver.sessions[0].allowed_tools).toEqual(u.driver.sessions[0].allowed_tools);
+      expect(t.sandbox.specs).toEqual(u.sandbox.specs);
+    }
+  });
+
+  it("gives an Auto lead and each delegation the sentences", async () => {
+    const auto = autoFacts(SHELL_FACTS, ["product_manager"]);
+    const t = setup(async (s) => {
+      if (!s.allowed_tools.includes("delegate")) return { status: "completed", summary: "part", files: [] };
+      const call = { call_id: "call_d", tool: "delegate", input: { specialist: "product_manager", note: "Draft it" } };
+      if (s.check(call).allow) await s.tool(call);
+      return RESULT;
+    }, auto);
+    await (await t.start()).done;
+    const [lead, pm] = t.driver.sessions;
+    expect(lead.frame).toBe(leadFrame(auto));
+    expect(lead.frame).toContain(line);
+    expect(pm.frame).toContain(line);
+    expect(pm.frame).toContain(DELEGATED_FRAME);
+  });
+});

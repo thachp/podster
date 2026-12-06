@@ -183,7 +183,8 @@ fn demo_claim(sql: &SqlStorage, script: &str) -> R<DemoClaim> {
     let ours = main_label.as_deref() == Some(label)
         || !rows(
             sql,
-            "SELECT 1 AS ours FROM demo_revision WHERE label = ?",
+            // A revision that failed `demo_label_taken` never held its label: another room's index row has it.
+            "SELECT 1 AS ours FROM demo_revision WHERE label = ? AND (failure_code IS NULL OR failure_code <> 'demo_label_taken')",
             vec![label.into()],
         )?
         .is_empty();

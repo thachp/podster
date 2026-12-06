@@ -2703,6 +2703,24 @@ describe("the hourly pass over the Demo namespace (issue 979, M2)", () => {
     await alarmQuiet(stub(d.room));
   });
 
+  it("never claims a label one of its revisions failed to take (demo_label_taken): another room holds it", async () => {
+    await fresh();
+    const d = await demoRoom();
+    const taken = newLabel();
+    await inRoom(d.room, (sql) => sql.exec("INSERT INTO demo_revision (id, commit_sha, label, source, state, requested_by, requested_at, failure_code) VALUES (?, ?, ?, 'default_branch', 'failed', 'per_td_owner', 1, 'demo_label_taken')", drv(5), SHA, taken));
+    // The lookup names this room for it, as a stale row might: the room still says it isn't its own.
+    await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(taken, d.room).run();
+    const name = `${taken}.${drv(6)}`;
+    await fake("/reset", {});
+    await fake("/seed", { demoScripts: [name] });
+    await reconcile("scripts");
+    expect(await orphans(d.room)).toEqual([]);
+    expect(await found()).toContain(`script_without_room ${name}`);
+    await pass(d.room);
+    expect(await demoDeletes()).toEqual([]);
+    await alarmQuiet(stub(d.room));
+  });
+
   it("deletes only a Demo script's name, even when a row names another form", async () => {
     await fresh();
     const d = await demoRoom();

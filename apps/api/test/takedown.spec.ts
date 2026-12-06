@@ -1491,7 +1491,8 @@ describe("what step 4(a) adds to the room and the Worker", () => {
 
   it("binds no provider and no token in any environment, and gives each the reconciles' two schedules", () => {
     const names = [...new Set([...(BINDINGS.TEST_CONTENT_PROVIDER_SOURCE as string).matchAll(/const [A-Z_]+: &str = "(CONTENT_[A-Z_]+)";/g)].map((match) => match[1]))].sort();
-    expect(names).toEqual(["CONTENT_ACCOUNT_ID", "CONTENT_DISPATCH_NAMESPACE", "CONTENT_DOMAIN", "CONTENT_KV_NAMESPACE_ID", "CONTENT_PREVIEW_NAMESPACE", "CONTENT_ROUTING_TOKEN", "CONTENT_SCRIPTS_TOKEN"]);
+    // CONTENT_DEMO_NAMESPACE (issue 979) is bound nowhere either: the lines below hold that wrangler.jsonc doesn't name it.
+    expect(names).toEqual(["CONTENT_ACCOUNT_ID", "CONTENT_DEMO_NAMESPACE", "CONTENT_DISPATCH_NAMESPACE", "CONTENT_DOMAIN", "CONTENT_KV_NAMESPACE_ID", "CONTENT_PREVIEW_NAMESPACE", "CONTENT_ROUTING_TOKEN", "CONTENT_SCRIPTS_TOKEN"]);
     const wrangler: string = BINDINGS.TEST_WRANGLER;
     // Not as a variable, not in a comment, not under another spelling: the file doesn't hold the word. One exception (M8
     // step 6): the preview namespace's name, a plain setting, named once in staging's comment and set once, as a staging

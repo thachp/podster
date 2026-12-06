@@ -45,19 +45,19 @@ export const FAKE_CONTENT = {
  * What stays shared: the upload part and the app hosts below, which were already kept by script and by host.
  */
 export const CONTENT_PARTITIONS = {
-  default: { namespace: FAKE_CONTENT.namespace, previewNamespace: "podster-test-previews", kvNamespace: FAKE_CONTENT.kvNamespace, control: "content-fake.example.com" },
-  "serve-entry": { namespace: "podster-test-apps-serve-entry", previewNamespace: "podster-test-previews-serve-entry", kvNamespace: "d2".repeat(16), control: "serve-entry.content-fake.example.com" },
-  "custom-routing": { namespace: "podster-test-apps-custom-routing", previewNamespace: "podster-test-previews-custom-routing", kvNamespace: "d3".repeat(16), control: "custom-routing.content-fake.example.com" },
-  "custom-marker": { namespace: "podster-test-apps-custom-marker", previewNamespace: "podster-test-previews-custom-marker", kvNamespace: "d4".repeat(16), control: "custom-marker.content-fake.example.com" },
+  default: { namespace: FAKE_CONTENT.namespace, previewNamespace: "podster-test-previews", demoNamespace: "podster-test-demos", kvNamespace: FAKE_CONTENT.kvNamespace, control: "content-fake.example.com" },
+  "serve-entry": { namespace: "podster-test-apps-serve-entry", previewNamespace: "podster-test-previews-serve-entry", demoNamespace: "podster-test-demos-serve-entry", kvNamespace: "d2".repeat(16), control: "serve-entry.content-fake.example.com" },
+  "custom-routing": { namespace: "podster-test-apps-custom-routing", previewNamespace: "podster-test-previews-custom-routing", demoNamespace: "podster-test-demos-custom-routing", kvNamespace: "d3".repeat(16), control: "custom-routing.content-fake.example.com" },
+  "custom-marker": { namespace: "podster-test-apps-custom-marker", previewNamespace: "podster-test-previews-custom-marker", demoNamespace: "podster-test-demos-custom-marker", kvNamespace: "d4".repeat(16), control: "custom-marker.content-fake.example.com" },
   // M8 step 6: the room's previews, with a preview dispatch namespace of its own beside its production one, so a test
   // can show a preview's script never reaches production's namespace, and production's never the preview's.
-  preview: { namespace: "podster-test-apps-preview", previewNamespace: "podster-test-previews-preview", kvNamespace: "d5".repeat(16), control: "preview.content-fake.example.com" },
+  preview: { namespace: "podster-test-apps-preview", previewNamespace: "podster-test-previews-preview", demoNamespace: "podster-test-demos-preview", kvNamespace: "d5".repeat(16), control: "preview.content-fake.example.com" },
   // M8 step 10: a preview's custom hostname, its entry in the preview form beside production's.
-  "preview-hostname": { namespace: "podster-test-apps-preview-hostname", previewNamespace: "podster-test-previews-preview-hostname", kvNamespace: "d6".repeat(16), control: "preview-hostname.content-fake.example.com" },
+  "preview-hostname": { namespace: "podster-test-apps-preview-hostname", previewNamespace: "podster-test-previews-preview-hostname", demoNamespace: "podster-test-demos-preview-hostname", kvNamespace: "d6".repeat(16), control: "preview-hostname.content-fake.example.com" },
   // The takedown spec counts every call the stand-in holds, resets it before each test and lists whole namespaces, so
   // in the default partition it read the calls other spec files' rooms made at the same time (a full run once counted
   // another file's `entry.get` as its own second pass's), and its resets wiped their state.
-  takedown: { namespace: "podster-test-apps-takedown", previewNamespace: "podster-test-previews-takedown", kvNamespace: "d7".repeat(16), control: "takedown.content-fake.example.com" },
+  takedown: { namespace: "podster-test-apps-takedown", previewNamespace: "podster-test-previews-takedown", demoNamespace: "podster-test-demos-takedown", kvNamespace: "d7".repeat(16), control: "takedown.content-fake.example.com" },
 } as const;
 export type ContentPartition = keyof typeof CONTENT_PARTITIONS;
 
@@ -79,11 +79,13 @@ type State = {
   scripts: Set<string>;
   /** The preview dispatch namespace's scripts (M8 step 6), apart from production's. */
   previewScripts: Set<string>;
+  /** The Demo dispatch namespace's scripts (issue 979), apart from both. */
+  demoScripts: Set<string>;
   /** What a script's bindings read answers as its `result`, by script; anything a test seeds, as it is. */
   bindings: Map<string, unknown>;
   entries: Map<string, string>;
   /** Every call, with the dispatch namespace it named for a script's: `production` or `preview` (M8 step 6). */
-  calls: { op: Op; name: string; status: number; namespace?: "production" | "preview" }[];
+  calls: { op: Op; name: string; status: number; namespace?: "production" | "preview" | "demo" }[];
   faults: Fault[];
   /** When set, the scripts' list says there are this many more scripts than it holds. */
   scriptsUnlisted: number;
@@ -91,10 +93,10 @@ type State = {
   keysNoInfo: boolean;
   gates: Gate[];
 };
-const empty = (): State => ({ scripts: new Set(), previewScripts: new Set(), bindings: new Map(), entries: new Map(), calls: [], faults: [], scriptsUnlisted: 0, keysNoInfo: false, gates: [] });
+const empty = (): State => ({ scripts: new Set(), previewScripts: new Set(), demoScripts: new Set(), bindings: new Map(), entries: new Map(), calls: [], faults: [], scriptsUnlisted: 0, keysNoInfo: false, gates: [] });
 const states = new Map<string, State>(Object.keys(CONTENT_PARTITIONS).map((name) => [name, empty()]));
 const stateOf = (name: string) => states.get(name)!;
-const partitionNamed = (field: "namespace" | "previewNamespace" | "kvNamespace" | "control", value: string) =>
+const partitionNamed = (field: "namespace" | "previewNamespace" | "demoNamespace" | "kvNamespace" | "control", value: string) =>
   Object.entries(CONTENT_PARTITIONS).find(([, p]) => p[field] === value)?.[0];
 /** Well under the provider module's call limit, `CALL_TIMEOUT_MS`, which a test pins against this. */
 export const GATE_LIMIT_MS = 2000;
@@ -162,7 +164,7 @@ type UploadFault = {
 type Manifest = Record<string, { hash: string; size: number }>;
 type Upload = {
   /** The dispatch namespace each session and write named, in order (M8 step 6): `production` or `preview`. */
-  namespaces: ("production" | "preview")[];
+  namespaces: ("production" | "preview" | "demo")[];
   /** The files held under this script's name, by hash: the provider remembers them for the script. */
   held: Map<string, { type: string; base64: string }>;
   calls: { op: UploadOp; status: number; hashes?: string[]; manifest?: Manifest; query?: string; parts?: string[]; bytes?: number }[];
@@ -205,8 +207,10 @@ const html = () => new Response("<!doctype html><title>Sign in</title>", { statu
 async function fakeUpload(request: Request, url: URL, from: ContentPartition): Promise<Response | null> {
   const bearer = request.headers.get("authorization");
   // The partition's own namespaces: production's and, since M8 step 6, the preview one. Which one a call named is kept.
-  const own = `(${CONTENT_PARTITIONS[from].namespace}|${CONTENT_PARTITIONS[from].previewNamespace})`;
-  const nsOf = (name: string): "production" | "preview" => (name === CONTENT_PARTITIONS[from].previewNamespace ? "preview" : "production");
+  // And since issue 979 the Demo one, kept apart from both.
+  const own = `(${CONTENT_PARTITIONS[from].namespace}|${CONTENT_PARTITIONS[from].previewNamespace}|${CONTENT_PARTITIONS[from].demoNamespace})`;
+  const nsOf = (name: string): "production" | "preview" | "demo" =>
+    name === CONTENT_PARTITIONS[from].previewNamespace ? "preview" : name === CONTENT_PARTITIONS[from].demoNamespace ? "demo" : "production";
   const session = url.pathname.match(new RegExp(`^/client/v4/accounts/${FAKE_CONTENT.account}/workers/dispatch/namespaces/${own}/scripts/([^/]+)/assets-upload-session$`));
   if (session && request.method === "POST") {
     const script = decodeURIComponent(session[2]);
@@ -265,7 +269,10 @@ async function fakeUpload(request: Request, url: URL, from: ContentPartition): P
   }
   const script = url.pathname.match(new RegExp(`^/client/v4/accounts/${FAKE_CONTENT.account}/workers/dispatch/namespaces/${own}/scripts/([^/]+)$`));
   // A script the partition's own set holds is read below, from that set.
-  const seeded = (name: string) => (nsOf(script?.[1] ?? "") === "preview" ? stateOf(from).previewScripts : stateOf(from).scripts).has(name);
+  const seeded = (name: string) => {
+    const ns = nsOf(script?.[1] ?? "");
+    return (ns === "preview" ? stateOf(from).previewScripts : ns === "demo" ? stateOf(from).demoScripts : stateOf(from).scripts).has(name);
+  };
   if (script && request.method === "GET" && uploads.has(decodeURIComponent(script[2])) && !seeded(decodeURIComponent(script[2]))) {
     const name = decodeURIComponent(script[2]);
     const held = upload(name);
@@ -425,8 +432,9 @@ export async function fakeContent(request: Request, from: ContentPartition = "de
       return json({ ok: true });
     }
     if (url.pathname === "/seed") {
-      const body = (await request.json()) as { scripts?: string[]; previewScripts?: string[]; entries?: Record<string, string>; scriptsUnlisted?: number; keysNoInfo?: boolean; bindings?: Record<string, unknown> };
+      const body = (await request.json()) as { scripts?: string[]; previewScripts?: string[]; demoScripts?: string[]; entries?: Record<string, string>; scriptsUnlisted?: number; keysNoInfo?: boolean; bindings?: Record<string, unknown> };
       for (const name of body.previewScripts ?? []) state.previewScripts.add(name);
+      for (const name of body.demoScripts ?? []) state.demoScripts.add(name);
       for (const [name, list] of Object.entries(body.bindings ?? {})) state.bindings.set(name, list);
       if (body.keysNoInfo !== undefined) state.keysNoInfo = body.keysNoInfo;
       if (body.scriptsUnlisted !== undefined) state.scriptsUnlisted = body.scriptsUnlisted;
@@ -451,7 +459,7 @@ export async function fakeContent(request: Request, from: ContentPartition = "de
       gate.release();
       return json({ ok: true });
     }
-    if (url.pathname === "/state") return json({ scripts: [...state.scripts].sort(), previewScripts: [...state.previewScripts].sort(), entries: Object.fromEntries([...state.entries].sort()), calls: state.calls, expiredGates: state.gates.filter((gate) => gate.expired).length });
+    if (url.pathname === "/state") return json({ scripts: [...state.scripts].sort(), previewScripts: [...state.previewScripts].sort(), demoScripts: [...state.demoScripts].sort(), entries: Object.fromEntries([...state.entries].sort()), calls: state.calls, expiredGates: state.gates.filter((gate) => gate.expired).length });
     return json({ error: "unknown" }, 404);
   }
   if (url.hostname !== "api.cloudflare.com") return null;
@@ -462,13 +470,14 @@ export async function fakeContent(request: Request, from: ContentPartition = "de
   // none, is unexpected, and told to the caller.
   const scriptsPath = url.pathname.match(new RegExp(`^${account}/workers/dispatch/namespaces/([^/]+)/scripts(?:/([^/]+)(/bindings)?)?$`));
   const keysPath = url.pathname.match(new RegExp(`^${account}/storage/kv/namespaces/([^/]+)/(?:keys|values/([^/]+))$`));
-  const { namespace, previewNamespace, kvNamespace } = CONTENT_PARTITIONS[from];
+  const { namespace, previewNamespace, demoNamespace, kvNamespace } = CONTENT_PARTITIONS[from];
   const preview = scriptsPath?.[1] === previewNamespace;
-  const partition = (scriptsPath?.[1] === namespace || preview || keysPath?.[1] === kvNamespace) ? from : undefined;
+  const demo = scriptsPath?.[1] === demoNamespace;
+  const partition = (scriptsPath?.[1] === namespace || preview || demo || keysPath?.[1] === kvNamespace) ? from : undefined;
   const { bindings, entries, calls: allCalls, faults, gates } = stateOf(from);
   // A script's call is held to the namespace it named: the preview one's set apart from production's (M8 step 6).
-  const scripts = preview ? stateOf(from).previewScripts : stateOf(from).scripts;
-  const calls = { push: (call: { op: Op; name: string; status: number }) => allCalls.push(partition && scriptsPath ? { ...call, namespace: preview ? "preview" : "production" } : call) };
+  const scripts = preview ? stateOf(from).previewScripts : demo ? stateOf(from).demoScripts : stateOf(from).scripts;
+  const calls = { push: (call: { op: Op; name: string; status: number }) => allCalls.push(partition && scriptsPath ? { ...call, namespace: preview ? "preview" : demo ? "demo" : "production" } : call) };
   const unexpected = (status: number) => allCalls.push({ op: "script.get", name: `unexpected ${request.method} ${url.pathname.replace(/[0-9a-f]{32}/g, "<id>")}`, status });
   const script = partition && scriptsPath?.[2] !== undefined && !scriptsPath[3] ? scriptsPath : null;
   const entry = partition && keysPath?.[2] !== undefined ? keysPath : null;
@@ -526,13 +535,14 @@ export async function fakeContent(request: Request, from: ContentPartition = "de
     const fault = takeFault(faults, op);
     if (fault && !fault.lost) return answer(op, name, failure(fault.status ?? 500, 10001, "fault"));
     if (op === "script.get") {
-      const body = envelope({ namespace_id: "ns-test", namespace_name: preview ? previewNamespace : namespace, script: scripts.has(name) ? { id: name, tag: "tag-test" } : null });
+      const body = envelope({ namespace_id: "ns-test", namespace_name: preview ? previewNamespace : demo ? demoNamespace : namespace, script: scripts.has(name) ? { id: name, tag: "tag-test" } : null });
       return answer(op, name, json(body));
     }
     if (url.searchParams.get("force") !== "true") return answer(op, name, failure(400, 10400, "force is required"));
     // A script a preview upload wrote is gone from the preview namespace once deleted there (M8 step 6), so a read
     // after reads it gone, as spike A saw. Production's uploads are kept as they were, apart from the set above.
-    const uploadedHere = preview && uploads.get(name)?.written !== undefined && uploads.get(name)!.namespaces.includes("preview");
+    // A Demo upload (issue 979) is gone from the Demo namespace the same way.
+    const uploadedHere = (preview || demo) && uploads.get(name)?.written !== undefined && uploads.get(name)!.namespaces.includes(preview ? "preview" : "demo");
     if (uploadedHere) uploads.get(name)!.written = undefined;
     const was = scripts.delete(name) || uploadedHere;
     if (fault?.lost) return answer(op, name, failure(fault.status ?? 502, 10001, "the answer was lost"));

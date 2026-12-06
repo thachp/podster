@@ -1,0 +1,888 @@
+//! The Demo job (issue 979, slice G4b-2 of `docs/spec/DESIGN-DEMO.md`): what publishing, making current and retiring
+//! recorded in `demo_job` (step 113), worked one row at a time from the room's alarm.
+//!
+//! **A no-op until every switch and setting is there:** `DESIGN_DEMOS` exactly `true`, the Demo provider
+//! (`content_provider::Provider::for_demos`, which needs `CONTENT_DEMO_NAMESPACE` naming a namespace that is neither
+//! production's nor the previews'), and, for anything that reads, the release job's read-only App. Unset, a job's row
+//! waits as it is, and nothing is asked of GitHub or Cloudflare. No environment sets `CONTENT_DEMO_NAMESPACE` yet.
+//!
+//! - **An upload** (`upload`): the revision's label taken in the deployment's index (D1's `app_label_index`, kind
+//!   `demo`); then, with the release App's one read-only token for the room's repository, **the compare** of the default
+//!   branch's head with the revision's commit, read once and never paged: a draft must change only `mockup/` since its
+//!   merge base (`podster_core::demo::check_compare`), and a default-branch revision must be on the branch
+//!   (`check_default_branch_commit`); **the `mockup` directory's two tree reads alone** (`ReleaseReader::plan_mockup`,
+//!   static only); every file fetched and checked against the tree; the build ID over the static path; the upload to
+//!   the Demo namespace with Podster's marker; and the revision's own host's serve entry in the `demo:` form. Then the
+//!   revision is `served`, and a draft expires 30 days on. Every read is reserved from the deployment's budget first.
+//! - **A current switch** (`current`): the same commit's `mockup/` uploaded again under the Demo's main label, and the
+//!   main host switched only if the build recomputed from what was fetched equals the revision's
+//!   (`current_build_check`); otherwise the earlier current revision keeps serving and `demo.current_failed` says why.
+//!   Then `demo.current_changed`.
+//! - **A retire** (`retire`): the revision's script deleted, its host's entry cleared, and, if the main host names it,
+//!   the main host's entry cleared and its script there deleted too. A retired label is never used again: it stays in
+//!   the index, and every new label is checked against every label the room ever had.
+//! - **Draft expiry:** a served draft whose 30 days have passed is retired, owed its takedown, before any job runs.
+//!
+//! A job that has nothing to go on waits, its tries counted and backed off (`podster_core::demo::job_backoff_ms`); after
+//! [`podster_core::demo::MAX_JOB_ATTEMPTS`] an upload fails `demo_upload_unavailable`. What the repository holds fails a
+//! revision at once, by its Demo reason. Logs and events carry IDs and codes only: never a host, a label, a path, a file
+//! name or a commit message.
+use super::release_recheck::release_now;
+use super::*;
+use crate::content_provider::upload::{BucketBody, ManifestFile, Sent};
+use crate::content_provider::{Provider, Raw};
+use crate::github::release_read::{
+    hash_of, reserve, Attempt, DemoCompare, ReadFailure, ReleaseApp, ReleaseReader,
+};
+use podster_core::demo::{
+    check_compare, check_default_branch_commit, current_build_check, demo_build_id,
+    demo_entry_script, demo_entry_value, demo_marker_body, demo_script_name, job_backoff_ms,
+    may_be_current, served, start_upload, CompareStatus, ComparedFile, DemoGate, DemoProblem,
+    RevisionSource, RevisionState, MAX_JOB_ATTEMPTS,
+};
+use podster_core::preview_build::FetchedFile;
+use podster_core::release_tree::{MARKER_PATH, MARKER_TYPE};
+use podster_core::release_uncertain::{script_write_outcome, WriteOutcome};
+use sha2::{Digest, Sha256};
+
+/// Who acts when the job does: nobody's ID.
+const SYSTEM: &str = "system";
+/// A revision is on its own host. Told to the owner, human admins and the design task's assignee and reviewer.
+pub(super) const DEMO_REVISION_SERVED: &str = "demo.revision_served";
+/// The job failed a revision; its reason is the event's code. Told to the same people.
+pub(super) const DEMO_REVISION_FAILED: &str = "demo.revision_failed";
+/// The main host now serves this revision. Told to the owner and human admins.
+pub(super) const DEMO_CURRENT_CHANGED: &str = "demo.current_changed";
+/// The main host's switch to this revision didn't happen; its reason is the event's code, and the earlier current
+/// revision keeps serving. Told to the owner and human admins.
+pub(super) const DEMO_CURRENT_FAILED: &str = "demo.current_failed";
+
+/// One job's row.
+#[derive(Clone)]
+struct Job {
+    revision: String,
+    kind: String,
+    attempts: i64,
+    requested_by: String,
+}
+
+/// What a job needs of its revision.
+struct Revision {
+    id: String,
+    commit: String,
+    label: String,
+    task_id: Option<String>,
+    source: RevisionSource,
+    state: RevisionState,
+    build_id: Option<String>,
+}
+
+/// What came of one step that talked to GitHub or Cloudflare.
+enum Step<T> {
+    Done(T),
+    /// Nothing to go on now: try again later.
+    Retry,
+    /// What the repository holds refuses the revision, by its reason.
+    Fail(DemoProblem),
+}
+
+fn revision(sql: &SqlStorage, id: &str) -> R<Option<Revision>> {
+    Ok(rows(
+        sql,
+        "SELECT id, commit_sha, label, task_id, source, state, build_id FROM demo_revision WHERE id = ?",
+        vec![id.into()],
+    )?
+    .first()
+    .and_then(|row| {
+        Some(Revision {
+            id: text(&row["id"])?,
+            commit: text(&row["commit_sha"])?,
+            label: text(&row["label"])?,
+            task_id: text(&row["task_id"]),
+            source: RevisionSource::parse(row["source"].as_str()?)?,
+            state: RevisionState::parse(row["state"].as_str()?)?,
+            build_id: text(&row["build_id"]),
+        })
+    }))
+}
+
+/// The job owed next, takedowns first: a retire, then a switch, then an upload, each by when it was asked.
+fn due_job(sql: &SqlStorage, now: i64) -> R<Option<Job>> {
+    Ok(rows(
+        sql,
+        "SELECT revision_id, kind, attempts, requested_by FROM demo_job WHERE next_at IS NULL OR next_at <= ?
+          ORDER BY CASE kind WHEN 'retire' THEN 0 WHEN 'current' THEN 1 ELSE 2 END, requested_at, revision_id LIMIT 1",
+        vec![now.into()],
+    )?
+    .first()
+    .and_then(|row| {
+        Some(Job {
+            revision: text(&row["revision_id"])?,
+            kind: text(&row["kind"])?,
+            attempts: int(&row["attempts"]),
+            requested_by: text(&row["requested_by"])?,
+        })
+    }))
+}
+
+/// When the room's alarm is next owed for its Demo: the soonest served draft's expiry, and, only while the job can run
+/// (`jobs`), the soonest job's try.
+pub(super) fn next_due(sql: &SqlStorage, now: i64, jobs: bool) -> R<Option<i64>> {
+    let found = rows(
+        sql,
+        "SELECT min(due) AS due FROM (
+           SELECT COALESCE(next_at, ?1) AS due FROM demo_job WHERE ?2 = 1
+           UNION ALL SELECT expires_at AS due FROM demo_revision WHERE state = 'served' AND expires_at IS NOT NULL)",
+        vec![now.into(), flag(jobs)],
+    )?;
+    Ok(found.first().and_then(|row| row["due"].as_i64()))
+}
+
+/// The parties of a revision's own events: the owner and human admins, and the design task's assignee and reviewer.
+fn parties(sql: &SqlStorage, task_id: Option<&str>) -> R<Vec<String>> {
+    let mut told = roles::room_approvers(sql, SYSTEM)?;
+    if let Some(task) = task_id
+        .map(|id| store::load_task(sql, id))
+        .transpose()?
+        .flatten()
+    {
+        for principal in task.assignee.into_iter().chain([task.reviewer]) {
+            if !told.contains(&principal) {
+                told.push(principal);
+            }
+        }
+    }
+    Ok(told)
+}
+
+/// Retires every served draft whose 30 days have passed, each owed its takedown, in one transaction's writes.
+fn expire_drafts(sql: &SqlStorage, now: i64) -> R<()> {
+    let expired: Vec<String> = rows(
+        sql,
+        "SELECT id FROM demo_revision WHERE state = 'served' AND source = 'draft' AND expires_at IS NOT NULL AND expires_at <= ?",
+        vec![now.into()],
+    )?
+    .iter()
+    .filter_map(|row| text(&row["id"]))
+    .collect();
+    for id in expired {
+        exec(
+            sql,
+            "UPDATE demo_revision SET state = 'retired', retired_at = ? WHERE id = ? AND state = 'served'",
+            vec![now.into(), id.as_str().into()],
+        )?;
+        exec(
+            sql,
+            "UPDATE demo_config SET current_revision_id = NULL WHERE current_revision_id = ?",
+            vec![id.as_str().into()],
+        )?;
+        exec(
+            sql,
+            "DELETE FROM demo_job WHERE revision_id = ? AND kind <> 'retire'",
+            vec![id.as_str().into()],
+        )?;
+        exec(
+            sql,
+            "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', ?, ?)",
+            vec![id.as_str().into(), SYSTEM.into(), now.into()],
+        )?;
+        store::record_event_about(
+            sql,
+            design::DEMO_REVISION_RETIRED,
+            SYSTEM,
+            Some(&id),
+            None,
+            &Transition::NONE,
+            roles::room_approvers(sql, SYSTEM)?,
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+/// A job that came to nothing tries again later, backed off. An upload out of tries fails its revision.
+fn retry(sql: &SqlStorage, job: &Job, now: i64) -> R<()> {
+    let attempts = job.attempts.saturating_add(1);
+    if job.kind == "upload" && attempts >= MAX_JOB_ATTEMPTS {
+        return fail(sql, job, DemoProblem::Unavailable, now);
+    }
+    exec(
+        sql,
+        "UPDATE demo_job SET attempts = ?, next_at = ? WHERE revision_id = ? AND kind = ?",
+        vec![
+            attempts.into(),
+            now.saturating_add(job_backoff_ms(attempts)).into(),
+            job.revision.as_str().into(),
+            job.kind.as_str().into(),
+        ],
+    )
+}
+
+/// An upload refused by what the repository holds: the revision fails by its reason, and its job is done.
+fn fail(sql: &SqlStorage, job: &Job, problem: DemoProblem, now: i64) -> R<()> {
+    let task = rows(
+        sql,
+        "SELECT task_id FROM demo_revision WHERE id = ?",
+        vec![job.revision.as_str().into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["task_id"]));
+    exec(
+        sql,
+        "UPDATE demo_revision SET state = 'failed', failure_code = ? WHERE id = ? AND state IN ('requested', 'uploading')",
+        vec![problem.code().into(), job.revision.as_str().into()],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
+        vec![job.revision.as_str().into(), job.kind.as_str().into()],
+    )?;
+    let transition = Transition {
+        reason: Some(problem.code()),
+        ..Transition::NONE
+    };
+    store::record_event_about(
+        sql,
+        DEMO_REVISION_FAILED,
+        SYSTEM,
+        Some(&job.revision),
+        task.as_deref(),
+        &transition,
+        parties(sql, task.as_deref())?,
+        now,
+    )
+}
+
+fn done(sql: &SqlStorage, job: &Job) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
+        vec![job.revision.as_str().into(), job.kind.as_str().into()],
+    )
+}
+
+/// The key a revision's reads are counted under in the deployment's release read budget, which keys by a release's ID's
+/// form: `rel_` and the revision's own 32 hexadecimal characters. The reads are charged to the room's owner as a release's
+/// are, so a Demo never reads past the budget the room's releases share.
+fn budget_key(revision_id: &str) -> String {
+    format!("rel_{}", revision_id.trim_start_matches("drv_"))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// One fetched file, kept for the upload: its path, its type, its manifest hash and its bytes.
+struct Held {
+    path: String,
+    served_type: &'static str,
+    hash: String,
+    sha256: String,
+    bytes: Vec<u8>,
+}
+
+/// Reads a revision's `mockup/` at its commit with the release App's token, the compare first when `compare` is on,
+/// and every file fetched and checked: the files, the `mockup` tree's SHA and the build ID. The token is revoked on
+/// every way out.
+async fn read_mockup(
+    env: &Env,
+    sql: &SqlStorage,
+    revision: &Revision,
+    compare: bool,
+) -> R<Step<(Vec<Held>, String, String)>> {
+    let Some(app) = ReleaseApp::from_env(env) else {
+        return Ok(Step::Retry);
+    };
+    let Some(repo) = rows(
+        sql,
+        "SELECT provider_repo_id, default_branch FROM repo_link WHERE status = 'ready'",
+        vec![],
+    )?
+    .first()
+    .and_then(|row| {
+        Some((
+            row["provider_repo_id"].as_i64()?,
+            text(&row["default_branch"])?,
+        ))
+    }) else {
+        return Ok(Step::Retry);
+    };
+    let owner = release_driver::read_owner(sql)?;
+    let budget_key = budget_key(&revision.id);
+    let attempt = Attempt::by_the_clock();
+    if reserve(
+        env,
+        &budget_key,
+        &owner,
+        if compare { 4 } else { 2 },
+        &attempt,
+    )
+    .await
+    .is_err()
+    {
+        return Ok(Step::Retry);
+    }
+    let Ok(reader) = ReleaseReader::open(&app, repo.0, &attempt).await else {
+        return Ok(Step::Retry);
+    };
+    let step = read_with(
+        env,
+        &reader,
+        &owner,
+        &budget_key,
+        revision,
+        &repo.1,
+        compare,
+        &attempt,
+    )
+    .await;
+    reader.close().await;
+    Ok(step)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn read_with(
+    env: &Env,
+    reader: &ReleaseReader<'_>,
+    owner: &str,
+    budget_key: &str,
+    revision: &Revision,
+    default_branch: &str,
+    compare: bool,
+    attempt: &Attempt,
+) -> Step<(Vec<Held>, String, String)> {
+    if compare {
+        let Some(Some(head)) = reader.branch_head(default_branch).await else {
+            return Step::Retry;
+        };
+        match reader.compare_files(&head, &revision.commit).await {
+            None => return Step::Retry,
+            Some(DemoCompare::TooLarge) => return Step::Fail(DemoProblem::CompareTooLarge),
+            Some(DemoCompare::Read {
+                status,
+                ahead_by,
+                files,
+            }) => {
+                let checked = match revision.source {
+                    RevisionSource::Draft => {
+                        let compared: Vec<ComparedFile> = files
+                            .iter()
+                            .map(|(filename, previous)| ComparedFile {
+                                filename,
+                                previous_filename: previous.as_deref(),
+                            })
+                            .collect();
+                        check_compare(&compared, compared.len(), ahead_by)
+                    }
+                    RevisionSource::DefaultBranch => {
+                        check_default_branch_commit(CompareStatus::parse(&status))
+                    }
+                };
+                if let Err(problem) = checked {
+                    return Step::Fail(problem);
+                }
+            }
+        }
+    }
+    let plan = match reader.plan_mockup(&revision.commit).await {
+        Ok(plan) => plan,
+        Err(Some(problem)) => return Step::Fail(problem),
+        Err(None) => return Step::Retry,
+    };
+    if reserve(env, budget_key, owner, plan.count(), attempt)
+        .await
+        .is_err()
+    {
+        return Step::Retry;
+    }
+    let mut held = Vec::new();
+    for file in &plan.files {
+        match reader.fetch(file).await {
+            Ok(fetched) => held.push(Held {
+                path: file.path.clone(),
+                served_type: file.served_type,
+                sha256: sha256_hex(&fetched.bytes),
+                hash: fetched.hash,
+                bytes: fetched.bytes,
+            }),
+            Err(failure) if failure.fails_release() => {
+                return Step::Fail(DemoProblem::FileMismatch)
+            }
+            Err(ReadFailure::Budget { .. }) | Err(_) => return Step::Retry,
+        }
+    }
+    let fetched: Vec<FetchedFile> = held
+        .iter()
+        .map(|file| FetchedFile {
+            path: &file.path,
+            manifest_hash: &file.hash,
+            sha256: &file.sha256,
+        })
+        .collect();
+    let Ok(build) = demo_build_id(&revision.commit, &plan.tree, &fetched) else {
+        return Step::Fail(DemoProblem::FileMismatch);
+    };
+    drop(fetched);
+    Step::Done((held, plan.tree, build))
+}
+
+/// Uploads the read files as `script` in the Demo namespace, with Podster's marker: the session, each bucket the
+/// provider asks for, and the script written from the completion token. Writing the same script again is safe, so an
+/// answer that may or may not have landed is tried again.
+async fn upload(
+    provider: &Provider,
+    script: &str,
+    revision: &Revision,
+    files: &[Held],
+) -> Step<()> {
+    let Some(marker) = demo_marker_body(&revision.id, &revision.commit) else {
+        return Step::Fail(DemoProblem::FileMismatch);
+    };
+    let Some(marker_hash) = hash_of(MARKER_TYPE, marker.as_bytes()) else {
+        return Step::Retry;
+    };
+    let mut manifest: Vec<ManifestFile> = files
+        .iter()
+        .map(|file| ManifestFile {
+            path: format!("/{}", file.path),
+            hash: file.hash.clone(),
+            size: file.bytes.len() as u64,
+        })
+        .collect();
+    manifest.push(ManifestFile {
+        path: format!("/{MARKER_PATH}"),
+        hash: marker_hash.clone(),
+        size: marker.len() as u64,
+    });
+    let attempt = Attempt::by_the_clock();
+    let Some(session) = provider.upload_session(script, &manifest, &attempt).await else {
+        return Step::Retry;
+    };
+    let mut completion = session.token.clone();
+    for bucket in &session.buckets {
+        let mut body = BucketBody::new();
+        for hash in bucket {
+            let added = if *hash == marker_hash {
+                body.add(hash, MARKER_TYPE, marker.as_bytes())
+            } else {
+                files
+                    .iter()
+                    .find(|file| file.hash == *hash)
+                    .is_some_and(|file| body.add(hash, file.served_type, &file.bytes))
+            };
+            if !added {
+                return Step::Retry;
+            }
+        }
+        match provider.upload_bucket(&session.token, body, &attempt).await {
+            Some(Sent::More) => {}
+            Some(Sent::Done(token)) => completion = token,
+            None => return Step::Retry,
+        }
+    }
+    match script_write_outcome(
+        provider
+            .write_script(script, &completion, None, &attempt)
+            .await,
+    ) {
+        WriteOutcome::Written => Step::Done(()),
+        WriteOutcome::NotWritten | WriteOutcome::Unknown => Step::Retry,
+    }
+}
+
+/// Takes the label in the deployment's index, kind `demo`, if no room holds it, and reads back whose it is: `Some(true)`
+/// this room's, `Some(false)` another room's, `None` not known.
+async fn index_label(env: &Env, room: &str, label: &str, now: i64) -> Option<bool> {
+    let db = env.d1("DB").ok()?;
+    db.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, ?) ON CONFLICT (label) DO NOTHING")
+        .bind(&[label.into(), room.into(), JsValue::from_f64(now as f64)])
+        .ok()?
+        .run()
+        .await
+        .ok()?;
+    db.prepare(
+        "INSERT INTO app_label_kind (label, kind) SELECT ?1, 'demo' WHERE EXISTS
+           (SELECT 1 FROM app_label_index WHERE label = ?1 AND workspace_id = ?2) ON CONFLICT (label) DO NOTHING",
+    )
+    .bind(&[label.into(), room.into()])
+    .ok()?
+    .run()
+    .await
+    .ok()?;
+    let holder = db
+        .prepare("SELECT workspace_id FROM app_label_index WHERE label = ?")
+        .bind(&[label.into()])
+        .ok()?
+        .first::<Value>(None)
+        .await
+        .ok()??;
+    Some(holder["workspace_id"].as_str() == Some(room))
+}
+
+/// Whether the Demo is public now, and its access epoch.
+fn access(sql: &SqlStorage) -> R<(bool, i64)> {
+    Ok(
+        rows(sql, "SELECT access, access_epoch FROM demo_config", vec![])?
+            .first()
+            .map_or((false, 0), |row| {
+                (
+                    row["access"].as_str() == Some("public"),
+                    int(&row["access_epoch"]),
+                )
+            }),
+    )
+}
+
+/// Whether a script answer says it's gone or deleted.
+fn deleted(answer: Option<podster_core::release::ScriptAnswer>) -> bool {
+    use podster_core::release::ScriptAnswer;
+    answer.is_some_and(|answer| {
+        podster_core::release::script_gone(answer)
+            || matches!(answer, ScriptAnswer::Delete { status: 200, .. })
+    })
+}
+
+impl Workspace {
+    /// One pass of the Demo job, from the room's alarm: drafts past their 30 days retired, then the one job owed next.
+    /// A no-op while `DESIGN_DEMOS` is off or the Demo provider isn't configured: rows wait as they are.
+    pub(super) async fn demo_upkeep(&self) -> R<()> {
+        let sql = self.state.storage().sql();
+        if !store::is_initialized(&sql)? || store::needs_migration(&sql)? {
+            return Ok(());
+        }
+        let now = release_now(&sql);
+        // Drafts expire whatever else is configured, so their takedown is owed in time.
+        self.in_tx(move |sql| expire_drafts(sql, now))?;
+        let Some(job) = due_job(&sql, now)? else {
+            return Ok(());
+        };
+        if !crate::design_demos::switched_on(&self.env).await {
+            return Ok(());
+        }
+        let Some(provider) = Provider::for_demos(&self.env) else {
+            return Ok(());
+        };
+        let Some(domain) = crate::content_provider::content_domain(&self.env) else {
+            return Ok(());
+        };
+        let Some(found) = revision(&sql, &job.revision)? else {
+            return self.in_tx(move |sql| done(sql, &job));
+        };
+        match job.kind.as_str() {
+            "upload" => {
+                self.demo_upload(&sql, &provider, &domain, job, found, now)
+                    .await
+            }
+            "current" => {
+                self.demo_switch(&sql, &provider, &domain, job, found, now)
+                    .await
+            }
+            _ => {
+                self.demo_retire(&sql, &provider, &domain, job, &found)
+                    .await
+            }
+        }
+    }
+
+    /// Runs `f` on the room's SQL in one transaction.
+    fn in_tx(&self, f: impl FnOnce(&SqlStorage) -> R<()> + 'static) -> R<()> {
+        let sql = self.state.storage().sql();
+        transaction_sync(&self.state, move || f(&sql))
+    }
+
+    /// A revision's upload, then its own host's entry, then `served`.
+    async fn demo_upload(
+        &self,
+        sql: &SqlStorage,
+        provider: &Provider,
+        domain: &str,
+        job: Job,
+        found: Revision,
+        now: i64,
+    ) -> R<()> {
+        let state = match found.state {
+            RevisionState::Requested => match start_upload(found.state) {
+                Ok(next) => {
+                    let id = found.id.clone();
+                    self.in_tx(move |sql| {
+                        exec(
+                            sql,
+                            "UPDATE demo_revision SET state = ? WHERE id = ? AND state = 'requested'",
+                            vec![next.as_str().into(), id.as_str().into()],
+                        )
+                    })?;
+                    next
+                }
+                Err(_) => return self.in_tx(move |sql| done(sql, &job)),
+            },
+            RevisionState::Uploading => RevisionState::Uploading,
+            // Taken down, failed or already served: nothing left for this job.
+            _ => return self.in_tx(move |sql| done(sql, &job)),
+        };
+        let room = release_driver::room_id(sql);
+        match index_label(&self.env, &room, &found.label, now).await {
+            Some(true) => {}
+            Some(false) => {
+                return self.in_tx(move |sql| fail(sql, &job, DemoProblem::LabelTaken, now))
+            }
+            None => return self.in_tx(move |sql| retry(sql, &job, now)),
+        }
+        let (files, tree, build) = match read_mockup(&self.env, sql, &found, true).await? {
+            Step::Done(read) => read,
+            Step::Retry => return self.in_tx(move |sql| retry(sql, &job, now)),
+            Step::Fail(problem) => return self.in_tx(move |sql| fail(sql, &job, problem, now)),
+        };
+        let Some(script) = demo_script_name(&found.label, &found.id) else {
+            return self.in_tx(move |sql| fail(sql, &job, DemoProblem::LabelTaken, now));
+        };
+        match upload(provider, &script, &found, &files).await {
+            Step::Done(()) => {}
+            Step::Retry => return self.in_tx(move |sql| retry(sql, &job, now)),
+            Step::Fail(problem) => return self.in_tx(move |sql| fail(sql, &job, problem, now)),
+        }
+        drop(files);
+        let (public, epoch) = access(sql)?;
+        let gate = DemoGate::for_revision(found.source == RevisionSource::Draft, public);
+        let Some(value) = u64::try_from(epoch)
+            .ok()
+            .and_then(|epoch| demo_entry_value(gate, epoch, &script))
+        else {
+            return self.in_tx(move |sql| retry(sql, &job, now));
+        };
+        if !provider
+            .write_demo_entry(&format!("{}.{domain}", found.label), &value)
+            .await
+        {
+            return self.in_tx(move |sql| retry(sql, &job, now));
+        }
+        let Ok((next, expires)) = served(state, found.source, now) else {
+            return self.in_tx(move |sql| done(sql, &job));
+        };
+        let (sql_tx, id, task) = (
+            self.state.storage().sql(),
+            found.id.clone(),
+            found.task_id.clone(),
+        );
+        let (job_revision, job_kind) = (job.revision.clone(), job.kind.clone());
+        transaction_sync(&self.state, move || {
+            exec(
+                &sql_tx,
+                "UPDATE demo_revision SET state = ?, served_at = ?, build_id = ?, mockup_tree_sha = ?, expires_at = ? WHERE id = ? AND state = 'uploading'",
+                vec![
+                    next.as_str().into(),
+                    now.into(),
+                    build.as_str().into(),
+                    tree.as_str().into(),
+                    expires.into(),
+                    id.as_str().into(),
+                ],
+            )?;
+            exec(
+                &sql_tx,
+                "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
+                vec![job_revision.as_str().into(), job_kind.as_str().into()],
+            )?;
+            store::record_event_about(
+                &sql_tx,
+                DEMO_REVISION_SERVED,
+                SYSTEM,
+                Some(&id),
+                task.as_deref(),
+                &Transition::NONE,
+                parties(&sql_tx, task.as_deref())?,
+                now,
+            )
+        })
+    }
+
+    /// The main host switched to a revision: its commit uploaded again under the main label, the build checked, then
+    /// the main host's entry. A build that doesn't match leaves the earlier current revision serving.
+    async fn demo_switch(
+        &self,
+        sql: &SqlStorage,
+        provider: &Provider,
+        domain: &str,
+        job: Job,
+        found: Revision,
+        now: i64,
+    ) -> R<()> {
+        if may_be_current(found.source, found.state).is_err() {
+            return self.in_tx(move |sql| done(sql, &job));
+        }
+        let Some(recorded) = found.build_id.clone() else {
+            return self.in_tx(move |sql| done(sql, &job));
+        };
+        // The main label: the Demo's, made once and kept, never used by anything else.
+        let main = match rows(sql, "SELECT main_label FROM demo_config", vec![])?
+            .first()
+            .and_then(|row| text(&row["main_label"]))
+        {
+            Some(label) => label,
+            None => {
+                let labels: Vec<[u8; 16]> =
+                    (0..4).map(|_| uuid::Uuid::new_v4().into_bytes()).collect();
+                let label = design::new_label(sql, &labels)?;
+                exec(
+                    sql,
+                    "INSERT INTO demo_config (singleton, main_label, version, set_by, set_at) VALUES (1, ?1, 1, ?2, ?3)
+                     ON CONFLICT (singleton) DO UPDATE SET main_label = COALESCE(demo_config.main_label, ?1)",
+                    vec![label.as_str().into(), job.requested_by.as_str().into(), now.into()],
+                )?;
+                label
+            }
+        };
+        let room = release_driver::room_id(sql);
+        match index_label(&self.env, &room, &main, now).await {
+            Some(true) => {}
+            Some(false) => return self.switch_failed(&job, DemoProblem::LabelTaken, now),
+            None => return self.in_tx(move |sql| retry(sql, &job, now)),
+        }
+        let (files, _tree, build) = match read_mockup(&self.env, sql, &found, false).await? {
+            Step::Done(read) => read,
+            Step::Retry => return self.in_tx(move |sql| retry(sql, &job, now)),
+            Step::Fail(problem) => return self.switch_failed(&job, problem, now),
+        };
+        if let Err(problem) = current_build_check(&recorded, &build) {
+            return self.switch_failed(&job, problem, now);
+        }
+        let Some(script) = demo_script_name(&main, &found.id) else {
+            return self.switch_failed(&job, DemoProblem::LabelTaken, now);
+        };
+        match upload(provider, &script, &found, &files).await {
+            Step::Done(()) => {}
+            Step::Retry => return self.in_tx(move |sql| retry(sql, &job, now)),
+            Step::Fail(problem) => return self.switch_failed(&job, problem, now),
+        }
+        drop(files);
+        let (public, epoch) = access(sql)?;
+        let gate = DemoGate::for_revision(false, public);
+        let Some(value) = u64::try_from(epoch)
+            .ok()
+            .and_then(|epoch| demo_entry_value(gate, epoch, &script))
+        else {
+            return self.in_tx(move |sql| retry(sql, &job, now));
+        };
+        if !provider
+            .write_demo_entry(&format!("{main}.{domain}"), &value)
+            .await
+        {
+            return self.in_tx(move |sql| retry(sql, &job, now));
+        }
+        let earlier = rows(sql, "SELECT current_revision_id FROM demo_config", vec![])?
+            .first()
+            .and_then(|row| text(&row["current_revision_id"]));
+        let (sql_tx, id) = (self.state.storage().sql(), found.id.clone());
+        let (job_revision, job_kind) = (job.revision.clone(), job.kind.clone());
+        transaction_sync(&self.state, move || {
+            exec(
+                &sql_tx,
+                "UPDATE demo_config SET current_revision_id = ? WHERE singleton = 1",
+                vec![id.as_str().into()],
+            )?;
+            exec(
+                &sql_tx,
+                "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
+                vec![job_revision.as_str().into(), job_kind.as_str().into()],
+            )?;
+            store::record_event_about(
+                &sql_tx,
+                DEMO_CURRENT_CHANGED,
+                SYSTEM,
+                Some(&id),
+                None,
+                &Transition::NONE,
+                roles::room_approvers(&sql_tx, SYSTEM)?,
+                now,
+            )
+        })?;
+        // The earlier current revision's copy under the main label serves nothing now: it goes, best effort.
+        if let Some(earlier) = earlier.filter(|earlier| *earlier != found.id) {
+            if let Some(old) = demo_script_name(&main, &earlier) {
+                if !deleted(provider.delete_script(&old).await) {
+                    console_error!(
+                        "demo: an earlier main script wasn't deleted: code=demo_main_script_left"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A switch that didn't happen: the earlier current revision keeps serving, and the owner and admins are told why.
+    fn switch_failed(&self, job: &Job, problem: DemoProblem, now: i64) -> R<()> {
+        let (sql_tx, id) = (self.state.storage().sql(), job.revision.clone());
+        let (job_revision, job_kind) = (job.revision.clone(), job.kind.clone());
+        transaction_sync(&self.state, move || {
+            exec(
+                &sql_tx,
+                "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
+                vec![job_revision.as_str().into(), job_kind.as_str().into()],
+            )?;
+            let transition = Transition {
+                reason: Some(problem.code()),
+                ..Transition::NONE
+            };
+            store::record_event_about(
+                &sql_tx,
+                DEMO_CURRENT_FAILED,
+                SYSTEM,
+                Some(&id),
+                None,
+                &transition,
+                roles::room_approvers(&sql_tx, SYSTEM)?,
+                now,
+            )
+        })
+    }
+
+    /// A retired revision taken down: its own host's entry and script, and the main host's if it names this revision.
+    async fn demo_retire(
+        &self,
+        sql: &SqlStorage,
+        provider: &Provider,
+        domain: &str,
+        job: Job,
+        found: &Revision,
+    ) -> R<()> {
+        let now = release_now(sql);
+        if found.state != RevisionState::Retired {
+            return self.in_tx(move |sql| done(sql, &job));
+        }
+        if !provider
+            .delete_demo_entry(&format!("{}.{domain}", found.label))
+            .await
+        {
+            return self.in_tx(move |sql| retry(sql, &job, now));
+        }
+        if let Some(script) = demo_script_name(&found.label, &found.id) {
+            if !deleted(provider.delete_script(&script).await) {
+                return self.in_tx(move |sql| retry(sql, &job, now));
+            }
+        }
+        // The main host: only while its entry names this revision's script there, so a newer current one is left alone.
+        let main = rows(sql, "SELECT main_label FROM demo_config", vec![])?
+            .first()
+            .and_then(|row| text(&row["main_label"]));
+        if let Some(main) = main {
+            if let Some(script) = demo_script_name(&main, &found.id) {
+                let host = format!("{main}.{domain}");
+                match provider.read_raw_entry(&host).await {
+                    Raw::Value(value)
+                        if demo_entry_script(&value)
+                            .is_some_and(|entry| entry.script == script) =>
+                    {
+                        if !provider.delete_demo_entry(&host).await {
+                            return self.in_tx(move |sql| retry(sql, &job, now));
+                        }
+                    }
+                    Raw::Value(_) | Raw::Absent | Raw::NotText => {}
+                    Raw::Unknown => return self.in_tx(move |sql| retry(sql, &job, now)),
+                }
+                if !deleted(provider.delete_script(&script).await) {
+                    return self.in_tx(move |sql| retry(sql, &job, now));
+                }
+            }
+        }
+        self.in_tx(move |sql| done(sql, &job))
+    }
+}

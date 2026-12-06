@@ -60,6 +60,21 @@ pub(crate) const READ_PERMISSIONS: [(&str, &str); 2] = [("contents", "read"), ("
 /// The longest compare answer a preview's merge check parses. One whose preview holds the merge lists no commits and no
 /// files, so it is short; a longer one is not known.
 const MAX_COMPARE_ANSWER_BYTES: usize = 256 * 1024;
+/// The longest compare answer a Demo revision's check parses (issue 979): its files, each with its patch, so longer than a
+/// preview's. A longer answer is a compare too large to judge, never a guess.
+const MAX_DEMO_COMPARE_BYTES: usize = 4 * 1024 * 1024;
+
+/// What a Demo revision's compare read: GitHub's `status` and `ahead_by`, and each changed file's name and earlier name.
+pub(crate) enum DemoCompare {
+    Read {
+        status: String,
+        ahead_by: u64,
+        files: Vec<(String, Option<String>)>,
+    },
+    /// An answer longer than [`MAX_DEMO_COMPARE_BYTES`].
+    TooLarge,
+}
+
 /// The longest ref answer the Release branch's head read parses (issue 835): a ref is a few hundred bytes.
 const MAX_REF_ANSWER_BYTES: usize = 16 * 1024;
 
@@ -579,6 +594,91 @@ impl<'a> ReleaseReader<'a> {
             Some((200, Some(bytes))) => {
                 let answer: Value = serde_json::from_slice(&bytes).ok()?;
                 answer["status"].as_str().map(str::to_owned)
+            }
+            _ => None,
+        }
+    }
+
+    /// **A Demo revision's plan** (issue 979, DESIGN-DEMO.md section 3): exactly [`ReleaseReader::plan`]'s two reads,
+    /// but of the fixed `mockup` directory alone (`podster_core::demo::mockup_directory`), judged by
+    /// `podster_core::demo::plan_mockup`: the release tree's rules and limits, and static only. Nothing outside `mockup/`
+    /// is read, so nothing outside it can be published. A refusal is its Demo reason; no answer is `Err(None)`.
+    pub(crate) async fn plan_mockup(
+        &self,
+        commit_sha: &str,
+    ) -> std::result::Result<ReadPlan, Option<podster_core::demo::DemoProblem>> {
+        use podster_core::demo::{mockup_directory, plan_mockup, DemoProblem};
+        let content = |failure: ReadFailure| match failure {
+            ReadFailure::Content(problems) => problems.into_iter().next().map(DemoProblem::Content),
+            ReadFailure::Read(problem) if problem.fails_release() => {
+                Some(DemoProblem::CommitUnreadable)
+            }
+            _ => None,
+        };
+        if !valid_commit_sha(commit_sha) {
+            return Err(None);
+        }
+        let top = self.tree(commit_sha, false).await.map_err(content)?;
+        let top_entries = entries(&top).ok_or(None)?;
+        if top["truncated"] == true {
+            return Err(Some(DemoProblem::Content(ContentProblem::TreeTooLarge)));
+        }
+        let directory = mockup_directory(&top_entries).map_err(Some)?.to_string();
+        if !valid_commit_sha(&directory) {
+            return Err(None);
+        }
+        let tree = self.tree(&directory, true).await.map_err(content)?;
+        let tree_entries = entries(&tree).ok_or(None)?;
+        let plan = plan_mockup(&tree_entries, tree["truncated"] == true)
+            .map_err(|problems| problems.into_iter().next())?;
+        let files = plan
+            .files
+            .into_iter()
+            .map(|file| ReadFile {
+                served_type: served_type(&file.path),
+                path: file.path,
+                size: file.size,
+                sha: file.sha,
+            })
+            .collect();
+        Ok(ReadPlan {
+            files,
+            total_bytes: plan.total_bytes,
+            tree: directory,
+        })
+    }
+
+    /// **A Demo revision's compare** (issue 979, the "What G4 must do" list): `compare/{base}...{head}`, read once, never
+    /// paged, with the read's own token. Only `status`, `ahead_by` and each file's `filename` and `previous_filename` are
+    /// read; nothing else (commit messages, authors, patches) is kept, logged or parsed further. `None` for anything that
+    /// isn't a readable `200`; an answer longer than [`MAX_DEMO_COMPARE_BYTES`] is a compare too large to judge.
+    pub(crate) async fn compare_files(&self, base: &str, head: &str) -> Option<DemoCompare> {
+        if !valid_commit_sha(base) || !valid_commit_sha(head) {
+            return None;
+        }
+        let path = format!("/repositories/{}/compare/{base}...{head}", self.repo_id);
+        match self
+            .get(&path, "application/vnd.github+json", MAX_DEMO_COMPARE_BYTES)
+            .await
+        {
+            Some((200, None)) => Some(DemoCompare::TooLarge),
+            Some((200, Some(bytes))) => {
+                let answer: Value = serde_json::from_slice(&bytes).ok()?;
+                let files = answer["files"]
+                    .as_array()?
+                    .iter()
+                    .map(|file| {
+                        Some((
+                            file["filename"].as_str()?.to_owned(),
+                            file["previous_filename"].as_str().map(str::to_owned),
+                        ))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(DemoCompare::Read {
+                    status: answer["status"].as_str()?.to_owned(),
+                    ahead_by: answer["ahead_by"].as_u64()?,
+                    files,
+                })
             }
             _ => None,
         }

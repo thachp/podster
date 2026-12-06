@@ -84,6 +84,7 @@ mod custom_hostname;
 mod custom_marker;
 mod cycles;
 mod decisions;
+mod demo_job;
 mod design;
 mod downloads;
 mod held;
@@ -2368,7 +2369,9 @@ fn handle_set_room_status(
             podster_core::release::UnpublishTrigger::RoomArchived,
             json!({}),
             now,
-        )?;
+        )?; // And its Demo (issue 979, decision 204's archive trigger): nothing left to upload or switch, every live revision
+            // retired and owed its takedown. Bringing the room back restores none of it.
+        design::take_down_all(sql, caller.id.as_str(), "room_archived", now)?;
     }
     let kind = if status == ARCHIVED {
         "workspace.archived"
@@ -4402,6 +4405,19 @@ impl Workspace {
         }
         if let Some(next) = (migrated && !outbox_held(&sql)?)
             .then(|| a2a_read::next_due(&sql, now))
+            .transpose()?
+            .flatten()
+        {
+            let next = next.max(now + 10);
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
+        // The Demo job's next try, only while it can run at all, or a served draft's expiry (issue 979), so a room
+        // whose Demo waits on a switch or the Demo namespace is never woken for it.
+        let demo_runs = migrated
+            && crate::design_demos::switched_on(&self.env).await
+            && crate::content_provider::Provider::for_demos(&self.env).is_some();
+        if let Some(next) = migrated
+            .then(|| demo_job::next_due(&sql, now, demo_runs))
             .transpose()?
             .flatten()
         {
@@ -7951,6 +7967,12 @@ impl DurableObject for Workspace {
                     error.code().unwrap_or("internal_error")
                 );
             }
+        }
+        // The Demo job (issue 979, slice G4b-2): drafts past their 30 days, then one job owed. A deleted or archived
+        // room's takedowns run too. Nothing is asked of GitHub or Cloudflare unless DESIGN_DEMOS and the Demo
+        // namespace are both set.
+        if let Err(error) = self.demo_upkeep().await {
+            console_error!("demo upkeep failed: {:?}", error.code());
         }
         if takedown::release_epoch(&sql) != epoch_before {
             release_commit::bookkeeping(&self.state);

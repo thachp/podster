@@ -594,7 +594,7 @@ impl Fresh {
 
 /// A new label for a Demo revision: the release labels' space and rule (`podster_core::release::label_from_random`),
 /// never one the room ever had, of any kind. The deployment-wide index takes it when the job uploads (slice G4b-2).
-fn new_label(sql: &SqlStorage, candidates: &[[u8; 16]]) -> R<String> {
+pub(super) fn new_label(sql: &SqlStorage, candidates: &[[u8; 16]]) -> R<String> {
     for random in candidates {
         let label = podster_core::release::label_from_random(*random);
         let used = !rows(
@@ -978,6 +978,13 @@ pub(super) fn task_refs(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<V
 /// `room_deleted`; every live revision, served or approved, is retired with a retire row owed to the job, which takes its
 /// script, serve entry and label down; and the Demo has no current revision.
 pub(super) fn on_room_deleted(sql: &SqlStorage, actor: &str, now: i64) -> R<()> {
+    take_down_all(sql, actor, "room_deleted", now)
+}
+
+/// The Demo's whole takedown, in the caller's transaction, by `reason` (`room_deleted` or `room_archived`): no upload or
+/// switch is left waiting, a revision still only asked for fails `reason`, and every served or approved revision is
+/// retired with its takedown owed to the job, the main host's included.
+pub(super) fn take_down_all(sql: &SqlStorage, actor: &str, reason: &str, now: i64) -> R<()> {
     exec(
         sql,
         "DELETE FROM demo_job WHERE kind IN ('upload', 'current')",
@@ -985,8 +992,8 @@ pub(super) fn on_room_deleted(sql: &SqlStorage, actor: &str, now: i64) -> R<()> 
     )?;
     exec(
         sql,
-        "UPDATE demo_revision SET state = 'failed', failure_code = 'room_deleted' WHERE state IN ('requested', 'uploading')",
-        vec![],
+        "UPDATE demo_revision SET state = 'failed', failure_code = ? WHERE state IN ('requested', 'uploading')",
+        vec![reason.into()],
     )?;
     exec(
         sql,

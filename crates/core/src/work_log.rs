@@ -44,6 +44,11 @@ pub enum WorkLogError {
     Exists,
     /// `not_allowed` (403): the log carries prompt excerpts, but its agent's controller hasn't turned them on.
     ExcerptsOff,
+    /// `version_conflict` (409): the log changed since the caller read it.
+    VersionConflict,
+    /// `invalid_transition` (409): a move the log's lifecycle doesn't have from its state, such as sharing a shared log,
+    /// editing a shared one (shared logs are immutable), or withdrawing a draft.
+    InvalidTransition,
 }
 
 /// How a log came: sent by the agent through MCP, or drafted by Runner on its owner's machine.
@@ -228,6 +233,73 @@ pub fn decide_attach(facts: AttachFacts) -> Result<(), WorkLogError> {
         return Err(WorkLogError::ExcerptsOff);
     }
     Ok(())
+}
+
+/// A move on an existing log (AGENT-WORK-LOG.md section 5). Who may make each is policy's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkLogMove {
+    /// Its controller changes an agent-written item, or removes an item or excerpt, of a draft.
+    Edit,
+    /// Its controller shares a draft with whoever reads the submission. Shared logs never change again.
+    Share,
+    /// Its controller leaves a draft out: erased, and the submission shows "Not provided".
+    Omit,
+    /// Its controller (or the agent's organization's admins after control moved) takes a shared log back: erased.
+    Withdraw,
+    /// The room's owner or a human admin removes a shared log, for example after a leaked secret: erased.
+    Remove,
+}
+
+impl WorkLogMove {
+    /// The state the log is in after the move.
+    pub fn to(self) -> WorkLogState {
+        match self {
+            WorkLogMove::Edit => WorkLogState::Draft,
+            WorkLogMove::Share => WorkLogState::Shared,
+            WorkLogMove::Omit => WorkLogState::Omitted,
+            WorkLogMove::Withdraw => WorkLogState::Withdrawn,
+            WorkLogMove::Remove => WorkLogState::Removed,
+        }
+    }
+}
+
+/// What [`decide_move`] needs, all from the room's current state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoveFacts {
+    /// The log's state now.
+    pub state: WorkLogState,
+    /// The log's version now, and the one the caller read.
+    pub version: i64,
+    pub asked_version: i64,
+    /// The submission is the task's latest and the task is still waiting for review of it.
+    pub open: bool,
+    /// The draft has waited past [`DRAFT_TTL_MS`].
+    pub expired: bool,
+}
+
+/// Whether the move may be made now (section 5): a draft is edited, shared or omitted only while its submission is open
+/// and the draft hasn't expired, and a shared log is withdrawn or removed at any time; everything else is
+/// `invalid_transition`. The caller's version is checked last, so a refusal says what the state is, not that it moved.
+pub fn decide_move(mv: WorkLogMove, facts: MoveFacts) -> Result<WorkLogState, WorkLogError> {
+    match mv {
+        WorkLogMove::Edit | WorkLogMove::Share | WorkLogMove::Omit => {
+            if facts.state != WorkLogState::Draft {
+                return Err(WorkLogError::InvalidTransition);
+            }
+            if !facts.open || facts.expired {
+                return Err(WorkLogError::Closed);
+            }
+        }
+        WorkLogMove::Withdraw | WorkLogMove::Remove => {
+            if facts.state != WorkLogState::Shared {
+                return Err(WorkLogError::InvalidTransition);
+            }
+        }
+    }
+    if facts.version != facts.asked_version {
+        return Err(WorkLogError::VersionConflict);
+    }
+    Ok(mv.to())
 }
 
 /// Whether a draft attached at `attached_at` has waited past [`DRAFT_TTL_MS`] at `now`, and so is to be erased.

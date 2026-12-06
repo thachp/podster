@@ -822,7 +822,7 @@ pub fn may_decide_review(kind: PrincipalKind, room_requires_person: bool) -> boo
 
 /// Room events anyone in the room can see, whatever their scope: what they can already read in the room's brief and
 /// openings. Everything else about the room, such as who joined or left, follows what they can see of its participants.
-pub const EVENTS_FOR_EVERYONE: [&str; 20] = [
+pub const EVENTS_FOR_EVERYONE: [&str; 21] = [
     "workspace.created",
     "workspace.archived",
     "workspace.unarchived",
@@ -840,6 +840,8 @@ pub const EVENTS_FOR_EVERYONE: [&str; 20] = [
     decisions::DECISIONS_CHANGED,
     // And Ship (issue 891), which takes Ship out of what everyone sees. Which way is in the audit log.
     ship::SHIP_CHANGED,
+    // And Design (issue 979), which adds or takes the Design page from what everyone sees. Which way is in the audit log.
+    demo::DESIGN_CHANGED,
     // Everyone in a room should know when what it says becomes public, or stops being (ADR 0008). IDs only.
     "room.published",
     "room.unpublished",
@@ -936,6 +938,10 @@ pub fn can_see_event(
     // A payment record's events are people's, and name its payer (PAID-TASKS.md section 3.4, slice P5).
     if payments::is_payment_event(kind) {
         return payments::sees_payment_event(caller, actor, subject);
+    }
+    // A submission's work log events (issue 980): a draft's are its agent's and controller's alone.
+    if work_log::is_work_log_event(kind) {
+        return work_log::sees_event(caller, kind, actor, task, subject);
     }
     if task.is_none() && GRANT_EVENTS.contains(&kind) {
         return is_human_admin(caller) || actor == caller.id || subject == Some(caller.id.as_str());

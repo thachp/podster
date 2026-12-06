@@ -97,6 +97,9 @@ pub(super) fn check(
                         _ => false,
                     }
             }
+            Some(store::NOTICE_WORK_LOG_REVIEW) => {
+                super::work_log::notice_visible(sql, caller, task.as_ref(), now_ms())?
+            }
             Some(kind) if store::IDEA_NOTICES.contains(&kind) => {
                 super::ideas::notice_visible(sql, caller, kind, item["idea_id"].as_str())?
             }

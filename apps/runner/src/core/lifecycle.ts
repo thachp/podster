@@ -59,6 +59,14 @@
  * redacted and its hidden characters marked first (`results.ts`). The note is Runner's own. `submit_task` is sent with a
  * key stored first and bound to the note, retried with it on an unknown outcome.
  *
+ * **An idea (issue 952, ruling 84).** A completed run's result may carry one idea for the room's Ideas inbox. Runner files
+ * it with `submit_idea`, with its own credential, after the submission went through, and only when: the run was decided
+ * with the room's `ideas: true` and the policy still says so; the submission's words were shared, by the room's output
+ * rule or by the owner's yes on a review that showed the idea; the idea passes the known-secrets rule (`cleanIdea`); and
+ * this pairing holds `submit_idea`. Its key is derived from the run, so a retry counts once. Podster decides the rest (the
+ * room's switches, the agent's role and allowance); its refusal is logged as a code with IDs and never fails, retries or
+ * changes the submission. Nothing in the run's container can file one.
+ *
  * **A blocked run (the architect's ruling of 2026-11-20).** The agent's reason is reported to the room on the task's thread
  * with `send_message`, as a Runner note built like a submission's (`composeBlockedNote`) and under the same output
  * policy: shared at once where sharing is allowed, otherwise shown to the owner first, with Runner's fixed words only if
@@ -74,12 +82,12 @@
 import type { GateCounts, RunAdapter, RunHandle, RunReport, ScratchCounts, StopResult } from "./adapter.js";
 import { GatewayError, meaningOf } from "./errors.js";
 import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
-import { consumeRunDecision, evaluate, factsKey, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
+import { consumeRunDecision, evaluate, factsKey, ideasOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
 import { readTaskDetail, sha256Hex, type TaskDetail } from "./prompt.js";
 import { readRoomFacts } from "./setup.js";
-import { cleanResult, composeBlockedNote, composeNote, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
-import { parseRunResult, type RunResult } from "./tool-policy.js";
+import { cleanIdea, cleanResult, ideaFitsReview, composeBlockedNote, composeNote, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
+import { parseRunResult, type RunIdea, type RunResult } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
 import { MAX_PROMPT_BYTES } from "./run-interface.js";
@@ -252,7 +260,7 @@ export interface RepositoryPath {
   clear(task: { workspace_id: string; task_id: string; task_folder: string; workspace_root: string }): Promise<void>;
 }
 
-export type LifecyclePoller = Pick<Poller, "agentId" | "authorityFresh" | "request" | "endAuthority" | "record" | "graceMs">;
+export type LifecyclePoller = Pick<Poller, "agentId" | "authorityFresh" | "request" | "granted" | "endAuthority" | "record" | "graceMs">;
 
 export type LifecycleDeps = {
   poller: LifecyclePoller;
@@ -383,6 +391,11 @@ export class Lifecycle {
   private readonly scratch = new Map<string, { run_ref: string; counts: ScratchCounts }>();
   /** Each repository run's task title, as its inputs had it, by task, for its pull request: in memory only, never stored or logged. */
   private readonly titles = new Map<string, { run_ref: string; title: string }>();
+  /**
+   * Issue 952: the runs whose idea the owner was shown on a held review, so a yes covers it, by run; `dropped:` and the run
+   * for one too long to review, which is never sent. Memory only, as the words.
+   */
+  private readonly ideasShown = new Map<string, string>();
   /** The agent's own organization, checked at open: a policy reread later must still name it. */
   private ownerOrg = "";
 
@@ -1519,6 +1532,7 @@ export class Lifecycle {
   private forgetWords(key: string): void {
     this.results.delete(key);
     this.titles.delete(key);
+    this.ideasShown.delete(key);
   }
 
   /** The entry as it stands in the record, which a step of the submission may have just saved. */
@@ -1562,7 +1576,7 @@ export class Lifecycle {
     const task = detail?.task;
     if (task && entry.submission?.key && task.status === "submitted" && task.assignee === agent && entry.expected_version !== null && task.version > entry.expected_version) {
       // An earlier send went through and its answer was lost: only this agent can have submitted it.
-      return this.submitted(entry);
+      return this.submitted(entry, signal);
     }
     if (!detail || !task) return notSubmitted("not_readable");
     if (task.assignee !== agent || task.status !== "accepted") return notSubmitted(`task_${task.status}`);
@@ -1587,7 +1601,16 @@ export class Lifecycle {
     if (sub.sharing === "review" && cleaned?.ok) {
       await this.tellHeld(entry);
       const review = this.deps.prompter.review;
-      const answer = review ? await review.call(this.deps.prompter, { workspace_id: entry.workspace_id, task_id: entry.task_id, pull_request: pr, summary: cleaned.summary, files: cleaned.files, redactions: cleaned.redactions }, signal) : "later";
+      // Issue 952: the idea Runner would file, shown with the words, so the owner's one answer covers both.
+      let proposed = result?.idea && (await this.ideasAllowed(entry.workspace_id, consumed)) ? cleanIdea(result.idea) : null;
+      // One too long to review whole is dropped, never shown or sent, and the words are offered as they'd be without it.
+      if (proposed?.ok && !ideaFitsReview(proposed.idea)) {
+        if (this.ideasShown.get(key) !== `dropped:${entry.run_ref}`) this.log("lifecycle.idea", "not_filed", entry, { code: "idea_too_long" });
+        proposed = null;
+        this.ideasShown.set(key, `dropped:${entry.run_ref}`);
+      } else if (proposed?.ok) this.ideasShown.set(key, entry.run_ref as string);
+      else this.ideasShown.delete(key);
+      const answer = review ? await review.call(this.deps.prompter, { workspace_id: entry.workspace_id, task_id: entry.task_id, pull_request: pr, summary: cleaned.summary, files: cleaned.files, redactions: cleaned.redactions, ...(proposed?.ok ? { idea: proposed.idea } : {}) }, signal) : "later";
       if (signal.aborted) return;
       this.log("lifecycle.review", answer, entry);
       if (answer === "later") {
@@ -1613,7 +1636,7 @@ export class Lifecycle {
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
       try {
         const answer = (await this.deps.poller.request("submit_task", args)) as Record<string, unknown> | null;
-        if (answer?.status === "submitted") return this.submitted(entry);
+        if (answer?.status === "submitted") return this.submitted(entry, signal);
         return notSubmitted("unexpected");
       } catch (error) {
         if (!(error instanceof GatewayError)) throw error;
@@ -1788,11 +1811,71 @@ export class Lifecycle {
     return "unknown";
   }
 
-  private async submitted(entry: RunEntry) {
-    this.forgetWords(keyOf(entry.workspace_id, entry.task_id));
+  private async submitted(entry: RunEntry, signal?: AbortSignal) {
+    const key = keyOf(entry.workspace_id, entry.task_id);
+    // Issue 952: the run's idea and whether the owner was shown it, taken before the words are forgotten.
+    const kept = this.results.get(key);
+    const idea = kept && kept.run_ref === entry.run_ref ? (kept.result.idea ?? null) : null;
+    const shown = !!entry.run_ref && this.ideasShown.get(key) === entry.run_ref;
+    // Dropped at the review as too long to show: already logged, and never sent.
+    const dropped = !!entry.run_ref && this.ideasShown.get(key) === `dropped:${entry.run_ref}`;
+    this.forgetWords(key);
     const current = this.current(entry);
     await this.put({ ...current, outcome: "submitted", retry_at: null, submission: { ...(current.submission as Submission), state: "submitted" } });
     this.log("lifecycle.submit", "submitted", entry);
+    if (!idea || dropped) return;
+    // After the submission is recorded nothing about the idea may reach the tick: anything thrown is logged by IDs only.
+    try {
+      await this.fileIdea(current, idea, shown, signal);
+    } catch {
+      this.log("lifecycle.idea", "unknown", current);
+    }
+  }
+
+  /**
+   * Issue 952 (ruling 84): files the run's idea to the room's Ideas inbox, after its submission went through, under the
+   * room's output rule: only where the words were shared, by the room's rule or the owner's yes to a review that showed
+   * the idea. Podster's refusal is logged by its code and never touches the submission; an unknown outcome is tried again
+   * under the same key, derived from the run, and then left.
+   */
+  private async fileIdea(entry: RunEntry, idea: RunIdea, shown: boolean, signal: AbortSignal | undefined): Promise<void> {
+    const notFiled = (code: string) => this.log("lifecycle.idea", "not_filed", entry, { code });
+    const consumed = entry.consumed;
+    if (!consumed || !entry.run_ref) return notFiled("idea_record_invalid");
+    if (!(await this.ideasAllowed(entry.workspace_id, consumed))) return notFiled("idea_policy_off");
+    const sharing = (entry.submission as Submission | null)?.sharing;
+    if (!(sharing === "share" || (sharing === "approved" && shown))) return notFiled("idea_words_withheld");
+    const cleaned = cleanIdea(idea);
+    if (!cleaned.ok) return notFiled(cleaned.reason);
+    // A pairing made before Runner named `submit_idea` doesn't hold it, and calling it would read as an authority error.
+    if (!(await this.deps.poller.granted()).has("submit_idea")) return notFiled("pair_again_for_ideas");
+    const args = { workspace_id: entry.workspace_id, title: cleaned.idea.title, description: cleaned.idea.description, idempotency_key: `idea-${entry.run_ref}` };
+    const wait = signal ?? new AbortController().signal;
+    for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
+      if (wait.aborted) return;
+      try {
+        await this.deps.poller.request("submit_idea", args);
+        this.log("lifecycle.idea", "filed", entry);
+        return;
+      } catch (error) {
+        // Not Podster's answer (a revocation the poller met, or something unexpected): logged as unknown by the caller.
+        if (!(error instanceof GatewayError)) throw error;
+        if (meaningOf(error) !== "transient") {
+          // Podster decides: Ideas or agent ideas off, this agent's role, its month's allowance, the room's caps.
+          this.log("lifecycle.idea", "refused", entry, { status: error.status, code: error.code });
+          return;
+        }
+        if (attempt + 1 < COMMAND_TRIES) await this.backoff(attempt, wait, error);
+      }
+    }
+    this.log("lifecycle.idea", "unknown", entry);
+  }
+
+  /** Issue 952: whether the run was decided with the room's `ideas` on, and the owner's policy still says so now. */
+  private async ideasAllowed(workspace_id: string, consumed: NonNullable<RunEntry["consumed"]>): Promise<boolean> {
+    if (!ideasOf(consumed)) return false;
+    const parsed = parsePolicyConfig(await readConfig(this.deps.config), homeOf(this.deps));
+    return parsed.ok && parsed.value.owner_org === this.ownerOrg && parsed.value.rooms.some((r) => r.room_id === workspace_id && r.ideas);
   }
 
   /** Whether the agent's words may go without the owner's review: the run's facts and the room's policy now both say so. */

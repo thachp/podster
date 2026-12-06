@@ -14,6 +14,7 @@ import { paidTaskProblems } from "./paid-tasks.mjs";
 import { testingProblems } from "./testing.mjs";
 import { deliverableProblems } from "./deliverables.mjs";
 import { checkLock } from "./operations-lock.mjs";
+import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
 
 const api = parse(readFileSync(new URL("openapi.yaml", import.meta.url), "utf8"));
@@ -31,6 +32,9 @@ const problems = [];
 const apiText = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8");
 const pinned = checkLock(apiText, readFileSync(new URL("operations.lock", import.meta.url), "utf8"));
 problems.push(...pinned.problems);
+// Only operations.lock merges by union, from the root .gitattributes; any other union line, in any tracked
+// .gitattributes, is refused (union-attributes.mjs).
+problems.push(...unionProblems(trackedAttributeFiles(new URL("../../", import.meta.url).pathname)));
 const covered = new Set();
 for (const [name, cap] of Object.entries(capabilities)) {
   const found = operations.get(cap.operation);

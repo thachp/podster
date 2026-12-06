@@ -32,6 +32,10 @@ export const MAX_COMMAND_CHARS = 8_000;
 export const MAX_PATTERN_CHARS = 1_000;
 export const MAX_SUMMARY_CHARS = 2_000;
 export const MAX_RESULT_FILES = 100;
+/** An idea's title, in characters after trimming, as `crates/core` `ideas::MAX_TITLE_CHARS` (issue 952). */
+export const MAX_IDEA_TITLE_CHARS = 120;
+/** An idea's description, in UTF-8 bytes after trimming, as `crates/core` `ideas::MAX_DESCRIPTION_BYTES`. */
+export const MAX_IDEA_DESCRIPTION_BYTES = 8_192;
 
 export type ToolCall = { call_id: string; tool: string; input: unknown };
 
@@ -73,6 +77,10 @@ export const RESULT_RULES = [
   "result_file_outside_folder",
   "result_file_not_allowed",
   "result_file_duplicate",
+  // Issue 952 (ruling 84): the optional idea for the room's Ideas inbox.
+  "result_idea_invalid",
+  "result_idea_title_invalid",
+  "result_idea_description_invalid",
 ] as const;
 export type ResultRule = (typeof RESULT_RULES)[number];
 
@@ -82,7 +90,13 @@ export type ToolDecision = { allow: true; call: AllowedCall } | { allow: false; 
  * A run's structured result: bounded, and only ever data. `change_type` is the kind of change the agent says it made,
  * kept only when it is one of `CHANGE_TYPES`; it picks the pull request title's type and nothing else (`pull-text.ts`).
  */
-export type RunResult = { status: "completed" | "blocked"; summary: string; files: string[]; change_type?: ChangeType };
+export type RunResult = { status: "completed" | "blocked"; summary: string; files: string[]; change_type?: ChangeType; idea?: RunIdea };
+/**
+ * An idea the agent proposes for the room's Ideas inbox (issue 952, ruling 84): a title and a description, trimmed, in
+ * the server's bounds. Data only: Runner files it with its own credential after the submission, only where the owner's
+ * policy and the room's output rule both allow it (`lifecycle.ts`), and nothing in the container can file one.
+ */
+export type RunIdea = { title: string; description: string };
 
 const CALL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 /** Control characters, other than tab and newline in free text. */
@@ -172,7 +186,7 @@ export function refusalText(reason: ToolRefusal, rule?: ResultRule, input?: unkn
 export const RESULT_RULE_TEXT: Record<ResultRule, string> = {
   result_not_object: "the result must be an object with status, summary and files.",
   result_missing_field: "a required field is missing: status, summary and files are all required.",
-  result_unknown_field: "it has an unknown field: only status, summary, files and change_type are allowed.",
+  result_unknown_field: "it has an unknown field: only status, summary, files, change_type and idea are allowed.",
   result_status_invalid: "status must be completed or blocked.",
   result_summary_empty: "summary must not be empty.",
   result_summary_too_long: `summary must be at most ${MAX_SUMMARY_CHARS} characters; shorten it.`,
@@ -182,6 +196,9 @@ export const RESULT_RULE_TEXT: Record<ResultRule, string> = {
   result_file_outside_folder: `a file in files is not a path inside the task's folder; give paths relative to it, such as src/a.ts (the folder is ${TASK_FOLDER_IN_CONTAINER}).`,
   result_file_not_allowed: "a file in files isn't allowed: Git's own folder, a name starting with - and a name ending in a space or a dot are refused.",
   result_file_duplicate: "files names the same path twice.",
+  result_idea_invalid: "idea must be an object with exactly a title and a description, or left out.",
+  result_idea_title_invalid: `idea's title must be one line of 1 to ${MAX_IDEA_TITLE_CHARS} characters.`,
+  result_idea_description_invalid: `idea's description must be 1 to ${MAX_IDEA_DESCRIPTION_BYTES} bytes, with no control characters but tabs and line breaks.`,
 };
 
 /**
@@ -192,7 +209,7 @@ export function parseRunResult(v: unknown): { ok: true; value: RunResult } | { o
   const no = (rule: ResultRule) => ({ ok: false as const, rule });
   if (!isObj(v)) return no("result_not_object");
   if (!["status", "summary", "files"].every((k) => Object.hasOwn(v, k))) return no("result_missing_field");
-  if (!Object.keys(v).every((k) => ["status", "summary", "files", "change_type"].includes(k))) return no("result_unknown_field");
+  if (!Object.keys(v).every((k) => ["status", "summary", "files", "change_type", "idea"].includes(k))) return no("result_unknown_field");
   if (v.status !== "completed" && v.status !== "blocked") return no("result_status_invalid");
   if (typeof v.summary !== "string" || v.summary.length === 0) return no("result_summary_empty");
   if (!text(v.summary, MAX_SUMMARY_CHARS, 1)) return no("result_summary_too_long");
@@ -206,7 +223,28 @@ export function parseRunResult(v: unknown): { ok: true; value: RunResult } | { o
     if (files.includes(path.path)) return no("result_file_duplicate");
     files.push(path.path);
   }
-  return { ok: true, value: { status: v.status, summary: v.summary, files, ...(isChangeType(v.change_type) ? { change_type: v.change_type } : {}) } };
+  const idea = parseIdea(v.idea);
+  if (!idea.ok) return no(idea.rule);
+  return { ok: true, value: { status: v.status, summary: v.summary, files, ...(isChangeType(v.change_type) ? { change_type: v.change_type } : {}), ...(idea.value ? { idea: idea.value } : {}) } };
+}
+
+/** Line breaks and every control character: none may be in an idea's title, as `crates/core` `ideas::has_breaks`. */
+const BREAKS = /[\p{Cc}\u2028\u2029]/u;
+/** Control characters but a tab and the line breaks, refused in an idea's description as `ideas::clean_description` does. */
+const DESCRIPTION_BAD = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+
+/**
+ * The result's optional idea (issue 952), trimmed and held to the server's own rules, so one Podster would refuse is
+ * refused here, where the agent can fix it. Missing or null is none.
+ */
+function parseIdea(v: unknown): { ok: true; value: RunIdea | null } | { ok: false; rule: ResultRule } {
+  if (v === undefined || v === null) return { ok: true, value: null };
+  if (!shaped(v, ["title", "description"]) || typeof v.title !== "string" || typeof v.description !== "string") return { ok: false, rule: "result_idea_invalid" };
+  const title = v.title.trim();
+  if (title.length === 0 || [...title].length > MAX_IDEA_TITLE_CHARS || BREAKS.test(title)) return { ok: false, rule: "result_idea_title_invalid" };
+  const description = v.description.trim();
+  if (description.length === 0 || new TextEncoder().encode(description).byteLength > MAX_IDEA_DESCRIPTION_BYTES || DESCRIPTION_BAD.test(description)) return { ok: false, rule: "result_idea_description_invalid" };
+  return { ok: true, value: { title, description } };
 }
 
 /** Whether the run's facts allow this call, and the call as Runner will run it. */

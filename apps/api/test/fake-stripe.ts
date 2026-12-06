@@ -21,7 +21,7 @@ export const FAKE_STRIPE = {
 };
 
 /** How a read of one ID, or a write under one idempotency key, misbehaves, for its next `times` calls. */
-type Fault = { id: string; times: number; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" | "lost" | "more" | "permission" | "odd_error" };
+type Fault = { id: string; times: number; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" | "lost" | "more" | "permission" | "odd_error" | "invalid" };
 type Call = { method: string; path: string; id: string | null; version: string | null; keyed: boolean; idempotencyKey: string | null; contentType: string | null; body: string };
 
 const calls: Call[] = [];
@@ -237,6 +237,19 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
     // A Checkout Session (slice P5): one per idempotency key, as Stripe replays a key's answer. Its URL is made up, on
     // Stripe-hosted Checkout's host.
     if (url.pathname === "/v1/checkout/sessions") {
+      // Stripe's `endive` versions (Podster pins 2026-11-18.endive) removed `payment_method_types` from a session's create
+      // and refuse it with a 400 naming the parameter (Stripe's changelog, 2026-09-30); `allowed_payment_method_types`
+      // replaced it. P10's staging run met that refusal, so the stand-in refuses it too. An `invalid` fault answers the same
+      // way for a request that is otherwise fine. Either is a validation failure: nothing is made. An `idempotency` fault
+      // answers as Stripe answers a key reused with other parameters, as P10's staging run met it after a deploy changed
+      // the create: a 400 `idempotency_error`, which says nothing of what the key's first request made. This one makes
+      // nothing.
+      const asked = new URLSearchParams(call.body);
+      const removed = [...asked.keys()].some((name) => name === "payment_method_types" || name.startsWith("payment_method_types["));
+      if (fault?.kind === "idempotency") return json({ error: { type: "idempotency_error", message: "Keys for idempotent requests can only be used with the same parameters they were first used with." } }, 400);
+      if (removed || fault?.kind === "invalid") {
+        return json({ error: { type: "invalid_request_error", param: "payment_method_types", message: "The `payment_method_types` parameter is no longer supported when creating a Checkout Session. Use `allowed_payment_method_types` instead.", request_log_url: "https://dashboard.stripe.com/test/logs/req_FakeLog" } }, 400);
+      }
       const id = await sessionFor(call.idempotencyKey ?? "");
       if (!sessions.has(id)) sessions.set(id, { status: "open", payment_intent: null, url: `https://checkout.stripe.com/c/pay/${id}#fidFake`, expires_at: 2000000000 });
       const state = sessions.get(id) ?? {};

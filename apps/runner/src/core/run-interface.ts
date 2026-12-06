@@ -53,7 +53,7 @@ import {
   type SpecialistOutcome,
 } from "./specialists.js";
 import { isToolchainList, toolchainEnv, toolchainLine, type Toolchain } from "./toolchains.js";
-import { decideToolCall, MAX_RESULT_FILES, MAX_SUMMARY_CHARS, parseRunResult, TASK_FOLDER_IN_CONTAINER, type AllowedCall, type RunResult, type ToolCall, type ToolDecision } from "./tool-policy.js";
+import { decideToolCall, MAX_IDEA_DESCRIPTION_BYTES, MAX_IDEA_TITLE_CHARS, MAX_RESULT_FILES, MAX_SUMMARY_CHARS, parseRunResult, TASK_FOLDER_IN_CONTAINER, type AllowedCall, type RunResult, type ToolCall, type ToolDecision } from "./tool-policy.js";
 
 /** An error's message when it's a bare code, as Runner's own errors are; `unknown` for anything else. */
 export function codeOf(error: unknown): string {
@@ -111,11 +111,19 @@ export const LIMITS_GUIDANCE = [
 ].join("\n");
 
 /**
+ * Runner's fixed words for a run whose room's policy says `ideas: true` (issue 952, ruling 84): the result may carry one
+ * idea for the room's Ideas inbox. Runner files it itself, after the submission, only where the room's words are shared;
+ * the agent has no tool for it. Fixed words: nothing here comes from the task or Podster.
+ */
+export const IDEA_GUIDANCE =
+  `Ideas: if this task showed you something about the room's project or way of working that would make later work better, you may add one idea to the structured result: a title of one line, at most ${MAX_IDEA_TITLE_CHARS} characters, and a description of at most ${MAX_IDEA_DESCRIPTION_BYTES} bytes saying what you were trying to do, where you got stuck and what would help. It's optional, a suggestion for people to decide on, never a task, and never needed to finish the task. Runner may send it to the room's Ideas inbox after the result; leave it out when you have nothing worth saying.`;
+
+/**
  * The frame a run's model gets: Runner's fixed frame, the run's exact tools, toolchains and network from its facts (the
  * owner's own policy, as the policy checked it, never the task's words), the fixed lines for a run with or without the
  * room's repository checked out, and the fixed guidance on limits. A run with no toolchains gets no toolchain line.
  */
-export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"]; specialist?: string }): string {
+export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"]; specialist?: string; ideas?: true }): string {
   const tools = facts.tools.filter((t) => t !== "shell" || facts.shell);
   const shell = tools.includes("shell");
   const toolchains = toolchainLine(facts.toolchains ?? [], shell);
@@ -130,6 +138,7 @@ export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & 
     // Only whether a checkout exists is read: the repository's name and branch never reach the frame.
     facts.repository ? REPOSITORY_GUIDANCE : NO_REPOSITORY_GUIDANCE,
     LIMITS_GUIDANCE,
+    ...(facts.ideas === true ? [IDEA_GUIDANCE] : []),
   ].join("\n");
 }
 
@@ -145,7 +154,7 @@ function networkLine(network: readonly string[]): string {
  * it may delegate to with that specialist's tools in this run, and the run's network and repository lines, which the
  * specialists work under. The lead itself has only `delegate` and the structured result.
  */
-export function leadFrame(facts: Pick<RunFacts, "tools" | "shell" | "network" | "specialist" | "delegates"> & { repository?: RunFacts["repository"] }): string {
+export function leadFrame(facts: Pick<RunFacts, "tools" | "shell" | "network" | "specialist" | "delegates"> & { repository?: RunFacts["repository"]; ideas?: true }): string {
   return [
     UNTRUSTED_FRAME,
     autoSkill(facts),
@@ -153,6 +162,7 @@ export function leadFrame(facts: Pick<RunFacts, "tools" | "shell" | "network" | 
     networkLine(facts.network),
     facts.repository ? REPOSITORY_GUIDANCE : NO_REPOSITORY_GUIDANCE,
     LIMITS_GUIDANCE,
+    ...(facts.ideas === true ? [IDEA_GUIDANCE] : []),
   ].join("\n");
 }
 
@@ -167,6 +177,10 @@ export const delegateRefs = (run_ref: string) => Array.from({ length: MAX_DELEGA
  */
 export const SUMMARY_FIELD_DESCRIPTION = `At most ${MAX_SUMMARY_CHARS} characters; a longer one is refused. No control characters but tabs and line breaks.`;
 
+/** An idea's fields in words, on the schema as well as in the frame (issue 952). */
+export const IDEA_TITLE_DESCRIPTION = `One line, at most ${MAX_IDEA_TITLE_CHARS} characters.`;
+export const IDEA_DESCRIPTION_DESCRIPTION = `At most ${MAX_IDEA_DESCRIPTION_BYTES} bytes of Markdown: what you were trying to do, where you got stuck, and what would make it better. No control characters but tabs and line breaks.`;
+
 /** The structured result's JSON schema, for a driver to hand its SDK; Runner checks the result itself either way. */
 export const RESULT_SCHEMA = {
   type: "object",
@@ -177,6 +191,16 @@ export const RESULT_SCHEMA = {
     summary: { type: "string", minLength: 1, maxLength: MAX_SUMMARY_CHARS, description: SUMMARY_FIELD_DESCRIPTION },
     files: { type: "array", maxItems: MAX_RESULT_FILES, items: { type: "string" } },
     change_type: { enum: CHANGE_TYPES },
+    // Issue 952 (ruling 84): optional, and filed by Runner only where the room's policy and output rule allow it.
+    idea: {
+      type: "object",
+      additionalProperties: false,
+      required: ["title", "description"],
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: MAX_IDEA_TITLE_CHARS, description: IDEA_TITLE_DESCRIPTION },
+        description: { type: "string", minLength: 1, description: IDEA_DESCRIPTION_DESCRIPTION },
+      },
+    },
   },
 } as const;
 

@@ -2,6 +2,7 @@
 // only while RUNNER_REFERENCES is on, never to MCP, A2A or any other Agent Auth client. Driven through the gateway's own
 // handler with the switch set per test, against the real API.
 import { generateKeypair, signAgentJWT, signHostJWT } from "@auth/agent";
+import { calculateJwkThumbprint, decodeProtectedHeader, importJWK, SignJWT } from "jose";
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { pair, type PairingDeps } from "../../runner/src/core/pairing";
@@ -201,6 +202,38 @@ describe("with RUNNER_REFERENCES on", () => {
       expect(listed).toContain(name);
       expect(await as.described(name)).toBe(200);
     }
+    // Delta review of PR 1059: a host found by its token's `iss` only, as the plugin finds one, never by the header's `kid`.
+    // Another host signing with this pairing's kid in its header, under its own issuer, can't register naming the reads.
+    const kid = (await e.DB.prepare(`SELECT kid FROM agentHost WHERE id = ?`).bind(runner.host).first<{ kid: string | null }>())?.kid;
+    expect(typeof kid).toBe("string");
+    const borrowed = await generateKeypair();
+    const own = await calculateJwkThumbprint(borrowed.publicKey as never, "sha256");
+    // Signed as the plugin's own client signs a host token, but with the pairing's kid in the header.
+    const jwt = await new SignJWT({ host_public_key: borrowed.publicKey, agent_public_key: (await generateKeypair()).publicKey, host_name: unique("borrowed") })
+      .setProtectedHeader({ alg: "EdDSA", typ: "host+jwt", kid: kid! })
+      .setIssuer(own)
+      .setSubject(own)
+      .setAudience(BASE)
+      .setIssuedAt()
+      .setExpirationTime("60s")
+      .setJti(crypto.randomUUID())
+      .sign(await importJWK(borrowed.privateKey as never, "EdDSA"));
+    expect(decodeProtectedHeader(jwt).kid).toBe(kid);
+    const register = (capabilities: string[]) => on.call("/api/auth/agent/register", { method: "POST", headers: { "content-type": "application/json", origin: BASE, authorization: `Bearer ${jwt}` }, body: JSON.stringify({ name: "agent", mode: "delegated", capabilities, preferred_method: "device_authorization" }) });
+    const borrowedTry = await register(["get_identity", ...NAMES]);
+    expect([borrowedTry.status, JSON.stringify(await borrowedTry.json<any>())]).toEqual([400, expect.stringContaining("invalid_capabilities")]);
+    // The same host, naming none of them, registers: only the reads were unknown to it.
+    const plain = await new SignJWT({ host_public_key: borrowed.publicKey, agent_public_key: (await generateKeypair()).publicKey, host_name: unique("borrowed") })
+      .setProtectedHeader({ alg: "EdDSA", typ: "host+jwt", kid: kid! })
+      .setIssuer(own)
+      .setSubject(own)
+      .setAudience(BASE)
+      .setIssuedAt()
+      .setExpirationTime("60s")
+      .setJti(crypto.randomUUID())
+      .sign(await importJWK(borrowed.privateKey as never, "EdDSA"));
+    const plainTry = await on.call("/api/auth/agent/register", { method: "POST", headers: { "content-type": "application/json", origin: BASE, authorization: `Bearer ${plain}` }, body: JSON.stringify({ name: "agent", mode: "delegated", capabilities: ["get_identity"], preferred_method: "device_authorization" }) });
+    expect(plainTry.status, await plainTry.text()).toBe(200);
     // The plugin's own search finds them for it.
     expect(await as.listed("list_task_references")).toContain("list_task_references");
     const { room, task } = await runningTask(on, person, runner.agent, async (args) => expect((await as.execute("accept_task", args)).status).toBe(200));

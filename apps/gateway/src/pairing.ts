@@ -228,7 +228,8 @@ export const ALL_REFERENCES: readonly string[] = [...REFERENCES_CAPABILITIES];
  * any other caller, signed or not. The token is only read here, never trusted: the plugin verifies it afterwards, and a
  * forged one fails there, whatever list it was given. This chooses which list the plugin checks against; the plugin's
  * grant check, `executableFor` and the room still decide every call. It's a layer of defence, not proof the client is
- * Runner: the control is the room's decision and its owner's opt-in.
+ * Runner: the control is the room's decision and the agent owner's opt-in in Runner's policy.json. For any other
+ * client, the room's scope alone is the control.
  */
 export async function referencesHeldBy(env: Pick<Env, "DB" | "RUNNER_REFERENCES">, request: Request): Promise<string[]> {
   if (!referencesSwitchedOn(env)) return [];
@@ -242,7 +243,8 @@ export async function referencesHeldBy(env: Pick<Env, "DB" | "RUNNER_REFERENCES"
       const { results } = await env.DB.prepare(`SELECT capability FROM agentCapabilityGrant WHERE agentId = ? AND status = 'active'`).bind(claims.sub).all<{ capability: string }>();
       held = results.map((r) => r.capability);
     } else if (header.typ === "host+jwt" && typeof claims.iss === "string") {
-      const host = await env.DB.prepare(`SELECT h.defaultCapabilities AS defaults FROM agentHost h JOIN pairing_host p ON p.host_id = h.id WHERE h.id = ? OR h.kid = ? OR h.kid = ?`).bind(claims.iss, claims.iss, typeof header.kid === "string" ? header.kid : claims.iss).first<{ defaults: string | null }>();
+      // By `iss` alone, as the plugin finds the host: never by the header's `kid`, which the signer chooses.
+      const host = await env.DB.prepare(`SELECT h.defaultCapabilities AS defaults FROM agentHost h JOIN pairing_host p ON p.host_id = h.id WHERE h.id = ? OR h.kid = ?`).bind(claims.iss, claims.iss).first<{ defaults: string | null }>();
       held = host?.defaults ? (JSON.parse(host.defaults) as string[]) : [];
     }
     return ALL_REFERENCES.filter((name) => held.includes(name));

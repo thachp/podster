@@ -84,6 +84,7 @@ mod custom_hostname;
 mod custom_marker;
 mod cycles;
 mod decisions;
+mod deliverables;
 mod demo_job;
 mod design;
 mod downloads;
@@ -521,9 +522,12 @@ fn task_json(t: &Task, key: Option<String>) -> Value {
     })
 }
 
-/// A task as reads and commands answer it, with its key read from the room.
+/// A task as reads and commands answer it, with its key and its deliverable read from the room. A task whose deliverable
+/// row is corrupt is refused (`internal_error`), never read as Not specified (issue 977).
 fn task_json_in(sql: &SqlStorage, t: &Task) -> R<Value> {
-    Ok(task_json(t, crate::task_keys::of_task(sql, &t.id)?))
+    let mut read = task_json(t, crate::task_keys::of_task(sql, &t.id)?);
+    deliverables::put(&mut read, &deliverables::of_task(sql, &t.id)?);
+    Ok(read)
 }
 
 /// An optional string. A present field of the wrong type is an error, never silently ignored.
@@ -616,6 +620,9 @@ fn parse_command(verb: &str, b: &Value) -> R<Command> {
                     "instructions",
                     "acceptance_criteria",
                     "due_at",
+                    // The deliverable (issue 977), which `deliverables::patch_of` reads.
+                    "deliverable_types",
+                    "deliverable_text",
                 ]
                 .contains(&key.as_str())
                 {
@@ -728,6 +735,16 @@ fn handle_task_command_with(
     }
 
     let command = parse_command(verb, body)?;
+    // What an update asks of the task's deliverable (issue 977), with what the task has now and whether the room requires
+    // one. A corrupt row refuses the update, so it can never be read as Not specified and its labels taken away.
+    let deliverable = match &command {
+        Command::Update { .. } => Some((
+            deliverables::of_task(sql, task_id)?,
+            deliverables::patch_of(body)?,
+            deliverables::required(sql)?,
+        )),
+        _ => None,
+    };
     // A paid task's payee lock (issue 846, slice P5): while Checkout is open or it's funded, only the locked payee accepts
     // and the task goes to no one else; and it's accepted only once Podster read its payment succeeded.
     let task_move = match (&command, action) {
@@ -805,10 +822,34 @@ fn handle_task_command_with(
     // Who controls the caller, for a paid task's record of its approval (slice P6), before the context is taken.
     let controller = context.controller.clone();
     let pinned = changes::before_decide(sql, context, &task, verb, body, &mut observed)?;
-    let decision =
-        decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?;
+    // An update decides its deliverable with it: a changed one is a material change (`podster_core::deliverables`).
+    let (decision, deliverable_written) = match (command, &deliverable) {
+        (Command::Update { version, patch }, Some((current, patch_sent, required))) => {
+            let decided = podster_core::deliverables::decide_update(
+                &task,
+                &caller.id,
+                version,
+                patch,
+                podster_core::deliverables::DeliverableUpdate {
+                    required: *required,
+                    current,
+                    patch: patch_sent,
+                },
+                &observed,
+            )
+            .map_err(|e| ApiError::from_core(&e))?;
+            (decided.decision, decided.deliverable)
+        }
+        (command, _) => (
+            decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?,
+            None,
+        ),
+    };
     specialists::check_record(sql, &task, &ran)?;
     save_task(sql, &decision.task, now)?;
+    if let Some(next) = &deliverable_written {
+        deliverables::store(sql, task_id, next, now)?;
+    }
     // The design task's review approves the served draft its verified submission's commit built (issue 979, decision 6).
     if let Some(submission_no) = verified_submission {
         design::on_verify(sql, &decision.task, submission_no, &caller.id, now)?;
@@ -867,7 +908,14 @@ fn handle_task_command_with(
     // Each specialist that ran, before the submission or release it led to (slice 5).
     specialists::record_runs(sql, &caller.id, task_id, decision.task.version, &ran, now)?;
     record_decision(sql, &decision, task.status, &caller.id, now)?;
-    provenance::record(sql, Some(&task), &decision, &caller.id, now)?;
+    provenance::record(
+        sql,
+        provenance::Before::Task(&task, deliverable.as_ref().map(|(current, _, _)| current)),
+        &decision,
+        deliverable_written.as_ref(),
+        &caller.id,
+        now,
+    )?;
     // "Merge when approved" (2026-12-03): the approval may also ask for the merge, as its approver, in this transaction.
     if verb == "verify" {
         merge_when_approved::after_approval(
@@ -918,18 +966,29 @@ fn handle_create_task(
         require_participant(sql, assignee)?;
     }
     require_eligible_reviewer(sql, new.reviewer.as_deref().unwrap_or(&caller.id))?;
+    // Its deliverable (issue 977), held to the room's requirement after who is asking. It grants nothing.
+    let deliverable = deliverables::for_new_task(sql, body)?;
     // A follow-up from a test report (TESTING.md section 7): checked before anything is made.
     let from_report = testing::check_from_report(sql, caller, body)?;
     let decision = decide_create(&caller.id, new).map_err(|e| ApiError::from_core(&e))?;
     let key = store::insert_task(sql, &decision.task, now)?;
+    deliverables::store(sql, &decision.task.id, &deliverable, now)?;
     if let (Some(report), Some(tested)) = (&from_report, &decision.task.follow_up_of) {
         testing::link_follow_up(sql, caller, report, tested, &decision.task.id, now)?;
     }
     outputs::name_on_create(sql, &decision.task, body)?;
     record_decision(sql, &decision, decision.task.status, &caller.id, now)?;
-    provenance::record(sql, None, &decision, &caller.id, now)?;
+    provenance::record(
+        sql,
+        provenance::Before::Created,
+        &decision,
+        Some(&deliverable),
+        &caller.id,
+        now,
+    )?;
     let cycle = cycles::on_create_task(sql, caller, body, &decision.task, now)?;
     let mut created = task_json(&decision.task, Some(key));
+    deliverables::put(&mut created, &deliverable);
     created["expected_output"] = outputs::of_task(sql, &decision.task.id, false)?;
     if let Some(cycle) = cycle {
         created["cycle_id"] = cycle;
@@ -2987,7 +3046,8 @@ mod queries {
         let key_number = crate::task_keys::NUMBER_COLUMN;
         let no_code = store::NO_CODE_COLUMN;
         let prefix = crate::task_keys::prefix(sql)?;
-        let query = format!("SELECT *, seq AS position, {key_number}, {archived_at}, {no_code} FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
+        let deliverable = super::deliverables::LIST_COLUMNS;
+        let query = format!("SELECT *, seq AS position, {key_number}, {archived_at}, {no_code}, {deliverable} FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
             AND (? = 0 OR requester_id = ? OR assignee_id = ? OR reviewer_id = ?){filter}{archived} ORDER BY seq {direction} LIMIT ?");
         let (tasks, next) = super::cursor::page(
             sql,
@@ -3013,12 +3073,14 @@ mod queries {
             },
             |row| {
                 let task = store::task_from_row(row)?;
-                Ok(can_see_task(caller, &task).then(|| {
-                    let mut json =
-                        task_json(&task, crate::task_keys::from_row(prefix.as_deref(), row));
-                    json["archived_at"] = row["archived_at"].clone();
-                    json
-                }))
+                if !can_see_task(caller, &task) {
+                    return Ok(None);
+                }
+                let mut json = task_json(&task, crate::task_keys::from_row(prefix.as_deref(), row));
+                json["archived_at"] = row["archived_at"].clone();
+                // A corrupt deliverable row refuses the page rather than read as Not specified (issue 977).
+                super::deliverables::put(&mut json, &super::deliverables::from_list_row(row)?);
+                Ok(Some(json))
             },
         )?;
         Ok(json!({ "tasks": tasks, "next_cursor": next }))
@@ -4644,6 +4706,7 @@ impl Workspace {
         identity: &Identity,
         body: &Value,
         switch: podster_core::release::ReleaseSwitch,
+        deliverables_on: bool,
     ) -> R<Value> {
         let name = required(body, "name")?;
         let goal = field(body, "goal")?;
@@ -4684,6 +4747,7 @@ impl Workspace {
                 now,
             )?;
             queue_index(&sql, &id.id, &id.org, Some("owner"), now)?;
+            deliverables::on_room_created(&sql, &id.id, deliverables_on, now)?;
             record_event(
                 &sql,
                 "workspace.created",
@@ -5181,10 +5245,12 @@ impl Workspace {
                 let switch = podster_core::release::ReleaseSwitch::start_for_room(
                     crate::principal::org_release_switch(&self.env, &identity.org).await,
                 );
+                // Whether the room starts requiring a deliverable on new tasks (issue 977), read before it exists.
+                let deliverables_on = deliverables::new_rooms_require(&self.env).await;
                 if path == INTERNAL_AGENT_INIT_PATH {
-                    self.init_by_agent(&identity, &body, switch)
+                    self.init_by_agent(&identity, &body, switch, deliverables_on)
                 } else {
-                    self.init(&identity, &body, switch)
+                    self.init(&identity, &body, switch, deliverables_on)
                 }
             }
             .await;
@@ -5599,6 +5665,8 @@ impl Workspace {
                 // The room's Testing (TESTING.md, issue 976): the switch and the Testing page are people's; a task's
                 // reports are for whoever may read them now.
                 ["testing", "settings"] => testing::read_settings(&sql, &who.caller),
+                // The room's "Require a deliverable on new tasks" (issue 977): any person in the room reads it.
+                ["deliverables", "settings"] => deliverables::read_settings(&sql, &who.caller),
                 ["test-reports"] => testing::read_room_page(&sql, &who, &url),
                 ["tasks", id, "test-reports"] => testing::read_task_reports(&sql, &who, id, &url),
                 ["tasks", id, "test-reports", report] => {
@@ -5769,6 +5837,15 @@ impl Workspace {
                 stops_when_archived,
                 test_fail,
                 move |sql, who, now| testing::handle_switch(sql, &who.caller, &body, now),
+            ),
+            // The room's "Require a deliverable on new tasks" (issue 977): its owner's and human admins', as people.
+            (Method::Put, ["deliverables", "settings"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| deliverables::handle_switch(sql, &who.caller, &body, now),
             ),
             (Method::Put, ["tasks", task, "testers"]) => {
                 let (task, again) = ((*task).to_string(), (*task).to_string());

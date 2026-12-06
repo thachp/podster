@@ -1,16 +1,18 @@
-// Deliverables (issue 977, docs/spec/DELIVERABLES.md; slice V1 of section 12, accepted under the architect's ruling 81):
-// the contract only, built later by slice V3.
+// Deliverables (issue 977, docs/spec/DELIVERABLES.md; the contract since slice V1 of section 12, accepted under the
+// architect's ruling 81, and built by slice V3).
 //
-// - The fixed list of codes is exactly section 3's, in its order. Slice V3 makes it a `crates/core` constant, and this check
-//   then reads it from there as core-sets.mjs reads core's other closed sets.
+// - The fixed list of codes is exactly section 3's, in its order, and exactly `crates/core`'s `DeliverableType`, read from
+//   its source as core-sets.mjs reads core's other closed sets.
 // - A task read, `createTask` and `updateTask` carry `deliverable_types` (the list, at most 4, each once) and
 //   `deliverable_text`. `createTask`, `updateTask`, `getTask` and `listTasks` keep their capabilities and gain fields only:
 //   no new capability (section 9.2).
 // - The room's switch is a person's, read and written: both settings operations are person_only, no capability by any name
-//   reaches their path, and each says it isn't built and answers `not_found` until it is.
+//   reaches their path, and each says slice V3 built it.
 // - The three new `invalid_argument` rules are named where `Error` lists the rules, and on `createTask`.
 // - A code grants nothing, and the contract says so.
 // deliverables.test.mjs shows each rule finds what it must.
+import { readFileSync } from "node:fs";
+import { enumNames } from "./core-sets.mjs";
 import { operationsOf } from "./paid-tasks.mjs";
 
 export const DELIVERABLES = {
@@ -18,9 +20,9 @@ export const DELIVERABLES = {
   setDeliverableSettings: ["put", "/v1/workspaces/{ws}/deliverables/settings", "V3"],
 };
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = [];
-/** DELIVERABLES.md section 3: the codes, in the list's order. Never changed or reused. */
-export const DELIVERABLE_TYPES = ["pull_request", "mockup", "decision", "document", "task_plan", "code_review", "test_report", "note", "other"];
+const BUILT = Object.keys(DELIVERABLES);
+/** DELIVERABLES.md section 3: the codes, in the list's order, as `crates/core` names them. Never changed or reused. */
+export const DELIVERABLE_TYPES = enumNames(readFileSync(new URL("../../crates/core/src/deliverables.rs", import.meta.url), "utf8").replace(/\/\/[^\n]*/g, ""), "DeliverableType", "name");
 export const RULES = ["deliverable_required", "deliverable_type_unknown", "deliverable_text_required"];
 /** The task schemas that carry the two fields, and the operations whose capabilities stay as they are. */
 const CARRIERS = ["Task", "CreateTask", "UpdateTask"];

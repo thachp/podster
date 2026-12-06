@@ -13,7 +13,10 @@
 //!
 //! It's a read only: nothing in the room authorizes from it. The texts themselves are never in it, an event or a log.
 use super::*;
-use podster_core::task_inputs::{recordable_author, requester_set, written, PromptInput};
+use podster_core::deliverables::Deliverable;
+use podster_core::task_inputs::{
+    recordable_author, requester_set, written_with_deliverable, PromptInput,
+};
 use podster_core::{Decision, EventKind};
 use podster_policy::provenance::{
     author_active, input_external, is_external, requester_external, sees_provenance,
@@ -23,17 +26,37 @@ fn sha256_hex(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-/// The words of a text input as `task` holds them. `None` for criteria the task doesn't have, and for a change request,
-/// whose words are its event's.
-fn current_text(task: &Task, input: PromptInput) -> Option<&str> {
+/// The words a deliverable's hash is taken over (issue 977): its labels and its text together, as one input is. The codes
+/// hold no line break, so the first one ends them, and a text is never empty, so none and one can't read alike.
+fn deliverable_words(deliverable: &Deliverable) -> Option<String> {
+    deliverable.is_specified().then(|| {
+        format!(
+            "{}\n{}",
+            deliverable.stored_types(),
+            deliverable.text.as_deref().unwrap_or("")
+        )
+    })
+}
+
+/// The words of a text input as `task` and its deliverable hold them. `None` for criteria the task doesn't have, a
+/// deliverable that's Not specified, and a change request, whose words are its event's.
+fn current_text(task: &Task, deliverable: &Deliverable, input: PromptInput) -> Option<String> {
     match input {
-        PromptInput::Title => Some(&task.title),
-        PromptInput::Instructions => Some(&task.instructions),
-        PromptInput::AcceptanceCriteria => task.acceptance_criteria.as_deref(),
-        // No task has a deliverable until slice V3 (issue 977), so none is listed or recorded yet.
-        PromptInput::Deliverable => None,
+        PromptInput::Title => Some(task.title.clone()),
+        PromptInput::Instructions => Some(task.instructions.clone()),
+        PromptInput::AcceptanceCriteria => task.acceptance_criteria.clone(),
+        PromptInput::Deliverable => deliverable_words(deliverable),
         PromptInput::ChangeRequest => None,
     }
+}
+
+/// The task before a command, for [`record`].
+pub(super) enum Before<'a> {
+    /// The command created the task.
+    Created,
+    /// The task as it was, with its deliverable when the command read it: only an update does, and only an update may
+    /// write one. Another command leaves the deliverable as it was, so its words aren't needed.
+    Task(&'a Task, Option<&'a Deliverable>),
 }
 
 /// The task's change requests' events, latest first, at most `n`.
@@ -70,19 +93,29 @@ fn add_unknown(sql: &SqlStorage, task: &str, input: PromptInput, now: i64) -> R<
 }
 
 /// Records `actor` as an author of each input `decision` wrote, and the requester's organization when the decision made
-/// someone requester. `before` is the task as it was, or `None` for one this decision created. Runs in the command's
+/// someone requester. `before` is the task as it was, or [`Before::Created`]. `deliverable` is the deliverable the command
+/// stored: a created task's, or an update's when it changed, and `None` when it stored none. Runs in the command's
 /// transaction, after `record_decision`, so a change request names its own event. A write over words whose author isn't
 /// recorded first adds the lasting unknown author, so a recorded edit can't wash out an unrecorded change (G1). An author
 /// the room can't record refuses the command before anything here is written, and the whole command with it.
 pub(super) fn record(
     sql: &SqlStorage,
-    before: Option<&Task>,
+    before: Before<'_>,
     decision: &Decision,
+    deliverable: Option<&Deliverable>,
     actor: &str,
     now: i64,
 ) -> R<()> {
     let task = &decision.task;
-    let inputs = written(before, decision);
+    let none = Deliverable::default();
+    let (before, before_deliverable) = match before {
+        Before::Created => (None, &none),
+        Before::Task(task, held) => (Some(task), held.unwrap_or(&none)),
+    };
+    // A deliverable is written when the command stored one that's specified: one cleared has no words left to author.
+    let wrote_deliverable = deliverable.is_some_and(Deliverable::is_specified);
+    let after_deliverable = deliverable.unwrap_or(before_deliverable);
+    let inputs = written_with_deliverable(before, decision, wrote_deliverable);
     let requester = requester_set(before, decision);
     if inputs.is_empty() && !requester {
         return Ok(());
@@ -117,15 +150,19 @@ pub(super) fn record(
             }
             _ => {
                 // The words before this write, if the task had any, must be the ones recorded.
-                if let Some(prior) = before.and_then(|b| current_text(b, input)) {
-                    let hash = sha256_hex(prior);
+                if let Some(prior) = before.and_then(|b| current_text(b, before_deliverable, input))
+                {
+                    let hash = sha256_hex(&prior);
                     if recorded.as_ref().and_then(|r| r["text_sha256"].as_str())
                         != Some(hash.as_str())
                     {
                         add_unknown(sql, &task.id, input, now)?;
                     }
                 }
-                (current_text(task, input).map(sha256_hex), None)
+                (
+                    current_text(task, after_deliverable, input).map(|w| sha256_hex(&w)),
+                    None,
+                )
             }
         };
         exec(sql, "INSERT INTO task_input_author (task_id, input, author_id, author_org, first_written_at, written_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -190,6 +227,8 @@ pub(super) fn of_task(sql: &SqlStorage, who: &Participant, task: &Task) -> R<Val
     let authors = rows(sql, "SELECT input, author_id, author_org, unknown, written_at FROM task_input_author WHERE task_id = ? ORDER BY first_written_at, author_id, author_org",
         vec![task.id.as_str().into()])?;
     let latest_request = change_requests(sql, &task.id, 1)?.into_iter().next();
+    // Its deliverable, listed while it has one (issue 977). A corrupt row refuses the read, as every task read does.
+    let deliverable = super::deliverables::of_task(sql, &task.id)?;
     let mut inputs = Vec::new();
     for input in PromptInput::ALL {
         let text_row = recorded_text(sql, &task.id, input)?;
@@ -202,11 +241,11 @@ pub(super) fn of_task(sql: &SqlStorage, who: &Participant, task: &Task) -> R<Val
                     .as_ref()
                     .is_some_and(|r| r["event_id"].as_str() == Some(latest.as_str())),
             },
-            _ => match current_text(task, input) {
+            _ => match current_text(task, &deliverable, input) {
                 None => continue,
-                Some(words) => text_row
-                    .as_ref()
-                    .is_some_and(|r| r["text_sha256"].as_str() == Some(sha256_hex(words).as_str())),
+                Some(words) => text_row.as_ref().is_some_and(|r| {
+                    r["text_sha256"].as_str() == Some(sha256_hex(&words).as_str())
+                }),
             },
         };
         let mut listed = Vec::new();

@@ -1955,6 +1955,22 @@ INSERT INTO task_input_text_next (task_id, input, text_sha256, event_id, written
   SELECT task_id, input, text_sha256, event_id, written_at FROM task_input_text;
 DROP TABLE task_input_text;
 ALTER TABLE task_input_text_next RENAME TO task_input_text;
+",
+// Step 112 (issue 846, P10's staging run): the Checkout Session creates a record's current attempt sent, one row a record.
+// `sent` counts the creates sent under the attempt's idempotency key (`checkout_<n>`), each counted in its own transaction
+// before the call, and `refused` those Stripe definitely refused (a 4xx other than 409 or 429, `idempotency_error`
+// included). The attempt moves on, and with it the key, only when every create sent under it was refused, so a key that
+// might have made a session (a 5xx, a timeout, no answer, or a call cut off by a deploy) is always asked again, never
+// replaced: one funding never has two sessions. A record moved on to an attempt with nothing sent under it yet holds
+// nothing at Stripe, so its payer may remove it. Numbers only. A record with no row, as every record made before this
+// step, is treated as having sent nothing under its attempt: before PR 1032 every create was refused (Stripe's endive
+// versions refused `payment_method_types`), and no create's body has changed since. A new table, so the step runs again
+// safely; the room's erasure empties it before `task_payment`. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS task_payment_checkout_call (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  attempt INTEGER NOT NULL CHECK (typeof(attempt) = 'integer' AND attempt >= 1),
+  sent INTEGER NOT NULL CHECK (typeof(sent) = 'integer' AND sent >= 0),
+  refused INTEGER NOT NULL CHECK (typeof(refused) = 'integer' AND refused >= 0 AND refused <= sent)) WITHOUT ROWID;
 "];
 
 /// Step 83's row is also written, after a task is made, by the switch of an unsubmitted code task to no code (issue 974,

@@ -63,7 +63,9 @@ export function referenceProblems(api, classes) {
   const list = operations.get("listTaskReferences")?.op ?? {};
   if (!(list.summary ?? "").includes("least-trusted reader")) problems.push("listTaskReferences: its summary must name the least-trusted reader rule");
   if (!(list.summary ?? "").includes("this room's")) problems.push("listTaskReferences: its summary must say only this room's links resolve");
+  for (const id of ["listTaskReferences", "readTaskReference"]) if (!(operations.get(id)?.op.summary ?? "").includes("listings and reads") || !(operations.get(id)?.op.summary ?? "").includes("`rate_limited`")) problems.push(`${id}: its summary must say listings and reads share one budget, past which it's \`rate_limited\``);
   const read = operations.get("readTaskReference");
+  if (!(read?.op.summary ?? "").includes("never re-escapes or truncates")) problems.push("readTaskReference: its summary must say Runner never re-escapes or truncates an answer");
   for (const code of ["`reference_not_found`", ...READ_CODES]) if (!(read?.op.summary ?? "").includes(code)) problems.push(`readTaskReference: its summary must name ${code}`);
   if (!(read?.op.summary ?? "").includes("the least-trusted projection") || !(read?.op.summary ?? "").includes("never a field any of them would hide")) problems.push("readTaskReference: its summary must say it answers the least-trusted projection, never a field any reader's existing read would hide");
   if (!(read?.op.summary ?? "").includes("only if every one of them may be told those names")) problems.push("readTaskReference: its summary must say a decision names its actors only if every reader may be told them");

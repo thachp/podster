@@ -6,8 +6,8 @@
 //!
 //! 1. `podster_policy::references::authorize_reference_call`: only the task's accepted assignee, an agent, with the task
 //!    `accepted`. People keep the existing reads.
-//! 2. For a read, the room's protective count ([`count_read`]): at most `RATE_READS` reads per agent per room in
-//!    `RATE_WINDOW_MS`, in this Durable Object's memory. It is not authority, so it is kept nowhere durable.
+//! 2. The room's protective count ([`count_read`]): at most `RATE_READS` calls, listings and reads on one budget, per agent
+//!    per room in `RATE_WINDOW_MS`, in this Durable Object's memory. It is not authority, so it is kept nowhere durable.
 //! 3. The scope: `podster_core::references::candidates` from the task's structured links and the Podster links in its current
 //!    prompt inputs (parsed with `APP_URL` as the web origin), resolved through [`RoomLookup`] in this room only; then
 //!    `podster_policy::references::readable` for every reader: the agent, the task's named reviewer, its requester and every
@@ -16,7 +16,8 @@
 //!    projection: a decision names actors only if every reader may be told them, and lists only the linked tasks every
 //!    reader sees. Anything out of scope, unknown or unreadable answers `reference_not_found`, the same way.
 //! 5. Every answer is capped at [`MAX_ANSWER_BYTES`] once escaped as JSON. A file or a thread pages shorter to fit, which
-//!    loses nothing; anything else that wouldn't fit is refused `reference_too_large`, never cut (ruling 86's addendum, L3).
+//!    loses nothing, and a message too large alone is a placeholder; anything else that wouldn't fit, such as a decision, is
+//!    refused `reference_too_large`, never cut (ruling 86's addendum, L3).
 //!
 //! Agent content (titles, bodies, names, labels) is data in the answer only. Nothing here logs: the request log already
 //! carries the route's IDs and status.
@@ -70,6 +71,22 @@ fn count_read(room: &str, agent: &str, now: i64) -> Result<(), i64> {
             Err(podster_core::write_budget::BudgetRefusal::Unknown) => Err(RATE_WINDOW_MS),
         }
     })
+}
+
+/// Counts one call, a listing or a read, against the agent's one budget in this room (the security review of PR 1058),
+/// after the call was authorized, and answers the time it was counted at. Past the budget it's `rate_limited`.
+fn counted(sql: &SqlStorage, who: &Participant) -> R<i64> {
+    let now = now_ms();
+    // Test builds only: `test_clock` and this line don't exist without the `failpoints` feature.
+    #[cfg(feature = "failpoints")]
+    let now = crate::test_clock::references_now(sql)
+        .ok()
+        .flatten()
+        .unwrap_or(now);
+    count_read(&objects::room_id(sql)?, &who.caller.id, now).map_err(|wait_ms| {
+        ApiError::api(429, "rate_limited").retry_after(retry_after_seconds(wait_ms))
+    })?;
+    Ok(now)
 }
 
 fn refused(refusal: ReadRefusal) -> ApiError {
@@ -360,20 +377,21 @@ impl<'a> Run<'a> {
         let Some(task_id) = row["for_task"].as_str() else {
             return Ok(file_in_scope(object_id, &FileOrigin::Input, scope));
         };
-        let Some(found) = rows(
+        // One object may be in several submissions of its task: it's reachable through any of them that's in scope.
+        let in_scope = rows(
             self.sql,
-            "SELECT submission_no FROM submission_file WHERE object_id = ? AND task_id = ? ORDER BY submission_no LIMIT 1",
+            "SELECT submission_no FROM submission_file WHERE object_id = ? AND task_id = ? ORDER BY submission_no",
             vec![object_id.into(), task_id.into()],
         )?
-        .into_iter()
-        .next() else {
-            return Ok(false);
-        };
-        let origin = FileOrigin::Submitted {
-            task_id: task_id.to_string(),
-            submission_no: u32::try_from(int(&found["submission_no"])).unwrap_or(0),
-        };
-        if !file_in_scope(object_id, &origin, scope) {
+        .iter()
+        .any(|found| {
+            let origin = FileOrigin::Submitted {
+                task_id: task_id.to_string(),
+                submission_no: u32::try_from(int(&found["submission_no"])).unwrap_or(0),
+            };
+            file_in_scope(object_id, &origin, scope)
+        });
+        if !in_scope {
             return Ok(false);
         }
         let Some(task) = load_task(self.sql, task_id)? else {
@@ -465,6 +483,7 @@ impl Workspace {
         task_id: &str,
     ) -> R<Value> {
         let run = Run::start(sql, who, task_id)?;
+        counted(sql, who)?;
         let design_on = crate::design_demos::switched_on(&self.env).await;
         let scope = run.scope(self.web_origin().as_deref(), design_on)?;
         let mut entries = Vec::with_capacity(scope.len());
@@ -505,17 +524,7 @@ impl Workspace {
         url: &Url,
     ) -> R<Value> {
         let run = Run::start(sql, who, task_id)?;
-        let now = now_ms();
-        #[cfg(feature = "failpoints")]
-        let now = crate::test_clock::references_now(sql)
-            .ok()
-            .flatten()
-            .unwrap_or(now);
-        if let Err(wait_ms) = count_read(&objects::room_id(sql)?, &who.caller.id, now) {
-            return Err(
-                ApiError::api(429, "rate_limited").retry_after(retry_after_seconds(wait_ms))
-            );
-        }
+        let now = counted(sql, who)?;
         let page = match query_str(url, "page") {
             None => None,
             Some(raw) => Some(Page::parse(&raw).map_err(refused)?),
@@ -820,7 +829,7 @@ fn content(
 
 /// One page of the active task's own thread, oldest first: at most `MESSAGES_PER_PAGE` messages, or fewer so that the
 /// escaped answer fits. A page token must be a message on this thread (ruling 86's addendum, L4), or it's
-/// `invalid_argument`. A single message too large to fit is refused, never cut.
+/// `invalid_argument`. A message too large to fit even alone is a placeholder, `{ id, too_large: true }`.
 fn thread_page(sql: &SqlStorage, run: &Run<'_>, head: Value, after: Option<String>) -> R<Value> {
     let task = run.active.id.as_str();
     // The agent reads its own task's thread as `listMessages` would let it.
@@ -859,7 +868,16 @@ fn thread_page(sql: &SqlStorage, run: &Run<'_>, head: Value, after: Option<Strin
             return Ok(out);
         }
         if messages.len() <= 1 {
-            return Err(too_large());
+            // One message too large to fit even alone stands as a placeholder with its ID, never cut, and `next_page`
+            // goes on past it, so it can't block the thread (the security review of PR 1058).
+            let Some(only) = messages.first() else {
+                return Err(too_large());
+            };
+            if only.get("too_large").is_some() {
+                return Err(too_large());
+            }
+            messages = vec![json!({ "id": only["id"].clone(), "too_large": true })];
+            continue;
         }
         messages.pop();
         shortened = true;

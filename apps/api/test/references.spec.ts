@@ -330,6 +330,31 @@ describe("a file at its linked version (RF-03, RF-09)", () => {
   });
 });
 
+describe("a file in several submissions", () => {
+  it("is reachable through any submission holding it that's in scope, not only the earliest", async () => {
+    const id = await room();
+    const data = encoder.encode("INSERT INTO seed VALUES (2);\n");
+    const predecessor = await running(id, { title: "Resubmitted" });
+    const object = await upload(id, { task: predecessor, data, who: RUNNER });
+    const path = `${tasks(id)}/${predecessor}`;
+    expect((await api(RUNNER, "POST", `${path}/submit`, { version: (await taskRead(id, predecessor)).version, note: "First.", files: [{ id: object }] })).status).toBe(200);
+    expect((await api(OWNER, "POST", `${path}/request-changes`, { submission_no: 1, reason: "Again." })).status).toBe(200);
+    const again = await api(RUNNER, "POST", `${path}/submit`, { version: (await taskRead(id, predecessor)).version, note: "Second.", files: [{ id: object }] });
+    expect(again.status, JSON.stringify(again.body)).toBe(200);
+    expect((await api(OWNER, "POST", `${path}/verify`, { submission_no: 2 })).status).toBe(200);
+    const held = await inRoom(id, (sql) => sql.exec("SELECT submission_no FROM submission_file WHERE object_id = ? ORDER BY submission_no", object).toArray().map((r: any) => r.submission_no));
+    expect(held).toEqual([1, 2]);
+    const t = await running(id, { follow_up_of: predecessor });
+    // Only submission 2, the approved one, is in scope.
+    const scope = await refs(id, t);
+    expect(scope).toContain(`submission:${predecessor}:2`);
+    expect(scope).not.toContain(`submission:${predecessor}:1`);
+    const r = await read(id, t, `file:${object}`);
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.content.text).toBe("INSERT INTO seed VALUES (2);\n");
+  });
+});
+
 describe("answers that would be too large (L3) and page tokens (L4)", () => {
   it("pages a file shorter so its escaped answer fits, and the pages put back exactly the file", async () => {
     const id = await room();
@@ -420,6 +445,30 @@ describe("answers that would be too large (L3) and page tokens (L4)", () => {
   });
 });
 
+describe("a message too large to fit even alone", () => {
+  it("stands as a placeholder with its ID, and the thread goes on past it", async () => {
+    const id = await room();
+    const t = await running(id);
+    expect((await api(OWNER, "POST", `${tasks(id)}/${t}/messages`, { body: "before" })).status).toBe(200);
+    // Every byte escapes to six; put in place directly, as a message the room kept from before any limit on it.
+    const huge = "msg_rf_huge";
+    await inRoom(id, (sql) => sql.exec("INSERT INTO message (id, task_id, sender_id, sender_org, body, created_at) VALUES (?, ?, ?, ?, ?, ?)", huge, t, OWNER.id, OWNER.org, "\u0001".repeat(16 * 1024), Date.now()));
+    expect((await api(OWNER, "POST", `${tasks(id)}/${t}/messages`, { body: "after" })).status).toBe(200);
+    const seen: any[] = [];
+    let page: string | undefined;
+    let pages = 0;
+    do {
+      const r = await read(id, t, "thread", page);
+      expect(r.status, r.text.slice(0, 200)).toBe(200);
+      expect(r.text.length).toBeLessThanOrEqual(60 * 1024);
+      seen.push(...r.body.content.messages);
+      page = r.body.next_page ?? undefined;
+      pages += 1;
+    } while (page && pages < 10);
+    expect(seen.map((m: any) => m.body ?? m)).toEqual(["before", { id: huge, too_large: true }, "after"]);
+  });
+});
+
 describe("a linked message trying to direct the agent (RF-10)", () => {
   it("stays a JSON string inside the answer, and widens nothing", async () => {
     const id = await room();
@@ -447,20 +496,20 @@ describe("a linked message trying to direct the agent (RF-10)", () => {
 });
 
 describe("the server's rate (RF-13)", () => {
-  it("answers 300 reads per agent per room in the window, then rate_limited", async () => {
+  it("answers 300 calls per agent per room in the window, listings and reads on one budget, then rate_limited", async () => {
     const id = await room();
     const t = await running(id);
-    // The count's clock, fixed mid-window, so the reads never meet a window's edge.
+    // The count's clock, fixed mid-window, so the calls never meet a window's edge.
     await inRoom(id, (sql) => { sql.exec("CREATE TABLE test_references_now (at INTEGER)"); sql.exec("INSERT INTO test_references_now (at) VALUES (?)", 1_800_000_000_000 + 5 * 60 * 1000); });
     for (let i = 0; i < 300; i += 1) {
-      const r = await read(id, t, "brief");
-      if (r.status !== 200) throw new Error(`read ${i}: ${r.status} ${r.text}`);
+      const r = i % 2 === 0 ? await read(id, t, "brief") : await list(id, t);
+      if (r.status !== 200) throw new Error(`call ${i}: ${r.status} ${r.text}`);
     }
-    const limited = await read(id, t, "brief");
-    expect([limited.status, limited.code]).toEqual([429, "rate_limited"]);
-    expect(limited.headers.get("retry-after")).toBe("300");
-    // Listing isn't a read, and another room's count is its own.
-    expect((await list(id, t)).status).toBe(200);
+    for (const limited of [await read(id, t, "brief"), await list(id, t)]) {
+      expect([limited.status, limited.code]).toEqual([429, "rate_limited"]);
+      expect(limited.headers.get("retry-after")).toBe("300");
+    }
+    // Another room's count is its own.
     const elsewhere = await room("Second");
     expect((await read(elsewhere, await running(elsewhere), "brief")).status).toBe(200);
   });

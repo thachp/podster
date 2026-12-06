@@ -12,6 +12,7 @@ import { calls, passthroughRefuses } from "./gateway-wiring.mjs";
 import { payoutLinkLogProblems, previewAccessLogProblems } from "./no-log.mjs";
 import { paidTaskProblems } from "./paid-tasks.mjs";
 import { testingProblems } from "./testing.mjs";
+import { deliverableProblems } from "./deliverables.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
@@ -576,6 +577,9 @@ problems.push(...paidTaskProblems(api, parse(readFileSync(new URL("capabilities.
 // Testing (issue 976, TESTING.md; slice T1, ruling 71): testing.mjs says what it holds, and testing.test.mjs shows each rule
 // finds what it must.
 problems.push(...testingProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
+// Deliverables (issue 977, DELIVERABLES.md; slice V1, ruling 81): deliverables.mjs says what it holds, and
+// deliverables.test.mjs shows each rule finds what it must.
+problems.push(...deliverableProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
 
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));

@@ -23,6 +23,7 @@ import { APPROVE_AND_MERGE, APPROVE_AND_SEND, APPROVE_SELF_REVIEWED_MERGE_WARNIN
 import { asConflict, textNameOf, type Names, type Task } from "./task-model";
 import type { PullRequestChange } from "./task-change";
 import type { LoadedTask } from "./task-sheet";
+import { AskedToHandIn } from "./deliverable-field";
 
 /** Where a review's refusal shows: beside the Review button, and inside the popover while it's open. */
 const REVIEW_FAILURE_SLOT = "review";
@@ -274,6 +275,8 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
                 <p className="text-sm text-muted-foreground">None given.</p>
               )}
             </section>
+            {/* Issue 977, the demo's `dlvReview`: what the task asked to be handed in, beside the submission. */}
+            <AskedToHandIn task={data.task} author={author} external={external} />
             {blocker ? (
               <Notice tone="warning" id="approve-blocked" className="text-sm">
                 {blocker}

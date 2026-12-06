@@ -5,7 +5,7 @@ import { routerCalls, setUrl } from "@/test/next-navigation";
 import { boundaryProblems, clientComponents } from "@/test/client-boundary";
 
 const OFF = { ok: false, status: 404, code: "not_found" };
-const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: null as unknown, release: null as unknown, visibility: null as unknown, ideas: null as unknown, testing: null as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: null as unknown, release: null as unknown, visibility: null as unknown, ideas: null as unknown, testing: null as unknown, deliverables: null as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -16,6 +16,7 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/v1/workspaces/ws_1/visibility") return state.visibility;
     if (path === "/api/v1/workspaces/ws_1/ideas/settings" && state.ideas) return state.ideas;
     if (path === "/api/v1/workspaces/ws_1/testing/settings" && state.testing) return state.testing;
+    if (path === "/api/v1/workspaces/ws_1/deliverables/settings" && state.deliverables) return state.deliverables;
     if (path === "/api/orgs/org_a/members") return { ok: true, data: { members: [{ person_id: "per_admin", name: "Ada" }] } };
     return { ok: false, status: 404, code: "not_found" };
   },
@@ -43,6 +44,7 @@ beforeEach(() => {
   state.visibility = { ok: true, data: fullVisibility() };
   state.ideas = null;
   state.testing = null;
+  state.deliverables = null;
 });
 
 const preview = { archived: false, context: null, goal: "Ship it", name: "Launch room", openings: [], participant_count: 1, person_review: true, topic: null, workflow: "general" };
@@ -77,7 +79,7 @@ describe("Settings' sections", () => {
 describe("General, for the owner", () => {
   it("shows the workroom at a glance from the reads it already had", async () => {
     await show();
-    expect(state.asked.toSorted()).toEqual(["/api/orgs/org_a/members", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"]);
+    expect(state.asked.toSorted()).toEqual(["/api/orgs/org_a/members", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/deliverables/settings", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"]);
     expect(row("Who can see it")).toHaveTextContent("Private");
     expect(row("Code")).toHaveTextContent("podsterdev/launch-room");
     expect(row("Goes live at")).toHaveTextContent("launch-room.podster.site");
@@ -632,5 +634,35 @@ describe("General's Testing row (issue 976)", () => {
     state.testing = null;
     await show();
     expect(screen.queryByRole("region", { name: "Testing" })).toBeNull();
+  });
+});
+
+describe("General's Require a deliverable row (issue 977)", () => {
+  const deliverables = (enabled: boolean, change = true) => ({ ok: true, data: { enabled, can: { change }, ...(change ? { policy_version: 3 } : {}) } });
+
+  it("gives the owner the switch, off in this existing room, between Testing and Ship", async () => {
+    state.testing = { ok: true, data: { enabled: false, can: { change: true }, policy_version: 3 } };
+    state.deliverables = deliverables(false);
+    await show();
+    const dlv = row("Require a deliverable on new tasks");
+    expect(within(dlv).getByRole("switch", { name: "Require a deliverable on new tasks" })).toHaveAttribute("aria-checked", "false");
+    expect(dlv).toHaveTextContent("new workrooms start with it on");
+    expect(dlv).toHaveTextContent("The owner and human admins can change this.");
+    const labels = [...document.querySelectorAll('[data-slot="compact-row"] h2')].map((heading) => heading.textContent);
+    expect(labels.indexOf("Require a deliverable on new tasks")).toBe(labels.indexOf("Testing") + 1);
+    expect(labels.indexOf("Ship")).toBe(labels.indexOf("Require a deliverable on new tasks") + 1);
+  });
+
+  it("says what on means, and a member neither reads it nor sees the row", async () => {
+    state.deliverables = deliverables(true);
+    const { unmount } = await show();
+    expect(row("Require a deliverable on new tasks")).toHaveTextContent("Older tasks keep working and read Not specified.");
+    unmount();
+    state.me = "per_member";
+    state.room = { ...(state.room as object), owner: "per_owner", policy_version: null, members: [{ principal_id: "per_member", kind: "person", org_id: "org_a", role: "member" }] };
+    state.asked.length = 0;
+    await show();
+    expect(screen.queryByRole("region", { name: "Require a deliverable on new tasks" })).toBeNull();
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/deliverables/settings");
   });
 });

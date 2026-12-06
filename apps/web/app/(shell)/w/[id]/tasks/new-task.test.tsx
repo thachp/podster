@@ -195,3 +195,108 @@ describe("a no-code task (the owner's ruling of 2026-12-03)", () => {
     }
   });
 });
+
+describe("the new task's Deliverable step (issue 977)", () => {
+  const ready = { id: "rl_1", provider: "github", provider_repo_id: 1, full_name: "acme/app", visibility: "private", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 };
+  let refuse: Record<string, unknown> | null;
+  const stub = (opts: { required?: boolean; linked?: boolean } = {}) => {
+    forgetRoomRepositories();
+    refuse = null;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        sent.push(JSON.parse(init.body as string));
+        if (refuse) return new Response(JSON.stringify({ error: { code: "invalid_argument", message: "invalid_argument", details: refuse } }), { status: 400 });
+        return new Response(JSON.stringify(created), { status: 200 });
+      }
+      if (String(url).endsWith("/deliverables/settings")) return new Response(JSON.stringify({ enabled: opts.required === true, can: { change: false } }), { status: 200 });
+      if (String(url).endsWith("/repository")) return new Response(JSON.stringify({ request: null, repository: opts.linked ? ready : null }), { status: 200 });
+      return new Response("{}", { status: 404 });
+    });
+  };
+  const fill = async (user: Awaited<ReturnType<typeof open>>) => {
+    await user.type(screen.getByLabelText("Title"), "Pick a queue");
+    await user.type(screen.getByRole("textbox", { name: "Instructions" }), "Compare them");
+  };
+  const chip = (name: string) => within(screen.getByRole("group", { name: "What to hand in" })).getByRole("button", { name });
+
+  it("sits above the acceptance criteria, optional, and a task without one sends no deliverable fields", async () => {
+    stub();
+    const user = await open();
+    const step = screen.getByRole("group", { name: /^Deliverable/ });
+    expect(step).toHaveTextContent("what to hand in, optional");
+    expect(step.compareDocumentPosition(screen.getByRole("group", { name: "Acceptance criteria (optional)" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Instructions" }).compareDocumentPosition(step) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(screen.getByRole("group", { name: "What to hand in" })).getAllByRole("button")).toHaveLength(9);
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).not.toHaveProperty("deliverable_types");
+    expect(sent[0]).not.toHaveProperty("deliverable_text");
+  });
+
+  it("starts from a role's suggestion, keeps the person's edits when another role is picked, and sends the saved value", async () => {
+    stub();
+    const user = await open();
+    await user.selectOptions(screen.getByLabelText("Start from a role"), "architect");
+    expect(chip("Proposed decision")).toHaveAttribute("aria-pressed", "true");
+    expect(chip("Document")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText(/Suggested for Architect\. Change anything; nothing is saved until you create the task\./)).toBeInTheDocument();
+    await user.click(chip("Document"));
+    await user.selectOptions(screen.getByLabelText("Start from a role"), "qa");
+    expect(chip("Test report")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText(/picking a role doesn't replace what's here/)).toBeInTheDocument();
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ deliverable_types: ["decision"], deliverable_text: expect.stringContaining("Decisions page") });
+  });
+
+  it("takes at most four types", async () => {
+    stub();
+    const user = await open();
+    for (const name of ["Pull request", "Mockup", "Proposed decision", "Document"]) await user.click(chip(name));
+    expect(chip("Written answer")).toBeDisabled();
+    expect(screen.getByText("Up to 4 types.")).toBeInTheDocument();
+  });
+
+  it("refuses, before sending, Other with no words, words with no type, and none while the room requires one", async () => {
+    stub({ required: true });
+    const user = await open();
+    await waitFor(() => expect(screen.getByRole("group", { name: /^Deliverable/ })).toHaveTextContent("required in this workroom"));
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This workroom needs a deliverable on new tasks. Pick at least one type.");
+    await user.click(chip("Other"));
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Say what to hand in when you pick Other.");
+    await user.click(chip("Other"));
+    await user.type(screen.getByRole("textbox", { name: "What to hand in, and where" }), "A write-up");
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Pick at least one type for this text, or clear the text.");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("says the server's deliverable rule when it refuses", async () => {
+    stub();
+    const user = await open();
+    await fill(user);
+    await user.click(chip("Written answer"));
+    refuse = { field: "deliverable_types", rule: "deliverable_required" };
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect((await screen.findAllByRole("alert")).map((a) => a.textContent).join(" ")).toContain("This workroom needs a deliverable, so pick at least one type.");
+  });
+
+  it("hints at a mismatch with No code in a linked room, and never switches anything", async () => {
+    stub({ linked: true });
+    const user = await open();
+    const box = await screen.findByRole("checkbox", { name: /No code/ });
+    await user.selectOptions(screen.getByLabelText("Start from a role"), "architect");
+    expect(screen.getByRole("note")).toHaveTextContent("This task is code: handing it in needs a commit and a pull request. The deliverable asks for none. Tick No code if it's notes or design only.");
+    expect(box).not.toBeChecked();
+    await user.click(box);
+    expect(screen.queryByRole("note")).toBeNull();
+    await user.click(chip("Pull request"));
+    expect(screen.getByRole("note")).toHaveTextContent("This task is no code: it's handed in without a commit or pull request. The deliverable asks for a pull request.");
+  });
+});

@@ -92,6 +92,26 @@ describe("the review popover", () => {
     expect(screen.queryByRole("button", { name: /merge/i })).toBeNull();
   });
 
+  it("shows what the task asked to be handed in beside the submission, or Not specified (issue 977)", async () => {
+    const user = userEvent.setup();
+    answer = () => json(200, detail({ deliverable_types: ["test_report", "pull_request"], deliverable_text: "A report on the preview" }));
+    await open();
+    await user.click(reviewButton());
+    const asked = within(await screen.findByRole("dialog", { name: "Finish your review" })).getByRole("region", { name: "Deliverable" });
+    expect(within(asked).getByRole("heading", { name: "Asked to hand in" })).toBeInTheDocument();
+    expect(asked).toHaveTextContent("Pull requestTest report");
+    expect(asked).toHaveTextContent("A report on the preview");
+    expect(asked).toHaveTextContent("Podster doesn't check the submission against the deliverable; you do.");
+  });
+
+  it("says Not specified in review for a task made before deliverables (issue 977)", async () => {
+    const user = userEvent.setup();
+    await open();
+    await user.click(reviewButton());
+    const asked = within(await screen.findByRole("dialog", { name: "Finish your review" })).getByRole("region", { name: "Deliverable" });
+    expect(asked).toHaveTextContent("Not specified. Judge it against the acceptance criteria.");
+  });
+
   it("shows nobody else a Review button", async () => {
     await open({ me: "per_other" });
     expect(screen.queryByRole("button", { name: /^Review submission/ })).toBeNull();

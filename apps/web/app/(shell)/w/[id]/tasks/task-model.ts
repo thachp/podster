@@ -36,6 +36,12 @@ export type Task = {
    * submitted without a commit and never merged or released. Fixed at creation. Absent from a read made before it existed.
    */
   no_code?: boolean;
+  /**
+   * What the task's contributor is asked to hand in (issue 977): 1 to 4 codes in the fixed list's order, `[]` for Not
+   * specified, and the requester's words or null. Labels only: they grant nothing. Absent from a read made before them.
+   */
+  deliverable_types?: string[];
+  deliverable_text?: string | null;
   /** Only while the room's cycles are on (CYCLES.md section 5): the task's cycle, or null for No cycle. Absent while off. */
   cycle_id?: string | null;
   /** Whether the server would let this viewer change the task's cycle. Absent while cycles are off. */

@@ -27,6 +27,7 @@ import { TaskTesting, TestersRow } from "./task-testing";
 import { mayManageAssets } from "@/components/files/model";
 import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
 import { NoCodeRow } from "./task-no-code";
+import { DeliverableRows, DeliverableSection, DeliverableView } from "./deliverable-field";
 import { SubmissionWorkLog } from "./task-work-log";
 import { briefAuthor, flagText, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
@@ -260,6 +261,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         </dd>
         {/* Code or no code, and the one-way switch (issue 974). Fresh for each version, like the people rows. */}
         <NoCodeRow key={`no-code:${version}`} api={actionsApi} me={me} names={names} role={role} live={!archived && !showEdit && showInline === null} onNotice={setNotice} />
+        {/* Issue 977: the mismatch hint beside Work, then the Deliverable row, as the demo's task page has them. */}
+        <DeliverableRows workspace={data.workspace} task={held.current.task} />
         {/* Fresh for each version, like the actions, so a choice can't go out against an older read. */}
         <PeopleRows key={version} api={actionsApi} me={me} names={names} role={role} live={!archived && !showEdit} onNotice={setNotice} />
         <PaymentRow payment={payment} />
@@ -346,6 +349,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         editInstructions={mayInline ? pencil("instructions", "Edit instructions") : undefined}
         onEditInstructions={mayInline ? () => startInline("instructions") : undefined}
         instructionsEditor={showInline === "instructions" ? inlineEditor("instructions") : undefined}
+        deliverable={<DeliverableSection key={`deliverable:${version}`} api={actionsApi} may={can.edit && !archived && !showEdit && showInline === null} author={briefBy} external={brief.external} onNotice={setNotice} />}
         editing={
           showEdit ? (
             <div className="space-y-3">
@@ -423,7 +427,8 @@ export function Details({ data, me, names, orgNames, overseen = false, assets, m
  * `onEditInstructions` edits the instructions in place, by a click on them or the `editInstructions` button, and
  * `instructionsEditor` takes their place while it's open. Without them, a click on the text opens the Edit task form.
  */
-export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, editInstructions, onEditInstructions, instructionsEditor }: SectionProps & { onEdit?: () => void; editRef?: RefObject<HTMLButtonElement | null>; editing?: ReactNode; editInstructions?: ReactNode; onEditInstructions?: () => void; instructionsEditor?: ReactNode }) {
+/** `deliverable` is the Deliverable section with its edit in place; without it, the section is read-only. */
+export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, editInstructions, onEditInstructions, instructionsEditor, deliverable }: SectionProps & { onEdit?: () => void; editRef?: RefObject<HTMLButtonElement | null>; editing?: ReactNode; editInstructions?: ReactNode; onEditInstructions?: () => void; instructionsEditor?: ReactNode; deliverable?: ReactNode }) {
   const onText = onEditInstructions ?? onEdit;
   const { task } = data;
   const brief = briefAuthor(data);
@@ -459,6 +464,13 @@ export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, edi
           </div>
         )}
       </section>
+      {/* Issue 977: between the instructions and the acceptance criteria, as the demo's task page has it. */}
+      {deliverable ?? (
+        <section className="space-y-2">
+          <h3 className="font-medium">Deliverable</h3>
+          <DeliverableView task={task} author={briefBy} external={brief.external} />
+        </section>
+      )}
       <section className="space-y-2">
         <h3 className="font-medium">Acceptance criteria</h3>
         {/* Written by the requester. Any checked box in it is the author's own, and AgentContent says Podster hasn't verified it. */}

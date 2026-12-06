@@ -221,6 +221,13 @@ The exact wording is the demo's; the specs still rule authority and data.
 - **The frame and the note.** Runner's fixed sentence per code follows the repository lines in a plain run's frame, an explicit specialist's, an Auto lead's and each delegation's (`delegateFacts` keeps the codes), for both the Claude and the OpenAI adapter, which take the frame as is. The submission's note says "Deliverable asked:" with Runner's labels. The ask screen names the labels too. The text never reaches the frame, the note, the record or a log.
 - **Not in V5:** the Runner pre-release itself (the version bump and publish are separate).
 
+**Built in V6** (the web, following the V0 demo screens):
+
+- **New task:** a Deliverable step between the instructions and the acceptance criteria: Start from a role, the nine type chips (four at most) and the words; the No code tick moved into it, with the mismatch hint below in a room with a linked repository. Start from a role is preselected, as the demo does, from the chosen agent's first specialist it offers and the room allows that has a suggestion (the specialists read), and is empty with nobody chosen or once the person has changed the deliverable; role suggestions are a web-local copy of the demo's table until they move into `roles.yaml` (a follow-up). Not specified sends neither field.
+- **Task body:** the Deliverable section between the instructions and the acceptance criteria, edited in place while the task is Planned (open) by whoever may edit it, locked once work starts (said at every stage past Planned but Done, and in an archived room), and Not specified with Add a deliverable on an older open task. A save sends the whole list and the words at the version read, under one key per intent. The text goes through the inert agent-content path, so its links are never followed.
+- **Side panel and review:** a Deliverable row after Work, with the mismatch hint between them on a live task in a linked room; review's "Asked to hand in" beside the criteria, with what was handed in and "Podster doesn't check it against the deliverable; you do."
+- **Settings:** "Require a deliverable on new tasks" between Testing and Ship, read and shown only for the owner and admins.
+
 **Tests**, besides each slice's unit tests (`crates/core` validation and the material change; `crates/policy` unchanged and tested so; the API specs, registered with `fakeIds`; the gateway's MCP spec; Runner's prompt and policy tests; the web's unit tests; `check.mjs`). None run.
 
 | ID | Scenario | Required result |

@@ -12,7 +12,8 @@ import { CompactRow } from "./compact-row";
 import { FeatureToasts } from "./feature-toasts";
 import { availability, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
-import { agentIdeasText, decisionsText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText, testingText } from "./planning-text";
+import { agentIdeasText, decisionsText, deliverablesText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText, testingText } from "./planning-text";
+import type { DeliverableSettings } from "../tasks/deliverable-model";
 import type { TestingSettings } from "../testing/model";
 import { IdeasLimit } from "./ideas-limit";
 import type { IdeaSettings } from "../ideas/model";
@@ -43,7 +44,7 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
   const archived = isArchived(room);
   // `policy_version` comes only to the owner and admins.
   const manages = canManageWorkroom(room) && room.policy_version !== null;
-  const [identity, visibility, repositoryResult, releaseResult, ideasResult, testingResult] = await Promise.all([
+  const [identity, visibility, repositoryResult, releaseResult, ideasResult, testingResult, deliverablesResult] = await Promise.all([
     getIdentity(),
     settled(gatewayQuery<RoomVisibility | RoomVisibilityValue>(`/api/v1/workspaces/${id}/visibility`)),
     settled(gatewayQuery<RoomRepository>(`/api/v1/workspaces/${id}/repository`)),
@@ -52,7 +53,12 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
     settled(gatewayQuery<IdeaSettings>(`/api/v1/workspaces/${id}/ideas/settings`)),
     // Testing (issue 976): its switch, for any person in the room; the owner's and admins' read carries the policy version.
     settled(gatewayQuery<TestingSettings>(`/api/v1/workspaces/${id}/testing/settings`)),
+    // Deliverables (issue 977): the "Require a deliverable on new tasks" switch, read only for the owner and admins, who
+    // may change it; members don't see the row, as in the demo.
+    manages ? settled(gatewayQuery<DeliverableSettings>(`/api/v1/workspaces/${id}/deliverables/settings`)) : null,
   ]);
+  const deliverables = deliverablesResult?.ok ? deliverablesResult.data : null;
+  const deliverablesOutage = deliverablesResult !== null && !deliverablesResult.ok && (deliverablesResult.status === 0 || deliverablesResult.status === 429 || deliverablesResult.status >= 500);
   const testing = testingResult.ok ? testingResult.data : null;
   const testingOutage = !testingResult.ok && (testingResult.status === 0 || testingResult.status === 429 || testingResult.status >= 500);
   const ideas = ideasResult.ok ? ideasResult.data : null;
@@ -200,6 +206,13 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
           {testing || testingOutage ? (
             <CompactRow label="Testing" description={testingText(testing?.enabled === true)}>
               {testing ? <PlanningSwitch setting="testing" roomId={id} on={testing.enabled} policyVersion={testing.policy_version ?? null} manages={testing.can.change && testing.policy_version !== undefined} archived={archived} /> : <ReadFailure />}
+            </CompactRow>
+          ) : null}
+          {/* Require a deliverable on new tasks (issue 977, the demo's `dlvSettingRow()`): the owner's and human admins' only, as
+              the server's `can.change` says; members don't see it, as in the demo. It never touches an existing task. */}
+          {(deliverables && (deliverables.can.change || manages)) || (deliverablesOutage && manages) ? (
+            <CompactRow label="Require a deliverable on new tasks" description={deliverablesText(deliverables?.enabled === true)}>
+              {deliverables ? <PlanningSwitch setting="deliverables" roomId={id} on={deliverables.enabled} policyVersion={deliverables.policy_version ?? null} manages={deliverables.can.change && deliverables.policy_version !== undefined} archived={archived} /> : <ReadFailure />}
             </CompactRow>
           ) : null}
           {/* Ship (issue 891, the demo's `shipRow()`): on by default, turned by the owner or a human admin, and off and locked in a

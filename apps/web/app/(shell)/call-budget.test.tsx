@@ -271,9 +271,9 @@ describe("gateway calls per page render", () => {
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/repository"].toSorted());
   });
 
-  it("Settings' General, for the owner: the visibility, repository, release, Ideas (issue 919) and Testing (issue 976) reads it shows, and nothing else", async () => {
+  it("Settings' General, for the owner: the visibility, repository, release, Ideas (issue 919) Testing (issue 976) and Deliverables (issue 977) reads it shows, and nothing else", async () => {
     await inRoom(() => settingsAt());
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/deliverables/settings", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
   it("Settings' General, for a member: no release configuration, which answers only the owner and admins", async () => {

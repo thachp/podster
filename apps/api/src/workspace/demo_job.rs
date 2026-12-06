@@ -241,15 +241,14 @@ fn fail(sql: &SqlStorage, job: &Job, problem: DemoProblem, now: i64) -> R<()> {
     .and_then(|row| text(&row["task_id"]));
     // An upload under way may have written its script and its entry already: whatever it wrote is owed its cleanup
     // by the retire job, which takes down a failed revision's host and script (the security review of PR 1041, MEDIUM).
-    // It may have when its entry was written (its build is recorded then), or when it fails for want of tries or under
-    // a suspension, which can come after its upload. What the repository holds fails it before anything is written.
-    let was_uploading = rows(
+    // Queued for any failure once the upload has started, whatever the reason: a retire that finds nothing to delete
+    // costs two calls, and none is left to wonder whether a script was written without its entry.
+    let was_uploading = !rows(
         sql,
-        "SELECT build_id FROM demo_revision WHERE id = ? AND state = 'uploading'",
+        "SELECT 1 AS up FROM demo_revision WHERE id = ? AND state = 'uploading'",
         vec![job.revision.as_str().into()],
     )?
-    .first()
-    .is_some_and(|row| !row["build_id"].is_null() || problem == DemoProblem::Unavailable);
+    .is_empty();
     exec(
         sql,
         "UPDATE demo_revision SET state = 'failed', failure_code = ? WHERE id = ? AND state IN ('requested', 'uploading')",

@@ -215,6 +215,11 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
       expect([failed.state, failed.failure_code], code).toEqual(["failed", code]);
       expect((await uploadOf(`${failed.label}.${id}`)).calls, code).toEqual([]);
       expect((await events(r, "demo.revision_failed")).at(-1)).toEqual({ subject_id: id, reason: code });
+      // A failure once the upload started is owed its retire, whatever the reason (the re-review of PR 1041): it finds
+      // nothing to take down here, and is done.
+      expect(await jobs(r), code).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+      await alarmPass(stub(r.room));
+      expect(await jobs(r), code).toEqual([]);
     }
   }));
 
@@ -225,6 +230,8 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     const id = (await api(r.owner, "POST", path(r, "/demo/revisions"), { default_branch_commit: COMMIT })).body.revision_id;
     await alarmPass(stub(r.room));
     expect((await rev(r, id)).failure_code).toBe("demo_not_on_default_branch");
+    // Its retire, owed once its upload had started, runs first.
+    await alarmPass(stub(r.room));
     await seed(MOCKUP_FILES, { status: "behind", ahead_by: 0, files: [] });
     const ok = (await api(r.owner, "POST", path(r, "/demo/revisions"), { default_branch_commit: COMMIT })).body.revision_id;
     await alarmPass(stub(r.room));

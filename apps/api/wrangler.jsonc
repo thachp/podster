@@ -107,6 +107,15 @@
         // registrable domain with APP_URL's or GATEWAY_URL's host. No environment sets it, and a test fails if one does.
         "PREVIEWS": "true",
         "CONTENT_PREVIEW_NAMESPACE": "podster-previews",
+        // DESIGN_DEMOS switches Design and the Demo site on (issue 979, docs/spec/DESIGN-DEMO.md), and the Demo namespace
+        // variable names the Demo dispatch namespace, a third one holding Demos only (Q1), a plain setting since a name
+        // grants nothing. Both set for staging alone once slices G4 to G5 and the operator's Demo lever merged and the owner
+        // deployed the content Worker with the Demo namespace's binding on 2026-12-07. Each room still starts with Design
+        // off. Exactly "true" is on; anything else, or unset, is off and every Demo route answers `not_found`. The namespace
+        // must be neither production's nor the previews', or no Demo job runs. Production needs its own yes, and a test
+        // fails if the top level or any other environment sets either, or staging sets anything else.
+        "DESIGN_DEMOS": "true",
+        "CONTENT_DEMO_NAMESPACE": "podster-demos",
         // APP_ENV switches an app's plain environment variables on (decision 277, docs/spec/APP-ENV.md, section 8): the
         // room routes getAppEnv, setAppEnvVar and removeAppEnvVar, which also need RELEASES. Set for staging alone after
         // the owner's "Yes, switch on" of 2026-11-29. Exactly "true" is on; anything else, or unset, is off. Secrets also

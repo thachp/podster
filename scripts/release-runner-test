@@ -122,7 +122,7 @@ fetch_main() {
     out=$(git fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main 2>&1) || code=$?
     if [ "$code" -eq 0 ]; then return 0; fi
     # git's own words aren't printed: they can carry the remote's URL, credentials and all.
-    if ! printf '%s' "$out" | grep -q -i -E 'cannot lock ref|unable to create .*\.lock|\.lock.: file exists|unable to update local ref|but expected'; then
+    if ! grep -q -i -E 'cannot lock ref|unable to create .*\.lock|\.lock.: file exists|unable to update local ref|but expected' <<< "$out"; then
       echo "        git fetch failed with exit $code, not on a ref lock"
       return 1
     fi
@@ -188,7 +188,7 @@ if [ "$stage" = bump ] && [ -z "$version" ]; then
   echo "        no version given, so $version"
 fi
 n=$(number "$version")
-if printf '%s\n' "$published" | grep -q -x -F "$version"; then refuse "$PACKAGE@$version is already on npm"; fi
+if grep -q -x -F "$version" <<< "$published"; then refuse "$PACKAGE@$version is already on npm"; fi
 ok "$PACKAGE@$version isn't on npm"
 if ! above "$n" "$highest"; then refuse "$version isn't above 0.0.1-test.$highest, the highest on npm"; fi
 ok "$version is above the highest on npm"
@@ -349,7 +349,7 @@ for try in $(seq 1 80); do
   sleep 15
 done
 [ -n "$pending" ] || unknown "run $run didn't ask for $ENVIRONMENT within 20 minutes. Nothing was approved"
-can=$(printf '%s\n' "$pending" | awk -F '\t' -v id="$env_id" '$1 == id { print $3; exit }')
+can=$(printf '%s\n' "$pending" | awk -F '\t' -v id="$env_id" '$1 == id && !found { print $3; found = 1 }')
 [ "$can" = true ] || failed "run $run waits for $ENVIRONMENT ($env_id), and this account can't approve it. Approve or cancel it in GitHub"
 gh api -X POST "repos/{owner}/{repo}/actions/runs/$run/pending_deployments" \
   -F "environment_ids[]=$env_id" -f state=approved -f comment="release-runner-test: $version at $main" > /dev/null \

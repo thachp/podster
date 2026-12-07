@@ -82,7 +82,7 @@ check() {
 
 status=0
 out="$(check)" || status=$?
-name="$(printf '%s\n' "$out" | head -n 1)"
+name="$(sed -n 1p <<< "$out")"
 if [ "$status" -eq 3 ]; then
   echo "ci-workerd-installed: workerd isn't installed in $dir; this check is only for packages that use it" >&2
   exit 1

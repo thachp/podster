@@ -333,7 +333,7 @@ PRODUCTION_NAMESPACE=$(jq -r .dispatch_namespace "$DEMO_CONFIG_FILE")
 PREVIEWS_NAMESPACE=$(jq -r '.preview_namespace // ""' "$DEMO_CONFIG_FILE")
 # The previews' name as the API reads it, from staging's own configuration, in case the deploy file lacks it.
 if [[ -z "$PREVIEWS_NAMESPACE" ]]; then
-  PREVIEWS_NAMESPACE=$(sed -n 's/.*"CONTENT_PREVIEW_NAMESPACE": *"\([a-z0-9-]*\)".*/\1/p' "$DEMO_REPO/apps/api/wrangler.jsonc" | head -n 1)
+  PREVIEWS_NAMESPACE=$(sed -n 's/.*"CONTENT_PREVIEW_NAMESPACE": *"\([a-z0-9-]*\)".*/\1/p' "$DEMO_REPO/apps/api/wrangler.jsonc" | sed -n 1p)
 fi
 say "The content deploy's configuration is in place, on an account other than staging's."
 pause "Press Enter to continue"

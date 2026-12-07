@@ -324,7 +324,7 @@ while :; do
     warn "That isn't shaped like a Cloudflare API token. Copy it again."
     continue
   fi
-  if cf_get "user/tokens/verify" "$OPSTER_DNS_TOKEN" | grep -q '"status":"active"'; then
+  if grep -q '"status":"active"' <<< "$(cf_get "user/tokens/verify" "$OPSTER_DNS_TOKEN")"; then
     say "Cloudflare reads the token active."
     break
   fi
@@ -356,9 +356,9 @@ while :; do
   warn "The token couldn't list records in that zone (Cloudflare: ${codes:-no answer}): the zone ID is another zone's, or the token isn't DNS Edit on $OPSTER_DOMAIN."
   # Diagnosis, IDs and codes only. Each grep may find nothing, so none of them may stop the script.
   verify=$(cf_get "user/tokens/verify" "$OPSTER_DNS_TOKEN")
-  v_status=$(grep -o '"status":"[a-z]*"' <<<"$verify" | head -n1 || true)
-  v_nbf=$(grep -o '"not_before":"[^"]*"' <<<"$verify" | head -n1 || true)
-  v_exp=$(grep -o '"expires_on":"[^"]*"' <<<"$verify" | head -n1 || true)
+  v_status=$(grep -o '"status":"[a-z]*"' <<<"$verify" | sed -n 1p || true)
+  v_nbf=$(grep -o '"not_before":"[^"]*"' <<<"$verify" | sed -n 1p || true)
+  v_exp=$(grep -o '"expires_on":"[^"]*"' <<<"$verify" | sed -n 1p || true)
   note "Token: ${v_status:-no status} ${v_nbf:-no start date} ${v_exp:-no end date}; time now (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   seen=$(cf_get "zones?name=$OPSTER_DOMAIN" "$OPSTER_DNS_TOKEN")
   z_codes=$(grep -o '"code":[0-9]*' <<<"$seen" | tr '\n' ' ' || true)
@@ -394,7 +394,7 @@ else
 fi
 say "The environment's secrets, by name:"
 for name in OPSTER_DNS_TOKEN OPSTER_ZONE_ID PODSTER_E2E_SIGNUP_SECRET; do
-  if gh secret list --env "$OPSTER_ENV" --repo "$OPSTER_REPO" --json name --jq '.[].name' 2>/dev/null | grep -qx "$name"; then
+  if grep -qx "$name" <<< "$(gh secret list --env "$OPSTER_ENV" --repo "$OPSTER_REPO" --json name --jq '.[].name' 2>/dev/null)"; then
     note "  ✓ $name"
   else
     note "  ✗ $name is missing"

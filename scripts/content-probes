@@ -95,7 +95,7 @@ fetch() {
   [[ "$got" =~ ^[0-9]{3}$ ]] || got=000
   printf '%s' "$got"
 }
-header() { grep -i -E "^$1:" "$work/h" | head -n 1 | sed -E "s/^[^:]*:[[:space:]]*//" | tr -d '\r'; }
+header() { grep -i -E "^$1:" "$work/h" | sed -n 1p | sed -E "s/^[^:]*:[[:space:]]*//" | tr -d '\r'; }
 fixed_headers() { # fixed_headers WHAT: the headers the Worker sets on every own answer
   local missing=()
   [ "$(header x-content-type-options)" = nosniff ] || missing+=(x-content-type-options)

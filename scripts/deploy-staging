@@ -295,10 +295,10 @@ pending() {
   names=$(printf '%s\n' "$out" | grep -o -E '[0-9A-Za-z_][0-9A-Za-z_.-]*\.sql' | sort -u || true)
   if [ -z "$names" ]; then
     # Only wrangler's own words count as "none": output this doesn't recognise isn't taken for an empty list.
-    if ! printf '%s\n' "$out" | grep -q "No migrations to apply"; then
+    if ! grep -q "No migrations to apply" <<< "$out"; then
       {
         echo "        \`$command\`, run in apps/$app, succeeded, and its output is neither a list of migrations nor \"No migrations to apply\":"
-        printf '%s\n' "$out" | head -n 10 | sed -E -e 's/[A-Za-z0-9_-]{40,}/[masked]/g' -e 's/^/        | /'
+        printf '%s\n' "$out" | sed -n 1,10p | sed -E -e 's/[A-Za-z0-9_-]{40,}/[masked]/g' -e 's/^/        | /'
       } >&2
       return 1
     fi

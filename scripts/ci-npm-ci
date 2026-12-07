@@ -41,8 +41,8 @@ while :; do
     [ "$attempt" -eq 1 ] || echo "ci-npm-ci: npm ci passed on attempt $attempt of $ATTEMPTS"
     exit 0
   fi
-  code=$(sed -n -E 's/^npm (error|ERR!) code ([A-Z0-9_]+).*/\2/p' "$log" | head -n 1)
-  if ! printf '%s\n' "$code" | grep -q -x -E "$RETRY_CODES"; then
+  code=$(sed -n -E 's/^npm (error|ERR!) code ([A-Z0-9_]+).*/\2/p' "$log" | sed -n 1p)
+  if ! grep -q -x -E "$RETRY_CODES" <<< "$code"; then
     exit "$status"
   fi
   if [ "$attempt" -ge "$ATTEMPTS" ]; then

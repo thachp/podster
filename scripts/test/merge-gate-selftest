@@ -270,9 +270,27 @@ printf 'web\tCOMPLETED\tSKIPPED\n' > "$fix/checks.new"; sed 1d "$fix/checks" >> 
 { echo "$sha"; cat "$fix/checks.new"; } > "$fix/checks"; rm "$fix/checks.new"
 refused "a check name that reports twice, a SKIPPED copy first, on a branch that isn't docs/" "ci.yml's web was SKIPPED"
 
-# grep -q exits at its first match, and a write piped to it after that gets SIGPIPE, which pipefail turns into a false
-# test: in CI on 2026-12-07 an analysed language read as not analysed. So nothing in the gate pipes into grep -q.
-check "the gate pipes nothing into grep -q" bash -c "! grep -n -E '\\|[[:space:]]*grep([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[A-Za-z]*q' '$gate'"
+# A reader that stops before its input ends (grep -q, -m or -l, head, awk with an exit outside END) leaves whatever
+# writes to it after that with SIGPIPE, and pipefail turns that into a failed pipeline: in CI on 2026-12-07 an analysed
+# language read as not analysed, and a SKIPPED job reported twice could have read as not skipped. So no file under
+# scripts/ pipes into one; text goes to grep with <<<, and the first lines are taken with sed -n, which reads to the end.
+early_readers() { # prints every line under scripts/ that pipes into a reader that can stop early
+  local stops='\|[[:space:]]*(grep([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[A-Za-z]*[qml]|head([[:space:]]|$|\))|awk[^|]*[^A-Za-z_]exit([^A-Za-z_]|$))'
+  local in_end='\|[[:space:]]*awk[^|]*END[^|]*[^A-Za-z_]exit([^A-Za-z_]|$)'
+  find "$scripts" -type f ! -path "$scripts/test/fixtures/*" -print0 | xargs -0 grep -I -n -H -E -- "$stops" | grep -v -E -- "$in_end" || true
+}
+early=$(early_readers)
+check "no script under scripts/ pipes into grep -q, -m or -l, head, or an awk that exits early" test -z "$early"
+[ -z "$early" ] || printf '%s\n' "$early" | sed 's/^/     | /'
+# The check itself finds each kind, so it can't pass by matching nothing. The samples spell the pipe as $p, so this
+# file doesn't hold them.
+mkdir -p "$tmp/early/scripts"
+p='|'
+printf '%s\n' "x $p grep -q y" "x $p grep -Eq y" "x $p grep -qx y" "x $p grep -m 1 y" "x $p head -n 1" "  $p head" \
+  "x $p awk '{ print; exit }'" "x $p awk '\$1 == 2 { f = 1 } END { exit f }'" "x $p grep -c y" "x $p sed -n 1p" > "$tmp/early/scripts/sample"
+early=$(scripts="$tmp/early/scripts" early_readers)
+check "  and the check finds each of those kinds, and not an exit in END, grep -c or sed -n" \
+  test "$(printf '%s\n' "$early" | cut -d: -f2 | tr '\n' ' ')" = "1 2 3 4 5 6 7 "
 
 # --- checks that must be there ---
 for job in $jobs; do
@@ -547,7 +565,7 @@ check "  once" test "$(grep -c '/compare/' "$fix/calls")" -eq 1
 check "  after the merge state" test "$(grep -E 'mergeStateStatus|/compare/' "$fix/calls" | tail -1 | grep -c '/compare/')" -eq 1
 healthy
 check "--merge reads main's tip just before it merges, exit 0" run 0 "$gate" 77 "$sha" --merge
-check "  the call before the merge is the compare" test "$(grep -B1 '^gh pr merge' "$fix/calls" | head -1 | grep -c '/compare/main\.\.\.')" -eq 1
+check "  the call before the merge is the compare" test "$(grep -B1 '^gh pr merge' "$fix/calls" | sed -n 1p | grep -c '/compare/main\.\.\.')" -eq 1
 healthy
 
 # --- --merge ---

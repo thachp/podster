@@ -1,0 +1,76 @@
+{"t":"2026-12-07T15:03:21.553Z","step":"start","run":"faee87"}
+{"t":"2026-12-07T15:03:22.002Z","step":"d1.verify","status":401,"success":false,"errors":"1000: Invalid API Token","status_field":null}
+{"t":"2026-12-07T15:03:22.166Z","step":"deploy.verify","status":401,"success":false,"errors":"1000: Invalid API Token","status_field":null}
+{"t":"2026-12-07T15:03:22.255Z","step":"d1.list","status":200,"total":2,"spike_s":[]}
+{"t":"2026-12-07T15:03:22.317Z","step":"deploy.list","status":401,"success":false,"errors":"10000: Authentication error"}
+{"t":"2026-12-07T15:03:22.621Z","step":"d1.create a","status":200,"success":true,"errors":"","name":"spike-s-faee87-a","id":"00000000-0000-4000-8000-000000000001"}
+{"t":"2026-12-07T15:03:22.933Z","step":"d1.create b","status":200,"success":true,"errors":"","name":"spike-s-faee87-b","id":"00000000-0000-4000-8000-000000000002"}
+{"t":"2026-12-07T15:03:23.194Z","step":"d1.create c","status":200,"success":true,"errors":"","name":"spike-s-faee87-c","id":"00000000-0000-4000-8000-000000000003"}
+{"t":"2026-12-07T15:03:23.435Z","step":"d1.create x","status":200,"success":true,"errors":"","name":"spike-s-faee87-x","id":"00000000-0000-4000-8000-000000000004"}
+{"t":"2026-12-07T15:03:23.611Z","step":"d1.get a","status":200,"success":true,"errors":"","keys":["created_at","file_size","jurisdiction","name","num_tables","read_replication","running_in_region","uuid","version"],"file_size":12288,"num_tables":0,"name":"spike-s-faee87-a"}
+{"t":"2026-12-07T15:03:23.812Z","step":"d1.query a","status":200,"success":true,"errors":"","sql":"CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)","rows":[]}
+{"t":"2026-12-07T15:03:23.948Z","step":"d1.query a","status":200,"success":true,"errors":"","sql":"INSERT INTO t (v) VALUES (?), (?), (?)","rows":[]}
+{"t":"2026-12-07T15:03:24.061Z","step":"d1.query a","status":200,"success":true,"errors":"","sql":"SELECT count(*) AS n FROM t","rows":[{"n":3}]}
+{"t":"2026-12-07T15:03:24.184Z","step":"d1.get a","status":200,"success":true,"errors":"","keys":["created_at","file_size","jurisdiction","name","num_tables","read_replication","running_in_region","uuid","version"],"file_size":16384,"num_tables":1,"name":"spike-s-faee87-a"}
+{"t":"2026-12-07T15:03:24.249Z","step":"d1.list","status":200,"total":6,"spike_s":["spike-s-faee87-x","spike-s-faee87-c","spike-s-faee87-b","spike-s-faee87-a"]}
+{"t":"2026-12-07T15:03:24.587Z","step":"d1.refuse? workers.scripts.list","status":200,"success":true,"errors":"","result_count":0}
+{"t":"2026-12-07T15:03:24.835Z","step":"d1.refuse? dispatch.scripts.list","status":403,"success":false,"errors":"undefined: No access to the specified resource."}
+{"t":"2026-12-07T15:03:24.926Z","step":"d1.refuse? workers.subdomain","status":403,"success":false,"errors":"10000: Authentication error"}
+{"t":"2026-12-07T15:03:24.973Z","step":"d1.refuse? kv.namespaces.list","status":401,"success":false,"errors":"10000: Authentication error"}
+{"t":"2026-12-07T15:03:25.027Z","step":"d1.refuse? kv.value.put (random namespace id)","status":401,"success":false,"errors":"10000: Authentication error"}
+{"t":"2026-12-07T15:03:25.134Z","step":"d1.refuse? r2.buckets.list","status":403,"success":false,"errors":"10000: Authentication error"}
+{"t":"2026-12-07T15:03:25.395Z","step":"d1.refuse? r2.bucket.get (random name)","status":403,"success":false,"errors":"10000: Authentication error"}
+{"t":"2026-12-07T15:03:26.036Z","step":"d1.refuse? queues.list","status":403,"success":false,"errors":"10000: Authentication error"}
+{"t":"2026-12-07T15:03:26.211Z","step":"d1.refuse? zones.list","status":200,"success":true,"errors":"","result_count":0}
+{"t":"2026-12-07T15:03:26.342Z","step":"d1.refuse? zones.list (account filter)","status":200,"success":true,"errors":"","result_count":0}
+{"t":"2026-12-07T15:03:26.515Z","step":"d1.refuse? account.read","status":403,"success":false,"errors":"9109: Unauthorized to access requested resource"}
+{"t":"2026-12-07T15:03:26.675Z","step":"d1.assets-session d1try","status":403,"success":false,"errors":"undefined: No access to the specified resource."}
+{"t":"2026-12-07T15:03:27.014Z","step":"d1.write d1try","status":403,"success":false,"errors":"undefined: No access to the specified resource.","sent":[]}
+{"t":"2026-12-07T15:03:27.221Z","step":"deploy.get d1try (must not exist)","status":200,"success":true,"errors":"","script_null":true}
+{"t":"2026-12-07T15:03:27.290Z","step":"deploy.get a","status":401,"success":false,"errors":"10000: Authentication error","keys":null,"file_size":null,"num_tables":null,"name":null}
+{"t":"2026-12-07T15:03:30.374Z","step":"deploy.write app","status":200,"success":true,"errors":"","sent":[{"type":"d1","name":"STORE","id":"00000000-0000-4000-8000-000000000001"},{"type":"d1","name":"ORDERS","id":"00000000-0000-4000-8000-000000000002"},{"type":"d1","name":"AUDIT","id":"00000000-0000-4000-8000-000000000003"}]}
+{"t":"2026-12-07T15:03:30.618Z","step":"deploy.bindings own_three","status":200,"success":true,"errors":"","entries":[{"database_id":"00000000-0000-4000-8000-000000000003","id":"00000000-0000-4000-8000-000000000003","name":"AUDIT","type":"d1"},{"database_id":"00000000-0000-4000-8000-000000000002","id":"00000000-0000-4000-8000-000000000002","name":"ORDERS","type":"d1"},{"database_id":"00000000-0000-4000-8000-000000000001","id":"00000000-0000-4000-8000-000000000001","name":"STORE","type":"d1"}],"keys":[["database_id","id","name","type"],["database_id","id","name","type"],["database_id","id","name","type"]]}
+{"t":"2026-12-07T15:03:31.973Z","step":"deploy.write app","status":200,"success":true,"errors":"","sent":[{"type":"d1","name":"STORE","id":"00000000-0000-4000-8000-000000000001"},{"type":"d1","name":"ORDERS","id":"00000000-0000-4000-8000-000000000004"},{"type":"d1","name":"AUDIT","id":"00000000-0000-4000-8000-000000000003"}]}
+{"t":"2026-12-07T15:03:32.561Z","step":"deploy.bindings orders_other_db","status":200,"success":true,"errors":"","entries":[{"database_id":"00000000-0000-4000-8000-000000000003","id":"00000000-0000-4000-8000-000000000003","name":"AUDIT","type":"d1"},{"database_id":"00000000-0000-4000-8000-000000000004","id":"00000000-0000-4000-8000-000000000004","name":"ORDERS","type":"d1"},{"database_id":"00000000-0000-4000-8000-000000000001","id":"00000000-0000-4000-8000-000000000001","name":"STORE","type":"d1"}],"keys":[["database_id","id","name","type"],["database_id","id","name","type"],["database_id","id","name","type"]]}
+{"t":"2026-12-07T15:03:34.236Z","step":"deploy.write app","status":200,"success":true,"errors":"","sent":[{"type":"d1","name":"STORE","id":"00000000-0000-4000-8000-000000000001"},{"type":"d1","name":"ORDERS","id":"00000000-0000-4000-8000-000000000002"},{"type":"d1","name":"AUDIT","id":"00000000-0000-4000-8000-000000000002"}]}
+{"t":"2026-12-07T15:03:34.568Z","step":"deploy.bindings recorded_id_other_name","status":200,"success":true,"errors":"","entries":[{"database_id":"00000000-0000-4000-8000-000000000002","id":"00000000-0000-4000-8000-000000000002","name":"AUDIT","type":"d1"},{"database_id":"00000000-0000-4000-8000-000000000002","id":"00000000-0000-4000-8000-000000000002","name":"ORDERS","type":"d1"},{"database_id":"00000000-0000-4000-8000-000000000001","id":"00000000-0000-4000-8000-000000000001","name":"STORE","type":"d1"}],"keys":[["database_id","id","name","type"],["database_id","id","name","type"],["database_id","id","name","type"]]}
+{"t":"2026-12-07T15:03:36.066Z","step":"deploy.write app","status":200,"success":true,"errors":"","sent":[{"type":"d1","name":"STORE","id":"00000000-0000-4000-8000-000000000001"},{"type":"d1","name":"ORDERS","id":"00000000-0000-4000-8000-000000000002"},{"type":"d1","name":"AUDIT","id":"00000000-0000-4000-8000-000000000003"},{"type":"d1","name":"EXTRA","id":"00000000-0000-4000-8000-000000000004"}]}
+{"t":"2026-12-07T15:03:36.236Z","step":"deploy.bindings extra_db","status":200,"success":true,"errors":"","entries":[{"database_id":"00000000-0000-4000-8000-000000000003","id":"00000000-0000-4000-8000-000000000003","name":"AUDIT","type":"d1"},{"database_id":"00000000-0000-4000-8000-000000000004","id":"00000000-0000-4000-8000-000000000004","name":"EXTRA","type":"d1"},{"database_id":"00000000-0000-4000-8000-000000000002","id":"00000000-0000-4000-8000-000000000002","name":"ORDERS","type":"d1"},{"database_id":"00000000-0000-4000-8000-000000000001","id":"00000000-0000-4000-8000-000000000001","name":"STORE","type":"d1"}],"keys":[["database_id","id","name","type"],["database_id","id","name","type"],["database_id","id","name","type"],["database_id","id","name","type"]]}
+{"t":"2026-12-07T15:03:37.880Z","step":"deploy.write app","status":200,"success":true,"errors":"","sent":[{"type":"d1","name":"STORE","id":"00000000-0000-4000-8000-000000000001"}]}
+{"t":"2026-12-07T15:03:38.055Z","step":"deploy.bindings strict_store_only","status":200,"success":true,"errors":"","entries":[{"database_id":"00000000-0000-4000-8000-000000000001","id":"00000000-0000-4000-8000-000000000001","name":"STORE","type":"d1"}],"keys":[["database_id","id","name","type"]]}
+{"t":"2026-12-07T15:03:39.265Z","step":"deploy.write app","status":200,"success":true,"errors":"","sent":[]}
+{"t":"2026-12-07T15:03:39.690Z","step":"deploy.bindings strict_none","status":200,"success":true,"errors":"","entries":[],"keys":[]}
+{"t":"2026-12-07T15:03:40.078Z","step":"deploy.delete-script app","status":200,"success":true,"errors":""}
+{"t":"2026-12-07T15:03:40.232Z","step":"deploy.get-script app","status":200,"success":true,"errors":"","script_null":true}
+{"t":"2026-12-07T15:03:40.682Z","step":"d1.delete a","status":200,"success":true,"errors":""}
+{"t":"2026-12-07T15:03:40.887Z","step":"d1.get a","status":404,"success":false,"errors":"7404: The database 00000000-0000-4000-8000-000000000001 could not be found","keys":null,"file_size":null,"num_tables":null,"name":null}
+{"t":"2026-12-07T15:03:41.326Z","step":"d1.undelete a","status":200,"success":true,"errors":"","same_id":true,"name":"spike-s-faee87-a"}
+{"t":"2026-12-07T15:03:41.432Z","step":"d1.get a","status":200,"success":true,"errors":"","keys":["created_at","file_size","jurisdiction","name","num_tables","read_replication","running_in_region","uuid","version"],"file_size":16384,"num_tables":1,"name":"spike-s-faee87-a"}
+{"t":"2026-12-07T15:03:41.541Z","step":"d1.query a","status":200,"success":true,"errors":"","sql":"SELECT count(*) AS n FROM t","rows":[{"n":3}]}
+{"t":"2026-12-07T15:03:41.600Z","step":"deploy.undelete a (live db)","status":401,"success":false,"errors":"10000: Authentication error"}
+{"t":"2026-12-07T15:03:41.977Z","step":"deploy.delete-script app","status":404,"success":false,"errors":"10007: This Worker does not exist on your account."}
+{"t":"2026-12-07T15:03:42.350Z","step":"deploy.get-script app","status":200,"success":true,"errors":"","script_null":true}
+{"t":"2026-12-07T15:03:42.490Z","step":"deploy.delete-script d1try","status":404,"success":false,"errors":"10007: This Worker does not exist on your account."}
+{"t":"2026-12-07T15:03:42.577Z","step":"deploy.get-script d1try","status":200,"success":true,"errors":"","script_null":true}
+{"t":"2026-12-07T15:03:42.980Z","step":"cleanup.d1.delete a","status":200,"success":true,"errors":""}
+{"t":"2026-12-07T15:03:43.102Z","step":"cleanup.d1.get a","status":404,"success":false,"errors":"7404: The database 00000000-0000-4000-8000-000000000001 could not be found"}
+{"t":"2026-12-07T15:03:43.532Z","step":"cleanup.d1.delete b","status":200,"success":true,"errors":""}
+{"t":"2026-12-07T15:03:43.608Z","step":"cleanup.d1.get b","status":404,"success":false,"errors":"7404: The database 00000000-0000-4000-8000-000000000002 could not be found"}
+{"t":"2026-12-07T15:03:43.966Z","step":"cleanup.d1.delete c","status":200,"success":true,"errors":""}
+{"t":"2026-12-07T15:03:44.061Z","step":"cleanup.d1.get c","status":404,"success":false,"errors":"7404: The database 00000000-0000-4000-8000-000000000003 could not be found"}
+{"t":"2026-12-07T15:03:44.441Z","step":"cleanup.d1.delete x","status":200,"success":true,"errors":""}
+{"t":"2026-12-07T15:03:44.525Z","step":"cleanup.d1.get x","status":404,"success":false,"errors":"7404: The database 00000000-0000-4000-8000-000000000004 could not be found"}
+{"t":"2026-12-07T15:03:44.592Z","step":"d1.list","status":200,"total":2,"spike_s":[]}
+{"t":"2026-12-07T15:03:44.711Z","step":"cleanup.namespace","status":200,"success":true,"errors":"","total":3,"spike_s":[]}
+{"t":"2026-12-07T15:04:07.750Z","step":"followup.start","run":"037a49"}
+{"t":"2026-12-07T15:04:08.010Z","step":"d1.user-verify","status":200,"success":true,"errors":""}
+{"t":"2026-12-07T15:04:08.313Z","step":"d1.workers.scripts.list","status":200,"success":true,"errors":"","count":0}
+{"t":"2026-12-07T15:04:08.468Z","step":"d1.zones.list","status":200,"success":true,"errors":"","count":0}
+{"t":"2026-12-07T15:04:08.613Z","step":"d1.get absent account script","status":403,"success":false,"errors":"undefined: No access to the specified resource."}
+{"t":"2026-12-07T15:04:08.722Z","step":"deploy.user-verify","status":200,"success":true,"errors":""}
+{"t":"2026-12-07T15:04:08.995Z","step":"deploy.workers.scripts.list","status":200,"success":true,"errors":"","count":2}
+{"t":"2026-12-07T15:04:09.439Z","step":"deploy.zones.list","status":200,"success":true,"errors":"","count":13}
+{"t":"2026-12-07T15:04:09.584Z","step":"deploy.get absent account script","status":404,"success":false,"errors":"10007: This Worker does not exist on your account."}
+{"t":"2026-12-07T15:04:09.831Z","step":"d1.account-script upload","status":403,"success":false,"errors":"undefined: No access to the specified resource."}
+{"t":"2026-12-07T15:04:10.261Z","step":"deploy.account-script delete (cleanup)","status":404,"success":false,"errors":"10007: This Worker does not exist on your account."}
+{"t":"2026-12-07T15:04:10.506Z","step":"deploy.account-script get after","status":404,"success":false,"errors":"10007: This Worker does not exist on your account."}

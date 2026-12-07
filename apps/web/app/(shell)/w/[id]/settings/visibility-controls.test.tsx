@@ -45,7 +45,7 @@ beforeEach(() => {
   reply = { status: 200, body: {} };
   replies = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
-    sent.push({ method: init.method ?? "GET", url, body: JSON.parse(String(init.body)) });
+    sent.push({ method: init.method ?? "GET", url, body: init.body === undefined ? undefined : JSON.parse(String(init.body)) });
     const answer = replies.shift() ?? reply;
     return new Response(JSON.stringify(answer.body), { status: answer.status });
   });
@@ -226,6 +226,30 @@ describe("visibility in Settings", () => {
       await confirm("Make private");
       expect(await screen.findByRole("alert")).toHaveTextContent("This workroom is private now, but its Demo is still public. Only the owner or a human admin can make it Room only.");
       expect(sent).toHaveLength(2);
+    });
+
+    it("reads the visibility again after the Demo's command meets a conflict, and says it's already Room only when it is", async () => {
+      replies = [{ status: 200, body: {} }, { status: 409, body: { error: { code: "version_conflict" } } }, { status: 200, body: { ...base(), public_demos: [] } }];
+      show(publicRoom([{ version: 3, host: HOST }]));
+      await userEvent.click(screen.getByRole("checkbox", { name: /Also make the Demo Room only/ }));
+      await confirm("Make private");
+      expect(await screen.findByText("This workroom is private now, and its Demo is already Room only.")).toBeInTheDocument();
+      expect(screen.queryByText(/still public/)).toBeNull();
+      expect(sent.map((x) => `${x.method} ${x.url}`)).toEqual(["PUT /api/v1/workspaces/ws_1/visibility", "PUT /api/v1/workspaces/ws_1/demo/access", "GET /api/v1/workspaces/ws_1/visibility"]);
+    });
+
+    it("says it's still public after a conflict only when the read again says so, and admits a read that failed", async () => {
+      replies = [{ status: 200, body: {} }, { status: 409, body: { error: { code: "version_conflict" } } }, { status: 200, body: { ...base(), public_demos: [{ version: 4, host: HOST }] } }];
+      const first = show(publicRoom([{ version: 3, host: HOST }]));
+      await userEvent.click(screen.getByRole("checkbox", { name: /Also make the Demo Room only/ }));
+      await confirm("Make private");
+      expect(await screen.findByText(/its Demo is still public\. It changed since you looked/)).toBeInTheDocument();
+      first.unmount();
+      replies = [{ status: 200, body: {} }, { status: 409, body: { error: { code: "version_conflict" } } }, { status: 500, body: {} }];
+      show(publicRoom([{ version: 3, host: HOST }]));
+      await userEvent.click(screen.getByRole("checkbox", { name: /Also make the Demo Room only/ }));
+      await confirm("Make private");
+      expect(await screen.findByText(/we couldn't read it again/)).toBeInTheDocument();
     });
 
     it("offers nothing about a Demo that isn't public", () => {

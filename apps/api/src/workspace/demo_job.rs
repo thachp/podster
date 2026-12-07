@@ -1408,6 +1408,18 @@ impl Workspace {
         domain: &str,
         now: i64,
     ) -> R<()> {
+        // **Never while an operator holds the room down** (ruling 87 review): the hold takes every Demo entry down, so
+        // there is nothing to rewrite, and writing a live revision's entry would serve it again. The owing is dropped,
+        // not kept, since lifting the hold serves nothing again by itself.
+        if design::serving_held(sql)? {
+            return self.in_tx(move |sql| {
+                exec(
+                    sql,
+                    "DELETE FROM demo_rewrite WHERE owed_at <= ?",
+                    vec![now.into()],
+                )
+            });
+        }
         let (public, epoch) = access(sql)?;
         let gate_id = gate_id(sql)?;
         let Ok(epoch_u) = u64::try_from(epoch) else {

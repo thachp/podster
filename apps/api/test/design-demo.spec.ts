@@ -1,7 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 
 // Design and the Demo site, slice G4a (issue 979, docs/spec/DESIGN-DEMO.md; rulings 71, 72 and 78): the room's Design
 // switch, the Demo read, its access setting, Demo grants and a task's design references, behind `DESIGN_DEMOS`. Off by
@@ -213,6 +213,33 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     expect(refused(await setAccess(r, "public"))).toEqual([409, "design_off"]);
     expect((await setAccess(r, "room", r.admin)).body).toEqual({ access: "room", version: 4 });
     expect(await all(r.room, "SELECT access, access_epoch FROM demo_config")).toEqual([{ access: "room", access_epoch: 2 }]);
+  }));
+
+  it("makes a public Demo Room only while an operator holds the room down, and writes no serving entry (ruling 87 review)", () => switchedOn(async () => {
+    const entryPuts = async () => ((await (await fetch("https://content-fake.example.com/state")).json()) as { calls?: { op: string }[] }).calls?.filter((call) => call.op === "entry.put").length ?? 0;
+    for (const hold of ["public surface", "Demo label"] as const) {
+      const r = await room();
+      await setDesign(r, true);
+      await revisions(r);
+      expect((await setAccess(r, "public")).body, hold).toEqual({ access: "public", version: 2 });
+      await inRoom(r.room, (sql) => hold === "public surface"
+        ? sql.exec("UPDATE workspace SET suspended_at = 1")
+        : sql.exec("INSERT INTO demo_suspension (label, suspended_at, reason) VALUES ('dsgmain', 1, 'abuse')"));
+      // Going public is held; going back to Room only is a takedown and isn't.
+      expect(refused(await setAccess(r, "public", r.owner, 2)), hold).toEqual([409, hold === "public surface" ? "public_surface_suspended" : "app_suspended"]);
+      const [{ access_epoch: before }] = await all(r.room, "SELECT access_epoch FROM demo_config");
+      const back = await setAccess(r, "room", r.admin);
+      expect([back.status, back.body], hold).toEqual([200, { access: "room", version: 3 }]);
+      expect(await all(r.room, "SELECT access, access_epoch FROM demo_config"), hold).toEqual([{ access: "room", access_epoch: before + 1 }]);
+      expect((await events(r, "demo.access_changed")).map((e: any) => e.actor_id), hold).toEqual([r.owner.id, r.admin.id]);
+      // The rewrite it owes writes no serving entry while the hold stands: the owing is dropped.
+      expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite"), hold).toEqual([{ n: 1 }]);
+      const puts = await entryPuts();
+      // A pass works one Demo job; an expired draft's retire comes first.
+      for (let n = 0; n < 3; n += 1) await alarmPass(stub(r.room));
+      expect(await entryPuts(), hold).toBe(puts);
+      expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite"), hold).toEqual([{ n: 0 }]);
+    }
   }));
 
   it("lists a public Demo in the room's visibility read, keeps it public when the room goes private, and makes it Room only by its own command (ruling 87)", async () => {

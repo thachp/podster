@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { CommandNotice, useCommands, type Outcome } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
-import { DEMO_CHANGED, explainDemoRoomOnlyRefusal, explainVisibilityRefusal, openingSummary, publishBlock, STALE_PREVIEW, suspensionReason, topicLabel, TOPICS, workflowLabel, type PublicPreview, type RoomVisibility } from "./visibility-model";
+import { demoConflictText, explainDemoRoomOnlyRefusal, explainVisibilityRefusal, openingSummary, publishBlock, STALE_PREVIEW, suspensionReason, topicLabel, TOPICS, workflowLabel, type PublicPreview, type RoomVisibility } from "./visibility-model";
 import { Notice } from "@/components/design-system/layout";
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
@@ -71,7 +71,9 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
   const early = useEarlyInput<HTMLDivElement>();
   // Neither command takes a policy version: publishing names the view instead.
   const commands = useCommands(null);
-  const { send, clear, retrying } = commands;
+  const { send, clear, hush, retrying } = commands;
+  // Said in place of the commands' notice after the Demo's command met a conflict and the visibility was read again.
+  const [demoNote, setDemoNote] = useState<string | null>(null);
   const ids = { topic: useId(), block: useId() };
   const [topic, setTopic] = useState<string | null>(null);
   const [endClaims, setEndClaims] = useState(false);
@@ -103,12 +105,22 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
       conflict: STALE_PREVIEW,
     });
 
+  const readVisibility = async (): Promise<RoomVisibility | null> => {
+    try {
+      const answer = await fetch(`${base}/visibility`, { cache: "no-store" });
+      return answer.ok ? ((await answer.json()) as RoomVisibility) : null;
+    } catch {
+      return null;
+    }
+  };
+
   const privateText = endClaims ? "This workroom is private now, and its public claims have ended. Its old link won't work again." : "This workroom is private now. Its old link won't work again.";
 
   // The room's own command first, then, only once it has committed and only if ticked, each public Demo's own access
   // command (ruling 87): never one command for both, and nothing about the Demo changes if the room's didn't.
   const unpublish = async () => {
     const alsoDemos = demoRoomOnly && demos.length > 0;
+    setDemoNote(null);
     const outcome = await send<RoomVisibility>(`${base}/visibility`, { visibility: "private", end_public_claims: endClaims }, privateText, {
       method: "PUT",
       explain: explainVisibilityRefusal,
@@ -120,9 +132,14 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
       last = await send(`${base}/demo/access`, { version: demo.version, access: "room" }, `${privateText} Its Demo is Room only now: people in this workroom sign in to open it.`, {
         method: "PUT",
         explain: explainDemoRoomOnlyRefusal,
-        conflict: DEMO_CHANGED,
         onOk: () => setDemoRoomOnly(false),
       });
+      if (last.kind === "conflict") {
+        // Someone else changed the Demo since this page read it, perhaps to Room only already: read again before saying.
+        hush();
+        setDemoNote(demoConflictText(await readVisibility()));
+        setDemoRoomOnly(false);
+      }
       if (last.kind !== "ok") break;
     }
     return last;
@@ -132,6 +149,11 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
     <div ref={early} className="space-y-3">
       <div ref={after} tabIndex={-1} className="outline-none">
         <CommandNotice commands={commands} />
+        {demoNote ? (
+          <Notice tone="warning" role="status" className="text-sm">
+            {demoNote}
+          </Notice>
+        ) : null}
       </div>
       {state.suspension ? (
         <Notice tone="warning" role="note" className="text-sm">

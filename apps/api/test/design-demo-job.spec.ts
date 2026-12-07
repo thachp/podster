@@ -11,7 +11,8 @@ import { fakeIds } from "./fake-ids";
 // is read, static only; a served revision's own host gets a `demo:` entry; making one current re-uploads it under the
 // main label and switches only on a matching build; retiring takes the revision's host down, and the main host's when
 // it was current; a draft past its 30 days is retired; archiving a room takes the Demo down. With DESIGN_DEMOS off the
-// job does nothing. Nothing here has run against staging.
+// job does nothing. An upload's and a switch's tries are counted before their pass (the security review of PR 1066).
+// Nothing here has run against staging.
 
 const BINDINGS = env as any;
 const FAKE = JSON.parse(BINDINGS.TEST_FAKE_CONTENT) as { domain: string; demoNamespace: string };
@@ -541,6 +542,66 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     expect(((await (await fetch("https://content-fake.example.com/state")).json()) as { demoScripts: string[] }).demoScripts).not.toContain(`${label}.${id}`);
     expect(await jobs(r)).toEqual([]);
     await fetch(`https://content-fake.example.com/marker-serve?host=${host}`, { method: "POST", body: JSON.stringify({}) });
+  }));
+
+  it("counts an upload's try before its pass, so a pass that dies holding mockup/ uses one up; out of tries it fails and the room isn't woken for it (PR 1066 review)", () => switchedOn(async () => {
+    const r = await room();
+    await seed();
+    await design(r);
+    const id = await publishDraft(r);
+    const { label } = await rev(r, id);
+    // Every pass dies once it holds mockup/, as one the runtime killed out of memory would.
+    await inRoom(r.room, (sql) => sql.exec("CREATE TABLE test_demo_pass_dies (x INTEGER)"));
+    await alarmPass(stub(r.room));
+    // Its try was counted all the same, with the time of its next, and nothing was uploaded or served.
+    expect(await rev(r, id)).toMatchObject({ state: "uploading", failure_code: null });
+    expect(await all(r.room, "SELECT attempts, next_at FROM demo_job")).toEqual([{ attempts: 1, next_at: T + 60_000 }]);
+    expect((await uploadOf(`${label}.${id}`)).written).toBeNull();
+    expect((await entries())[`${label}.${FAKE.domain}`]).toBeUndefined();
+    // Its last try dies too, and is counted.
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_job SET attempts = 11, next_at = 0"));
+    await alarmPass(stub(r.room));
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "upload", attempts: 12 }]);
+    expect(await events(r, "demo.revision_failed")).toEqual([]);
+    // Out of tries: no pass runs, so nothing is read; the revision fails by the usual event, and its retire is owed.
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_job SET next_at = 0"));
+    const reads = (await githubReads()).length;
+    await alarmPass(stub(r.room));
+    expect((await githubReads()).length).toBe(reads);
+    expect(await rev(r, id)).toMatchObject({ state: "failed", failure_code: "demo_upload_unavailable" });
+    expect(await events(r, "demo.revision_failed")).toEqual([{ subject_id: id, reason: "demo_upload_unavailable" }]);
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+    await alarmPass(stub(r.room));
+    expect(await jobs(r)).toEqual([]);
+    // Nothing of the Demo's wakes the room now: with the failure event's deliveries out of the way, no alarm is left.
+    await inRoom(r.room, (sql) => sql.exec("DELETE FROM outbox"));
+    await alarmPass(stub(r.room));
+    expect(await jobs(r)).toEqual([]);
+    expect(await nextAlarm(stub(r.room))).toBeNull();
+  }));
+
+  it("counts a switch's try before its pass too: out of tries it fails demo_upload_unavailable and the earlier current revision keeps serving (PR 1066 review)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const id = await publishDraft(r);
+    await alarmPass(stub(r.room));
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_revision SET state = 'approved', approved_at = 1, expires_at = NULL WHERE id = ?", id));
+    expect((await api(r.owner, "POST", path(r, `/demo/revisions/${id}/current`))).body.state).toBe("switching");
+    await inRoom(r.room, (sql) => sql.exec("CREATE TABLE test_demo_pass_dies (x INTEGER)"));
+    await alarmPass(stub(r.room));
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "current", attempts: 1 }]);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_job SET attempts = 11, next_at = 0"));
+    await alarmPass(stub(r.room));
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "current", attempts: 12 }]);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_job SET next_at = 0"));
+    const reads = (await githubReads()).length;
+    await alarmPass(stub(r.room));
+    expect((await githubReads()).length).toBe(reads);
+    expect(await jobs(r)).toEqual([]);
+    expect(await events(r, "demo.current_failed")).toEqual([{ subject_id: id, reason: "demo_upload_unavailable" }]);
+    expect(await all(r.room, "SELECT current_revision_id FROM demo_config")).toEqual([{ current_revision_id: null }]);
+    expect((await rev(r, id)).state).toBe("approved");
   }));
 
   it("rewrites the entry of an upload still waiting for its marker when access changes (MEDIUM)", () => switchedOn(async () => {

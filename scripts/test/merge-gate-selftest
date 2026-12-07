@@ -17,6 +17,19 @@ EOF
   exit 0
 fi
 . "$(dirname "$0")/lib.sh"
+# lib.sh's check, which on a failure also prints what the gate's last run said other than its ok lines: each REFUSE,
+# the tally and anything on stderr, so a failure in CI says which refusal it saw.
+check() { # check TITLE COMMAND...
+  local title=$1
+  shift
+  if "$@"; then echo "ok   $title"; return; fi
+  echo "FAIL $title"
+  failures=$((failures + 1))
+  if [ -s "$tmp/out" ]; then
+    echo "     the gate's last run said, apart from its ok lines (exit ${LAST:-unknown}):"
+    grep -v -E '^ok ' "$tmp/out" | sed 's/^/     | /' || true
+  fi
+}
 gate="$scripts/merge-gate"
 captured="$scripts/test/fixtures"
 workflow="$scripts/../.github/workflows/ci.yml"
@@ -252,6 +265,14 @@ refused "a check name that reports twice, the failed copy first" 'check web: FAI
 
 printf 'e2e\tIN_PROGRESS\tNONE\n' >> "$fix/checks"
 refused "a check name that reports twice, one copy still running" 'check e2e is IN_PROGRESS'
+
+printf 'web\tCOMPLETED\tSKIPPED\n' > "$fix/checks.new"; sed 1d "$fix/checks" >> "$fix/checks.new"
+{ echo "$sha"; cat "$fix/checks.new"; } > "$fix/checks"; rm "$fix/checks.new"
+refused "a check name that reports twice, a SKIPPED copy first, on a branch that isn't docs/" "ci.yml's web was SKIPPED"
+
+# grep -q exits at its first match, and a write piped to it after that gets SIGPIPE, which pipefail turns into a false
+# test: in CI on 2026-12-07 an analysed language read as not analysed. So nothing in the gate pipes into grep -q.
+check "the gate pipes nothing into grep -q" bash -c "! grep -n -E '\\|[[:space:]]*grep([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[A-Za-z]*q' '$gate'"
 
 # --- checks that must be there ---
 for job in $jobs; do

@@ -966,14 +966,16 @@ mkdir -m 700 "$work/home" "$work/cache" "$work/xdg"
 # and its log in $work/logs-WHICH, and sets deploy_status. env -i with an allow-list: nothing of the caller's
 # environment, exported functions included, reaches wrangler. The small shell reads the token on its stdin, from the
 # file, so it is in no command's arguments, and exports it to wrangler alone. It runs from $work/run-WHICH, an empty
-# folder of the script's own, with --env-file at an empty file, so wrangler reads no .env.
+# folder of the script's own, with --env-file at an empty file, so wrangler reads no .env. The token file may end with
+# one newline or none: read returns 1 at end of file even when it read the token, so that alone doesn't stop the shell;
+# an empty token does, saying so.
 wrangler_deploy() {
   local which=$1 app=$2 config=$3
   mkdir -m 700 "$work/logs-$which" "$work/run-$which"
   deploy_status=0
   /usr/bin/env -i PATH="$PATH" HOME="$work/home" XDG_CONFIG_HOME="$work/xdg" WRANGLER_CACHE_DIR="$work/cache" \
     WRANGLER_LOG_PATH="$work/logs-$which" WRANGLER_SEND_METRICS=false CI=true \
-    /bin/bash --noprofile --norc -c 'set -eu; IFS= read -r CLOUDFLARE_API_TOKEN; export CLOUDFLARE_API_TOKEN; cd "$1"; exec "$2" deploy --config "$3" --env-file "$4" --tag "$5" --message "$6" < /dev/null' \
+    /bin/bash --noprofile --norc -c 'set -eu; CLOUDFLARE_API_TOKEN=; IFS= read -r CLOUDFLARE_API_TOKEN || true; [ -n "$CLOUDFLARE_API_TOKEN" ] || { echo "deploy-content: the token file held no token when wrangler was to run" >&2; exit 1; }; export CLOUDFLARE_API_TOKEN; cd "$1"; exec "$2" deploy --config "$3" --env-file "$4" --tag "$5" --message "$6" < /dev/null' \
     deploy-content "$work/run-$which" "$root/apps/$app/node_modules/.bin/wrangler" "$config" "$work/empty.env" "$(content_tag "$here")" "$(content_message "$here")" \
     < "$token_file" > "$work/deploy-$which.out" 2>&1 || deploy_status=$?
 }
@@ -992,7 +994,11 @@ deployed_output() {
     dc_meant=1
     exit 3
   fi
-  sed 's/^/        | /' "$work/deploy-$which.out"
+  if [ -s "$work/deploy-$which.out" ]; then
+    sed 's/^/        | /' "$work/deploy-$which.out"
+  elif [ "$deploy_status" -ne 0 ]; then
+    echo "        (wrangler printed nothing)"
+  fi
   if [ "$deploy_status" -ne 0 ]; then
     echo
     echo "STOPPED wrangler deploy of the $which Worker exited with status $deploy_status"

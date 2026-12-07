@@ -604,6 +604,74 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     expect((await rev(r, id)).state).toBe("approved");
   }));
 
+  it("keeps the earlier current revision serving when a switch to another gives up after its tries (PR 1066 review)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const first = await publishDraft(r);
+    await alarmPass(stub(r.room));
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_revision SET state = 'approved', approved_at = 1, expires_at = NULL WHERE id = ?", first));
+    await api(r.owner, "POST", path(r, `/demo/revisions/${first}/current`));
+    await alarmPass(stub(r.room));
+    const [config] = await all(r.room, "SELECT current_revision_id, main_label FROM demo_config");
+    expect(config.current_revision_id).toBe(first);
+    const mainHost = `${config.main_label}.${FAKE.domain}`;
+    const firstScript = `${config.main_label}.${first}`;
+    expect((await entries())[mainHost]).toBe(`demo:room:${gate(r)}:0:${firstScript}`);
+    // A second revision, from the default branch, and a switch to it whose every pass dies.
+    const second = "drv_" + "8c".repeat(16);
+    const built = (await rev(r, first)).build_id;
+    await inRoom(r.room, (sql) => sql.exec("INSERT INTO demo_revision (id, commit_sha, mockup_tree_sha, build_id, label, source, state, requested_by, requested_at, served_at) VALUES (?, ?, ?, ?, ?, 'default_branch', 'served', ?, 1, 1)",
+      second, COMMIT, MOCKUP, built, `${IDS.tag}second${rooms}`, r.owner.id));
+    expect((await api(r.owner, "POST", path(r, `/demo/revisions/${second}/current`))).body.state).toBe("switching");
+    await inRoom(r.room, (sql) => sql.exec("CREATE TABLE test_demo_pass_dies (x INTEGER)"));
+    await alarmPass(stub(r.room));
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_job SET attempts = 12, next_at = 0"));
+    await alarmPass(stub(r.room));
+    // Out of tries: it fails, and the first stays current, its main host's entry and script untouched.
+    expect(await jobs(r)).toEqual([]);
+    expect(await events(r, "demo.current_failed")).toEqual([{ subject_id: second, reason: "demo_upload_unavailable" }]);
+    expect(await all(r.room, "SELECT current_revision_id FROM demo_config")).toEqual([{ current_revision_id: first }]);
+    expect((await entries())[mainHost]).toBe(`demo:room:${gate(r)}:0:${firstScript}`);
+    expect((await uploadOf(firstScript)).written).not.toBeNull();
+    expect((await uploadOf(`${config.main_label}.${second}`)).written).toBeNull();
+    expect((await rev(r, first)).state).toBe("approved");
+  }));
+
+  it("wakes a room whose Demo takedown was owed while CONTENT_DEMO_NAMESPACE was unset, once it is set again: the reconciles' walk asks it (issue 979 review)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const id = await publishDraft(r);
+    await alarmPass(stub(r.room));
+    const { label } = await rev(r, id);
+    const host = `${label}.${FAKE.domain}`;
+    expect((await entries())[host]).toBeDefined();
+    // The upload took its label in the deployment's index, which the reconciles' walk goes through, asking each room.
+    expect(await BINDINGS.DB.prepare("SELECT workspace_id FROM app_label_index WHERE label = ?").bind(label).first("workspace_id")).toBe(r.room);
+    // The namespace is unset: the retire is owed, nothing is taken down, and the room sets no alarm for it.
+    await inRoom(r.room, (sql) => sql.exec("CREATE TABLE test_demo_provider_off (x INTEGER)"));
+    expect((await api(r.owner, "POST", path(r, `/demo/revisions/${id}/retire`))).body.state).toBe("retired");
+    await alarmPass(stub(r.room));
+    expect(await jobs(r)).toEqual([{ revision_id: id, kind: "retire", attempts: 0 }]);
+    expect((await entries())[host]).toBeDefined();
+    await inRoom(r.room, (sql) => sql.exec("DELETE FROM outbox"));
+    await alarmPass(stub(r.room));
+    expect(await nextAlarm(stub(r.room))).toBeNull();
+    // Set again: nothing of the room's own wakes it.
+    await inRoom(r.room, (sql) => sql.exec("DROP TABLE test_demo_provider_off"));
+    expect(await nextAlarm(stub(r.room))).toBeNull();
+    // The walk's question, as `reconcile::wake_rooms` asks every room in the index: the room arms, and its alarm takes
+    // the Demo down.
+    const answer = await stub(r.room).fetch("https://do/internal/takedown-check", { method: "POST", body: JSON.stringify({ kind: "wake" }) }).then((x: Response) => x.json() as Promise<any>);
+    expect(answer.known).toBe(true);
+    expect(await nextAlarm(stub(r.room))).not.toBeNull();
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBeUndefined();
+    expect((await uploadOf(`${label}.${id}`)).written).toBeNull();
+    expect(await jobs(r)).toEqual([]);
+  }));
+
   it("rewrites the entry of an upload still waiting for its marker when access changes (MEDIUM)", () => switchedOn(async () => {
     const r = await room();
     await seed();

@@ -19,6 +19,8 @@ module.exports = ({ src, indexHtml, views, section }) => {
   const sheet = (id) => { location.hash = '#task'; S.taskId = id; __t.fromHash(); return content(); };
   const CUR = 'drv_9bed474106e2653a3d75cb557b40c867', APPR = 'drv_c0f9d7d3f01c166f0cfb1290fa6d520a', DRAFT = 'drv_efa6f51be007914d41b07bb1bc0eab3b';
   const rev = (id) => S.design.revs.find((r) => r.id === id);
+  const DEMO_MAIN_HOST = 'd-2m8x4kq7.podster.site';
+  const demoPubRoomNow = () => !!S.trouble.demoPubRoom || !!S.brief.pub;
 
   // Off by default: the switch off in Features, after Ship; no sidebar item or palette entry; the page says how to turn it on.
   location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
@@ -145,12 +147,15 @@ module.exports = ({ src, indexHtml, views, section }) => {
   location.hash = '#settings'; __t.fromHash(); click({ act: 'design-toggle' }); __t.render();
   if (S.design.on || toastNow() !== 'Design turned off. The current Demo keeps serving until someone retires it.') fail('off toast ' + toastNow());
   none('off sidebar', side(), 'href="#design"'); want('off row', html, 'aria-label="Design" aria-checked="false"', 'retiring and removing the hostname still work');
-  c = page(); want('off page', c, 'Design is off in this workroom', 'the current Demo keeps serving at', 'Retiring a revision and removing the hostname still work', 'Open demo',
+  c = page(); want('off page', c, 'Design is off in this workroom', 'the current Demo keeps serving at', 'Retiring a revision, making the Demo Room only and removing the hostname still work', 'Open demo',
     'data-act="demo-pub-ask" disabled', 'data-act="demo-grant-add" disabled', 'data-act="demo-retire-ask"', 'data-act="demo-host-rm"');
   none('off page', c, 'data-act="demo-retire-ask" disabled', 'data-act="demo-host-rm" disabled');
   if (S.design.current !== APPR) fail('off took the Demo down');
   click({ act: 'demo-pub-go' }); if (!/design_off/.test(toastNow())) fail('off publish');
   click({ act: 'demo-access', v: 'public' }); if (S.design.accessAsk) fail('off access');
+  // Back to Room only is a takedown (ruling 87): it works with Design off.
+  S.design.access = 'public'; c = page(); none('off room only', c, 'data-act="demo-access" data-v="room" disabled');
+  click({ act: 'demo-access', v: 'room' }); if (S.design.access !== 'room') fail('off: back to Room only refused');
   click({ act: 'demo-host-rm' }); if (S.design.host) fail('off hostname removal');
   c = sheet(25); want('off sheet', c, 'Design is off.', NOT_APP);
   // Locked: a workroom on the owner's own repository.
@@ -163,8 +168,26 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // Phone width renders.
   S.phone = true; page(); sheet(25); S.phone = false;
 
+  // Ruling 87: a public Demo stays public when the workroom goes private. The workroom's "Make it private?" names it and
+  // offers to make it Room only in the same step; unticked, it stays public and the toast says so.
+  const brief = () => { location.hash = '#brief'; __t.fromHash(); return content(); };
+  S.design.access = 'public'; S.brief.pub = true; brief();
+  click({ act: 'brief-pub' }); c = content();
+  want('private confirm', c, 'Make it private?', 'The Demo stays public', 'Going private doesn\'t change the Demo', DEMO_MAIN_HOST, 'data-act="demo-priv-also"', 'Also make the Demo Room only');
+  if (c.indexOf('The Demo stays public') > c.indexOf('data-act="brief-pub-yes"')) fail('the Demo note comes after the confirm button');
+  click({ act: 'brief-pub-yes' }); __t.render();
+  if (S.brief.pub || S.design.access !== 'public' || toastNow() !== 'Private again. The Demo is still public. Make it Room only in Design.') fail('unticked: ' + toastNow());
+  if (demoPubRoomNow()) fail('the Demo still thinks the workroom is public');
+  S.brief.pub = true; brief(); click({ act: 'brief-pub' }); click({ act: 'demo-priv-also' }); __t.render();
+  want('ticked', content(), 'data-act="demo-priv-also" checked');
+  click({ act: 'brief-pub-yes' }); __t.render();
+  if (S.brief.pub || S.design.access !== 'room' || toastNow() !== 'Private again. The Demo is Room only too.') fail('ticked: ' + toastNow());
+  // Room only: nothing to name. Cancel clears a tick.
+  S.brief.pub = true; brief(); click({ act: 'brief-pub' }); none('room only', content(), 'The Demo stays public', 'demo-priv-also');
+  click({ act: 'brief-pub-no' }); S.brief.pub = false; S.design.privAlso = false;
+
   // Reset.
-  S.design = { on: false, ever: false, as: 'elena', access: 'room', accessBy: '', accessAt: '', accessAsk: null, revs: [], current: null, refs: {}, grants: [], grantPick: null, host: null, hostDraft: '', ask: null, pubAsk: false, mainCommit: '5549cbf95a2a9eca821bd00636fe68f87f05857b', today: 0, tc: { commit: '' }, revF: 'live', refOpen: false, refPick: null, offBy: 'Elena Lopez', seq: 0 };
+  S.design = { on: false, ever: false, as: 'elena', access: 'room', accessBy: '', accessAt: '', accessAsk: null, privAlso: false, revs: [], current: null, refs: {}, grants: [], grantPick: null, host: null, hostDraft: '', ask: null, pubAsk: false, mainCommit: '5549cbf95a2a9eca821bd00636fe68f87f05857b', today: 0, tc: { commit: '' }, revF: 'live', refOpen: false, refPick: null, offBy: 'Elena Lopez', seq: 0 };
   S.tasks = S.tasks.filter((t) => t.id !== 25); S.as = 'elena'; S.toast = ''; S.shipOn = true;
   console.log('DESIGN-OK'); }
 };

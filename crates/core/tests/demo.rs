@@ -84,6 +84,7 @@ fn off_refuses_what_publishes_and_keeps_takedowns() {
     ];
     let takedowns = [
         DemoWrite::Retire,
+        DemoWrite::MakeRoomOnly,
         DemoWrite::TakeGrant,
         DemoWrite::UnlinkReference,
         DemoWrite::RemoveHostname,
@@ -926,6 +927,7 @@ fn a_suspension_holds_every_write_that_may_serve() {
         DemoWrite::Publish,
         DemoWrite::MakeCurrent,
         DemoWrite::SetAccess,
+        DemoWrite::MakeRoomOnly,
         DemoWrite::GiveGrant,
         DemoWrite::TakeGrant,
         DemoWrite::Retire,

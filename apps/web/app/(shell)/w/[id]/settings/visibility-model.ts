@@ -31,7 +31,38 @@ export type RoomVisibility = {
   public_rooms_enabled: boolean;
   preview: PublicPreview;
   view_hash: string;
+  /**
+   * The room's Demo while it is public (ruling 87), sent while Design and the Demo site are switched on: a public Demo stays
+   * public when the room goes private, so the confirmation offers to make it Room only in the same step, through
+   * `setDemoAccess` with this `version`. `host` is the Demo's main host, or null while nothing is current.
+   */
+  public_demos?: PublicDemo[];
 };
+
+/** One public Demo, as `getRoomVisibility` lists it. A room has one Demo. */
+export type PublicDemo = { version: number; host: string | null };
+
+/** Said first when the room went private but its Demo couldn't be made Room only. */
+export const DEMO_STILL_PUBLIC = "This workroom is private now, but its Demo is still public.";
+
+/** Why making the Demo Room only, after the room went private, was refused. The room's change stands. */
+export function explainDemoRoomOnlyRefusal(code: string, status = 400) {
+  const why = code === "not_allowed" ? "Only the owner or a human admin can make it Room only." : explainRefusal(code, status);
+  return `${DEMO_STILL_PUBLIC} ${why}`;
+}
+
+/** The conflict answer for the Demo's own command, while it is still public after the read again. */
+export const DEMO_CHANGED = `${DEMO_STILL_PUBLIC} It changed since you looked. Review it in Design and make it Room only there.`;
+
+/**
+ * What to say once the Demo's own command met a version conflict and the visibility was read again (`read`, or null when
+ * that read failed): someone else may already have made it Room only, so "still public" is said only when it still is.
+ */
+export function demoConflictText(read: Pick<RoomVisibility, "public_demos"> | null) {
+  if (read === null) return "This workroom is private now. Its Demo changed since you looked, and we couldn't read it again. Refresh to see where it stands.";
+  if ((read.public_demos ?? []).length === 0) return "This workroom is private now, and its Demo is already Room only.";
+  return DEMO_CHANGED;
+}
 
 /**
  * The part of `getRoomVisibility` everyone who may read it gets. Since 2026-11-29 a person who is a member reads only this

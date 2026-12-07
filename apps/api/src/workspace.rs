@@ -4479,8 +4479,7 @@ impl Workspace {
         }
         // The Demo job's next try, only while it can run at all, or a served draft's expiry (issue 979), so a room
         // whose Demo waits on a switch or the Demo namespace is never woken for it.
-        let demo_takedowns =
-            migrated && crate::content_provider::Provider::for_demos(&self.env).is_some();
+        let demo_takedowns = migrated && demo_job::provider(&self.env, &sql).is_some();
         let demo_publishing = demo_takedowns && crate::design_demos::switched_on(&self.env).await;
         if let Some(next) = migrated
             .then(|| demo_job::next_due(&sql, now, demo_takedowns, demo_publishing))
@@ -5460,6 +5459,13 @@ impl Workspace {
             .collect();
         let parts: Vec<&str> = segments.iter().map(String::as_str).collect();
         let tail = parts.get(3..).unwrap_or(&[]);
+        // The room's visibility read names its public Demo (ruling 87) only while `DESIGN_DEMOS` is on, when the Demo's
+        // access command is there to make it Room only.
+        let visibility_demos = (matches!(tail, ["visibility"])
+            && crate::design_demos::switched_on(&self.env).await)
+            .then(|| visibility::Demos {
+                domain: crate::content_provider::content_domain(&self.env),
+            });
         // The room's release configuration (M6 step 6) is there only while the deployment's setting is on, as every M6
         // route. Otherwise it answers as a route that doesn't exist.
         // So is the room's custom hostname (M6 step 8), its releases awaiting approval (M6 step 10(b)), and asking for a
@@ -5612,7 +5618,9 @@ impl Workspace {
                 #[cfg(feature = "failpoints")]
                 ["collaboration", "costs"] => collaboration::read_costs(&sql, &who, &url),
                 ["brief"] => queries::get_brief(&sql, &who),
-                ["visibility"] => visibility::read(&sql, &who, public_rooms),
+                ["visibility"] => {
+                    visibility::read(&sql, &who, public_rooms, visibility_demos.as_ref())
+                }
                 ["public-claims"] => public_claims::read(&sql, &who.caller, now_ms()),
                 ["public-applications"] => public_applications::list(&sql, &who.caller, now_ms()),
                 ["activity"] => queries::list_activity(
@@ -6833,7 +6841,14 @@ impl Workspace {
                 test_fail,
                 |_: &SqlStorage, who: &Participant| public_claims::may_manage(&who.caller),
                 move |sql, who, now| {
-                    visibility::handle_set_visibility(sql, who, &body, public_rooms, now)
+                    visibility::handle_set_visibility(
+                        sql,
+                        who,
+                        &body,
+                        public_rooms,
+                        visibility_demos.as_ref(),
+                        now,
+                    )
                 },
             ),
             // The room's repository (M5 step 4). The organization's delegation is asked first, outside the transaction, and

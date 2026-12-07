@@ -28,13 +28,14 @@ use podster_policy::preview::ViewStanding;
 /// or not the room is deleted, and each row goes once its script is gone.
 pub(super) const ERASED: &[&str] = &["task_design_ref", "demo_grant", "design_setting"];
 
-/// The room's Design switch changed. Everyone in the room sees it, as Ship's; which way is in the audit log.
+/// The room's Design switch changed. Everyone in the room sees it, as Ship's; which way is in the audit log. Told to the
+/// owner and human admins (section 9.4).
 pub(crate) use podster_policy::demo::DESIGN_CHANGED;
 /// The Demo's access setting changed. IDs only.
 pub(super) const DEMO_ACCESS_CHANGED: &str = "demo.access_changed";
 /// A Demo grant was given or taken. The event's subject is the holder. IDs only.
 pub(super) const DEMO_GRANT_CHANGED: &str = "demo.grant_changed";
-/// A task's design references changed. IDs only.
+/// A task's design references changed. IDs only; told to the owner and human admins (section 9.4).
 pub(super) const TASK_DESIGN_REFS_CHANGED: &str = "task.design_refs_changed";
 
 /// Revisions a page of `getDemo` lists, newest first.
@@ -136,8 +137,9 @@ pub(super) fn read_settings(sql: &SqlStorage, who: &Participant) -> R<Value> {
 
 /// `PUT design/settings`: the owner or a human admin, people only. Turning it on in a locked room is `design_locked`.
 /// Saving the value already there changes nothing. It moves no `policy_version`'s meaning beyond the check every room
-/// setting makes, writes an audit entry saying which way, and records [`DESIGN_CHANGED`] for everyone in the room,
-/// notifying nobody. Turning it off takes nothing down.
+/// setting makes, writes an audit entry saying which way, and records [`DESIGN_CHANGED`] for everyone in the room, told
+/// to the owner and human admins but whoever switched it, as every Demo event is (section 9.4). Turning it off takes
+/// nothing down.
 pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     if !may_switch_design(caller) {
         ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
@@ -169,7 +171,7 @@ pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now
             &caller.id,
             None,
             &Transition::NONE,
-            Vec::<String>::new(),
+            managers(sql, &caller.id)?,
             now,
         )?;
     }
@@ -307,7 +309,8 @@ pub(super) fn read(
 /// `PUT demo/access` (Q3, ruling 72): `room` or `public`, with the Demo's `version`. Going public in a private room is the
 /// owner's alone; in a public room the owner's or a human admin's; back to Room only either's. People only. Going back to
 /// Room only raises the access epoch, so every ticket and session signed before is refused once the hosts' entries are
-/// written. Records [`DEMO_ACCESS_CHANGED`] and an audit entry naming who set it. `design_off` while Design is off.
+/// written. Records [`DEMO_ACCESS_CHANGED`] and an audit entry naming who set it. Going public is `design_off` while Design
+/// is off; going back to Room only is a takedown, never refused for the switch or a suspension (ruling 87).
 pub(super) fn handle_access(
     sql: &SqlStorage,
     caller: &Caller,
@@ -326,8 +329,15 @@ pub(super) fn handle_access(
         .and_then(Value::as_i64)
         .ok_or_else(ApiError::invalid_argument)?;
     authorize_access(caller, to_public, payments::is_public(sql)?, holds).map_err(denied)?;
-    check_write(state(sql)?, DemoWrite::SetAccess).map_err(refused)?;
-    not_suspended(sql, DemoWrite::SetAccess)?;
+    // Back to Room only narrows who may open it: a takedown, allowed while Design is off or the room is suspended, so a
+    // room going private can always take its public Demo with it (ruling 87).
+    let write = if to_public {
+        DemoWrite::SetAccess
+    } else {
+        DemoWrite::MakeRoomOnly
+    };
+    check_write(state(sql)?, write).map_err(refused)?;
+    not_suspended(sql, write)?;
     let prior = config(sql)?;
     if version != prior.version {
         return Err(ApiError::api(409, "version_conflict"));
@@ -368,6 +378,24 @@ pub(super) fn handle_access(
         now,
     )?;
     Ok(json!({ "access": if to_public { "public" } else { "room" }, "version": next }))
+}
+
+/// **The room's public Demos, for its visibility read** (ruling 87): a public Demo stays public when its room goes private,
+/// since visibility never changes as a side effect, so the confirmation lists them and offers to make each Room only in
+/// the same step, each through `PUT demo/access`. A room has one Demo, so this is empty or holds one: its `version`, for
+/// that command, and its main host, or `null` while nothing is current. Only the visibility read's full level, the owner's
+/// and human admins', who may also make it Room only, calls this. Empty while the Demo is Room only.
+pub(super) fn public_demos(sql: &SqlStorage, domain: Option<&str>) -> R<Vec<Value>> {
+    let config = config(sql)?;
+    if !config.public {
+        return Ok(Vec::new());
+    }
+    let main = if config.current.is_some() {
+        host(config.main_label.as_deref(), domain)
+    } else {
+        Value::Null
+    };
+    Ok(vec![json!({ "version": config.version, "host": main })])
 }
 
 /// `PUT` or `DELETE demo/grants/{principal}` (decision 8): the owner or a human admin, people only. A grant names one
@@ -447,7 +475,8 @@ pub(super) fn handle_grant(
 /// `PUT tasks/{t}/design-refs` (decision 10): the whole list of approved revisions a task names, at most 5, with the task's
 /// `version`. Whoever may edit the task (`TaskAction::Update`). It changes neither the task's version nor its status.
 /// Linking needs Design on (`design_off`); an empty list unlinks and doesn't. A revision that isn't approved is
-/// `invalid_argument`; one the room doesn't have `demo_not_found`. Records [`TASK_DESIGN_REFS_CHANGED`], IDs only.
+/// `invalid_argument`; one the room doesn't have `demo_not_found`. Records [`TASK_DESIGN_REFS_CHANGED`], IDs only, told to
+/// the owner and human admins but whoever linked.
 pub(super) fn handle_refs(
     sql: &SqlStorage,
     caller: &Caller,
@@ -549,7 +578,7 @@ pub(super) fn handle_refs(
             &caller.id,
             Some(task_id),
             &Transition::NONE,
-            Vec::<String>::new(),
+            managers(sql, &caller.id)?,
             now,
         )?;
     }

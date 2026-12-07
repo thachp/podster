@@ -831,7 +831,9 @@ export function appCodeUploadCases() {
       // job's (issue 979), which writes only through the Demo provider, never a release's script (its own tests).
       const named = Object.entries(sources).filter(([, source]) => /\bwrite_script\s*\(/.test(source)).map(([path]) => path).sort();
       expect(named).toEqual(["content_provider/upload.rs", "workspace/demo_job.rs", "workspace/release_upload.rs"]);
-      expect(sources["workspace/demo_job.rs"]).toContain("Provider::for_demos(&self.env)");
+      // Its one provider is `demo_job::provider`, which is `Provider::for_demos` or none (a test's switch).
+      expect(sources["workspace/demo_job.rs"]).toContain("Provider::for_demos(env)");
+      expect(sources["workspace/demo_job.rs"]).toContain("provider(&self.env, &sql)");
       expect(sources["workspace/demo_job.rs"]).not.toMatch(/Provider::(from_env|for_previews)/);
       expect(sources["content_provider/upload.rs"].match(/\bfn write_script\s*\(/g)).toHaveLength(1);
       expect(sources["content_provider/upload.rs"].match(/\bwrite_script\s*\(/g)).toHaveLength(1);

@@ -159,8 +159,12 @@ fn part_header(hash: &str, served_type: &str) -> Option<String> {
 
 /// One bucket's body made of files **already base64**, each moved in and written straight into one buffer outside
 /// Rust's memory, of exactly the body's length, and dropped as soon as it is copied (the Demo job; the security review of
-/// PR 1066, MEDIUM). A file is then never held as raw bytes and base64 at once, nor the body twice: what the caller still
-/// holds shrinks by each part as the body grows by it.
+/// PR 1066, MEDIUM). A file is then never held as raw bytes and base64 at once, nor the body twice inside Wasm.
+///
+/// **That doesn't make the peak one copy.** Wasm linear memory only grows: whatever high-water the files' base64 (about
+/// 1.33 times their size) and the allocator's growth and fragmentation reached, about 1.33 to 1.7 times a pass's 25 MB
+/// cap, stays reserved after each part is dropped. The body is a second buffer outside it, the base64 again at about
+/// 1.33 times. So a pass at the cap peaks at about **three times the cap**, some 75 MB of the isolate's 128 MB.
 pub(crate) struct EncodedBucket {
     parts: Vec<(String, Vec<u8>)>,
 }

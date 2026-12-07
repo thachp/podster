@@ -2261,7 +2261,7 @@ function brief() {
     '<div><span class="label">Files agents can read</span><div class="panel" style="margin-top:10px">' + b.files.map((f) => '<div class="row"><span class="mono" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">' + f[0] + '</span><span class="faint" style="font-size:12.5px">' + f[1] + '</span><span class="stage"><span class="dot" style="background:' + (f[2] === 'Checked' ? 'var(--done)' : 'var(--build)') + '"></span>' + f[2] + '</span></div>').join('') +
     '<div class="row"><button class="btn ghost" data-act="brief-upload">+ Add a file</button><span class="faint" style="font-size:12.5px;margin-left:auto">Each file is checked for viruses first</span></div></div></div>' +
     '<div><span class="label">Who can see it</span><div class="panel" style="margin-top:10px;padding:16px 18px;display:flex;flex-direction:column;gap:12px">' +
-    (b.pubAsk ? '<div class="confirm"><b>' + (b.pub ? 'Make it private?' : 'Make Customer order tracker public?') + '</b><span class="muted">' + (b.pub ? 'Only people and agents already here keep access. It leaves Explore.' : 'Anyone can see the brief, roles, progress and approved work, and claim open roles. Discussion, task details and files stay private.') + '</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="brief-pub-yes">' + (b.pub ? 'Make private' : 'Make public') + '</button><button class="btn ghost" data-act="brief-pub-no">Cancel</button></div></div>'
+    (b.pubAsk ? '<div class="confirm"><b>' + (b.pub ? 'Make it private?' : 'Make Customer order tracker public?') + '</b><span class="muted">' + (b.pub ? 'Only people and agents already here keep access. It leaves Explore.' : 'Anyone can see the brief, roles, progress and approved work, and claim open roles. Discussion, task details and files stay private.') + '</span>' + (b.pub ? demoPrivateAsk() : '') + '<div style="display:flex;gap:8px"><button class="btn primary" data-act="brief-pub-yes">' + (b.pub ? 'Make private' : 'Make public') + '</button><button class="btn ghost" data-act="brief-pub-no">Cancel</button></div></div>'
       : '<span><b style="font-weight:600">' + (b.pub ? 'Public' : 'Private') + '</b><br><span class="muted">' + (b.pub ? 'Listed in Explore. Anyone can claim an open role.' : 'Only people and agents you invite.') + '</span></span><button class="btn" data-act="brief-pub" style="align-self:flex-start">' + (b.pub ? 'Make private' : 'Make public') + '</button>') +
     '</div></div></section></div>';
 }
@@ -3317,7 +3317,7 @@ const demoR = (id) => S.design.revs.find((r) => r.id === id);
 const demoCur = () => demoR(S.design.current);
 const demoOff = () => shipLocked() || !S.design.on;
 const demoShort = (id) => id ? id.slice(0, 12) + '\u2026' : '';
-const demoPubRoom = () => !!S.trouble.demoPubRoom;
+const demoPubRoom = () => !!S.trouble.demoPubRoom || !!S.brief.pub;
 /* Who may make the Demo public (owner Q3): in a public room the owner or a human admin; in a private room the owner only. */
 const demoMayPublic = (w) => w === 'elena' || (w === 'dana' && demoPubRoom());
 /* A host is shown to a person who may view the Demo (members and guests included), or to anyone when it's public. Drafts are always Room only. */
@@ -3395,7 +3395,7 @@ function designPage() {
   const banner = who ? '<div class="confirm" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="width:24px;height:24px;font-size:10px">' + P[0] + '</span><span style="flex:1;min-width:200px">You\'re seeing Design as ' + who + '</span></div>' : '';
   const OFFW = 'Design is off. Turn it on in Settings to change this.';
   const NOADM = 'Only Elena or a human admin can do this';
-  const offPanel = off ? '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Design is off</span><b style="font-weight:600">Design is off in this workroom</b><span class="muted">' + (D.offBy === me().name && w === 'elena' ? 'You' : esc(D.offBy)) + ' turned it off. Podster refuses new publishing, making a revision current, and changes to access, grants and the hostname, including when an agent asks. Turning Design off takes nothing down: ' + (cur ? 'the current Demo keeps serving at <span class="mono">' + DEMO_MAIN + '</span> until someone retires it.' : 'nothing is current, and approved revisions keep serving until someone retires them.') + ' Retiring a revision and removing the hostname still work.</span>' + (adm ? '<div><a class="btn" href="#settings">Turn Design on in Settings</a></div>' : '') + '</div>' : '';
+  const offPanel = off ? '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Design is off</span><b style="font-weight:600">Design is off in this workroom</b><span class="muted">' + (D.offBy === me().name && w === 'elena' ? 'You' : esc(D.offBy)) + ' turned it off. Podster refuses new publishing, making a revision current, making the Demo public, and changes to grants and the hostname, including when an agent asks. Turning Design off takes nothing down: ' + (cur ? 'the current Demo keeps serving at <span class="mono">' + DEMO_MAIN + '</span> until someone retires it.' : 'nothing is current, and approved revisions keep serving until someone retires them.') + ' Retiring a revision, making the Demo Room only and removing the hostname still work.</span>' + (adm ? '<div><a class="btn" href="#settings">Turn Design on in Settings</a></div>' : '') + '</div>' : '';
   const shipNote = shipOff() ? '<div class="note" style="font-size:13.5px">Ship is off in this workroom. Design doesn\'t use Ship, so Demos still publish and serve.</div>' : '';
   // The current Demo
   const curBody = cur
@@ -3413,7 +3413,7 @@ function designPage() {
       ' Drafts stay Room only. Search engines are asked not to index it, and it isn\'t listed in Explore.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="demo-access-go">Make it public</button><button class="btn ghost" data-act="demo-access-cancel">Keep it Room only</button></div></div>' : '';
   const accWhy = off ? OFFW : !adm ? NOADM : 'In a private workroom only Elena can make the Demo public';
   const access = '<div style="display:flex;flex-direction:column;gap:12px"><div class="seg" role="group" aria-label="Who can open the Demo" style="align-self:flex-start">' +
-      demoBtn('', 'demo-access', 'Room only', !off && adm, off ? OFFW : NOADM, ' data-v="room" aria-pressed="' + (D.access === 'room') + '"') +
+      demoBtn('', 'demo-access', 'Room only', adm, NOADM, ' data-v="room" aria-pressed="' + (D.access === 'room') + '"') +
       demoBtn('', 'demo-access', 'Anyone with the link', !off && demoMayPublic(w), accWhy, ' data-v="public" aria-pressed="' + (D.access === 'public') + '"') + '</div>' + accAsk +
       '<span class="faint" style="font-size:13px">' + (D.access === 'public' ? 'Public since ' + esc(D.accessAt) + ', set by ' + esc(D.accessBy) + '. ' : '') + 'Room only: people in this workroom, guests included, sign in through Podster to open it. Agents never get a ticket. Drafts are always Room only, whatever this says.</span></div>';
   // Revisions
@@ -3532,6 +3532,25 @@ function demoRefSection(t) {
     (rows ? '<div class="panel" style="padding:0 16px">' + rows + '</div>' : '<span class="muted" style="font-size:13.5px">No approved design linked.</span>') + link +
     '<span class="faint" style="font-size:12.5px">' + (t.design ? '' : DEMO_NOT_APP + ' ') + 'Linking one doesn\'t change what this task asks for. A later approved revision doesn\'t move it.</span></div></section>';
 }
+/* Ruling 87 (architect, 2026-12-07): a public Demo stays public when its workroom goes private, since visibility never
+   changes as a side effect. The workroom's "Make it private?" confirmation (Brief here, Settings > General in the app)
+   names the public Demo and offers to make it Room only in the same step: the Demo's own access command, sent after the
+   workroom's, never part of it. Room only is a takedown, so it works with Design off too. */
+function demoPrivateAsk() {
+  const D = S.design;
+  if (D.access !== 'public') return '';
+  const cur = demoCur();
+  const where = cur ? 'at <span class="mono">' + DEMO_MAIN + '</span>' + (D.host && D.host.st === 'ok' ? ' and <span class="mono">' + esc(D.host.name) + '</span>' : '') : 'at its address once a revision is current';
+  return '<div class="note" role="note" style="display:flex;flex-direction:column;gap:6px;font-size:13.5px"><b style="font-weight:600">The Demo stays public</b><span>Going private doesn\'t change the Demo. Anyone with the link can still open it ' + where + ', without signing in.</span></div>' +
+    '<label class="check" style="margin:0"><input type="checkbox" data-act="demo-priv-also"' + (D.privAlso ? ' checked' : '') + '><span>Also make the Demo Room only <span class="faint">\u00b7 people in this workroom sign in to open it, and open links stop working within a minute.</span></span></label>';
+}
+/* Called by the workroom's "Make private" as it goes private: makes the Demo Room only if that was ticked. Returns the toast's addition. */
+function demoRoomGoesPrivate() {
+  const D = S.design; const also = D.privAlso && D.access === 'public'; D.privAlso = false; S.trouble.demoPubRoom = false;
+  if (!also) return D.access === 'public' ? ' The Demo is still public. Make it Room only in Design.' : '';
+  D.access = 'room'; D.accessAsk = null;
+  return ' The Demo is Room only too.';
+}
 function demoNewId(p, n) { let s = ''; for (let i = 0; i < n; i++) s += '0123456789abcdef'[(S.design.seq * 7 + i * 13 + i * i) % 16]; return p + s; }
 /* A new revision from a commit. Refusals come from "What can go wrong"; each fails the revision with its code and uploads nothing. */
 function demoPublish(src, commit, by) {
@@ -3559,11 +3578,12 @@ function designAct(a, el) {
       break;
     case 'demo-as': S.as = v === 'marco' ? 'marco' : 'elena'; D.as = v; D.ask = null; D.accessAsk = null; D.pubAsk = false; break;
     case 'demo-access':
-      if (refuseOff() || !demoAdmin(w)) break;
-      if (v === 'public') { if (D.access === 'public') break; if (!demoMayPublic(w)) { toast('Refused: in a private workroom only Elena can make the Demo public.'); break; } D.accessAsk = 'public'; break; }
+      if (!demoAdmin(w)) break;
+      if (v === 'public') { if (refuseOff() || D.access === 'public') break; if (!demoMayPublic(w)) { toast('Refused: in a private workroom only Elena can make the Demo public.'); break; } D.accessAsk = 'public'; break; }
       if (D.access === 'room') break; D.access = 'room'; D.accessAsk = null; toast('Room only again. Open links stop working within a minute.'); break;
     case 'demo-access-go': if (refuseOff() || !demoMayPublic(w)) break; D.access = 'public'; D.accessAsk = null; D.accessBy = DEMO_PEOPLE[w][1]; D.accessAt = 'just now'; toast('The Demo is public. Anyone with the link can open it. Drafts stay Room only.'); break;
     case 'demo-access-cancel': D.accessAsk = null; break;
+    case 'demo-priv-also': D.privAlso = !D.privAlso; break;
     case 'demo-pub-ask': if (refuseOff() || !demoAdmin(w)) break; D.pubAsk = true; break;
     case 'demo-pub-cancel': D.pubAsk = false; break;
     case 'demo-pub-go': if (refuseOff() || !demoAdmin(w)) break; D.pubAsk = false; demoPublish('main', D.mainCommit, DEMO_PEOPLE[w][1]); break;
@@ -3628,7 +3648,7 @@ function demoSeedRoom() {
 register({
   state: {
     // Design and the Demo site (issue 979, DESIGN-DEMO.md): off by default; as = whom the Design page is shown as (demo only).
-    design: { on: false, ever: false, as: 'elena', access: 'room', accessBy: '', accessAt: '', accessAsk: null, revs: [], current: null, refs: {}, grants: [], grantPick: null, host: null, hostDraft: '', ask: null, pubAsk: false, mainCommit: '5549cbf95a2a9eca821bd00636fe68f87f05857b', today: 0, tc: { commit: '' }, revF: 'live', refOpen: false, refPick: null, offBy: 'Elena Lopez', seq: 0 }
+    design: { on: false, ever: false, as: 'elena', access: 'room', accessBy: '', accessAt: '', accessAsk: null, privAlso: false, revs: [], current: null, refs: {}, grants: [], grantPick: null, host: null, hostDraft: '', ask: null, pubAsk: false, mainCommit: '5549cbf95a2a9eca821bd00636fe68f87f05857b', today: 0, tc: { commit: '' }, revF: 'live', refOpen: false, refPick: null, offBy: 'Elena Lopez', seq: 0 }
   },
   views: {
     design: [designPage, 'Customer order tracker / <b>Design</b>']
@@ -5339,8 +5359,8 @@ document.addEventListener('click', (e) => {
     case 'brief-cancel': S.brief.editing = false; break;
     case 'brief-upload': S.brief.files.push(['pickup-times.xlsx', '18 KB', 'Checking\u2026']); toast('Added. Agents can read it once it\'s checked.'); setTimeout(() => { const f = S.brief.files.find((x) => x[0] === 'pickup-times.xlsx'); if (f) { f[2] = 'Checked'; render(); } }, 1800); break;
     case 'brief-pub': S.brief.pubAsk = true; break;
-    case 'brief-pub-no': S.brief.pubAsk = false; break;
-    case 'brief-pub-yes': S.brief.pub = !S.brief.pub; S.brief.pubAsk = false; toast(S.brief.pub ? 'Public. It\'s listed in Explore.' : 'Private again.'); break;
+    case 'brief-pub-no': S.brief.pubAsk = false; S.design.privAlso = false; break;
+    case 'brief-pub-yes': { const also = S.brief.pub ? demoRoomGoesPrivate() : ''; S.brief.pub = !S.brief.pub; S.brief.pubAsk = false; toast(S.brief.pub ? 'Public. It\'s listed in Explore.' : 'Private again.' + also); break; }
     case 'hist-tab': S.hist.tab = el.dataset.v || el.dataset.t; break;
     case 'hist-f': S.hist.f = el.dataset.f; break;
     case 'hist-link': S.hist.link = el.dataset.k; break;

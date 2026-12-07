@@ -30,9 +30,11 @@
 //! [`podster_core::demo::MAX_JOB_ATTEMPTS`] an upload fails `demo_upload_unavailable`, and a switch fails the same way
 //! with the earlier current revision still serving. **An upload's and a switch's tries are counted before the pass does
 //! anything**, in their own transaction (the security review of PR 1066, MEDIUM), so a pass the runtime kills while it
-//! holds a `mockup/` still uses one up. Such a pass holds each file once, as the base64 the upload sends, never its raw
-//! bytes too, and each file's base64 moves into its bucket's body as that bucket is sent (`EncodedBucket`). What the repository holds fails a
-//! revision at once, by its Demo reason. Logs and events carry IDs and codes only: never a host, a label, a path, a file
+//! holds a `mockup/` still uses one up. Such a pass keeps each file as the base64 the upload sends, never its raw bytes
+//! too, and each file's base64 moves into its bucket's body as that bucket is sent (`EncodedBucket`). **Its peak is still
+//! about three times the 25 MB cap, not one copy:** Wasm memory's high-water, about 1.33 to 1.7 times the cap with the
+//! base64 and the allocator's growth, never shrinks, and the body outside it is about 1.33 times again. What the
+//! repository holds fails a revision at once, by its Demo reason. Logs and events carry IDs and codes only: never a host, a label, a path, a file
 //! name or a commit message.
 use super::release_recheck::release_now;
 use super::*;
@@ -64,6 +66,23 @@ pub(super) const DEMO_CURRENT_CHANGED: &str = "demo.current_changed";
 /// The main host's switch to this revision didn't happen; its reason is the event's code, and the earlier current
 /// revision keeps serving. Told to the owner and human admins.
 pub(super) const DEMO_CURRENT_FAILED: &str = "demo.current_failed";
+
+/// The Demo provider this room may use (`Provider::for_demos`), or `None`. Test builds also read a table a test makes in
+/// one room, `test_demo_provider_off`, to show a room whose Demo namespace was unset and is set again.
+pub(super) fn provider(env: &Env, sql: &SqlStorage) -> Option<Provider> {
+    #[cfg(feature = "failpoints")]
+    if rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_demo_provider_off'",
+        vec![],
+    )
+    .is_ok_and(|found| !found.is_empty())
+    {
+        return None;
+    }
+    let _ = sql;
+    Provider::for_demos(env)
+}
 
 /// One job's row.
 #[derive(Clone)]
@@ -137,6 +156,12 @@ fn due_job(sql: &SqlStorage, now: i64, publishing: bool) -> R<Option<Job>> {
 /// When the room's alarm is next owed for its Demo: the soonest served draft's expiry; while the Demo provider is
 /// configured (`takedowns`), the soonest retire's or rewrite's try, whatever `DESIGN_DEMOS` says (the security review of
 /// PR 1039, H3); and while `DESIGN_DEMOS` is on too (`publishing`), the soonest upload's or switch's.
+///
+/// **A takedown owed while `CONTENT_DEMO_NAMESPACE` was unset isn't stranded when it's set again.** The room set no alarm
+/// for it then, and sets none of its own when the setting comes back; the reconciles' walk of the label index
+/// (`reconcile::wake_rooms`, every five minutes and every hour) asks every room with a label there, Demo labels among
+/// them, and the room arms from here as it answers. A Demo takedown is only ever owed for a label an upload took in that
+/// index first.
 pub(super) fn next_due(
     sql: &SqlStorage,
     now: i64,
@@ -805,7 +830,7 @@ impl Workspace {
         self.in_tx(move |sql| expire_drafts(sql, now))?;
         // Takedowns (retires, cleanups and rewrites) need only the Demo provider, whatever DESIGN_DEMOS says (H3);
         // uploads and switches need DESIGN_DEMOS as well.
-        let Some(provider) = Provider::for_demos(&self.env) else {
+        let Some(provider) = provider(&self.env, &sql) else {
             return Ok(());
         };
         let Some(domain) = crate::content_provider::content_domain(&self.env) else {
@@ -1383,6 +1408,18 @@ impl Workspace {
         domain: &str,
         now: i64,
     ) -> R<()> {
+        // **Never while an operator holds the room down** (ruling 87 review): the hold takes every Demo entry down, so
+        // there is nothing to rewrite, and writing a live revision's entry would serve it again. The owing is dropped,
+        // not kept, since lifting the hold serves nothing again by itself.
+        if design::serving_held(sql)? {
+            return self.in_tx(move |sql| {
+                exec(
+                    sql,
+                    "DELETE FROM demo_rewrite WHERE owed_at <= ?",
+                    vec![now.into()],
+                )
+            });
+        }
         let (public, epoch) = access(sql)?;
         let gate_id = gate_id(sql)?;
         let Ok(epoch_u) = u64::try_from(epoch) else {

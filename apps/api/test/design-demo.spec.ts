@@ -1,7 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 
 // Design and the Demo site, slice G4a (issue 979, docs/spec/DESIGN-DEMO.md; rulings 71, 72 and 78): the room's Design
 // switch, the Demo read, its access setting, Demo grants and a task's design references, behind `DESIGN_DEMOS`. Off by
@@ -92,6 +92,9 @@ const demo = (r: Room, who: Who = r.owner) => api(who, "GET", path(r, "/demo"));
 const setAccess = async (r: Room, access: string, who: Who = r.owner, version?: number) =>
   api(who, "PUT", path(r, "/demo/access"), { version: version ?? (await demo(r)).body.version, access });
 const events = (r: Room, type: string) => all(r.room, "SELECT actor_id, task_id, subject_id FROM event WHERE type = ? ORDER BY seq", type);
+/** Who each event of `type` was told to, through the outbox, in order. */
+const told = (r: Room, type: string) =>
+  all(r.room, "SELECT o.recipient_principal_id AS who FROM outbox o JOIN event e ON e.id = o.event_id WHERE e.type = ? ORDER BY e.seq, o.recipient_principal_id", type).then((rows: any[]) => rows.map((x) => x.who));
 
 const rev = (n: number) => `drv_${String(n).padStart(2, "0").repeat(16)}`;
 const SHA = "ab".repeat(20);
@@ -166,10 +169,11 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     expect(refused(await setDesign(r, true, r.outsider))).toEqual([404, "workspace_not_found"]);
     const on = await setDesign(r, true, r.admin);
     expect([on.status, on.body]).toEqual([200, { enabled: true, locked: false }]);
-    // Saving it again changes nothing; one event, for everyone, notifying nobody.
+    // Saving it again changes nothing; one event, for everyone, told to the owner and human admins but whoever switched
+    // it, as every Demo event is (section 9.4): here the owner alone, never the member, the guest or the agent.
     expect((await setDesign(r, true)).status).toBe(200);
     expect(await events(r, "design.settings_changed")).toEqual([{ actor_id: r.admin.id, task_id: null, subject_id: null }]);
-    expect(await all(r.room, "SELECT count(*) AS n FROM outbox o JOIN event e ON e.id = o.event_id WHERE e.type = 'design.settings_changed'")).toEqual([{ n: 0 }]);
+    expect(await told(r, "design.settings_changed")).toEqual([r.owner.id]);
     const seen = (await api(r.guest, "GET", path(r, "/activity"))).body.events.map((e: any) => e.type);
     expect(seen).toContain("design.settings_changed");
     // Turning it off takes nothing down: the current Demo stays recorded.
@@ -204,10 +208,76 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET visibility = 'public', public_handle = 'dsg-pub', published_at = 1"));
     expect((await setAccess(r, "public", r.admin)).body).toEqual({ access: "public", version: 3 });
     expect((await events(r, "demo.access_changed")).map((e: any) => e.actor_id)).toEqual([r.owner.id, r.admin.id, r.admin.id]);
-    // Off: access can't change.
+    // Off: it can't go public, but going back to Room only is a takedown and still works (ruling 87).
     await setDesign(r, false);
-    expect(refused(await setAccess(r, "room"))).toEqual([409, "design_off"]);
+    expect(refused(await setAccess(r, "public"))).toEqual([409, "design_off"]);
+    expect((await setAccess(r, "room", r.admin)).body).toEqual({ access: "room", version: 4 });
+    expect(await all(r.room, "SELECT access, access_epoch FROM demo_config")).toEqual([{ access: "room", access_epoch: 2 }]);
   }));
+
+  it("makes a public Demo Room only while an operator holds the room down, and writes no serving entry (ruling 87 review)", () => switchedOn(async () => {
+    const entryPuts = async () => ((await (await fetch("https://content-fake.example.com/state")).json()) as { calls?: { op: string }[] }).calls?.filter((call) => call.op === "entry.put").length ?? 0;
+    for (const hold of ["public surface", "Demo label"] as const) {
+      const r = await room();
+      await setDesign(r, true);
+      await revisions(r);
+      expect((await setAccess(r, "public")).body, hold).toEqual({ access: "public", version: 2 });
+      await inRoom(r.room, (sql) => hold === "public surface"
+        ? sql.exec("UPDATE workspace SET suspended_at = 1")
+        : sql.exec("INSERT INTO demo_suspension (label, suspended_at, reason) VALUES ('dsgmain', 1, 'abuse')"));
+      // Going public is held; going back to Room only is a takedown and isn't.
+      expect(refused(await setAccess(r, "public", r.owner, 2)), hold).toEqual([409, hold === "public surface" ? "public_surface_suspended" : "app_suspended"]);
+      const [{ access_epoch: before }] = await all(r.room, "SELECT access_epoch FROM demo_config");
+      const back = await setAccess(r, "room", r.admin);
+      expect([back.status, back.body], hold).toEqual([200, { access: "room", version: 3 }]);
+      expect(await all(r.room, "SELECT access, access_epoch FROM demo_config"), hold).toEqual([{ access: "room", access_epoch: before + 1 }]);
+      expect((await events(r, "demo.access_changed")).map((e: any) => e.actor_id), hold).toEqual([r.owner.id, r.admin.id]);
+      // The rewrite it owes writes no serving entry while the hold stands: the owing is dropped.
+      expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite"), hold).toEqual([{ n: 1 }]);
+      const puts = await entryPuts();
+      // A pass works one Demo job; an expired draft's retire comes first.
+      for (let n = 0; n < 3; n += 1) await alarmPass(stub(r.room));
+      expect(await entryPuts(), hold).toBe(puts);
+      expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite"), hold).toEqual([{ n: 0 }]);
+    }
+  }));
+
+  it("lists a public Demo in the room's visibility read, keeps it public when the room goes private, and makes it Room only by its own command (ruling 87)", async () => {
+    const r = await room();
+    const visibility = (who: Who = r.owner) => api(who, "GET", path(r, "/visibility"));
+    await switchedOn(async () => {
+      await setDesign(r, true);
+      await revisions(r);
+      await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET visibility = 'public', public_handle = 'dsg-pub87', published_at = 1"));
+      // Room only: nothing to list.
+      expect((await visibility()).body.public_demos).toEqual([]);
+      expect((await setAccess(r, "public")).body).toEqual({ access: "public", version: 2 });
+      // Public: the owner and a human admin, who may make the room private, read its version and main host.
+      const listed = [{ version: 2, host: `dsgmain.${DOMAIN}` }];
+      expect((await visibility()).body.public_demos).toEqual(listed);
+      expect((await visibility(r.admin)).body.public_demos).toEqual(listed);
+      // A member reads the room's visibility alone (decision 275); a guest and an agent nothing.
+      expect((await visibility(r.member)).body).toEqual({ visibility: "public" });
+      for (const who of [r.guest, AGENT]) expect(refused(await visibility(who)), who.id).toEqual([403, "not_allowed"]);
+      // The room goes private: the Demo stays public, and the answer says so.
+      const gone = await api(r.admin, "PUT", path(r, "/visibility"), { visibility: "private" });
+      expect([gone.status, gone.body.visibility, gone.body.public_demos]).toEqual([200, "private", listed]);
+      expect(await all(r.room, "SELECT access, version FROM demo_config")).toEqual([{ access: "public", version: 2 }]);
+      // Nothing current: still listed, with no host.
+      await inRoom(r.room, (sql) => sql.exec("UPDATE demo_config SET current_revision_id = NULL"));
+      expect((await visibility()).body.public_demos).toEqual([{ version: 2, host: null }]);
+      // Making it Room only is the Demo's own command, with that version, through policy and core: a takedown, so it
+      // works with Design off too.
+      await setDesign(r, false);
+      expect((await setAccess(r, "room", r.admin, 2)).body).toEqual({ access: "room", version: 3 });
+      expect((await visibility()).body.public_demos).toEqual([]);
+      // Public again, for the read with DESIGN_DEMOS off below.
+      await setDesign(r, true);
+      expect((await setAccess(r, "public")).status).toBe(200);
+    });
+    // DESIGN_DEMOS off: the Demo's command isn't there, so the read lists nothing.
+    expect((await visibility()).body.public_demos).toEqual([]);
+  });
 
   it("gives and takes Demo grants: the owner or a human admin, to a current participant; taking one back works while off", () => switchedOn(async () => {
     const r = await room();
@@ -264,6 +334,8 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
       { actor_id: r.owner.id, task_id: "tsk_dsg_guest", subject_id: null },
       { actor_id: r.owner.id, task_id: "tsk_dsg_other", subject_id: null },
     ]);
+    // Each told to the human admin, never to the owner who linked, the member, the guest or the agent (section 9.4).
+    expect(await told(r, "task.design_refs_changed")).toEqual([r.admin.id, r.admin.id, r.admin.id, r.admin.id]);
   }));
 
   it("reads the Demo: hosts only to who may view, a draft's never to an agent, and drafts of hidden tasks left out", () => switchedOn(async () => {

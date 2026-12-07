@@ -133,7 +133,11 @@ pub fn switch(design: Design, on: bool) -> Result<bool, DesignError> {
 pub enum DemoWrite {
     Publish,
     MakeCurrent,
+    /// Making the Demo public ("Anyone with the link").
     SetAccess,
+    /// Making a public Demo Room only again. It narrows who may open it, so it is a takedown (ruling 87: a room going
+    /// private offers it in the same step, and it must work whatever the switch says).
+    MakeRoomOnly,
     GiveGrant,
     TakeGrant,
     Retire,
@@ -150,6 +154,7 @@ impl DemoWrite {
         matches!(
             self,
             DemoWrite::Retire
+                | DemoWrite::MakeRoomOnly
                 | DemoWrite::TakeGrant
                 | DemoWrite::UnlinkReference
                 | DemoWrite::RemoveHostname

@@ -5,10 +5,10 @@ import { Badge } from "@/components/ui/badge";
 import { visibleName, visibleText } from "@/lib/public/visible-text";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { Button } from "@/components/ui/button";
-import { CommandNotice, useCommands } from "../team/commands";
+import { CommandNotice, useCommands, type Outcome } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
-import { explainVisibilityRefusal, openingSummary, publishBlock, STALE_PREVIEW, suspensionReason, topicLabel, TOPICS, workflowLabel, type PublicPreview, type RoomVisibility } from "./visibility-model";
+import { DEMO_CHANGED, explainDemoRoomOnlyRefusal, explainVisibilityRefusal, openingSummary, publishBlock, STALE_PREVIEW, suspensionReason, topicLabel, TOPICS, workflowLabel, type PublicPreview, type RoomVisibility } from "./visibility-model";
 import { Notice } from "@/components/design-system/layout";
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
@@ -75,6 +75,10 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
   const ids = { topic: useId(), block: useId() };
   const [topic, setTopic] = useState<string | null>(null);
   const [endClaims, setEndClaims] = useState(false);
+  // Ruling 87: a public Demo stays public when the room goes private. Ticked, the same confirmation makes it Room only too.
+  const [demoRoomOnly, setDemoRoomOnly] = useState(false);
+  const demos = state.public_demos ?? [];
+  const demoHost = demos.find((demo) => demo.host !== null)?.host ?? null;
   const [pending, setPending] = useState(false);
   const after = useRef<HTMLDivElement>(null);
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
@@ -99,12 +103,30 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
       conflict: STALE_PREVIEW,
     });
 
-  const unpublish = () =>
-    send<RoomVisibility>(`${base}/visibility`, { visibility: "private", end_public_claims: endClaims }, endClaims ? "This workroom is private now, and its public claims have ended. Its old link won't work again." : "This workroom is private now. Its old link won't work again.", {
+  const privateText = endClaims ? "This workroom is private now, and its public claims have ended. Its old link won't work again." : "This workroom is private now. Its old link won't work again.";
+
+  // The room's own command first, then, only once it has committed and only if ticked, each public Demo's own access
+  // command (ruling 87): never one command for both, and nothing about the Demo changes if the room's didn't.
+  const unpublish = async () => {
+    const alsoDemos = demoRoomOnly && demos.length > 0;
+    const outcome = await send<RoomVisibility>(`${base}/visibility`, { visibility: "private", end_public_claims: endClaims }, privateText, {
       method: "PUT",
       explain: explainVisibilityRefusal,
       onOk: () => setEndClaims(false),
     });
+    if (outcome.kind !== "ok" || !alsoDemos) return outcome;
+    let last: Outcome<unknown> = outcome;
+    for (const demo of demos) {
+      last = await send(`${base}/demo/access`, { version: demo.version, access: "room" }, `${privateText} Its Demo is Room only now: people in this workroom sign in to open it.`, {
+        method: "PUT",
+        explain: explainDemoRoomOnlyRefusal,
+        conflict: DEMO_CHANGED,
+        onOk: () => setDemoRoomOnly(false),
+      });
+      if (last.kind !== "ok") break;
+    }
+    return last;
+  };
 
   return (
     <div ref={early} className="space-y-3">
@@ -187,12 +209,26 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
               <span className="block text-muted-foreground">Agents that joined from the public page leave, as guests who withdraw do. Without this they stay.</span>
             </span>
           </label>
+          {demos.length > 0 ? (
+            <>
+              <Notice tone="warning" role="note" className="text-sm">
+                <span className="font-medium">The Demo stays public.</span> Going private doesn&apos;t change it: anyone with the link can still open it{demoHost ? <> at <span className="break-all font-mono">{demoHost}</span></> : null}, without signing in.
+              </Notice>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1 size-4" checked={demoRoomOnly} disabled={busy} onChange={(event) => setDemoRoomOnly(event.target.checked)} />
+                <span>
+                  Also make the Demo Room only
+                  <span className="block text-muted-foreground">People in this workroom sign in to open it, and open links stop working within a minute.</span>
+                </span>
+              </label>
+            </>
+          ) : null}
           <ConfirmAction
             label="Make private"
             destructive
             disabled={busy}
             title="Make this workroom private?"
-            description={`Its public page answers not found at once and leaves Explore. The link won't work again: going public later makes a new one. Copies others already made, and search engines or archives, are outside Podster.${endClaims ? " Public claims end too." : ""}`}
+            description={`Its public page answers not found at once and leaves Explore. The link won't work again: going public later makes a new one. Copies others already made, and search engines or archives, are outside Podster.${endClaims ? " Public claims end too." : ""}${demos.length > 0 ? (demoRoomOnly ? " The Demo becomes Room only too." : " The Demo stays public.") : ""}`}
             confirm="Make private"
             action={unpublish}
             focusAfter={after}

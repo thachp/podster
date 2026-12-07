@@ -131,10 +131,23 @@ pub(super) fn room_state(sql: &SqlStorage) -> R<RoomState> {
     })
 }
 
+/// While `DESIGN_DEMOS` is on, the room's Demo for its visibility read (ruling 87): the content domain its main host is
+/// named under. Off, the read lists no Demo, since nothing could make one Room only.
+pub(super) struct Demos {
+    pub(super) domain: Option<String>,
+}
+
 /// The owner's and admins' view of the room's visibility: where it stands, and the exact content that would be public,
-/// with the hash a publish names. A person who is a member gets the value alone, `{ visibility }`, and nothing else
-/// (decision 275). A guest or an agent gets `not_allowed`.
-pub(super) fn read(sql: &SqlStorage, who: &Participant, public_rooms_enabled: bool) -> R<Value> {
+/// with the hash a publish names, and, while Demos are on, `public_demos`: the room's Demo while it is public, which
+/// stays public when the room goes private (ruling 87), so the confirmation can offer to make it Room only in the same
+/// step. A person who is a member gets the value alone, `{ visibility }`, and nothing else (decision 275). A guest or an
+/// agent gets `not_allowed`.
+pub(super) fn read(
+    sql: &SqlStorage,
+    who: &Participant,
+    public_rooms_enabled: bool,
+    demos: Option<&Demos>,
+) -> R<Value> {
     let level = match authorize_read_visibility(&who.caller) {
         Ok(level) => level,
         Err(refused) => {
@@ -154,6 +167,10 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant, public_rooms_enabled: bo
     let preview: Value =
         serde_json::from_str(&content.to_json()).map_err(|_| ApiError::internal("preview json"))?;
     let room = &state.room;
+    let public_demos = match demos {
+        Some(demos) => super::design::public_demos(sql, demos.domain.as_deref())?,
+        None => Vec::new(),
+    };
     Ok(json!({
         "visibility": if room.visibility == Visibility::Public { "public" } else { "private" },
         "public_handle": room.public_handle,
@@ -170,6 +187,7 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant, public_rooms_enabled: bo
         "public_rooms_enabled": public_rooms_enabled,
         "preview": preview,
         "view_hash": content_hash(&content),
+        "public_demos": public_demos,
     }))
 }
 
@@ -246,11 +264,15 @@ fn refusal(refusal: VisibilityRefusal) -> ApiError {
 
 /// `set_visibility`: go public naming the previewed content's hash, or go private. Authority comes first. A change commits
 /// the room's columns, an audit row and an event to everyone in the room together, and answers as `read` does.
+///
+/// **Going private never touches the Demo** (ruling 87): a public Demo stays public, and the answer's `public_demos` says
+/// so. Making it Room only is its own command, `PUT demo/access`.
 pub(super) fn handle_set_visibility(
     sql: &SqlStorage,
     who: &Participant,
     body: &Value,
     public_rooms_enabled: bool,
+    demos: Option<&Demos>,
     now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
@@ -344,7 +366,7 @@ pub(super) fn handle_set_visibility(
             now,
         )?;
     }
-    read(sql, who, public_rooms_enabled)
+    read(sql, who, public_rooms_enabled, demos)
 }
 
 /// Sets or clears the room's topic, from the fixed list: the owner or a human admin.

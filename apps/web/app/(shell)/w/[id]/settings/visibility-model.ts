@@ -31,7 +31,28 @@ export type RoomVisibility = {
   public_rooms_enabled: boolean;
   preview: PublicPreview;
   view_hash: string;
+  /**
+   * The room's Demo while it is public (ruling 87), sent while Design and the Demo site are switched on: a public Demo stays
+   * public when the room goes private, so the confirmation offers to make it Room only in the same step, through
+   * `setDemoAccess` with this `version`. `host` is the Demo's main host, or null while nothing is current.
+   */
+  public_demos?: PublicDemo[];
 };
+
+/** One public Demo, as `getRoomVisibility` lists it. A room has one Demo. */
+export type PublicDemo = { version: number; host: string | null };
+
+/** Said first when the room went private but its Demo couldn't be made Room only. */
+export const DEMO_STILL_PUBLIC = "This workroom is private now, but its Demo is still public.";
+
+/** Why making the Demo Room only, after the room went private, was refused. The room's change stands. */
+export function explainDemoRoomOnlyRefusal(code: string, status = 400) {
+  const why = code === "not_allowed" ? "Only the owner or a human admin can make it Room only." : explainRefusal(code, status);
+  return `${DEMO_STILL_PUBLIC} ${why}`;
+}
+
+/** The conflict answer for the Demo's own command: it changed after this page read it. */
+export const DEMO_CHANGED = `${DEMO_STILL_PUBLIC} It changed since you looked. Review it in Design and make it Room only there.`;
 
 /**
  * The part of `getRoomVisibility` everyone who may read it gets. Since 2026-11-29 a person who is a member reads only this

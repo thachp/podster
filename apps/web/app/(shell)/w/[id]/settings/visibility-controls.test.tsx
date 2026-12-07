@@ -36,14 +36,18 @@ const base = (): RoomVisibility => ({
 
 const sent: { method: string; url: string; body: unknown }[] = [];
 let reply: { status: number; body: unknown };
+// Answers for the next requests in order, before `reply`.
+let replies: { status: number; body: unknown }[] = [];
 
 beforeEach(() => {
   setUrl("/w/ws_1/settings");
   sent.length = 0;
   reply = { status: 200, body: {} };
+  replies = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     sent.push({ method: init.method ?? "GET", url, body: JSON.parse(String(init.body)) });
-    return new Response(JSON.stringify(reply.body), { status: reply.status });
+    const answer = replies.shift() ?? reply;
+    return new Response(JSON.stringify(answer.body), { status: answer.status });
   });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -176,6 +180,61 @@ describe("visibility in Settings", () => {
     const button = screen.getByRole("button", { name: "Make public" });
     expect(button).toBeDisabled();
     expect(button).toHaveAccessibleDescription("Save the topic first.");
+  });
+
+  describe("a public Demo when the room goes private (ruling 87)", () => {
+    const HOST = "d-2m8x4kq7.podster.site";
+    const publicRoom = (demos: RoomVisibility["public_demos"]): RoomVisibility => ({ ...base(), visibility: "public", public_handle: "pub_0123456789abcdef0123456789abcdef", published_on: "2026-11-09", public_demos: demos });
+
+    it("says the Demo stays public, and leaves it alone unless asked", async () => {
+      show(publicRoom([{ version: 3, host: HOST }]));
+      expect(screen.getByRole("note", { name: "" })).toHaveTextContent(`The Demo stays public. Going private doesn't change it: anyone with the link can still open it at ${HOST}, without signing in.`);
+      expect(screen.getByRole("checkbox", { name: /Also make the Demo Room only/ })).not.toBeChecked();
+      await userEvent.click(screen.getByRole("button", { name: "Make private" }));
+      expect(await screen.findByRole("alertdialog")).toHaveTextContent("The Demo stays public.");
+      await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Make private" }));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]).toEqual({ method: "PUT", url: "/api/v1/workspaces/ws_1/visibility", body: { visibility: "private", end_public_claims: false } });
+    });
+
+    it("makes it Room only in the same step, by its own command after the room's", async () => {
+      show(publicRoom([{ version: 3, host: null }]));
+      expect(screen.getByText(/anyone with the link can still open it, without signing in/)).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("checkbox", { name: /Also make the Demo Room only/ }));
+      await userEvent.click(screen.getByRole("button", { name: "Make private" }));
+      expect(await screen.findByRole("alertdialog")).toHaveTextContent("The Demo becomes Room only too.");
+      await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Make private" }));
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[0]?.url).toBe("/api/v1/workspaces/ws_1/visibility");
+      expect(sent[1]).toEqual({ method: "PUT", url: "/api/v1/workspaces/ws_1/demo/access", body: { version: 3, access: "room" } });
+      expect(await screen.findByText(/Its Demo is Room only now/)).toBeInTheDocument();
+    });
+
+    it("sends nothing for the Demo when the room's own change was refused", async () => {
+      reply = { status: 403, body: { error: { code: "not_allowed" } } };
+      show(publicRoom([{ version: 3, host: HOST }]));
+      await userEvent.click(screen.getByRole("checkbox", { name: /Also make the Demo Room only/ }));
+      await confirm("Make private");
+      await screen.findByRole("alert");
+      expect(sent).toHaveLength(1);
+    });
+
+    it("says the room is private but the Demo still public when the Demo's command is refused", async () => {
+      replies = [{ status: 200, body: {} }, { status: 403, body: { error: { code: "not_allowed" } } }];
+      show(publicRoom([{ version: 3, host: HOST }]));
+      await userEvent.click(screen.getByRole("checkbox", { name: /Also make the Demo Room only/ }));
+      await confirm("Make private");
+      expect(await screen.findByRole("alert")).toHaveTextContent("This workroom is private now, but its Demo is still public. Only the owner or a human admin can make it Room only.");
+      expect(sent).toHaveLength(2);
+    });
+
+    it("offers nothing about a Demo that isn't public", () => {
+      show(publicRoom([]));
+      expect(screen.queryByText(/The Demo stays public/)).toBeNull();
+      expect(screen.queryByRole("checkbox", { name: /Demo/ })).toBeNull();
+      show(publicRoom(undefined));
+      expect(screen.queryByText(/The Demo stays public/)).toBeNull();
+    });
   });
 
   it("says a public room isn't being served while public pages are off", () => {

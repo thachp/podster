@@ -4,7 +4,7 @@
 //! **A no-op until every switch and setting is there:** `DESIGN_DEMOS` exactly `true`, the Demo provider
 //! (`content_provider::Provider::for_demos`, which needs `CONTENT_DEMO_NAMESPACE` naming a namespace that is neither
 //! production's nor the previews'), and, for anything that reads, the release job's read-only App. Unset, a job's row
-//! waits as it is, and nothing is asked of GitHub or Cloudflare. No environment sets `CONTENT_DEMO_NAMESPACE` yet.
+//! waits as it is, and nothing is asked of GitHub or Cloudflare. Staging alone sets `CONTENT_DEMO_NAMESPACE`.
 //!
 //! - **An upload** (`upload`): the revision's label taken in the deployment's index (D1's `app_label_index`, kind
 //!   `demo`); then, with the release App's one read-only token for the room's repository, **the compare** of the default

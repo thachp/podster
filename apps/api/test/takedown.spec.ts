@@ -1491,14 +1491,14 @@ describe("what step 4(a) adds to the room and the Worker", () => {
 
   it("binds no provider and no token in any environment, and gives each the reconciles' two schedules", () => {
     const names = [...new Set([...(BINDINGS.TEST_CONTENT_PROVIDER_SOURCE as string).matchAll(/const [A-Z_]+: &str = "(CONTENT_[A-Z_]+)";/g)].map((match) => match[1]))].sort();
-    // CONTENT_DEMO_NAMESPACE (issue 979) is bound nowhere either: the lines below hold that wrangler.jsonc doesn't name it.
     expect(names).toEqual(["CONTENT_ACCOUNT_ID", "CONTENT_DEMO_NAMESPACE", "CONTENT_DISPATCH_NAMESPACE", "CONTENT_DOMAIN", "CONTENT_KV_NAMESPACE_ID", "CONTENT_PREVIEW_NAMESPACE", "CONTENT_ROUTING_TOKEN", "CONTENT_SCRIPTS_TOKEN"]);
     const wrangler: string = BINDINGS.TEST_WRANGLER;
-    // Not as a variable, not in a comment, not under another spelling: the file doesn't hold the word. One exception (M8
-    // step 6): the preview namespace's name, a plain setting, named once in staging's comment and set once, as a staging
-    // variable alone, since the owner ran the wizard on 2026-11-28 (decision 258). It is never bound.
-    expect([...wrangler.matchAll(/CONTENT_[A-Z_]*/g)].map((match) => match[0])).toEqual(["CONTENT_PREVIEW_NAMESPACE", "CONTENT_PREVIEW_NAMESPACE"]);
-    expect([...wrangler.replace(/^\s*\/\/.*$/gm, "").matchAll(/CONTENT_[A-Z_]*/g)].map((match) => match[0])).toEqual(["CONTENT_PREVIEW_NAMESPACE"]);
+    // Not as a variable, not in a comment, not under another spelling: the file doesn't hold the word. Two exceptions,
+    // each a namespace's name, a plain setting, set once as a staging variable alone and never bound: the preview
+    // namespace's (M8 step 6), named once in staging's comment, since the owner ran the wizard on 2026-11-28 (decision
+    // 258); and the Demo namespace's (issue 979), since the owner deployed the content Worker with its binding on 2026-12-07.
+    expect([...wrangler.matchAll(/CONTENT_[A-Z_]*/g)].map((match) => match[0])).toEqual(["CONTENT_PREVIEW_NAMESPACE", "CONTENT_PREVIEW_NAMESPACE", "CONTENT_DEMO_NAMESPACE"]);
+    expect([...wrangler.replace(/^\s*\/\/.*$/gm, "").matchAll(/CONTENT_[A-Z_]*/g)].map((match) => match[0])).toEqual(["CONTENT_PREVIEW_NAMESPACE", "CONTENT_DEMO_NAMESPACE"]);
     for (const name of ["dispatch_namespaces", "kv_namespaces"]) expect(wrangler, name).not.toContain(`"${name}"`);
     const config = JSON.parse(wrangler.replace(/^\s*\/\/.*$/gm, ""));
     // Previews are on for staging alone, to exactly "true", with the wizard's namespace, which isn't production's.

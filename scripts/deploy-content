@@ -473,7 +473,7 @@ done
 for app in content outbound; do
   step "npm ci in apps/$app"
   (cd "apps/$app" && npm ci --ignore-scripts) || refuse "npm ci failed in apps/$app"
-  wrangler_version=$(cd "apps/$app" && node_modules/.bin/wrangler --version 2> /dev/null | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)
+  wrangler_version=$(cd "apps/$app" && node_modules/.bin/wrangler --version 2> /dev/null | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p || true)
   [ "$wrangler_version" = 4.157.0 ] || refuse "apps/$app's wrangler is '${wrangler_version:-missing}', not 4.157.0"
 done
 
@@ -1061,7 +1061,7 @@ step "wrangler deploy: $OUTBOUND, the outbound Worker"
 phase=deploying-outbound
 wrangler_deploy outbound outbound "$work/wrangler-outbound.json"
 deployed_output outbound "The content Worker wasn't deployed."
-outbound_version=$(grep -o -E 'Current Version ID: [0-9a-f-]{36}' "$work/deploy-outbound.out" | head -n 1 | sed 's/.*: //' || true)
+outbound_version=$(grep -o -E 'Current Version ID: [0-9a-f-]{36}' "$work/deploy-outbound.out" | sed -n 1p | sed 's/.*: //' || true)
 echo "version $OUTBOUND ${outbound_version:-not printed by wrangler}"
 
 # It must be there, by Cloudflare's own list, before anything names it.
@@ -1079,7 +1079,7 @@ step "wrangler deploy: podster-content"
 phase=deploying
 wrangler_deploy content content "$work/wrangler.json"
 deployed_output content "$OUTBOUND is deployed. The content Worker deployed before, if there is one, keeps serving as it was deployed: every deploy by this script names $OUTBOUND as its dispatch's outbound Worker, and one deployed without it had the code-apps switch off, so no app's code runs past it. Fix the cause and run this again."
-version=$(grep -o -E 'Current Version ID: [0-9a-f-]{36}' "$work/deploy-content.out" | head -n 1 | sed 's/.*: //' || true)
+version=$(grep -o -E 'Current Version ID: [0-9a-f-]{36}' "$work/deploy-content.out" | sed -n 1p | sed 's/.*: //' || true)
 echo "version podster-content ${version:-not printed by wrangler}"
 content_record_write "$HOME/$CONTENT_RECORD_NAME" "$here" "${version:-unknown}" || true
 

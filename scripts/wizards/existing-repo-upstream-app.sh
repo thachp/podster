@@ -719,7 +719,7 @@ while [[ "$key_saved" != yes ]]; do
   pause "Press Enter once it has downloaded"
   guess=$(find "$HOME/Downloads" -maxdepth 1 -type f -name "$UA_APP_SLUG.*.private-key.pem" -print 2>/dev/null \
     | while read -r f; do printf '%s %s\n' "$(stat -f '%m' "$f" 2>/dev/null || stat -c '%Y' "$f")" "$f"; done \
-    | sort -rn | head -n 1 | cut -d' ' -f2- || true)
+    | sort -rn | sed -n 1p | cut -d' ' -f2- || true)
   pem=""
   if [[ -n "$guess" ]]; then
     note "Newest match: $guess"

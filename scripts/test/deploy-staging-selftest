@@ -280,7 +280,7 @@ refused() { # refused TITLE WHAT-IT-SAYS [ARG...]: the caller set the scene
   check "  and nothing was applied or deployed" never_called "$changed_staging"
   fresh
 }
-order() { grep -n -E -- "$1" "$fix/calls" | head -1 | cut -d: -f1; }
+order() { grep -n -m 1 -E -- "$1" "$fix/calls" | cut -d: -f1; }
 before() { [ "$(order "$1")" -lt "$(order "$2")" ]; }
 
 # --- the plain deploy ---
@@ -322,8 +322,8 @@ check "  it warns that the commit isn't recorded on this machine" said "^WARN   
 check "  it names the commit to deploy, main's tip" said "^        Deploy $(git -C "$work" rev-parse HEAD), origin/main's tip"
 check "  and the owner's exact command" said "$owner_command"
 check "  it says so before deploying anything" bash -c "[ \$(grep -n '^== the content Worker$' '$tmp/out' | cut -d: -f1) -lt \$(grep -n '^== deploying the api$' '$tmp/out' | cut -d: -f1) ]"
-check "  and again before the last line" bash -c "[ \"\$(tail -n 2 '$tmp/out' | head -n 1)\" = 'WARN    the content Worker may be behind main: see \"== the content Worker\" above for the owner'\''s command.' ]"
-check "  and the last line is still the clean one" bash -c "tail -n 1 '$tmp/out' | grep -q -E '^deploy-staging: deployed [0-9a-f]{40}, and every probe passed$'"
+check "  and again before the last line" bash -c "[ \"\$(tail -n 2 '$tmp/out' | sed -n 1p)\" = 'WARN    the content Worker may be behind main: see \"== the content Worker\" above for the owner'\''s command.' ]"
+check "  and the last line is still the clean one" bash -c "grep -q -E '^deploy-staging: deployed [0-9a-f]{40}, and every probe passed$' <<< \"\$(tail -n 1 '$tmp/out')\""
 fresh
 
 built=$(git -C "$work" rev-parse HEAD)
@@ -369,7 +369,7 @@ fresh
 
 echo 200 > "$fix/me.status"
 check "a failed probe with no record still exits 4, and not because of the content Worker" deploy 4
-check "  with the reminder before the last line" bash -c "[ \"\$(tail -n 2 '$tmp/out' | head -n 1)\" = 'WARN    the content Worker may be behind main: see \"== the content Worker\" above for the owner'\''s command.' ] && tail -n 1 '$tmp/out' | grep -q 'deploy-staging: deployed, but a probe FAILED'"
+check "  with the reminder before the last line" bash -c "[ \"\$(tail -n 2 '$tmp/out' | sed -n 1p)\" = 'WARN    the content Worker may be behind main: see \"== the content Worker\" above for the owner'\''s command.' ] && grep -q 'deploy-staging: deployed, but a probe FAILED' <<< \"\$(tail -n 1 '$tmp/out')\""
 fresh
 
 # --- the checkout ---

@@ -438,7 +438,7 @@ else
       warn "That isn't shaped like a Cloudflare API token. Copy it again."
       continue
     fi
-    if ! cf_get "user/tokens/verify" "$SPIKE_TOKEN" | grep -q '"status":"active"'; then
+    if ! grep -q '"status":"active"' <<< "$(cf_get "user/tokens/verify" "$SPIKE_TOKEN")"; then
       warn "Cloudflare didn't read that token as active. Check you copied all of it."
       confirm "Try again?" || { SPIKE_TOKEN=""; return 1; }
       continue

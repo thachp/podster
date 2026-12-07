@@ -295,7 +295,7 @@ say "The list requires each private-section domain to have more than two years o
 say "request is posted, and more than one year kept after. Check $PSL_DOMAIN's registration runs past $UNTIL."
 if command -v whois >/dev/null 2>&1; then
   say "Public WHOIS for $PSL_DOMAIN (the registrar and expiry lines only):"
-  whois "$PSL_DOMAIN" 2>/dev/null | grep -iE '^ *(Registrar:|Registry Expiry Date|Registrar Registration Expiration Date|Expiry Date|Expiration Date)' | head -n 4 | sed 's/^ */    /' || note "    (no expiry line in the answer)"
+  whois "$PSL_DOMAIN" 2>/dev/null | grep -iE '^ *(Registrar:|Registry Expiry Date|Registrar Registration Expiration Date|Expiry Date|Expiration Date)' | sed -n 1,4p | sed 's/^ */    /' || note "    (no expiry line in the answer)"
 else
   note "whois isn't installed. Look the expiry up in your registrar's account instead."
 fi

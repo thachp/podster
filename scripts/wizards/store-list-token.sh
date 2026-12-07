@@ -327,7 +327,7 @@ while :; do
     warn "That isn't shaped like a Cloudflare API token. Copy it again."
     continue
   fi
-  if cf_get "user/tokens/verify" "$STORE_TOKEN" | grep -q '"status":"active"'; then
+  if grep -q '"status":"active"' <<< "$(cf_get "user/tokens/verify" "$STORE_TOKEN")"; then
     say "Cloudflare reads the token active."
     break
   fi
@@ -367,7 +367,7 @@ CONTENT_ACCOUNT_ID=""
 note "You can close the token's page in Cloudflare now."
 say "The environment's secrets, by name:"
 for name in PODSTER_E2E_SIGNUP_SECRET PODSTER_E2E_STORE_LIST_TOKEN PODSTER_E2E_CONTENT_ACCOUNT_ID; do
-  if gh secret list --env "$STORE_ENV" --repo "$STORE_REPO" --json name --jq '.[].name' 2>/dev/null | grep -qx "$name"; then
+  if grep -qx "$name" <<< "$(gh secret list --env "$STORE_ENV" --repo "$STORE_REPO" --json name --jq '.[].name' 2>/dev/null)"; then
     note "  ✓ $name"
   else
     note "  ✗ $name is missing"

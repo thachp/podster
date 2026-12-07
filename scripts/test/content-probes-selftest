@@ -131,6 +131,6 @@ done
 check "two domains: exit 2" run 2 "$probes" podster.site other.example
 check "an unknown flag: exit 2" run 2 "$probes" --deploy
 check "  and none of those sent a request" test ! -e "$fix/calls"
-check "--help: exit 0, with usage" bash -c "PATH='$bin:$PATH' '$probes' --help | grep -q '^Usage: scripts/content-probes'"
+check "--help: exit 0, with usage" bash -c "grep -q '^Usage: scripts/content-probes' <<< \"\$(PATH='$bin:$PATH' '$probes' --help)\""
 
 finish content-probes

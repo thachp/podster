@@ -48,8 +48,8 @@ run() { # lib.sh's run, with the bound
   PATH="$bin:$PATH" perl "$tmp/bounded.pl" "$bound" "the run of: ${*:1:12}" "$@" > "$tmp/out" 2>&1 || code=$?
   LAST=$code
   if [ "$code" -eq 124 ] && grep -q '^HUNG: ' "$tmp/out"; then
-    hung_cases+=("$(grep '^HUNG: ' "$tmp/out" | head -n 1)")
-    echo "FAIL a run hung and was killed: $(grep '^HUNG: ' "$tmp/out" | head -n 1 | cut -c1-200)"
+    hung_cases+=("$(grep -m 1 '^HUNG: ' "$tmp/out")")
+    echo "FAIL a run hung and was killed: $(grep -m 1 '^HUNG: ' "$tmp/out" | cut -c1-200)"
     failures=$((failures + 1))
   fi
   [ "$code" -eq "$expected" ]
@@ -1179,7 +1179,7 @@ routes_check "a validation path's route that runs a Worker after the deploy: exi
 fresh; api routes 200 "$ROUTES_NO_BYPASS"; api routes-after 200 "$ROUTES_OK"; at_terminal 0 "$DOMAIN" -- "${files[@]}" --deploy || true
 check "a deploy to a zone with neither no-Worker route: exit 0, both added" bash -c "[ $LAST -eq 0 ] && grep -q '^ok      added \\*/.well-known/acme-challenge/\\*, running no Worker' '$tmp/out' && grep -q '^ok      added \\*/.well-known/pki-validation/\\*, running no Worker' '$tmp/out' && grep -q 'and every probe passed' '$tmp/out'"
 check "  each by one POST to the zone's routes with the token on stdin, its pattern and no Worker, and nothing else is written" bash -c "[ \$(grep -c '^curl POST /zones/$ZONE/workers/routes auth=ok q_first=yes env=none$' '$fix/calls') -eq 2 ] && [ \$(grep -c '^curl POST ' '$fix/calls') -eq 2 ] && grep -q -F 'posted /zones/$ZONE/workers/routes {\"pattern\":\"*/.well-known/acme-challenge/*\"}' '$fix/calls' && grep -q -F 'posted /zones/$ZONE/workers/routes {\"pattern\":\"*/.well-known/pki-validation/*\"}' '$fix/calls' && ! grep -q -E '^curl (PUT|PATCH|DELETE) ' '$fix/calls'"
-check "  both before either Worker's deploy" bash -c "first_post=\$(grep -n '^curl POST ' '$fix/calls' | tail -n 1 | cut -d: -f1); first_deploy=\$(grep -n '^wrangler deploy' '$fix/calls' | head -n 1 | cut -d: -f1); [ -n \"\$first_post\" ] && [ -n \"\$first_deploy\" ] && [ \"\$first_post\" -lt \"\$first_deploy\" ]"
+check "  both before either Worker's deploy" bash -c "first_post=\$(grep -n '^curl POST ' '$fix/calls' | tail -n 1 | cut -d: -f1); first_deploy=\$(grep -n '^wrangler deploy' '$fix/calls' | sed -n 1p | cut -d: -f1); [ -n \"\$first_post\" ] && [ -n \"\$first_deploy\" ] && [ \"\$first_post\" -lt \"\$first_deploy\" ]"
 check "  the token is in no argument and no output" no_token
 fresh; api routes 200 "$ROUTES_NO_BYPASS"; api route-create 403 '{"success":false,"errors":[{"code":10000}]}'; at_terminal 3 "$DOMAIN" -- "${files[@]}" --deploy || true
 check "a no-Worker route the API won't make: exit 3, neither Worker deployed" bash -c "[ $LAST -eq 3 ] && grep -q '^STOPPED adding the route \\*/.well-known/acme-challenge/\\* answered HTTP 403' '$tmp/out' && grep -q 'neither Worker was deployed' '$tmp/out' && ! grep -q '^wrangler deploy' '$fix/calls' && [ \$(grep -c '^curl POST ' '$fix/calls') -eq 1 ]"
@@ -1265,7 +1265,7 @@ rl_deploy() { # rl_deploy ENTRY-BODY [ENTRY-STATUS]: a deploy that finds the zon
   api ratelimit-after 200 "$RL_OK"
   at_terminal 0 "$DOMAIN" -- "${files[@]}" --deploy || true
 }
-rl_before_workers() { first_write=$(grep -n -E '^curl (POST|PATCH) /zones/[^ ]*/rulesets' "$fix/calls" | tail -n 1 | cut -d: -f1); first_deploy=$(grep -n '^wrangler deploy' "$fix/calls" | head -n 1 | cut -d: -f1); [ -n "$first_write" ] && [ -n "$first_deploy" ] && [ "$first_write" -lt "$first_deploy" ]; }
+rl_before_workers() { first_write=$(grep -n -E '^curl (POST|PATCH) /zones/[^ ]*/rulesets' "$fix/calls" | tail -n 1 | cut -d: -f1); first_deploy=$(grep -n '^wrangler deploy' "$fix/calls" | sed -n 1p | cut -d: -f1); [ -n "$first_write" ] && [ -n "$first_deploy" ] && [ "$first_write" -lt "$first_deploy" ]; }
 rl_deploy '{"success":false,"errors":[{"code":10003}]}' 404
 check "rate limiting, deploy with no entry point: exit 0, the entry point made with the rule" bash -c "[ $LAST -eq 0 ] && grep -q '^ok      added, with the zone.s http_ratelimit entry point the rate limiting rule podster_content_rate_limit: 300 requests per 10 s per IP, blocked for 10 s' '$tmp/out' && grep -q 'every probe passed' '$tmp/out'"
 check "  by one POST to the zone's rulesets, exactly the rule, and no other write but none" bash -c "[ \$(grep -c '^curl POST /zones/$ZONE/rulesets auth=ok q_first=yes env=none$' '$fix/calls') -eq 1 ] && [ -z \"\$(grep -E '^curl (POST|PUT|PATCH|DELETE) ' '$fix/calls' | grep -v '^curl POST /zones/$ZONE/rulesets ')\" ]"

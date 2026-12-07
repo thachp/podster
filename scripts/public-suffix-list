@@ -64,7 +64,7 @@ days_of() {
 # marker line exactly once and in that order.
 well_formed() {
   local file=$1 marker at last=0
-  head -n 1 "$file" | grep -q -x '// This Source Code Form is subject to the terms of the Mozilla Public' || return 1
+  grep -q -x '// This Source Code Form is subject to the terms of the Mozilla Public' <<< "$(sed -n 1p "$file")" || return 1
   for marker in '// ===BEGIN ICANN DOMAINS===' '// ===END ICANN DOMAINS===' \
     '// ===BEGIN PRIVATE DOMAINS===' '// ===END PRIVATE DOMAINS==='; do
     [ "$(grep -c -x -F -- "$marker" "$file")" -eq 1 ] || return 1
@@ -109,8 +109,8 @@ curl --fail --silent --show-error --location --proto '=https' --max-time 60 --ma
   --output "$download/public_suffix_list.dat" "$source_url" || refuse "the download failed"
 fresh="$download/public_suffix_list.dat"
 well_formed "$fresh" || refuse "the download lacks the MPL-2.0 header, or its ICANN and private sections; nothing was changed"
-version=$(sed -n 's|^// VERSION: \([0-9A-Za-z_:-]*\)$|\1|p' "$fresh" | head -n 1)
-commit=$(sed -n 's|^// COMMIT: \([0-9a-f]*\)$|\1|p' "$fresh" | head -n 1)
+version=$(sed -n 's|^// VERSION: \([0-9A-Za-z_:-]*\)$|\1|p' "$fresh" | sed -n 1p)
+commit=$(sed -n 's|^// COMMIT: \([0-9a-f]*\)$|\1|p' "$fresh" | sed -n 1p)
 sum=$(sha256_of "$fresh")
 cp "$fresh" "$list"
 {

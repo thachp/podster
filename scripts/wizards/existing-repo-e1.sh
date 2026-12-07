@@ -437,7 +437,7 @@ while [[ "$key_saved" != yes ]]; do
   step "On the App's General page, scroll to Private keys and click Generate a private key, yourself."
   step "Your browser downloads a .pem file. Don't open it or paste it anywhere."
   pause "Press Enter once it has downloaded"
-  guess=$(ls -t "$HOME/Downloads/$E1_APP_SLUG".*.private-key.pem 2>/dev/null | head -n 1 || true)
+  guess=$(ls -t "$HOME/Downloads/$E1_APP_SLUG".*.private-key.pem 2>/dev/null | sed -n 1p || true)
   pem=""
   if [[ -n "$guess" ]]; then
     note "Newest match: $guess"

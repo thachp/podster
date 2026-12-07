@@ -151,7 +151,11 @@ if [ "$1" = deploy ] && [ "$2" = --config ] && [ "$4" = --env-file ] && [ "$6" =
   echo "wrangler deploy $name from=$app auth=$auth canary=$canary account_env=$account proxy=$proxy function=$func home_private=$private cwd=$runs_in env_file=$envfile ci=${CI:-}" >> "$fix/calls"
   cp "$3" "$fix/deployed-$name.json"
   dirname "$3" > "$fix/work-dir"
+  [ -f "$fix/deploy-fails-quietly-$name" ] && exit 1
   echo "Uploaded $name"
+  # The token file this names is emptied once this Worker's deploy has run, as if it changed between the checks and the
+  # next deploy.
+  [ -f "$fix/empty-token-after-$name" ] && : > "$(cat "$fix/empty-token-after-$name")"
   if [ -f "$fix/deploy-hangs-$name" ]; then
     exec perl -e 'open my $f, ">", $ARGV[0] or die; close $f; sleep' "$fix/deploying" # one process; see the note above the stand-ins
   fi
@@ -339,7 +343,7 @@ probe() { # probe KEY STATUS BODY [EXTRA-HEADER-LINE]
 healthy() {
   rm -f "$fix"/api-* "$fix"/probe-* "$fix/calls" "$fix"/deployed-*.json "$fix/work-dir" "$fix"/npm-fails* "$fix"/deploy-fails-* \
     "$fix/wrangler-leaks" "$fix/wrangler-log-leaks" "$fix"/deploy-hangs-* "$fix/deploying" "$fix/gh-hangs" "$fix/checking" \
-    "$fix/probe-hangs" "$fix/probing" "$fix"/wrangler-version-*
+    "$fix/probe-hangs" "$fix/probing" "$fix"/wrangler-version-* "$fix"/empty-token-after-*
   : > "$fix/calls"
   echo 4.157.0 > "$fix/wrangler-version"
   printf 'completed\\tsuccess' > "$fix/main-ci"
@@ -1140,6 +1144,19 @@ check "  no probe ran, and the token is in no output" bash -c "! grep -q '^probe
 fresh; touch "$fix/wrangler-leaks"; at_terminal 3 "$DOMAIN" -- "${files[@]}" --deploy || true
 check "the outbound Worker's wrangler output holding the token: exit 3, the content Worker never deployed" bash -c "[ $LAST -eq 3 ] && grep -q 'the outbound Worker may or may not be deployed. The content Worker wasn.t deployed.' '$tmp/out' && [ \$(grep -c '^wrangler deploy' '$fix/calls') -eq 1 ]"
 check "  the token is in no output" no_token
+fresh; touch "$fix/deploy-fails-quietly-podster-outbound"; at_terminal 3 "$DOMAIN" -- "${files[@]}" --deploy || true
+check "a failed deploy of the outbound Worker that printed nothing: exit 3, and it says wrangler printed nothing" bash -c "[ $LAST -eq 3 ] && grep -q '(wrangler printed nothing)' '$tmp/out' && grep -q 'STOPPED wrangler deploy of the outbound Worker exited with status 1' '$tmp/out'"
+
+# --- the token file's final newline (2026-12-07: a token file with none stopped the deploy, wrangler printing nothing) ---
+fresh; printf '%s' "$TOKEN" > "$secrets/content-token"; at_terminal 0 "$DOMAIN" -- "${files[@]}" --deploy || true
+check "--deploy with a token file with no final newline: exit 0, and the success line" bash -c "[ $LAST -eq 0 ] && grep -q 'deploy-content: deployed podster-outbound .* and every probe passed' '$tmp/out'"
+check "  wrangler ran twice, each time with the whole token" bash -c "[ \$(grep -c -E '^wrangler deploy podster-(outbound|content) from=[a-z]+ auth=ok ' '$fix/calls') -eq 2 ]"
+check "  the token is in no argument and no output" no_token
+fresh; printf '%s\n' "$TOKEN" > "$secrets/content-token"; at_terminal 0 "$DOMAIN" -- "${files[@]}" --deploy || true
+check "--deploy with a token file with one final newline: exit 0, wrangler given the token without it" bash -c "[ $LAST -eq 0 ] && [ \$(grep -c -E '^wrangler deploy podster-(outbound|content) from=[a-z]+ auth=ok ' '$fix/calls') -eq 2 ]"
+fresh; echo "$secrets/content-token" > "$fix/empty-token-after-podster-outbound"; at_terminal 3 "$DOMAIN" -- "${files[@]}" --deploy || true
+check "a token file emptied before the content Worker's deploy: exit 3, wrangler not run, and it says why" bash -c "[ $LAST -eq 3 ] && grep -q 'the token file held no token when wrangler was to run' '$tmp/out' && grep -q 'STOPPED wrangler deploy of the content Worker exited with status 1' '$tmp/out' && ! grep -q '^wrangler deploy podster-content' '$fix/calls'"
+
 fresh; touch "$fix/deploy-hangs-podster-outbound"; at_terminal 130 "$DOMAIN" --signal SIGINT --when "$fix/deploying" -- "${files[@]}" --deploy || true
 check "SIGINT during the outbound Worker's deploy: exit 130, the content Worker not deployed, and it says so" bash -c "[ $LAST -eq 130 ] && grep -q 'STOPPED by SIGINT while deploying the outbound Worker. podster-outbound may or may not be deployed, and the content Worker wasn.t' '$tmp/out' && ! grep -q '^wrangler deploy podster-content' '$fix/calls'"
 

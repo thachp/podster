@@ -182,6 +182,8 @@ Built and reviewed against the [lifecycle checklist](../security/lifecycle-check
 - **`check.mjs` ties `demo_revision.state`'s column check to `RevisionState::ALL`**, as release states are tied.
 - **Logs and events carry IDs and fixed codes only**: never a host, label, path, file name or commit message.
 
+**Rollout (2026-12-07).** Staging alone sets `DESIGN_DEMOS` to `"true"` and `CONTENT_DEMO_NAMESPACE` to `"podster-demos"` in `apps/api/wrangler.jsonc` (issue 979's switch PR), on once that's deployed with `scripts/deploy-staging`. It follows the owner's deploy of the content Worker with the Demo namespace's binding at `3aeb63e6` on 2026-12-07 (G5, probes passed), and the merges of the switch, grants and references (PR 1024), publish, current, retire and approval (1035), the Demo job (1039), the content Worker's Demo hosts (1041), the hourly reconcile of the Demo namespace (1042) and the operator's suspension by label or host (1043). Every room still starts with Design off. The top level and every other environment leave both unset, and a test fails otherwise. Still owed on staging: DD-01 to DD-09 below, and a peak-memory reading of the Demo job on a 25 MB `mockup/`, since one pass holds a revision's files in memory between the read and the upload. Production needs its own yes. Switching off is the same change, deployed the same way: the routes then answer `not_found`, the current Demo keeps serving until retired, and takedowns still run while the namespace stays set.
+
 **Acceptance checks** (from the issue, none run):
 
 | ID | Scenario | Required result |

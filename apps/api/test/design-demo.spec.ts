@@ -127,6 +127,23 @@ beforeAll(async () => {
 });
 
 describe("Design and the Demo site, slice G4a (issue 979)", () => {
+  it("switches Design on for staging alone, to exactly \"true\" with the Demo namespace, and is unset at the top level, which these tests run on", () => {
+    // Issue 979's switch PR, once the owner deployed the content Worker with the Demo namespace's binding (2026-12-07).
+    // This reads the file: a variable set by hand wouldn't show here.
+    const wrangler: string = BINDINGS.TEST_WRANGLER;
+    const config = JSON.parse(wrangler.replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.env.staging.vars.DESIGN_DEMOS).toBe("true");
+    expect(config.env.staging.vars.CONTENT_DEMO_NAMESPACE).toBe("podster-demos");
+    // Never production's or the previews' namespace, or no Demo job runs (`Provider::for_demos`).
+    expect(config.env.staging.vars.CONTENT_DEMO_NAMESPACE).not.toBe(config.env.staging.vars.CONTENT_PREVIEW_NAMESPACE);
+    for (const name of ["DESIGN_DEMOS", "CONTENT_DEMO_NAMESPACE"]) {
+      expect(Object.keys(config.vars ?? {}), name).not.toContain(name);
+      for (const [environment, settings] of Object.entries(config.env) as [string, any][]) if (environment !== "staging") expect(Object.keys(settings.vars ?? {}), `${environment}: ${name}`).not.toContain(name);
+      expect(wrangler.match(new RegExp(`"${name}"\\s*:`, "g")), name).toHaveLength(1);
+    }
+    expect(BINDINGS.DESIGN_DEMOS).toBeUndefined();
+  });
+
   it("answers as an unknown path while DESIGN_DEMOS is off, whoever asks", async () => {
     const r = await room();
     for (const [method, rest, body] of [

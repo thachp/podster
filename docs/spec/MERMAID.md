@@ -137,7 +137,7 @@ Open question for the spike (S0): a sandboxed same-site frame may share the dash
 2. **A new route, `/frames/mermaid`**, serves a static HTML page and its script with **its own headers**, added to `next.config.ts`'s exclusion list as the preview-access page is:
    - `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts` (the `sandbox` directive was added after the security review, I1, so the page is sandboxed even when opened on its own)
    - no `X-Frame-Options` (`DENY` would stop the dashboard framing it; `frame-ancestors 'self'` limits who can, which is the dashboard's own origin);
-   - `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable` on the hashed script, and `no-store` on the HTML;
+   - `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable` on the hashed script, and `no-store, no-transform` on the HTML, so the edge adds nothing to it (Cloudflare Web Analytics skips automatic injection on `no-transform` responses);
    - the page reads no cookie and calls nothing. It answers the same to everyone.
 
    S0 must confirm that `script-src 'self'` matches the app's own script inside a sandboxed, opaque-origin frame in all three engines. If it doesn't, the page carries its script's SHA-256 hash in `script-src` instead, generated at build time, never `'unsafe-inline'`.

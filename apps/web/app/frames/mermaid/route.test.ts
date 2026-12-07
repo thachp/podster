@@ -13,7 +13,7 @@ describe("GET /frames/mermaid (MERMAID.md 3e)", () => {
       "content-security-policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
-      "cache-control": "no-store",
+      "cache-control": "no-store, no-transform",
     });
     expect(FRAME_PAGE_CSP).toBe(response.headers.get("content-security-policy"));
   });

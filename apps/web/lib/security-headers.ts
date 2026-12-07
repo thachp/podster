@@ -39,5 +39,7 @@ export const FRAME_PAGE_HEADERS: [string, string][] = [
   ["Content-Security-Policy", FRAME_PAGE_CSP],
   ["Referrer-Policy", "no-referrer"],
   ["X-Content-Type-Options", "nosniff"],
-  ["Cache-Control", "no-store"],
+  // `no-transform` keeps the edge from changing the page: without it, Cloudflare Web Analytics adds its own beacon script on a
+  // browser's navigation, and the frame must serve exactly one script, its own (ruling 85). Same as the public pages' headers.
+  ["Cache-Control", "no-store, no-transform"],
 ];

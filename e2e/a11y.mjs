@@ -2949,7 +2949,7 @@ async function keyboardPaths(s) {
     // From the page itself: Node can't resolve app.localhost, and the browser can.
     const headers = await own.evaluate(() => fetch("/frames/mermaid", { cache: "no-store" }).then((response) => Object.fromEntries(response.headers)));
     ok(headers["content-security-policy"] === "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; font-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts", `the frame's CSP is ${headers["content-security-policy"]}`);
-    ok(!headers["x-frame-options"] && headers["referrer-policy"] === "no-referrer" && headers["cache-control"] === "no-store", "the frame's other headers are wrong");
+    ok(!headers["x-frame-options"] && headers["referrer-policy"] === "no-referrer" && headers["cache-control"] === "no-store, no-transform", "the frame's other headers are wrong");
     const dashboard = (await opened.allHeaders())["content-security-policy"] ?? "";
     ok(dashboard.includes("frame-src 'self'"), "the dashboard's CSP has no frame-src");
     // The frame script and the parse worker at their real hashed addresses, from the static assets, as the browser got them

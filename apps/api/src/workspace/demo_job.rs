@@ -27,12 +27,16 @@
 //! - **Draft expiry:** a served draft whose 30 days have passed is retired, owed its takedown, before any job runs.
 //!
 //! A job that has nothing to go on waits, its tries counted and backed off (`podster_core::demo::job_backoff_ms`); after
-//! [`podster_core::demo::MAX_JOB_ATTEMPTS`] an upload fails `demo_upload_unavailable`. What the repository holds fails a
+//! [`podster_core::demo::MAX_JOB_ATTEMPTS`] an upload fails `demo_upload_unavailable`, and a switch fails the same way
+//! with the earlier current revision still serving. **An upload's and a switch's tries are counted before the pass does
+//! anything**, in their own transaction (the security review of PR 1066, MEDIUM), so a pass the runtime kills while it
+//! holds a `mockup/` still uses one up. Such a pass holds each file once, as the base64 the upload sends, never its raw
+//! bytes too, and each file's base64 moves into its bucket's body as that bucket is sent (`EncodedBucket`). What the repository holds fails a
 //! revision at once, by its Demo reason. Logs and events carry IDs and codes only: never a host, a label, a path, a file
 //! name or a commit message.
 use super::release_recheck::release_now;
 use super::*;
-use crate::content_provider::upload::{BucketBody, ManifestFile, Sent};
+use crate::content_provider::upload::{base64_into, EncodedBucket, ManifestFile, Sent};
 use crate::content_provider::{Provider, Raw};
 use crate::github::release_read::{
     hash_of, reserve, Attempt, DemoCompare, ReadFailure, ReleaseApp, ReleaseReader,
@@ -328,12 +332,33 @@ fn expire_drafts(sql: &SqlStorage, now: i64) -> R<()> {
     Ok(())
 }
 
-/// A job that came to nothing tries again later, backed off. An upload out of tries fails its revision.
-fn retry(sql: &SqlStorage, job: &Job, now: i64) -> R<()> {
-    let attempts = job.attempts.saturating_add(1);
-    if job.kind == "upload" && attempts >= MAX_JOB_ATTEMPTS {
-        return fail(sql, job, DemoProblem::Unavailable, now);
+/// Whether a job's tries are counted before its pass ([`Workspace::count_try`]): an upload's and a switch's, the two
+/// that read a revision's `mockup/` and hold it. A retire's are counted after, as before: a takedown never gives up.
+fn counted_before(job: &Job) -> bool {
+    matches!(job.kind.as_str(), "upload" | "current")
+}
+
+/// A job out of tries, in the caller's transaction: an upload fails its revision `demo_upload_unavailable`, and a switch
+/// fails the same way, the earlier current revision still serving. Either way its row goes, so the room isn't woken for
+/// it again.
+fn give_up(sql: &SqlStorage, job: &Job, now: i64) -> R<()> {
+    if job.kind == "current" {
+        return current_failed(sql, job, DemoProblem::Unavailable, now);
     }
+    fail(sql, job, DemoProblem::Unavailable, now)
+}
+
+/// A job that came to nothing tries again later, backed off. An upload's or a switch's try was counted, with the time
+/// of its next, before its pass began, so nothing is counted here: out of tries, it gives up. A retire's try is counted
+/// now.
+fn retry(sql: &SqlStorage, job: &Job, now: i64) -> R<()> {
+    if counted_before(job) {
+        if job.attempts >= MAX_JOB_ATTEMPTS {
+            return give_up(sql, job, now);
+        }
+        return Ok(());
+    }
+    let attempts = job.attempts.saturating_add(1);
     exec(
         sql,
         "UPDATE demo_job SET attempts = ?, next_at = ? WHERE revision_id = ? AND kind = ?",
@@ -398,6 +423,47 @@ fn fail(sql: &SqlStorage, job: &Job, problem: DemoProblem, now: i64) -> R<()> {
     )
 }
 
+/// A switch that didn't happen, in the caller's transaction: its job is done, the earlier current revision keeps serving,
+/// and the owner and admins are told why.
+fn current_failed(sql: &SqlStorage, job: &Job, problem: DemoProblem, now: i64) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
+        vec![job.revision.as_str().into(), job.kind.as_str().into()],
+    )?;
+    let transition = Transition {
+        reason: Some(problem.code()),
+        ..Transition::NONE
+    };
+    store::record_event_about(
+        sql,
+        DEMO_CURRENT_FAILED,
+        SYSTEM,
+        Some(&job.revision),
+        None,
+        &transition,
+        roles::room_approvers(sql, SYSTEM)?,
+        now,
+    )
+}
+
+/// Test builds only: a room a test gave `test_demo_pass_dies` has every upload's and switch's pass stop dead once it
+/// holds the revision's `mockup/`, as a pass the runtime killed there (out of memory, say) would: nothing after it runs
+/// and nothing more is written. A build without the `failpoints` feature never reads that table.
+#[cfg(feature = "failpoints")]
+fn test_pass_dies(sql: &SqlStorage) -> R<()> {
+    if rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_demo_pass_dies'",
+        vec![],
+    )?
+    .is_empty()
+    {
+        return Ok(());
+    }
+    Err(ApiError::internal("test: the Demo pass died"))
+}
+
 fn done(sql: &SqlStorage, job: &Job) -> R<()> {
     exec(
         sql,
@@ -417,13 +483,16 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// One fetched file, kept for the upload: its path, its type, its manifest hash and its bytes.
+/// One fetched file, kept for the upload: its path, its type, its manifest hash, its size, and **only its base64**, as
+/// the upload sends it, never its raw bytes too (the security review of PR 1066, MEDIUM). The base64 is moved into the
+/// upload's body when its bucket is sent, so it is held once.
 struct Held {
     path: String,
     served_type: &'static str,
     hash: String,
     sha256: String,
-    bytes: Vec<u8>,
+    size: u64,
+    encoded: Option<Vec<u8>>,
 }
 
 /// Reads a revision's `mockup/` at its commit with the release App's token, the compare first when `compare` is on,
@@ -540,16 +609,22 @@ async fn read_with(
     {
         return Step::Retry;
     }
+    // One file at a time: fetched, hashed, turned into base64, and its raw bytes dropped before the next is fetched.
     let mut held = Vec::new();
     for file in &plan.files {
         match reader.fetch(file).await {
-            Ok(fetched) => held.push(Held {
-                path: file.path.clone(),
-                served_type: file.served_type,
-                sha256: sha256_hex(&fetched.bytes),
-                hash: fetched.hash,
-                bytes: fetched.bytes,
-            }),
+            Ok(fetched) => {
+                let mut encoded = Vec::new();
+                base64_into(&mut encoded, &fetched.bytes);
+                held.push(Held {
+                    path: file.path.clone(),
+                    served_type: file.served_type,
+                    sha256: sha256_hex(&fetched.bytes),
+                    size: fetched.bytes.len() as u64,
+                    hash: fetched.hash,
+                    encoded: Some(encoded),
+                });
+            }
             Err(failure) if failure.fails_release() => {
                 return Step::Fail(DemoProblem::FileMismatch)
             }
@@ -573,12 +648,13 @@ async fn read_with(
 
 /// Uploads the read files as `script` in the Demo namespace, with Podster's marker: the session, each bucket the
 /// provider asks for, and the script written from the completion token. Writing the same script again is safe, so an
-/// answer that may or may not have landed is tried again.
+/// answer that may or may not have landed is tried again. The files are used up: each one's base64 moves into its
+/// bucket's body as that bucket is sent.
 async fn upload(
     provider: &Provider,
     script: &str,
     revision: &Revision,
-    files: &[Held],
+    mut files: Vec<Held>,
 ) -> Step<()> {
     let Some(marker) = demo_marker_body(&revision.id, &revision.commit) else {
         return Step::Fail(DemoProblem::FileMismatch);
@@ -591,7 +667,7 @@ async fn upload(
         .map(|file| ManifestFile {
             path: format!("/{}", file.path),
             hash: file.hash.clone(),
-            size: file.bytes.len() as u64,
+            size: file.size,
         })
         .collect();
     manifest.push(ManifestFile {
@@ -605,21 +681,27 @@ async fn upload(
     };
     let mut completion = session.token.clone();
     for bucket in &session.buckets {
-        let mut body = BucketBody::new();
+        let mut body = EncodedBucket::new();
         for hash in bucket {
             let added = if *hash == marker_hash {
-                body.add(hash, MARKER_TYPE, marker.as_bytes())
+                let mut encoded = Vec::new();
+                base64_into(&mut encoded, marker.as_bytes());
+                body.add(hash, MARKER_TYPE, encoded)
             } else {
                 files
-                    .iter()
-                    .find(|file| file.hash == *hash)
-                    .is_some_and(|file| body.add(hash, file.served_type, &file.bytes))
+                    .iter_mut()
+                    .find(|file| file.hash == *hash && file.encoded.is_some())
+                    .and_then(|file| Some((file.served_type, file.encoded.take()?)))
+                    .is_some_and(|(served_type, encoded)| body.add(hash, served_type, encoded))
             };
             if !added {
                 return Step::Retry;
             }
         }
-        match provider.upload_bucket(&session.token, body, &attempt).await {
+        match provider
+            .upload_encoded_bucket(&session.token, body, &attempt)
+            .await
+        {
             Some(Sent::More) => {}
             Some(Sent::Done(token)) => completion = token,
             None => return Step::Retry,
@@ -765,6 +847,9 @@ impl Workspace {
         let Some(found) = revision(&sql, &job.revision)? else {
             return self.in_tx(move |sql| done(sql, &job));
         };
+        let Some(job) = self.count_try(job, &found, now)? else {
+            return Ok(());
+        };
         match job.kind.as_str() {
             "upload" => {
                 self.demo_upload(&sql, &provider, &domain, job, found, now)
@@ -837,6 +922,54 @@ impl Workspace {
         })
     }
 
+    /// **An upload's or a switch's try, counted before its pass does anything** (the security review of PR 1066, MEDIUM),
+    /// in its own transaction, with the time of its next: such a pass holds the revision's `mockup/`, up to 25 MB, and
+    /// one the runtime kills midway (out of memory, say) must still use up a try, or the alarm would run it, and take
+    /// the room down, forever. Out of tries, the job gives up instead ([`give_up`]) and its pass never runs: a revision
+    /// no longer waiting for this job's work just has the job done. `None` when no pass is to run. A retire's job is
+    /// passed through unchanged.
+    fn count_try(&self, job: Job, found: &Revision, now: i64) -> R<Option<Job>> {
+        if !counted_before(&job) {
+            return Ok(Some(job));
+        }
+        if job.attempts >= MAX_JOB_ATTEMPTS {
+            let waiting = if job.kind == "current" {
+                may_be_current(found.source, found.state).is_ok()
+            } else {
+                matches!(
+                    found.state,
+                    RevisionState::Requested | RevisionState::Uploading
+                )
+            };
+            self.in_tx(move |sql| {
+                if waiting {
+                    give_up(sql, &job, now)
+                } else {
+                    done(sql, &job)
+                }
+            })?;
+            return Ok(None);
+        }
+        let counted = Job {
+            attempts: job.attempts.saturating_add(1),
+            ..job
+        };
+        let written = counted.clone();
+        self.in_tx(move |sql| {
+            exec(
+                sql,
+                "UPDATE demo_job SET attempts = ?, next_at = ? WHERE revision_id = ? AND kind = ?",
+                vec![
+                    written.attempts.into(),
+                    now.saturating_add(job_backoff_ms(written.attempts)).into(),
+                    written.revision.as_str().into(),
+                    written.kind.as_str().into(),
+                ],
+            )
+        })?;
+        Ok(Some(counted))
+    }
+
     /// Runs `f` on the room's SQL in one transaction.
     fn in_tx(&self, f: impl FnOnce(&SqlStorage) -> R<()> + 'static) -> R<()> {
         let sql = self.state.storage().sql();
@@ -902,15 +1035,16 @@ impl Workspace {
             Step::Retry => return self.in_tx(move |sql| retry(sql, &job, now)),
             Step::Fail(problem) => return self.in_tx(move |sql| fail(sql, &job, problem, now)),
         };
+        #[cfg(feature = "failpoints")]
+        test_pass_dies(sql)?;
         let Some(script) = demo_script_name(&found.label, &found.id) else {
             return self.in_tx(move |sql| fail(sql, &job, DemoProblem::LabelTaken, now));
         };
-        match upload(provider, &script, &found, &files).await {
+        match upload(provider, &script, &found, files).await {
             Step::Done(()) => {}
             Step::Retry => return self.in_tx(move |sql| retry(sql, &job, now)),
             Step::Fail(problem) => return self.in_tx(move |sql| fail(sql, &job, problem, now)),
         }
-        drop(files);
         let (public, epoch) = access(sql)?;
         let gate_id = gate_id(sql)?;
         let gate = DemoGate::for_revision(found.source == RevisionSource::Draft, public);
@@ -1083,18 +1217,19 @@ impl Workspace {
             Step::Retry => return self.in_tx(move |sql| retry(sql, &job, now)),
             Step::Fail(problem) => return self.switch_failed(&job, problem, now),
         };
+        #[cfg(feature = "failpoints")]
+        test_pass_dies(sql)?;
         if let Err(problem) = current_build_check(&recorded, &build) {
             return self.switch_failed(&job, problem, now);
         }
         let Some(script) = demo_script_name(&main, &found.id) else {
             return self.switch_failed(&job, DemoProblem::LabelTaken, now);
         };
-        match upload(provider, &script, &found, &files).await {
+        match upload(provider, &script, &found, files).await {
             Step::Done(()) => {}
             Step::Retry => return self.in_tx(move |sql| retry(sql, &job, now)),
             Step::Fail(problem) => return self.switch_failed(&job, problem, now),
         }
-        drop(files);
         let (public, epoch) = access(sql)?;
         let gate_id = gate_id(sql)?;
         let gate = DemoGate::for_revision(false, public);
@@ -1180,29 +1315,8 @@ impl Workspace {
 
     /// A switch that didn't happen: the earlier current revision keeps serving, and the owner and admins are told why.
     fn switch_failed(&self, job: &Job, problem: DemoProblem, now: i64) -> R<()> {
-        let (sql_tx, id) = (self.state.storage().sql(), job.revision.clone());
-        let (job_revision, job_kind) = (job.revision.clone(), job.kind.clone());
-        transaction_sync(&self.state, move || {
-            exec(
-                &sql_tx,
-                "DELETE FROM demo_job WHERE revision_id = ? AND kind = ?",
-                vec![job_revision.as_str().into(), job_kind.as_str().into()],
-            )?;
-            let transition = Transition {
-                reason: Some(problem.code()),
-                ..Transition::NONE
-            };
-            store::record_event_about(
-                &sql_tx,
-                DEMO_CURRENT_FAILED,
-                SYSTEM,
-                Some(&id),
-                None,
-                &transition,
-                roles::room_approvers(&sql_tx, SYSTEM)?,
-                now,
-            )
-        })
+        let job = job.clone();
+        self.in_tx(move |sql| current_failed(sql, &job, problem, now))
     }
 
     /// A retired revision taken down: its own host's entry and script, and the main host's if it names this revision.

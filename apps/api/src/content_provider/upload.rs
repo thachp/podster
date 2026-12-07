@@ -130,16 +130,10 @@ impl BucketBody {
     /// Adds one file. `false`, and nothing added, unless the hash is a hash and the type is one line of printable
     /// ASCII: both go into the part's headers.
     pub(crate) fn add(&mut self, hash: &str, served_type: &str, bytes: &[u8]) -> bool {
-        let plain = |text: &str| text.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
-        if !hex32(hash) || served_type.is_empty() || !plain(served_type) {
+        let Some(header) = part_header(hash, served_type) else {
             return false;
-        }
-        self.body.extend_from_slice(
-            format!(
-                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{hash}\"; filename=\"{hash}\"\r\nContent-Type: {served_type}\r\n\r\n"
-            )
-            .as_bytes(),
-        );
+        };
+        self.body.extend_from_slice(header.as_bytes());
         base64_into(&mut self.body, bytes);
         self.body.extend_from_slice(b"\r\n");
         true
@@ -152,6 +146,76 @@ impl BucketBody {
     }
 }
 
+/// A part's headers, for a file of `hash` served as `served_type`: `None` unless the hash is a hash and the type is one
+/// line of printable ASCII, since both go into the headers.
+fn part_header(hash: &str, served_type: &str) -> Option<String> {
+    let plain = |text: &str| text.bytes().all(|b| b.is_ascii_graphic() || b == b' ');
+    (hex32(hash) && !served_type.is_empty() && plain(served_type)).then(|| {
+        format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{hash}\"; filename=\"{hash}\"\r\nContent-Type: {served_type}\r\n\r\n"
+        )
+    })
+}
+
+/// One bucket's body made of files **already base64**, each moved in and written straight into one buffer outside
+/// Rust's memory, of exactly the body's length, and dropped as soon as it is copied (the Demo job; the security review of
+/// PR 1066, MEDIUM). A file is then never held as raw bytes and base64 at once, nor the body twice: what the caller still
+/// holds shrinks by each part as the body grows by it.
+pub(crate) struct EncodedBucket {
+    parts: Vec<(String, Vec<u8>)>,
+}
+
+impl EncodedBucket {
+    pub(crate) fn new() -> EncodedBucket {
+        EncodedBucket { parts: Vec::new() }
+    }
+
+    /// Adds one file's base64, moved in. `false`, and nothing added, on the terms of [`BucketBody::add`].
+    pub(crate) fn add(&mut self, hash: &str, served_type: &str, encoded: Vec<u8>) -> bool {
+        let Some(header) = part_header(hash, served_type) else {
+            return false;
+        };
+        self.parts.push((header, encoded));
+        true
+    }
+
+    /// The body, each part dropped as it is copied. `None` if it would be longer than one buffer may be.
+    fn finish(self) -> Option<Uint8Array> {
+        let end = format!("--{BOUNDARY}--\r\n");
+        let length = self
+            .parts
+            .iter()
+            .try_fold(end.len(), |sum, (header, encoded)| {
+                sum.checked_add(header.len())?
+                    .checked_add(encoded.len())?
+                    .checked_add(2)
+            })
+            .and_then(|length| u32::try_from(length).ok())?;
+        let body = Uint8Array::new_with_length(length);
+        let mut at = 0_u32;
+        let mut put = |bytes: &[u8]| -> Option<()> {
+            let next = at.checked_add(u32::try_from(bytes.len()).ok()?)?;
+            body.subarray(at, next).copy_from(bytes);
+            at = next;
+            Some(())
+        };
+        for (header, encoded) in self.parts {
+            put(header.as_bytes())?;
+            put(&encoded)?;
+            drop(encoded);
+            put(b"\r\n")?;
+        }
+        put(end.as_bytes())?;
+        (at == length).then_some(body)
+    }
+}
+
+/// What a call sends: bytes in Rust's memory, copied out as the call is made, or a body already outside it.
+enum CallBody {
+    Bytes(Vec<u8>),
+    Js(Uint8Array),
+}
+
 /// One call with a body, under the attempt's deadline. `None` when there was no answer to read: unreachable, timed
 /// out, the deadline already passed, or longer than any answer expected. A redirect is never followed.
 async fn send(
@@ -162,10 +226,17 @@ async fn send(
     body: Vec<u8>,
     attempt: &Attempt,
 ) -> Option<Answer> {
-    send_told(method, url, bearer, content_type, body, attempt)
-        .await
-        .ok()
-        .flatten()
+    send_told(
+        method,
+        url,
+        bearer,
+        content_type,
+        CallBody::Bytes(body),
+        attempt,
+    )
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The call was never made: the attempt's deadline had passed.
@@ -178,7 +249,7 @@ async fn send_told(
     url: String,
     bearer: &str,
     content_type: &str,
-    body: Vec<u8>,
+    body: CallBody,
     attempt: &Attempt,
 ) -> std::result::Result<Option<Answer>, NotSent> {
     let wait_ms = attempt.call_ms(UPLOAD_TIMEOUT_MS).ok_or(NotSent)?;
@@ -195,8 +266,13 @@ async fn send_told(
         init.with_method(method)
             .with_headers(headers)
             .with_redirect(RequestRedirect::Manual)
-            .with_body(Some(Uint8Array::from(body.as_slice()).into()));
-        drop(body);
+            .with_body(Some(
+                match body {
+                    CallBody::Bytes(bytes) => Uint8Array::from(bytes.as_slice()),
+                    CallBody::Js(body) => body,
+                }
+                .into(),
+            ));
         let mut response = Fetch::Request(Request::new_with_init(&url, &init)?)
             .send_with_signal(&signal)
             .await?;
@@ -387,6 +463,31 @@ impl Provider {
         bucket: BucketBody,
         attempt: &Attempt,
     ) -> Option<Sent> {
+        self.send_bucket(session_token, CallBody::Bytes(bucket.finish()), attempt)
+            .await
+    }
+
+    /// [`Provider::upload_bucket`] for a bucket of files already base64 ([`EncodedBucket`]).
+    pub(crate) async fn upload_encoded_bucket(
+        &self,
+        session_token: &str,
+        bucket: EncodedBucket,
+        attempt: &Attempt,
+    ) -> Option<Sent> {
+        if !token_form(session_token) {
+            return None;
+        }
+        let body = bucket.finish()?;
+        self.send_bucket(session_token, CallBody::Js(body), attempt)
+            .await
+    }
+
+    async fn send_bucket(
+        &self,
+        session_token: &str,
+        body: CallBody,
+        attempt: &Attempt,
+    ) -> Option<Sent> {
         if !token_form(session_token) {
             return None;
         }
@@ -394,15 +495,17 @@ impl Provider {
             "{API}/accounts/{}/workers/assets/upload?base64=true",
             self.account
         );
-        let answer = send(
+        let answer = send_told(
             Method::Post,
             url,
             session_token,
             &format!("multipart/form-data; boundary={BOUNDARY}"),
-            bucket.finish(),
+            body,
             attempt,
         )
-        .await?;
+        .await
+        .ok()
+        .flatten()?;
         let body = answer.json();
         if body["success"] != true {
             return None;
@@ -443,7 +546,7 @@ impl Provider {
             format!("{url}?excludeScript=true&bindings_inherit=strict"),
             &self.scripts_token,
             &format!("multipart/form-data; boundary={boundary}"),
-            body,
+            CallBody::Bytes(body),
             attempt,
         )
         .await;

@@ -253,7 +253,7 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
       expect((await visibility()).body.public_demos).toEqual([]);
       expect((await setAccess(r, "public")).body).toEqual({ access: "public", version: 2 });
       // Public: the owner and a human admin, who may make the room private, read its version and main host.
-      const listed = [{ version: 2, host: `dsgmain.${DOMAIN}` }];
+      const listed = [{ version: 2, host: `dsgmain.${DOMAIN}`, custom_host: null }];
       expect((await visibility()).body.public_demos).toEqual(listed);
       expect((await visibility(r.admin)).body.public_demos).toEqual(listed);
       // A member reads the room's visibility alone (decision 275); a guest and an agent nothing.
@@ -265,7 +265,7 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
       expect(await all(r.room, "SELECT access, version FROM demo_config")).toEqual([{ access: "public", version: 2 }]);
       // Nothing current: still listed, with no host.
       await inRoom(r.room, (sql) => sql.exec("UPDATE demo_config SET current_revision_id = NULL"));
-      expect((await visibility()).body.public_demos).toEqual([{ version: 2, host: null }]);
+      expect((await visibility()).body.public_demos).toEqual([{ version: 2, host: null, custom_host: null }]);
       // Making it Room only is the Demo's own command, with that version, through policy and core: a takedown, so it
       // works with Design off too.
       await setDesign(r, false);

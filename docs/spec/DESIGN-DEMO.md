@@ -75,7 +75,7 @@ served or approved ──retire──▶ retired           (owner, admins; draft
 | Publish a draft from a task's commit | Yes | **Only for a task they're the accepted assignee of** | For the submission they review | No | Only as a grant holder, as the column before | No |
 | Publish from the default branch | Yes | No | No | No | No | No |
 | Make current, retire | Yes | No | No | No | No | Takedown only |
-| Set access, custom hostname | Owner; admins for room access ([Q3](#12-questions-for-the-owner) for public) | No | No | No | No | No |
+| Set access, custom hostname | Owner; admins for room access ([Q3](#12-questions-for-the-owner) for public). The custom hostname is the owner's alone (G6 decision 1) | No | No | No | No | Takedown only (hostname suspension) |
 | Give or take a Demo grant | Yes | No | No | No | No | No |
 | View a gated Demo | People who may view ([section 6](#6-hosts-access-and-isolation)) | | | | | |
 
@@ -135,7 +135,7 @@ The hostname claim's role gains `demo`. D1, one forward-only migration: `app_lab
 | `POST /v1/workspaces/{ws}/demo/revisions` | `{ task_id, commit_sha }` or `{ default_branch_commit }`; section 5; `Idempotency-Key` |
 | `POST .../demo/revisions/{r}/current`, `.../retire` | Owner, human admins |
 | `PUT/DELETE /v1/workspaces/{ws}/demo/grants/{principal}` | Owner, human admins |
-| `PUT/DELETE /v1/workspaces/{ws}/demo-hostname`, `POST .../demo-hostname/check` | Owner, human admins |
+| `GET/PUT/DELETE /v1/workspaces/{ws}/demo-hostname`, `POST .../demo-hostname/check` | Owner alone, as a person (G6 decision 1) |
 | `PUT /v1/workspaces/{ws}/tasks/{t}/design-refs` | `update_task`'s who, with `version` |
 | `POST /v1/preview-access` | Unchanged; serves Demo hosts too, whose serve entry says `demo` |
 
@@ -167,7 +167,7 @@ Built and reviewed against the [lifecycle checklist](../security/lifecycle-check
 | **G3 core and policy** | `mockup` tree plan, static-only refusal, compare check, revision states, approval-on-verify, build ID over the static path; who may in `crates/policy` | G2 |
 | **G4 API and job** | Switch, publish, the Demo job (fetch, upload, marker, serve entry), current, retire, expiry, grants, refs, events | G3, **Q1** (namespace) |
 | **G5 content Worker** | The `demo:` serve-entry mark, the Demo namespace binding, the gate on Demo hosts, Demo headers. Deployed only by the owner through `scripts/deploy-content` | G4, **Q1** |
-| **G6 custom hostname** | The `demo` claim role | G5 |
+| **G6 custom hostname** | The `demo` claim role (built: room step `demo_hostname`; see "G6 decisions" below) | G5 |
 | **G7 web** | `apps/web` screens following G0 | G6, G0 |
 | **G8 staging acceptance** | Below, against staging; report under `docs/` | G7 |
 
@@ -182,6 +182,17 @@ Built and reviewed against the [lifecycle checklist](../security/lifecycle-check
 - **Agent tools are listed only once the API says it answers Design's routes**, as `deploy_release` is, and every Demo route answers `not_found` while `DESIGN_DEMOS` isn't exactly `true` or the Demo namespace binding is missing.
 - **`check.mjs` ties `demo_revision.state`'s column check to `RevisionState::ALL`**, as release states are tied.
 - **Logs and events carry IDs and fixed codes only**: never a host, label, path, file name or commit message.
+
+**G6 decisions** (architect, 2026-12-08, slice G6; security-relevant engineering questions the sections above left open):
+
+1. **Who:** reading, asking for, checking and removing the custom Demo hostname are the room's **owner's alone**, as a person whose owner place still holds (`podster_policy::demo::authorize_hostname`). Section 5's table names the owner, and the demo (`apps/demo`) shows only the owner setting or removing it; the old "Owner, human admins" in 9.2 is superseded. A human admin can still make the Demo Room only, which gates the name. Podster's own takedowns (decision 4) need no person.
+2. **What it serves:** exactly the main Demo host's entry, worked out each pass from the room's rows (`podster_core::demo::demo_custom_host_entry`): the current revision's script under the main label, the same gate (`room`/`open`), gate ID and access epoch. Never a draft or a revision host. Nothing while no revision is current, while an operator holds the room down, or while routing hasn't opened it. So access changes and every epoch raise reach it with nothing owed by hand. A name may be asked for before any revision is current.
+3. **Entry form:** `demo:<room|open>:<gate>:<epoch>:<script>@<host>`, the Demo form plus the custom separator and that very host (`demo_custom_entry_value`), held to `serve-entry.fixture.json`'s `valid_demo_custom_entries`/`invalid_demo_custom_entries` by core and the content Worker. A default Demo host never reads it; production's and the preview's custom readers never read it, nor it theirs.
+4. **Lifecycle:** the Demo's whole takedown (`design::take_down_all`: room deleted or archived, an operator's suspension of the public surface, the app or a Demo label) ends the Demo claim **in the same transaction**, `hostname_unpublished`, the long way (entry closed, Cloudflare hostname deleted and read gone, claim freed only once the Demo applier confirmed the entry absent). An operator's suspension of the name itself ends it through the hostname object's notice, `hostname_suspended`. Retiring the current revision, or Design off, doesn't end the claim: the name serves nothing, or keeps serving, as the main host does. Organization deletion is covered through room deletion and the proof facts (organization gone). The room going private (ruling 87) changes nothing; `public_demos` names the claimed name as `custom_host`, and making the Demo Room only gates it.
+5. **Switches:** the routes exist only while `DESIGN_DEMOS` is on; a new proof is looked for and the Cloudflare hostname created only while Design is on in the room and `DESIGN_DEMOS` is on. **Never Ship, `RELEASES` or the room's release configuration** (section 2). The room facts leave out visibility and the organization's release switch, and count a Demo label's suspension as the app's.
+6. **Tickets:** `/v1/preview-access` gives a ticket for the name only while it is the room's open `demo_custom_host` row under its claimed `demo` request and a revision is current; `aud` is the name, `pvw` the Demo gate ID.
+7. **Writes:** the applier asks the hostname's object (this request's claim, live) before every write that serves, records what it sends before sending, and counts nothing written or gone but on the provider's answer.
+8. **Not built, owed:** the 5-minute serve-entry reconcile and the custom-host marker check that production custom hosts have don't cover the Demo's name yet. Its entry is written only by its applier and is the main host's script, whose marker the main host confirmed.
 
 **Rollout (2026-12-07).** Staging alone sets `DESIGN_DEMOS` to `"true"` and `CONTENT_DEMO_NAMESPACE` to `"podster-demos"` in `apps/api/wrangler.jsonc` (issue 979's switch PR), on once that's deployed with `scripts/deploy-staging`. It follows the owner's deploy of the content Worker with the Demo namespace's binding at `3aeb63e6` on 2026-12-07 (G5, probes passed), and the merges of the switch, grants and references (PR 1024), publish, current, retire and approval (1035), the Demo job (1039), the content Worker's Demo hosts (1041), the hourly reconcile of the Demo namespace (1042) and the operator's suspension by label or host (1043). Every room still starts with Design off. The top level and every other environment leave both unset, and a test fails otherwise. Still owed on staging: DD-01 to DD-09 below, and a peak-memory reading of the Demo job on a 25 MB `mockup/`, since one pass holds a revision's files in memory between the read and the upload. Production needs its own yes. Switching off is the same change, deployed the same way: the routes then answer `not_found`, the current Demo keeps serving until retired, and takedowns still run while the namespace stays set.
 

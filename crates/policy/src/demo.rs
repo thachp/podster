@@ -8,6 +8,7 @@
 //! | Publish from the default branch | The owner or a human admin, people only |
 //! | Make current, retire, give or take a grant ([`authorize_manage`]) | The owner or a human admin, people only |
 //! | Set access ([`authorize_access`]) | Back to Room only: the owner or a human admin. Public: in a public room the owner or a human admin, in a private room the owner alone; people only (Q3) |
+//! | Read, ask for, check or remove the custom Demo hostname ([`authorize_hostname`]) | The owner alone, as a person whose place holds (section 5's table; G6 decision 1) |
 //! | View a gated Demo ([`may_view`]) | The preview rule: a person with a role of their own, not through a public claim, whose place holds |
 //! | Be shown a host ([`host_shown`]) | Who may view; anyone while the Demo is public, but a draft's only to who may view (Q2) |
 //!
@@ -121,6 +122,23 @@ pub fn authorize_access(
         return Err(DemoDenial::NotAllowed);
     }
     Ok(())
+}
+
+/// **Who may read, ask for, check or remove the room's custom Demo hostname** (slice G6; DESIGN-DEMO.md section 5's table,
+/// "Set access, custom hostname: Owner; admins for room access"): the room's owner alone, as a person whose owner place
+/// still holds in their own organization. A human admin may set the Demo Room only, but never maps a name to it, and
+/// neither does an agent, whatever role or grant it holds (G6 decision 1). Removing the name only takes down, so it
+/// passes no switch; an operator holds a name down by its own suspension, and a room's delete, archive or suspension
+/// ends the claim on Podster's own authority, not through this.
+pub fn authorize_hostname(caller: &Caller, authority_holds: bool) -> Result<(), DemoDenial> {
+    if caller.role == Role::None {
+        return Err(DemoDenial::NotParticipant);
+    }
+    if caller.kind == PrincipalKind::Person && caller.role == Role::Owner && authority_holds {
+        Ok(())
+    } else {
+        Err(DemoDenial::NotAllowed)
+    }
 }
 
 /// Who may view a gated Demo host: exactly who may view a preview (the plan's 5.7). Not agents, not public-claim

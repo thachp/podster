@@ -81,6 +81,8 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
   const [demoRoomOnly, setDemoRoomOnly] = useState(false);
   const demos = state.public_demos ?? [];
   const demoHost = demos.find((demo) => demo.host !== null)?.host ?? null;
+  // The custom Demo hostname once proved (slice G6), named beside the main host, as the demo's confirmation names it.
+  const demoCustom = demos.find((demo) => demo.custom_host)?.custom_host ?? null;
   const [pending, setPending] = useState(false);
   const after = useRef<HTMLDivElement>(null);
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
@@ -234,7 +236,7 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
           {demos.length > 0 ? (
             <>
               <Notice tone="warning" role="note" className="text-sm">
-                <span className="font-medium">The Demo stays public.</span> Going private doesn&apos;t change it: anyone with the link can still open it{demoHost ? <> at <span className="break-all font-mono">{demoHost}</span></> : null}, without signing in.
+                <span className="font-medium">The Demo stays public.</span> Going private doesn&apos;t change it: anyone with the link can still open it{demoHost ? <> at <span className="break-all font-mono">{demoHost}</span>{demoCustom ? <> and <span className="break-all font-mono">{demoCustom}</span></> : null}</> : null}, without signing in.
               </Notice>
               <label className="flex items-start gap-2 text-sm">
                 <input type="checkbox" className="mt-1 size-4" checked={demoRoomOnly} disabled={busy} onChange={(event) => setDemoRoomOnly(event.target.checked)} />

@@ -348,8 +348,8 @@ person_only:
   - unblockIdeaSender
   # Design and the Demo site (issue 979, DESIGN-DEMO.md sections 5 and 9.3; the architect's decisions accepted by ruling 71):
   # the switch, the access setting, making a revision current, retiring one and Demo grants are the owner's or a human
-  # admin's, as people. No agent, a grant holder included, ever reaches them. The custom Demo hostname's routes come with
-  # slice G6, person-only too.
+  # admin's, as people. No agent, a grant holder included, ever reaches them. The custom Demo hostname's routes (slice G6)
+  # are the owner's alone, as a person, and are in the sorted tail below.
   - getDesignSettings
   - setDesignSettings
   - setDemoAccess
@@ -461,6 +461,10 @@ person_only:
   - cancelPairing
   # Entries above keep their order. A new one goes below the marker, in name order (sorted-tails.mjs, ruling 82).
   # features (sorted)
+  - checkDemoHostname
+  - getDemoHostname
+  - removeDemoHostname
+  - requestDemoHostname
 # Not a call an agent makes through a tool: raw bytes. An upload goes to the path `create_upload` returned, with its token. A download goes to
 # the path `get_asset_link` returned, with the caller's own credential or session.
 transfer_only:

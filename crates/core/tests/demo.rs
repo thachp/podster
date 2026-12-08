@@ -967,3 +967,64 @@ fn a_suspension_holds_every_write_that_may_serve() {
     );
     assert!(serving_held(true, false) && serving_held(false, true) && !serving_held(false, false));
 }
+
+/// **A custom Demo hostname serves exactly what the main host serves** (slice G6): the same gate, gate ID, epoch and
+/// current script, in the custom form for its own name; nothing while routing hasn't opened it, while an operator holds
+/// the room down, or while no revision is current.
+#[test]
+fn a_custom_demo_host_follows_the_main_host_and_nothing_else() {
+    let gate = "pvw_0123456789abcdef0123456789abcdef";
+    let script = "k3v9q2.drv_0123456789abcdef0123456789abcdef";
+    let host = "demo.example.com";
+    let base = DemoCustomHost {
+        host,
+        open: true,
+        held: false,
+        public: false,
+        gate_id: gate,
+        epoch: 4,
+        current_script: Some(script),
+    };
+    let room = demo_custom_host_entry(&base).expect("an open host with a current revision serves");
+    assert_eq!(room, format!("demo:room:{gate}:4:{script}@{host}"));
+    assert_eq!(
+        demo_custom_entry_script(host, &room).map(|entry| (entry.gate, entry.epoch, entry.script)),
+        Some((DemoGate::Room, 4, script))
+    );
+    // Public: open, as the main host is; the epoch follows the room's.
+    let open = demo_custom_host_entry(&DemoCustomHost {
+        public: true,
+        epoch: 9,
+        ..base
+    });
+    assert_eq!(open, Some(format!("demo:open:{gate}:9:{script}@{host}")));
+    // Each reason to take it down takes it down.
+    for down in [
+        DemoCustomHost {
+            open: false,
+            ..base
+        },
+        DemoCustomHost { held: true, ..base },
+        DemoCustomHost {
+            current_script: None,
+            ..base
+        },
+        DemoCustomHost {
+            host: "Demo.example.com",
+            ..base
+        },
+        DemoCustomHost {
+            gate_id: "",
+            ..base
+        },
+        DemoCustomHost {
+            current_script: Some("k3v9q2.rel_0123456789abcdef0123456789abcdef"),
+            ..base
+        },
+    ] {
+        assert_eq!(demo_custom_host_entry(&down), None, "{down:?}");
+    }
+    // Never readable as another host's, nor as a default Demo host's.
+    assert_eq!(demo_custom_entry_script("other.example.com", &room), None);
+    assert_eq!(demo_entry_script(&room), None);
+}

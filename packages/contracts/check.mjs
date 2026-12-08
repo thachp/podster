@@ -696,8 +696,16 @@ if (!catalogFound.length) {
 // ruling 71): the switch, access, making current, retiring and grants are people's alone, so each
 // is person_only and no capability reaches it. An agent reaches only these three, and Runner's own list never names
 // `publish_demo_revision`: a Runner designer pushes and submits, and a person or the reviewer publishes the draft.
-const DESIGN_PERSON_ONLY = ["getDesignSettings", "setDesignSettings", "setDemoAccess", "makeDemoRevisionCurrent", "retireDemoRevision", "giveDemoGrant", "takeDemoGrant"];
+const DESIGN_PERSON_ONLY = ["getDesignSettings", "setDesignSettings", "setDemoAccess", "makeDemoRevisionCurrent", "retireDemoRevision", "giveDemoGrant", "takeDemoGrant", "getDemoHostname", "requestDemoHostname", "removeDemoHostname", "checkDemoHostname"];
 for (const id of DESIGN_PERSON_ONLY) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only (DESIGN-DEMO.md section 5)`);
+// The custom Demo hostname (slice G6): the owner's full request on getDemoHostname, and viewers of the Demo only its name and
+// setup status, as a custom preview hostname's (widening them is the owner's ruling). Never gated by Ship: no `ship_off`.
+if (api.components.schemas.Demo?.properties?.custom_host?.oneOf?.[0]?.$ref !== "#/components/schemas/PreviewHostnameView") problems.push("Demo.custom_host: viewers may see only the hostname and setup_status (PreviewHostnameView)");
+for (const id of ["getDemoHostname", "requestDemoHostname", "removeDemoHostname", "checkDemoHostname"]) {
+  const found = operations.get(id);
+  if (found?.op?.responses?.["200"]?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/AppHostname") problems.push(`${id}: must answer the full AppHostname, for the owner`);
+  if (found?.op?.summary?.includes("ship_off")) problems.push(`${id}: Ship never gates Design (DESIGN-DEMO.md section 2)`);
+}
 const DESIGN_CAPABILITIES = { get_demo: ["query", "getDemo"], publish_demo_revision: ["command", "publishDemoRevision"], set_task_design_refs: ["command", "setTaskDesignRefs"] };
 for (const [name, [kind, operation]] of Object.entries(DESIGN_CAPABILITIES)) if (capabilities[name]?.kind !== kind || capabilities[name]?.operation !== operation) problems.push(`${name}: must be the ${kind} that reaches ${operation}`);
 for (const [name, cap] of Object.entries(capabilities)) {

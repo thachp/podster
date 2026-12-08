@@ -809,6 +809,76 @@ pub fn demo_entry_script(value: &str) -> Option<DemoEntry<'_>> {
     })
 }
 
+/// **A custom Demo hostname's serve entry** (slice G6; DESIGN-DEMO.md section 6, "Custom host"): the Demo form
+/// ([`demo_entry_value`]), then [`crate::hostnames::CUSTOM_ENTRY_SEPARATOR`], then the host it is written under, as a
+/// custom hostname's production entry names its host. So a value written for one name never serves on another, a
+/// default Demo host never reads it (its script would end in the separator), and production's and the preview's custom
+/// readers never read it (it begins with the Demo mark). `None` unless every part is of its form and the host is written
+/// exactly as Podster writes names, with more than one label.
+pub fn demo_custom_entry_value(
+    gate: DemoGate,
+    gate_id: &str,
+    epoch: u64,
+    script: &str,
+    host: &str,
+) -> Option<String> {
+    let written =
+        host.contains('.') && crate::hostnames::normalize(host).ok().as_deref() == Some(host);
+    let value = demo_entry_value(gate, gate_id, epoch, script)?;
+    written.then(|| format!("{value}{}{host}", crate::hostnames::CUSTOM_ENTRY_SEPARATOR))
+}
+
+/// What a custom Demo hostname's entry names, read for exactly `host`: `None` for any value [`demo_custom_entry_value`]
+/// wouldn't write for that host. The content Worker holds a copy of this rule, tested against the same vectors
+/// (`packages/contracts/serve-entry.fixture.json`).
+pub fn demo_custom_entry_script<'a>(host: &str, value: &'a str) -> Option<DemoEntry<'a>> {
+    let (form, _) = value.rsplit_once(crate::hostnames::CUSTOM_ENTRY_SEPARATOR)?;
+    let entry = demo_entry_script(form)?;
+    (demo_custom_entry_value(entry.gate, entry.gate_id, entry.epoch, entry.script, host).as_deref()
+        == Some(value))
+    .then_some(entry)
+}
+
+/// What the room knows of its custom Demo hostname when it works out the entry it wants there (slice G6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DemoCustomHost<'a> {
+    /// The name, normalized.
+    pub host: &'a str,
+    /// Routing holds it open: the room's claim is committed, Cloudflare reads it `active`, and the hostname's object
+    /// held this very request's claim, live, when routing last looked.
+    pub open: bool,
+    /// An operator holds the room down ([`serving_held`]).
+    pub held: bool,
+    /// The Demo is public (Anyone with the link).
+    pub public: bool,
+    /// The room's Demo gate ID ([`demo_gate_id`]).
+    pub gate_id: &'a str,
+    /// The Demo's access epoch.
+    pub epoch: u64,
+    /// The main host's script for the current revision ([`demo_script_name`] under the main label), or `None` while no
+    /// revision is current.
+    pub current_script: Option<&'a str>,
+}
+
+/// **The entry a custom Demo hostname should hold now** (slice G6): exactly the main Demo host's, the same gate, gate ID,
+/// epoch and script, in the custom form for this host, so the access setting, the gate and every epoch raise reach it as
+/// they reach the main host. `None`, so the entry is taken down, while routing doesn't hold the host open, while an
+/// operator holds the room down, and while no revision is current. Never a draft's: the main host serves only an
+/// approved or default-branch revision.
+pub fn demo_custom_host_entry(host: &DemoCustomHost) -> Option<String> {
+    if !host.open || host.held {
+        return None;
+    }
+    let script = host.current_script?;
+    demo_custom_entry_value(
+        DemoGate::for_revision(false, host.public),
+        host.gate_id,
+        host.epoch,
+        script,
+        host.host,
+    )
+}
+
 /// What the job's marker file holds in a Demo, at the release marker's path: the revision's ID and its commit, and
 /// nothing else. `None` unless both are of their form.
 pub fn demo_marker_body(revision_id: &str, commit_sha: &str) -> Option<String> {

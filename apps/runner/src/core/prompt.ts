@@ -30,7 +30,8 @@ const STATUS = /^[a-z_]{1,32}$/;
  * design, submitted as text with no commit. True only when the answer says exactly `true`; Podster decides it, never the
  * task's words.
  */
-export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean } & TaskSpecialist;
+/** `submission_no` is the task's latest submission, when Podster answered one (issue 980, for attaching a work log). */
+export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean; submission_no?: number } & TaskSpecialist;
 
 /** A role catalog ID or `auto`, as Podster writes one. */
 const SPECIALIST = /^[a-z][a-z0-9_]{1,47}$/;
@@ -129,7 +130,16 @@ export async function readTaskDetail(answer: unknown): Promise<TaskDetail | null
   const version = own(task, "version");
   const assignee = own(task, "assignee");
   if (!isId(id) || typeof status !== "string" || !STATUS.test(status) || typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) return null;
-  const view: TaskView = { id, status, version, assignee: isId(assignee) ? assignee : null, no_code: own(task, "no_code") === true, ...specialistOf(task) };
+  const submissionNo = own(task, "submission_no");
+  const view: TaskView = {
+    id,
+    status,
+    version,
+    assignee: isId(assignee) ? assignee : null,
+    no_code: own(task, "no_code") === true,
+    ...(typeof submissionNo === "number" && Number.isSafeInteger(submissionNo) && submissionNo >= 1 ? { submission_no: submissionNo } : {}),
+    ...specialistOf(task),
+  };
   const provenance = own(answer, "provenance");
   const names = listed(provenance);
   if (!names) return { task: view, provenance, prompt: null };

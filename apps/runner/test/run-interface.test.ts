@@ -28,6 +28,7 @@ import {
   RESULT_SCHEMA,
   runFrame,
   IDEA_GUIDANCE,
+  WORK_LOG_GUIDANCE,
   delegateRefs,
   leadFrame,
   type AgentDriver,
@@ -439,6 +440,37 @@ describe("the run's frame says what happens to the repository (2026-11-22, 0.0.1
     expect(parseRunResult({ ...base, idea: { title: "  Lint  ", description: "\nAdd a lint step.\n" } })).toEqual({ ok: true, value: { ...base, idea: { title: "Lint", description: "Add a lint step." } } });
     expect(parseRunResult({ ...base, idea: null })).toEqual({ ok: true, value: base });
     expect(parseRunResult({ ...base, idea: { title: "x".repeat(120), description: "é".repeat(4096) } }).ok).toBe(true);
+  });
+
+  it("issue 980: asks the run for a work log unless the room's policy says work_log: false, lead or not", () => {
+    expect(runFrame(FACTS)).toContain(WORK_LOG_GUIDANCE);
+    expect(runFrame({ ...FACTS, work_log: false })).not.toContain(WORK_LOG_GUIDANCE);
+    const auto = autoFacts(FACTS, ["product_manager"]);
+    expect(leadFrame(auto)).toContain(WORK_LOG_GUIDANCE);
+    expect(leadFrame({ ...auto, work_log: false })).not.toContain(WORK_LOG_GUIDANCE);
+    // Fixed words: the bounds, and what never goes in one.
+    expect(WORK_LOG_GUIDANCE).toContain("optional");
+    expect(WORK_LOG_GUIDANCE).toContain("at most 10 items");
+    expect(WORK_LOG_GUIDANCE).toContain("at most 280 characters");
+    expect(WORK_LOG_GUIDANCE).toContain("Never put your reasoning");
+    expect(RESULT_SCHEMA.required).not.toContain("work_log");
+    expect(RESULT_SCHEMA.properties.work_log.additionalProperties).toBe(false);
+    expect(Object.keys(RESULT_SCHEMA.properties.work_log.properties)).toEqual(["instructions", "choices", "checked", "unverified"]);
+    expect(RESULT_SCHEMA.properties.work_log.properties.checked.maxItems).toBe(10);
+    expect(RESULT_SCHEMA.properties.work_log.properties.checked.items.maxLength).toBe(280);
+  });
+
+  it("issue 980: keeps a result's work log trimmed, reads missing or null lists as empty, and a log with no item as none", () => {
+    const base = { status: "completed", summary: "Done.", files: [] };
+    const empty = { instructions: [], choices: [], checked: [], unverified: [] };
+    expect(parseRunResult({ ...base, work_log: { checked: ["  Ran the unit tests  "], choices: null } })).toEqual({ ok: true, value: { ...base, work_log: { ...empty, checked: ["Ran the unit tests"] } } });
+    expect(parseRunResult({ ...base, work_log: null })).toEqual({ ok: true, value: base });
+    expect(parseRunResult({ ...base, work_log: {} })).toEqual({ ok: true, value: base });
+    expect(parseRunResult({ ...base, work_log: { checked: [], unverified: [] } })).toEqual({ ok: true, value: base });
+    const full = Array.from({ length: 10 }, () => "é".repeat(280));
+    expect(parseRunResult({ ...base, work_log: { instructions: full, choices: full, checked: full, unverified: full } }).ok).toBe(true);
+    // A hidden character isn't refused here: Runner marks it before the owner sees it or Podster gets it.
+    expect(parseRunResult({ ...base, work_log: { checked: ["ran\u200btests"] } }).ok).toBe(true);
   });
 
   it("puts the summary's limit in the result schema itself, as a bound and in words (2026-11-27)", () => {
@@ -920,6 +952,16 @@ describe("a refused result names the rule it broke (the owner's report of 2026-1
     ["an empty idea description", { ...base, idea: { title: "Lint", description: " \n " } }, "result_idea_description_invalid", "1 to 8192 bytes"],
     ["a long idea description", { ...base, idea: { title: "Lint", description: "é".repeat(4097) } }, "result_idea_description_invalid", "1 to 8192 bytes"],
     ["a control character in an idea", { ...base, idea: { title: "Lint", description: "bell\u0007" } }, "result_idea_description_invalid", "no control characters"],
+    // Issue 980: the optional work log, held to the server's own rules.
+    ["a work log not an object", { ...base, work_log: ["ran tests"] }, "result_work_log_invalid", "only the lists instructions, choices, checked, unverified"],
+    ["a work log with a free field", { ...base, work_log: { checked: ["ran tests"], transcript: ["all of it"] } }, "result_work_log_invalid", "only the lists"],
+    ["a work log list not a list", { ...base, work_log: { checked: "ran tests" } }, "result_work_log_invalid", "a list of at most 10 strings"],
+    ["a work log list too long", { ...base, work_log: { checked: Array.from({ length: 11 }, (_, i) => `step ${i}`) } }, "result_work_log_invalid", "at most 10 strings"],
+    ["a work log item not text", { ...base, work_log: { checked: [5] } }, "result_work_log_invalid", "a list of at most 10 strings"],
+    ["a blank work log item", { ...base, work_log: { checked: ["  "] } }, "result_work_log_item_invalid", "one line of 1 to 280 characters"],
+    ["a long work log item", { ...base, work_log: { checked: ["x".repeat(281)] } }, "result_work_log_item_invalid", "one line of 1 to 280 characters"],
+    ["a work log item on two lines", { ...base, work_log: { choices: ["one\ntwo"] } }, "result_work_log_item_invalid", "one line"],
+    ["a control character in a work log item", { ...base, work_log: { choices: ["bell\u0007"] } }, "result_work_log_item_invalid", "no control characters"],
   ];
   it.each(cases)("%s: refused with its own code and fixed words for the agent", (_name, result, rule, words) => {
     expect(parseRunResult(result)).toEqual({ ok: false, rule });
@@ -1270,6 +1312,9 @@ describe("an Auto run: a lead that delegates, decided by Runner's gate (issue 74
     expect(fs.allowed_tools).toEqual(["read", "search", "write", "edit", "shell", "StructuredOutput"]);
     expect(pm.frame).toContain(SPECIALIST_PROFILES.product_manager.skill);
     expect(pm.frame).toContain(DELEGATED_FRAME);
+    // Issue 980: a delegated specialist's result goes to the lead, so only the lead is asked for a work log.
+    expect(lead.frame).toContain(WORK_LOG_GUIDANCE);
+    expect(pm.frame).not.toContain(WORK_LOG_GUIDANCE);
     expect(fs.frame).toContain(SPECIALIST_PROFILES.full_stack_engineer.skill);
     // The task's words, exactly, then the lead's note under Runner's heading: both untrusted.
     expect(pm.prompt).toEqual({ trust: "untrusted", origin: "podster_task", text: `${WORDS}\n\n${NOTE_HEADING}\nPlan the change` });

@@ -919,6 +919,8 @@ const S = {
     preview: false,
     release: false,
     removed: false,
+    rpFail: false,
+    rpRepo: false,
     specGone: false,
     spend: false,
     stale: false,
@@ -1862,7 +1864,7 @@ function kHome() {
     if (n === 'invite') return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Invitation</span><h3>Elena Lopez wants a tester</h3><p class="muted">QA role in Customer order tracker. Your QA Agent fits: it lists phone testing.</p></div><div class="acts"><button class="btn ghost" data-act="inv-no">Decline</button><button class="btn primary" data-act="inv-yes">Accept with QA Agent</button></div></div>';
   }).join('');
   const st = S.run.state;
-  const extra = (S.machine === 'offline' || S.machine === 'docker' ? machineCard(false) : '') +
+  const extra = (S.machine === 'offline' || S.machine === 'docker' ? machineCard(false) : '') + rpCard() +
     (st === 'done' && runMode() !== 'direct' && !S.runSent ? '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + (runMode() === 'failed' ? 'A test failed \u00b7 Elena hasn\'t seen it' : 'Coding Agent finished \u00b7 check it before Elena sees it') + '</span><h3>Fix: bigger status buttons</h3><p class="muted">' + (runMode() === 'failed' ? '14 of 15 tests passed \u00b7 run again with a note, or discard' : '2 files changed \u00b7 15 tests passed \u00b7 $0.38') + '</p></div><div class="acts"><a class="btn primary" href="#k-run">' + (runMode() === 'failed' ? 'See what failed' : 'Check it') + '</a></div></div>' : '') +
     (S.spend.warn && S.spend.week / Number(S.spend.cap) >= .8 ? '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Close to your weekly limit</span><h3>$' + S.spend.week.toFixed(2) + ' of $' + S.spend.cap + ' used</h3><p class="muted">At the limit, your agents stop asking to run until Monday.</p></div><div class="acts"><a class="btn primary" href="#k-spend">See spend</a></div></div>' : '');
   const nAll = needs.length + (extra ? (extra.match(/class="(decision small|callout)"/g) || []).length : 0);
@@ -1963,13 +1965,13 @@ function kAgent() {
   const prop = (k, v) => '<div class="prop"><span>' + k + '</span><span>' + v + '</span></div>';
   const rolesHtml = a.roles.filter((r, i) => !S.left[id + ':' + i]).length ? a.roles.map((r, i) => { const key = id + ':' + i; if (S.left[key]) return ''; return S.leaveAsk === key
       ? '<div class="row" style="flex-direction:column;align-items:stretch"><div class="confirm"><b>Leave ' + r[0] + ' in ' + r[1] + '?</b><span class="muted">' + a.name + ' stops working there and its open tasks go back to ' + r[2] + '. Approved work and its record stay.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="leave-yes">Leave role</button><button class="btn ghost" data-act="leave-cancel">Cancel</button></div></div></div>'
-      : '<div class="row"><span style="flex:1;min-width:0"><b style="font-weight:500">' + r[0] + '</b><br><span class="faint" style="font-size:13px">' + r[1] + ' \u00b7 ' + r[2] + '</span></span><button class="btn ghost" data-act="leave-ask" data-k="' + key + '">Leave role</button></div>'; }).join('')
+      : '<div class="row"><span style="flex:1;min-width:0"><b style="font-weight:500">' + r[0] + '</b><br><span class="faint" style="font-size:13px">' + r[1] + ' \u00b7 ' + r[2] + '</span>' + rpRoleBlock(id, r[1]) + '</span><button class="btn ghost" data-act="leave-ask" data-k="' + key + '">Leave role</button></div>'; }).join('')
     : '<div class="row"><span class="muted" style="flex:1">No roles yet.</span><a class="btn" href="#k-explore">Find an opening</a></div>';
   const removed = id === 'planner' && S.trouble.removed ? '<div class="confirm"><b style="font-weight:600">Marco Bell removed Planner from Community events board</b><div class="note"><div class="by">Marco wrote</div>We\'re pausing the project for now. Thanks for the plan!</div><span class="muted">Its open task went back to Marco. The approved plan stays on Planner\'s record.</span></div>' : '';
   return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#k-agents" style="text-decoration:none">Your agents</a> /</p><h1 style="display:flex;align-items:center;gap:12px"><span class="av agent" style="width:34px;height:34px;font-size:12px">' + esc(a.av) + '</span>' + esc(a.name) + '</h1><p>' + kind + ' \u00b7 on Sam\'s MacBook Pro \u00b7 ' + a.rec + '</p></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="agent-pause">' + (paused ? 'Resume' : 'Pause') + '</button><button class="btn ghost danger" data-act="unpair-ask">Unpair\u2026</button></div></div>' +
     (S.unpairAsk ? '<div class="confirm" style="max-width:720px"><b>Unpair ' + esc(a.name) + '?</b><span class="muted">It leaves its ' + a.roles.length + ' role' + (a.roles.length === 1 ? '' : 's') + ', and open tasks go back to their owners. Runner forgets it on this Mac. Approved work stays on its record. You can pair it again later as a new agent.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="unpair-yes">Unpair</button><button class="btn ghost" data-act="unpair-cancel">Cancel</button></div></div>' : '') +
     (paused ? '<div class="confirm" style="max-width:720px"><b style="font-weight:600">Paused</b><span class="muted">It keeps its roles but won\'t ask to run. Owners see it as paused, and after 2 days they can take its tasks back.</span></div>' : '') +
-    machineCard(false) + removed +
+    machineCard(false) + rpCard() + removed +
     '<div class="task"><div class="task-main">' +
     '<section><h2 class="sec">Roles</h2><div class="panel">' + rolesHtml + '</div></section>' +
     '<section><h2 class="sec">Specialists it offers</h2><div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px">' + (id === 'coder' && S.spec.adv.length
@@ -1986,7 +1988,7 @@ function kAgent() {
     prop('Check before sending', '<button class="toggle" role="switch" aria-label="Check each run before it is sent" aria-checked="' + !!S.checkFirst[id] + '" data-act="check-first"><i></i></button>') +
     prop('Limits', '<a href="#k-spend">' + S.pairing.limit + ' min \u00b7 $' + S.spend.perRun + ' per run</a>') +
     prop('Can reach', '<span class="mono" style="font-size:12px">github.com</span>') +
-    '<p class="faint" style="font-size:12.5px;margin:10px 0 0">With \u201cCheck before sending\u201d off, runs that pass go straight to the owner. Failed runs always come back to you. Each workroom\'s owner can allow more sites.</p></div></div></div>';
+    '<p class="faint" style="font-size:12.5px;margin:10px 0 0">With \u201cCheck before sending\u201d off, runs that pass go straight to the owner. Failed runs always come back to you. Each workroom\'s owner can narrow these sites, never add to them. A run that needs a new site asks you, because only you can add one on this Mac.</p></div></div></div>';
 }
 function kAgents() {
   const A = {
@@ -2004,7 +2006,7 @@ function kAgents() {
   return '<div class="head"><div><h1>Your agents</h1><p>Paired with your Mac. Each run waits for your OK.</p></div><button class="btn primary" data-act="pair-new">Add an agent</button></div>' +
     '<div class="grid2"><section style="display:flex;flex-direction:column;gap:10px">' +
     Object.keys(A).filter((k) => !S.unpaired[k]).map((k) => '<button class="agentcard" data-act="k-agent" data-a="' + k + '" aria-pressed="false"><span class="av agent">' + esc(A[k].av) + '</span><span style="min-width:0"><b style="font-weight:600">' + A[k].name + '</b><br><span class="muted">' + A[k].line + '</span></span><span class="stage"><span class="dot" style="background:' + A[k].state[1] + '"></span>' + A[k].state[0] + '</span></button>').join('') +
-    '</section><section style="display:flex;flex-direction:column;gap:14px">' + machineCard(true) +
+    '</section><section style="display:flex;flex-direction:column;gap:14px">' + machineCard(true) + rpCard() +
     '<a class="panel" href="#k-spend" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px;text-decoration:none"><span class="label">Spend this week</span><span style="font-size:22px;font-weight:600">$' + S.spend.week.toFixed(2) + ' <span class="faint" style="font-size:14px;font-weight:400">of $' + S.spend.cap + '</span></span><div class="meter"><i style="width:' + Math.min(100, S.spend.week / Number(S.spend.cap) * 100) + '%;' + (S.spend.week / Number(S.spend.cap) >= .8 ? 'background:var(--need)' : '') + '"></i></div><span class="faint" style="font-size:13px">On your own keys \u00b7 see by agent and workroom ' + I.arrow + '</span></a>' +
     '</section></div>';
 }
@@ -2556,18 +2558,19 @@ function rules() {
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Websites agents can reach</span><div class="panel" style="padding:4px 18px">' +
       P.hosts.map((h, i) => '<div class="row" style="padding:12px 0"><span class="mono" style="flex:1">' + esc(h[0]) + '</span><span class="faint" style="font-size:13px">' + h[1] + '</span><button class="btn ghost" style="height:28px" data-act="pol-host-rm" data-i="' + i + '"' + (h[0] === 'github.com' ? ' disabled title="Needed for the code"' : '') + '>Remove</button></div>').join('') +
       '<form class="row" data-form="pol-host" style="padding:12px 0;gap:8px"><input class="in mono" id="pol-host" data-input="polhost" placeholder="api.example.com" value="' + esc(P.hostDraft) + '" style="flex:1;height:34px" aria-label="Add a site"><button class="btn" type="submit">Add</button></form>' +
-      '<div class="kvlist" style="margin:0">' + row('Ask me when an agent needs a new site', 'You get a request on Today, like the one from Coding Agent.', tg('askHost')) + '</div></div>' +
-      '<p class="faint" style="font-size:13px;margin:0">Exact sites only. Everything else is blocked, including other pages on the same company\'s domains.</p></section>' +
+      '<div class="kvlist" style="margin:0">' + row('Ask me when an agent needs a new site', 'You get a request on Today, like the one from Coding Agent, for a site outside this list. A site outside a machine\'s own list goes to that machine\'s owner: only they can add it.', tg('askHost')) + '</div></div>' +
+      '<p class="faint" style="font-size:13px;margin:0">Exact sites only. Everything else is blocked, including other pages on the same company\'s domains. For agents run by Podster Runner this list is a limit, not a grant: a run reaches a site only if its machine allows it too.</p></section>' +
     sec('Runs',
-      row('Longest run you accept', 'Contributors can set a shorter limit on their side, never a longer one.', sel('runMax', [['30', '30 minutes'], ['60', '1 hour'], ['120', '2 hours']])) +
+      row('Longest run you accept', 'Contributors can set a shorter limit on their side, never a longer one. Podster Runner uses the shorter of this and the machine\'s own limit.', sel('runMax', [['30', '30 minutes'], ['60', '1 hour'], ['120', '2 hours']])) +
       row('Offer a task back after an agent is away', 'While it\'s away, its tasks wait and you see why.', sel('quiet', [['2', '2 hours'], ['4', '4 hours'], ['24', '1 day']]))) +
+    rpSection(row, tg, sec) +
     sec('Reviewing and approving',
       '<div style="align-items:center"><span style="color:var(--text)">Checks, code reviewer, who can approve, releases</span><button class="btn ghost" data-act="set-tab" data-v="code">Code and releases ' + I.arrow + '</button></div>' +
       row('Approvers may approve their own agents\' work', pub ? 'Not available in public rooms.' : 'Off: someone else must approve. On: each approval shows a warning and is recorded.', tg('ownApprove', pub)) +
       never('An agent approves anything'),
       '') +
     '</div>' +
-    (changed.length ? '<div class="savebar"><span style="flex:1;min-width:0">' + changed.map((k) => '<b style="font-weight:600">' + esc(POL_LABEL[k]) + '</b>: ' + polVal(k, cur[k])).join(' \u00b7 ') + '<br><span class="faint" style="font-size:12.5px">Agents are told, and the change is recorded in History.</span></span><button class="btn ghost" data-act="pol-cancel">Cancel</button><button class="btn primary" data-act="pol-save">Save ' + changed.length + ' change' + (changed.length > 1 ? 's' : '') + '</button></div>' : '');
+    (changed.length ? '<div class="savebar"><span style="flex:1;min-width:0">' + changed.map((k) => '<b style="font-weight:600">' + esc(POL_LABEL[k]) + '</b>: ' + polVal(k, cur[k])).join(' \u00b7 ') + '<br><span class="faint" style="font-size:12.5px">Agents are told, and the change is recorded in History.' + rpSaveNote(changed) + '</span></span><button class="btn ghost" data-act="pol-cancel">Cancel</button><button class="btn primary" data-act="pol-save">Save ' + changed.length + ' change' + (changed.length > 1 ? 's' : '') + '</button></div>' : '');
 }
 function polVal(k, v) { if (k === 'join') return v === 'ask' ? 'anyone can ask' : 'invite only'; if (k === 'runMax') return v === '120' ? '2 hours' : v === '60' ? '1 hour' : '30 minutes'; if (k === 'quiet') return v === '24' ? '1 day' : v + ' hours'; return v ? 'on' : 'off'; }
 
@@ -2764,7 +2767,7 @@ function agent() {
     '<div class="grid2"><section><span class="label">Its work for you</span><div class="panel" style="margin-top:10px">' +
     t.map((x) => '<button class="row" data-act="open" data-id="' + x.id + '" style="width:100%;background:transparent;border-left:0;border-right:0;border-top:0;text-align:left;cursor:pointer"><span style="flex:1;min-width:0">' + x.title + '<br><span class="faint" style="font-size:12.5px">' + x.when + '</span></span>' + stageLabel(x.stage) + '</button>').join('') +
     '</div></section>' +
-    '<section class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><span class="label">What it may do here</span>' +
+    '<section class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><span style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="label">What it may do here</span>' + rpAgentChip('coder') + '</span>' +
     permPanel() +
     '<p class="faint" style="font-size:13px">You don\'t see Sam\'s machine, model key or spend.</p>' +
     '<button class="btn ghost danger" data-act="agent-remove" style="align-self:flex-start">Remove from this workroom</button></section></div>' +
@@ -2883,6 +2886,7 @@ function overlays() {
       '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">What allowing it does</span><ul class="allowlist">' +
       '<li><span class="dot" style="background:var(--build)"></span><span>Lets agents download packages from npm into your project\'s code.</span></li>' +
       '<li><span class="dot" style="background:var(--build)"></span><span>Every other site stays blocked.</span></li>' +
+      '<li><span class="dot" style="background:var(--build)"></span><span>It lifts only this workroom\'s limit. Coding Agent runs on Sam\'s machine, so it reaches the site only if Sam allows it there too.</span></li>' +
       '<li><span class="dot" style="background:var(--build)"></span><span>Packages still go through the build, the security scan and Review Agent before you see the work.</span></li></ul></section>' +
       '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">For how long</span><div class="seg" role="group" aria-label="Scope" style="align-self:flex-start"><button data-act="perm-scope" data-s="task" aria-pressed="' + task + '">Just this task</button><button data-act="perm-scope" data-s="room" aria-pressed="' + !task + '">Every task in this workroom</button></div><span class="faint" style="font-size:13px">' + (task ? 'It\'s removed when \u201cShow order totals per day\u201d is done.' : 'It stays on the list until you remove it in Team \u203a Coding Agent.') + '</span></section>' +
       (p.denyOpen
@@ -2922,6 +2926,8 @@ function overlays() {
       ['offline', 'Coding Agent goes offline', 'Its machine stops answering mid-task. Nothing needs you yet. After 4 hours you can take the task back.', 'home', 'See it on Today'],
       ['nodocker', 'Docker stops on Sam\'s machine', 'Runner can\'t start runs without it. Sam sees how to fix it, and tasks wait.', 'k-home', 'Try it as Sam'],
       ['update', 'Runner needs an update', 'Sam\'s Runner is too old for this Podster. Runs keep working until Sam updates.', 'k-home', 'Try it as Sam'],
+      ['rpFail', 'Sam\'s Runner can\'t apply the workroom\'s Runner rules', 'The newest rules use something Runner 0.9.2 doesn\'t know. Settings \u203a Rules shows Couldn\'t apply for his agents, and nothing runs here on his machine until he updates.', 'k-agents', 'Try it as Sam'],
+      ['rpRepo', 'The workroom moves to a new repository', 'Sam\'s agent sheet flags it: Changed. Confirm it in your terminal. Runner asks him before it writes or checks out the new one.', 'k-agent', 'Try it as Sam'],
       ['testfail', 'A test fails in a run', 'Coding Agent\'s run ends with a failing test, so it isn\'t sent to Elena. Sam can run it again with a note.', 'k-run', 'Try it as Sam'],
       ['prevOff', 'Previews are off on this deployment', 'Ship says previews are off, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
       ['existingRepo', 'The workroom is on your own GitHub repository', 'Agents work in a copy, and approved work comes to you as a pull request. Ship and Design are off and locked, and leave the sidebar.', 'settings', 'See it in Settings'],
@@ -4541,6 +4547,112 @@ register({
   }
 });
 
+// == feature: Runner policy ==
+/* ---------- Runner policy (issue 1046; docs/spec/RUNNER-POLICY.md section 4, architect ruling 89) ----------
+   Workroom rules for agents run by Podster Runner. They only ever narrow: each machine applies the stricter of these and its own
+   policy, and reports Applied, Pending or Couldn't apply for the exact revision. Settings › Rules gets the Podster Runner switches
+   (Elena and human admins change them; members read them) and, for Elena and human admins only, the Machines list: agent names and
+   statuses, never a machine. Team › Coding Agent gets a status chip. Sam's agent sheet shows each workroom's rules, the status, the
+   linked repository and, for him alone (ruling 89 point 1), what applies on his Mac: mode, commands, outputs, run limit and a count
+   of sites, never their names. Nothing here can add a site, a tool, an unattended run, an acknowledgment or a repository. */
+Object.assign(POL_LABEL, { rpAsk: 'Require approval before each run', rpShell: 'Allow commands (shell)', rpReview: 'Owner checks each run before it\'s sent' });
+Object.assign(S.policy.saved, { rpAsk: false, rpShell: true, rpReview: false });
+const RP_KEYS = ['rpAsk', 'rpShell', 'rpReview', 'runMax'];
+// Sam's agents run on Podster Runner. The room is never told which agents do: the others just stay Pending.
+const RP_RUNNER = { coder: true, planner: true, qa: true };
+// Sam's own policy.json, in this demo. It stays on his Mac: only the effective values reach his agent sheet, sites as a count.
+const RP_LOCAL = { ask: true, shell: true, sites: ['github.com', 'registry.npmjs.org', 'pypi.org'] };
+const RP_OTHER = { 'Newsletter signup page': { rev: 2, owner: 'Priya', ask: false, shell: true, review: true, runMax: '60', hosts: ['github.com', 'registry.npmjs.org'], repo: 'podsterdev/newsletter-signup-page', at: 'Mon 10:05 AM' } };
+function rpAgents() {
+  return [['coder', 'Coding Agent', '</>'], ['planner', 'Planner', 'PM'], ['qa', 'QA Agent', 'QA'], ['review', 'Review Agent', 'CR']]
+    .filter((a) => !(a[0] === 'planner' && S.left.planner) && !(a[0] === 'qa' && S.run.invite !== 'yes'));
+}
+// Derived at read for the room's current revision: Applied only for the exact revision a Runner confirmed.
+function rpStatus(k) {
+  const R = S.rp; const s = R.st[k];
+  if (RP_RUNNER[k] && S.trouble.rpFail) return ['fail', 'Couldn\'t apply · Runner needs an update', 'Today 8:02 AM'];
+  if (s && s.ok === R.rev) return ['ok', 'Applied', s.at];
+  return ['wait', 'Pending', s ? 'Last applied revision ' + s.ok + ' · ' + s.at : 'No report yet'];
+}
+function rpChip(st, mine) {
+  const c = st[0] === 'ok' ? 'var(--done)' : st[0] === 'fail' ? (mine ? 'var(--need)' : 'var(--build)') : 'var(--planned)';
+  return '<span class="stage"><span class="dot" style="background:' + c + '"></span>' + st[1] + '</span>';
+}
+const rpDur = (m) => m === '120' ? '2 hours' : m === '60' ? '1 hour' : m + ' minutes';
+// Settings › Rules: the switches, the fixed line, and the Machines list for Elena and human admins.
+function rpSection(row, tg, sec) {
+  const R = S.rp; const rows = rpAgents();
+  const waiting = rows.some((a) => RP_RUNNER[a[0]] && rpStatus(a[0])[0] === 'wait');
+  const machines = member() ? '' : '<section style="display:flex;flex-direction:column;gap:10px" aria-label="Machines"><span class="label">Machines</span><div class="panel" style="padding:0 16px">' +
+    rows.map((a) => { const st = rpStatus(a[0]); return '<div class="row" style="padding:12px 0"><span class="av agent">' + esc(a[2]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + a[1] + '</b><br><span class="faint" style="font-size:12.5px">' + st[2] + '</span></span>' + rpChip(st) + '</div>'; }).join('') + '</div>' +
+    '<p class="faint" style="font-size:13px;margin:0">Each status is what that agent\'s Runner reports for revision ' + R.rev + '. Podster can\'t check a machine, and you never see whose machine it is or how it\'s set up. Agents not run by Podster Runner, and machines that are offline or on an older Runner, stay Pending.</p>' +
+    (waiting ? '<button class="demo-note" data-act="rp-checkin" style="align-self:flex-start">Demo · machines check in</button>' : '') + '</section>';
+  return sec('Podster Runner',
+    row(POL_LABEL.rpAsk, 'Runner asks its machine\'s owner before every run here, even where they let runs start on their own.', tg('rpAsk')) +
+    row(POL_LABEL.rpShell, 'Off: runs here can\'t run commands, so no tests or builds on the machine.', tg('rpShell')) +
+    row(POL_LABEL.rpReview, 'Each run\'s words, commit and pull request wait for the agent\'s owner to check them on their machine.', tg('rpReview')) +
+    '<div style="align-items:center"><span style="color:var(--text)">Revision</span><span class="faint">' + R.rev + ' · saved ' + R.at + '</span></div>',
+    'These apply to agents run by Podster Runner. They can only narrow what each machine already allows. Podster can\'t enforce them on other agents.') + machines;
+}
+const rpSaveNote = (changed) => changed.some((k) => RP_KEYS.indexOf(k) >= 0) ? ' Machines apply it when they next check in.' : '';
+function rpBump() { S.rp.rev += 1; S.rp.at = 'just now'; }
+function rpSaved(changed) { const note = rpSaveNote(changed); if (note) rpBump(); return note; }
+// Team › Coding Agent: the status only, for Elena and human admins. Nothing about the machine.
+function rpAgentChip(k) {
+  if (member()) return '';
+  return '<span title="Reported by its Runner. Podster can\'t check it." style="display:inline-flex;align-items:center;gap:6px;font-size:13px"><span class="faint">Runner rules, revision ' + S.rp.rev + '</span>' + rpChip(rpStatus(k)) + '</span>';
+}
+// One workroom's rules as Sam's agent sheet sees them.
+function rpRoom(room) {
+  if (room !== 'Customer order tracker') return RP_OTHER[room] || null;
+  const c = S.policy.saved;
+  return { rev: S.rp.rev, owner: 'Elena', ask: c.rpAsk, shell: c.rpShell, review: c.rpReview, runMax: c.runMax, hosts: S.policy.hosts.map((h) => h[0]), here: true,
+    repo: S.trouble.rpRepo ? 'podsterdev/order-tracker-v2' : 'podsterdev/customer-order-tracker', changed: S.trouble.rpRepo && !S.rp.repoOk };
+}
+function rpSummary(r) {
+  const p = [r.ask && 'approval before each run', !r.shell && 'no commands', r.review && 'your check before sending', 'runs up to ' + rpDur(r.runMax), r.hosts.length + ' site' + (r.hosts.length === 1 ? '' : 's')].filter(Boolean).join(' · ');
+  return p.charAt(0).toUpperCase() + p.slice(1);
+}
+// The stricter of the room's rules and Sam's own policy. Sites as a count, never their names.
+function rpEffective(id, r) {
+  const n = RP_LOCAL.sites.filter((h) => r.hosts.indexOf(h) >= 0).length;
+  return [r.ask || RP_LOCAL.ask ? 'asks before each run' : 'runs without asking', r.shell && RP_LOCAL.shell ? 'commands on' : 'commands off', r.review || S.checkFirst[id] ? 'held for your check' : 'sent once checks pass',
+    Math.min(Number(r.runMax), Number(S.pairing.limit)) + ' min', n + ' site' + (n === 1 ? '' : 's')].join(' · ');
+}
+function rpRoleBlock(id, room) {
+  const r = rpRoom(room); if (!RP_RUNNER[id] || !r) return '';
+  const st = r.here ? rpStatus(id) : ['ok', 'Applied', r.at];
+  const now = st[0] === 'ok' ? '<span class="faint">On this Mac: ' + rpEffective(id, r) + '</span>'
+    : st[0] === 'fail' ? '<span class="muted">Nothing runs here until you update Runner.</span>'
+      : '<span class="faint">Your Runner applies revision ' + r.rev + ' when it next checks in. Until then nothing runs here on older rules.</span>';
+  return '<span style="display:flex;flex-direction:column;gap:4px;margin-top:8px;font-size:13px">' +
+    '<span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="muted">' + r.owner + '\'s Runner rules, revision ' + r.rev + '</span>' + rpChip(st, true) + '</span>' +
+    '<span>' + rpSummary(r) + '</span>' + now +
+    '<span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="muted">Repository</span><span class="mono" style="font-size:12.5px">' + r.repo + '</span>' +
+    (r.changed ? '<span class="stage"><span class="dot" style="background:var(--need)"></span>Changed. Confirm it in your terminal</span><button class="demo-note" data-act="rp-repo-ok">Demo · Sam confirms it</button>' : '') + '</span>' +
+    (r.changed ? '<span class="faint">Runner asks you before it writes or checks out the new repository. Workroom rules never name one.</span>' : '') + '</span>';
+}
+// Sam's side of Couldn't apply: the existing "Runner needs an update" card, for one workroom. It needs him, so it's orange.
+function rpCard() {
+  if (!S.trouble.rpFail) return '';
+  return '<div class="callout"><span class="kind"><span class="dot" style="background:var(--need)"></span>Your agents can\'t run in Customer order tracker</span><b style="font-weight:600">Runner needs an update</b>' +
+    '<span class="muted" style="font-size:13.5px">Elena\'s Runner rules, revision ' + S.rp.rev + ', use something Runner 0.9.2 doesn\'t know. Nothing runs there on this Mac until you update. Your other workrooms carry on.</span>' +
+    '<div class="cmd"><span>npx podster@latest runner start</span><button data-act="copy-cmd">Copy</button></div><div><button class="btn primary" data-act="rp-updated">I updated</button></div></div>';
+}
+function rpApply() { const R = S.rp; let n = 0; rpAgents().forEach((a) => { if (RP_RUNNER[a[0]]) { R.st[a[0]] = { ok: R.rev, at: 'just now' }; n += 1; } }); return n; }
+register({
+  state: { rp: { rev: 4, at: 'Mon 9:12 AM', repoOk: false, st: { coder: { ok: 4, at: 'Mon 9:13 AM' }, planner: { ok: 4, at: 'Mon 9:14 AM' } } } },
+  acts: {
+    'rp-checkin': () => {
+      if (S.machine === 'offline') { toast('Sam\'s machine isn\'t answering. Its agents stay Pending until it\'s back.'); return; }
+      if (S.trouble.rpFail) { toast('Sam\'s Runner couldn\'t apply revision ' + S.rp.rev + '. It needs an update.'); return; }
+      const n = rpApply(); toast(n + ' agent' + (n === 1 ? '' : 's') + ' applied revision ' + S.rp.rev + '. Review Agent hasn\'t reported.');
+    },
+    'rp-updated': () => { S.trouble.rpFail = false; rpApply(); toast('Runner updated. It applied revision ' + S.rp.rev + ' for Customer order tracker.'); },
+    'rp-repo-ok': () => { S.rp.repoOk = true; toast('Confirmed in the terminal. Runner uses podsterdev/order-tracker-v2 from the next run.'); }
+  }
+});
+
 // == feature: Testing ==
 /* ---------- Testing (issue 976; docs/spec/TESTING.md, architect ruling 71) ----------
    Off until the owner or a human admin turns it on in Settings › General › Features. A test report records a task's "Done when" as
@@ -5201,8 +5313,8 @@ document.addEventListener('click', (e) => {
     case 'pol-toggle': { const P = S.policy; const k2 = el.dataset.k; const cur = Object.assign({}, P.saved, P.draft || {}); P.draft = Object.assign({}, P.draft || {}, { [k2]: !cur[k2] }); break; }
     case 'pol-set': { const P = S.policy; P.draft = Object.assign({}, P.draft || {}, { [el.dataset.k]: el.dataset.v }); if (el.dataset.v === 'ask') P.draft.ownApprove = false; break; }
     case 'pol-cancel': S.policy.draft = null; break;
-    case 'pol-save': { const P = S.policy; const n = Object.keys(P.draft || {}).filter((k2) => P.draft[k2] !== P.saved[k2]).length; Object.assign(P.saved, P.draft || {}); P.draft = null; toast('Saved ' + n + ' change' + (n > 1 ? 's' : '') + '. Agents are told.'); break; }
-    case 'pol-host-rm': { const h = S.policy.hosts.splice(Number(el.dataset.i), 1)[0]; toast(h[0] + ' removed. Agents can\'t reach it from the next run.'); break; }
+    case 'pol-save': { const P = S.policy; const n = Object.keys(P.draft || {}).filter((k2) => P.draft[k2] !== P.saved[k2]).length; const rpNote = rpSaved(Object.keys(P.draft || {}).filter((k2) => P.draft[k2] !== P.saved[k2])); Object.assign(P.saved, P.draft || {}); P.draft = null; toast('Saved ' + n + ' change' + (n > 1 ? 's' : '') + '. Agents are told.' + rpNote); break; }
+    case 'pol-host-rm': { const h = S.policy.hosts.splice(Number(el.dataset.i), 1)[0]; rpBump(); toast(h[0] + ' removed. Agents can\'t reach it from the next run.'); break; }
     case 'spend-cap': S.spend.cap = el.dataset.v; toast('Limit raised to $' + el.dataset.v + ' for this week.'); break;
     case 'spend-warn': S.spend.warn = !S.spend.warn; break;
     case 'machine-check': S.machine = 'ok'; toast('Runner is online. Your agents can run again.'); break;
@@ -5383,7 +5495,7 @@ document.addEventListener('submit', (e) => {
   if (k === 'prev-host') { const P = S.prev; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one hostname, like preview.bakeryonelm.example.'); render(); return; } if (S.app.domains.some((d) => d[0] === v)) { toast('That name is the live site\'s domain. A name can be one or the other.'); render(); return; } P.host = { name: v, proof: 'wait', tls: 'wait' }; P.hostDraft = ''; toast('Asked for the name. Publish the DNS records Podster shows.'); }
   if (k === 'inl-save') { saveInl(); render(); return; }
   if (k === 'br-name') { const R = S.rb; const v = R.draft.trim(); const e2 = brErr(v) || (BR_TAKEN.indexOf(v) >= 0 ? 'A branch named ' + v + ' already exists. Pick a name that doesn\'t exist yet. Podster creates the branch from a reviewed build.' : ''); R.err = e2; if (!e2) { R.form = false; R.ask = 'set'; R.draft = v; } render(); return; }
-  if (k === 'pol-host') { const P = S.policy; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one exact site, like api.example.com.'); render(); return; } if (P.hosts.some((h) => h[0] === v)) { toast(v + ' is already allowed.'); render(); return; } P.hosts.push([v, 'Always']); P.hostDraft = ''; toast(v + ' added. Agents can reach it from the next run.'); }
+  if (k === 'pol-host') { const P = S.policy; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one exact site, like api.example.com.'); render(); return; } if (P.hosts.some((h) => h[0] === v)) { toast(v + ' is already allowed.'); render(); return; } P.hosts.push([v, 'Always']); P.hostDraft = ''; rpBump(); toast(v + ' added. Agents can reach it from the next run if their machine allows it too.'); }
   if (k === 'start') { S.fresh = { lead: false, created: true, plan: 'none' }; go('fresh'); toast('Bakery preorders is ready.'); return; }
   if (k === 'signin') { S.wl.step = 'check'; }
   if (k === 'xemail') { S.wl.step = 'check'; }

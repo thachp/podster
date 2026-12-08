@@ -1,0 +1,60 @@
+// Run by ../check.cjs, in sorted file order, against the one page load all the checks share. See check.cjs.
+module.exports = ({ section }) => {
+// Issue 1046 (docs/spec/RUNNER-POLICY.md section 4, ruling 89): Runner rules only narrow; the room sees a reported status, never a machine.
+{ const S = __t.S; const fail = (m) => { throw new Error('runner-policy: ' + m); };
+  const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  const page = (h) => { location.hash = '#' + h; __t.fromHash(); };
+  const has = (ws, what) => { for (const w of ws) if (html.indexOf(w) < 0) fail(what + ' lacks ' + w); };
+  const lacks = (ws, what) => { for (const w of ws) if (html.indexOf(w) >= 0) fail(what + ' shows ' + w); };
+  S.as = 'elena'; S.modal = null; S.drawer = null; S.archived = false; S.machine = 'ok'; S.trouble.rpFail = false; S.trouble.rpRepo = false; S.trouble.offline = false;
+  // 1. Settings › Rules: the section, its fixed line, the Runner meaning of sites and run limit, and the Machines list.
+  page('rules');
+  has(['Podster Runner', 'Require approval before each run', 'Allow commands (shell)', 'Owner checks each run before it\'s sent',
+    'These apply to agents run by Podster Runner. They can only narrow what each machine already allows. Podster can\'t enforce them on other agents.',
+    'a run reaches a site only if its machine allows it too', 'shorter of this and the machine\'s own limit', 'goes to that machine\'s owner',
+    'aria-label="Machines"', 'Revision</span><span class="faint">4 ·', 'Coding Agent', 'Review Agent', 'No report yet'], 'Rules');
+  const mach = () => html.slice(html.indexOf('aria-label="Machines"'), html.indexOf('</section>', html.indexOf('aria-label="Machines"')));
+  if ((mach().match(/>Applied</g) || []).length !== 2) fail('Machines starts with Coding Agent and Planner applied');
+  if (/MacBook|Runner 0\.9|Sam\'s machine|policy\.json|pypi\.org/.test(mach())) fail('Machines names a machine or its policy');
+  // 2. A change to a Runner rule: the save bar says machines apply it at check-in, saving makes revision 5 and every agent Pending until it confirms.
+  click({ act: 'pol-toggle', k: 'rpAsk' }); __t.render();
+  has(['Require approval before each run</b>: on', 'Machines apply it when they next check in.'], 'save bar');
+  click({ act: 'pol-save' });
+  if (S.rp.rev !== 5 || !S.policy.saved.rpAsk || S.toast.indexOf('Machines apply it when they next check in.') < 0) fail('save makes a new revision');
+  if (/>Applied</.test(mach()) || mach().indexOf('Last applied revision 4') < 0 || mach().indexOf('data-act="rp-checkin"') < 0) fail('a new revision is Pending everywhere');
+  click({ act: 'rp-checkin' }); if ((mach().match(/>Applied</g) || []).length !== 2 || mach().indexOf('No report yet') < 0) fail('check-in applies only Runner agents, for the exact revision');
+  // A change to something that isn't a Runner rule makes no revision.
+  click({ act: 'pol-toggle', k: 'discuss' }); __t.render(); if (html.indexOf('Machines apply it') >= 0) fail('save bar note on a non-Runner rule');
+  click({ act: 'pol-save' }); if (S.rp.rev !== 5) fail('a non-Runner rule bumps the revision');
+  // Removing a site narrows: a new revision.
+  click({ act: 'pol-host-rm', i: String(S.policy.hosts.findIndex((h) => h[0] === 'registry.npmjs.org')) }); if (S.rp.rev !== 6 || /Applied/.test(mach())) fail('removing a site is a new revision');
+  // An offline machine stays Pending.
+  S.machine = 'offline'; click({ act: 'rp-checkin' }); if (/>Applied</.test(mach())) fail('an offline machine applied'); S.machine = 'ok';
+  // 3. Team › Coding Agent: a status chip, nothing about the machine; members get neither the chip nor the Machines list.
+  page('agent'); has(['Runner rules, revision 6', 'Pending'], 'Team agent'); click({ act: 'rp-checkin' }); page('agent'); has(['Applied'], 'Team agent after check-in');
+  S.as = 'marco'; page('agent'); lacks(['Runner rules, revision'], 'member Team agent');
+  page('rules'); has(['Podster Runner', 'Require approval before each run'], 'member Rules'); lacks(['aria-label="Machines"', 'rp-checkin'], 'member Rules');
+  if (!/disabled aria-disabled="true" title="Only Elena can do this" data-act="pol-toggle" data-k="rpAsk"/.test(html)) fail('member can change a Runner rule');
+  S.as = 'elena';
+  // 4. Sam's agent sheet: each workroom's rules, status, repository and his effective policy, sites as a count only; the new wording.
+  S.agentSel = 'coder'; page('k-agent');
+  has(['Elena\'s Runner rules, revision 6', 'Approval before each run · runs up to 1 hour · 1 site', 'On this Mac: asks before each run · commands on', '30 min · 1 site',
+    'Priya\'s Runner rules, revision 2', 'podsterdev/customer-order-tracker', 'podsterdev/newsletter-signup-page',
+    'Each workroom\'s owner can narrow these sites, never add to them. A run that needs a new site asks you, because only you can add one on this Mac.'], 'agent sheet');
+  lacks(['can allow more sites'], 'agent sheet');
+  { const eff = html.slice(html.indexOf('On this Mac:'), html.indexOf('</span>', html.indexOf('On this Mac:'))); if (/\./.test(eff.replace('On this Mac:', ''))) fail('effective policy names a site'); }
+  S.agentSel = 'notes'; page('k-agent'); lacks(['Runner rules, revision'], 'MCP agent sheet');
+  // 5. Couldn't apply: Elena sees the code, not orange; Sam gets the Runner needs an update card, and updating applies it.
+  S.trouble.rpFail = true; S.as = 'elena'; page('rules');
+  if ((mach().match(/Couldn\'t apply · Runner needs an update/g) || []).length !== 2 || /var\(--need\)/.test(mach())) fail('Machines Couldn\'t apply');
+  page('k-agents'); has(['Your agents can\'t run in Customer order tracker', 'Runner needs an update', 'npx podster@latest runner start', 'data-act="rp-updated"'], 'Sam\'s card');
+  page('k-home'); has(['Your agents can\'t run in Customer order tracker'], 'Sam\'s Today');
+  S.agentSel = 'coder'; page('k-agent'); has(['Nothing runs here until you update Runner.'], 'agent sheet Couldn\'t apply'); if (html.split('On this Mac:').length !== 2) fail('effective policy shown for a revision Runner couldn\'t apply');
+  click({ act: 'rp-updated' }); if (S.trouble.rpFail || S.rp.st.coder.ok !== S.rp.rev) fail('I updated'); __t.render(); lacks(['Your agents can\'t run in Customer order tracker'], 'after update');
+  // 6. A changed repository: flagged for Sam until he confirms it in his terminal. Rules never carry one.
+  S.trouble.rpRepo = true; S.rp.repoOk = false; page('k-agent'); has(['podsterdev/order-tracker-v2', 'Changed. Confirm it in your terminal'], 'repository flag');
+  click({ act: 'rp-repo-ok' }); __t.render(); lacks(['Changed. Confirm it in your terminal'], 'repository confirmed');
+  // 7. Nothing in the section can widen: no switch turns on unattended runs, adds a site or tool, accepts an acknowledgment or names a repository.
+  { const sec = section('Runner policy'); if (/unattended['"]?\s*:|trust_statement|acknowledg\w*\s*:|tools\s*:\s*\[/.test(sec)) fail('the section writes a widening field'); }
+  S.trouble.rpRepo = false; S.toast = ''; S.as = 'elena'; console.log('RUNNER-POLICY-OK'); }
+};

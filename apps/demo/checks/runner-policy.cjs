@@ -11,7 +11,7 @@ module.exports = ({ section }) => {
   page('rules');
   has(['Podster Runner', 'Require approval before each run', 'Allow commands (shell)', 'Owner checks each run before it\'s sent',
     'These apply to agents run by Podster Runner. They can only narrow what each machine already allows. Podster can\'t enforce them on other agents.',
-    'a run reaches a site only if its machine allows it too', 'shorter of this and the machine\'s own limit', 'goes to that machine\'s owner',
+    'a run reaches a site only if its machine allows it too', 'shorter of this and the machine\'s own limit', 'asks its machine\'s owner instead',
     'aria-label="Machines"', 'Revision</span><span class="faint">4 ·', 'Coding Agent', 'Review Agent', 'No report yet'], 'Rules');
   const mach = () => html.slice(html.indexOf('aria-label="Machines"'), html.indexOf('</section>', html.indexOf('aria-label="Machines"')));
   if ((mach().match(/>Applied</g) || []).length !== 2) fail('Machines starts with Coding Agent and Planner applied');
@@ -21,8 +21,12 @@ module.exports = ({ section }) => {
   has(['Require approval before each run</b>: on', 'Machines apply it when they next check in.'], 'save bar');
   click({ act: 'pol-save' });
   if (S.rp.rev !== 5 || !S.policy.saved.rpAsk || S.toast.indexOf('Machines apply it when they next check in.') < 0) fail('save makes a new revision');
-  if (/>Applied</.test(mach()) || mach().indexOf('Last applied revision 4') < 0 || mach().indexOf('data-act="rp-checkin"') < 0) fail('a new revision is Pending everywhere');
+  if (/>Applied</.test(mach()) || mach().indexOf('Can\'t accept tasks here until it confirms these rules \u00b7 last applied revision 4') < 0 || mach().indexOf('data-act="rp-checkin"') < 0) fail('a new revision is Pending everywhere');
+  // Ruling 89 (2): Elena's assign sheet says Coding Agent can't accept yet; Sam's Today shows the refusal; Machines toast names no machine.
+  S.taskId = 21; S.drawer = 21; S.assignOpen = true; S.asgStep = null; __t.render(); has(['Can\'t accept tasks here until it confirms the Runner rules, revision 5'], 'assign sheet'); S.asgStep = 'Coding Agent'; __t.render(); has(['Podster refuses its accept until then.'], 'specialist step'); S.assignOpen = false; S.asgStep = null; S.drawer = null; page('rules');
+  page('k-home'); has(['Coding Agent and Planner can\'t accept tasks in Customer order tracker yet', 'runner_rules_pending'], 'Sam\'s Today hold'); page('rules');
   click({ act: 'rp-checkin' }); if ((mach().match(/>Applied</g) || []).length !== 2 || mach().indexOf('No report yet') < 0) fail('check-in applies only Runner agents, for the exact revision');
+  if (/Sam|MacBook|machine/.test(S.toast)) fail('check-in toast names a machine'); page('k-home'); lacks(['can\'t accept tasks in Customer order tracker yet'], 'Sam\'s Today after check-in'); page('rules');
   // A change to something that isn't a Runner rule makes no revision.
   click({ act: 'pol-toggle', k: 'discuss' }); __t.render(); if (html.indexOf('Machines apply it') >= 0) fail('save bar note on a non-Runner rule');
   click({ act: 'pol-save' }); if (S.rp.rev !== 5) fail('a non-Runner rule bumps the revision');
@@ -43,6 +47,11 @@ module.exports = ({ section }) => {
     'Each workroom\'s owner can narrow these sites, never add to them. A run that needs a new site asks you, because only you can add one on this Mac.'], 'agent sheet');
   lacks(['can allow more sites'], 'agent sheet');
   { const eff = html.slice(html.indexOf('On this Mac:'), html.indexOf('</span>', html.indexOf('On this Mac:'))); if (/\./.test(eff.replace('On this Mac:', ''))) fail('effective policy names a site'); }
+  // The site request is Sam's: Elena's Today has none, Sam's has the local step and no Allow that writes anything; Rules says the row is for non-Runner agents.
+  S.permReq.state = 'open'; page('home'); lacks(['registry.npmjs.org', 'perm-allow'], 'Elena\'s Today'); page('k-home'); has(['Add registry.npmjs.org on your Mac', 'npx podster config network', 'data-act="rp-site-no"'], 'Sam\'s site card'); lacks(['perm-allow', '>Allow<'], 'Sam\'s site card');
+  click({ act: 'rp-site-added' }); __t.render(); lacks(['Add registry.npmjs.org on your Mac'], 'site added'); page('rules'); has(['For agents not run by Podster Runner'], 'Rules site row'); lacks(['machine\'s own list'], 'Rules site row');
+  // Ruling 89 (1): an admin of the agent's organization sees the same narrow view; sites as a count.
+  page('org-agent'); has(['Runner rules in its workrooms', 'On the shop\'s laptop: asks before each run', '2 sites'], 'org admin view'); lacks(['github.com'], 'org admin view');
   S.agentSel = 'notes'; page('k-agent'); lacks(['Runner rules, revision'], 'MCP agent sheet');
   // 5. Couldn't apply: Elena sees the code, not orange; Sam gets the Runner needs an update card, and updating applies it.
   S.trouble.rpFail = true; S.as = 'elena'; page('rules');

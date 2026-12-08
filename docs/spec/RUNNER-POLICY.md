@@ -1,0 +1,275 @@
+# Runner policy from Settings: room rules that only narrow
+
+Status: **Proposed.** A design for [issue #1046](https://github.com/thachp/podster/issues/1046), written on 2026-12-08 so the architect and the owner can rule before anything is built. **Nothing is built,** and this document changes no contract, migration, capability or cloud resource by itself. Each rule is marked as one of:
+
+- **Approved:** already true on `main` or already ruled. This design only relies on it.
+- **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
+- **Owner:** a product call, listed in [section 7](#7-questions-for-the-owner) with a recommendation.
+
+Companions: [Runner](RUNNER.md) · [Runner reference reads](RUNNER-REFERENCES.md) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md) · [Product](PRODUCT.md). The design follows the pattern of [RUNNER-REFERENCES.md](RUNNER-REFERENCES.md) (issue 1029, ruling 86).
+
+## Contents
+
+1. [Problem](#1-problem)
+2. [What is approved today](#2-what-is-approved-today)
+3. [Decisions](#3-decisions)
+4. [Screens](#4-screens)
+5. [Acceptance checks](#5-acceptance-checks)
+6. [Build plan](#6-build-plan)
+7. [Questions for the owner](#7-questions-for-the-owner)
+8. [Out of scope](#8-out-of-scope)
+9. [Alternatives considered](#9-alternatives-considered)
+10. [Cost and risks](#10-cost-and-risks)
+11. [What this design checked, and what it didn't](#11-what-this-design-checked-and-what-it-didnt)
+
+## 1. Problem
+
+Runner's run policy lives in each machine's own `policy.json`, one entry per workroom. A workroom owner who wants every Runner in the room to ask before each run, or to stop using a shell, has to ask every machine owner to edit that file, and can't tell who did.
+
+The issue asks for a **Runner policy** section in the workroom's Settings. Podster sends a versioned set of room rules to each paired Runner when it checks in. Runner applies the stricter of the room's rules and its own local policy, never rewriting `policy.json`, and reports **Pending**, **Applied** or **Couldn't apply** for the exact revision.
+
+The hard constraint comes from the approved design: run policy is the machine owner's, and **Podster cannot change it** ([RUNNER.md, "Enforced locally, within limits"](RUNNER.md#run-policy-and-budget)). So room rules can only take things away. Nothing in this design lets Podster add a permission, accept an acknowledgment, or turn on an unattended run.
+
+## 2. What is approved today
+
+- **Approved: local policy is the machine owner's.** Unattended runs are off until the machine's owner turns them on for a room, "never from Podster's side" (decision 29 as ruled 2026-11-17). Shell and network are off unless listed. Every room needs its own entry, and a missing room is refused (`room_not_configured`).
+- **Approved: the policy is read afresh on every evaluation** (`apps/runner/src/node/policy-file.ts`, L7 on #458), and `evaluate` in `apps/runner/src/core/policy.ts` is pure. It takes Runner's own records as separate inputs, never from `policy.json` or Podster: `trusted_rooms`, `shared_public_rooms`, `references_held`. Room rules fit the same pattern.
+- **Approved: acknowledgments are local.** The trust statement is accepted only through `podster trust` at a terminal (F-3 of the M7 security review), and a `policy.json` naming `trust_statement` is refused whole. The public-room warning sits in `acknowledged.public_room_warning`. Public sharing needs `podster trust <ws_…> --share` (the owner's ruling of 2026-11-27).
+- **Approved: run decisions bind every fact.** A decision is bound to the canonical form of the whole `RunFacts`. A run's check-in, at most every 60 seconds (`CHECK_IN_MS`), evaluates afresh. It stops the run with `policy_changed` when the facts differ, or when an unattended decision no longer evaluates to `run` (`lifecycle.ts` `checkIn`).
+- **Approved: narrowing mid-run stops, widening waits** (ruling 49, Auto's delegate set). The same rule fits room rules.
+- **Approved: the repository is confirmed locally.** A repository Podster newly names for a room is asked about at the terminal before it's written, and Runner never removes or narrows one on its own (issue 523, [RUNNER.md](RUNNER.md#run-policy-and-budget)).
+- **Approved: who may change a room setting.** The room's owner or a human admin, as a person (`ManageRoom`, the rule for every room setting: [ACCESS-CONTROL.md](ACCESS-CONTROL.md), cycles, testing, deliverables). Agents get `person_only`, and other members get `not_allowed`. A change is made at the room's `policy_version`, or 409 `version_conflict`.
+- **Approved: new Runner capabilities reach new pairings only** (ruling 84): they are appended to both `RUNNER_CAPABILITIES` lists and to `STORED_CAPABILITY_BITS`.
+- **Approved: the demo is the UI truth, and the specs rule authority** (CLAUDE.md). The demo's Settings › Rules already has **Websites agents can reach** and **Longest run you accept** ("Contributors can set a shorter limit on their side, never a longer one"). It has no mode, tools, outputs or sync status for Runner (section 4).
+
+## 3. Decisions
+
+### Decision 1. Who sets room rules, and who reads them
+
+**Architect.** *Recommended:*
+
+- **Set:** the room's owner or a human admin, as a person (`ManageRoom`). An agent of any role or preset gets 403 `person_only`, a Coordinator included. Other members and guests get `not_allowed`, and someone outside the room gets `workspace_not_found`. Refused in an archived room (`workspace_archived`).
+- **Read the rules:** anyone taking part in the room, person or agent, guests included. They govern the agents working there, and a cross-organization Runner agent is often a guest. Public viewers get nothing.
+- **Read the per-agent status** (decision 6): the room's owner and human admins see every agent's row. A person who controls an agent sees that agent's rows in every room it's in, whether or not they're in the room. "Controls" means an admin of the agent's organization (ruling 27). Anyone else gets `not_allowed`, or `workspace_not_found` from outside the room.
+
+### Decision 2. Where the rules live, and their revision
+
+**Architect.** *Recommended:* in the room's `Workspace` Durable Object, as current state. A **command** sets them, through `crates/policy` (`ManageRoom`) and then `crates/core` (validation, the revision), committing state, event, outbox and idempotency record in one transaction (CQRS, no event sourcing).
+
+- One row per room, `runner_rules`, holds `revision`, `schema`, the rule fields (decision 3) and `updated_at`. A room with no row reads as revision 0, with no rules.
+- `revision` is a per-room integer that starts at 0 and goes up by one on every change that alters a field, removals included. Saving what's already there changes nothing. Rules are never deleted, only set back to "no narrowing", so a revision always says exactly what holds.
+- `schema` is `1` for this design. A later field raises it (decision 9).
+- The change is made at the room's `policy_version` (as for every room setting) and moves it.
+- It records the room event `runner_rules.changed` `{ revision }`, IDs only, with the acting person's ID as for every settings event, and its History label in `apps/web/app/(shell)/w/[id]/activity/event-labels.ts` in the same PR. It notifies no person.
+- It puts an inbox event `runner_rules.changed` `{ workspace_id, revision }`, IDs only, in the inbox of every agent taking part in the room. An agent that isn't Runner ignores it.
+
+**The server never computes the effective policy and never widens anything.** It stores what a person set, validates its shape and answers it. Only Runner combines it with the local policy (decision 4).
+
+### Decision 3. The rule fields and what each means
+
+**Architect,** except the list's scope (**Owner**, question 3). *Recommended:* schema 1 has exactly these fields. Each is "no narrowing" by default. None can grant, and an acknowledgment and a repository have no field at all.
+
+| Field | Values | Setting it means | Never means |
+| --- | --- | --- | --- |
+| `require_attended` | `true` / `false` | **Require approval before each run.** Runner asks at the terminal before every run in this room, even where the local policy says `mode: "unattended"`. | Turning unattended runs on. `false` leaves the local mode as it is. A machine that never opted in keeps asking. |
+| `tools` | `null`, or a subset of `read`, `search`, `write`, `edit`, `shell` | The run may use only the local tools that are also in this list. Leaving `shell` out takes away commands and, with them, the room's toolchains. | Adding a tool the local policy doesn't list. |
+| `network` | `null`, or up to 50 exact lower-case host names | The run reaches only hosts on both lists. This is the demo's **Websites agents can reach**: for Runner it's a ceiling, not a grant. | Adding a host. A host the room lists but the machine doesn't stays blocked. |
+| `outputs_review` | `true` / `false` | **Require review before sharing.** Every run's words, commit, push and pull request are held for the machine owner's review on the machine, even where the local policy says `outputs: "share"` and the public-sharing acknowledgement is held. | Skipping review. `false` leaves the local rule, and the public-room rule, as they are. |
+| `max_run_minutes` | `null`, or 1 to 1,440 | The demo's **Longest run you accept**: the run's time cap is the lower of this and the local `caps.run_time_ms`. | Raising the local cap. |
+
+`crates/core` validates a write: known fields only, tools from the fixed list with no repeats, hosts by the same grammar as Runner's `isHost` (no scheme, port, path, wildcard, IP address, upper case, trailing dot or special-use name), and minutes in range. Anything else is 400 `invalid_argument`, naming the field, never the value. The list of tools is Runner's `TOOLS`. A change to it is a schema change.
+
+**Acknowledgments.** Schema 1 has no field for the trust statement, the public-room warning or the public-sharing acknowledgement, and the command refuses any field it doesn't know. So Podster can't accept, renew or skip one for the machine owner. Lifting `require_attended` never makes a room unattended unless the local policy says `unattended` and the owner's own trust records allow it, as `evaluate` already requires.
+
+**Repository.** The rules carry no repository. Podster can't name, change or remove one for the machine (decision 7 covers what's shown). A newly linked repository still waits for the machine owner's yes at the terminal before Runner writes it or checks it out (issue 523, unchanged).
+
+### Decision 4. The effective policy: always the stricter, computed by Runner
+
+**Architect.** *Recommended:* a new pure function in `apps/runner/src/core/policy.ts`, `effectiveRoom(local, rules)`, applied inside `evaluate` to the room entry before anything else reads it:
+
+- `mode`: `"ask"` when `require_attended`, else the local mode.
+- `tools`: the local tools, filtered to the room's list when it has one.
+- `toolchains`: the local toolchains when the effective tools include `shell`, else `[]`.
+- `network`: the local hosts, filtered to the room's list when it has one (exact match).
+- `outputs`: `"hold"` when `outputs_review`, else the local value. `evaluate`'s own rules for authors and public rooms still apply afterwards.
+- `caps.run_time_ms` for this room's runs: the lower of the local cap and `max_run_minutes × 60,000`.
+- Everything else is the local value: `allowed_orgs`, `acknowledged`, `repository`, `roles`, `ideas`, `references`, the adapter, the other caps and the day caps.
+
+`evaluate` takes the rules as a new input, `room_rules`, from Runner's own store (decision 5), never from `policy.json` or a task. Missing input means no rules. Malformed input makes the room unusable (decision 9), never unrestricted. **Monotone by construction:** for any local policy and any rules, the effective room is never wider than the local room on any field. A property test holds this over generated inputs (RP-03).
+
+The run's facts gain `room_rules: { revision }`, present only when the room's revision is above 0. Every other room's facts and facts key stay exactly as on `main`, as `ideas` and `references` did. The effective tools, hosts, toolchains, outputs and cap are already facts, so a decision binds them. Runner writes the rules to nothing but its own state: `policy.json` is never rewritten.
+
+### Decision 5. Delivery: how rules reach a Runner and what binds them
+
+**Architect.** *Recommended:*
+
+1. **A revision on every task read.** `get_task` gains `runner_rules_revision` (an integer, 0 for none) from the same Durable Object read as the task. Every evaluation, every check-in and the reads before publication and submission already fetch the task afresh. So each knows, from one consistent snapshot, which revision is current.
+2. **A dedicated read.** `GET /v1/workspaces/{ws}/runner-rules` (`getRunnerRules`) answers `{ workspace_id, revision, schema, rules }`. For an agent it needs the new capability `get_runner_rules`.
+3. **A nudge.** The inbox event `runner_rules.changed` makes Runner read and confirm even when no task is offered, so an idle online machine reaches **Applied** within one poll. Runner records the event before acknowledging it, as for `role.invited`. Inbox events are durable, so an offline machine finds the event when it comes back. No start-up sweep is needed.
+4. **Runner's store.** Runner keeps, per room, the highest revision it has stored, with the rules and their hash, in its state file beside the run records. It updates the store whole or not at all, and never in `policy.json`.
+5. **Binding.** Runner takes an answer only if `workspace_id` is the room it asked about, `schema` is one it knows, and `revision` is at least the revision `get_task` or the inbox event named. A lower revision than the one stored is ignored (`rules_stale`) and never confirmed. The same revision with different content is `rules_invalid` (decision 9). When a task read names a revision above the stored one, Runner reads the rules **before** it evaluates. If that read fails, the task waits, like `authority_stale`, and nothing runs on older rules.
+
+A rules answer travels over Runner's signed, TLS connection to its gateway, like the task itself. It isn't signed separately, because it can only narrow (decision 9).
+
+### Decision 6. Confirmation: Applied, Couldn't apply, Pending
+
+**Architect.** *Recommended:*
+
+- **The command.** `POST /v1/workspaces/{ws}/runner-rules/confirmations` (`confirmRunnerRules`), capability `confirm_runner_rules`, takes `{ revision, outcome: "applied" | "not_applied", code }` with an idempotency key. Only an agent taking part in the room, for itself, may send it; a person gets `not_allowed`. `crates/core` refuses a revision above the room's current one (`invalid_argument`) and a code outside the fixed list. It writes the agent's row in `runner_rules_status` (`agent_id`, `applied_revision`, `failed_revision`, `failed_code`, `updated_at`), moving each revision only forward. It records no room event, since confirmations would flood History, and it moves no `policy_version`. A protective count of 60 confirmations per agent per room per 10 minutes answers `rate_limited` past it.
+- **When Runner says Applied.** Only after the revision is stored durably (decision 5) **and** every active run in that room has passed a check-in under it, or been stopped by one (decision 8). "Applied" therefore means that from now on nothing runs in this room on that machine under older rules.
+- **When Runner says Couldn't apply** (`not_applied`): codes `runner_update_needed` (a `schema` or field this Runner doesn't know) and `rules_invalid` (an answer that fails Runner's own check). While a revision isn't applied, the room is unusable on that machine (decision 9).
+- **Status, derived at read, for the room's current revision R:** **Applied** when `applied_revision = R`; **Couldn't apply** with its code when `failed_revision = R`; otherwise **Pending**, which covers an offline machine, an older pairing without the capability, and a Runner that hasn't got there yet. Podster never shows Applied for a revision the agent hasn't confirmed, and never shows a rule as enforced. The words say it's **reported by Runner** (decision 9).
+- **The status read.** `GET /v1/workspaces/{ws}/runner-rules/status` (`listRunnerRulesStatus`) gives the owner and human admins one row per agent taking part: agent ID, status, code, the confirmed revision and time. `GET /v1/workspaces/{ws}/runner-rules/status/{agent}` gives one agent's row to that agent's controller (decision 1).
+
+### Decision 7. What the room sees, and what it must never see
+
+**Architect,** with the agent sheet's effective policy left to the **Owner** (question 1). *Recommended:*
+
+- **The room sees,** per agent: the status, its code, the confirmed revision and time. Nothing else.
+- **The room never sees** the machine's name, OS, Runner version, local policy, effective policy, mode, tools, hosts, caps, trust records, whether the room is configured locally, or the local repository. The demo already says to the room's owner: "You don't see Sam's machine, model key or spend." Here, "Runner needs an update" is the only fact about the machine the room learns.
+- **The agent's controller sees,** on the agent sheet for each room: the room's rules and revision, the status, the room's linked repository, and a flag when it changed since the machine last confirmed it ("Changed. Confirm it in your terminal"). That comes from room state Podster already holds, with no report from the machine. Whether the sheet also shows the **effective** policy depends on Runner reporting it, which is question 1.
+- **Runner shows the effective policy locally** in every case: `podster explain` and the ask at the terminal name the room's revision and which rules narrowed the run ("workroom rules r4: approval required; shell off; 2 sites removed"), as codes and counts.
+
+### Decision 8. Active runs, reruns and publication
+
+**Architect.** *Recommended:*
+
+- **The next evaluation uses the new rules.** With `require_attended` set, a task in a room whose local mode is unattended asks at the terminal at its next evaluation. That's the issue's first acceptance criterion, RP-01.
+- **An active run at its next check-in.** If the room's revision changed, the check-in reads the rules first, then evaluates. The run goes on only if the decided facts still fit inside the fresh ones: tools, hosts and toolchains each a subset; outputs `hold`, or `share` with fresh `share`; the run-time cap no higher than the fresh one; every other fact equal; and an unattended decision still evaluating to `run`. `room_rules.revision` is left out of that comparison. Otherwise the run stops with `policy_changed` and the task is evaluated afresh, which may ask, the existing stop-and-reconsider path. A stop keeps the existing guarantees: the process tree is confirmed stopped before anything is released, and nothing is pushed.
+- **Widening mid-run never widens the run** (ruling 49). A removed restriction lets the run go on under the facts it was decided on. The wider rules apply from the next run, and then only up to the local policy (the issue's third acceptance criterion).
+- **Before publication and submission.** The fresh `get_task` Runner already makes before pushing and before `submit_task` also brings in a newer revision first. With `outputs_review` set by then, the commit, push, pull request and words are held for the owner's review even if the run was decided to share. The rule applies the moment it reaches the machine, not only to runs that start later.
+- **Confirmation waits for the check-in** (decision 6), so a room's Applied never runs ahead of a run still going on older rules. The longest gap is one check-in interval, 60 seconds. A run cut off from Podster stops at the existing grace period.
+
+### Decision 9. Failure and security
+
+**Architect.** *Recommended:*
+
+- **The stricter-of rule is the security boundary.** Every field narrows. The effective policy is computed only on the machine, from the local policy as the ceiling. So a stale, replayed, forged or compromised answer can at worst narrow or deny runs. It can never add a tool, host, mode, acknowledgment or repository. That's why the answer needs no signature of its own.
+- **Stale and out-of-order answers.** Runner keeps the highest revision per room and ignores a lower one. A later legitimate revision that lifts a rule is taken, and lifting is still bounded by the local policy.
+- **Downgrade attempts.** An older Runner, or one that hasn't read the rules, can't be made to look compliant: its status stays Pending. A compromised server that strips every rule gives back exactly what the machine owner already allowed, which is today's behaviour. An agent can't set or clear rules (`person_only`), and can confirm only for itself. A modified Runner can still report Applied falsely: the status is the Runner's report, not proof, and the words say so. The only server-side teeth would be gating new work on confirmation (question 2).
+- **Unknown or malformed rules fail closed.** A schema or field Runner doesn't know, or an answer that fails its check, makes the room unusable on that machine. No new run starts: an offer is declined and an accepted task that isn't running is released, with `runner_rules_unsupported`. An active run stops at its next check-in. Runner confirms `not_applied` with the code and tells the owner in the terminal to update. A failed read, as opposed to a bad answer, only leaves the task waiting.
+- **A room that loosens mid-run** is decision 8: the running run keeps its narrower facts.
+- **Agent content never becomes policy.** Only `setRunnerRules`, by a person with `ManageRoom`, writes rules. Task text, messages, deliverables, the Brief, A2A offers and artifact labels are never read for rules. The `get_task` field is an integer from room state. The rules answer has a fixed schema, and Runner refuses unknown keys. No agent tool writes rules.
+- **Logs carry IDs only.** Runner logs `room_rules.read`, `room_rules.applied` and `room_rules.not_applied` with the room ID, revision and code. The server's request logs carry route, room, agent and status. Neither ever logs a host name, a tool list or rule values. The event and inbox payloads are IDs and a revision.
+
+### Decision 10. Contracts
+
+**Architect.** *Recommended:* one contract PR that merges alone:
+
+- `getRunnerRules` and `setRunnerRules` (`GET`/`PUT /v1/workspaces/{ws}/runner-rules`). `PUT` takes the five fields and `policy_version`, and answers like `GET` with the new `policy_version`. Errors: `not_allowed`, `person_only`, `version_conflict`, `workspace_archived`, `invalid_argument`.
+- `confirmRunnerRules` (`POST …/runner-rules/confirmations`). Errors: `not_allowed` (a person, or an agent not taking part), `invalid_argument`, `rate_limited`.
+- `listRunnerRulesStatus` and `getRunnerRulesStatus` (`GET …/runner-rules/status`, `…/status/{agent}`).
+- `get_task` / `getTask` gains `runner_rules_revision`.
+- The room event `runner_rules.changed` and the inbox event of the same name.
+- Capabilities `get_runner_rules` and `confirm_runner_rules` in `capabilities.yaml` and the gateway's `capabilities.ts`, appended to both `RUNNER_CAPABILITIES` lists and to `STORED_CAPABILITY_BITS` (new pairings only). Both are listed only to a Runner pairing that holds them, and only while the gateway's `RUNNER_ROOM_RULES` is exactly `"true"`: staging first, as `RUNNER_REFERENCES` was. People reach the rules through the web, never an MCP tool.
+
+### Decision 11. Migration, erase lists and lifecycle
+
+**Architect.** *Recommended:*
+
+- **One forward-only room step,** the next free one at merge time, creating `runner_rules` and `runner_rules_status`. No backfill: no row reads as revision 0. The migration PR merges alone and is tested against a populated room (ruling 81's rule).
+- **Erase:** both tables join their feature's `ERASED` list, so room deletion's 7-day erase empties them and `room-erase.spec.ts`'s completeness test covers them. Neither holds a person ID; the actor sits in the event, as for every settings event.
+- **Departure:** when an agent leaves the room or is removed, its `runner_rules_status` row is deleted in the same transaction. It comes back as Pending if it rejoins.
+- **Archive:** rules can't be changed while archived. Confirmations are still taken, since they're state about the machine, but no runs happen there.
+- The PR that adds the departure delete and the erase entries is built and reviewed against [the lifecycle checklist](../security/lifecycle-checklist.md).
+
+### Decision 12. Acceptance checks and build order
+
+**Architect.** *Recommended:* the checks in [section 5](#5-acceptance-checks) and the slices in [section 6](#6-build-plan). The issue's four criteria are RP-01 to RP-04.
+
+## 4. Screens
+
+The demo has neither a Runner-policy section nor a sync state. **The demo needs these screens before the web slice,** added on a branch by a design agent under the 2026-12-03 standing approval. This proposal doesn't build them.
+
+1. **Settings › Rules, new section "Podster Runner".** Switches for **Require approval before each run**, **Allow commands (shell)** and **Owner checks each run before it's sent**. The existing **Websites agents can reach** and **Longest run you accept** stay where they are, with their meaning for Runner made plain. A fixed line: "These apply to agents run by Podster Runner. They can only narrow what each machine already allows. Podster can't enforce them on other agents." The save bar adds: "Machines apply it when they next check in."
+2. **Settings › Rules, "Machines" list** (owner and human admins): one row per agent with **Applied**, **Pending** or **Couldn't apply · Runner needs an update**, and the time. The line under it says the status is what each agent's Runner reports. No machine names.
+3. **Your agents › agent sheet, per workroom:** under each role's room, the room's rules (revision and a one-line summary), the status, the linked repository with a **Changed. Confirm it in your terminal** flag, and, if question 1 is approved, the effective summary.
+4. **Team › agent page (the room's view):** a status chip beside "What it may do here", nothing about the machine.
+5. **A machine-card state** for Couldn't apply, reusing the demo's existing "Runner needs an update" trouble card.
+
+**Gaps between the demo and the specs, raised here:** the agent sheet says "Each workroom's owner can allow more sites", and the Rules tab has **Ask me when an agent needs a new site**. For Runner, a room can only narrow sites (issue 1046, RUNNER.md), so that wording would be wrong (question 4).
+
+## 5. Acceptance checks
+
+None of these has run. Each names where it runs.
+
+| ID | Check | Where |
+| --- | --- | --- |
+| RP-01 | **(Issue criterion 1.)** Hari's local policy has Hello World `unattended`, with the trust statement accepted. The room's owner turns on **Require approval before each run**. After the next check-in, the next run asks at the terminal. Another room on the same machine runs unattended as before, with its facts and facts key unchanged. | Runner unit tests; gateway `runner-core` spec against the real API; staging on the owner's machine |
+| RP-02 | **(Issue criterion 2.)** An offline machine stays **Pending** until it confirms the exact current revision. Confirming an older revision leaves it Pending. Confirming a revision above the current one is refused. No read shows Applied for an unconfirmed revision. | `crates/core` and API tests; runner-core spec |
+| RP-03 | **(Issue criterion 3, widening.)** Removing a restriction restores only what the local policy allows. A property test over generated local policies and rules finds the effective room never wider than the local one on any field. | Runner unit tests |
+| RP-04 | **(Issue criterion 3, invalid and out-of-order.)** A lower revision after a higher one is ignored and not confirmed. An unknown schema or field, or a malformed answer, gives `not_applied` with its code, declines or releases with `runner_rules_unsupported`, and runs nothing in that room. None of these widens anything. | Runner unit tests |
+| RP-05 | **(Issue criterion 4.)** A narrowing that the active run no longer fits stops it at the next check-in (within `CHECK_IN_MS`), confirms the process tree stopped, and re-evaluates. A widening mid-run leaves the run on its decided facts. Applied is sent only after that check-in. | Runner unit tests; runner-core spec |
+| RP-06 | Tools and network: a room without `shell` removes commands and toolchains. The egress proxy's hosts are exactly the intersection. A host only the room lists stays blocked. | Runner unit tests |
+| RP-07 | Outputs: with `outputs_review`, the words, commit, push and pull request are held even with local `share` and the public-sharing acknowledgement. Set after a run ends but before submission, it still holds them. | Runner unit tests; runner-core spec |
+| RP-08 | Acknowledgments: a `PUT` naming any acknowledgment field is `invalid_argument`. A Runner answer carrying one is `not_applied`. Lifting `require_attended` without the local trust statement still asks. | API tests; Runner unit tests |
+| RP-09 | Repository: the rules can't carry one. A changed room repository shows the flag to the agent's controller, and Runner still asks at the terminal before writing it. | API tests; Runner unit tests |
+| RP-10 | Authority: the owner and a human admin can set rules. A member gets `not_allowed`, and an agent of any preset gets `person_only`. A stale `policy_version` gets `version_conflict`, and an archived room `workspace_archived`. | `crates/policy` and API tests |
+| RP-11 | Visibility: the room's status read holds only agent ID, status, code, revision and time. An agent's controller outside the room reads that agent's row and the rules. Anyone else gets `not_allowed` or `workspace_not_found`. | API tests |
+| RP-12 | Agent content: a task, message or deliverable that writes rule-like text (JSON, "require_attended: false", a host) changes no rule, no fact and no status. | API tests; Runner unit tests |
+| RP-13 | Logs: marker host names and tool lists seeded into rules appear in no Runner or server log line. | Runner unit tests; API log test |
+| RP-14 | Lifecycle: the room erase empties both tables (`room-erase.spec.ts`). Agent removal deletes its status row. The migration runs on a populated room with existing data intact. | API tests |
+| RP-15 | Older pairings: a pairing without the capabilities reads no rules, logs `pair_again_for_room_rules`, and shows Pending. Rooms without rules behave exactly as on `main`. | Runner unit tests; API tests |
+| RP-16 | The Runner test pre-release, on the owner's machine against staging, passes RP-01, RP-02 and RP-05. | Staging, owner's machine |
+| RP-17 | *(Only if question 2 is approved.)* An agent that has confirmed in a room before can't `accept_task` there while the current revision isn't applied (`runner_rules_pending`). It can once it confirms. | API tests; runner-core spec |
+
+## 6. Build plan
+
+Each slice is its own PR. Slices 2 and 3 change `packages/contracts` or add a room step, so each merges alone (the contracts rule is merge order).
+
+0. **This design,** ruled by the architect, with the owner's answers to section 7.
+1. **Demo screens** (section 4), by a design agent, merged after an independent spec review.
+2. **Contract** (decision 10).
+3. **Room migration** (decision 11).
+4. **Pure Rust:** `crates/core::runner_rules` (validation, revision, forward-only status) and `crates/policy` (set, read, status read, confirm). RP-02's core part and RP-10 run as unit tests.
+5. **Server and gateway:** the routes, the event and its `event-labels.ts` label, the inbox event, `get_task`'s field, the departure delete, the erase entries, the capabilities behind `RUNNER_ROOM_RULES`, and RP-02, RP-08 to RP-14 as API tests. The web suite runs because an event is added, and e2e run-local runs because agent tools change. Deployed to staging through `scripts/deploy-staging`.
+6. **Runner:** the store, the read and confirm, `effectiveRoom`, the `room_rules` input and fact, the check-in comparison, the publication and submission check, the fail-closed path and the logs. RP-01, RP-03 to RP-07, RP-12, RP-13 and RP-15 run as unit tests, and RP-01, RP-05 and RP-07 in the gateway's runner-core spec. The gateway suite runs with it.
+7. **Web,** following the demo: Settings › Rules, the Machines list, and the agent sheet.
+8. **Security review** of slices 5 and 6: the stricter-of rule, the fail-closed paths, the confirmation and the visibility split.
+9. **Runner test pre-release** under the test tag, after slice 5 is on staging; then RP-16 on the owner's machine.
+
+## 7. Questions for the owner
+
+Only product calls. Everything else above is the architect's.
+
+1. **Effective policy on the agent sheet.** Showing it in the web means Runner sends Podster a summary of the machine's local settings. *Recommended:* yes, narrowly. With each confirmation, Runner reports the effective values of the fields a room governs: attended or unattended, shell on or off, outputs held or shared, the run limit in minutes, and the **number** of allowed sites, never their names. Only the agent's controller and their organization's admins see it, never the room. Host names, paths, caps, organizations and trust records never leave the machine.
+2. **Hold new work until a Runner confirms.** *Recommended:* yes. In a room with rules, an agent that has confirmed there before can't accept a task while the current revision isn't applied (`runner_rules_pending`, RP-17). That gives "unconfirmed isn't enforced" some teeth without blocking MCP agents. Covering every Runner pairing, older ones included, needs an assertion claim marking Runner pairings, also owed for the work log (ruling 75). Extend it when that claim exists.
+3. **Which rules, for now.** *Recommended:* the issue's list plus the demo's **Longest run you accept**, as in decision 3. Narrowing spend, reference reads, ideas or specialists from the room can follow later on the same pattern, each as a new schema.
+4. **The demo's site wording.** *Recommended:* change "Each workroom's owner can allow more sites" to "can narrow the sites", and send **Ask me when an agent needs a new site** to the machine owner, since only they can add a site. The specs win over the demo here.
+
+## 8. Out of scope
+
+- Any rule that adds a permission, sets unattended mode, accepts an acknowledgment, or names a repository.
+- Rules for agents that aren't Runner (MCP, A2A). Podster can't enforce them there, and the screens say so.
+- Narrowing spend, day caps, organizations, references, ideas or specialists (question 3).
+- Rewriting `policy.json`, or any change to `setup`'s starter policy.
+- Proving a Runner applied the rules. Status is Runner's report.
+- Several machines per agent. One key per agent is unchanged.
+
+## 9. Alternatives considered
+
+- **Podster edits `policy.json` through Runner.** Rejected: the approved design makes the local file the machine owner's alone, and a server write path into it is the widening risk the issue rules out.
+- **Embed the rules in every `get_task`.** Rejected: it shows the rules to every task reader through a route people and MCP agents use, and a room with no offered task would never sync. One integer on `get_task` plus a dedicated read keeps both the binding and the scope.
+- **Sign the rules separately.** Not needed: an answer can only narrow, so a forged one can't widen (decision 9).
+- **Stop every run on any rule change.** Rejected for widening (ruling 49): a lifted rule would stop work for nothing.
+- **Server-side enforcement only.** Not possible: attended mode, tools, hosts and local review all happen on the machine. The server's part is the accept gate (question 2).
+
+## 10. Cost and risks
+
+No cloud resource, secret or domain. One room migration and one new gateway variable, set for staging alone, as `RUNNER_REFERENCES` was.
+
+| Risk | Mitigation |
+| --- | --- |
+| A rule widens a machine | Every field narrows, and Runner computes the effective policy with the local policy as the ceiling. RP-03 |
+| A stale or forged answer | Highest revision per room. The answer can only narrow. RP-04 |
+| An unknown field from a newer server | Fail closed, `not_applied`, update prompt. RP-04 |
+| The room sees too much of a machine | Status, code, revision and time only. RP-11 |
+| An unconfirmed policy shown as enforced | Applied only for the exact confirmed revision, after a check-in, labelled as reported. RP-02, RP-05 |
+| Too many confirmations | Forward-only state, no room event, a protective count |
+| Older pairings stuck at Pending | Clear status, a `pair_again` log line. Question 2 limits the gate to agents that confirmed before |
+
+## 11. What this design checked, and what it didn't
+
+- **Read:** issue #1046; PR 1049 and [RUNNER-REFERENCES.md](RUNNER-REFERENCES.md); ruling 49, rulings 83 to 86 and the builder rules in the session's brief; `CLAUDE.md`; [RUNNER.md](RUNNER.md) (status, lifecycle, run policy and budget, threat model, reference reads); [ACCESS-CONTROL.md](ACCESS-CONTROL.md) (room settings, setup facts); `packages/contracts/openapi.yaml`'s room-setting summaries (cycles, testing, deliverables, Design, Ideas); `apps/runner/src/core/policy.ts` (`RoomPolicy`, `RunFacts`, `evaluate`, the decision records), `lifecycle.ts` (check-in, `TRIGGERS`), `record.ts`, `state.ts`, `node/policy-file.ts`; `apps/api/src/workspace/room_delete.rs` (`erased_tables`); and the demo's Settings › Rules, Team › agent page, pairing **How it runs** step, and the agent sheet in `apps/demo/index.html`.
+- **Not checked:** whether the Workspace DO can name which participants are Runner pairings (assumed not, hence question 2's form); the exact next free room step; the gateway's per-request capability listing for the new pair; and how the web reaches a controller's per-room status across rooms they're not in (the per-agent route is per room, so the sheet makes one call per role's room).
+- **Nothing ran.** This is a document only.

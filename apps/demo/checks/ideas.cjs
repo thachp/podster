@@ -13,7 +13,8 @@ module.exports = ({ src, indexHtml, views, section }) => {
   const sheet = () => { const i = html.indexOf('<aside class="drawer perm-sheet idea-sheet'); return i < 0 ? '' : html.slice(i, html.indexOf('</aside>', i)); };
   const form = () => { const i = html.indexOf('data-form="idea"'); return i < 0 ? '' : html.slice(i, html.indexOf('</form>', i)); };
   const MONEY = /\$\s?\d|\brewards?\b|\bpay(s|ment|ments|out|outs|ee|er)?\b|\bpaid\b|\bpoints?\b|\bmoney\b|\bbudgets?\b|\bfund(s|ed|ing)?\b|\bstripe\b|\busd\b|\bdollars?\b|\bprizes?\b|\bbount(y|ies)\b|\bcheckout\b|\bcash\b|\bearn/i;
-  const noMoney = (what, h) => { const m = h.replace(/<[^>]+>/g, ' ').match(MONEY); if (m) throw new Error('ideas ' + what + ': money wording "' + m[0] + '"'); };
+  // Idea rewards (phase 2) is its own feature: its parts sit between <!--irw--> marks and checks/idea-rewards.cjs checks them.
+  const noMoney = (what, h) => { const m = h.replace(/<!--irw-->[\s\S]*?<!--\/irw-->/g, ' ').replace(/<[^>]+>/g, ' ').match(MONEY); if (m) throw new Error('ideas ' + what + ': money wording "' + m[0] + '"'); };
   const page = (as) => { click({ act: 'idea-as', v: as }); location.hash = '#ideas'; __t.fromHash(); noMoney('page as ' + as, content()); return content(); };
   const open = (k) => { click({ act: 'idea-open', k }); noMoney('sheet ' + k, sheet()); return sheet(); };
   const ideaSrc = indexHtml;

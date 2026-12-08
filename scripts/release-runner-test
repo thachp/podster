@@ -356,15 +356,15 @@ gh api -X POST "repos/{owner}/{repo}/actions/runs/$run/pending_deployments" \
   || unknown "the approval of $ENVIRONMENT ($env_id) for run $run failed or its answer was lost, so it may be approved. Check run $run: gh run view $run"
 echo "approved $ENVIRONMENT ($env_id) for run $run"
 
-# build, then publish with its registry wait of up to 15 minutes: an hour is ample.
+# build, then publish with its registry wait of up to 40 minutes: an hour and a half is ample.
 outcome=
-for try in $(seq 1 120); do
+for try in $(seq 1 180); do
   state=$(gh run view "$run" --json status,conclusion,headSha --jq '[.status, (.conclusion // "none"), .headSha] | @tsv') || state=
   IFS=$tab read -r run_status run_conclusion run_head <<< "$state" || true
   if [ "${run_status:-}" = completed ]; then outcome=$run_conclusion; break; fi
   sleep 30
 done
-[ -n "$outcome" ] || unknown "run $run didn't finish within an hour. Check it with: gh run view $run"
+[ -n "$outcome" ] || unknown "run $run didn't finish within an hour and a half. Check it with: gh run view $run"
 [ "$run_head" = "$main" ] || unknown "run $run reads as at $run_head, not $main. Check it: gh run view $run"
 # A failed run may still have published: npm publish can pass and the registry check after it fail or time out. Only a
 # publish step that read as failed, cancelled or skipped means nothing reached npm; otherwise npm is checked.

@@ -66,12 +66,16 @@ import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, pe
  * answers them only for the task's accepted assignee while the task is accepted, and only what the task links to. They
  * reach a pairing's defaults only while RUNNER_REFERENCES is on, and are listed and run only for a Runner pairing that
  * holds them ({@link referencesHeldBy}, {@link executableFor}). Pairings made before then don't hold them.
+ * `attach_work_log` (issue 980, W5) lets Runner attach the work log a run's result carried to the submission it just made:
+ * the API takes it only from the submission's own agent with a person linked on its credential, only while that submission
+ * is the latest and unreviewed, and holds it as a draft that only that person may share. Pairings made before then don't
+ * hold it.
  */
 export const RUNNER_CAPABILITIES = [
   "get_identity", "list_workspaces", "get_workspace", "get_workroom_brief", "list_activity", "read_inbox", "ack_inbox", "list_tasks", "get_task",
   "accept_task", "decline_task", "release_task", "send_message", "list_messages", "submit_task", "create_upload", "get_asset_link", "list_assets",
   "get_repo_access", "set_a2a_endpoint", "verify_a2a_endpoint", "list_role_openings", "claim_role", "decline_role", "set_specialists",
-  "submit_idea",
+  "submit_idea", "attach_work_log",
   "list_task_references", "read_task_reference",
 ] as const;
 

@@ -109,8 +109,9 @@ const rename = (r: Room, from: string, to: unknown, expected_version: number, wh
   switchedOn(() => api(who, "POST", `${base(r)}/${from}/rename`, { binding: to, expected_version, ...extra }));
 const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
 const everything = (r: Room) => inRoom(r.room, (sql) => JSON.stringify(["app_service", "app_service_state", "app_service_change", "app_service_resource", "audit_event", "event", "outbox"].map((t) => sql.exec(`SELECT * FROM ${t}`).toArray())));
-const LIMITS = { databases_per_app: 3, store_counted: true, changes_per_day: 20 };
-const NONE = { state: "none", failure: null };
+const LIMITS = { databases_per_app: 3, store_counted: true, changes_per_day: 20, database_bytes: 500_000_000 };
+/** A person's view of a database never made: no size either. */
+const NONE = { state: "none", failure: null, storage: null };
 
 afterEach(async () => {
   for (const id of made.splice(0)) await alarmQuiet(stub(id));
@@ -211,9 +212,9 @@ describe("who may read them", () => {
       expect(answer.body, who.id).toEqual({
         version: 1,
         services: [{ binding: "ORDERS", kind: "d1", state: "connected", preview: none, production: none }],
-        limits: { databases_per_app: 3, store_counted: true, changes_per_day: 20 },
+        limits: LIMITS,
       });
-      expect(answer.text, who.id).not.toMatch(/svc_|"per_|added_|updated_|deletions/);
+      expect(answer.text, who.id).not.toMatch(/svc_|"per_|added_|updated_|deletions|storage|"bytes"|read_at/);
     }
     // People keep the whole set.
     const whole = await read(r, r.member);
@@ -312,7 +313,7 @@ describe("renaming a service", () => {
     const renamed = await rename(r, "ORDERS", "SALES", 1, r.admin);
     expect(renamed.status, renamed.text).toBe(200);
     expect(renamed.body.version).toBe(2);
-    expect(renamed.body.services).toEqual([expect.objectContaining({ id, binding: "SALES", state: "connected", production: { state: "made", failure: null } })]);
+    expect(renamed.body.services).toEqual([expect.objectContaining({ id, binding: "SALES", state: "connected", production: { state: "made", failure: null, storage: null } })]);
     // To the name it has: written as nothing.
     expect((await rename(r, "SALES", "SALES", 2)).body.version).toBe(2);
     await act(r, "SALES", "disconnect", 2);

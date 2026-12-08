@@ -455,26 +455,35 @@ pub(super) fn handle_delete(
 
 /// Where the room's owed databases stand, for the read: each by its service's ID and environment, `deleting` or
 /// `deleted`, with its cause and times. Never a database's name or ID.
+///
+/// **The notice** (the design's section 8, checklist item 7): the owner's words of 2026-11-17 for deleted app data,
+/// `podster_core::app_store::DATA_DELETED_NOTICE`, exactly, once nothing can reach the database: D1 said it gone, or
+/// nothing the room serves or keeps is bound to it ([`reachable`]). Spike S (PR 1065, 2026-12-07) re-read D1's undelete
+/// window as 7 days, citing Cloudflare's API reference and its changelog of 2026-10-23, so the words are true for a
+/// deleted service database. `null` while anything may still reach it.
 pub(super) fn deletions_view(sql: &SqlStorage) -> R<Value> {
-    Ok(Value::Array(
-        rows(
-            sql,
-            "SELECT service_id, environment, cause, owed_at, gone_at FROM app_service_deletion ORDER BY owed_at, service_id, environment",
-            vec![],
-        )?
-        .iter()
-        .map(|row| {
-            json!({
-                "service_id": row["service_id"],
-                "environment": row["environment"],
-                "state": if row["gone_at"].is_null() { "deleting" } else { "deleted" },
-                "cause": row["cause"],
-                "owed_at": row["owed_at"],
-                "deleted_at": row["gone_at"],
-            })
-        })
-        .collect(),
-    ))
+    rows(
+        sql,
+        "SELECT service_id, environment, resource_id, cause, owed_at, gone_at FROM app_service_deletion ORDER BY owed_at, service_id, environment",
+        vec![],
+    )?
+    .iter()
+    .map(|row| {
+        let gone = !row["gone_at"].is_null();
+        let ids: Vec<String> = text(&row["resource_id"]).into_iter().collect();
+        let unreachable = gone || !reachable(sql, None, &ids)?;
+        Ok(json!({
+            "service_id": row["service_id"],
+            "environment": row["environment"],
+            "state": if gone { "deleted" } else { "deleting" },
+            "cause": row["cause"],
+            "owed_at": row["owed_at"],
+            "deleted_at": row["gone_at"],
+            "notice": unreachable.then_some(podster_core::app_store::DATA_DELETED_NOTICE),
+        }))
+    })
+    .collect::<R<Vec<Value>>>()
+    .map(Value::Array)
 }
 
 // --- The job --------------------------------------------------------------------------------------------------------

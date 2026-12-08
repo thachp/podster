@@ -120,6 +120,14 @@ fn resource_view(sql: &SqlStorage, service_id: &str, environment: Environment) -
     })
 }
 
+/// A person's view of one environment's database: where it stands, and its size as D1 last said it (issue 892's storage
+/// cap), `null` until read. An agent's read never has the size (the design's section 3 matrix: names, kinds, states).
+fn with_storage(sql: &SqlStorage, service_id: &str, environment: Environment) -> R<Value> {
+    let mut view = resource_view(sql, service_id, environment)?;
+    view["storage"] = super::service_size::storage_view(sql, service_id, environment)?;
+    Ok(view)
+}
+
 fn view(sql: &SqlStorage) -> R<Value> {
     let services = stored(sql)?
         .iter()
@@ -132,8 +140,8 @@ fn view(sql: &SqlStorage) -> R<Value> {
                 "added_by": row.added_by,
                 "added_at": row.added_at,
                 "updated_at": row.updated_at,
-                "preview": resource_view(sql, &row.id, Environment::Preview)?,
-                "production": resource_view(sql, &row.id, Environment::Production)?,
+                "preview": with_storage(sql, &row.id, Environment::Preview)?,
+                "production": with_storage(sql, &row.id, Environment::Production)?,
             }))
         })
         .collect::<R<Vec<Value>>>()?;
@@ -145,6 +153,7 @@ fn view(sql: &SqlStorage) -> R<Value> {
             "databases_per_app": podster_core::app_services::MAX_DATABASES_PER_APP,
             "store_counted": true,
             "changes_per_day": podster_core::app_services::MAX_CHANGES_PER_DAY,
+            "database_bytes": podster_core::app_services::MAX_DATABASE_BYTES,
         },
     }))
 }
@@ -187,6 +196,7 @@ fn names_view(sql: &SqlStorage) -> R<Value> {
             "databases_per_app": podster_core::app_services::MAX_DATABASES_PER_APP,
             "store_counted": true,
             "changes_per_day": podster_core::app_services::MAX_CHANGES_PER_DAY,
+            "database_bytes": podster_core::app_services::MAX_DATABASE_BYTES,
         },
     }))
 }

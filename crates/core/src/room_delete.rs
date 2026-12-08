@@ -15,6 +15,11 @@ pub const DELETED_ROOM_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// days back. Anything a person is shown about a deleted room carries them.
 pub const ROOM_DELETED_NOTICE: &str = "Your workroom is deleted now, and nothing can read it. Podster's operators can restore it for 7 days. After that its contents are erased, though Cloudflare keeps a backup of the room's records for up to 30 more days; its files are gone for good.";
 
+/// What an operator's restore says of a room that had an app (decision 276; `docs/spec/MANAGED-SERVICES.md` section 8,
+/// decision 279, question 5): its app's data was owed its deletion when the room was deleted, so the restore brings the
+/// room back without it. The restore's answer carries it whenever the room ever had an app's label.
+pub const ROOM_RESTORED_WITHOUT_APP_DATA: &str = "This workroom is restored without its app’s data. The app’s store and databases were deleted with the room and don’t come back; the app is published again only by a new release.";
+
 /// What the room looks like to a delete, read from its current state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoomDeleteFacts<'a> {

@@ -159,6 +159,7 @@ mod room_tags;
 mod roster_names;
 mod script_bindings;
 mod service_delete;
+mod service_size;
 mod ship;
 mod specialists;
 mod store_delete;
@@ -4681,6 +4682,17 @@ impl Workspace {
                 due = Some(due.map_or(next, |d| d.min(next)));
             }
         }
+        // A managed database's size due a read, or a storage-cap key to write or remove (issue 892). Nothing while
+        // `APP_SERVICES` is off. The switch is read only while the room has a made database or a key row.
+        if migrated && service_size::has_work(&sql)? {
+            let switched = crate::app_services::switched_on(&self.env).await;
+            if let Some(next) =
+                service_size::next_due(&sql, switched, release_recheck::release_now(&sql))?
+            {
+                let next = next.max(now + 10);
+                due = Some(due.map_or(next, |d| d.min(next)));
+            }
+        }
         // The oldest webhook delivery ID, when it's time to forget it.
         if let Some(next) = migrated
             .then(|| repositories::next_delivery_expiry(&sql, now))
@@ -7885,6 +7897,11 @@ impl DurableObject for Workspace {
         // A managed service's database owed a deletion (issue 892, slice 3), after the store's.
         if let Err(error) = self.service_delete_upkeep().await {
             console_error!("service delete upkeep failed: {:?}", error.code());
+        }
+        // A managed database's size read again, and its label's storage-cap key written or removed (issue 892), after
+        // the deletion job, so a database just owed is no longer counted.
+        if let Err(error) = self.service_size_upkeep().await {
+            console_error!("service size upkeep failed: {:?}", error.code());
         }
         // The custom hostname's proof job (M6 step 8): one bounded step, after the applier.
         if let Err(error) = self.hostname_upkeep().await {

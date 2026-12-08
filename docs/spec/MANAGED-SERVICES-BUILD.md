@@ -1,6 +1,6 @@
 # Managed services: build plan
 
-Status: **Proposed** build plan for [issue #892](https://github.com/thachp/podster/issues/892), written 2026-12-04 under [decision 279](PRODUCT.md#decisions-needed). The design it builds is [MANAGED-SERVICES.md](MANAGED-SERVICES.md), which the owner accepted on 2026-12-03 ("#892 as recommended"): **D1 only, staging only behind `APP_SERVICES`, a spend ceiling of 25 USD a month first, no KV, R2 or queues.** Where this plan and the design differ, the design wins and the difference is a question below. Slice 1 is built in the PR that added this file (PR 981), slice 2 in PR 991 ([section 11](#11-slice-2-as-built)), slice 3 in PR 994 ([section 12](#12-slice-3-as-built)), and slice 4's web screen, agent read and approval fix in the PR that adds [section 13](#13-slice-4-as-built). Nothing else is built, nothing has changed on any Cloudflare account, and `APP_SERVICES` is set in no environment.
+Status: **Proposed** build plan for [issue #892](https://github.com/thachp/podster/issues/892), written 2026-12-04 under [decision 279](PRODUCT.md#decisions-needed). The design it builds is [MANAGED-SERVICES.md](MANAGED-SERVICES.md), which the owner accepted on 2026-12-03 ("#892 as recommended"): **D1 only, staging only behind `APP_SERVICES`, a spend ceiling of 25 USD a month first, no KV, R2 or queues.** Where this plan and the design differ, the design wins and the difference is a question below. Slice 1 is built in the PR that added this file (PR 981), slice 2 in PR 991 ([section 11](#11-slice-2-as-built)), slice 3 in PR 994 ([section 12](#12-slice-3-as-built)), slice 4's web screen, agent read and approval fix in the PR that adds [section 13](#13-slice-4-as-built), and the storage cap and the deletion and restore words in the PR that adds [section 14](#14-the-storage-cap-and-the-lifecycle-words-as-built). Nothing else is built, nothing has changed on any Cloudflare account, and `APP_SERVICES` is set in no environment.
 
 ## 1. What decision 279 settles, and what this plan adds
 
@@ -73,7 +73,7 @@ Slice 1 builds the make step and its tests against D1's stand-in. Production cod
 | 20 changes a rolling day | Same (`service_rate_limited`) | 1 |
 | 200 databases across the deployment | The ledger, before any create (`service_quota_exceeded`) | 1 |
 | **25 USD a month committed** | The ledger, before any create, at 48 cents a database (`service_quota_exceeded`) | 1 |
-| 500 MB a database | The content Worker refuses writes (`app_storage_full`) from the reconcile's metadata read | 4 |
+| 500 MB a database | The room reads each database's size from D1's metadata hourly and writes its label's key; the content Worker refuses writes (`app_storage_full`) while it is there ([section 14](#14-the-storage-cap-and-the-lifecycle-words-as-built)) | 4b, built |
 | 300 writes and 20,000 code-running reads per app per 10 minutes | The content Worker, unchanged (F-1, live since 2026-12-03) | Done |
 
 ## 6. Disconnect versus delete
@@ -195,3 +195,30 @@ Built 2026-12-05 for issue 892, behind `APP_SERVICES` (still set nowhere). **No 
 5. **The diagram draws connected databases dashed,** as what the next release binds, since `getRoomApp` doesn't say which databases the live release has; the caption says so.
 
 **What slice 4 verified, and what it didn't.** Verified locally: `cargo fmt`, `cargo clippy` and `cargo test` for the workspace; the contracts suite; the API's full suite with the new rollback dialog spec; the gateway's typecheck and full suite with the listing spec; the web's typecheck and full suite with the new section, approval and Ship page tests; e2e's `m6-staging-selftest` and `run-local` (AC-03); the test-timing and fake-ID checks. Not verified: anything on a Cloudflare account, the screen in a real browser or at phone width (CI's browser and a11y jobs run it), and every acceptance test, none of which counts until it runs on staging with `APP_SERVICES` on.
+
+## 14. The storage cap and the lifecycle words, as built
+
+Built 2026-12-08 for issue 892, behind `APP_SERVICES` (still set nowhere), against D1's and the serve entries' stand-ins only. **Room step 117** (`0117_app_storage_cap.sql`: `app_service_size`, `app_storage_flag`). It follows spike S (PR 1065) and the architect's ruling 88.
+
+**What it does.**
+
+- **Sizes, read server-side** (`workspace/service_size.rs`, `podster_core::app_storage`): from the room's alarm, after the deletion job, each made service database the room records is read hourly by its ID, `GET …/d1/database/<id>`, with `CONTENT_STORE_TOKEN` (D1 Edit alone, ruling 88). Only `file_size` is taken; no query is ever sent and no row read. A read that decides nothing keeps the last size and is tried again sooner (5 s doubling to 5 minutes); D1's own not-found forgets it.
+- **Which labels are full:** the current production label while any production database's last size is at 500,000,000 bytes, and the current preview slot's label while any preview database's is. Disconnected databases count (they may still be bound by the live release). Every other label the room wrote a key for wants it gone: a database deleted or shrunk, a label retired, a preview deleted, the room deleted.
+- **The key** `_full:<label>`, holding `full`, in the serve entries' namespace, with the routing token, written and deleted until the provider confirms either. `app_storage_flag` is kept through the room's erasure until the key is gone. The serve reconcile leaves these keys alone.
+- **The content Worker** (`apps/content`): before a write to a host with code is counted, it reads its label's key (cached 30 s, as entries are). Present with `full`: `507 app_storage_full`; unreadable or holding anything else: `503 app_storage_unknown` (fails closed). Never counted, never sent to the app. Reads go on; nothing is deleted. **Deploys only through `scripts/deploy-content`, by the owner.**
+- **Reads:** people see each database's `storage` (`bytes`, `read_at`, `full`) and `limits.database_bytes`; an agent's read is unchanged (names, kinds, states).
+- **The words** (lifecycle checklist item 7): spike S re-read D1's undelete window as 7 days, so each owed service database in `deletions` carries the owner's 2026-11-17 `DATA_DELETED_NOTICE` once nothing can reach it. An operator's `restoreWorkspace` answer gains `notice`, saying a room that had an app comes back without its app's data (`ROOM_RESTORED_WITHOUT_APP_DATA`); null for a room that never had one.
+
+**Decisions taken, each the safer reading** (the architect's to accept):
+
+1. **`STORE` isn't size-capped here.** Decision 279's 500 MB is applied to service databases; capping a live store changes existing apps and is a question for the owner.
+2. **A cap is per environment, by label,** not per database: one full database refuses all of that label's writes, since the content Worker can't tell which database a write touches.
+3. **Never read counts as not full;** a read that fails keeps the last size, so a full app stays full through an outage of D1's API.
+4. **Off means no provider call:** with `APP_SERVICES` off a key already written stays, refusing writes, until the switch is on again.
+5. **An unexpected value in the key refuses** (`app_storage_unknown`) rather than serving.
+6. **No new event:** reaching the cap is shown on the read and logged by code; a notice to the owner can follow with the web.
+
+**Owed.** The web's Ship · Infrastructure doesn't yet show storage or the notices (a demo screen first). The content Worker deploy is the owner's. `CONTENT_STORE_TOKEN` on staging must be the spike's D1-Edit-only scope (ruling 88), already a secret; no new secret.
+
+**What it verified, and what it didn't.** Verified locally: `cargo fmt`, `cargo clippy` and the core tests; the contracts suite; the API specs `app-store` (with the new size cases), `app-services`, `workroom-delete` and `room-erase`; the content Worker's typecheck and tests. Not verified: anything on a Cloudflare account, the full suites (CI runs them), and SVC-09 and SVC-10, which count only on staging.
+

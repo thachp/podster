@@ -559,12 +559,27 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect((await restore("ws_does_not_exist_anywhere", OPERATOR)).code).toBe("workspace_not_found");
   });
 
+  it("says a room that had an app comes back without its app's data (issue 892, the design's section 8; SVC-10's notice)", async () => {
+    const id = await room();
+    await inRoom(id, (sql) => void sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", `rs${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`));
+    expect((await del(id, OWNER)).status).toBe(200);
+    await drain(id);
+    const restored = await restore(id, OPERATOR);
+    expect(restored.status, restored.text).toBe(200);
+    expect(restored.body).toEqual({
+      status: "archived",
+      visibility: "private",
+      notice: "This workroom is restored without its app’s data. The app’s store and databases were deleted with the room and don’t come back; the app is published again only by a new release.",
+    });
+  });
+
   it("brings the room back archived and private, with its content and its owner's place, and nothing the delete ended", async () => {
     const id = await deleted();
     const key = `res-${crypto.randomUUID()}`;
     const first = await restore(id, OPERATOR, key);
     expect(first.status, first.text).toBe(200);
-    expect(first.body).toEqual({ status: "archived", visibility: "private" });
+    // A room that never had an app: nothing to say of its data.
+    expect(first.body).toEqual({ status: "archived", visibility: "private", notice: null });
     expect(await restore(id, OPERATOR, key)).toEqual(first);
     expect(await all(id, "SELECT name, goal, context, status, visibility FROM workspace")).toEqual([{ name: NAME, goal: "Kept goal", context: "Kept context", status: "archived", visibility: "private" }]);
     expect(await all(id, "SELECT * FROM room_deletion")).toEqual([]);

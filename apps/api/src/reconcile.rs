@@ -539,6 +539,9 @@ impl Counts {
 /// Whose a key is, without asking anyone.
 enum Key<'a> {
     Stop,
+    /// A label's storage-cap key (issue 892, `podster_core::app_storage`): the room that wrote it removes it, so the
+    /// reconcile leaves it alone.
+    StorageFull,
     /// `<label>.<content domain>`: an app's default host, with its label.
     Default(&'a str),
     /// A name off the content domain, written as Podster writes names.
@@ -550,6 +553,9 @@ enum Key<'a> {
 fn key_of<'a>(provider: &Provider, key: &'a str) -> Key<'a> {
     if key == crate::content_provider::STOP_KEY {
         return Key::Stop;
+    }
+    if podster_core::app_storage::storage_full_label(key).is_some() {
+        return Key::StorageFull;
     }
     if podster_core::hostnames::normalize(key).ok().as_deref() != Some(key) {
         return Key::Foreign;
@@ -733,6 +739,8 @@ async fn one_key(
     match key_of(provider, key) {
         // The caller remembers it.
         Key::Stop => Ok(()),
+        // Written and removed by its room's size job, which holds what it wants; refusing writes only, it serves nothing.
+        Key::StorageFull => Ok(()),
         Key::Foreign => Ok(counts.finding(sql, "entry_foreign_name", key, now_ms())?),
         Key::Default(label) => {
             let room = crate::releases::room_for_label(env, label).await?;

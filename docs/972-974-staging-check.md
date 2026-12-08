@@ -84,6 +84,8 @@ These ran in W, which has no linked repository.
 
 ### What wasn't run, and why
 
+The repository-linked parts were run on 2026-12-08: see [974-repo-linked-staging-check.md](974-repo-linked-staging-check.md).
+
 - **The linked-repository parts of 974.** A switch only succeeds on a task linked to a repository (PR 1006: otherwise `task_not_linked`). That needs a managed repository or a working copy, which is a GitHub write in `podsterdev`, and this run makes none. So these weren't run: a successful switch, its History entry and actor, the saved mode read back in the web and MCP, the assignee's notes-only submission without a commit or PR, the reviewer's approval and request for changes on it, and that a notes-only approval attempts no merge and makes no release candidate even with "Merge when approved" on.
 - **`payment_locked`.** It needs a linked task with a funded paid-task payment past `budgeted`.
 - **The connected-client part of 974** ("Remaining gap: connected MCP tool discovery"). The gateway listed `switch_task_to_no_code` to this run's MCP clients, which says the deployed gateway advertises it to a freshly connected agent. Whether the owner's installed ChatGPT connector shows it wasn't checked, and the issue's acceptance for that path (discover, switch, read back No code, the assigned agent submits an ADR link without a PR) needs a linked task, so it wasn't run.

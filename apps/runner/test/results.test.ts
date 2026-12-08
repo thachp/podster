@@ -1,7 +1,7 @@
 // M7 step 11, results: what Runner makes of a run's structured result before anything of it is shown or submitted.
 // Pure: hidden characters made visible, secrets redacted, and the note built from Runner's fixed words around the agent's.
 import { describe, expect, it } from "vitest";
-import { cleanIdea, cleanResult, ideaFitsReview, MAX_IDEA_REVIEW_LINES, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, redactSecrets } from "../src/core/results.js";
+import { cleanIdea, cleanResult, cleanWorkLog, ideaFitsReview, MAX_IDEA_REVIEW_LINES, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, redactSecrets } from "../src/core/results.js";
 import { pullRequestUrl } from "../src/core/repository.js";
 import { checkRuns, emptyRuns, newEntry, owedReport, owedSubmission } from "../src/core/runs.js";
 import { publicationScreen, reviewScreen, SHOWN_CHARS, TerminalPrompter, visible } from "../src/node/prompter.js";
@@ -326,6 +326,32 @@ describe("the owner's review of a held result, at the terminal", () => {
     expect(reviewScreen(view).screen).not.toContain("Ideas inbox");
   });
 
+  it("issue 980: shows the work log it would attach with the words, list by list, and asks about it too", async () => {
+    const asked: string[] = [];
+    const yes = terminal(["y"]);
+    const t = { ...yes.t, question: async (q: string) => (asked.push(q), "y") };
+    const log = { instructions: [], choices: [markHidden("Pinned\u202e it")], checked: ["Ran the unit tests"], unverified: [] };
+    expect(await new TerminalPrompter(t).review({ ...view, work_log: log })).toBe("approve");
+    const screen = yes.screens.join("");
+    expect(screen).toContain("holds the agent's words and its work log");
+    expect(screen).toContain("The agent's work log, attached after the result only if you share the words, exactly as it would be sent.");
+    expect(screen).toContain("choices and pivots:");
+    expect(screen).toContain("Pinned⟨U+202E⟩ it");
+    expect(screen).toContain("what it checked:");
+    // An empty list isn't shown.
+    expect(screen).not.toContain("instructions that shaped the result:");
+    expect(/[\u202a-\u202e]/.test(screen)).toBe(false);
+    expect(asked).toEqual(["Share the agent's words and attach its work log as your draft? [y/N] "]);
+    // With an idea too, one question names both; words too long to show take the log with them.
+    const both: string[] = [];
+    await new TerminalPrompter({ ...yes.t, question: async (q: string) => (both.push(q), "n") }).review({ ...view, work_log: log, idea: { title: "Lint", description: "Add it." } });
+    expect(both).toEqual(["Share the agent's words and send its idea to the room's Ideas inbox and attach its work log as your draft? [y/N] "]);
+    const cut = reviewScreen({ ...view, summary: "x".repeat(SHOWN_CHARS + 1), work_log: log });
+    expect(cut.cut).toBe(true);
+    expect(cut.screen).not.toContain("Ran the unit tests");
+    expect(reviewScreen(view).screen).not.toContain("work log");
+  });
+
   it("review of PR 1030: an idea is its own block and never cuts the words; words too long to show take the idea with them", async () => {
     const long = { ...view, summary: "Short.", idea: { title: "Long", description: Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n") } };
     const { screen, cut } = reviewScreen(long);
@@ -406,6 +432,22 @@ describe("the record's blocked report", () => {
     expect(await new TerminalPrompter(t).review(blocked)).toBe("approve");
     expect(screens.join("")).toContain("the agent reporting it is blocked");
     expect(reviewScreen(blocked).screen).toContain("Needs shell to run tests");
+  });
+});
+
+describe("a work log's words (issue 980, W5)", () => {
+  const empty = { instructions: [], choices: [], checked: [], unverified: [] };
+  it("cleans each item as the result's words: plain secrets redacted, hidden characters marked, never cut", () => {
+    expect(cleanWorkLog({ ...empty, checked: ["Used sk-ant-api03-ABCDEFGHIJKLMNOP once"], choices: ["A\u202eB"] })).toEqual({ ok: true, log: { ...empty, checked: ["Used [redacted] once"], choices: ["A⟨U+202E⟩B"] }, redactions: 1 });
+  });
+
+  it("withholds the whole log when any item's secret hides among hidden characters or look-alike letters", () => {
+    expect(cleanWorkLog({ ...empty, checked: ["fine"], unverified: ["sk-ant-\u200bapi03-ABCDEFGHIJKLMNOP"] })).toEqual({ ok: false, reason: "work_log_secret_hidden" });
+  });
+
+  it("refuses rather than cuts a log an item of which its marks push past Podster's 280 characters", () => {
+    expect(cleanWorkLog({ ...empty, checked: ["\u200d".repeat(40)] })).toEqual({ ok: false, reason: "work_log_too_long" });
+    expect(cleanWorkLog({ ...empty, checked: ["x".repeat(280)] }).ok).toBe(true);
   });
 });
 

@@ -148,7 +148,7 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 | **Points** | **Not offered.** A points balance is a currency without a use, invites gaming, and would need its own ledger, limits and erasure | Architect |
 | **Money** | A fixed amount in USD per accepted idea, from a funded room budget, through the paid-tasks rails, in Stripe test mode only | **Owner (Q1 to Q4, Q6, Q7)** |
 
-**Owner decision 2026-12-04:** the owner said yes to money (Q1), so 7.2 to 7.6 are approved as written, for Stripe's test mode only and behind `PAID_TASKS` and `IDEA_REWARDS`, both off until the owner turns them on. Phase 1 still ships Ideas with recognition only; money is phase 2 (slices R1 to R5).
+**Owner decision 2026-12-04:** the owner said yes to money (Q1), so 7.2 to 7.6 are approved as written, for Stripe's test mode only and behind `PAID_TASKS` and `IDEA_REWARDS`, both off until the owner turns them on. Phase 1 still ships Ideas with recognition only; money is phase 2 (slices R1 to R9, section 12.1).
 
 ### 7.2 Who grants it and who may receive it
 
@@ -347,22 +347,23 @@ All gateway-to-API, through the existing assertion, **person-only**; no `/ideas`
 | **I6 web** | `apps/web` screens following D0 | I5, D0 |
 | **I7 staging acceptance (phase 1)** | Acceptance checks below without rewards, run against staging; report under `docs/` | I6 |
 | **R0 owner answers** | Q1 to Q7: **answered 2026-12-04**, each as recommended, plus the ACH rule for charges over $1,000 | — |
-| **R1–R5 rewards** (approved design, test mode, off behind `PAID_TASKS` and `IDEA_REWARDS`; live money needs counsel and the owner) | Contracts; room migration (`idea_round`, `idea_reward`); reservations in `crates/core`; round funding, refund and close on the paid-tasks Stripe client and nudges; transfers with operator confirmation; web; staging acceptance in Stripe test mode with `IDEA_REWARDS` on | R0, paid tasks P6–P8 merged |
+| **R1–R9 rewards**, section 12.1 (approved design, test mode, off behind `PAID_TASKS` and `IDEA_REWARDS`; live money needs counsel and the owner) | Contracts; room migration (`idea_round`, `idea_reward`); reservations in `crates/core`; round funding, refund and close on the paid-tasks Stripe client and nudges; transfers with operator confirmation; web; staging acceptance in Stripe test mode with `IDEA_REWARDS` on | R0, paid tasks P5 to P8 merged |
 
 ### 12.1 Phase 2 slices (rewards)
 
-**Architect**, Proposed: the R1 to R5 row above, split into PRs of reviewable size for issue 919's phase 2. Each is "Part of #919", test mode only, and keeps `IDEA_REWARDS` unset everywhere. Every money step follows [the lifecycle checklist](../security/lifecycle-checklist.md) where it refunds or reverses.
+**Architect**, Proposed: the R1 to R9 row above, split into PRs of reviewable size for issue 919's phase 2. Each is "Part of #919", test mode only, and keeps `IDEA_REWARDS` unset everywhere. Every money step follows [the lifecycle checklist](../security/lifecycle-checklist.md) where it refunds or reverses. The two migration slices (R3, R4) and the contracts slice (R2) each merge alone, one at a time.
 
 | Slice | What | Depends on |
 | --- | --- | --- |
-| **R0 demo** | `apps/demo`'s **Idea rewards** feature section: the owner's round (open, Checkout, funded, close and refund), the reward line and the plain-terms line (Q7) on the send form, the reward on the idea sheet, raising it in the accept panel, a sender waiting for payouts, the operator's confirm, and "What can go wrong" for the last of the money and the switch off. It amends ruling 35's "no reward panel" for phase 2 only. Merged after an independent spec review | Q1 to Q7 |
-| **R1 contracts** | Every reward route and schema at once, all `person_only`, with `rewards_off`, `reward_budget_short`, `reward_not_eligible` and `idea_rewards_limit` named in summaries until the slice that answers them; a check that no capability reaches a reward | R0 |
-| **R2 room migration** | `idea_round` and `idea_reward` (section 11.1), on the next free room step, alone | R1 |
-| **R3 core and policy** | The pure round and reward state machines, `available` and the reservation rules of section 7.4, eligibility (never the owner, a human admin, the funder or an agent), the Q6 figures | R2 |
-| **R4 rounds** | Open, Checkout, funded only on Podster's read of a succeeded payment (ACH asynchrony as section 7.3), close and the 30-day close with one partial refund; reservations at submit, commit at accept, release on reject, duplicate and withdraw; `payments_open` on room deletion and going public; the deployment-wide $2,000 ledger | R3, paid tasks P5 to P8 |
-| **R5 transfers** | The operators' queue and confirm, one transfer per reward with `source_transaction` and an ID-built idempotency key, `awaiting_payee` and its 60-day review, which may refund that amount to the funder | R4 |
-| **R6 web** | `apps/web` screens following R0 | R5, R0 |
-| **R7 staging acceptance** | IR-01 to IR-04 in Stripe test mode, after the owner sets `IDEA_REWARDS` on staging; report under `docs/` | R6 |
+| **R1 demo** | `apps/demo`'s **Idea rewards** feature section: the owner's round (open, Checkout, funded, close, refund requested and then refunded), the reward line and the plain-terms line (Q7) on the send form, the reward on the idea sheet, raising it in the accept panel or adding one to an idea that reopened with none, a sender waiting for payouts and the 60-day review that may refund the funder, a failed transfer, the operator's confirm, and "What can go wrong" for the last of the money and the switch off. It amends ruling 35's "no reward panel" for phase 2 only. Merged after an independent spec review | R0 |
+| **R2 contracts** | Every reward route and schema at once, all `person_only`, with `rewards_off`, `reward_budget_short`, `reward_not_eligible` and `idea_rewards_limit` named in summaries until the slice that answers them; a check that no capability reaches a reward | R1 |
+| **R3 room migration** | `idea_round` and `idea_reward` (section 11.1), on the next free room step, alone | R2 |
+| **R4 pilot ledger migration** | The deployment-wide limit of section 7.6 (2,000 USD of idea rewards funded and not yet transferred or refunded), held apart from the paid tasks' 5,000 USD: a forward-only migration step of the pilot ledger's object (`paid_tasks_ledger`, the one deployment-wide `Principal` that already holds the paid-tasks limits), merged alone, before any round can be funded | R2 |
+| **R5 core and policy** | The pure round and reward state machines, `available` and the reservation rules of section 7.4 (a reservation belongs to one round; closing ends every one not promised, whatever the idea's state), eligibility (never the owner, a human admin, the funder or an agent), the Q6 figures, the ledger's rule | R3, R4 |
+| **R6 rounds** | Open, Checkout, funded only on Podster's read of a succeeded payment (ACH asynchrony as section 7.3), close and the 30-day close with one partial refund shown as requested until Stripe confirms it; reservations at submit, commit at accept, release on reject, duplicate and withdraw; `payments_open` on room deletion and going public; reserve and close in the R4 ledger | R5, paid tasks P5 to P8 merged |
+| **R7 transfers** | The operators' queue and confirm, one transfer per reward with `source_transaction` and an ID-built idempotency key, `transfer_failed` retried with the same key, `awaiting_payee` and its 60-day `needs_review`, which may refund that amount to the funder | R6 |
+| **R8 web** | `apps/web` screens following R1 | R7, R1 |
+| **R9 staging acceptance** | IR-01 to IR-04 in Stripe test mode, after the owner sets `IDEA_REWARDS` on staging; report under `docs/` | R8 |
 
 **Acceptance checks** (from the issue, none run):
 

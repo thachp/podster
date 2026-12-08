@@ -3677,13 +3677,19 @@ register({
    Stripe test mode only, private workrooms only, behind PAID_TASKS and IDEA_REWARDS (both off until the owner turns them on).
    Elena, the owner and an operator-approved payer, opens one funded round at a time: a base reward of $5 to $100 and a budget of
    $25 to $500, paid once on Stripe's own Checkout page (a card; a bank debit only over $1,000, which a round never reaches). The
-   round is funded only when Podster reads a succeeded payment. Each rewarded idea reserves the reward shown when it's sent; accepting
-   commits it (raised, never lowered), and reject, duplicate and withdraw release it. Nothing is promised past what the round holds:
-   when the rest can't cover the base reward, new ideas go out with no reward. Only the sender is paid, never the owner, a human admin,
-   the funder or an agent. A Podster operator confirms each transfer. Closing the round, or 30 days, refunds what isn't committed;
-   rewards reserved on ideas nobody decided on end with it. Every reward bit sits between <!--irw--> marks, which the Ideas checks
-   leave out of their no-money rule: the Ideas section itself names no money. */
-const IRW_ST = { awaiting_payee: ['Waiting for payouts', 'var(--need)'], committed: ['Promised · waiting for Podster', 'var(--planned)'], transferred: ['Transferred', 'var(--done)'] };
+   round is funded only when Podster reads a succeeded payment. Each rewarded idea sets aside the reward shown when it's sent, from
+   that round only; accepting promises it (raised, never lowered, at most $100), and reject, duplicate and withdraw give it back.
+   Reopening takes it back only if the same round is open and covers it; otherwise the idea reopens with no reward and a triager
+   may add one when accepting. Nothing is promised past what the round holds: when the rest can't cover the base reward, new ideas
+   go out with no reward. Only the sender is paid, never the owner, a human admin, the funder or an agent. A Podster operator
+   confirms each transfer; a sender not set up after 60 days goes to operator review, which may refund the amount to the funder.
+   Closing the round, or 30 days, refunds what isn't promised, and every reward set aside from it and not promised ends, whatever
+   the idea's state. Every reward bit sits between <!--irw--> marks, which only this section writes and which the Ideas checks leave
+   out of their no-money rule: the Ideas section itself names no money. */
+const IRW_ST = {
+  awaiting_payee: ['Waiting for payouts', 'var(--need)'], committed: ['Promised · waiting for Podster', 'var(--planned)'], transferred: ['Transferred', 'var(--done)'],
+  transfer_failed: ['Transfer failed · with Podster', 'var(--need)'], needs_review: ['With Podster\'s operators', 'var(--need)']
+};
 const irwD = (c) => '$' + Math.round(c / 100);
 const irwWrap = (h) => h ? '<!--irw-->' + h + '<!--/irw-->' : '';
 const irwSwitchOn = () => !S.trouble.irwOff;
@@ -3691,21 +3697,26 @@ const irwRound = () => S.irw.round;
 const irwFunded = () => !!irwRound() && irwRound().st === 'funded';
 /* Never the owner (who is also the funder here), a human admin or an agent (rulings 44 and 51). */
 const irwEligible = (p) => !!IDEA_PEOPLE[p] && !ideaAgent(p) && IDEA_PEOPLE[p][2] !== 'Owner';
+/* Owner and human admins see the round's figures; nobody else does (Elena is the demo's only one). */
+const irwSeesFigures = () => !member() && ideaWho() === 'elena';
+/* A reward set aside from the open round and still holding: never one from another round, never one that ended. */
+const irwLive = (x) => { const s = S.irw.shown[x.key]; return !!s && !S.irw.ended[x.key] && irwFunded() && s.round === irwRound().id; };
 function irwSums() {
   const r = irwRound(); const I3 = S.irw;
   const funded = r && (r.st === 'funded' || r.st === 'closed') ? r.budget : 0;
   // Each round pays only its own promises: a transfer comes from that round's charge.
   const committed = r ? Object.keys(I3.rw).filter((k) => I3.rw[k].round === r.id).reduce((n, k) => n + I3.rw[k].final, 0) : 0;
-  const reserved = irwFunded() ? S.ideas.list.filter((x) => x.st === 'new' && I3.shown[x.key] && !I3.ended[x.key]).reduce((n, x) => n + I3.shown[x.key], 0) : 0;
+  const reserved = S.ideas.list.filter((x) => x.st === 'new' && !I3.rw[x.key] && irwLive(x)).reduce((n, x) => n + I3.shown[x.key].amt, 0);
   return { funded, committed, reserved, available: funded - committed - reserved };
 }
 /* A new idea is rewarded only while the round is funded and what's left covers the base reward. */
 const irwOffers = (w) => irwSwitchOn() && irwFunded() && irwEligible(w) && irwSums().available >= irwRound().base;
-const irwShownOf = (x) => S.irw.ended[x.key] ? 0 : (S.irw.shown[x.key] || 0);
+/* A triager may add a reward when accepting an idea that reopened with none (section 7.4), if the open round covers it. */
+const irwCanAdd = (x) => irwSwitchOn() && irwFunded() && irwEligible(x.by) && !!S.irw.reopened[x.key] && !irwLive(x) && !S.irw.rw[x.key];
 function irwSettingRow() {
-  const r = irwRound(); const own = !member() && ideaWho() === 'elena';
-  const state = !irwSwitchOn() ? 'Switched off on Podster for now. Rewards already promised are still paid.' : irwFunded() ? 'A funded round is open: ' + irwD(r.base) + ' for each accepted idea, ' + irwD(irwSums().available) + ' left to promise.' : 'Off. No round is open, so ideas earn recognition only.';
-  return irwWrap('<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Rewards for accepted ideas ' + TESTMODE + '<small class="faint" style="font-size:12.5px">' + state + ' Private workrooms only. Only the owner funds a round, and only the person who sent an idea is paid.</small></span>' + (own ? '<a class="btn" href="#idea-rewards">Manage</a>' : '') + '</div>');
+  const r = irwRound(); const own = irwSeesFigures();
+  const state = !own ? '' : !irwSwitchOn() ? 'Switched off on Podster for now. Rewards already promised are still paid. ' : irwFunded() ? 'A funded round is open: ' + irwD(r.base) + ' for each accepted idea, ' + irwD(irwSums().available) + ' left to promise. ' : 'Off. No round is open, so ideas earn recognition only. ';
+  return irwWrap('<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Rewards for accepted ideas ' + TESTMODE + '<small class="faint" style="font-size:12.5px">' + state + 'Private workrooms only. Only the owner funds a round, and only the person who sent an idea is paid.</small></span>' + (own ? '<a class="btn" href="#idea-rewards">Manage</a>' : '') + '</div>');
 }
 function irwHeadLink(w) { return w === 'elena' && !member() ? irwWrap('<a class="btn" href="#idea-rewards">Rewards</a>') : ''; }
 /* Above Send: the reward if it's accepted, or why there's none, and the one plain line about using the idea (Q7). */
@@ -3719,43 +3730,62 @@ function irwMineLine(w) {
   if (!irwSwitchOn() || !irwFunded() || !irwEligible(w)) return '';
   return irwWrap('<div><span>Reward</span><span>' + (irwOffers(w) ? irwD(irwRound().base) + ' for an idea that\'s accepted, fixed when you send it.' : 'Paused: the round\'s money is all promised.') + ' Only accepted ideas are paid.</span></div>');
 }
-function irwOnSend(x, w) { if (irwOffers(w)) S.irw.shown[x.key] = irwRound().base; }
+function irwOnSend(x, w) { if (irwOffers(w)) S.irw.shown[x.key] = { amt: irwRound().base, round: irwRound().id }; }
+function irwRewardWhy(rw, x, own) {
+  const name = ideaFirst(x.by);
+  if (rw.st === 'awaiting_payee') return own ? 'Set up payouts in your Account so Podster can send it. After 60 days Podster\'s operators review it, and they may refund the amount to Elena, who funded the round.' : name + ' hasn\'t set up payouts yet. After 60 days Podster\'s operators review it, and they may refund the amount to the funder.';
+  if (rw.st === 'committed') return 'A Podster operator confirms each transfer before it\'s sent.';
+  if (rw.st === 'transfer_failed') return 'Stripe refused the transfer. Podster\'s operators try it again with the same request, so it\'s never sent twice, or review it.';
+  if (rw.st === 'needs_review') return 'Podster\'s operators review it: they may wait for ' + (own ? 'you' : name) + ' to set up payouts, or refund the amount to Elena, who funded the round.';
+  return 'Stripe pays it out to ' + (own ? 'your' : name + '\'s') + ' bank. Podster can\'t see when it arrives yet.';
+}
 /* The idea sheet: what the sender was shown and where the money is. Triagers and the sender only (the sheet is theirs alone). */
 function irwSheetPart(x, w) {
-  const I3 = S.irw; const rw = I3.rw[x.key]; const shown = I3.shown[x.key] || 0; const own = x.by === w;
-  if (!rw && !shown) return '';
+  const I3 = S.irw; const rw = I3.rw[x.key]; const s = I3.shown[x.key]; const own = x.by === w;
+  if (!rw && !s) return '';
   let line;
   if (rw) {
     const st = IRW_ST[rw.st];
     line = '<span class="stage"><span class="dot" style="background:' + st[1] + '"></span>' + irwD(rw.final) + ' · ' + st[0] + '</span><span class="faint" style="font-size:13px">' +
-      (rw.final > rw.shown ? 'Raised from the ' + irwD(rw.shown) + ' shown when it was sent. ' : '') +
-      (rw.st === 'awaiting_payee' ? (own ? 'Set up payouts in your Account so Podster can send it. You have 60 days; then Podster\'s operators review it. It never goes to anyone else.' : ideaFirst(x.by) + ' hasn\'t set up payouts yet. It stays theirs for 60 days, then Podster\'s operators review it.')
-        : rw.st === 'committed' ? 'A Podster operator confirms each transfer before it\'s sent.' : 'Stripe pays it out to ' + (own ? 'your' : ideaFirst(x.by) + '\'s') + ' bank. Podster can\'t see when it arrives yet.') + '</span>' +
+      (rw.shown && rw.final > rw.shown ? 'Raised from the ' + irwD(rw.shown) + ' shown when it was sent. ' : !rw.shown ? 'Added when it was accepted. ' : '') + irwRewardWhy(rw, x, own) + '</span>' +
       (rw.st === 'awaiting_payee' ? '<button class="demo-note" data-act="irw-ready" data-k="' + x.key + '">Demo · ' + ideaFirst(x.by) + ' finishes Stripe\'s payout setup</button>' : '');
-  } else if (I3.ended[x.key]) line = '<span>' + (x.st === 'new' ? 'The ' + irwD(shown) + ' reward ended with the round, before anyone decided. If it\'s accepted now, nothing is paid.' : 'No reward: there wasn\'t enough left in the round when it was reopened.') + '</span>';
-  else if (x.st === 'new') line = '<span>' + irwD(shown) + ' if it\'s accepted. ' + (own ? 'It was fixed when you sent it and can\'t go down.' : 'Shown to ' + ideaFirst(x.by) + ' when it was sent. You can raise it when you accept, never lower it.') + '</span>';
-  else line = '<span>No reward: ' + (x.st === 'withdrawn' ? 'it was withdrawn' : 'only accepted ideas are paid') + '. The ' + irwD(shown) + ' it held went back to the round.</span>';
+  } else if (I3.ended[x.key] === 'closed') line = '<span>The ' + irwD(s.amt) + ' reward ended with the round' + (x.st === 'new' ? ', before anyone decided. If it\'s accepted now, nothing is paid.' : '.') + '</span>';
+  else if (I3.ended[x.key]) line = '<span>No reward: it reopened when the round couldn\'t set the ' + irwD(s.amt) + ' aside again. ' + (own ? 'Someone who triages may add one when accepting it.' : 'You may add one when accepting it, if the round covers it.') + '</span>';
+  else if (x.st === 'new') line = '<span>' + irwD(s.amt) + ' if it\'s accepted. ' + (own ? 'It was fixed when you sent it and can\'t go down.' : 'Shown to ' + ideaFirst(x.by) + ' when it was sent. You can raise it when you accept, never lower it.') + '</span>';
+  else line = '<span>No reward: ' + (x.st === 'withdrawn' ? 'it was withdrawn' : 'only accepted ideas are paid') + '. The ' + irwD(s.amt) + ' it held went back to the round.</span>';
   return irwWrap('<section style="display:flex;flex-direction:column;gap:8px"><span class="label">Reward ' + TESTMODE + '</span>' + line + '</section>');
 }
-/* Inside the accept panel: the reward to promise, at least what was shown. */
+/* Inside the accept panel: the reward to promise, at least what was shown; or an optional one for an idea that reopened with none. */
 function irwAcceptPart(x) {
-  const shown = irwShownOf(x); if (!shown || !irwFunded()) return '';
   const left = irwSums().available;
-  return irwWrap('<div class="field"><label for="irw-raise">Reward if you accept <span class="faint" style="font-weight:400">· in dollars, at least ' + irwD(shown) + '</span></label><input class="in" id="irw-raise" inputmode="numeric" style="max-width:140px" data-input="irw-raise" value="' + esc(S.irw.raise || String(shown / 100)) + '"><span class="faint" style="font-size:13px">' + irwD(shown) + ' is already set aside. Raising it uses what\'s left in the round (' + irwD(left) + ', up to $100 an idea). ' + (irwEligible(x.by) ? 'Accepting promises it to ' + ideaFirst(x.by) + ' at once; a Podster operator confirms the transfer.' : '') + '</span></div>');
+  if (irwLive(x)) {
+    const shown = S.irw.shown[x.key].amt;
+    return irwWrap('<div class="field"><label for="irw-raise">Reward if you accept <span class="faint" style="font-weight:400">· in dollars, at least ' + irwD(shown) + '</span></label><input class="in" id="irw-raise" inputmode="numeric" style="max-width:140px" data-input="irw-raise" value="' + esc(S.irw.raise || String(shown / 100)) + '"><span class="faint" style="font-size:13px">' + irwD(shown) + ' is already set aside. Raising it uses what\'s left in the round (' + irwD(left) + ', up to $100 an idea). Accepting promises it to ' + ideaFirst(x.by) + ' at once; a Podster operator confirms the transfer.</span></div>');
+  }
+  if (irwCanAdd(x)) return irwWrap('<div class="field"><label for="irw-raise">Add a reward <span class="faint" style="font-weight:400">· optional, $5 to $100</span></label><input class="in" id="irw-raise" inputmode="numeric" style="max-width:140px" data-input="irw-raise" value="' + esc(S.irw.raise) + '" placeholder="None"><span class="faint" style="font-size:13px">It reopened with no reward. Leave it empty to accept without one, or add one from what\'s left in the round (' + irwD(left) + ').</span></div>');
+  return '';
 }
-/* Commits the reward with the acceptance, or refuses and changes nothing. Returns false when the accept must stop. */
+/* Promises the reward with the acceptance, or refuses and changes nothing. Returns false when the accept must stop. */
 function irwOnAccept(x) {
-  const I3 = S.irw; const shown = irwShownOf(x); I3.raiseErr = null;
-  if (!shown || !irwFunded() || I3.rw[x.key]) return true;
-  const want = I3.raise === '' || I3.raise == null ? shown : Math.round(Number(I3.raise) * 100);
-  if (!(want >= shown)) { toast('A reward can\'t go below the ' + irwD(shown) + ' shown when it was sent. Nothing changed.'); return false; }
+  const I3 = S.irw; if (I3.rw[x.key]) return true;
+  const live = irwLive(x); const add = irwCanAdd(x);
+  if (!live && !add) return true;
+  const shown = live ? I3.shown[x.key].amt : 0;
+  const blank = I3.raise === '' || I3.raise == null;
+  if (add && blank) return true;
+  const want = blank ? shown : Math.round(Number(I3.raise) * 100);
+  if (!(want >= shown) || (add && !(want >= 500))) { toast(add ? 'A reward is $5 to $100 in this pilot. Nothing changed.' : 'A reward can\'t go below the ' + irwD(shown) + ' shown when it was sent. Nothing changed.'); return false; }
   if (want > 10000) { toast('A reward is at most $100 in this pilot. Nothing changed.'); return false; }
-  if (want > shown && (S.trouble.irwShort || want - shown > irwSums().available)) { S.trouble.irwShort = false; toast('There isn\'t enough left in the round to raise it. Nothing changed; you can accept at ' + irwD(shown) + '.'); return false; }
+  if (want > shown && (S.trouble.irwShort || want - shown > irwSums().available)) { S.trouble.irwShort = false; toast('There isn\'t enough left in the round for that. Nothing changed' + (shown ? '; you can accept at ' + irwD(shown) + '.' : '.')); return false; }
   I3.rw[x.key] = { round: irwRound().id, shown, final: want, st: I3.ready[x.by] ? 'committed' : 'awaiting_payee' }; I3.raise = '';
   return true;
 }
-/* Reopening gets the reservation back only if the round can still cover it. */
-function irwOnReopen(x) { const shown = S.irw.shown[x.key]; if (shown && irwFunded() && !S.irw.ended[x.key] && irwSums().available < shown) S.irw.ended[x.key] = true; }
+/* Reopening takes the reservation back only from the same open round, and only if it covers it; otherwise no reward. */
+function irwOnReopen(x) {
+  const I3 = S.irw; const s = I3.shown[x.key]; I3.reopened[x.key] = true;
+  if (!s || I3.ended[x.key]) return;
+  if (!irwFunded() || s.round !== irwRound().id || irwSums().available < s.amt) I3.ended[x.key] = 'reopen';
+}
 function irwPage() {
   const I3 = S.irw; const r = irwRound(); const w = ideaWho(); const s = irwSums();
   const head = '<div class="head"><div><h1>Rewards for ideas ' + TESTMODE + '</h1><p>Pay the people who send ideas you accept, from one funded round. Stripe test mode: no real money moves.</p></div><a class="btn ghost" href="#ideas">Back to Ideas</a></div>';
@@ -3766,7 +3796,9 @@ function irwPage() {
   let round = '';
   if (!r || r.st === 'closed') {
     const F = I3.form; const ok = irwSwitchOn() && S.ideas.on;
-    round = (r ? kv([['Last round', 'Closed ' + r.closedAt + '. ' + irwD(r.refunded) + ' refunded to you; ' + irwD(s.committed) + ' promised to senders is still paid.']]) : '') +
+    const refund = r ? (r.refundSt === 'refunded' ? irwD(r.refunded) + ' refunded to you.' : irwD(r.refunded) + ' refund requested; it shows Refunded once Stripe confirms.') : '';
+    round = (r ? kv([['Last round', 'Closed ' + r.closedAt + '. ' + refund + ' ' + irwD(s.committed) + ' promised to senders is still paid.']]) +
+      (r.refundSt === 'requested' ? '<div><button class="demo-note" data-act="irw-demo" data-v="refunded">Demo · Stripe confirms the refund</button></div>' : '') : '') +
       '<form class="panel" data-form="irw-round" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px;max-width:720px"><b>Open a funded round</b>' +
       '<div class="field"><label for="irw-base">Reward for each accepted idea <span class="faint" style="font-weight:400">· $5 to $100</span></label><input class="in" id="irw-base" inputmode="numeric" style="max-width:140px" data-input="irw-base" value="' + esc(F.base) + '"></div>' +
       '<div class="field"><label for="irw-budget">Round budget <span class="faint" style="font-weight:400">· $25 to $500, paid once now</span></label><input class="in" id="irw-budget" inputmode="numeric" style="max-width:140px" data-input="irw-budget" value="' + esc(F.budget) + '"></div>' +
@@ -3778,34 +3810,41 @@ function irwPage() {
   } else {
     round = kv([['Reward', irwD(r.base) + ' for each accepted idea'], ['Funded', irwD(s.funded) + ' · ' + r.fundedAt], ['Promised', irwD(s.committed)], ['Set aside', irwD(s.reserved) + ' for ideas nobody has decided on'], ['Left to promise', irwD(s.available) + (s.available < r.base ? ' · new ideas go out with no reward' : '')], ['Closes', r.closes + ', 30 days after funding']]) +
       (I3.ask === 'close'
-        ? '<div class="confirm" style="max-width:720px"><b>Close the round?</b><span class="muted">' + irwD(s.funded - s.committed) + ' comes back to you as one refund. The ' + irwD(s.committed) + ' promised is still paid. Ideas nobody has decided on lose their reward, and their senders see that.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="irw-close">Close and refund</button><button class="btn ghost" data-act="irw-ask" data-v="">Keep it open</button></div></div>'
+        ? '<div class="confirm" style="max-width:720px"><b>Close the round?</b><span class="muted">' + irwD(s.funded - s.committed) + ' comes back to you as one refund. The ' + irwD(s.committed) + ' promised is still paid. Every reward set aside and not promised ends, so ideas nobody has decided on lose theirs, and their senders see that.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="irw-close">Close and refund</button><button class="btn ghost" data-act="irw-ask" data-v="">Keep it open</button></div></div>'
         : '<div><button class="btn" data-act="irw-ask" data-v="close">Close the round…</button></div>');
   }
   const keys = Object.keys(I3.rw);
   const list = keys.length ? '<section style="display:flex;flex-direction:column;gap:10px;max-width:720px"><span class="label">Promised rewards</span><div class="panel">' + keys.map((k) => {
     const rw = I3.rw[k]; const x = ideaK(k); const st = IRW_ST[rw.st];
-    return '<div class="row" style="flex-wrap:wrap"><span class="mono faint" style="width:84px;flex:none">' + k + '</span><span style="flex:1;min-width:180px">' + IDEA_PEOPLE[x.by][1] + ' · ' + irwD(rw.final) + (rw.final > rw.shown ? ' <span class="faint">(raised from ' + irwD(rw.shown) + ')</span>' : '') + '</span><span class="stage"><span class="dot" style="background:' + st[1] + '"></span>' + st[0] + '</span>' +
-      (rw.st === 'committed' ? '<button class="demo-note" data-act="irw-ops" data-k="' + k + '">Demo · a Podster operator confirms it</button>' : '') + '</div>';
-  }).join('') + '</div><span class="faint" style="font-size:13px">Each transfer comes from this round\'s payment, so together they can never pass what you paid. Paid out shows once Podster can read it from Stripe.</span></section>' : '';
+    const demo = rw.st === 'committed' ? '<button class="demo-note" data-act="irw-ops" data-k="' + k + '">Demo · a Podster operator confirms it</button><button class="demo-note" data-act="irw-fail" data-k="' + k + '">Demo · the transfer fails</button>'
+      : rw.st === 'transfer_failed' ? '<button class="demo-note" data-act="irw-ops" data-k="' + k + '">Demo · an operator tries it again</button>'
+        : rw.st === 'awaiting_payee' ? '<button class="demo-note" data-act="irw-late" data-k="' + k + '">Demo · 60 days pass</button>' : '';
+    return '<div class="row" style="flex-wrap:wrap"><span class="mono faint" style="width:84px;flex:none">' + k + '</span><span style="flex:1;min-width:180px">' + IDEA_PEOPLE[x.by][1] + ' · ' + irwD(rw.final) + (rw.shown && rw.final > rw.shown ? ' <span class="faint">(raised from ' + irwD(rw.shown) + ')</span>' : '') + '</span><span class="stage"><span class="dot" style="background:' + st[1] + '"></span>' + st[0] + '</span>' + demo +
+      (rw.st === 'needs_review' || rw.st === 'transfer_failed' ? '<span class="faint" style="font-size:12.5px;flex-basis:100%">' + irwRewardWhy(rw, x, false) + '</span>' : '') + '</div>';
+  }).join('') + '</div><span class="faint" style="font-size:13px">Each transfer comes from its round\'s payment, so together they can never pass what you paid. Paid out shows once Podster can read it from Stripe.</span></section>' : '';
   return head + off + round + list;
 }
 function irwAct(a, el) {
   const I3 = S.irw; const r = irwRound(); const v = el.dataset.v; const k = el.dataset.k;
   switch (a) {
     case 'irw-demo':
+      if (v === 'refunded') { if (r && r.st === 'closed' && r.refundSt === 'requested') { r.refundSt = 'refunded'; toast('Podster read the refund from Stripe. Refunded.'); } break; }
       if (!r || r.st !== 'checkout_open') break;
-      if (v === 'paid') { r.st = 'funded'; r.fundedAt = 'just now'; r.closes = 'January 7'; toast('Podster read the payment from Stripe. The round is open: new ideas show ' + irwD(r.base) + ' if accepted.'); }
+      if (v === 'paid') { if (!irwSwitchOn()) { toast('Idea rewards are switched off on Podster, so the round can\'t open now. Podster\'s operators refund the payment.'); break; } r.st = 'funded'; r.fundedAt = 'just now'; r.closes = 'January 7'; toast('Podster read the payment from Stripe. The round is open: new ideas show ' + irwD(r.base) + ' if accepted.'); }
       if (v === 'expire') { I3.round = I3.last; toast('The Checkout page expired unpaid. Nothing was charged.'); }
       break;
     case 'irw-ask': I3.ask = v || null; break;
     case 'irw-close': {
       if (!irwFunded()) break; const s = irwSums();
-      S.ideas.list.forEach((x) => { if (x.st === 'new' && I3.shown[x.key]) I3.ended[x.key] = true; });
-      r.st = 'closed'; r.closedAt = 'just now'; r.refunded = s.funded - s.committed; I3.ask = null;
-      toast('Closed. ' + irwD(r.refunded) + ' is on its way back to you; it shows Refunded once Stripe confirms.'); break;
+      // Every reward set aside from this round and not promised ends, whatever the idea's state.
+      Object.keys(I3.shown).forEach((key) => { if (I3.shown[key].round === r.id && !I3.rw[key] && !I3.ended[key]) I3.ended[key] = 'closed'; });
+      r.st = 'closed'; r.closedAt = 'just now'; r.refunded = s.funded - s.committed; r.refundSt = 'requested'; I3.ask = null;
+      toast('Closed. Refund of ' + irwD(r.refunded) + ' requested; it shows Refunded once Stripe confirms.'); break;
     }
     case 'irw-ready': { const x = ideaK(k); if (!x || !I3.rw[k]) break; I3.ready[x.by] = true; if (I3.rw[k].st === 'awaiting_payee') I3.rw[k].st = 'committed'; toast('Stripe says ' + ideaFirst(x.by) + ' is ready to be paid. A Podster operator confirms the transfer next.'); break; }
-    case 'irw-ops': { const q = I3.rw[k]; if (!q || q.st !== 'committed') break; q.st = 'transferred'; toast('Confirmed. Podster sent the transfer from the round\'s payment, once.'); break; }
+    case 'irw-ops': { const q = I3.rw[k]; if (!q || (q.st !== 'committed' && q.st !== 'transfer_failed')) break; q.st = 'transferred'; toast('Confirmed. Podster sent the transfer from the round\'s payment, once.'); break; }
+    case 'irw-fail': { const q = I3.rw[k]; if (!q || q.st !== 'committed') break; q.st = 'transfer_failed'; toast('Stripe refused the transfer. Nothing was sent; Podster\'s operators look at it.'); break; }
+    case 'irw-late': { const q = I3.rw[k]; if (!q || q.st !== 'awaiting_payee') break; q.st = 'needs_review'; toast('60 days without payouts: Podster\'s operators review it and may refund the amount to you.'); break; }
   }
   return false;
 }
@@ -3820,8 +3859,9 @@ function irwFund() {
 }
 register({
   state: {
-    // Idea rewards (issue 919 phase 2): the open round, what each idea showed when sent, what acceptance promised, and who can be paid.
-    irw: { n: 0, round: null, last: null, form: { base: '20', budget: '100' }, shown: {}, ended: {}, rw: {}, ready: { marco: true, ana: true, rosa: false, dana: false }, raise: '', ask: null }
+    // Idea rewards (issue 919 phase 2): the open round, what each idea showed when sent (amount and round), which reservations ended,
+    // which ideas were reopened, what acceptance promised, and who can be paid.
+    irw: { n: 0, round: null, last: null, form: { base: '20', budget: '100' }, shown: {}, ended: {}, reopened: {}, rw: {}, ready: { marco: true, ana: true, rosa: false, dana: false }, raise: '', ask: null }
   },
   views: {
     'idea-rewards': [irwPage, 'Customer order tracker / Ideas / <b>Rewards</b>']

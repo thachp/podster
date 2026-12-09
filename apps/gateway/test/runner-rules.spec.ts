@@ -36,8 +36,10 @@ describe("Runner rules tools before the server slice", () => {
   });
 
   it("send a confirmation's summary flat in the body, never a site's name", () => {
-    const call = toApiCall(tool("confirm_runner_rules"), { workspace_id: "ws_1", revision: 3, outcome: "applied", attended: true, shell: false, outputs_held: true, run_limit_minutes: 15, allowed_sites: 2 });
-    expect(call).toMatchObject({ method: "POST", path: "/v1/workspaces/ws_1/runner-rules/confirmations" });
+    const call = toApiCall(tool("confirm_runner_rules"), { workspace_id: "ws_1", idempotency_key: "k1", revision: 3, outcome: "applied", attended: true, shell: false, outputs_held: true, run_limit_minutes: 15, allowed_sites: 2, sites: ["github.com"] });
+    expect(call).toMatchObject({ method: "POST", path: "/v1/workspaces/ws_1/runner-rules/confirmations", idempotencyKey: "k1" });
+    // Only the tool's own fields reach the body: an extra argument naming sites is dropped.
+    expect(JSON.parse(call.body ?? "{}")).toEqual({ revision: 3, outcome: "applied", attended: true, shell: false, outputs_held: true, run_limit_minutes: 15, allowed_sites: 2 });
     expect(Object.keys(tool("confirm_runner_rules").fields ?? {}).sort()).toEqual(["allowed_sites", "attended", "code", "outcome", "outputs_held", "revision", "run_limit_minutes", "shell", "workspace_id"]);
   });
 });

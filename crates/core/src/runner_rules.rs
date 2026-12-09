@@ -688,7 +688,7 @@ mod tests {
             "host.docker.internal",
             "1.in-addr.arpa",
             "x.onion",
-            "app.test",
+            "box.test",
             "www.example",
             "-a.com",
             "a-.com",

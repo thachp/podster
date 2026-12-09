@@ -140,7 +140,7 @@ describe("setup with a policy already there", () => {
 });
 
 const roomPolicy = (repository: RoomPolicy["repository"]): RoomPolicy => ({
-  room_id: ROOM, mode: "ask", allowed_orgs: [], tools: ["read"], network: [], toolchains: [], outputs: "hold", roles: "ask", ideas: false, references: false,
+  room_id: ROOM, mode: "ask", allowed_orgs: [], tools: ["read"], network: [], toolchains: [], outputs: "hold", roles: "ask", ideas: false, references: false, work_log: true,
   acknowledged: { public_room_warning: false }, repository,
 });
 

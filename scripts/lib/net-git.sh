@@ -28,10 +28,65 @@ net_git_init() { # net_git_init REPO
   net_git_ssh="${base:-ssh} -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20"
 }
 
-net_git_kill_tree() { # net_git_kill_tree SIGNAL PID: the process and everything under it
+net_git_tree() { # net_git_tree PID: the process and everything under it, children before parents
   local child
-  for child in $(pgrep -P "$2" 2> /dev/null); do net_git_kill_tree "$1" "$child"; done
-  kill "-$1" "$2" 2> /dev/null || true
+  for child in $(pgrep -P "$1" 2> /dev/null); do net_git_tree "$child"; done
+  echo "$1"
+}
+
+net_git_end() { # net_git_end PID...: TERM to each tree, then KILL to whatever is left a moment later
+  local pid pids=
+  for pid in "$@"; do [ -z "$pid" ] || pids="$pids $(net_git_tree "$pid")"; done
+  [ -n "$pids" ] || return 0
+  # The trees are collected before the TERM, so the KILL below still finds a child whose parent the TERM ended.
+  kill -TERM $pids 2> /dev/null || true
+  /bin/sleep 1
+  for pid in "$@"; do [ -z "$pid" ] || pids="$pids $(net_git_tree "$pid")"; done
+  kill -KILL $pids 2> /dev/null || true
+}
+
+# A child started in the background ignores SIGINT, so Ctrl-C alone would leave a fetch or push running while the
+# caller's cleanup ran. While one runs, INT, TERM and EXIT end it and its watchdog first; then the caller's own trap for
+# that signal runs (merge-queue's `exit 130`), or, with none, the signal's default action. The caller's traps are put
+# back afterwards. A trap is kept as one line of `trap -p`.
+net_git_child=
+net_git_dog=
+net_git_saved_traps=
+net_git_save_traps() {
+  local file line
+  file=$(mktemp "${TMPDIR:-/tmp}/podster-net-git-traps.XXXXXX") || return 1
+  trap -p INT TERM EXIT > "$file"
+  net_git_saved_traps=
+  net_git_trap_INT= net_git_trap_TERM= net_git_trap_EXIT= net_git_has_INT=false net_git_has_TERM=false net_git_has_EXIT=false
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    net_git_saved_traps="$net_git_saved_traps$line
+"
+    eval "set -- $line"
+    case "${4:-}" in
+      INT | SIGINT) net_git_trap_INT=$3 net_git_has_INT=true ;;
+      TERM | SIGTERM) net_git_trap_TERM=$3 net_git_has_TERM=true ;;
+      EXIT | 0) net_git_trap_EXIT=$3 net_git_has_EXIT=true ;;
+    esac
+  done < "$file"
+  rm -f "$file"
+}
+net_git_restore_traps() {
+  trap - INT TERM EXIT
+  eval "$net_git_saved_traps"
+}
+net_git_on() { # net_git_on INT|TERM|EXIT: the trap while a child runs
+  local sig=$1 has cmd pid
+  net_git_end "$net_git_child" "$net_git_dog"
+  for pid in $net_git_child $net_git_dog; do wait "$pid" 2> /dev/null || true; done
+  net_git_child= net_git_dog=
+  net_git_restore_traps
+  eval "has=\$net_git_has_$sig cmd=\$net_git_trap_$sig"
+  if [ "$has" = true ]; then
+    eval "$cmd"
+  elif [ "$sig" != EXIT ]; then
+    kill -s "$sig" $$
+  fi
 }
 
 net_git_what() { # net_git_what CMD...: "git fetch" for `git -C x fetch -q origin`, or the command's first word
@@ -46,29 +101,36 @@ net_git_what() { # net_git_what CMD...: "git fetch" for `git -C x fetch -q origi
 }
 
 net_git_once() { # net_git_once CMD...
-  local marker pid dog code=0 timed_out
+  local marker code=0 timed_out
   [ "$net_git_ready" = true ] || net_git_init .
   marker=$(mktemp "${TMPDIR:-/tmp}/podster-net-git.XXXXXX") || return 1
   rm -f "$marker"
+  net_git_save_traps || return 1
+  trap 'net_git_on INT' INT
+  trap 'net_git_on TERM' TERM
+  trap 'net_git_on EXIT' EXIT
   (
     if [ -n "$net_git_ssh" ]; then export GIT_SSH_COMMAND="$net_git_ssh"; fi
     export GIT_HTTP_LOW_SPEED_LIMIT=${GIT_HTTP_LOW_SPEED_LIMIT:-1000} GIT_HTTP_LOW_SPEED_TIME=${GIT_HTTP_LOW_SPEED_TIME:-60}
+    trap - INT TERM EXIT
     "$@"
   ) &
-  pid=$!
+  net_git_child=$!
   # The watchdog: the real sleep, by path, so a stand-in `sleep` on PATH can't shorten it. Its output goes nowhere, so
   # a caller's $(...) never waits on it.
   (
+    trap - INT TERM EXIT
     /bin/sleep "$net_git_deadline"
     : > "$marker"
-    net_git_kill_tree TERM "$pid"
-    /bin/sleep 2
-    net_git_kill_tree KILL "$pid"
+    net_git_end "$net_git_child"
   ) > /dev/null 2>&1 < /dev/null &
-  dog=$!
-  wait "$pid" 2> /dev/null || code=$?
-  net_git_kill_tree TERM "$dog"
-  wait "$dog" 2> /dev/null || true
+  net_git_dog=$!
+  wait "$net_git_child" 2> /dev/null || code=$?
+  # Only the watchdog's own tree: its sleep, or its kill of a child that is already gone.
+  kill -TERM $(net_git_tree "$net_git_dog") 2> /dev/null || true
+  wait "$net_git_dog" 2> /dev/null || true
+  net_git_child= net_git_dog=
+  net_git_restore_traps
   timed_out=false
   if [ -e "$marker" ]; then timed_out=true; rm -f "$marker"; fi
   # A run that finished as the deadline came is kept as it ended.

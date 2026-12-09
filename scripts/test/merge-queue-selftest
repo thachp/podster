@@ -93,7 +93,7 @@ resolve() { if [ "$1" = origin/main ]; then echo "$main"; else echo "$1"; fi; }
 if { [ "$1" = fetch ] || [ "$1" = push ]; } && [ -f "$fix/$1-plan" ]; then
   . "$tools/next.sh"
   echo "ssh-command $GIT_SSH_COMMAND" >> "$fix/calls"
-  [ "$(next "$fix/$1-plan")" != hang ] || exec /bin/sleep 3607
+  if [ "$(next "$fix/$1-plan")" = hang ]; then echo $$ >> "$fix/hung-pids"; exec /bin/sleep 3607; fi
 fi
 case "$1" in
   config) [ -f "$fix/core-ssh-command" ] && cat "$fix/core-ssh-command" || exit 1 ;;
@@ -503,8 +503,12 @@ check "  and takes no lock" test ! -e "$lock"
 # A network git call that hangs (an SSH connection left dead by a Mac's sleep) is ended at the deadline, tried once
 # more, and then stops the queue with a line naming the step. PODSTER_GIT_DEADLINE is 1 s here, so each case is quick.
 bounded() { PODSTER_GIT_DEADLINE=1 run "$@"; }
-# The bracket keeps pgrep's pattern from matching a command line that holds the pattern itself.
-no_hung_git() { ! pgrep -f '/bin/[s]leep 3607' > /dev/null; }
+# Each hung stand-in records its own pid (exec keeps it), so this run's are checked and no other session's can match.
+no_hung_git() {
+  local pid
+  [ -s "$fix/hung-pids" ] || return 1
+  for pid in $(cat "$fix/hung-pids"); do ! kill -0 "$pid" 2> /dev/null || return 1; done
+}
 within() { [ "$(($(date +%s) - $1))" -le "$2" ]; } # within START SECONDS
 plain_item() { pr "$1" "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"; q "$1 $(s a)"; }
 
@@ -552,5 +556,25 @@ printf 'hang\nrefused\n' > "$fix/push-plan"
 q "806 $(s a) stacked $old"
 check "a push that hangs and whose retry is refused stops the queue" bounded 1 "$queue" "$tmp/queue"
 check "  and says the first try may have landed" said "STOP    #806 update: the push of $rebased timed out once and its retry was refused: the first try may have landed"
+check "  and no hung git is left running" no_hung_git
+
+# Ctrl-C during a hung push: the push is ended before the queue's cleanup, and the queue exits 130. A background job
+# started here would ignore SIGINT, so perl puts SIGINT back to its default before starting the queue.
+reset
+pr 807 "$(s a)" main feat/child; echo "$old $(s a)" >> "$fix/ancestors"; echo hang > "$fix/push-plan"
+q "807 $(s a) stacked $old"
+code=0
+PODSTER_GIT_DEADLINE=60 PATH="$bin:$PATH" perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV' "$queue" "$tmp/queue" > "$tmp/out" 2>&1 &
+qpid=$!
+for _ in $(seq 1 100); do [ -s "$fix/hung-pids" ] && break; /bin/sleep 0.1; done
+began=$(date +%s)
+kill -INT "$qpid"
+wait "$qpid" || code=$?
+check "an INT while a push hangs ends the queue with exit 130" test "$code" -eq 130
+check "  promptly, not at the 60 s deadline" within "$began" 10
+check "  and leaves no push running" no_hung_git
+check "  and releases the lock" test ! -e "$lock"
+check "  and removes its worktrees" bash -c "! ls -d '$TMPDIR'/podster-merge-queue/run-*/rebase-807 2> /dev/null | grep -q ."
+check "  nothing is merged" never_called "^merge-gate"
 
 finish merge-queue

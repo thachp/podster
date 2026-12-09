@@ -530,6 +530,7 @@ refused "an origin that can't be fetched" 'could not fetch origin'
 stub ssh <<'EOF'
 #!/usr/bin/env bash
 echo "ssh $*" >> "$(dirname "$0")/../fix/calls"
+echo $$ >> "$(dirname "$0")/../fix/hung-pids"
 exec /bin/sleep 3608
 EOF
 git -C "$work" remote set-url origin "ssh://git@github.invalid/podster.git"
@@ -540,6 +541,7 @@ check "  within the bound" test "$(($(date +%s) - began))" -le 12
 check "  and says the fetch timed out twice" said "REFUSE .*could not fetch origin: git fetch timed out after 1 s, twice"
 check "  with SSH keepalives and a connect timeout" called "^ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20 "
 check "  after two tries" test "$(grep -c '^ssh ' "$fix/calls")" -eq 2
+check "  and no hung ssh is left running" bash -c '[ -s "$1" ] || exit 1; for p in $(cat "$1"); do ! kill -0 "$p" 2> /dev/null || exit 1; done' _ "$fix/hung-pids"
 check "  and nothing was applied or deployed" never_called "$changed_staging"
 rm -f "$bin/ssh"
 fresh

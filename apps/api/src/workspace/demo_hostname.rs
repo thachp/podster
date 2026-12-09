@@ -12,12 +12,16 @@
 //!   to remember to rewrite. Nothing while no revision is current, while an operator holds the room down, or while the
 //!   row is closed: the entry is then taken down.
 //! - **The applier** runs from the Demo job's alarm, with the Demo provider alone, whatever `DESIGN_DEMOS` says, as every
-//!   Demo takedown does. It records what it is about to write before it writes, asks the hostname's object again before
-//!   any write that serves, and counts an entry as written or gone only on the provider's answer. The long end frees the
-//!   claim only once [`entry_confirmed_absent`] holds.
+//!   Demo takedown does. It records what it is about to write before it writes. **Before a write that may serve more**
+//!   it asks routing's local checks and the hostname's object again, and works out what it wants once more after that
+//!   (the security review of PR 1080, M1, L4 and L6); **a removal, or a write that only narrows** (to Room only, or a
+//!   higher epoch, `podster_core::demo::demo_custom_write_narrows`), goes ahead even while the object can't be read. An
+//!   entry counts as written, or gone, only when the provider took the call **and a read back finds it so** (L3). The
+//!   long end frees the claim only once [`entry_confirmed_absent`] holds.
 //!
 //! Logs carry the room's ID and codes only, never the hostname.
 use super::*;
+use crate::content_provider::Raw;
 use podster_core::demo::job_backoff_ms;
 use podster_core::hostname_requests::CustomRoute;
 
@@ -77,26 +81,27 @@ pub(super) fn entry_confirmed_absent(sql: &SqlStorage, hostname: &str) -> R<bool
 /// One custom Demo host as its applier reads it.
 struct Host {
     host: String,
-    request: String,
     open: bool,
     applied: Option<String>,
     confirmed: bool,
+    /// The last value the applier confirmed there (`None` for absent).
+    confirmed_value: Option<String>,
     next_at: Option<i64>,
 }
 
 fn hosts(sql: &SqlStorage) -> R<Vec<Host>> {
     Ok(rows(
         sql,
-        "SELECT host, request_id, open, applied_value, confirmed, next_at FROM demo_custom_host ORDER BY host",
+        "SELECT host, open, applied_value, confirmed, confirmed_value, next_at FROM demo_custom_host ORDER BY host",
         vec![],
     )?
     .iter()
     .map(|row| Host {
         host: text(&row["host"]).unwrap_or_default(),
-        request: text(&row["request_id"]).unwrap_or_default(),
         open: int(&row["open"]) == 1,
         applied: text(&row["applied_value"]),
         confirmed: int(&row["confirmed"]) == 1,
+        confirmed_value: text(&row["confirmed_value"]),
         next_at: row["next_at"].as_i64(),
     })
     .collect())
@@ -144,7 +149,7 @@ fn answered(sql: &SqlStorage, hostname: &str, value: Option<&str>, taken: bool, 
     if taken && same {
         exec(
             sql,
-            "UPDATE demo_custom_host SET confirmed = 1, attempts = 0, next_at = NULL, updated_at = ? WHERE host = ?",
+            "UPDATE demo_custom_host SET confirmed = 1, confirmed_value = applied_value, attempts = 0, next_at = NULL, updated_at = ? WHERE host = ?",
             vec![now.into(), hostname.into()],
         )
     } else {
@@ -186,84 +191,122 @@ impl Workspace {
             return Ok(false);
         };
         let room = release_driver::room_id(sql);
-        match wanted {
+        let name = host.host.clone();
+        let taken = match wanted {
             Some(value) => {
-                // Asked again before anything is served: the hostname's object must hold exactly this request's claim,
-                // live. Refused, the host closes, so the next pass takes the entry down; unread, it waits.
-                let route = super::custom_hostname::route_at_object(
-                    &self.env,
-                    sql,
-                    &host.host,
-                    &room,
-                    &host.request,
-                )
-                .await;
-                match route {
-                    CustomRoute::Serve => {}
-                    CustomRoute::Refuse(code) => {
-                        console_log!(
-                            "demo: a custom Demo host closed before its write: room={} code={}",
-                            room,
-                            code
-                        );
-                        let (store, name) = (sql.clone(), host.host.clone());
-                        transaction_sync(&self.state, move || {
-                            close(&store, &name, now).map(|_| ())
-                        })?;
-                        return Ok(true);
+                // A write that may serve more waits on routing's checks, the room's own and the hostname's object's
+                // (L4, M1); one that only narrows never does.
+                let narrows = podster_core::demo::demo_custom_write_narrows(
+                    &name,
+                    host.confirmed_value.as_deref(),
+                    &value,
+                );
+                if !narrows {
+                    match self.demo_custom_routed(sql, &name, &room).await? {
+                        CustomRoute::Serve => {}
+                        CustomRoute::Refuse(code) => {
+                            console_log!(
+                                "demo: a custom Demo host closed before its write: room={} code={}",
+                                room,
+                                code
+                            );
+                            let (store, name) = (sql.clone(), name.clone());
+                            transaction_sync(&self.state, move || {
+                                close(&store, &name, now).map(|_| ())
+                            })?;
+                            return Ok(true);
+                        }
+                        CustomRoute::Wait(code) => {
+                            console_error!(
+                                "demo: a custom Demo host's write waits: room={} code={}",
+                                room,
+                                code
+                            );
+                            let (store, name, value) = (sql.clone(), name.clone(), value.clone());
+                            transaction_sync(&self.state, move || {
+                                answered(&store, &name, Some(&value), false, now)
+                            })?;
+                            return Ok(true);
+                        }
                     }
-                    CustomRoute::Wait(code) => {
-                        console_error!(
-                            "demo: a custom Demo host's write waits: room={} code={}",
-                            room,
-                            code
-                        );
-                        let (name, value) = (host.host.clone(), value.clone());
-                        let store = sql.clone();
-                        transaction_sync(&self.state, move || {
-                            answered(&store, &name, Some(&value), false, now)
-                        })?;
-                        return Ok(true);
-                    }
+                }
+                // What the room wants, worked out again now that the object was asked (L6): moved meanwhile, nothing
+                // is written, and the next pass takes what it wants then.
+                let open = is_open(sql, &name)? == Some(true);
+                if super::design::custom_host_wanted(sql, &name, open)?.as_deref()
+                    != Some(value.as_str())
+                {
+                    return Ok(true);
                 }
                 let label = rows(sql, "SELECT main_label FROM demo_config", vec![])?
                     .first()
                     .and_then(|row| text(&row["main_label"]))
                     .unwrap_or_default();
-                let (store, name, sent) = (sql.clone(), host.host.clone(), value.clone());
-                transaction_sync(&self.state, move || {
-                    about_to(&store, &name, Some(&sent), now)
-                })?;
-                let taken = provider
-                    .write_demo_custom_entry(&host.host, &value, &label)
+                let (store, sent, at) = (sql.clone(), value.clone(), name.clone());
+                transaction_sync(&self.state, move || about_to(&store, &at, Some(&sent), now))?;
+                let written = provider
+                    .write_demo_custom_entry(&name, &value, &label)
                     .await;
+                // Written only when a read back finds exactly it (L3).
+                let found = provider.read_raw_entry(&name).await;
+                let taken = written && matches!(&found, Raw::Value(read) if *read == value);
                 if !taken {
                     console_error!(
                         "demo: a custom Demo host's entry wasn't written: room={} code=demo_custom_entry_unwritten",
                         room
                     );
                 }
-                let (store, name) = (sql.clone(), host.host.clone());
-                transaction_sync(&self.state, move || {
-                    answered(&store, &name, Some(&value), taken, now)
-                })?;
+                (Some(value), taken)
             }
             None => {
-                let (store, name) = (sql.clone(), host.host.clone());
-                transaction_sync(&self.state, move || about_to(&store, &name, None, now))?;
-                let taken = provider.delete_demo_custom_entry(&host.host).await;
+                let (store, at) = (sql.clone(), name.clone());
+                transaction_sync(&self.state, move || about_to(&store, &at, None, now))?;
+                let deleted = provider.delete_demo_custom_entry(&name).await;
+                // Gone only when a read back finds no custom Demo entry of this host's there (L3).
+                let found = provider.read_raw_entry(&name).await;
+                let gone = match &found {
+                    Raw::Absent | Raw::NotText => true,
+                    Raw::Value(read) => {
+                        podster_core::demo::demo_custom_entry_script(&name, read).is_none()
+                    }
+                    Raw::Unknown => false,
+                };
+                let taken = deleted && gone;
                 if !taken {
                     console_error!(
                         "demo: a custom Demo host's entry wasn't removed: room={} code=demo_custom_entry_left",
                         room
                     );
                 }
-                let (store, name) = (sql.clone(), host.host.clone());
-                transaction_sync(&self.state, move || {
-                    answered(&store, &name, None, taken, now)
-                })?;
+                (None, taken)
             }
-        }
+        };
+        let (value, taken) = taken;
+        let store = sql.clone();
+        transaction_sync(&self.state, move || {
+            answered(&store, &name, value.as_deref(), taken, now)
+        })?;
         Ok(true)
+    }
+
+    /// Routing's checks for a custom Demo host, asked again before a write that may serve more (L4): the room's own
+    /// (`custom_hostname::route_local_for`), for exactly the open request this row is under, then the hostname's object.
+    async fn demo_custom_routed(&self, sql: &SqlStorage, host: &str, room: &str) -> R<CustomRoute> {
+        let claims_open = super::hostname::claims_open(sql);
+        let (local, request) = super::custom_hostname::route_local_for(sql, host, claims_open)?;
+        let row = rows(
+            sql,
+            "SELECT request_id FROM demo_custom_host WHERE host = ?",
+            vec![host.into()],
+        )?
+        .first()
+        .and_then(|row| text(&row["request_id"]));
+        Ok(match (local, request) {
+            (CustomRoute::Serve, Some(request)) if Some(&request) == row.as_ref() => {
+                super::custom_hostname::route_at_object(&self.env, sql, host, room, &request).await
+            }
+            (CustomRoute::Serve, _) => CustomRoute::Refuse("hostname_not_claimed"),
+            (other, _) => other,
+        })
     }
 }

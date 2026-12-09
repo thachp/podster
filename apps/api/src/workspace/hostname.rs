@@ -526,10 +526,25 @@ pub(super) fn read_demo(
 
 /// What a viewer of the room's Demo is shown of its custom hostname (`getDemo`'s `custom_host`, the contract's
 /// `PreviewHostnameView` shape): the latest Demo request's name and setup status, and nothing else, or null.
+///
+/// **Only a name that serves** (the security review of PR 1080, L5): the open Demo request, `claimed`, whose
+/// `demo_custom_host` routing holds open. A pending, refused, ending or ended request, which may name a domain the room
+/// never proved, is never shown here; the owner reads those on `getDemoHostname`.
 pub(super) fn demo_host_view(sql: &SqlStorage, now: i64) -> R<Value> {
-    let Some(row) = latest_request(sql, HostnameRole::Demo)? else {
+    let Some(row) = open_request(sql, HostnameRole::Demo)?
+        .filter(|row| row["state"].as_str() == Some("claimed"))
+    else {
         return Ok(Value::Null);
     };
+    let serving = row["hostname"]
+        .as_str()
+        .map(|host| super::demo_hostname::is_open(sql, host))
+        .transpose()?
+        .flatten()
+        == Some(true);
+    if !serving {
+        return Ok(Value::Null);
+    }
     let whole = request_view(sql, &row, now, None)?;
     Ok(json!({ "hostname": whole["hostname"], "setup_status": whole["setup_status"] }))
 }

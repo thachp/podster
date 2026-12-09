@@ -11,8 +11,9 @@
 --    the Demo applier has confirmed its entry gone. `open` is routing's: 1 while the claim is committed, Cloudflare reads
 --    it `active` and the hostname's object held this request's claim, live. What the room wants there is worked out from
 --    the Demo's own rows by `podster_core::demo::demo_custom_host_entry`, never stored; `applied_value` is what the
---    applier last wrote (null for absent), and `confirmed` is 1 only once the provider took exactly that, so a value
---    here that isn't what the room wants is simply owed again. Kept through a room's erasure, as `preview_apply` is: the
+--    applier last wrote (null for absent), and `confirmed` is 1 only once the provider took exactly that and a read back
+--    found it so, so a value here that isn't what the room wants is simply owed again. `confirmed_value` is the last
+--    value so confirmed (null for absent), which tells a narrowing write from one that may serve more. Kept through a room's erasure, as `preview_apply` is: the
 --    takedown still needs it.
 PRAGMA defer_foreign_keys = ON;
 CREATE TABLE custom_hostname_role_copy (request_id TEXT PRIMARY KEY, role TEXT) WITHOUT ROWID;
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS demo_custom_host (host TEXT PRIMARY KEY CHECK (length
   open INTEGER NOT NULL DEFAULT 0 CHECK (open IN (0, 1)),
   applied_value TEXT CHECK (applied_value IS NULL OR (length(applied_value) BETWEEN 1 AND 512 AND substr(applied_value, 1, 5) = 'demo:')),
   confirmed INTEGER NOT NULL DEFAULT 0 CHECK (confirmed IN (0, 1)),
+  confirmed_value TEXT CHECK (confirmed_value IS NULL OR (length(confirmed_value) BETWEEN 1 AND 512 AND substr(confirmed_value, 1, 5) = 'demo:')),
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
   next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
   updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer')) WITHOUT ROWID;

@@ -133,6 +133,11 @@ const path = (r: Room) => `/v1/workspaces/${r.id}/demo-hostname`;
 const ask = (r: Room, hostname: string, who: Who = r.owner) => api(who, "PUT", path(r), { hostname });
 const requestRow = (r: Room, role = "demo") => inRoom(r.id, (sql) => sql.exec("SELECT id, hostname, role, state, open, end_reason FROM hostname_request WHERE role = ? ORDER BY requested_at DESC, id DESC LIMIT 1", role).toArray()[0] ?? null);
 const hostRow = (r: Room, name: string) => inRoom(r.id, (sql) => sql.exec("SELECT open, applied_value, confirmed FROM demo_custom_host WHERE host = ?", name).toArray()[0] ?? null);
+const fault = (body: unknown) => fetch(`https://${FAKE.control}/fault`, { method: "POST", body: JSON.stringify(body) });
+const setAccess = async (r: Room, access: "room" | "public") => {
+  const version = (await api(r.owner, "GET", `/v1/workspaces/${r.id}/demo`)).body.version;
+  expect((await api(r.owner, "PUT", `/v1/workspaces/${r.id}/demo/access`, { version, access })).status).toBe(200);
+};
 const events = (r: Room) => all(r.id, "SELECT type FROM event WHERE type LIKE 'demo_hostname.%' ORDER BY seq").then((found) => found.map((e: any) => e.type));
 /** The hostname job's turn made due now, and one pass of the room's alarm (as preview-hostname.spec.ts's `step`). */
 const step = async (r: Room) => {
@@ -216,6 +221,8 @@ describe("the custom Demo hostname's routes (issue 979, slice G6)", () => {
     expect(asked.body.request).toMatchObject({ hostname: name, state: "pending", setup_status: "proof_pending", requested_by: r.owner.id });
     expect(await requestRow(r)).toMatchObject({ role: "demo", state: "pending", open: 1 });
     expect(await all(r.id, "SELECT role FROM custom_hostname_role")).toEqual([{ role: "demo" }]);
+    // A pending name the room hasn't proved is never shown to the Demo's viewers, the owner included (review L5).
+    for (const who of [r.owner, r.member]) expect((await api(who, "GET", `/v1/workspaces/${r.id}/demo`)).body.custom_hostname).toBeNull();
     const version = (await api(r.owner, "GET", `/v1/workspaces/${r.id}`)).body.policy_version;
     expect((await api(r.owner, "PUT", `/v1/workspaces/${r.id}/design/settings`, { policy_version: version, enabled: false })).status).toBe(200);
     expect((await ask(r, newName())).code).toBe("design_off");
@@ -292,6 +299,65 @@ describe("serving on a custom Demo hostname (slice G6)", () => {
     expect(await hostRow(r, demo.name)).toMatchObject({ open: 1, applied_value: null, confirmed: 1 });
     expect((await api(r.member, "POST", "/v1/preview-access", { host: demo.name, st, r: "/" })).code).toBe("preview_access_refused");
   }, ["test_design_demos_on", "test_releases_on", "test_previews_on"]));
+});
+
+describe("the custom Demo host's applier (the security review of PR 1080)", () => {
+  it("narrows or removes the entry while the hostname's object can't be read, and never widens it then (M1)", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await routed(r);
+    await setAccess(r, "public");
+    await step(r);
+    await step(r);
+    expect((await entries())[demo.name]).toBe(`demo:open:${gate(r)}:0:${demo.script}@${demo.name}`);
+    // The object can't be read from here on.
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_claim_object_unread (x INTEGER)"));
+    // Back to Room only, its epoch up: narrowed at once.
+    await setAccess(r, "room");
+    await step(r);
+    await step(r);
+    expect((await entries())[demo.name]).toBe(`demo:room:${gate(r)}:1:${demo.script}@${demo.name}`);
+    // Public again would serve more: it waits for the object, and the name stays Room only.
+    await setAccess(r, "public");
+    await step(r);
+    await step(r);
+    expect((await entries())[demo.name]).toBe(`demo:room:${gate(r)}:1:${demo.script}@${demo.name}`);
+    // Nothing was sent: the row still holds the narrowed entry it confirmed, and the wider one stays owed.
+    expect(await hostRow(r, demo.name)).toMatchObject({ open: 1, confirmed: 1, applied_value: `demo:room:${gate(r)}:1:${demo.script}@${demo.name}` });
+    // Removed: the entry goes whatever the object says.
+    expect((await api(r.owner, "DELETE", path(r))).status).toBe(200);
+    await step(r);
+    expect((await entries())[demo.name]).toBeUndefined();
+    expect(await hostRow(r, demo.name)).toMatchObject({ open: 0, applied_value: null, confirmed: 1 });
+  }));
+
+  it("counts a write as made only when a read back finds it, and tries again until it does (L3)", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await current(r);
+    const name = newName();
+    const asked = await ask(r, name);
+    await answerWith(name, asked.body.request.challenge_value);
+    await step(r);
+    await step(r);
+    await setAtCloudflare(name, "active");
+    // The first read back after the write answers as if nothing were there.
+    await fault({ op: "entry.get", times: 1, stale: true });
+    await step(r);
+    expect(await hostRow(r, name)).toMatchObject({ open: 1, confirmed: 0 });
+    // Not confirmed, so the claim's end would still wait on it; the next pass writes it again and reads it back.
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT 1 FROM demo_custom_host WHERE host = ? AND confirmed = 1", name).toArray().length)).toBe(0);
+    await step(r);
+    expect(await hostRow(r, name)).toMatchObject({ open: 1, confirmed: 1, applied_value: `demo:room:${gate(r)}:0:${demo.script}@${name}` });
+    expect((await entries())[name]).toBe(`demo:room:${gate(r)}:0:${demo.script}@${name}`);
+    // A delete the provider refused isn't gone either, and the claim isn't freed until it is.
+    expect((await api(r.owner, "DELETE", path(r))).status).toBe(200);
+    await fault({ op: "entry.delete", times: 1, status: 500 });
+    await step(r);
+    expect(await hostRow(r, name)).toMatchObject({ open: 0, applied_value: null, confirmed: 0 });
+    expect((await entries())[name]).toBeDefined();
+    await step(r);
+    expect((await entries())[name]).toBeUndefined();
+    expect(await hostRow(r, name)).toMatchObject({ open: 0, applied_value: null, confirmed: 1 });
+  }));
 });
 
 describe("taking a custom Demo hostname down (slice G6)", () => {

@@ -2794,7 +2794,7 @@ components:
         version: { type: integer }
         current_revision_id: { type: [string, "null"] }
         host: { type: [string, "null"], description: "The main host, only to a person who may view the Demo, or to anyone while it is public." }
-        custom_hostname: { oneOf: [{ $ref: "#/components/schemas/DemoHostnameView" }, { type: "null" }], description: "The room's custom Demo hostname (slice G6), its name and setup status only, to whoever may be shown the main host, since it serves what the main host serves; null otherwise, or when the room has no request. Its challenge, who asked and Cloudflare's status are on `getDemoHostname`, for the owner only." }
+        custom_hostname: { oneOf: [{ $ref: "#/components/schemas/DemoHostnameView" }, { type: "null" }], description: "The room's custom Demo hostname (slice G6), its name and setup status only, to whoever may be shown the main host (an agent only while the Demo is public, as for the main host), since it serves what the main host serves; null otherwise. Only a name that is claimed and routed is ever shown: a pending, refused, ending or ended request never is. Its challenge, who asked and Cloudflare's status are on `getDemoHostname`, for the owner only." }
         revisions: { type: array, items: { $ref: "#/components/schemas/DemoRevision" } }
         next_before: { type: [string, "null"] }
     SetIdeaSettings:

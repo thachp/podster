@@ -879,6 +879,25 @@ pub fn demo_custom_host_entry(host: &DemoCustomHost) -> Option<String> {
     )
 }
 
+/// **Whether writing `wanted` on a custom Demo hostname only narrows what it serves** (the security review of PR 1080, M1),
+/// given what the applier last confirmed there (`applied`, `None` for confirmed absent or unknown). Narrowing is the same
+/// script under the same gate ID going to Room only from open, or staying Room only at an epoch no lower than before: the
+/// name then serves no one it didn't already. Such a write, like a removal, never waits on the hostname's object, so a
+/// takedown or an epoch rise is never held up by an object that can't be read. Anything else, a first write, a new
+/// script, or going open, may serve more, and is written only once routing's checks and the object hold.
+pub fn demo_custom_write_narrows(host: &str, applied: Option<&str>, wanted: &str) -> bool {
+    let (Some(before), Some(after)) = (
+        applied.and_then(|value| demo_custom_entry_script(host, value)),
+        demo_custom_entry_script(host, wanted),
+    ) else {
+        return false;
+    };
+    before.gate_id == after.gate_id
+        && before.script == after.script
+        && after.gate == DemoGate::Room
+        && (before.gate == DemoGate::Open || after.epoch >= before.epoch)
+}
+
 /// What the job's marker file holds in a Demo, at the release marker's path: the revision's ID and its commit, and
 /// nothing else. `None` unless both are of their form.
 pub fn demo_marker_body(revision_id: &str, commit_sha: &str) -> Option<String> {

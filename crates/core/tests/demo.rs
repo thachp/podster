@@ -1028,3 +1028,47 @@ fn a_custom_demo_host_follows_the_main_host_and_nothing_else() {
     assert_eq!(demo_custom_entry_script("other.example.com", &room), None);
     assert_eq!(demo_entry_script(&room), None);
 }
+
+/// Only a narrowing write skips the hostname object's check (the security review of PR 1080, M1): the same script and
+/// gate ID going Room only, or staying Room only at an epoch no lower. A first write, a new script, going open, an epoch
+/// fall or another room's gate ID may serve more.
+#[test]
+fn only_a_narrowing_custom_demo_write_skips_the_object() {
+    let host = "demo.example.com";
+    let gate = "pvw_0123456789abcdef0123456789abcdef";
+    let other_gate = "pvw_fedcba9876543210fedcba9876543210";
+    let a = "k3v9q2.drv_0123456789abcdef0123456789abcdef";
+    let b = "k3v9q2.drv_fedcba9876543210fedcba9876543210";
+    let entry = |g: DemoGate, id: &str, epoch: u64, script: &str| {
+        demo_custom_entry_value(g, id, epoch, script, host).expect("an entry")
+    };
+    let open4 = entry(DemoGate::Open, gate, 4, a);
+    let room4 = entry(DemoGate::Room, gate, 4, a);
+    let room5 = entry(DemoGate::Room, gate, 5, a);
+    assert!(demo_custom_write_narrows(host, Some(&open4), &room4));
+    assert!(demo_custom_write_narrows(host, Some(&open4), &room5));
+    assert!(demo_custom_write_narrows(host, Some(&room4), &room5));
+    assert!(demo_custom_write_narrows(host, Some(&room5), &room5));
+    for (before, after) in [
+        (None, room4.clone()),
+        (Some(room4.clone()), open4.clone()),
+        (Some(room5.clone()), room4.clone()),
+        (Some(room4.clone()), entry(DemoGate::Room, gate, 4, b)),
+        (Some(room4.clone()), entry(DemoGate::Room, other_gate, 4, a)),
+        (
+            Some("k3v9q2.rel_0123456789abcdef0123456789abcdef".to_owned()),
+            room4.clone(),
+        ),
+    ] {
+        assert!(
+            !demo_custom_write_narrows(host, before.as_deref(), &after),
+            "{before:?} {after}"
+        );
+    }
+    // Read for another host, nothing narrows.
+    assert!(!demo_custom_write_narrows(
+        "other.example.com",
+        Some(&open4),
+        &room4
+    ));
+}

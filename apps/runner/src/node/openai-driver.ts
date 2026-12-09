@@ -40,7 +40,7 @@ import { RESULT_TOOL } from "../core/policy.js";
 import { LIST_REFERENCES_DESCRIPTION, READ_REFERENCE_DESCRIPTION } from "../core/references.js";
 import { DELEGATE_DESCRIPTION } from "../core/specialists.js";
 import { CHANGE_TYPES } from "../core/pull-text.js";
-import { IDEA_DESCRIPTION_DESCRIPTION, IDEA_TITLE_DESCRIPTION, SUMMARY_FIELD_DESCRIPTION, type AgentDriver, type DriverOutcome, type DriverRun, type DriverSession } from "../core/run-interface.js";
+import { IDEA_DESCRIPTION_DESCRIPTION, IDEA_TITLE_DESCRIPTION, SUMMARY_FIELD_DESCRIPTION, WORK_LOG_ITEM_DESCRIPTION, type AgentDriver, type DriverOutcome, type DriverRun, type DriverSession } from "../core/run-interface.js";
 import { silentLogger, type Logger } from "../core/runtime.js";
 import { shellDescription } from "../core/toolchains.js";
 import { MAX_SUMMARY_CHARS, refusalText } from "../core/tool-policy.js";
@@ -70,7 +70,7 @@ export const OPENAI_TOOL_SHAPES: Readonly<Record<"read" | "search" | "write" | "
 
 /**
  * The structured result's strict schema: Runner's `RESULT_SCHEMA` in the shape strict mode takes (every property
- * required, `change_type` and `idea` nullable). Its bounds aren't repeated here, but the summary's limit is named in words (2026-11-27):
+ * required, `change_type`, `idea` and `work_log` nullable, and each of the work log's lists required, empty for none). Its bounds aren't repeated here, but the summary's limit is named in words (2026-11-27):
  * Runner checks the result itself either way.
  */
 export const OPENAI_RESULT_PARAMETERS: Schema = strictSchema({
@@ -80,6 +80,18 @@ export const OPENAI_RESULT_PARAMETERS: Schema = strictSchema({
   change_type: { type: ["string", "null"], enum: [...CHANGE_TYPES, null] },
   // Issue 952: optional, so nullable; a null is dropped before Runner's check, as for change_type.
   idea: { anyOf: [strictSchema({ title: { type: "string", description: IDEA_TITLE_DESCRIPTION }, description: { type: "string", description: IDEA_DESCRIPTION_DESCRIPTION } }), { type: "null" }] },
+  // Issue 980: optional, so nullable; an empty list is none, and a log with no item at all is none (`parseRunResult`).
+  work_log: {
+    anyOf: [
+      strictSchema({
+        instructions: { type: "array", items: { type: "string", description: WORK_LOG_ITEM_DESCRIPTION } },
+        choices: { type: "array", items: { type: "string", description: WORK_LOG_ITEM_DESCRIPTION } },
+        checked: { type: "array", items: { type: "string", description: WORK_LOG_ITEM_DESCRIPTION } },
+        unverified: { type: "array", items: { type: "string", description: WORK_LOG_ITEM_DESCRIPTION } },
+      }),
+      { type: "null" },
+    ],
+  },
 });
 export const RESULT_DESCRIPTION = `Give the task's structured result: call it once, when you are done or can't go on. Its summary is at most ${MAX_SUMMARY_CHARS} characters.`;
 

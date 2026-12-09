@@ -341,5 +341,31 @@
     "demo:room:0:k3v9q2.drv_0123456789abcdef0123456789abcdef@app.example.com",
     "demo:room:pvw_0123456789abcdef0123456789abcdef:1000000000000000:k3v9q2.drv_0123456789abcdef0123456789abcdef@app.example.com",
     "demo:other:pvw_0123456789abcdef0123456789abcdef:0:k3v9q2.drv_0123456789abcdef0123456789abcdef@app.example.com"
+  ],
+  "storage_full_about": "The key that says a label's app is at its managed database's storage cap (issue 892, decision 279; podster_core::app_storage). The private API writes it, holding storage_full_value, while any database of that label's environment is at 500 MB; the content Worker refuses that label's writes with app_storage_full while it is there, and with app_storage_unknown while it can't be read. Its prefix holds an underscore, which no host can, so no serve entry's key and not the stop key is one.",
+  "storage_full_prefix": "_full:",
+  "storage_full_value": "full",
+  "storage_full_labels": [
+    "a",
+    "k3v9q2",
+    "abcdefghijklmnopqrstuvwxyz",
+    "0"
+  ],
+  "invalid_storage_full_keys": [
+    "",
+    "_full:",
+    "_full",
+    "full:k3v9q2",
+    "_Full:k3v9q2",
+    "_full:K3v9q2",
+    "_full:k3-v9q2",
+    "_full:k3_v9q2",
+    "_full:k3v9q2.apps.example",
+    "_full:abcdefghijklmnopqrstuvwxyz0",
+    "_full:_full:k3v9q2",
+    " _full:k3v9q2",
+    "_full:k3v9q2 ",
+    "_stop",
+    "k3v9q2.apps.example"
   ]
 }

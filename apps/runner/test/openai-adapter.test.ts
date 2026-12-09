@@ -270,6 +270,13 @@ describe("a run through the OpenAI adapter, offline", () => {
     expect(idea.anyOf).toEqual([{ type: "object", properties: { title: expect.any(Object), description: expect.any(Object) }, required: ["title", "description"], additionalProperties: false }, { type: "null" }]);
   });
 
+  it("issue 980: offers the work log as a strict, nullable object of four lists of strings", () => {
+    expect(OPENAI_RESULT_PARAMETERS.required).toContain("work_log");
+    const log = OPENAI_RESULT_PARAMETERS.properties.work_log as { anyOf: { required?: string[]; additionalProperties?: boolean; type?: string }[] };
+    expect(log.anyOf[0]).toMatchObject({ type: "object", required: ["instructions", "choices", "checked", "unverified"], additionalProperties: false });
+    expect(log.anyOf[1]).toEqual({ type: "null" });
+  });
+
   it("stops on the turn cap, as Runner's broker counts it", async () => {
     const answers = Array.from({ length: 4 }, (_, i) => call(i + 1, "read", { path: "sum.js" }));
     const { handle, upstream } = await runOnce(answers, { ...FACTS, caps: { ...CAPS, turns: 3 } });

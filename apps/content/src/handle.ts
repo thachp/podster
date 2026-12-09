@@ -26,7 +26,9 @@
 //      request sent on is sent with the dispatch's limits (`limits.ts`), and with none configured it is refused and
 //      nothing of the app runs; a read is sent to the app as a static host's is; a write that passes every rule is
 //      counted against its app's write budget (`counter.ts`, by the app's label) and then sent to the app with its
-//      body, and over the budget, or with a budget that can't be read, it is refused and the app never sees it. Every
+//      body, and over the budget, or with a budget that can't be read, it is refused and the app never sees it. Before
+//      it is counted, a write is refused `507 app_storage_full` while its label's storage-cap key is there (issue 892, a
+//      managed database at 500 MB), and `503 app_storage_unknown` while that key can't be read; reads go on. Every
 //      answer for a host with code is never kept and is readable by the origin `null` only. With the switch off, a
 //      host with code serves nothing, as before 2026-11-25. A read to a host with code is counted against its app's
 //      read-dispatch cap (`counter.ts`'s `readCounter`, by the app's label, F-1 option A) before it is sent on, and over
@@ -67,7 +69,7 @@ import { BUDGET_REFUSAL_STATUS, retryAfterSeconds } from "./budget";
 import { READ_BUDGET_REFUSAL_STATUS, type ReadGate, type ReadRefusal, type WriteGate } from "./counter";
 import { HOLD_MS, holdBody } from "./hold";
 import type { DispatchLimits } from "./limits";
-import { customEntryKind, defaultEntryKind, defaultHostLabel, isHost, isWrittenHost, onDomain, scriptLabel, scriptRelease, STOP_KEY } from "./names";
+import { customEntryKind, defaultEntryKind, defaultHostLabel, isHost, isWrittenHost, onDomain, scriptLabel, scriptRelease, STOP_KEY, STORAGE_FULL_VALUE, storageFullKey } from "./names";
 import { DEMO_MARK, demoCustomEntry, demoEntry, demoSandboxPolicy, demoScriptLabel } from "./demo";
 import { cookiePairs, ENTER_PAGE, ENTER_PATH, ENTER_POLICY, gateCookies, isPodsterPath, MARKER_HEADER, nextRound, PREVIEW_MARK, PREVIEW_ROBOTS, previewCustomEntry, previewEntry, type PreviewEntry, type PreviewKeys, previewSandboxPolicy, readState, refusalCode, returnPathOk, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, setCookie, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, STOPPED_PAGE, base64url, checkClaims, type TokenRefusal, type TokenType, verifiedClaims, writeAllowed, writeState } from "./preview";
 import { allowedMethods, bodyWithinCap, CODE_ALLOW_ORIGIN, checkPreflight, checkRequest, forwardedHeaders, type HostKind, isJsonContentType, READ_HEADERS, REFUSAL_STATUS, type RequestClass } from "./requests";
@@ -403,6 +405,25 @@ function budgetWait(refusal: { code: string; retryAfterMs?: bigint }, site: Site
   return { "retry-after": String(retryAfterSeconds(refusal.retryAfterMs)), ...expose };
 }
 
+/** The statuses of a write refused at the storage cap: full, `507`; a cap that can't be read, `503`. */
+export const STORAGE_REFUSAL_STATUS = { full: 507, unknown: 503 } as const;
+
+/**
+ * Whether a label's app may still write, by its storage-cap key (issue 892, `podster_core::app_storage`): `room` when the
+ * key isn't there, `full` when it holds exactly `STORAGE_FULL_VALUE`, and `unknown` when it can't be read or holds
+ * anything else. One read, cached as a serve entry's is.
+ */
+async function storageOf(deps: Deps, label: string): Promise<"room" | "full" | "unknown"> {
+  const key = storageFullKey(label);
+  if (key === null) return "unknown";
+  try {
+    const value = await deps.entries.get(key, { cacheTtl: KV_CACHE_SECONDS });
+    return value === null ? "room" : value === STORAGE_FULL_VALUE ? "full" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
 /**
  * A request to a host whose release carries code. The rules for its kind come first, each refusal with its own code
  * and status, so a page can tell what it got wrong. Then, with the switch off, a read or an allowed preflight is
@@ -463,8 +484,14 @@ async function codeHost(request: Request, url: URL, site: Site, script: string, 
   if (checked.value === "write") {
     const body = await bodyWithin(request);
     if (body === null) return asCode(REFUSAL_STATUS.write_too_large, "write_too_large");
-    // Counted first. The label is the script's, which a confirmed entry always has.
+    // The label is the script's, which a confirmed entry always has.
     const label = scriptLabel(script);
+    // The storage cap first (issue 892): while the label's key says its managed database is full, the write is refused
+    // before it is counted, and the app never sees it; its reads go on. A key that can't be read, or holds anything but
+    // the value the private API writes, refuses too: it fails closed.
+    const storage = label === null ? "unknown" : await storageOf(deps, label);
+    if (storage !== "room") return asCode(STORAGE_REFUSAL_STATUS[storage], storage === "full" ? "app_storage_full" : "app_storage_unknown");
+    // Then counted.
     const budget = label === null ? null : await deps.writes.admit(label);
     if (budget === null || !budget.ok) {
       const refusal = budget === null ? ({ code: "write_budget_unknown" } as const) : budget.refusal;

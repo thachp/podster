@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fixture from "../../../packages/contracts/serve-entry.fixture.json";
 import { CODE_APPS_ENABLED, type Deps, FORWARDED_REQUEST_HEADERS, handle, isValidationPath, KV_CACHE_SECONDS, PASSED_RESPONSE_HEADERS, sandboxPolicy, STOP_KEPT_MS, VALIDATION_PATHS } from "../src/handle";
-import { CODE_MARK, customEntryScript, defaultHostLabel, isHost, isScriptName, isWrittenHost, scriptLabel, STOP_KEY } from "../src/names";
+import { CODE_MARK, customEntryScript, defaultHostLabel, isHost, isScriptName, isWrittenHost, scriptLabel, STOP_KEY, STORAGE_FULL_PREFIX, STORAGE_FULL_VALUE, storageFullKey } from "../src/names";
 import type { Admission, ReadAdmission } from "../src/counter";
 import { HOLD_BYTES } from "../src/hold";
 import { MAX_WRITE_BODY_BYTES, READ_HEADERS, WRITE_METHODS } from "../src/requests";
@@ -1282,6 +1282,54 @@ describe("a host whose release carries code", () => {
     };
     expect(await answerOf(await get(w, "/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS }))).toEqual([502, CODE_OWN, "error\n"]);
     expect(w.sent).toEqual([]);
+  });
+
+  // Issue 892's storage cap (decision 279, question 2; `podster_core::app_storage`): a managed database at 500 MB has its
+  // label's key written by the private API, and while it is there the app's writes are refused and its reads go on.
+  it("refuses a write while the label's storage-cap key is there, 507 app_storage_full, before it is counted, and reads go on", async () => {
+    const w = codeWorld();
+    const key = storageFullKey("k3v9q2");
+    expect(key).toBe(`${fixture.storage_full_prefix}k3v9q2`);
+    w.kv.set(key!, fixture.storage_full_value);
+    for (const method of WRITE_METHODS) {
+      expect(await answerOf(await get(w, "/api/items", { method, body: "{}", headers: JSON_HEADERS })), method).toEqual([507, CODE_OWN, "app_storage_full\n"]);
+    }
+    // Never counted, never sent, and the key read as a serve entry is, with its cache lifetime.
+    expect([w.counted, w.sent]).toEqual([[], []]);
+    expect(w.reads.filter((read) => read.key === key)).toEqual(WRITE_METHODS.map(() => ({ key, cacheTtl: KV_CACHE_SECONDS })));
+    // Reads go on: counted against the read cap and served by the app.
+    const page = await get(w, "/api/items");
+    expect([page.status, await page.text(), w.readsCounted]).toEqual([200, "<h1>app</h1>", ["k3v9q2"]]);
+    // Another label's key changes nothing for this one.
+    w.kv.delete(key!);
+    w.kv.set(storageFullKey("other")!, fixture.storage_full_value);
+    expect((await get(w, "/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS })).status).toBe(200);
+    expect([w.counted, w.order.filter((step) => step !== "read")]).toEqual([["k3v9q2"], ["dispatch", "count", "dispatch"]]);
+  });
+
+  it("refuses a write as unknown, 503 app_storage_unknown, when the key can't be read or holds anything else", async () => {
+    const w = codeWorld();
+    const key = storageFullKey("k3v9q2")!;
+    w.failReads.keys.add(key);
+    expect(await answerOf(await get(w, "/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS }))).toEqual([503, CODE_OWN, "app_storage_unknown\n"]);
+    w.failReads.keys.clear();
+    for (const value of ["", "FULL", "full ", "stopped", "1"]) {
+      w.kv.set(key, value);
+      expect(await answerOf(await get(w, "/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS })), JSON.stringify(value)).toEqual([503, CODE_OWN, "app_storage_unknown\n"]);
+    }
+    expect([w.counted, w.sent]).toEqual([[], []]);
+    // A read still goes on.
+    expect((await get(w, "/api/items")).status).toBe(200);
+  });
+
+  it("reads the key in the fixture's form for every label, and never as a host's entry or the stop key", () => {
+    expect([STORAGE_FULL_PREFIX, STORAGE_FULL_VALUE]).toEqual([fixture.storage_full_prefix, fixture.storage_full_value]);
+    for (const label of fixture.storage_full_labels) expect(storageFullKey(label)).toBe(`${fixture.storage_full_prefix}${label}`);
+    for (const notLabel of ["", "K3", "k3-v9", "k3.v9", "abcdefghijklmnopqrstuvwxyz0", "_stop"]) expect(storageFullKey(notLabel), notLabel).toBeNull();
+    for (const label of fixture.storage_full_labels) {
+      const key = storageFullKey(label)!;
+      expect(isHost(key) || key === STOP_KEY, key).toBe(false);
+    }
   });
 
   // F-1 of the M6 security review, option A (the owner's choice of 2026-12-03): an app's code can write to its store

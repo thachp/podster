@@ -31,6 +31,7 @@ const KEPT: Record<string, string> = {
   app_label_approval: "a label's approval, by ID, which the takedown still reads",
   app_service_deletion: "each billed database owed its deletion, IDs only (issue 892)",
   app_service_resource: "each database's record, IDs only, so a billed database is never forgotten (issue 892)",
+  app_storage_flag: "a label's storage-cap key outside the room, by label only, kept until the size job has removed it (issue 892)",
   app_store: "the app's stores, which the takedown deletes after the erasure",
   audit_event: "the room's record, IDs only; the erasure clears what it kept beside each entry",
   copy_retirement: "a working copy's retirement, the record the erasure leaves (slice E8)",

@@ -685,6 +685,46 @@ impl Provider {
         }
     }
 
+    /// The storage-cap key of `label` (issue 892, `podster_core::app_storage`), or `None` for anything not a label.
+    fn storage_full_url(&self, label: &str) -> Option<String> {
+        podster_core::app_storage::storage_full_key(label).map(|key| {
+            format!(
+                "{API}/accounts/{}/storage/kv/namespaces/{}/values/{}",
+                self.account,
+                self.kv_namespace,
+                escaped(&key)
+            )
+        })
+    }
+
+    /// **Sets the storage-cap key of `label`** (issue 892): while it is there, the content Worker refuses that label's
+    /// writes, `app_storage_full`, and its reads go on. `true` only when the provider said it was written. Only the
+    /// room's size job (`workspace/service_size.rs`) calls it, for one of the room's own labels.
+    pub(crate) async fn write_storage_full(&self, label: &str) -> bool {
+        let Some(url) = self.storage_full_url(label) else {
+            return false;
+        };
+        call(
+            Method::Put,
+            url,
+            &self.routing_token,
+            Some(podster_core::app_storage::STORAGE_FULL_VALUE.to_owned()),
+        )
+        .await
+        .is_some_and(|answer| answer.status == 200 && answer.json()["success"] == true)
+    }
+
+    /// Removes the storage-cap key of `label`. `true` only when the provider said it was done, which a key that isn't
+    /// there answers too (spike G).
+    pub(crate) async fn delete_storage_full(&self, label: &str) -> bool {
+        let Some(url) = self.storage_full_url(label) else {
+            return false;
+        };
+        call(Method::Delete, url, &self.routing_token, None)
+            .await
+            .is_some_and(|answer| answer.status == 200 && answer.json()["success"] == true)
+    }
+
     /// One page of the serve entries' keys. `None` when there was no answer, or one that isn't exactly a page.
     pub(crate) async fn list_entries(&self, cursor: Option<&str>) -> Option<KeyPage> {
         let mut url = format!(

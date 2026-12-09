@@ -82,7 +82,7 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
   const demos = state.public_demos ?? [];
   const demoHost = demos.find((demo) => demo.host !== null)?.host ?? null;
   // The custom Demo hostname once proved (slice G6), named beside the main host, as the demo's confirmation names it.
-  const demoCustom = demos.find((demo) => demo.custom_host)?.custom_host ?? null;
+  const demoCustom = demos.find((demo) => demo.custom_hostname)?.custom_hostname ?? null;
   const [pending, setPending] = useState(false);
   const after = useRef<HTMLDivElement>(null);
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;

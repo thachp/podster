@@ -255,7 +255,7 @@ describe("serving on a custom Demo hostname (slice G6)", () => {
     expect(await events(r)).toEqual(["demo_hostname.requested", "demo_hostname.claimed"]);
     // Viewers see its name and setup status only; the owner's read has the rest.
     const read = (await api(r.member, "GET", `/v1/workspaces/${r.id}/demo`)).body;
-    expect(read.custom_host).toEqual({ hostname: demo.name, setup_status: "active" });
+    expect(read.custom_hostname).toEqual({ hostname: demo.name, setup_status: "active" });
     // Public: the name opens as the main host does. Room only again: the epoch rises on both.
     const version = read.version as number;
     expect((await api(r.owner, "PUT", `/v1/workspaces/${r.id}/demo/access`, { version, access: "public" })).status).toBe(200);
@@ -263,7 +263,7 @@ describe("serving on a custom Demo hostname (slice G6)", () => {
     await step(r);
     expect((await entries())[demo.name]).toBe(`demo:open:${gate(r)}:0:${demo.script}@${demo.name}`);
     const visibility = (await api(r.owner, "GET", `/v1/workspaces/${r.id}/visibility`)).body;
-    expect(visibility.public_demos).toEqual([{ version: version + 1, host: demo.mainHost, custom_host: demo.name }]);
+    expect(visibility.public_demos).toEqual([{ version: version + 1, host: demo.mainHost, custom_hostname: demo.name }]);
     expect((await api(r.owner, "PUT", `/v1/workspaces/${r.id}/demo/access`, { version: version + 1, access: "room" })).status).toBe(200);
     await step(r);
     await step(r);

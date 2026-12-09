@@ -34,14 +34,14 @@ export type RoomVisibility = {
   /**
    * The room's Demo while it is public (ruling 87), sent while Design and the Demo site are switched on: a public Demo stays
    * public when the room goes private, so the confirmation offers to make it Room only in the same step, through
-   * `setDemoAccess` with this `version`. `host` is the Demo's main host, or null while nothing is current; `custom_host` its
+   * `setDemoAccess` with this `version`. `host` is the Demo's main host, or null while nothing is current; `custom_hostname` its
    * custom Demo hostname once proved (slice G6), or null.
    */
   public_demos?: PublicDemo[];
 };
 
 /** One public Demo, as `getRoomVisibility` lists it. A room has one Demo. */
-export type PublicDemo = { version: number; host: string | null; custom_host?: string | null };
+export type PublicDemo = { version: number; host: string | null; custom_hostname?: string | null };
 
 /** Said first when the room went private but its Demo couldn't be made Room only. */
 export const DEMO_STILL_PUBLIC = "This workroom is private now, but its Demo is still public.";

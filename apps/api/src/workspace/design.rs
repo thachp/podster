@@ -309,7 +309,7 @@ pub(super) fn read(
         "version": config.version,
         "current_revision_id": config.current,
         "host": if main_shown { host(config.main_label.as_deref(), domain) } else { Value::Null },
-        "custom_host": custom_host,
+        "custom_hostname": custom_host,
         "revisions": revisions,
         "next_before": if more { cursor.unwrap_or(Value::Null) } else { Value::Null },
     }))
@@ -408,7 +408,7 @@ pub(super) fn public_demos(sql: &SqlStorage, domain: Option<&str>) -> R<Vec<Valu
     // Demo Room only gates it too.
     let custom = super::hostname::demo_claimed_host(sql)?;
     Ok(vec![
-        json!({ "version": config.version, "host": main, "custom_host": custom }),
+        json!({ "version": config.version, "host": main, "custom_hostname": custom }),
     ])
 }
 

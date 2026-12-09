@@ -700,7 +700,11 @@ const DESIGN_PERSON_ONLY = ["getDesignSettings", "setDesignSettings", "setDemoAc
 for (const id of DESIGN_PERSON_ONLY) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only (DESIGN-DEMO.md section 5)`);
 // The custom Demo hostname (slice G6): the owner's full request on getDemoHostname, and viewers of the Demo only its name and
 // setup status, as a custom preview hostname's (widening them is the owner's ruling). Never gated by Ship: no `ship_off`.
-if (api.components.schemas.Demo?.properties?.custom_host?.oneOf?.[0]?.$ref !== "#/components/schemas/PreviewHostnameView") problems.push("Demo.custom_host: viewers may see only the hostname and setup_status (PreviewHostnameView)");
+{
+  const s = api.components.schemas;
+  if (s.Demo?.properties?.custom_hostname?.oneOf?.[0]?.$ref !== "#/components/schemas/DemoHostnameView" || Object.keys(s.DemoHostnameView?.properties ?? {}).join() !== "hostname,setup_status") problems.push("Demo.custom_hostname: viewers may see only the hostname and setup_status (DemoHostnameView)");
+  if (s.DemoHostnameView?.properties?.setup_status?.enum?.join() !== s.AppHostnameRequest?.properties?.setup_status?.enum?.join()) problems.push("DemoHostnameView.setup_status: must be exactly AppHostnameRequest.setup_status");
+}
 for (const id of ["getDemoHostname", "requestDemoHostname", "removeDemoHostname", "checkDemoHostname"]) {
   const found = operations.get(id);
   if (found?.op?.responses?.["200"]?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/AppHostname") problems.push(`${id}: must answer the full AppHostname, for the owner`);

@@ -5772,7 +5772,11 @@ impl Workspace {
                 // The room's app variables (decision 277): names and kinds, and values for those who may read them.
                 ["app-env"] if app_env_route_on => app_env::read(&sql, &who),
                 // The room's managed services (decision 279): binding names, kinds and states, never a database's name or ID.
-                ["app-services"] if app_services_route_on => app_services::read(&sql, &who),
+                ["app-services"] if app_services_route_on => app_services::read(
+                    &sql,
+                    &who,
+                    store_delete::provider_configured(&self.env, &sql),
+                ),
                 // The room's Design switch and its Demo (issue 979, slice G4a), while `DESIGN_DEMOS` is on.
                 ["design", "settings"] if design_route_on => design::read_settings(&sql, &who),
                 ["demo"] if design_route_on => design::read(
@@ -7223,6 +7227,7 @@ impl Workspace {
                 app_services::may_change(&who)?;
                 let reads = self.config_reads(&identity.id, false).await?;
                 let caller_id = identity.id.clone();
+                let runs = store_delete::provider_configured(&self.env, &sql);
                 self.command_checked(
                     &identity,
                     key,
@@ -7238,6 +7243,7 @@ impl Workspace {
                             &app_services::Asked::Add,
                             &body,
                             holds,
+                            runs,
                             now,
                         )
                     },
@@ -7250,6 +7256,7 @@ impl Workspace {
                 app_services::may_change(&who)?;
                 let reads = self.config_reads(&identity.id, false).await?;
                 let caller_id = identity.id.clone();
+                let runs = store_delete::provider_configured(&self.env, &sql);
                 let asked = match *action {
                     "disconnect" => app_services::Asked::Disconnect((*binding).to_owned()),
                     "reconnect" => app_services::Asked::Reconnect((*binding).to_owned()),
@@ -7264,7 +7271,7 @@ impl Workspace {
                     |_: &SqlStorage, who: &Participant| app_services::may_change(who),
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
-                        app_services::handle_change(sql, who, &asked, &body, holds, now)
+                        app_services::handle_change(sql, who, &asked, &body, holds, runs, now)
                     },
                 )
             }
@@ -7403,6 +7410,7 @@ impl Workspace {
                 app_services::may_change(&who)?;
                 let reads = self.config_reads(&identity.id, false).await?;
                 let caller_id = identity.id.clone();
+                let runs = store_delete::provider_configured(&self.env, &sql);
                 let binding = (*binding).to_owned();
                 self.command_checked(
                     &identity,
@@ -7413,7 +7421,7 @@ impl Workspace {
                     |_: &SqlStorage, who: &Participant| app_services::may_change(who),
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
-                        service_delete::handle_delete(sql, who, &binding, &body, holds, now)
+                        service_delete::handle_delete(sql, who, &binding, &body, holds, runs, now)
                     },
                 )
             }

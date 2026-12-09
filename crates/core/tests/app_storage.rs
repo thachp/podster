@@ -112,10 +112,23 @@ fn a_size_is_read_only_from_a_description_of_exactly_the_recorded_database() {
         size_read(&ok(), &described(ID, NAME), None, ID, NAME),
         SizeRead::Unknown
     );
-    // A store's name, or a name of no form, is never read as a service database.
+    // The app's STORE is read the same way, and a store's name never stands for a service database's, nor the reverse.
     let store = "podster-store-0123456789abcdef0123456789abcdef";
     assert_eq!(
-        size_read(&ok(), &described(ID, store), Some(1), ID, store),
+        size_read(&ok(), &described(ID, store), Some(7), ID, store),
+        SizeRead::Bytes(7)
+    );
+    assert_eq!(
+        size_read(&ok(), &described(ID, store), Some(7), ID, NAME),
+        SizeRead::Unknown
+    );
+    assert_eq!(
+        size_read(&ok(), &described(ID, NAME), Some(7), ID, store),
+        SizeRead::Unknown
+    );
+    // A name of no form is never read.
+    assert_eq!(
+        size_read(&ok(), &described(ID, "my-db"), Some(1), ID, "my-db"),
         SizeRead::Unknown
     );
     // Not `200` with `"success": true`.

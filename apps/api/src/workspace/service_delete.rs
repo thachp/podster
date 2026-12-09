@@ -363,6 +363,7 @@ pub(super) fn handle_delete(
     binding: &str,
     body: &Value,
     holds: bool,
+    runs: bool,
     now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
@@ -450,7 +451,7 @@ pub(super) fn handle_delete(
         roles::room_approvers(sql, &caller.id)?,
         now,
     )?;
-    super::app_services::read_view(sql)
+    super::app_services::read_view(sql, runs)
 }
 
 /// Where the room's owed databases stand, for the read: each by its service's ID and environment, `deleting` or
@@ -460,8 +461,11 @@ pub(super) fn handle_delete(
 /// `podster_core::app_store::DATA_DELETED_NOTICE`, exactly, once nothing can reach the database: D1 said it gone, or
 /// nothing the room serves or keeps is bound to it ([`reachable`]). Spike S (PR 1065, 2026-12-07) re-read D1's undelete
 /// window as 7 days, citing Cloudflare's API reference and its changelog of 2026-10-23, so the words are true for a
-/// deleted service database. `null` while anything may still reach it.
-pub(super) fn deletions_view(sql: &SqlStorage) -> R<Value> {
+/// deleted service database. **Only when the deletion can run** (`runs`: the D1 credential configured, as
+/// `store_delete`'s answer requires its store provider; `APP_SERVICES` is on wherever this is answered): otherwise the
+/// words would be false, and the record says instead that the deletion is owed and runs once managed services are
+/// available (`SERVICE_DELETE_OWED_NOTICE`). `null` while anything may still reach it.
+pub(super) fn deletions_view(sql: &SqlStorage, runs: bool) -> R<Value> {
     rows(
         sql,
         "SELECT service_id, environment, resource_id, cause, owed_at, gone_at FROM app_service_deletion ORDER BY owed_at, service_id, environment",
@@ -471,7 +475,15 @@ pub(super) fn deletions_view(sql: &SqlStorage) -> R<Value> {
     .map(|row| {
         let gone = !row["gone_at"].is_null();
         let ids: Vec<String> = text(&row["resource_id"]).into_iter().collect();
-        let unreachable = gone || !reachable(sql, None, &ids)?;
+        let notice = if gone {
+            Some(podster_core::app_store::DATA_DELETED_NOTICE)
+        } else if !runs {
+            Some(podster_core::app_services::SERVICE_DELETE_OWED_NOTICE)
+        } else if !reachable(sql, None, &ids)? {
+            Some(podster_core::app_store::DATA_DELETED_NOTICE)
+        } else {
+            None
+        };
         Ok(json!({
             "service_id": row["service_id"],
             "environment": row["environment"],
@@ -479,7 +491,7 @@ pub(super) fn deletions_view(sql: &SqlStorage) -> R<Value> {
             "cause": row["cause"],
             "owed_at": row["owed_at"],
             "deleted_at": row["gone_at"],
-            "notice": unreachable.then_some(podster_core::app_store::DATA_DELETED_NOTICE),
+            "notice": notice,
         }))
     })
     .collect::<R<Vec<Value>>>()
@@ -954,6 +966,7 @@ impl Workspace {
             })?;
             release_commit::bookkeeping(&self.state);
         }
+        let runs = super::store_delete::provider_configured(&self.env, &sql);
         let out: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
         let (slot, store, answered_label) = (out.clone(), sql.clone(), label.clone());
         transaction_sync(&self.state, move || {
@@ -977,7 +990,7 @@ impl Workspace {
             *slot.borrow_mut() = Some(json!({
                 "label": answered_label,
                 "services": services.len(),
-                "deletions": deletions_view(&store)?,
+                "deletions": deletions_view(&store, runs)?,
             }));
             Ok(())
         })?;

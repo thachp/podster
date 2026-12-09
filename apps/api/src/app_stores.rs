@@ -309,18 +309,16 @@ impl StoreProvider {
         )
     }
 
-    /// **A managed service's database's size** (issue 892; the architect's ruling 88 of 2026-12-08): D1's own metadata
-    /// for the database the room recorded by this ID and name, `file_size`, read by [`podster_core::app_storage::size_read`]
+    /// **A database's size, a managed service's or a `STORE`'s** (issue 892; the architect's ruling 88 of 2026-12-08): D1's
+    /// own metadata for the database the room recorded by this ID and name, `file_size`, read by [`podster_core::app_storage::size_read`]
     /// strictly. It sends no query and reads no row: one `GET` of the database's description, the same call as
     /// [`StoreProvider::read_service`]. Only the room's size job (`workspace/service_size.rs`) calls it, behind
-    /// `APP_SERVICES`. A name not of a service database's form, or an ID not of D1's, is never sent.
-    pub(crate) async fn size_service(
-        &self,
-        id: &str,
-        name: &str,
-    ) -> podster_core::app_storage::SizeRead {
+    /// `APP_SERVICES`. A name of neither form, or an ID not of D1's, is never sent.
+    pub(crate) async fn size(&self, id: &str, name: &str) -> podster_core::app_storage::SizeRead {
         use podster_core::app_storage::{size_read, SizeRead};
-        if !d1_id_form(id) || !podster_core::app_services::is_resource_name(name) {
+        if !d1_id_form(id)
+            || !(podster_core::app_services::is_resource_name(name) || is_store_name(name))
+        {
             return SizeRead::Unknown;
         }
         let Some((status, answer)) = call(

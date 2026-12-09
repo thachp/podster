@@ -536,12 +536,15 @@ impl Counts {
     }
 }
 
+/// A storage-cap key no room holds: no room has its label, or its room wants no key for it and owes no removal.
+pub(crate) const STORAGE_KEY_ORPHAN: &str = "storage_key_orphan";
+
 /// Whose a key is, without asking anyone.
 enum Key<'a> {
     Stop,
-    /// A label's storage-cap key (issue 892, `podster_core::app_storage`): the room that wrote it removes it, so the
-    /// reconcile leaves it alone.
-    StorageFull,
+    /// A label's storage-cap key (issue 892, `podster_core::app_storage`), with its label: its room is asked whether it
+    /// holds the key, and one no room holds is told, never removed here.
+    StorageFull(&'a str),
     /// `<label>.<content domain>`: an app's default host, with its label.
     Default(&'a str),
     /// A name off the content domain, written as Podster writes names.
@@ -554,8 +557,8 @@ fn key_of<'a>(provider: &Provider, key: &'a str) -> Key<'a> {
     if key == crate::content_provider::STOP_KEY {
         return Key::Stop;
     }
-    if podster_core::app_storage::storage_full_label(key).is_some() {
-        return Key::StorageFull;
+    if let Some(label) = podster_core::app_storage::storage_full_label(key) {
+        return Key::StorageFull(label);
     }
     if podster_core::hostnames::normalize(key).ok().as_deref() != Some(key) {
         return Key::Foreign;
@@ -739,8 +742,25 @@ async fn one_key(
     match key_of(provider, key) {
         // The caller remembers it.
         Key::Stop => Ok(()),
-        // Written and removed by its room's size job, which holds what it wants; refusing writes only, it serves nothing.
-        Key::StorageFull => Ok(()),
+        // A storage-cap key (issue 892) refuses its label's writes. Its room's size job writes and removes it; the room is
+        // asked whether it still holds it (a capped database, or a removal still owed). One whose label has no room, or
+        // whose room holds nothing for it, is an orphan that blocks writes, told to operators and left alone (PR 1079's
+        // review).
+        Key::StorageFull(label) => match crate::releases::room_for_label(env, label).await? {
+            None => Ok(counts.finding(sql, STORAGE_KEY_ORPHAN, key, now_ms())?),
+            Some(room) => {
+                let Some(answer) =
+                    ask_room(env, &room, json!({ "kind": "storage_key", "label": label })).await
+                else {
+                    return Err(Stopped::Unanswered);
+                };
+                if answer["held"] == true {
+                    Ok(())
+                } else {
+                    Ok(counts.finding(sql, STORAGE_KEY_ORPHAN, key, now_ms())?)
+                }
+            }
+        },
         Key::Foreign => Ok(counts.finding(sql, "entry_foreign_name", key, now_ms())?),
         Key::Default(label) => {
             let room = crate::releases::room_for_label(env, label).await?;

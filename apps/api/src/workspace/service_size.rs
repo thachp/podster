@@ -48,6 +48,12 @@ fn migrated(sql: &SqlStorage) -> R<bool> {
     .is_empty())
 }
 
+/// Every database the room may read the size of, by name and D1's ID: each made service database, and each `STORE`
+/// made and not owed its deletion (decision 279, question 1: `STORE` counts as one of the app's databases, so it is held
+/// to the same cap; PR 1079's review). A database owed its deletion is no longer the room's to size.
+const LIVE: &str = "SELECT resource_name AS name, resource_id AS id FROM app_service_resource WHERE state = 'made' AND resource_id IS NOT NULL
+  UNION ALL SELECT store_name AS name, store_id AS id FROM app_store WHERE store_id IS NOT NULL AND delete_owed_at IS NULL";
+
 /// One made database the room may read the size of.
 struct Made {
     name: String,
@@ -59,10 +65,11 @@ struct Made {
 fn due_reads(sql: &SqlStorage, now: i64) -> R<Vec<Made>> {
     Ok(rows(
         sql,
-        "SELECT r.resource_name, r.resource_id, z.next_at, z.attempts
-           FROM app_service_resource r LEFT JOIN app_service_size z ON z.resource_id = r.resource_id
-          WHERE r.state = 'made' AND r.resource_id IS NOT NULL
-          ORDER BY coalesce(z.next_at, 0), r.resource_id",
+        &format!(
+            "SELECT l.name, l.id, z.next_at, z.attempts FROM ({LIVE}) l
+               LEFT JOIN app_service_size z ON z.resource_id = l.id
+              ORDER BY coalesce(z.next_at, 0), l.id"
+        ),
         vec![],
     )?
     .iter()
@@ -75,8 +82,8 @@ fn due_reads(sql: &SqlStorage, now: i64) -> R<Vec<Made>> {
     .take(BATCH as usize)
     .filter_map(|row| {
         Some(Made {
-            name: text(&row["resource_name"])?,
-            id: text(&row["resource_id"])?,
+            name: text(&row["name"])?,
+            id: text(&row["id"])?,
             attempts: int(&row["attempts"]),
         })
     })
@@ -132,8 +139,23 @@ fn sizes(sql: &SqlStorage, environment: Environment) -> R<Vec<u64>> {
     .collect())
 }
 
-/// The labels the room wants a key for now: its current production label when production is full, its current preview
-/// slot's label when the preview is. A deleted room has neither.
+/// Whether a label's own `STORE`, made and not owed its deletion, was last read at its cap.
+fn store_full(sql: &SqlStorage, label: &str) -> R<bool> {
+    Ok(environment_full(
+        rows(
+            sql,
+            "SELECT z.bytes FROM app_store s JOIN app_service_size z ON z.resource_id = s.store_id
+              WHERE s.label = ? AND s.delete_owed_at IS NULL AND z.bytes IS NOT NULL",
+            vec![label.into()],
+        )?
+        .iter()
+        .filter_map(|row| row["bytes"].as_i64())
+        .map(|bytes| bytes.max(0) as u64),
+    ))
+}
+
+/// The labels the room wants a key for now: its current production label when production's service databases or that
+/// label's `STORE` are full, its current preview slot's label when the preview's are. A deleted room has neither.
 pub(super) fn wanted(sql: &SqlStorage) -> R<Vec<String>> {
     if room_delete::is_deleted(sql)? {
         return Ok(Vec::new());
@@ -141,7 +163,7 @@ pub(super) fn wanted(sql: &SqlStorage) -> R<Vec<String>> {
     let mut labels = Vec::new();
     let production = rows(sql, "SELECT label FROM app_label WHERE current = 1", vec![])?;
     if let Some(label) = production.first().and_then(|row| text(&row["label"])) {
-        if environment_full(sizes(sql, Environment::Production)?) {
+        if environment_full(sizes(sql, Environment::Production)?) || store_full(sql, &label)? {
             labels.push(label);
         }
     }
@@ -151,7 +173,7 @@ pub(super) fn wanted(sql: &SqlStorage) -> R<Vec<String>> {
         vec![],
     )?;
     if let Some(label) = preview.first().and_then(|row| text(&row["label"])) {
-        if environment_full(sizes(sql, Environment::Preview)?) {
+        if environment_full(sizes(sql, Environment::Preview)?) || store_full(sql, &label)? {
             labels.push(label);
         }
     }
@@ -284,8 +306,9 @@ pub(super) fn next_due(sql: &SqlStorage, switched_on: bool, now: i64) -> R<Optio
     let mut take = |at: i64| due = Some(due.map_or(at, |d: i64| d.min(at)));
     for row in rows(
         sql,
-        "SELECT z.next_at FROM app_service_resource r LEFT JOIN app_service_size z ON z.resource_id = r.resource_id
-          WHERE r.state = 'made' AND r.resource_id IS NOT NULL",
+        &format!(
+            "SELECT z.next_at FROM ({LIVE}) l LEFT JOIN app_service_size z ON z.resource_id = l.id"
+        ),
         vec![],
     )? {
         take(row["next_at"].as_i64().unwrap_or(now));
@@ -322,11 +345,38 @@ pub(super) fn has_work(sql: &SqlStorage) -> R<bool> {
     if !migrated(sql)? {
         return Ok(false);
     }
+    // Test builds only: the job is a test's to ask for (`test_service_size_on`), so it neither reads nor arms the alarm in
+    // the other specs' rooms, which hold stores and service databases of their own.
+    #[cfg(feature = "failpoints")]
+    if rows(
+        sql,
+        "SELECT 1 AS t FROM sqlite_master WHERE type = 'table' AND name = 'test_service_size_on'",
+        vec![],
+    )?
+    .is_empty()
+    {
+        return Ok(false);
+    }
     Ok(!rows(
         sql,
-        "SELECT 1 AS w FROM app_service_resource WHERE state = 'made'
-         UNION ALL SELECT 1 AS w FROM app_storage_flag LIMIT 1",
+        &format!(
+            "SELECT 1 AS w FROM ({LIVE}) UNION ALL SELECT 1 AS w FROM app_storage_flag LIMIT 1"
+        ),
         vec![],
+    )?
+    .is_empty())
+}
+
+/// Whether the room holds a storage-cap key for `label`: it wants it written, or its removal isn't yet confirmed. The
+/// serve reconcile tells a key no room holds as an orphan.
+pub(super) fn holds_key(sql: &SqlStorage, label: &str) -> R<bool> {
+    if !migrated(sql)? {
+        return Ok(false);
+    }
+    Ok(!rows(
+        sql,
+        "SELECT 1 AS h FROM app_storage_flag WHERE label = ?",
+        vec![label.into()],
     )?
     .is_empty())
 }
@@ -376,18 +426,6 @@ impl Workspace {
         if !crate::app_services::switched_on(&self.env).await {
             return Ok(());
         }
-        // Test builds only: the job runs in a room whose test asks for it (`test_service_size_on`), so the other
-        // managed-services specs, which count every call D1's stand-in saw, are untouched by its reads.
-        #[cfg(feature = "failpoints")]
-        if rows(
-            &sql,
-            "SELECT 1 AS t FROM sqlite_master WHERE type = 'table' AND name = 'test_service_size_on'",
-            vec![],
-        )?
-        .is_empty()
-        {
-            return Ok(());
-        }
         let now = release_now(&sql);
         let reads = due_reads(&sql, now)?;
         if !reads.is_empty() {
@@ -395,11 +433,11 @@ impl Workspace {
                 None => log(&sql, podster_core::app_store::STORE_PROVIDER_MISSING),
                 Some(provider) => {
                     for made in &reads {
-                        let read = provider.size_service(&made.id, &made.name).await;
+                        let read = provider.size(&made.id, &made.name).await;
                         // Only while the room still records it as its own: a deletion owed meanwhile isn't sized.
                         let still = !rows(
                             &sql,
-                            "SELECT 1 AS m FROM app_service_resource WHERE resource_id = ? AND state = 'made'",
+                            &format!("SELECT 1 AS m FROM ({LIVE}) WHERE id = ?"),
                             vec![made.id.as_str().into()],
                         )?
                         .is_empty();
@@ -416,8 +454,9 @@ impl Workspace {
         // Sizes of databases no longer the room's are forgotten.
         exec(
             &sql,
-            "DELETE FROM app_service_size WHERE resource_id NOT IN
-               (SELECT resource_id FROM app_service_resource WHERE resource_id IS NOT NULL)",
+            &format!(
+                "DELETE FROM app_service_size WHERE resource_id NOT IN (SELECT id FROM ({LIVE}))"
+            ),
             vec![],
         )?;
         let settling = sql.clone();

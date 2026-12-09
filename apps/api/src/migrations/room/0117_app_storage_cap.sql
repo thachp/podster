@@ -1,7 +1,8 @@
 -- Step 117 (issue 892; docs/spec/MANAGED-SERVICES.md section 6, decision 279, question 2; the architect's ruling 88 of
 -- 2026-12-08): the storage cap of a managed database, 500 MB, at which the content Worker refuses the app's writes and
 -- its reads go on.
--- - `app_service_size`, one row for each made service database the room has read the size of: D1's ID, the bytes D1's own
+-- - `app_service_size`, one row for each database the room has read the size of, a made service database's or a live
+--   `STORE`'s (decision 279 counts `STORE` as one of the app's databases): D1's ID, the bytes D1's own
 --   metadata said (`file_size`, never a query), when, and when to read it again, with the tries since a read last
 --   answered. `bytes` and `read_at` are NULL until a read answers, and again once D1 said the database is gone. IDs,
 --   numbers and times only; never in a read but as bytes and a time beside its service, to people.

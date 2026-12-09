@@ -285,5 +285,65 @@ export function appServicesSizeCases() {
       expect(await keysOf(c.label)).toEqual({ [c.label]: null });
       expect(await flags(c)).toEqual([]);
     });
+
+    it("holds the label's STORE to the same cap, by its own size read (decision 279 counts it as a database)", async () => {
+      const r = await room();
+      const store = { uuid: crypto.randomUUID(), name: `podster-store-${crypto.randomUUID().replace(/-/g, "")}` };
+      await stores("/seed", { entries: [store] });
+      await inRoom(r.id, (sql) => void sql.exec("INSERT INTO app_store (label, kind, store_name, store_id, recorded_at, create_sent_at, made_at, updated_at) VALUES (?, 'd1', ?, ?, 1, 1, 2, 2)", r.label, store.name, store.uuid));
+      await size(store.uuid, CAP);
+      await pass(r, T);
+      expect((await d1Calls()).map((call) => [call.op, call.token, call.key])).toEqual([["read", "store", store.uuid]]);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: "full" });
+      // The store owed its deletion: no longer sized, and the key goes.
+      await inRoom(r.id, (sql) => void sql.exec("UPDATE app_store SET delete_owed_at = 3, delete_cause = 'owner_deleted' WHERE label = ?", r.label));
+      await pass(r, T + 1);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: null });
+      expect(await sizes(r)).toEqual([]);
+    });
+
+    it("tells an owed deletion's words by whether the deletion can run here (PR 1079's review, M1)", async () => {
+      const r = await room();
+      await make(r, "production");
+      const version = (await read(r)).body.version;
+      const deleted = await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-services/ORDERS/delete`, { confirm: "ORDERS", expected_version: version }));
+      expect(deleted.status, deleted.text).toBe(200);
+      expect(deleted.body.deletions.map((d: any) => d.notice)).toEqual([
+        "Your app’s data is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good.",
+      ]);
+      // No D1 credential: nothing would delete it, so the owner's words would be false.
+      await inRoom(r.id, (sql) => void sql.exec("CREATE TABLE test_app_store_provider_off (x INTEGER)"));
+      expect((await read(r)).body.deletions.map((d: any) => d.notice)).toEqual([
+        "Your app’s data is owed its deletion, and nothing new can read it. Podster deletes it once managed services are available here; until then it is kept.",
+      ]);
+    });
+
+    it("never cancels an owed deletion when an operator restores the room (ruling 90)", async () => {
+      const r = await room();
+      await make(r, "production");
+      const [{ name, policy_version }] = await all(r.id, "SELECT name, policy_version FROM workspace");
+      expect((await api(r.owner, "POST", `/v1/workspaces/${r.id}/delete`, { confirm_name: name, policy_version })).status).toBe(200);
+      const owedBefore = await all(r.id, "SELECT resource_name, cause, owed_at, next_at FROM app_service_deletion");
+      expect(owedBefore.map((row) => row.cause)).toEqual(["room_deleted"]);
+      await pass(r, T + 1);
+      const operator: Who = { id: "per_operator_one", org: "org_podster" };
+      const restored = await api(operator, "POST", `/v1/moderation/workspaces/${r.id}/restore`, {});
+      expect(restored.status, restored.text).toBe(200);
+      expect(restored.body.notice).toBe("Restoring this room doesn’t bring back its app data. Its app’s store and databases were deleted when the room was deleted, or are still being deleted. Cloudflare keeps a recoverable copy for up to 7 days, which Podster doesn’t restore.");
+      expect((await all(r.id, "SELECT resource_name, cause FROM app_service_deletion")).map((row) => [row.resource_name, row.cause])).toEqual(owedBefore.map((row) => [row.resource_name, row.cause]));
+      expect(await all(r.id, "SELECT * FROM app_service_resource")).toEqual([]);
+      expect(await all(r.id, "SELECT * FROM app_service")).toEqual([]);
+    });
+
+    it("answers the serve reconcile whether it holds a label's key, so an orphan key is told", async () => {
+      const r = await room();
+      await make(r, "production");
+      await size(await dbOf(r, "production"), CAP);
+      const ask = (label: string) => stub(r.id).fetch("https://do/internal/takedown-check", { method: "POST", body: JSON.stringify({ kind: "storage_key", label }) }).then((res: Response) => res.json() as Promise<any>);
+      expect(await ask(r.label)).toEqual({ held: false });
+      await pass(r, T);
+      expect(await ask(r.label)).toEqual({ held: true });
+      expect(await ask(r.preview)).toEqual({ held: false });
+    });
   });
 }

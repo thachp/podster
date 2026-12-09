@@ -1,7 +1,7 @@
-//! **The storage cap of a managed database** (issue 892; `docs/spec/MANAGED-SERVICES.md` section 6, decision 279,
+//! **The storage cap of an app's databases, its managed services' and its `STORE`** (issue 892; `docs/spec/MANAGED-SERVICES.md` section 6, decision 279,
 //! question 2; the architect's ruling 88 of 2026-12-08). Pure, with no I/O.
 //!
-//! - **The size is D1's own.** The room reads each made service database's `file_size` from D1's database metadata
+//! - **The size is D1's own.** The room reads each made service database's, and each live `STORE`'s, `file_size` from D1's database metadata
 //!   (`GET …/d1/database/<id>`), never from a query (decision 267: Podster never reads an app's database). Ruling 88:
 //!   the token that can read it is D1 Edit, which can also query; it is accepted because it is held only by the API,
 //!   never reaches an app, the content Worker or a Runner, and only this read and the delete job use it. [`size_read`]
@@ -17,7 +17,7 @@
 //!   `packages/contracts/serve-entry.fixture.json` holds the form both sides are tested against.
 //! - **Read again hourly** ([`READ_INTERVAL_MS`]), and a read that decides nothing keeps the last size.
 use crate::app_services::{is_resource_name, MAX_DATABASE_BYTES};
-use crate::app_store::{read_service, Described, Envelope, StoreRead};
+use crate::app_store::{is_store_name, read, read_service, Described, Envelope, StoreRead};
 use crate::release::is_label;
 
 /// Before a label in the key that says the label's app is at its storage cap. `_` is in no host, so no serve entry's
@@ -54,8 +54,10 @@ pub enum SizeRead {
     Unknown,
 }
 
-/// A size read of the service database the room recorded by `id` and `name`: bytes only when the read describes exactly
-/// that database ([`read_service`]'s present) and `file_size` is a whole number; gone only on D1's own not-found.
+/// A size read of the database the room recorded by `id` and `name`, a service database's or the app's `STORE` (which
+/// counts as one of its databases, decision 279, question 1, and is held to the same cap): bytes only when the read
+/// describes exactly that database ([`read_service`]'s or [`read`]'s present) and `file_size` is a whole number; gone
+/// only on D1's own not-found. A name of neither form is never read.
 pub fn size_read(
     envelope: &Envelope,
     result: &Described<'_>,
@@ -63,10 +65,14 @@ pub fn size_read(
     id: &str,
     name: &str,
 ) -> SizeRead {
-    if !is_resource_name(name) {
+    let described = if is_resource_name(name) {
+        read_service(envelope, result, id, name)
+    } else if is_store_name(name) {
+        read(envelope, result, id, name)
+    } else {
         return SizeRead::Unknown;
-    }
-    match (read_service(envelope, result, id, name), file_size) {
+    };
+    match (described, file_size) {
         (StoreRead::Present, Some(bytes)) => SizeRead::Bytes(bytes),
         (StoreRead::Gone, _) => SizeRead::Gone,
         _ => SizeRead::Unknown,

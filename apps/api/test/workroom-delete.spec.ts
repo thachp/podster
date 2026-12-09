@@ -569,7 +569,7 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect(restored.body).toEqual({
       status: "archived",
       visibility: "private",
-      notice: "This workroom is restored without its app’s data. The app’s store and databases were deleted with the room and don’t come back; the app is published again only by a new release.",
+      notice: "Restoring this room doesn’t bring back its app data. Its app’s store and databases were deleted when the room was deleted, or are still being deleted. Cloudflare keeps a recoverable copy for up to 7 days, which Podster doesn’t restore.",
     });
   });
 

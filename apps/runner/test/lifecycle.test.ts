@@ -2180,6 +2180,233 @@ describe("an idea for the room's Ideas inbox (issue 952, ruling 84)", () => {
   });
 });
 
+describe("a run's work log, attached to its submission as a draft (issue 980, W5)", () => {
+  const LOG = { instructions: ["Fix only the failing build"], choices: ["Pinned the toolchain rather than upgrading it"], checked: ["Ran the unit tests"], unverified: ["Didn't run the browser suite"] };
+  const room = (over: Record<string, unknown> = {}) => ({ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, outputs: "share", ...over });
+  const config = (over: Record<string, unknown> = {}) => policyConfig("unattended", { rooms: [room(over)] });
+  const withLog = (t: Awaited<ReturnType<typeof setup>>, log: Record<string, string[]> = LOG) => {
+    const work_log = { instructions: [], choices: [], checked: [], unverified: [], ...log };
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { ...RESULT, work_log } };
+  };
+  const logLines = (t: Awaited<ReturnType<typeof setup>>) => t.logged.map((l) => JSON.parse(l)).filter((l) => l.at === "lifecycle.work_log");
+
+  it("is on by default: attaches a shared run's log after its submission, to that submission, with a key from the run and only the four lists", async () => {
+    const t = await setup(config());
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    expect(t.adapter.starts[0].facts).not.toHaveProperty("work_log");
+    await t.pass();
+    const order = t.gateway.calls.map((c) => c.capability).filter((c) => c === "submit_task" || c === "attach_work_log");
+    expect(order).toEqual(["submit_task", "attach_work_log"]);
+    expect(t.commands("attach_work_log")[0].arguments).toEqual({ workspace_id: ROOM, task_id: "tsk_one", submission_no: "1", ...LOG, idempotency_key: `work-log-${t.entry("tsk_one").run_ref}` });
+    expect(t.gateway.workLogs).toHaveLength(1);
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { state: "submitted", sharing: "share" } });
+    // IDs only: no word of the log in a log line or the record.
+    expect(logLines(t)).toEqual([{ at: "lifecycle.work_log", outcome: "attached", agent: AGENT, workspace: ROOM, task: "tsk_one" }]);
+    for (const text of [t.runs.text, t.logged.join("\n")]) expect(text).not.toMatch(/Pinned the toolchain|unit tests|browser suite/);
+    await t.pass();
+    expect(t.commands("attach_work_log")).toHaveLength(1);
+  });
+
+  it("attaches nothing where the room says work_log: false, isn't asked for one there, and submits as before", async () => {
+    const t = await setup(config({ work_log: false }));
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    expect(t.adapter.starts[0].facts.work_log).toBe(false);
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(t)).toEqual([{ at: "lifecycle.work_log", outcome: "not_attached", agent: AGENT, workspace: ROOM, task: "tsk_one", code: "work_log_policy_off" }]);
+  });
+
+  it("attaches nothing once the owner turns the work log off after the run, and nothing for a run with no log", async () => {
+    let cfg = config();
+    const t = await setup(() => cfg);
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    cfg = config({ work_log: false });
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(t).map((l) => l.code)).toEqual(["work_log_policy_off"]);
+
+    const u = await setup(config());
+    u.offer(detail("tsk_one"));
+    await u.pass();
+    await u.pass();
+    expect(u.commands("submit_task")).toHaveLength(1);
+    expect(u.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(u)).toEqual([]);
+  });
+
+  it("follows the room's output rule: held words show the log to the owner, and only a yes attaches it", async () => {
+    const t = await setup(config({ outputs: "hold" }));
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    t.prompter.reviewAnswers = ["approve"];
+    await t.pass();
+    expect(t.prompter.reviewed[0].work_log).toEqual(LOG);
+    expect(t.commands("attach_work_log").map((c) => c.arguments.checked)).toEqual([LOG.checked]);
+
+    const u = await setup(config({ outputs: "hold" }));
+    withLog(u);
+    u.offer(detail("tsk_two"));
+    await u.pass();
+    u.prompter.reviewAnswers = ["decline"];
+    await u.pass();
+    expect(u.prompter.reviewed[0].work_log).toEqual(LOG);
+    expect(u.commands("submit_task")).toHaveLength(1);
+    expect(u.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(u).map((l) => l.code)).toEqual(["work_log_words_withheld"]);
+  });
+
+  it("attaches no log the held review ran out on, and none a review didn't show", async () => {
+    const t = await setup(config({ outputs: "hold" }));
+    t.prompter.review = undefined;
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    t.clock.at += REVIEW_HOLD_MS + ASK_AGAIN_MS;
+    await t.pass();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { sharing: "withheld" } });
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+
+    // The work log switched back on only after the owner's yes: the review never showed it, so the yes doesn't cover it.
+    let cfg = config({ outputs: "hold" });
+    const u = await setup(() => cfg);
+    withLog(u);
+    u.offer(detail("tsk_two"));
+    await u.pass();
+    cfg = config({ outputs: "hold", work_log: false });
+    u.prompter.reviewAnswers = ["approve"];
+    u.gateway.onCall = (capability) => {
+      if (capability === "submit_task") cfg = config({ outputs: "hold" });
+    };
+    await u.pass();
+    expect(u.prompter.reviewed[0]).not.toHaveProperty("work_log");
+    expect(u.commands("submit_task")).toHaveLength(1);
+    expect(u.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(u).map((l) => l.code)).toEqual(["work_log_words_withheld"]);
+  });
+
+  it("applies the known-secrets rule: a hidden secret withholds the whole log, a plain one is redacted, hidden characters are marked", async () => {
+    const t = await setup(config());
+    withLog(t, { checked: ["Ran the tests"], unverified: ["The key sk-ant-\u200bapi03-ABCDEFGHIJKLMNOP still works"] });
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(t).map((l) => l.code)).toEqual(["work_log_secret_hidden"]);
+
+    const u = await setup(config());
+    withLog(u, { checked: ["Used sk-ant-api03-ABCDEFGHIJKLMNOP to call it", "ran\u200btests"] });
+    u.offer(detail("tsk_one"));
+    await u.pass();
+    await u.pass();
+    expect(u.commands("attach_work_log")[0].arguments.checked).toEqual(["Used [redacted] to call it", "ran⟨U+200B⟩tests"]);
+  });
+
+  it("attaches no log an item of which no longer fits once marked, rather than cut it", async () => {
+    const t = await setup(config());
+    withLog(t, { checked: [`${"x".repeat(270)}\u200b\u200b`] });
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(t).map((l) => l.code)).toEqual(["work_log_too_long"]);
+  });
+
+  it("never fails, retries or changes the submission when Podster refuses the log, and logs only its code", async () => {
+    for (const refusal of [{ status: 403, code: "not_allowed" }, { status: 422, code: "work_log_secret" }, { status: 409, code: "work_log_closed" }]) {
+      const t = await setup(config());
+      withLog(t);
+      t.gateway.workLogRefusal = refusal;
+      t.offer(detail("tsk_one"));
+      await t.pass();
+      await t.pass();
+      expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { state: "submitted" } });
+      expect(t.commands("attach_work_log")).toHaveLength(1);
+      expect(logLines(t)).toEqual([{ at: "lifecycle.work_log", outcome: "refused", agent: AGENT, workspace: ROOM, task: "tsk_one", ...refusal }]);
+      await t.pass();
+      expect(t.commands("attach_work_log")).toHaveLength(1);
+      expect(t.commands("submit_task")).toHaveLength(1);
+      expect(explain(refusal.code).known).toBe(true);
+    }
+  });
+
+  it("tries an unknown outcome again under the same key, and Podster keeps it once", async () => {
+    const t = await setup(config());
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    t.gateway.loseAnswers.push("attach_work_log");
+    await t.pass();
+    const sent = t.commands("attach_work_log");
+    expect(sent).toHaveLength(2);
+    expect(sent[1].arguments.idempotency_key).toBe(sent[0].arguments.idempotency_key);
+    expect(t.gateway.workLogs).toHaveLength(1);
+    expect(logLines(t).map((l) => l.outcome)).toEqual(["attached"]);
+  });
+
+  it("attaches to the submission a lost submit answer made, read back from the task", async () => {
+    const t = await setup(config());
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    t.gateway.loseAnswers.push("submit_task", "submit_task", "submit_task", "submit_task");
+    await t.pass();
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+    await t.pass();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted" });
+    expect(t.commands("attach_work_log").map((c) => c.arguments.submission_no)).toEqual(["1"]);
+  });
+
+  it("calls nothing for a pairing made before Runner named attach_work_log, and says to pair again", async () => {
+    const t = await setup(config());
+    withLog(t);
+    t.poller.granted = async () => new Set(["submit_task"]);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(t).map((l) => l.code)).toEqual(["pair_again_for_work_log"]);
+    for (const code of ["pair_again_for_work_log", "work_log_policy_off", "work_log_words_withheld", "work_log_secret_hidden", "work_log_too_long", "work_log_record_invalid", "work_log_exists"]) expect(explain(code).known).toBe(true);
+  });
+
+  it("anything thrown while attaching, after the submission is recorded, is logged as unknown and never reaches the tick", async () => {
+    const t = await setup(config());
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    const request = t.poller.request.bind(t.poller);
+    t.poller.request = async (capability, args) => {
+      if (capability === "attach_work_log") throw new Error("boom: Ran the unit tests");
+      return request(capability, args);
+    };
+    await expect(t.pass()).resolves.not.toThrow();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { state: "submitted" } });
+    expect(logLines(t)).toEqual([{ at: "lifecycle.work_log", outcome: "unknown", agent: AGENT, workspace: ROOM, task: "tsk_one" }]);
+    expect(t.logged.join("\n")).not.toContain("boom");
+  });
+
+  it("attaches nothing for a blocked run", async () => {
+    const t = await setup(config());
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { status: "blocked", summary: "Needs a shell.", files: [], work_log: { ...LOG } } };
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+  });
+});
+
 /** A poll, for a lifecycle a test opened itself. */
 async function poller(t: Awaited<ReturnType<typeof setup>>) {
   return t.poller.pollOnce();

@@ -85,7 +85,7 @@ jobs:
             *-test.*) ;;
             *) echo "Only a test pre-release (0.0.x-test.N) is published here, not $actual."; exit 1 ;;
           esac
-          if ! printf '%s' "$actual" | grep -Eq '^0\.0\.[0-9]+-test\.[0-9]+$'; then
+          if ! grep -Eq '^0\.0\.[0-9]+-test\.[0-9]+$' <<< "$actual"; then
             echo "Test pre-releases are versioned 0.0.x-test.N, not $actual."
             exit 1
           fi
@@ -124,8 +124,8 @@ jobs:
     needs: build
     if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    # Room for the registry check's wait (up to about 15 minutes) after publishing.
-    timeout-minutes: 25
+    # Room for the registry check's wait (up to about 40 minutes) after publishing.
+    timeout-minutes: 55
     # The owner requires approval on this environment and limits it to main; npm's trusted publisher names it.
     environment: npm-test-prerelease
     permissions:
@@ -152,12 +152,13 @@ jobs:
           FILE: ${{ needs.build.outputs.file }}
           SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
-          printf '%s' "$FILE" | grep -Eq '^podster-0\.0\.[0-9]+-test\.[0-9]+\.tgz$'
-          printf '%s' "$SHA256" | grep -Eq '^[0-9a-f]{64}$'
+          grep -Eq '^podster-0\.0\.[0-9]+-test\.[0-9]+\.tgz$' <<< "$FILE"
+          grep -Eq '^[0-9a-f]{64}$' <<< "$SHA256"
           echo "$SHA256  $FILE" | sha256sum --check --strict
           npm publish "./$FILE" --provenance --tag test --access public
-      # What the registry now holds must be the file build packed. npm can take minutes to show a new version, so this
-      # polls for up to about 15 minutes, with --prefer-online so a cached packument can't hide it.
+      # What the registry now holds must be the file build packed. npm can take minutes to show a new version (about 17
+      # for the 17 MB podster@0.0.1-test.29 on 2026-12-07), so this polls for up to about 40 minutes, with --prefer-online
+      # so a cached packument can't hide it.
       - name: Check the registry's copy against the packed file
         working-directory: ${{ runner.temp }}/pack
         env:
@@ -166,15 +167,19 @@ jobs:
         run: |
           local_sha=$(sha1sum "$FILE" | cut -d' ' -f1)
           remote_sha=""
-          for attempt in $(seq 1 90); do
+          attempt=0
+          deadline=$((SECONDS + 40 * 60))
+          while :; do
+            attempt=$((attempt + 1))
             remote_sha=$(npm view --prefer-online "podster@$VERSION" dist.shasum 2>/dev/null || true)
-            if [ -n "$remote_sha" ]; then break; fi
-            echo "Not visible on the registry yet (attempt $attempt of 90); waiting."
+            if [ -n "$remote_sha" ] || [ "$SECONDS" -ge "$deadline" ]; then break; fi
+            echo "Not visible on the registry yet (attempt $attempt, $(((deadline - SECONDS + 59) / 60)) minutes left); waiting."
             sleep 10
           done
           echo "packed file shasum: $local_sha"
           if [ -z "$remote_sha" ]; then
-            echo "podster@$VERSION was published, but the registry still doesn't show it after about 15 minutes."
+            echo "The publish itself succeeded: npm accepted podster@$VERSION. Only its visibility timed out: the registry"
+            echo "still doesn't show it after about 40 minutes, so its copy couldn't be compared with the packed file yet."
             echo "Check it later with: npm view --prefer-online podster@$VERSION dist.shasum (expect $local_sha)"
             exit 1
           fi

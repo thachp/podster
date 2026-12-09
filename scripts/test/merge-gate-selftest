@@ -5,6 +5,7 @@
 # script's own jq expressions over it, so it needs `jq`. The two compare-*.json files are GitHub's compare answers for
 # #252's head against main as it was when #252 merged (6 commits behind) and against its merge base (up to date),
 # captured on 2026-11-19 and cut to the fields the gate reads: the commit and file lists carry authors and patches.
+# The check that nothing under scripts/ pipes into a reader that stops early reads them with `python3`.
 #
 #   scripts/test/merge-gate-selftest
 set -euo pipefail
@@ -12,7 +13,7 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<'EOF'
 Usage: scripts/test/merge-gate-selftest
 
-Checks every refusal of scripts/merge-gate, with a stand-in gh and no network. Needs jq.
+Checks every refusal of scripts/merge-gate, with a stand-in gh and no network. Needs jq and python3.
 EOF
   exit 0
 fi
@@ -270,27 +271,452 @@ printf 'web\tCOMPLETED\tSKIPPED\n' > "$fix/checks.new"; sed 1d "$fix/checks" >> 
 { echo "$sha"; cat "$fix/checks.new"; } > "$fix/checks"; rm "$fix/checks.new"
 refused "a check name that reports twice, a SKIPPED copy first, on a branch that isn't docs/" "ci.yml's web was SKIPPED"
 
-# A reader that stops before its input ends (grep -q, -m or -l, head, awk with an exit outside END) leaves whatever
-# writes to it after that with SIGPIPE, and pipefail turns that into a failed pipeline: in CI on 2026-12-07 an analysed
-# language read as not analysed, and a SKIPPED job reported twice could have read as not skipped. So no file under
-# scripts/ pipes into one; text goes to grep with <<<, and the first lines are taken with sed -n, which reads to the end.
-early_readers() { # prints every line under scripts/ that pipes into a reader that can stop early
-  local stops='\|[[:space:]]*(grep([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[A-Za-z]*[qml]|head([[:space:]]|$|\))|awk[^|]*[^A-Za-z_]exit([^A-Za-z_]|$))'
-  local in_end='\|[[:space:]]*awk[^|]*END[^|]*[^A-Za-z_]exit([^A-Za-z_]|$)'
-  find "$scripts" -type f ! -path "$scripts/test/fixtures/*" -print0 | xargs -0 grep -I -n -H -E -- "$stops" | grep -v -E -- "$in_end" || true
+# A reader that stops before its input ends (grep -q, -m, -l or -L, head, sed with a q, read, awk with an exit outside
+# END) leaves whatever writes to it after that with SIGPIPE, and pipefail turns that into a failed pipeline: in CI on
+# 2026-12-07 an analysed language read as not analysed, and a SKIPPED job reported twice could have read as not skipped.
+# So no file under scripts/ pipes into one; text goes to grep with <<<, and the first lines are taken with sed -n, which
+# reads to the end. A grep with the pattern on a line of its own misses options after the pattern, egrep, long options,
+# a pipe sign inside quotes and a reader on the next line, so the files are read as shell instead, by python3.
+early_readers() { # prints path:line:text for every pipe under scripts/ into a reader that can stop early
+  python3 - "$scripts" <<'PY'
+import os, re, sys
+
+# Reads every file under the folder it's given as shell (or, for .mjs and .js, line by line), and prints path:line:text
+# for each pipe whose reader can stop before its input ends. Quotes, comments, $( ), <( ), ${ }, $(( )) and here-documents
+# are followed, so a pipe sign inside quotes isn't a pipe and a pipe inside $( ) is. A here-document's body is read
+# line by line, as code, since the stand-ins in the self-tests are scripts.
+root = sys.argv[1]
+TERMINATORS = {"||", "&&", ";", ";;", "&", "\n"}
+REDIRECTS = {"<", ">", ">>", "<<<", ">&", "<&", "&>", "&>>", "<>"}
+streams = []
+
+
+def skip_nested(text, i, line, opening, closing):
+    """From an opening sign at i, returns the index after its match, and the line there."""
+    depth = 0
+    while i < len(text):
+        ch = text[i]
+        if ch == opening:
+            depth += 1
+        elif ch == closing:
+            depth -= 1
+            if depth == 0:
+                return i + 1, line
+        elif ch == "\n":
+            line += 1
+        i += 1
+    return i, line
+
+
+def lex(text, i, line, stop_paren, heredocs_ok):
+    """Tokens from i, as (kind, value, line). Each $( ) and <( ) inside is its own stream. With stop_paren it returns
+    at the ) that closes it, with the index after it."""
+    toks = []
+    word = None
+    wline = line
+    depth = 0
+    pending = []
+    cases = []  # for each case open here: "subject", "pattern" (where a pipe sign joins patterns) or "body"
+    n = len(text)
+
+    def flush():
+        nonlocal word
+        if word is not None:
+            value = "".join(word)
+            prev = toks[-1] if toks else ("op", "\n", line)
+            starts = (prev[0] == "op" and prev[1] not in REDIRECTS) or prev[1] in ("then", "do", "else", "{", "!")
+            toks.append(("w", value, wline))
+            word = None
+            if value == "case" and starts:
+                cases.append("subject")
+            elif cases and cases[-1] == "subject" and value == "in":
+                cases[-1] = "pattern"
+            elif cases and cases[-1] != "subject" and value == "esac":
+                cases.pop()
+
+    def add(s):
+        nonlocal word, wline
+        if word is None:
+            word = []
+            wline = line
+        word.append(s)
+
+    def op(value, width):
+        nonlocal i
+        flush()
+        toks.append(("op", value, line))
+        i += width
+
+    while i < n:
+        c = text[i]
+        if c in " \t\r":
+            flush()
+            i += 1
+        elif c == "\\":
+            if text.startswith("\n", i + 1):
+                line += 1
+            else:
+                add(text[i + 1 : i + 2])
+            i += 2
+        elif c == "\n":
+            op("\n", 1)
+            line += 1
+            for delim, strip in pending:
+                body = []
+                while i < n:
+                    end = text.find("\n", i)
+                    end = n if end < 0 else end
+                    raw = text[i:end]
+                    i = min(end + 1, n)
+                    here = line
+                    line += 1
+                    if (raw.lstrip("\t") if strip else raw) == delim:
+                        break
+                    sub, _, _ = lex(raw, 0, here, False, False)
+                    body.extend(sub)
+                    body.append(("op", "\n", here))
+                streams.append(body)
+            pending = []
+        elif c == "#" and word is None:
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif c == "'":
+            end = text.find("'", i + 1)
+            end = n if end < 0 else end
+            add(text[i + 1 : end])
+            line += text.count("\n", i, end)
+            i = end + 1
+        elif text.startswith("$'", i):
+            j = i + 2
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            add(text[i + 2 : j])
+            line += text.count("\n", i, j)
+            i = j + 1
+        elif c == '"':
+            add("")
+            i += 1
+            while i < n and text[i] != '"':
+                d = text[i]
+                if d == "\\":
+                    if text.startswith("\n", i + 1):
+                        line += 1
+                    else:
+                        add(text[i + 1 : i + 2])
+                    i += 2
+                elif text.startswith("$((", i):
+                    i, line = skip_nested(text, i + 1, line, "(", ")")
+                    add("$(())")
+                elif text.startswith("$(", i):
+                    sub, i, line = lex(text, i + 2, line, True, heredocs_ok)
+                    streams.append(sub)
+                    add("$()")
+                elif text.startswith("${", i):
+                    j, line = skip_nested(text, i + 1, line, "{", "}")
+                    add(text[i:j])
+                    i = j
+                elif d == "`":
+                    end = text.find("`", i + 1)
+                    end = n if end < 0 else end
+                    line += text.count("\n", i, end)
+                    i = end + 1
+                else:
+                    if d == "\n":
+                        line += 1
+                    add(d)
+                    i += 1
+            i += 1
+        elif text.startswith("$((", i):
+            i, line = skip_nested(text, i + 1, line, "(", ")")
+            add("$(())")
+        elif text.startswith("$(", i) or (c in "<>" and text.startswith("(", i + 1)):
+            sub, i, line = lex(text, i + 2, line, True, heredocs_ok)
+            streams.append(sub)
+            add("$()")
+        elif text.startswith("${", i):
+            j, line = skip_nested(text, i + 1, line, "{", "}")
+            add(text[i:j])
+            i = j
+        elif c == "`":
+            end = text.find("`", i + 1)
+            end = n if end < 0 else end
+            line += text.count("\n", i, end)
+            i = end + 1
+        elif text.startswith("<<<", i):
+            op("<<<", 3)
+        elif text.startswith("<<", i):
+            op("<<", 2)
+            strip = text.startswith("-", i)
+            i += 1 if strip else 0
+            while i < n and text[i] in " \t":
+                i += 1
+            j = i
+            while j < n and text[j] not in " \t\n;&<>()" and text[j] != chr(124):
+                j += 1
+            delim = text[i:j].replace('"', "").replace("'", "").replace("\\", "")
+            i = j
+            if heredocs_ok and delim:
+                pending.append((delim, strip))
+        elif cases and cases[-1] == "pattern" and c in "()" + chr(124):
+            flush()
+            if c == ")":
+                cases[-1] = "body"
+            i += 1
+        elif c == chr(124):
+            if text.startswith(chr(124) * 2, i):
+                op("||", 2)
+            else:
+                # A pipe of stderr as well as stdout counts the same.
+                op("pipe", 2 if text.startswith("&", i + 1) else 1)
+        elif c == "&":
+            for value in ("&&", "&>>", "&>", "&"):
+                if text.startswith(value, i):
+                    op(value, len(value))
+                    break
+        elif c == ";":
+            value = ";;" if text.startswith(";;", i) else ";"
+            if text.startswith(";&", i) or text.startswith(";;&", i):
+                value = ";;"
+            if value == ";;" and cases and cases[-1] == "body":
+                cases[-1] = "pattern"
+            op(value, len(value) + (1 if text.startswith("&", i + len(value)) else 0))
+        elif c in "<>":
+            for value in (">>", ">&", "<&", "<>", ">", "<"):
+                if text.startswith(value, i):
+                    op(value, len(value))
+                    break
+        elif c == "(":
+            depth += 1
+            op("(", 1)
+        elif c == ")":
+            if stop_paren and depth == 0:
+                flush()
+                return toks, i + 1, line
+            depth -= 1
+            op(")", 1)
+        else:
+            add(c)
+            i += 1
+    flush()
+    return toks, i, line
+
+
+GREP_STOPS = ("quiet", "silent", "max-count", "files-with-matches", "files-without-match")
+GREP_TAKES = ("regexp", "file", "max-count", "context", "after-context", "before-context", "label", "include",
+              "exclude", "exclude-from", "exclude-dir", "binary-files", "devices", "directories", "group-separator")
+
+
+def grep_stops(args):
+    """-q, -m, -l or -L anywhere, since GNU grep reads options after the pattern too."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, eq, _ = a[2:].partition("=")
+            if name in GREP_STOPS:
+                return True
+            if not eq and name in GREP_TAKES:
+                i += 1
+        elif a.startswith("-") and len(a) > 1:
+            for pos, letter in enumerate(a[1:]):
+                if letter in "qlLm":
+                    return True
+                if letter in "efABCdD":
+                    i += 0 if a[pos + 2 :] else 1
+                    break
+    return False
+
+
+# A q or Q command: after the start, an address, a ; or a {, and before the end, an exit code, a ; or a }.
+QUIT = re.compile(r"(?<![^;{}\s\d$!/])[qQ](?![^;}\s\d])")
+
+
+def sed_stops(args):
+    scripts, positional = [], []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            positional.extend(args[i:])
+            break
+        if a.startswith("--"):
+            name, eq, value = a[2:].partition("=")
+            if name in ("expression", "file", "line-length") and not eq:
+                value = args[i] if i < len(args) else ""
+                i += 1
+            if name == "expression":
+                scripts.append(value)
+        elif a.startswith("-") and len(a) > 1:
+            for pos, letter in enumerate(a[1:]):
+                if letter == "i":
+                    break
+                if letter in "efl":
+                    value = a[pos + 2 :]
+                    if not value:
+                        value = args[i] if i < len(args) else ""
+                        i += 1
+                    if letter == "e":
+                        scripts.append(value)
+                    break
+        else:
+            positional.append(a)
+    if not scripts and positional:
+        scripts.append(positional[0])
+    return any(QUIT.search(s) for s in scripts)
+
+
+def exits_outside_end(program):
+    kept, pos = [], 0
+    for m in re.finditer(r"\bEND\s*\{", program):
+        if m.start() < pos:
+            continue
+        kept.append(program[pos : m.start()])
+        pos, _ = skip_nested(program, m.end() - 1, 0, "{", "}")
+    kept.append(program[pos:])
+    return re.search(r"\bexit\b", " ".join(kept)) is not None
+
+
+def awk_stops(args):
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "-f":
+            return False
+        if a in ("-F", "-v"):
+            i += 1
+        elif a == "--":
+            break
+        elif not (a.startswith("-") and len(a) > 1):
+            return exits_outside_end(a)
+    return i < len(args) and exits_outside_end(args[i])
+
+
+def stops(cmd):
+    words, target = [], False
+    for kind, value, _ in cmd:
+        if kind == "op":
+            target = value in REDIRECTS
+        elif target:
+            target = False
+        else:
+            words.append(value)
+    while words and (words[0] in ("{", "!", "command", "builtin", "exec", "time", "env")
+                     or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0])):
+        words = words[1:]
+    if not words:
+        return False
+    name, args = os.path.basename(words[0]), words[1:]
+    if name in ("grep", "egrep", "fgrep", "zgrep"):
+        return grep_stops(args)
+    if name in ("head", "read"):
+        return True
+    if name == "sed":
+        return sed_stops(args)
+    if name in ("awk", "gawk", "mawk", "nawk"):
+        return awk_stops(args)
+    return False
+
+
+def readers(stream):
+    """The line of each pipe's reader that can stop early. A pipe at a line's end carries on to the next line."""
+    for k, (kind, value, _) in enumerate(stream):
+        if kind != "op" or value != "pipe":
+            continue
+        j = k + 1
+        while j < len(stream) and stream[j][:2] == ("op", "\n"):
+            j += 1
+        if j < len(stream) and stream[j][:2] == ("op", "("):
+            j += 1
+        cmd, depth = [], 0
+        while j < len(stream):
+            tk, tv, _ = stream[j]
+            if tk == "op":
+                if tv == "(":
+                    depth += 1
+                elif tv == ")":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif depth == 0 and (tv in TERMINATORS or tv == "pipe"):
+                    break
+            cmd.append(stream[j])
+            j += 1
+        if cmd and stops(cmd):
+            yield cmd[0][2]
+
+
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames.sort()
+    for f in sorted(filenames):
+        path = os.path.join(dirpath, f)
+        if os.path.relpath(dirpath, root) == os.path.join("test", "fixtures") and f.endswith(".json"):
+            continue
+        try:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+        except (UnicodeDecodeError, OSError):
+            continue
+        lines = text.split("\n")
+        streams.clear()
+        if f.endswith((".mjs", ".js")):
+            joined = []
+            for no, row in enumerate(lines, 1):
+                toks, _, _ = lex(row, 0, no, False, False)
+                joined.extend(toks)
+                joined.append(("op", "\n", no))
+            streams.append(joined)
+        else:
+            toks, _, _ = lex(text, 0, 1, False, True)
+            streams.append(toks)
+        found = set()
+        for stream in list(streams):
+            found.update(readers(stream))
+        for no in sorted(found):
+            print(f"{path}:{no}:{lines[no - 1]}")
+PY
 }
 early=$(early_readers)
-check "no script under scripts/ pipes into grep -q, -m or -l, head, or an awk that exits early" test -z "$early"
+check "no script under scripts/ pipes into a reader that can stop before its input ends" test -z "$early"
 [ -z "$early" ] || printf '%s\n' "$early" | sed 's/^/     | /'
-# The check itself finds each kind, so it can't pass by matching nothing. The samples spell the pipe as $p, so this
-# file doesn't hold them.
+# The check finds each kind, so it can't pass by matching nothing, and passes the ones that read to the end. Each
+# sample is a file of its own. They spell the pipe sign as $p, so this file doesn't hold them.
 mkdir -p "$tmp/early/scripts"
 p='|'
-printf '%s\n' "x $p grep -q y" "x $p grep -Eq y" "x $p grep -qx y" "x $p grep -m 1 y" "x $p head -n 1" "  $p head" \
-  "x $p awk '{ print; exit }'" "x $p awk '\$1 == 2 { f = 1 } END { exit f }'" "x $p grep -c y" "x $p sed -n 1p" > "$tmp/early/scripts/sample"
+n=0
+sample() { # sample KIND TEXT...: writes each as a script named KIND-N
+  local kind=$1 text
+  shift
+  for text in "$@"; do
+    n=$((n + 1))
+    printf '#!/usr/bin/env bash\n%s\n' "$text" > "$tmp/early/scripts/$kind-$n"
+  done
+}
+sample stops "x $p grep -q y" "x $p grep -Eq y" "x $p grep -qx y" "x $p grep -m 1 y" "x $p grep -m1 y" "x $p grep -l y" \
+  "x $p grep -L y" "x $p grep -e y -q" "x $p grep -E 'a' -q" "x $p grep -A 2 y -q" "x $p grep --quiet y" \
+  "x $p grep --silent y" "x $p grep --max-count=1 y" "x $p grep --max-count 1 y" "x $p egrep -q y" "x $p fgrep -q y" \
+  "x $p head -n 1" "  $p head" "x $p sed 1q" "x $p sed -n 1q" "x $p sed -n '/a/{p;q}'" "x $p sed -e 's/a/b/' -e 2q" \
+  "x $p { read -r a; }" "x $p read -r a" "x $p ( read a )" "x $p"$'\n'"  grep -q y" "x \\"$'\n'"  $p head -1" \
+  "x $p # the reader is below"$'\n\n'"  head -1" "x $p awk '{ print; exit }'" "x $p awk '/a${p}b/{exit}'" \
+  "x $p awk 'BEGIN { exit }'" "x $p awk -F , '\$1 == 2 { exit } END { exit 1 }'" "x $p head -1 $p awk 'END{exit 1}'" \
+  "v=\$(x $p head -1)" "v=\"\$(x $p grep -q y)\"" "x $p& grep -q y" "x 2>&1 $p grep -q y" "while x $p grep -q y; do :; done"
+sample reads "x $p grep -c y" "x $p grep -o y" "x $p grep -e -q y" "x $p grep -- -q" "x $p sed -n 1p" "x $p sed 's/q/x/'" \
+  "x $p sed -i.file 1p" "x $p awk '\$1 == 2 { f = 1 } END { exit f }'" "x $p awk 'END{exit 1}'" "x $p awk -F q '{ print }'" \
+  "x $p while read -r a; do :; done" "x $p tail -n 1" "grep -q y <<< \"\$x\"" "sed 1q <<< \"\$x\"" "read -r a <<< \"\$x\"" \
+  "echo 'a $p head'" "echo \"a $p head\"" "# x $p head" "x ${p}${p} head" "case \$a in grep${p}head) ;; esac" \
+  "cat <<'EOF'"$'\n'"it's a $p head"$'\n'"EOF"
 early=$(scripts="$tmp/early/scripts" early_readers)
-check "  and the check finds each of those kinds, and not an exit in END, grep -c or sed -n" \
-  test "$(printf '%s\n' "$early" | cut -d: -f2 | tr '\n' ' ')" = "1 2 3 4 5 6 7 "
+flagged=$(cut -d: -f1 <<< "$early" | sed 's|.*/||' | sort -u)
+missed=$(cd "$tmp/early/scripts" && ls stops-* | sort | comm -23 - <(printf '%s\n' "$flagged"))
+wrong=$(grep -E '^reads-' <<< "$flagged" || true)
+check "  and the check finds every one of $(ls "$tmp/early/scripts" | grep -c '^stops-') ways to pipe into one" test -z "$missed"
+check "  and none of $(ls "$tmp/early/scripts" | grep -c '^reads-') that read to the end, have no pipe or quote one" test -z "$wrong"
+[ -z "$missed" ] || printf 'missed %s\n' $missed | sed 's/^/     | /'
+[ -z "$wrong" ] || printf 'flagged %s\n' $wrong | sed 's/^/     | /'
 
 # --- checks that must be there ---
 for job in $jobs; do

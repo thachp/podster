@@ -24,7 +24,7 @@
 import { deliverableLabels, isDeliverableList, type DeliverableType } from "./deliverables.js";
 import { isFullName } from "./policy.js";
 import { pullRequestUrl } from "./repository.js";
-import { MAX_IDEA_DESCRIPTION_BYTES, MAX_IDEA_TITLE_CHARS, type RunIdea, type RunResult } from "./tool-policy.js";
+import { MAX_IDEA_DESCRIPTION_BYTES, MAX_IDEA_TITLE_CHARS, MAX_WORK_LOG_ITEM_CHARS, WORK_LOG_LISTS, type RunIdea, type RunResult, type RunWorkLog } from "./tool-policy.js";
 
 /** The server's limit on a submission's note (`crates/core` `MAX_NOTE_BYTES`). */
 export const MAX_NOTE_BYTES = 16 * 1024;
@@ -165,6 +165,30 @@ export function cleanIdea(idea: RunIdea): CleanIdea {
   if (title === null || description === null) return { ok: false, reason: "idea_secret_hidden" };
   if ([...title.text].length > MAX_IDEA_TITLE_CHARS || byteLength(description.text) > MAX_IDEA_DESCRIPTION_BYTES) return { ok: false, reason: "idea_too_long" };
   return { ok: true, idea: { title: title.text, description: description.text }, redactions: title.count + description.count };
+}
+
+export type CleanWorkLog = { ok: true; log: RunWorkLog; redactions: number } | { ok: false; reason: "work_log_secret_hidden" | "work_log_too_long" };
+
+/**
+ * The run's work log as it may be shown to the owner and attached (issue 980, W5): the same known-secrets rule as the
+ * result's words, item by item, and the whole log withheld where any item hides a secret; otherwise redacted and marked.
+ * Marks and redactions can lengthen an item, so each is held to the server's bound again, and a log with one that no
+ * longer fits isn't attached: never cut, so what the owner reviews is what's sent. Podster checks it again and refuses
+ * the whole log (`work_log_secret`) if any text still looks like a secret.
+ */
+export function cleanWorkLog(log: RunWorkLog): CleanWorkLog {
+  const out: RunWorkLog = { instructions: [], choices: [], checked: [], unverified: [] };
+  let redactions = 0;
+  for (const name of WORK_LOG_LISTS) {
+    for (const item of log[name]) {
+      const cleaned = cleanWords(item);
+      if (cleaned === null) return { ok: false, reason: "work_log_secret_hidden" };
+      if ([...cleaned.text].length > MAX_WORK_LOG_ITEM_CHARS) return { ok: false, reason: "work_log_too_long" };
+      out[name].push(cleaned.text);
+      redactions += cleaned.count;
+    }
+  }
+  return { ok: true, log: out, redactions };
 }
 
 export type NotePullRequest = { full_name: string; number: number; branch: string; commit: string };
@@ -330,4 +354,9 @@ export type ResultView = {
    * sent. Only where the room's policy says `ideas: true`; one answer covers the words and the idea.
    */
   idea?: RunIdea;
+  /**
+   * Issue 980 (W5): the work log Runner would attach to the submission, as a draft for the agent's controller in Podster,
+   * if the owner shares the words, cleaned as it would be sent. Only where the room drafts one; one answer covers all.
+   */
+  work_log?: RunWorkLog;
 };

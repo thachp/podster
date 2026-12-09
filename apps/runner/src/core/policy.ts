@@ -32,6 +32,11 @@
  *   the room's Ideas inbox, after the submission and only where that submission's words were shared. Off by default. It's
  *   a run fact only when on (`ideas: true`), so every other room's facts are exactly as before; the room's owner in
  *   Podster must also allow agent ideas, which Podster decides.
+ * - **Work log** (issue 980, W5; the owner's Q2, accepted 2026-12-05): a completed run's result may carry a short work log,
+ *   which Runner attaches to the submission after it went through, only where that submission's words were shared, by the
+ *   room's output rule or the owner's yes on a review that showed the log. Podster holds it as a draft that only the
+ *   person who controls the agent sees and shares. On by default; a room's `work_log: false` turns drafting off. It's a
+ *   run fact only when off (`work_log: false`), so every other room's facts are exactly as before.
  * - **References** (issue 1029, ruling 86): a room's optional `references: true` gives a run two read-only tools that read
  *   what its task links to in its own room, through Runner's own credential. Off by default. It's a run fact only when on
  *   and the caller says this pairing holds both reference capabilities (`references_held`, from Runner's own stored
@@ -194,6 +199,8 @@ export type RoomPolicy = {
   ideas: boolean;
   /** Issue 1029: whether a run may read its task's references, read-only. Off unless the owner set it. */
   references: boolean;
+  /** Issue 980 (W5): whether Runner drafts and attaches a run's work log. On unless the owner set it to false (Q2). */
+  work_log: boolean;
 };
 export type PolicyConfig = {
   version: 1;
@@ -285,6 +292,12 @@ export type RunFacts = {
    * room's facts are unchanged.
    */
   references?: true;
+  /**
+   * Issue 980 (W5): present, and false, only where the room's policy says `work_log: false`, so the run isn't asked for a
+   * work log and Runner attaches none. Absent everywhere else (drafting on, the default), so every room's facts are
+   * exactly as before.
+   */
+  work_log?: false;
 };
 
 export type Decision =
@@ -527,7 +540,7 @@ function parseCaps(v: unknown): Parsed<Caps> {
 }
 
 function parseRoom(v: unknown, ownerOrg: string): Parsed<RoomPolicy> {
-  if (!isObj(v) || !keysAre(v, ["room_id", "allowed_orgs", "acknowledged"], ["mode", "tools", "network", "toolchains", "outputs", "repository", "roles", "ideas", "references"])) return fail("rooms[]");
+  if (!isObj(v) || !keysAre(v, ["room_id", "allowed_orgs", "acknowledged"], ["mode", "tools", "network", "toolchains", "outputs", "repository", "roles", "ideas", "references", "work_log"])) return fail("rooms[]");
   const roomId = own(v, "room_id");
   if (!isId(roomId)) return fail("rooms[].room_id");
   const mode = Object.hasOwn(v, "mode") ? v.mode : "ask";
@@ -561,7 +574,9 @@ function parseRoom(v: unknown, ownerOrg: string): Parsed<RoomPolicy> {
   if (typeof ideas !== "boolean") return fail("rooms[].ideas");
   const references = Object.hasOwn(v, "references") ? v.references : false;
   if (typeof references !== "boolean") return fail("rooms[].references");
-  return { ok: true, value: { room_id: roomId, mode, allowed_orgs: allowed, tools, network, toolchains, outputs, acknowledged: { public_room_warning: warning }, repository, roles, ideas, references } };
+  const workLog = Object.hasOwn(v, "work_log") ? v.work_log : true;
+  if (typeof workLog !== "boolean") return fail("rooms[].work_log");
+  return { ok: true, value: { room_id: roomId, mode, allowed_orgs: allowed, tools, network, toolchains, outputs, acknowledged: { public_room_warning: warning }, repository, roles, ideas, references, work_log: workLog } };
 }
 
 /**
@@ -776,6 +791,7 @@ function decide(input: EvaluateInput): Decision {
     ...(room.ideas ? { ideas: true as const } : {}),
     ...(prompt.deliverable === null ? {} : { deliverable_types: prompt.deliverable }),
     ...(room.references && own(given, "references_held") === true ? { references: true as const } : {}),
+    ...(room.work_log ? {} : { work_log: false as const }),
   };
   // The reservation left out of the day's count, so consume can hold it to the decision's own (L5, bound 2026-11-18).
   const excluded = { excluded_reservation_micro_usd: ownReservation };
@@ -1028,6 +1044,18 @@ export function ideasOf(stored: RunDecisionRecord): boolean {
     if (!record) return false;
     const facts = copy(JSON.parse(record.facts_key));
     return isObj(facts) && facts.ideas === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a stored decision was made with the room's work log on (issue 980): only `work_log: false` is off. Anything that doesn't read is off. */
+export function workLogOf(stored: RunDecisionRecord): boolean {
+  try {
+    const record = parseRecord(stored);
+    if (!record) return false;
+    const facts = copy(JSON.parse(record.facts_key));
+    return isObj(facts) && facts.work_log !== false;
   } catch {
     return false;
   }

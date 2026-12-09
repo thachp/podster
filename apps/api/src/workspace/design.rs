@@ -26,7 +26,7 @@ use podster_policy::preview::ViewStanding;
 /// release and serve records, since they name the scripts and labels the room's takedown still needs. So are its jobs,
 /// its rewrite and its orphans (steps 113 to 115): script names, revision IDs and times only, owed their takedown whether
 /// or not the room is deleted, and each row goes once its script is gone. The custom Demo hostname's `demo_custom_host`
-/// (step 117) is kept too, as the hostname records are: the long end frees the claim only once its entry is confirmed gone.
+/// (step 118) is kept too, as the hostname records are: the long end frees the claim only once its entry is confirmed gone.
 pub(super) const ERASED: &[&str] = &["task_design_ref", "demo_grant", "design_setting"];
 
 /// The room's Design switch changed. Everyone in the room sees it, as Ship's; which way is in the audit log. Told to the

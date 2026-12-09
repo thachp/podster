@@ -1,4 +1,4 @@
--- Step 117 (issue 979, slice G6; docs/spec/DESIGN-DEMO.md sections 6 and 9.1): a custom hostname for the room's Demo,
+-- Step 118 (issue 979, slice G6; docs/spec/DESIGN-DEMO.md sections 6 and 9.1): a custom hostname for the room's Demo,
 -- through the claim machinery's third role, `demo`, beside `production` and `preview`.
 --
 -- 1. `custom_hostname_role` (step 63) and `hostname_request` (step 67) each admit `demo` in their role check. SQLite can't

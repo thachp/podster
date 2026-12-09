@@ -12,13 +12,17 @@ import { explainRefusal } from "../team/model";
 import { Timestamp } from "./task-bits";
 import { nameOf, type Names } from "./task-model";
 import {
+  checksLine,
   explainWorkLog,
+  isEdited,
   itemCount,
   itemProblem,
   LISTS,
   logPath,
+  lostControl,
   MAX_ITEM_CHARS,
   offers,
+  overseenLogPath,
   OPTIONAL_NOTE,
   SOURCE_TEXT,
   summaryOf,
@@ -46,9 +50,12 @@ type Props = {
   brief: WorkLogBrief;
   me: string;
   names: Names;
-  /** The viewer's role in the room, for Remove: the room's owner or a human admin. */
+  /** The viewer's role in the room. Who may move a log comes from the read's `you`, which the room computes. */
   role: string | undefined;
   archived: boolean;
+  /** Set when an organization admin reads through this agent's access (decision 7): the log reads through
+   * `getOverseenWorkLog`, and nothing is offered. */
+  overseenAgent?: string;
   /** The agent that made the submission, for the author line on what it says. */
   agent: Agent;
   reviewer: Reviewer;
@@ -96,8 +103,8 @@ function useWorkLog(path: string | null) {
   return { log, failed, gone, load };
 }
 
-function LoadedWorkLog({ workspace, task, submission, brief, me, names, role, archived, agent, reviewer }: Props) {
-  const path = logPath(workspace, task, submission);
+function LoadedWorkLog({ workspace, task, submission, brief, me, names, archived, agent, reviewer, overseenAgent }: Props) {
+  const path = overseenAgent ? overseenLogPath(workspace, overseenAgent, task, submission) : logPath(workspace, task, submission);
   const { log, failed, gone, load } = useWorkLog(path);
   useEffect(() => {
     void load();
@@ -110,7 +117,7 @@ function LoadedWorkLog({ workspace, task, submission, brief, me, names, role, ar
       <div className="mt-3 space-y-3">
         {failed ? <Notice tone="error">We couldn&apos;t read this work log. Refresh to try again.</Notice> : null}
         {gone ? <p className="text-muted-foreground">Not provided. There&apos;s no work log here for you to read now.</p> : null}
-        {log ? <TaskBlock log={log} me={me} names={names} role={role} archived={archived} agent={agent} reviewer={reviewer} path={path} pageHref={reviewHref(workspace, task)} onMoved={load} /> : failed || gone ? null : <p className="text-muted-foreground">Loading…</p>}
+        {log ? <TaskBlock log={log} me={me} names={names} archived={archived || Boolean(overseenAgent)} agent={agent} reviewer={reviewer} path={path} pageHref={reviewHref(workspace, task)} onMoved={load} /> : failed || gone ? null : <p className="text-muted-foreground">Loading…</p>}
       </div>
     </details>
   );
@@ -148,13 +155,19 @@ function useLogCommands(path: string, version: number, onMoved: () => Promise<vo
   return { commands, move, save };
 }
 
-type BlockProps = { log: WorkLog; me: string; names: Names; role: string | undefined; archived: boolean; agent: Agent; reviewer: Reviewer; path: string; pageHref: string; onMoved: () => Promise<void> };
+type BlockProps = { log: WorkLog; me: string; names: Names; archived: boolean; agent: Agent; reviewer: Reviewer; path: string; pageHref: string; onMoved: () => Promise<void> };
 
-/** On the task: the log, read-only, with Remove for the room's owner or a human admin and a link for its controller. */
-function TaskBlock({ log, me, names, role, archived, agent, reviewer, path, pageHref, onMoved }: BlockProps) {
+/**
+ * On the task: the log, read-only, with Remove for the room's owner or a human admin, a link for its controller, and
+ * Withdraw for an admin of the agent's organization once someone else controls the agent (ruling 75). The read's `you`
+ * says which; the room decides again on every send.
+ */
+function TaskBlock({ log, me, names, archived, agent, reviewer, path, pageHref, onMoved }: BlockProps) {
   const { commands, move } = useLogCommands(path, log.version, onMoved);
-  const [asking, setAsking] = useState(false);
-  const offered = offers(log, me, role, archived);
+  const [asking, setAsking] = useState<"remove" | "withdraw" | null>(null);
+  const offered = offers(log, archived);
+  // Whoever shared it withdraws on the review page; anyone else offered Withdraw is the agent's organization admin.
+  const sharedByMe = log.shared_by === me;
   if (log.state !== "draft" && log.state !== "shared") {
     return (
       <div className="space-y-2">
@@ -165,7 +178,7 @@ function TaskBlock({ log, me, names, role, archived, agent, reviewer, path, page
   }
   return (
     <div className="space-y-3">
-      {offered.review || offered.withdraw ? (
+      {offered.review || (offered.withdraw && sharedByMe) ? (
         <p>
           <Link href={pageHref} className="font-medium text-primary underline">
             {offered.review ? "Review work log" : "Open the work log page"}
@@ -173,15 +186,28 @@ function TaskBlock({ log, me, names, role, archived, agent, reviewer, path, page
           <span className="text-muted-foreground">{offered.review ? "Only you and the agent can see this draft." : "You shared it, and can withdraw it there."}</span>
         </p>
       ) : null}
+      {lostControl(log) ? <p className="text-muted-foreground">You no longer control {agent.name}, so you can&apos;t change, share or leave out this draft. Nobody else can see it.</p> : null}
       <LogParts log={log} reported={log.reported} me={me} names={names} agent={agent} />
-      {offered.remove ? (
-        asking ? (
-          <Confirm title="Remove this work log?" text="What it says is erased now, for everyone. A line saying you removed it stays. The submission and your review don't change." confirm="Remove" onConfirm={() => void move("remove", "Removed. What it said is erased.", () => setAsking(false))} onCancel={() => setAsking(false)} />
-        ) : (
-          <Button kind="ghost" size="sm" onClick={() => setAsking(true)}>
-            Remove…
-          </Button>
-        )
+      {asking === "remove" ? (
+        <Confirm title="Remove this work log?" text="What it says is erased now, for everyone. A line saying you removed it stays. The submission and your review don't change." confirm="Remove" onConfirm={() => void move("remove", "Removed. What it said is erased.", () => setAsking(null))} onCancel={() => setAsking(null)} />
+      ) : asking === "withdraw" ? (
+        <Confirm title="Withdraw this work log?" text={`What it says is erased now, for everyone who reads the submission. A line saying you withdrew it stays. ${log.shared_by ? nameOf(log.shared_by, me, names) : "Its owner"} and the reviewer are told. The submission doesn't change.`} confirm="Withdraw and erase" onConfirm={() => void move("withdraw", "Withdrawn. What it said is erased.", () => setAsking(null))} onCancel={() => setAsking(null)} />
+      ) : offered.remove || (offered.withdraw && !sharedByMe) ? (
+        <div className="space-y-2">
+          {offered.withdraw && !sharedByMe ? <p className="text-muted-foreground">{log.shared_by ? nameOf(log.shared_by, me, names) : "Its owner"} no longer controls {agent.name}. As an admin of its organization, you can take its shared log back.</p> : null}
+          <div className="flex flex-wrap gap-2">
+            {offered.withdraw && !sharedByMe ? (
+              <Button kind="ghost" size="sm" onClick={() => setAsking("withdraw")}>
+                Withdraw…
+              </Button>
+            ) : null}
+            {offered.remove ? (
+              <Button kind="ghost" size="sm" onClick={() => setAsking("remove")}>
+                Remove…
+              </Button>
+            ) : null}
+          </div>
+        </div>
       ) : null}
       {log.state === "shared" ? <p className="text-xs text-muted-foreground">{OPTIONAL_NOTE}</p> : null}
       <CommandNotice commands={commands} />
@@ -206,8 +232,12 @@ function EndedLine({ log, me, names, reviewer }: { log: WorkLog; me: string; nam
 }
 
 /** The demo's `wlogView`: the source's fixed words and the three labelled parts, never merged. Read-only. */
-function LogParts({ log, reported, me, names, agent }: { log: WorkLog; reported: Reported | null; me: string; names: Names; agent: Agent }) {
+function LogParts({ log, reported, me, names, agent, edited = log.edited }: { log: WorkLog; reported: Reported | null; me: string; names: Names; agent: Agent; edited?: WorkLog["edited"] }) {
   const lists = reported ?? { instructions: [], choices: [], checked: [], unverified: [] };
+  // Only the controller edits, and only the controller shares: a shared log's editor is who shared it, a draft's is the
+  // viewer, its controller. Named as others will see it, as the demo's "· edited by Sam".
+  const editorId = log.shared_by ?? me;
+  const editor = names[editorId] ? plainName(names[editorId]) : "its owner";
   return (
     <div className="space-y-3">
       <p className="text-muted-foreground">{SOURCE_TEXT[log.source]}</p>
@@ -228,6 +258,7 @@ function LogParts({ log, reported, me, names, agent }: { log: WorkLog; reported:
                   // The agent's words: one plain line, never markup, never a link.
                   <li key={index} className="break-words">
                     {plainLine(item)}
+                    {isEdited(edited, list.key, index) ? <span className="text-xs text-muted-foreground"> · edited by {editor}</span> : null}
                   </li>
                 ))}
               </ul>
@@ -255,13 +286,17 @@ function RecordedPart({ log, me, names }: { log: WorkLog; me: string; names: Nam
         </dd>
         <dt className="text-muted-foreground">Commit</dt>
         <dd className="break-all">{recorded.commit_sha ? <code className="font-mono">{plainName(recorded.commit_sha.slice(0, 12))}</code> : recorded.no_code ? "None: a notes task" : "None"}</dd>
-        {/* The read carries no check results yet, so a code task's row waits for them rather than guessing. */}
-        {recorded.no_code ? (
-          <>
-            <dt className="text-muted-foreground">Checks</dt>
-            <dd>None for this task</dd>
-          </>
-        ) : null}
+        {/* As Podster last observed them for this commit, from the read; never asked of GitHub here. */}
+        <dt className="text-muted-foreground">Checks</dt>
+        <dd>
+          {checksLine(recorded.no_code, recorded.checks)}
+          {!recorded.no_code && recorded.checks ? (
+            <span className="text-muted-foreground">
+              {" "}
+              · <Timestamp at={recorded.checks.observed_at} />
+            </span>
+          ) : null}
+        </dd>
         <dt className="text-muted-foreground">Connected</dt>
         <dd>{recorded.connection === "runner" ? "Paired through Podster Runner" : "An MCP client"}</dd>
       </dl>
@@ -378,9 +413,9 @@ export function WorkLogReviewPage({ workspace, roomName, task, me, names, role, 
       ) : null}
       {log && path ? (
         log.state === "draft" ? (
-          <DraftReview log={log} me={me} names={names} role={role} archived={archived} agent={agent} reviewer={reviewer} path={path} onMoved={load} />
+          <DraftReview log={log} me={me} names={names} archived={archived} agent={agent} reviewer={reviewer} path={path} onMoved={load} />
         ) : (
-          <Standing log={log} me={me} names={names} role={role} archived={archived} reviewer={reviewer} path={path} onMoved={load} />
+          <Standing log={log} me={me} names={names} archived={archived} reviewer={reviewer} path={path} onMoved={load} />
         )
       ) : null}
     </div>
@@ -403,10 +438,10 @@ function StandBox({ title, text, children }: { title: string; text: string; chil
   );
 }
 
-function Standing({ log, me, names, role, archived, reviewer, path, onMoved }: { log: WorkLog; me: string; names: Names; role: string | undefined; archived: boolean; reviewer: Reviewer; path: string; onMoved: () => Promise<void> }) {
+function Standing({ log, me, names, archived, reviewer, path, onMoved }: { log: WorkLog; me: string; names: Names; archived: boolean; reviewer: Reviewer; path: string; onMoved: () => Promise<void> }) {
   const { commands, move } = useLogCommands(path, log.version, onMoved);
   const [asking, setAsking] = useState(false);
-  const offered = offers(log, me, role, archived);
+  const offered = offers(log, archived);
   const who = reviewer.isMe ? "You" : reviewer.name;
   const words: Record<Exclude<WorkLog["state"], "draft">, [string, string]> = {
     shared: ["Shared with the submission", `${who} and others who can read the submission see it now. Nobody can change it after sharing. You can withdraw it at any time, which erases it.`],
@@ -441,21 +476,29 @@ function Standing({ log, me, names, role, archived, reviewer, path, onMoved }: {
 }
 
 /** The demo's draft review: what the agent wrote, to edit, on the left; what the reviewer will see, live, on the right. */
-function DraftReview({ log, me, names, role, archived, agent, reviewer, path, onMoved }: { log: WorkLog; me: string; names: Names; role: string | undefined; archived: boolean; agent: Agent; reviewer: Reviewer; path: string; onMoved: () => Promise<void> }) {
+function DraftReview({ log, me, names, archived, agent, reviewer, path, onMoved }: { log: WorkLog; me: string; names: Names; archived: boolean; agent: Agent; reviewer: Reviewer; path: string; onMoved: () => Promise<void> }) {
   const { commands, move, save } = useLogCommands(path, log.version, onMoved);
   const [asking, setAsking] = useState(false);
   const [editing, setEditing] = useState<{ key: ListKey; index: number; text: string } | null>(null);
-  const offered = offers(log, me, role, archived);
+  const offered = offers(log, archived);
+  const lost = lostControl(log);
   const reported = log.reported ?? { instructions: [], choices: [], checked: [], unverified: [] };
   return (
     <div className="space-y-4">
-      <Notice tone="warning">
-        <span className="font-medium">Check it before {sees(reviewer)} it.</span> {agent.name} sent this log with its submission. Only you and {agent.name} can see this draft; {knows(reviewer)} it exists. It&apos;s erased if you don&apos;t share it within 7 days, or once the submission is reviewed. The submission went to {reviewer.isMe ? "you" : reviewer.name} either way.
-      </Notice>
+      {lost ? (
+        // The demo's lost-control box: the draft is still theirs to read, not to move.
+        <Notice tone="info">
+          <span className="font-medium">You no longer control {agent.name}.</span> Its latest command in this workroom came with someone else&apos;s account, so you can&apos;t edit, share or leave out this draft. Nobody else can see it. It&apos;s erased within 7 days, or once {reviewer.isMe ? "you review" : `${reviewer.name} reviews`} the submission, and {reviewer.isMe ? "you see" : `${reviewer.name} sees`} “Not provided”.
+        </Notice>
+      ) : (
+        <Notice tone="warning">
+          <span className="font-medium">Check it before {sees(reviewer)} it.</span> {agent.name} sent this log with its submission. Only you and {agent.name} can see this draft; {knows(reviewer)} it exists. It&apos;s erased if you don&apos;t share it within 7 days, or once the submission is reviewed. The submission went to {reviewer.isMe ? "you" : reviewer.name} either way.
+        </Notice>
+      )}
       <div className="grid items-start gap-6 min-[901px]:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <section className="min-w-0 space-y-3">
           <h2 className="text-lg font-semibold">What {agent.name} wrote</h2>
-          <p className="text-sm text-muted-foreground">Edit or remove anything it wrote. Podster&apos;s part isn&apos;t editable: it comes from Podster&apos;s own records.</p>
+          <p className="text-sm text-muted-foreground">{lost ? `What it wrote, as it stands. Only the person who controls ${agent.name} now can change it.` : "Edit or remove anything it wrote. Podster's part isn't editable: it comes from Podster's own records."}</p>
           {LISTS.map((list) => (
             <div key={list.key} className="space-y-1">
               <p className="text-xs font-medium text-muted-foreground">{list.label}</p>
@@ -471,7 +514,10 @@ function DraftReview({ log, me, names, role, archived, agent, reviewer, path, on
                     ) : (
                       <li key={index} className="flex items-start gap-2">
                         {/* The agent's words: one plain line, never markup, never a link. */}
-                        <span className="min-w-0 flex-1 break-words">{plainLine(item)}</span>
+                        <span className="min-w-0 flex-1 break-words">
+                          {plainLine(item)}
+                          {isEdited(log.edited, list.key, index) ? <span className="text-xs text-muted-foreground"> · edited by you</span> : null}
+                        </span>
                         {offered.review ? (
                           <>
                             <Button kind="ghost" size="sm" onClick={() => setEditing({ key: list.key, index, text: item })}>

@@ -14,15 +14,26 @@ export type WorkLogBrief = { state: WorkLogState; source: WorkLogSource | null }
 export type Reported = { instructions: string[]; choices: string[]; checked: string[]; unverified: string[] };
 export type ListKey = keyof Reported;
 
+/** The submission commit's checks as Podster last observed them, or null when there's nothing to say for this commit. */
+export type RecordedChecks = { state: "success" | "failure" | "pending" | "none"; counts: { success: number; failure: number; pending: number }; observed_at: number };
+
+/** Which of the agent's items its controller changed, one flag per item, in each list's order. */
+export type EditMarks = Record<ListKey, boolean[]>;
+
+/** The moves the room would allow the viewer now. An offer to draw, never an authority: every command decides again. */
+export type Offers = { review: boolean; withdraw: boolean; remove: boolean };
+
 /** `getWorkLog`'s answer. `reported` is null once a log is ended; `observed` and `excerpts` are null until their slices. */
 export type WorkLog = {
   task_id: string;
   submission_no: number;
   state: Exclude<WorkLogState, "none">;
   source: WorkLogSource;
-  recorded: { submission_no: number; task_version: number; submitted_by: { id: string; org: string }; external: boolean; submitted_at: number; commit_sha: string | null; no_code: boolean; connection: WorkLogSource };
+  recorded: { submission_no: number; task_version: number; submitted_by: { id: string; org: string }; external: boolean; submitted_at: number; commit_sha: string | null; no_code: boolean; connection: WorkLogSource; checks: RecordedChecks | null };
   observed: Record<string, unknown> | null;
   reported: Reported | null;
+  edited: EditMarks | null;
+  you: Offers;
   excerpts: string[] | null;
   attached_at: number;
   shared_at: number | null;
@@ -74,6 +85,30 @@ export function summaryOf(brief: WorkLogBrief): string {
 export const logPath = (workspace: string, task: string, submission: number) =>
   `/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(task)}/submissions/${submission}/work-log`;
 
+/** `getOverseenWorkLog`: the same log as an organization admin reads it through its agent's access (decision 7). */
+export const overseenLogPath = (workspace: string, agent: string, task: string, submission: number) =>
+  `/api/v1/workspaces/${encodeURIComponent(workspace)}/agents/${encodeURIComponent(agent)}/tasks/${encodeURIComponent(task)}/submissions/${submission}/work-log`;
+
+/** The Checks row of Podster's record: the demo's "None for this task" for a no-code task, otherwise what was observed. */
+export function checksLine(noCode: boolean, checks: RecordedChecks | null): string {
+  if (noCode) return "None for this task";
+  if (!checks) return "None observed for this commit";
+  const { success, failure, pending } = checks.counts;
+  switch (checks.state) {
+    case "success":
+      return `${success} passed`;
+    case "failure":
+      return `${failure} failed${success ? `, ${success} passed` : ""}${pending ? `, ${pending} still running` : ""}`;
+    case "pending":
+      return `${pending} still running${success ? `, ${success} passed` : ""}`;
+    case "none":
+      return "None on this commit";
+  }
+}
+
+/** Whether the controller changed this item, for the demo's "· edited by …" mark. */
+export const isEdited = (edited: EditMarks | null, key: ListKey, index: number) => edited?.[key]?.[index] === true;
+
 /** The lists without one item, for the controller's Remove: the whole log is sent again, as the edit takes it. */
 export function withoutItem(reported: Reported, key: ListKey, index: number): Reported {
   return { ...reported, [key]: reported[key].filter((_, i) => i !== index) };
@@ -116,14 +151,18 @@ export function explainWorkLog(code: string): string | null {
   }
 }
 
-/** Who may be offered each control on what they can already read. The server decides again on every send. */
-export function offers(log: Pick<WorkLog, "state" | "shared_by">, me: string, role: string | undefined, archived: boolean) {
-  const owner = role === "owner" || role === "admin";
+/**
+ * Which controls to draw, from the read's `you`, which the room's policy computed for this viewer now. An archived room
+ * stops review (share, edit, omit), while withdraw and remove still work there (decision 93). The server decides again on
+ * every send.
+ */
+export function offers(log: Pick<WorkLog, "state" | "you">, archived: boolean): Offers {
   return {
-    // Only the controller can read a draft, so whoever reads one is offered its review, unless the room is archived.
-    review: log.state === "draft" && !archived,
-    // The controller who shared it may withdraw it at any time; the room's owner or a human admin may remove it.
-    withdraw: log.state === "shared" && log.shared_by === me,
-    remove: log.state === "shared" && owner,
+    review: log.state === "draft" && log.you.review && !archived,
+    withdraw: log.state === "shared" && log.you.withdraw,
+    remove: log.state === "shared" && log.you.remove,
   };
 }
+
+/** A draft the viewer reads but may no longer review: they linked the agent, but someone else controls it now. */
+export const lostControl = (log: Pick<WorkLog, "state" | "you">) => log.state === "draft" && !log.you.review;

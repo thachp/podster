@@ -2833,7 +2833,7 @@ components:
     WorkLog:
       type: object
       additionalProperties: false
-      required: [task_id, submission_no, state, source, recorded, observed, reported, excerpts, attached_at, shared_at, shared_by, ended_at, ended_by, version]
+      required: [task_id, submission_no, state, source, recorded, observed, reported, edited, you, excerpts, attached_at, shared_at, shared_by, ended_at, ended_by, version]
       description: "A submission's Agent work log in labelled parts that are never merged (AGENT-WORK-LOG.md section 2). `state` is `draft`, `shared`, `omitted`, `withdrawn` or `removed`; the last three hold no text. `source` is `mcp` (\"Sent by the agent through MCP. Not a transcript; it may leave things out.\") or `runner` (\"Drafted by Runner from what it observed, and reviewed by its owner.\")."
       properties:
         task_id: { type: string }
@@ -2843,7 +2843,7 @@ components:
         recorded:
           type: object
           additionalProperties: false
-          required: [submission_no, task_version, submitted_by, external, submitted_at, commit_sha, no_code, connection]
+          required: [submission_no, task_version, submitted_by, external, submitted_at, commit_sha, no_code, connection, checks]
           description: "Recorded by Podster: the submission's own row, derived at read."
           properties:
             submission_no: { type: integer }
@@ -2854,6 +2854,15 @@ components:
             commit_sha: { type: [string, "null"] }
             no_code: { type: boolean }
             connection: { type: string, enum: [runner, mcp] }
+            checks:
+              type: [object, "null"]
+              additionalProperties: false
+              required: [state, counts, observed_at]
+              description: "The submission commit's checks as Podster last observed them, from the room's own row (nothing is asked of GitHub). Null for a no-code task, for a caller not shown the task's change (as `getReleaseStatus` decides), when nothing was observed, or when Podster's last observation was of another commit."
+              properties:
+                state: { type: string, enum: [success, failure, pending, none] }
+                counts: { type: object, additionalProperties: false, required: [success, failure, pending], properties: { success: { type: integer }, failure: { type: integer }, pending: { type: integer } } }
+                observed_at: { type: integer }
         observed: { type: [object, "null"], description: "Reported by Runner on its owner's machine. Always null until Runner's slice." }
         reported:
           type: [object, "null"]
@@ -2864,6 +2873,24 @@ components:
             choices: { type: array, items: { type: string } }
             checked: { type: array, items: { type: string } }
             unverified: { type: array, items: { type: string } }
+        edited:
+          type: [object, "null"]
+          additionalProperties: false
+          description: "Which of the agent's items its controller changed (the \"edited by\" mark), one flag per item of each list in `reported`, in the same order. Decided by Podster when the controller edits a draft: an item that isn't one the agent wrote, as it stands, is marked; removing or reordering items marks nothing. Null when nothing was changed, and once the log is ended. Grants nothing."
+          properties:
+            instructions: { type: array, items: { type: boolean } }
+            choices: { type: array, items: { type: boolean } }
+            checked: { type: array, items: { type: boolean } }
+            unverified: { type: array, items: { type: boolean } }
+        you:
+          type: object
+          additionalProperties: false
+          required: [review, withdraw, remove]
+          description: "The moves the room's policy would allow the caller now, from the same rules the commands ask (`podster_policy::work_log`): `review` (edit, share, omit a draft: its controller while they still control the agent), `withdraw` (a shared log: its controller, or an admin of the agent's organization once someone else controls the agent), `remove` (a shared log: the room's owner or a human admin). An offer to draw, never an authority: every command decides again. All false for an agent and under organization oversight. A draft its controller reads with `review` false means they no longer control the agent."
+          properties:
+            review: { type: boolean }
+            withdraw: { type: boolean }
+            remove: { type: boolean }
         excerpts: { type: [array, "null"], items: { type: string }, description: "Prompt excerpts a person reviewed. Always null for now." }
         attached_at: { type: integer }
         shared_at: { type: [integer, "null"] }

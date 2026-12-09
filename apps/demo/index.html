@@ -4637,7 +4637,7 @@ function rpHoldCard() {
   const held = Object.keys(RP_NAME).filter((k) => rpHeld(k) && rpAgents().some((a) => a[0] === k));
   if (!held.length || S.trouble.rpFail) return '';
   const who = held.map((k) => RP_NAME[k]).join(' and ');
-  return '<div class="decision small" style="border-color:var(--line);box-shadow:none"><div class="what"><span class="kind" style="color:var(--muted)"><span class="dot" style="background:var(--planned)"></span>' + who + ' can\'t accept tasks in Customer order tracker yet</span><h3>Elena changed the Runner rules \u00b7 revision ' + S.rp.rev + '</h3><p class="muted">Podster refuses new tasks there (<span class="mono">runner_rules_pending</span>) until your Runner confirms this revision. It does that at its next check-in while Runner is running. Work already accepted carries on.</p></div></div>';
+  return '<div class="decision small" style="border-color:var(--line);box-shadow:none"><div class="what"><span class="kind" style="color:var(--muted)"><span class="dot" style="background:var(--planned)"></span>' + who + ' can\'t accept tasks in Customer order tracker yet</span><h3>Elena changed the Runner rules \u00b7 revision ' + S.rp.rev + '</h3><p class="muted">Podster refuses new tasks there (<span class="mono">runner_rules_pending</span>) until your Runner confirms this revision. It does that at its next check-in while Runner is running. Work already accepted waits for the new rules.</p></div></div>';
 }
 function rpSiteCard() {
   return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent needs a new site \u00b7 \u201cShow order totals per day\u201d</span><h3>Add registry.npmjs.org on your Mac</h3>' +
@@ -4650,7 +4650,7 @@ function rpSiteCard() {
 function rpOrgSection() {
   return '<section class="panel" style="max-width:860px;padding:14px 18px;display:flex;flex-direction:column;gap:8px" aria-labelledby="org-rp-h"><b id="org-rp-h" style="font-weight:600">Runner rules in its workrooms</b>' +
     '<span style="display:flex;flex-direction:column;gap:4px;font-size:13px"><span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="muted">Bakery preorders \u00b7 Elena\'s Runner rules, revision 1</span>' + rpChip(['ok', 'Applied', 'Mon']) + '</span>' +
-    '<span>Approval before each run \u00b7 runs up to 1 hour \u00b7 2 sites</span><span class="faint">On the shop\'s laptop: asks before each run \u00b7 commands on \u00b7 sent once checks pass \u00b7 45 min \u00b7 2 sites</span></span>' +
+    '<span>Approval before each run \u00b7 runs up to 1 hour \u00b7 2 sites</span><span class="faint">On its machine: asks before each run \u00b7 commands on \u00b7 sent once checks pass \u00b7 45 min \u00b7 2 sites</span></span>' +
     '<p class="faint" style="font-size:13px;margin:0">Reported by its Runner with each confirmation. You see it as an admin of ' + esc(S.org.name) + ', and Marco as the one who runs it. The workroom sees only Applied, Pending or Couldn\'t apply, never the laptop or its settings.</p></section>';
 }
 function rpApply() { const R = S.rp; let n = 0; rpAgents().forEach((a) => { if (RP_RUNNER[a[0]]) { R.st[a[0]] = { ok: R.rev, at: 'just now' }; n += 1; } }); return n; }

@@ -51,7 +51,7 @@ module.exports = ({ section }) => {
   S.permReq.state = 'open'; page('home'); lacks(['needs a new site', 'perm-allow'], 'Elena\'s Today'); page('k-home'); has(['Coding Agent needs a new site', 'npx podster config network', 'data-act="rp-site-no"'], 'Sam\'s site card'); lacks(['perm-allow', '>Allow<'], 'Sam\'s site card');
   click({ act: 'rp-site-added' }); __t.render(); lacks(['Coding Agent needs a new site'], 'site added'); page('rules'); has(['For agents not run by Podster Runner'], 'Rules site row'); lacks(['machine\'s own list'], 'Rules site row');
   // Ruling 89 (1): an admin of the agent's organization sees the same narrow view; sites as a count.
-  page('org-agent'); has(['Runner rules in its workrooms', 'On the shop\'s laptop: asks before each run', '2 sites'], 'org admin view'); lacks(['github.com'], 'org admin view');
+  page('org-agent'); has(['Runner rules in its workrooms', 'On its machine: asks before each run', '2 sites'], 'org admin view'); lacks(['github.com'], 'org admin view');
   S.agentSel = 'notes'; page('k-agent'); lacks(['Runner rules, revision'], 'MCP agent sheet');
   // 5. Couldn't apply: Elena sees the code, not orange; Sam gets the Runner needs an update card, and updating applies it.
   S.trouble.rpFail = true; S.as = 'elena'; page('rules');

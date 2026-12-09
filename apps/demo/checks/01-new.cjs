@@ -3,9 +3,9 @@ module.exports = ({ src, indexHtml, views, section }) => {
 // New: rework loop, offline, rollback, permission sheet, fresh workroom
 __t.S.modal = null; __t.S.drawer = null; __t.S.archived = false;
 // Ruling 89 (4): a Runner agent's request for a new site goes to its machine's owner, never to the workroom's.
-location.hash = '#home'; __t.fromHash(); if (html.indexOf('registry.npmjs.org') >= 0 || html.indexOf('perm-allow') >= 0) throw new Error('site request on the owner\'s Today');
-location.hash = '#k-home'; __t.fromHash(); if (html.indexOf('Add registry.npmjs.org on your Mac') < 0 || html.indexOf('perm-allow') >= 0) throw new Error('site request on Sam\'s Today');
-__t.S.permReq.state = 'added'; __t.render(); if (html.indexOf('Add registry.npmjs.org on your Mac') >= 0) throw new Error('site card stays');
+location.hash = '#home'; __t.fromHash(); if (html.indexOf('needs a new site') >= 0 || html.indexOf('perm-allow') >= 0) throw new Error('site request on the owner\'s Today');
+location.hash = '#k-home'; __t.fromHash(); if (html.indexOf('Coding Agent needs a new site') < 0 || html.indexOf('perm-allow') >= 0) throw new Error('site request on Sam\'s Today');
+__t.S.permReq.state = 'added'; __t.render(); if (html.indexOf('Coding Agent needs a new site') >= 0) throw new Error('site card stays');
 const t18 = __t.S.tasks.find((t) => t.id === 18); t18.stage = 'review'; __t.S.rv.round = 2; __t.S.rv.asked = ['Bigger buttons']; location.hash = '#review'; __t.fromHash();
 if (html.indexOf('class="round"') < 0 || html.indexOf('ot big') < 0 || html.indexOf('Round 2') < 0) throw new Error('round 2');
 location.hash = '#home'; __t.fromHash(); if (html.indexOf('Back for round 2') < 0) throw new Error('round 2 card');

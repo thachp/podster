@@ -48,8 +48,8 @@ module.exports = ({ section }) => {
   lacks(['can allow more sites'], 'agent sheet');
   { const eff = html.slice(html.indexOf('On this Mac:'), html.indexOf('</span>', html.indexOf('On this Mac:'))); if (/\./.test(eff.replace('On this Mac:', ''))) fail('effective policy names a site'); }
   // The site request is Sam's: Elena's Today has none, Sam's has the local step and no Allow that writes anything; Rules says the row is for non-Runner agents.
-  S.permReq.state = 'open'; page('home'); lacks(['registry.npmjs.org', 'perm-allow'], 'Elena\'s Today'); page('k-home'); has(['Add registry.npmjs.org on your Mac', 'npx podster config network', 'data-act="rp-site-no"'], 'Sam\'s site card'); lacks(['perm-allow', '>Allow<'], 'Sam\'s site card');
-  click({ act: 'rp-site-added' }); __t.render(); lacks(['Add registry.npmjs.org on your Mac'], 'site added'); page('rules'); has(['For agents not run by Podster Runner'], 'Rules site row'); lacks(['machine\'s own list'], 'Rules site row');
+  S.permReq.state = 'open'; page('home'); lacks(['needs a new site', 'perm-allow'], 'Elena\'s Today'); page('k-home'); has(['Coding Agent needs a new site', 'npx podster config network', 'data-act="rp-site-no"'], 'Sam\'s site card'); lacks(['perm-allow', '>Allow<'], 'Sam\'s site card');
+  click({ act: 'rp-site-added' }); __t.render(); lacks(['Coding Agent needs a new site'], 'site added'); page('rules'); has(['For agents not run by Podster Runner'], 'Rules site row'); lacks(['machine\'s own list'], 'Rules site row');
   // Ruling 89 (1): an admin of the agent's organization sees the same narrow view; sites as a count.
   page('org-agent'); has(['Runner rules in its workrooms', 'On the shop\'s laptop: asks before each run', '2 sites'], 'org admin view'); lacks(['github.com'], 'org admin view');
   S.agentSel = 'notes'; page('k-agent'); lacks(['Runner rules, revision'], 'MCP agent sheet');

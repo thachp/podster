@@ -40,8 +40,12 @@ pub const SPEND_CEILING_CENTS: u64 = 2_500;
 /// (D1 pricing, read 2026-12-03). It counts nothing D1 includes in the plan, so it overstates. **It can't count rows
 /// written or read,** which only the account's billing alert (F-2) sees.
 pub const DATABASE_MONTHLY_CENTS: u64 = 48;
-/// The storage cap a service database is held to (decision 279, question 2), enforced by a later slice.
+/// The storage cap a service database is held to (decision 279, question 2): at it, the content Worker refuses the
+/// app's writes and its reads go on (`crate::app_storage`).
 pub const MAX_DATABASE_BYTES: u64 = 500 * 1000 * 1000;
+/// What an owed service database's record says while its deletion can't run on this deployment (no D1 credential): the
+/// owner's 2026-11-17 words would be false then, since nothing has deleted it (PR 1079's review, M1).
+pub const SERVICE_DELETE_OWED_NOTICE: &str = "Your app’s data is owed its deletion, and nothing new can read it. Podster deletes it once managed services are available here; until then it is kept.";
 /// What every service database's name starts with. The rest is 32 lower-case hexadecimal digits Podster drew at random.
 pub const RESOURCE_NAME_PREFIX: &str = "podster-svc-";
 /// The digits after [`RESOURCE_NAME_PREFIX`].

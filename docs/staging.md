@@ -509,6 +509,8 @@ A secret takes effect without a deploy. Taking one away is `npx wrangler secret 
 
 **To stop serving and be able to undo it, use the stop for the whole content domain** (M6 step 4(a)), an operator's command. Lifting the stop serves again what was up. *Decided by the architect on 2026-11-13 ([the step 6 plan](m6-step6-plan.md)), confirmed by the owner on 2026-11-14 ([the owner's words](m6-plan.md#confirmed-by-the-owner-2026-11-14)).*
 
+**Switching `APP_SERVICES` off leaves storage-cap keys in place** (issue 892). A `_full:<label>` key the room wrote while a managed database or `STORE` was at 500 MB keeps refusing that app's writes (`507 app_storage_full`) after `APP_SERVICES` goes off, since off means no provider call, until `APP_SERVICES` is switched back on and the room's size job removes it. The hourly reconcile tells a key no room holds as `storage_key_orphan`.
+
 ## Setting up previews (M8)
 
 *Written 2026-11-28, for decision 258.* Workroom previews ([the M8 plan](m8-preview-plan.md)) need three things only the owner can make, done with `scripts/wizards/preview-setup.sh`, run at a terminal from a clean checkout detached at `origin/main` (its last stage runs `scripts/deploy-content`, which refuses anything else). `--help` says what it needs. It refuses unless `wrangler` is signed in to the staging account in `~/.podster/cloudflare-account-id.staging`, and never prints that ID or the content account's.

@@ -101,6 +101,7 @@ const FEATURE_ERASED: &[&[&str]] = &[
     super::release_branch_setup::ERASED,
     super::repo_tokens::ERASED,
     super::room_tags::ERASED,
+    super::service_size::ERASED,
     super::ship::ERASED,
     super::specialists::ERASED,
     super::task_archive::ERASED,
@@ -532,7 +533,15 @@ fn restore(sql: &SqlStorage, now: i64) -> R<Value> {
         room_people(sql)?,
         now,
     )?;
-    Ok(json!({ "status": ARCHIVED, "visibility": "private" }))
+    // The room's app, if it ever had one, comes back without its data (the design's section 8, decision 279, question 5):
+    // the delete retired its label, so its store and its managed databases were owed their deletion at once. The answer
+    // says so whenever the room ever had an app's label.
+    let had_app = !rows(sql, "SELECT 1 AS a FROM app_label LIMIT 1", vec![])?.is_empty();
+    Ok(json!({
+        "status": ARCHIVED,
+        "visibility": "private",
+        "notice": had_app.then_some(podster_core::room_delete::ROOM_RESTORED_WITHOUT_APP_DATA),
+    }))
 }
 
 impl Workspace {

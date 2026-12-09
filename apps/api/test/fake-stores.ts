@@ -57,7 +57,8 @@ type FaultKind =
   | "noInfo" | "totalDrift" | "badEntry" | "shortPage" | "noEffect";
 type Fault = { op: Op; kind: FaultKind; times: number };
 
-type Account = { databases: { uuid: string; name: string }[]; calls: { op: Op; token: "store" | "other"; key: string }[]; faults: Fault[] };
+type Database = { uuid: string; name: string; file_size?: unknown };
+type Account = { databases: Database[]; calls: { op: Op; token: "store" | "other"; key: string }[]; faults: Fault[] };
 const accounts = new Map<string, Account>();
 const fresh = (): Account => ({ databases: [], calls: [], faults: [] });
 for (const account of [FAKE_CONTENT.account, FAKE_STORES.reconcileAccount]) accounts.set(account, fresh());
@@ -67,7 +68,9 @@ const envelope = (result: unknown, extra: Record<string, unknown> = {}) => ({ su
 const failure = (status: number, codes: unknown[], extra: Record<string, unknown> = {}) =>
   json({ success: false, errors: codes.map((code) => ({ code, message: "error" })), messages: [], result: null, ...extra }, status);
 const notFound = () => failure(404, [7404]);
-const describe = (db: { uuid: string; name: string }) => ({ uuid: db.uuid, name: db.name, created_at: "2026-11-17T00:00:00.000Z", version: "production", num_tables: 0, file_size: 12288 });
+// `file_size` is what spike S saw a new database's metadata say (12288 bytes); a test sets another with `/size` (issue 892's
+// storage cap), a number or, to show it isn't read, anything else.
+const describe = (db: Database) => ({ uuid: db.uuid, name: db.name, created_at: "2026-11-17T00:00:00.000Z", version: "production", num_tables: 0, file_size: db.file_size ?? 12288 });
 
 function takeFault(held: Account, op: Op) {
   const fault = held.faults.find((f) => f.op === op && f.times > 0);
@@ -77,7 +80,7 @@ function takeFault(held: Account, op: Op) {
 }
 
 /** A described database's answer, shaped by a fault that does the work. */
-function answered(fault: FaultKind | undefined, db: { uuid: string; name: string }) {
+function answered(fault: FaultKind | undefined, db: Database) {
   const result = describe(db);
   if (fault === "lost") return new Response("<html>bad gateway</html>", { status: 502 });
   if (fault === "created201") return json(envelope(result), 201);
@@ -105,7 +108,14 @@ export async function fakeStores(request: Request): Promise<Response | undefined
       for (const entry of entries ?? []) held.databases.push(entry);
       return json({ ok: true, databases: held.databases });
     }
-    if (url.pathname === "/state") return json({ databases: held.databases, calls: held.calls });
+    if (url.pathname === "/size") {
+      const { uuid, file_size } = (await request.json()) as { uuid: string; file_size: unknown };
+      const db = held.databases.find((found) => found.uuid === uuid);
+      if (!db) return json({ error: "no such database" }, 404);
+      db.file_size = file_size;
+      return json({ ok: true });
+    }
+    if (url.pathname === "/state") return json({ databases: held.databases.map(({ uuid, name }) => ({ uuid, name })), calls: held.calls });
     if (url.pathname === "/echo") return json(envelope(describe({ uuid: url.searchParams.get("uuid") ?? "", name: url.searchParams.get("name") ?? "" })));
     return json({ error: "unknown" }, 404);
   }

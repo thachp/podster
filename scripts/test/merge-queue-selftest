@@ -503,6 +503,8 @@ check "  and takes no lock" test ! -e "$lock"
 # A network git call that hangs (an SSH connection left dead by a Mac's sleep) is ended at the deadline, tried once
 # more, and then stops the queue with a line naming the step. PODSTER_GIT_DEADLINE is 1 s here, so each case is quick.
 bounded() { PODSTER_GIT_DEADLINE=1 run "$@"; }
+# The bracket keeps pgrep's pattern from matching a command line that holds the pattern itself.
+no_hung_git() { ! pgrep -f '/bin/[s]leep 3607' > /dev/null; }
 within() { [ "$(($(date +%s) - $1))" -le "$2" ]; } # within START SECONDS
 plain_item() { pr "$1" "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"; q "$1 $(s a)"; }
 
@@ -515,7 +517,7 @@ check "  and names the step" said "stopped before the first item, at the fetch: 
 check "  after exactly two tries" test "$(grep -c '^git -C .* fetch ' "$fix/calls")" -eq 2
 check "  with SSH keepalives and a connect timeout" called "^ssh-command ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20$"
 check "  nothing is merged" never_called "^merge-gate|update-branch"
-check "  and no hung git is left running" bash -c "! pgrep -f '/bin/sleep 3607' > /dev/null"
+check "  and no hung git is left running" no_hung_git
 check "  and the lock is released" test ! -e "$lock"
 
 reset

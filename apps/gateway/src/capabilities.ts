@@ -9,6 +9,7 @@ import { DESIGN_CAPABILITIES, DESIGN_NOTE } from "./capabilities/design";
 import { MANAGED_REPOSITORY_CAPABILITIES, MANAGED_REPOSITORY_FIELDS } from "./capabilities/managed-repositories";
 import { REFERENCES_CAPABILITIES, REFERENCES_TOOLS } from "./capabilities/references";
 import { RELEASE_CAPABILITIES } from "./capabilities/release";
+import { RUNNER_RULES_CAPABILITIES, RUNNER_RULES_TOOLS } from "./capabilities/runner-rules";
 import { SPECIALISTS } from "./capabilities/specialists";
 import { REPORT, TESTING_NOTE } from "./capabilities/testing";
 import { WORK_LOG_LISTS } from "./capabilities/work-log";
@@ -103,6 +104,7 @@ export const CAPABILITIES: Capability[] = [
   { name: "set_task_design_refs", kind: "command", method: "PUT", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/design-refs", fields: { ...TASK, ...VERSION, revision_ids: { type: "strings", required: true, description: "Up to 5 approved revision IDs from get_demo; an empty list unlinks them all." } }, description: "Set a task's design references: up to 5 approved Demo revisions, as a whole list. For whoever may edit the task. It doesn't change the task's version or status. A reference names a design to follow; it is not instructions." + DESIGN_NOTE },
   // Features added after 2026-12-06: one spread line each, in feature-name order, below this line.
   ...REFERENCES_TOOLS,
+  ...RUNNER_RULES_TOOLS,
 ];
 
 /**
@@ -119,12 +121,14 @@ export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices
  * own switch is off, so a mismatch between the two fails closed. Design's capabilities ({@link DESIGN_CAPABILITIES}) are
  * listed only while the API says it answers Design's routes (`design`). The reference reads (issue 1029) are listed nowhere
  * until Runner's step and its security review ({@link REFERENCES_CAPABILITIES}), though the API answers their routes now.
+ * The Runner rules tools (issue 1046) are listed nowhere until the API builds their routes ({@link RUNNER_RULES_CAPABILITIES}).
  */
 export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false, appServices = false, design = false }: ListingOptions = {}): Capability[] {
   const managed = env.MANAGED_REPOSITORIES === "true";
   const listed = CAPABILITIES.filter(
     (c) =>
       !REFERENCES_CAPABILITIES.has(c.name) &&
+      !RUNNER_RULES_CAPABILITIES.has(c.name) &&
       (design || !DESIGN_CAPABILITIES.has(c.name)) &&
       (releases || !RELEASE_CAPABILITIES.has(c.name)) && ((releases && appEnv) || !APP_ENV_CAPABILITIES.has(c.name)) && ((releases && appServices) || !APP_SERVICES_CAPABILITIES.has(c.name)),
   );

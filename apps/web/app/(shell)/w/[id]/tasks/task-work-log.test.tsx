@@ -233,7 +233,7 @@ describe("the follow-ups of PR 1033", () => {
     const confirm = screen.getByRole("group", { name: "Withdraw this work log?" });
     expect(within(confirm).getByText(/Sam Rivera and the reviewer are told/)).toBeInTheDocument();
     await userEvent.click(within(confirm).getByRole("button", { name: "Withdraw and erase" }));
-    await screen.findByText(/Withdrawn by its owner, You\./);
+    await screen.findByText(/Withdrawn by You, an admin of the agent's organization\./);
     expect(sent()).toEqual([{ url: `${PATH}/withdraw`, method: "POST", body: { version: 2 }, key: expect.any(String) }]);
   });
 

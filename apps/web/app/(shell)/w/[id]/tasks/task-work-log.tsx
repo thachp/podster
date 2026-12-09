@@ -220,7 +220,10 @@ function EndedLine({ log, me, names, reviewer }: { log: WorkLog; me: string; nam
   const who = log.ended_by ? nameOf(log.ended_by, me, names) : "Someone";
   const line =
     log.state === "withdrawn"
-      ? `Withdrawn by its owner, ${who}. What it said is erased.`
+      ? // Its controller shared it; anyone else who withdrew it is an admin of the agent's organization (ruling 75).
+        log.ended_by && log.shared_by && log.ended_by !== log.shared_by
+        ? `Withdrawn by ${who}, an admin of the agent's organization. What it said is erased.`
+        : `Withdrawn by its owner, ${who}. What it said is erased.`
       : log.state === "removed"
         ? `Removed by ${who}. What it said is erased.`
         : `Not shared: ${who === "You" ? "you" : who} left it out. ${reviewer.isMe ? "You see" : `${reviewer.name} sees`} "Not provided", and the submission is unchanged.`;

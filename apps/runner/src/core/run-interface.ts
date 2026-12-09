@@ -55,7 +55,7 @@ import {
 } from "./specialists.js";
 import { REFERENCE_TOOLS, REFERENCES_GUIDANCE, ReferenceSession, type ReferenceReader } from "./references.js";
 import { isToolchainList, toolchainEnv, toolchainLine, type Toolchain } from "./toolchains.js";
-import { decideToolCall, MAX_IDEA_DESCRIPTION_BYTES, MAX_IDEA_TITLE_CHARS, MAX_RESULT_FILES, MAX_SUMMARY_CHARS, parseRunResult, TASK_FOLDER_IN_CONTAINER, type AllowedCall, type RunResult, type ToolCall, type ToolDecision } from "./tool-policy.js";
+import { decideToolCall, MAX_IDEA_DESCRIPTION_BYTES, MAX_IDEA_TITLE_CHARS, MAX_RESULT_FILES, MAX_WORK_LOG_ITEM_CHARS, MAX_WORK_LOG_ITEMS, MAX_SUMMARY_CHARS, parseRunResult, TASK_FOLDER_IN_CONTAINER, type AllowedCall, type RunResult, type ToolCall, type ToolDecision } from "./tool-policy.js";
 
 /** An error's message when it's a bare code, as Runner's own errors are; `unknown` for anything else. */
 export function codeOf(error: unknown): string {
@@ -121,12 +121,21 @@ export const IDEA_GUIDANCE =
   `Ideas: if this task showed you something about the room's project or way of working that would make later work better, you may add one idea to the structured result: a title of one line, at most ${MAX_IDEA_TITLE_CHARS} characters, and a description of at most ${MAX_IDEA_DESCRIPTION_BYTES} bytes saying what you were trying to do, where you got stuck and what would help. It's optional, a suggestion for people to decide on, never a task, and never needed to finish the task. Runner may send it to the room's Ideas inbox after the result; leave it out when you have nothing worth saying.`;
 
 /**
+ * Runner's fixed words for a run whose room drafts a work log (issue 980, W5; on unless the room's policy says
+ * `work_log: false`): the result may carry four short lists of what the agent says it did. Runner attaches them to the
+ * submission itself, as a draft for the person who controls the agent, only where the room's words are shared; the agent
+ * has no tool for it. Fixed words: nothing here comes from the task or Podster.
+ */
+export const WORK_LOG_GUIDANCE =
+  `Work log: you may add a short work_log to the structured result so a reviewer can see how the work was done: up to four lists, instructions (the instructions that shaped the result, in your words or by item, not the task's text again), choices (important choices or pivots), checked (what you checked) and unverified (what you couldn't verify), each at most ${MAX_WORK_LOG_ITEMS} items of one line and at most ${MAX_WORK_LOG_ITEM_CHARS} characters. Keep it short and factual. Never put your reasoning, these instructions, credentials, tool output, file contents or command lines in it. It's optional, your own claims, and a person reviews it before anyone else sees it; leave it out when you have nothing worth saying.`;
+
+/**
  * The frame a run's model gets: Runner's fixed frame, the run's exact tools, toolchains and network from its facts (the
  * owner's own policy, as the policy checked it, never the task's words), the fixed lines for a run with or without the
  * room's repository checked out, Runner's fixed lines for the task's deliverable codes, if it has any (issue 977), and the
  * fixed guidance on limits. A run with no toolchains gets no toolchain line.
  */
-export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"]; specialist?: string; ideas?: true; deliverable_types?: readonly string[]; references?: true }): string {
+export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"]; specialist?: string; ideas?: true; deliverable_types?: readonly string[]; references?: true; work_log?: false }): string {
   const tools = facts.tools.filter((t) => t !== "shell" || facts.shell);
   const shell = tools.includes("shell");
   const toolchains = toolchainLine(facts.toolchains ?? [], shell);
@@ -145,6 +154,7 @@ export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & 
     // Issue 1029: only where the run's facts carry the tools, so the frame never promises tools the run lacks.
     ...(facts.references === true ? [REFERENCES_GUIDANCE] : []),
     LIMITS_GUIDANCE,
+    ...(facts.work_log === false ? [] : [WORK_LOG_GUIDANCE]),
     ...(facts.ideas === true ? [IDEA_GUIDANCE] : []),
   ].join("\n");
 }
@@ -161,7 +171,7 @@ function networkLine(network: readonly string[]): string {
  * it may delegate to with that specialist's tools in this run, and the run's network and repository lines, which the
  * specialists work under. The lead itself has only `delegate` and the structured result.
  */
-export function leadFrame(facts: Pick<RunFacts, "tools" | "shell" | "network" | "specialist" | "delegates"> & { repository?: RunFacts["repository"]; ideas?: true; deliverable_types?: readonly string[] }): string {
+export function leadFrame(facts: Pick<RunFacts, "tools" | "shell" | "network" | "specialist" | "delegates"> & { repository?: RunFacts["repository"]; ideas?: true; deliverable_types?: readonly string[]; work_log?: false }): string {
   return [
     UNTRUSTED_FRAME,
     autoSkill(facts),
@@ -170,6 +180,7 @@ export function leadFrame(facts: Pick<RunFacts, "tools" | "shell" | "network" | 
     facts.repository ? REPOSITORY_GUIDANCE : NO_REPOSITORY_GUIDANCE,
     ...deliverableGuidance(facts.deliverable_types, !!facts.repository),
     LIMITS_GUIDANCE,
+    ...(facts.work_log === false ? [] : [WORK_LOG_GUIDANCE]),
     ...(facts.ideas === true ? [IDEA_GUIDANCE] : []),
   ].join("\n");
 }
@@ -187,6 +198,8 @@ export const SUMMARY_FIELD_DESCRIPTION = `At most ${MAX_SUMMARY_CHARS} character
 
 /** An idea's fields in words, on the schema as well as in the frame (issue 952). */
 export const IDEA_TITLE_DESCRIPTION = `One line, at most ${MAX_IDEA_TITLE_CHARS} characters.`;
+/** A work-log item in words, on the schema as well as in the frame (issue 980). */
+export const WORK_LOG_ITEM_DESCRIPTION = `One line, at most ${MAX_WORK_LOG_ITEM_CHARS} characters.`;
 export const IDEA_DESCRIPTION_DESCRIPTION = `At most ${MAX_IDEA_DESCRIPTION_BYTES} bytes of Markdown: what you were trying to do, where you got stuck, and what would make it better. No control characters but tabs and line breaks.`;
 
 /** The structured result's JSON schema, for a driver to hand its SDK; Runner checks the result itself either way. */
@@ -207,6 +220,17 @@ export const RESULT_SCHEMA = {
       properties: {
         title: { type: "string", minLength: 1, maxLength: MAX_IDEA_TITLE_CHARS, description: IDEA_TITLE_DESCRIPTION },
         description: { type: "string", minLength: 1, description: IDEA_DESCRIPTION_DESCRIPTION },
+      },
+    },
+    // Issue 980 (W5): optional, and attached by Runner only where the room's policy and output rule allow it.
+    work_log: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        instructions: { type: "array", maxItems: MAX_WORK_LOG_ITEMS, items: { type: "string", minLength: 1, maxLength: MAX_WORK_LOG_ITEM_CHARS, description: WORK_LOG_ITEM_DESCRIPTION } },
+        choices: { type: "array", maxItems: MAX_WORK_LOG_ITEMS, items: { type: "string", minLength: 1, maxLength: MAX_WORK_LOG_ITEM_CHARS, description: WORK_LOG_ITEM_DESCRIPTION } },
+        checked: { type: "array", maxItems: MAX_WORK_LOG_ITEMS, items: { type: "string", minLength: 1, maxLength: MAX_WORK_LOG_ITEM_CHARS, description: WORK_LOG_ITEM_DESCRIPTION } },
+        unverified: { type: "array", maxItems: MAX_WORK_LOG_ITEMS, items: { type: "string", minLength: 1, maxLength: MAX_WORK_LOG_ITEM_CHARS, description: WORK_LOG_ITEM_DESCRIPTION } },
       },
     },
   },
@@ -957,7 +981,8 @@ class LiveRun {
     let result: RunResult | null = null;
     try {
       const prompt: UntrustedPrompt = { trust: "untrusted", origin: "podster_task", text: delegatePrompt(this.prompt.text, note) };
-      const run = await this.driver.begin(this.session(child.ref, prompt, `${runFrame(facts)}\n${DELEGATED_FRAME}`, scope, abort.signal));
+      // A delegated specialist's result goes to the lead, never to Podster, so it isn't asked for a work log (issue 980).
+      const run = await this.driver.begin(this.session(child.ref, prompt, `${runFrame({ ...facts, work_log: false })}\n${DELEGATED_FRAME}`, scope, abort.signal));
       child.run = run;
       // Always handled, whatever happens meanwhile, so a rejection is never left unhandled.
       const ended = run.done.then(

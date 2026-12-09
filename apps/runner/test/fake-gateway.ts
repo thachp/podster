@@ -31,7 +31,7 @@ export type Task = { id: string; status: string; version: number; assignee: stri
 /** A task as `get_task` answers it, for the lifecycle's tests. */
 export type Detail = {
   workspace_id: string;
-  task: { id: string; title: string; instructions: string; acceptance_criteria: string | null; requester: string; reviewer: string; assignee: string | null; status: string; version: number; no_code?: boolean; specialist?: unknown; granted_specialists?: unknown; deliverable_types?: unknown; deliverable_text?: unknown };
+  task: { id: string; title: string; instructions: string; acceptance_criteria: string | null; requester: string; reviewer: string; assignee: string | null; status: string; version: number; no_code?: boolean; submission_no?: number; specialist?: unknown; granted_specialists?: unknown; deliverable_types?: unknown; deliverable_text?: unknown };
   provenance: unknown;
   history: Record<string, unknown>[];
   /** Anything else the answer carries, which the prompt must never take. */
@@ -123,6 +123,9 @@ export class FakeGateway {
   /** Ideas the API took (issue 952), and the refusal every one gets instead, as its room's switches or caps would give. */
   ideas: Record<string, unknown>[] = [];
   ideaRefusal: { status: number; code: string } | null = null;
+  /** Work logs the API took as drafts (issue 980), and the refusal every one gets instead. */
+  workLogs: Record<string, unknown>[] = [];
+  workLogRefusal: { status: number; code: string } | null = null;
   /** How many releases carrying a specialists record to refuse as the API's `specialist_record_invalid` (slice 5). */
   refuseRecords = 0;
 
@@ -344,6 +347,7 @@ export class FakeGateway {
         if (this.submitRefusal) throw new Refusal(this.submitRefusal.status, this.submitRefusal.code);
         detail.task.version += 1;
         detail.task.status = "submitted";
+        detail.task.submission_no = (detail.task.submission_no ?? 0) + 1;
         detail.history.push({ id: `evt_h${detail.history.length + 1}`, type: "task.submitted", reason: null, actor_id: this.identity });
         this.submissions.push(structuredClone(args));
         answer = structuredClone(detail.task);
@@ -365,6 +369,27 @@ export class FakeGateway {
       if (!this.workspaces.includes(String(args.workspace_id))) throw new Refusal(404, "workspace_not_found");
       this.ideas.push(structuredClone(args));
       const answer = { id: `idea_${this.ideas.length}`, remaining: 3 - this.ideas.length, monthly_limit: 3, resets_at: 1_900_000_000_000 };
+      this.stored.set(key, { body, answer: structuredClone(answer) });
+      return answer;
+    }
+    if (capability === "attach_work_log") {
+      // Issue 980: keyed, the submission's own agent only, its latest submission while it waits for review, one log a
+      // submission, answering only IDs and the draft's state, as `attachWorkLog` does.
+      if (typeof args.idempotency_key !== "string" || args.idempotency_key.length === 0) throw new Refusal(400, "idempotency_key_required");
+      const key = `${capability}:${args.idempotency_key}`;
+      const body = JSON.stringify(args);
+      const held = this.stored.get(key) as { body: string; answer: unknown } | undefined;
+      if (held) {
+        if (held.body !== body) throw new Refusal(422, "idempotency_mismatch");
+        return structuredClone(held.answer);
+      }
+      const detail = this.details[String(args.task_id)];
+      if (!detail || detail.workspace_id !== args.workspace_id) throw new Refusal(404, "task_not_found");
+      if (this.workLogRefusal) throw new Refusal(this.workLogRefusal.status, this.workLogRefusal.code);
+      if (detail.task.status !== "submitted" || String(detail.task.submission_no) !== args.submission_no) throw new Refusal(409, "work_log_closed");
+      if (this.workLogs.some((w) => w.task_id === args.task_id && w.submission_no === args.submission_no)) throw new Refusal(409, "work_log_exists");
+      this.workLogs.push(structuredClone(args));
+      const answer = { task_id: args.task_id, submission_no: Number(args.submission_no), state: "draft", source: "mcp", version: 1 };
       this.stored.set(key, { body, answer: structuredClone(answer) });
       return answer;
     }

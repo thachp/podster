@@ -34,6 +34,12 @@
  * words; nothing reaches a container. A pairing made before they were listed doesn't hold them; Runner then runs without
  * the tools and says to pair again. Only `src/core/references.ts` names them; a test holds that.
  *
+ * `attach_work_log` (issue 980, W5) attaches the work log a run's result carried to the submission Runner just made, after
+ * the submission, only where the room drafts one (on unless the owner's policy says `work_log: false`) and the words were
+ * shared. Podster holds it as a draft that only the agent and the person who controls it see; that person shares it.
+ * Runner never shares, edits or reads one. A pairing made before it was listed doesn't hold it; Runner then attaches
+ * nothing and says to pair again. Only `src/core/lifecycle.ts` names it.
+ *
  * Step 6 calls only the reads and the inbox. The lifecycle calls are named now so the registered agent is the one later
  * steps use: Runner registers once per pairing and never again by itself.
  */
@@ -65,6 +71,7 @@ export const RUNNER_CAPABILITIES = [
   "submit_idea",
   "list_task_references",
   "read_task_reference",
+  "attach_work_log",
 ] as const;
 
 /**
@@ -113,4 +120,5 @@ export const STORED_CAPABILITY_BITS: readonly string[] = Object.freeze([
   "submit_idea",
   "list_task_references",
   "read_task_reference",
+  "attach_work_log",
 ]);

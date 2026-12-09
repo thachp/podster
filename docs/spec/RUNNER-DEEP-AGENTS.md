@@ -301,7 +301,7 @@ The trial needs no OpenAI spend, no new provider and no new key. **Until the own
 4. **Run explicit specialists on the existing drivers** (Runner): the fixed skills and tool subsets, `specialist_unavailable` and `specialist_revoked`, and the gate checks.
 5. **History**: **contract**, plus a **migration** only if a typed table is needed. Add the optional `specialists` field on `submit_task` and `release_task`, the `task.specialist_ran` event, and its check in Rust.
 6. **Auto on the existing drivers** (Runner): a Runner-owned `delegate` tool, decided by the gate, with each delegation recorded. Under the Deep Agents driver (slice 7), the lead's `task` tool is backed by the same `delegate` decision, so the two names are one gate.
-7. **Optional, only after O1: the Deep Agents driver** (Runner):
+7. **Optional, only after O1: the Deep Agents driver** (Runner). *2026-12-08: its current design, Proposed, is [DEEP-AGENTS-ADAPTER.md](DEEP-AGENTS-ADAPTER.md), which keeps Auto on Runner's own `delegate` instead of Deep Agents' `task`.*
    - exact pins, the start check, the environment refusal and the source test;
    - the `RunnerSandboxBackend`, with every gap in [section 2](#2-sandbox-backend-compared-with-runners-docker-sandbox) refused and tested;
    - the scripted-model tests;

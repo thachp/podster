@@ -67,6 +67,16 @@
  * room's switches, the agent's role and allowance); its refusal is logged as a code with IDs and never fails, retries or
  * changes the submission. Nothing in the run's container can file one.
  *
+ * **A work log (issue 980, W5; the owner's Q2).** A completed run's result may carry a short work log: four lists of what
+ * the agent says. Runner attaches it to the submission with `attach_work_log`, with its own credential, after the
+ * submission went through, and only when: the run was decided with the room's work log on (the default) and the policy
+ * still says so; the submission's words were shared, by the room's output rule or by the owner's yes on a review that
+ * showed the log; the log passes the known-secrets rule (`cleanWorkLog`); and this pairing holds `attach_work_log`.
+ * Podster holds it as a draft that only the agent and the person who controls it see, and only that person shares it
+ * with reviewers, edits an item or omits it; Runner never shares one. Its key is derived from the run, so a retry attaches
+ * once. Podster's refusal is logged as a code with IDs and never fails, retries or changes the submission. The log's
+ * text is never stored in Runner's record or logged, and nothing in the run's container can attach one.
+ *
  * **A blocked run (the architect's ruling of 2026-11-20).** The agent's reason is reported to the room on the task's thread
  * with `send_message`, as a Runner note built like a submission's (`composeBlockedNote`) and under the same output
  * policy: shared at once where sharing is allowed, otherwise shown to the owner first, with Runner's fixed words only if
@@ -82,13 +92,13 @@
 import type { GateCounts, RunAdapter, RunHandle, RunReport, ScratchCounts, StopResult } from "./adapter.js";
 import { GatewayError, meaningOf } from "./errors.js";
 import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
-import { consumeRunDecision, evaluate, factsKey, ideasOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
+import { consumeRunDecision, evaluate, factsKey, ideasOf, workLogOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
 import { deliverableOfFactsKey, type DeliverableType } from "./deliverables.js";
 import { readTaskDetail, sha256Hex, type TaskDetail } from "./prompt.js";
 import { readRoomFacts } from "./setup.js";
-import { cleanIdea, cleanResult, ideaFitsReview, composeBlockedNote, composeNote, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
-import { parseRunResult, type RunIdea, type RunResult } from "./tool-policy.js";
+import { cleanIdea, cleanResult, cleanWorkLog, ideaFitsReview, composeBlockedNote, composeNote, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
+import { parseRunResult, type RunIdea, type RunResult, type RunWorkLog } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
 import { MAX_PROMPT_BYTES } from "./run-interface.js";
@@ -340,6 +350,8 @@ class Gate {
 }
 
 const keyOf = (workspace: string, task: string) => `${workspace}/${task}`;
+/** A submission number from Podster's answer: a whole number from 1, or none. */
+const submissionNumber = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) && v >= 1 ? v : undefined);
 /** What marks an offer as new: its latest event, sequence, status and version, never the time it was last listed. */
 export const markerOf = (offer: Offer) => `${offer.last}|${offer.seq ?? "-"}|${offer.version ?? "-"}`;
 const ACTIVE = new Set(["accepting", "ready", "running", "giving_up", "held", "reporting"]);
@@ -402,6 +414,8 @@ export class Lifecycle {
    * for one too long to review, which is never sent. Memory only, as the words.
    */
   private readonly ideasShown = new Map<string, string>();
+  /** Issue 980: the runs whose work log the owner was shown on a held review, so a yes covers it, by run. Memory only. */
+  private readonly workLogsShown = new Map<string, string>();
   /** Issue 1029: rooms already told `pair_again_for_references`, so it's logged once until the room or pairing changes. */
   private readonly pairAgainForReferences = new Set<string>();
   /** The agent's own organization, checked at open: a policy reread later must still name it. */
@@ -1553,6 +1567,7 @@ export class Lifecycle {
     this.results.delete(key);
     this.titles.delete(key);
     this.ideasShown.delete(key);
+    this.workLogsShown.delete(key);
   }
 
   /** The entry as it stands in the record, which a step of the submission may have just saved. */
@@ -1596,7 +1611,7 @@ export class Lifecycle {
     const task = detail?.task;
     if (task && entry.submission?.key && task.status === "submitted" && task.assignee === agent && entry.expected_version !== null && task.version > entry.expected_version) {
       // An earlier send went through and its answer was lost: only this agent can have submitted it.
-      return this.submitted(entry, signal);
+      return this.submitted(entry, signal, task.submission_no);
     }
     if (!detail || !task) return notSubmitted("not_readable");
     if (task.assignee !== agent || task.status !== "accepted") return notSubmitted(`task_${task.status}`);
@@ -1630,7 +1645,17 @@ export class Lifecycle {
         this.ideasShown.set(key, `dropped:${entry.run_ref}`);
       } else if (proposed?.ok) this.ideasShown.set(key, entry.run_ref as string);
       else this.ideasShown.delete(key);
-      const answer = review ? await review.call(this.deps.prompter, { workspace_id: entry.workspace_id, task_id: entry.task_id, pull_request: pr, summary: cleaned.summary, files: cleaned.files, redactions: cleaned.redactions, ...(proposed?.ok ? { idea: proposed.idea } : {}) }, signal) : "later";
+      // Issue 980: the work log Runner would attach, shown with the words, so the owner's one answer covers it too.
+      const drafted = result?.work_log && (await this.workLogAllowed(entry.workspace_id, consumed)) ? cleanWorkLog(result.work_log) : null;
+      if (drafted?.ok) this.workLogsShown.set(key, entry.run_ref as string);
+      else this.workLogsShown.delete(key);
+      const answer = review
+        ? await review.call(
+            this.deps.prompter,
+            { workspace_id: entry.workspace_id, task_id: entry.task_id, pull_request: pr, summary: cleaned.summary, files: cleaned.files, redactions: cleaned.redactions, ...(proposed?.ok ? { idea: proposed.idea } : {}), ...(drafted?.ok ? { work_log: drafted.log } : {}) },
+            signal,
+          )
+        : "later";
       if (signal.aborted) return;
       this.log("lifecycle.review", answer, entry);
       if (answer === "later") {
@@ -1658,7 +1683,7 @@ export class Lifecycle {
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
       try {
         const answer = (await this.deps.poller.request("submit_task", args)) as Record<string, unknown> | null;
-        if (answer?.status === "submitted") return this.submitted(entry, signal);
+        if (answer?.status === "submitted") return this.submitted(entry, signal, submissionNumber(answer.submission_no));
         return notSubmitted("unexpected");
       } catch (error) {
         if (!(error instanceof GatewayError)) throw error;
@@ -1833,7 +1858,7 @@ export class Lifecycle {
     return "unknown";
   }
 
-  private async submitted(entry: RunEntry, signal?: AbortSignal) {
+  private async submitted(entry: RunEntry, signal?: AbortSignal, submissionNo?: number) {
     const key = keyOf(entry.workspace_id, entry.task_id);
     // Issue 952: the run's idea and whether the owner was shown it, taken before the words are forgotten.
     const kept = this.results.get(key);
@@ -1841,17 +1866,75 @@ export class Lifecycle {
     const shown = !!entry.run_ref && this.ideasShown.get(key) === entry.run_ref;
     // Dropped at the review as too long to show: already logged, and never sent.
     const dropped = !!entry.run_ref && this.ideasShown.get(key) === `dropped:${entry.run_ref}`;
+    // Issue 980: the run's work log and whether the owner was shown it, taken before the words are forgotten.
+    const workLog = kept && kept.run_ref === entry.run_ref ? (kept.result.work_log ?? null) : null;
+    const workLogShown = !!entry.run_ref && this.workLogsShown.get(key) === entry.run_ref;
     this.forgetWords(key);
     const current = this.current(entry);
     await this.put({ ...current, outcome: "submitted", retry_at: null, submission: { ...(current.submission as Submission), state: "submitted" } });
     this.log("lifecycle.submit", "submitted", entry);
-    if (!idea || dropped) return;
-    // After the submission is recorded nothing about the idea may reach the tick: anything thrown is logged by IDs only.
-    try {
-      await this.fileIdea(current, idea, shown, signal);
-    } catch {
-      this.log("lifecycle.idea", "unknown", current);
+    if (idea && !dropped) {
+      // After the submission is recorded nothing about the idea may reach the tick: anything thrown is logged by IDs only.
+      try {
+        await this.fileIdea(current, idea, shown, signal);
+      } catch {
+        this.log("lifecycle.idea", "unknown", current);
+      }
     }
+    if (!workLog) return;
+    // The same for the work log: it never fails, retries or changes the submission it's attached to.
+    try {
+      await this.attachWorkLog(current, workLog, workLogShown, submissionNo, signal);
+    } catch {
+      this.log("lifecycle.work_log", "unknown", current);
+    }
+  }
+
+  /**
+   * Issue 980 (W5; the owner's Q2): attaches the run's work log to its submission, after the submission went through,
+   * under the room's output rule: only where the words were shared, by the room's rule or the owner's yes to a review that
+   * showed the log. Podster holds it as a draft for the person who controls the agent; Runner never shares it. Podster's
+   * refusal is logged by its code and never touches the submission; an unknown outcome is tried again under the same key,
+   * derived from the run, and then left.
+   */
+  private async attachWorkLog(entry: RunEntry, log: RunWorkLog, shown: boolean, submissionNo: number | undefined, signal: AbortSignal | undefined): Promise<void> {
+    const notAttached = (code: string) => this.log("lifecycle.work_log", "not_attached", entry, { code });
+    const consumed = entry.consumed;
+    if (!consumed || !entry.run_ref || submissionNo === undefined) return notAttached("work_log_record_invalid");
+    if (!(await this.workLogAllowed(entry.workspace_id, consumed))) return notAttached("work_log_policy_off");
+    const sharing = (entry.submission as Submission | null)?.sharing;
+    if (!(sharing === "share" || (sharing === "approved" && shown))) return notAttached("work_log_words_withheld");
+    const cleaned = cleanWorkLog(log);
+    if (!cleaned.ok) return notAttached(cleaned.reason);
+    // A pairing made before Runner named `attach_work_log` doesn't hold it, and calling it would read as an authority error.
+    if (!(await this.deps.poller.granted()).has("attach_work_log")) return notAttached("pair_again_for_work_log");
+    const args = { workspace_id: entry.workspace_id, task_id: entry.task_id, submission_no: String(submissionNo), ...cleaned.log, idempotency_key: `work-log-${entry.run_ref}` };
+    const wait = signal ?? new AbortController().signal;
+    for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
+      if (wait.aborted) return;
+      try {
+        await this.deps.poller.request("attach_work_log", args);
+        this.log("lifecycle.work_log", "attached", entry);
+        return;
+      } catch (error) {
+        // Not Podster's answer (a revocation the poller met, or something unexpected): logged as unknown by the caller.
+        if (!(error instanceof GatewayError)) throw error;
+        if (meaningOf(error) !== "transient") {
+          // Podster decides: no person linked on the credential, the submission reviewed or replaced, a secret it still sees.
+          this.log("lifecycle.work_log", "refused", entry, { status: error.status, code: error.code });
+          return;
+        }
+        if (attempt + 1 < COMMAND_TRIES) await this.backoff(attempt, wait, error);
+      }
+    }
+    this.log("lifecycle.work_log", "unknown", entry);
+  }
+
+  /** Issue 980: whether the run was decided with the room's work log on, and the owner's policy still says so now. */
+  private async workLogAllowed(workspace_id: string, consumed: NonNullable<RunEntry["consumed"]>): Promise<boolean> {
+    if (!workLogOf(consumed)) return false;
+    const parsed = parsePolicyConfig(await readConfig(this.deps.config), homeOf(this.deps));
+    return parsed.ok && parsed.value.owner_org === this.ownerOrg && parsed.value.rooms.some((r) => r.room_id === workspace_id && r.work_log);
   }
 
   /**

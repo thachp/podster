@@ -184,7 +184,10 @@ pinned_rust_first "$root" || refuse "$pinned_rust_problem"
 if ! rustc_builds_wasm; then
   refuse "the rustc on PATH, '$(command -v rustc || echo missing)', has no wasm32-unknown-unknown target, so the API can't build. Install rustup, so the toolchain rust-toolchain.toml pins is used, or run: rustup target add wasm32-unknown-unknown"
 fi
-git fetch --quiet origin || refuse "could not fetch origin"
+# The fetch is bounded (SSH keepalives, a connect timeout, a deadline), so a hung connection refuses and doesn't stall.
+. "$root/scripts/lib/net-git.sh"
+net_git_init "$root"
+net_git git fetch --quiet origin || refuse "could not fetch origin: $net_git_problem"
 if git symbolic-ref -q HEAD > /dev/null; then
   refuse "the checkout is on branch $(git symbolic-ref --short HEAD). Detach at main's tip: git checkout --detach origin/main"
 fi

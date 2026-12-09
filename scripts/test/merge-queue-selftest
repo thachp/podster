@@ -88,7 +88,15 @@ dir=
 while [ "${1:-}" = -C ]; do dir=$2; shift 2; done
 main=$(cat "$fix/main")
 resolve() { if [ "$1" = origin/main ]; then echo "$main"; else echo "$1"; fi; }
+# A fetch or push takes the next line of $fix/<fetch|push>-plan when there is one: "hang" never answers (a dead
+# connection), anything else carries on. It records the SSH command it was given.
+if { [ "$1" = fetch ] || [ "$1" = push ]; } && [ -f "$fix/$1-plan" ]; then
+  . "$tools/next.sh"
+  echo "ssh-command $GIT_SSH_COMMAND" >> "$fix/calls"
+  [ "$(next "$fix/$1-plan")" != hang ] || exec /bin/sleep 3607
+fi
 case "$1" in
+  config) [ -f "$fix/core-ssh-command" ] && cat "$fix/core-ssh-command" || exit 1 ;;
   fetch | checkout | prune) exit 0 ;;
   cat-file) exit 0 ;;
   rev-parse)
@@ -491,5 +499,56 @@ check "  it reports each item" said "dry run #701 at $(s a): gh pr update-branch
 check "  ..." said "dry run #702 at $(s c): rebase onto main from $old"
 check "  it changes nothing" never_called "update-branch|pr edit|rebase|push| worktree | checkout |^merge-gate|^deploy-staging"
 check "  and takes no lock" test ! -e "$lock"
+
+# A network git call that hangs (an SSH connection left dead by a Mac's sleep) is ended at the deadline, tried once
+# more, and then stops the queue with a line naming the step. PODSTER_GIT_DEADLINE is 1 s here, so each case is quick.
+bounded() { PODSTER_GIT_DEADLINE=1 run "$@"; }
+within() { [ "$(($(date +%s) - $1))" -le "$2" ]; } # within START SECONDS
+plain_item() { pr "$1" "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"; q "$1 $(s a)"; }
+
+reset
+plain_item 801; echo hang > "$fix/fetch-plan"
+began=$(date +%s)
+check "a fetch that hangs from the start stops the queue, exit 1" bounded 1 "$queue" "$tmp/queue"
+check "  within the bound (two 1 s tries and the kill's grace)" within "$began" 12
+check "  and names the step" said "stopped before the first item, at the fetch: could not fetch origin: git fetch timed out after 1 s, twice"
+check "  after exactly two tries" test "$(grep -c '^git -C .* fetch ' "$fix/calls")" -eq 2
+check "  with SSH keepalives and a connect timeout" called "^ssh-command ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20$"
+check "  nothing is merged" never_called "^merge-gate|update-branch"
+check "  and no hung git is left running" bash -c "! pgrep -f '/bin/sleep 3607' > /dev/null"
+check "  and the lock is released" test ! -e "$lock"
+
+reset
+plain_item 802; printf 'ok\nhang\n' > "$fix/fetch-plan"
+check "a fetch that hangs inside an item stops the queue at that item" bounded 1 "$queue" "$tmp/queue"
+check "  and names the item and step" said "STOP    #802 update: could not fetch origin: git fetch timed out after 1 s, twice"
+check "  and how to resume" said "resume with: scripts/merge-queue $tmp/queue --from 802"
+check "  nothing is merged" never_called "^merge-gate"
+
+reset
+plain_item 803; printf 'hang\nok\n' > "$fix/fetch-plan"
+check "a fetch that hangs once is tried again, and the queue goes on" bounded 0 "$queue" "$tmp/queue"
+check "  and merges" called "^merge-gate 803 $(s a) --merge$"
+
+reset
+plain_item 804; echo ok > "$fix/fetch-plan"; echo "ssh -i ~/.ssh/podster_key" > "$fix/core-ssh-command"
+check "the user's core.sshCommand is kept, with the keepalives after it" bounded 0 "$queue" "$tmp/queue"
+check "  ..." called "^ssh-command ssh -i ~/.ssh/podster_key -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20$"
+
+reset
+old=$(s e) rebased=$(s f)
+pr 805 "$(s a)" main feat/child; echo "$old $(s a)" >> "$fix/ancestors"; echo hang > "$fix/push-plan"
+q "805 $(s a) stacked $old"
+check "a push that hangs twice stops the queue" bounded 1 "$queue" "$tmp/queue"
+check "  and names the step" said "STOP    #805 update: the push of $rebased: git push timed out after 1 s, twice; nothing else was pushed"
+check "  after two tries" test "$(grep -c ' push ' "$fix/calls")" -eq 2
+check "  nothing is merged" never_called "^merge-gate"
+
+reset
+pr 806 "$(s a)" main feat/child; echo "$old $(s a)" >> "$fix/ancestors"; touch "$fix/push-refused"
+printf 'hang\nrefused\n' > "$fix/push-plan"
+q "806 $(s a) stacked $old"
+check "a push that hangs and whose retry is refused stops the queue" bounded 1 "$queue" "$tmp/queue"
+check "  and says the first try may have landed" said "STOP    #806 update: the push of $rebased timed out once and its retry was refused: the first try may have landed"
 
 finish merge-queue

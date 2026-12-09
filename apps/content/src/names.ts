@@ -8,6 +8,20 @@ import type { HostKind } from "./requests";
 /** The key that stops the whole content domain. A host can't contain `_`, so no host is ever this key. */
 export const STOP_KEY = "_stop";
 
+/**
+ * The storage cap of a managed database (issue 892, decision 279; `podster_core::app_storage`): while the key
+ * `STORAGE_FULL_PREFIX` + a label holds `STORAGE_FULL_VALUE`, that label's app is at its cap, and its writes are refused
+ * while its reads go on. Only the private API writes it. The prefix holds `_`, which no host can, so it is never a
+ * host's entry nor the stop key.
+ */
+export const STORAGE_FULL_PREFIX = "_full:";
+export const STORAGE_FULL_VALUE = "full";
+
+/** The storage-cap key of a label, or null for anything that isn't a label. */
+export function storageFullKey(label: string): string | null {
+  return LABEL.test(label) ? `${STORAGE_FULL_PREFIX}${label}` : null;
+}
+
 /** A script's name: a label of 1 to 26 lower-case letters and digits, a `.`, then `rel_` and 32 lower-case hex digits. */
 const SCRIPT_NAME = /^[a-z0-9]{1,26}\.rel_[0-9a-f]{32}$/;
 

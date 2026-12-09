@@ -148,7 +148,7 @@ export function appServicesMakeCases() {
       expect((await storeState()).calls).toEqual([]);
       expect((await resources(r)).map((row) => [row.state, row.failure, row.create_sent_at])).toEqual([["failed", "service_quota_exceeded", null]]);
       expect(await held(r)).toHaveLength(52);
-      expect((await read(r)).body.services[0].preview).toEqual({ state: "failed", failure: "service_quota_exceeded" });
+      expect((await read(r)).body.services[0].preview).toEqual({ state: "failed", failure: "service_quota_exceeded", storage: null });
       // Failed for good in this slice: asked again, nothing is sent.
       expect(await make(r, "preview")).toEqual({ code: "service_failed" });
       expect((await storeState()).calls).toEqual([]);

@@ -559,6 +559,42 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect((await restore("ws_does_not_exist_anywhere", OPERATOR)).code).toBe("workspace_not_found");
   });
 
+  it("lists deleted rooms for operators only, by ID and times, until a restore or the end of their 7 days (ruling 93)", async () => {
+    const id = await deleted();
+    const DAY = 24 * 60 * 60 * 1000;
+    const list = (who: Who) => api(who, "GET", "/v1/moderation/deleted-workspaces");
+    const [{ deleted_at }] = await all(id, "SELECT deleted_at FROM room_deletion");
+    const listed = await list(OPERATOR);
+    expect(listed.status, listed.text).toBe(200);
+    const row = listed.body.workspaces.find((w: any) => w.workspace_id === id);
+    // IDs and times only: never its name, owner, organization or anything it held.
+    expect(row).toEqual({ workspace_id: id, deleted_at, restorable_until: deleted_at + 7 * DAY });
+    expect(listed.text).not.toContain(NAME);
+    expect(listed.text).not.toContain(OWNER.id);
+    expect(listed.text).not.toContain(ORG);
+    const times = listed.body.workspaces.map((w: any) => w.deleted_at);
+    expect(times).toEqual([...times].sort((a: number, b: number) => b - a));
+    // Nobody else reads it: not the owner, an admin, an agent or an outsider.
+    for (const who of [OWNER, ADMIN, MEMBER, OUTSIDER]) {
+      const refused = await list(who);
+      expect([refused.status, refused.code], who.id).toEqual([403, "not_allowed"]);
+      expect(refused.text).not.toContain(id);
+    }
+    // A restore takes it off; deleting it again lists it again, with its new time.
+    expect((await restore(id, OPERATOR)).status).toBe(200);
+    expect((await list(OPERATOR)).body.workspaces.some((w: any) => w.workspace_id === id)).toBe(false);
+    await drain(id);
+    expect((await del(id, OWNER)).status).toBe(200);
+    await drain(id);
+    const again = (await list(OPERATOR)).body.workspaces.find((w: any) => w.workspace_id === id);
+    expect(again?.deleted_at).toBeGreaterThanOrEqual(deleted_at);
+    // Past its 7 days it isn't listed, as no restore could succeed.
+    const index = BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName("deleted_rooms_index"));
+    await runInDurableObject(index, (_: any, state: any) => void state.storage.sql.exec("UPDATE deleted_room SET deleted_at = ? WHERE workspace_id = ?", Date.now() - 7 * DAY - 1, id));
+    expect((await list(OPERATOR)).body.workspaces.some((w: any) => w.workspace_id === id)).toBe(false);
+    expect(await runInDurableObject(index, (_: any, state: any) => state.storage.sql.exec("SELECT workspace_id FROM deleted_room WHERE workspace_id = ?", id).toArray())).toEqual([]);
+  });
+
   it("says a room that had an app comes back without its app's data (issue 892, the design's section 8; SVC-10's notice)", async () => {
     const id = await room();
     await inRoom(id, (sql) => void sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", `rs${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`));

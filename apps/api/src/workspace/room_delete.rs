@@ -631,13 +631,25 @@ impl Workspace {
         released
     }
 
-    /// Gives the organization's room slot back for a deleted room, once. The call to the organization's object is awaited,
+    /// Lists the deleted room for the operators (issue 892, ruling 93), then gives the organization's room slot back, once. The call to the organization's object is awaited,
     /// so an operator's restore can commit meanwhile: then the room is no longer deleted, and the slot its restore took is
     /// taken again here, since the release just gave it up.
     async fn give_slot_back(&self, sql: &SqlStorage) -> R<()> {
         let Some((org, room)) = slot_owed(sql)? else {
             return Ok(());
         };
+        // Listed for the operators first (issue 892, ruling 93), so a room is never marked given back unlisted: an index
+        // that doesn't answer fails the pass, which the upkeep's backoff tries again. IDs and the time only.
+        let deleted_at = rows(sql, "SELECT deleted_at FROM room_deletion", vec![])?
+            .first()
+            .map(|row| int(&row["deleted_at"]))
+            .unwrap_or_default();
+        principal::deleted_rooms::call(
+            &self.env,
+            principal::deleted_rooms::NOTE,
+            &json!({ "workspace_id": room, "deleted_at": deleted_at }),
+        )
+        .await?;
         let released = principal::release_org_room(&self.env, &org, &room).await?;
         // The organization's object keeps the slot of a room it can't see is deleted (issue 972). Still deleted, that's a
         // failed pass, retried with the upkeep's backoff, so the slot is never marked given back while it's held.

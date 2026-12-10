@@ -474,6 +474,8 @@ person_only:
   # Issue 1046 (RUNNER-POLICY.md, ruling 89): setting the room's Runner rules is a room setting, and the status reads
   # are the owner's, human admins' and an agent's controller's.
   - getRunnerRulesStatus
+  # Issue 892 (ruling 93): an operator lists the deleted rooms still restorable, by ID; operators are people.
+  - listDeletedWorkspaces
   - listOperatorIdeaRewards
   - listRunnerRulesStatus
   - openIdeaRound

@@ -706,6 +706,10 @@ async fn route(
             let key = req.headers().get("idempotency-key")?;
             return org_delete::restore(&env, &caller, org, key).await;
         }
+        // The deleted rooms an operator may still restore (issue 892, ruling 93): operators only.
+        ["v1", "moderation", "deleted-workspaces"] if method == Method::Get => {
+            return moderation::list_deleted_rooms(&env, &caller).await;
+        }
         // Restoring a deleted room within its 7 days (decision 276): operators only.
         ["v1", "moderation", "workspaces", workspace, "restore"] if method == Method::Post => {
             let key = req.headers().get("idempotency-key")?;

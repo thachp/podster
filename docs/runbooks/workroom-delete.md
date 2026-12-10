@@ -39,6 +39,8 @@ So the 2026-11-17 sentence "Cloudflare keeps a recoverable copy for up to 7 days
 
 **When:** within 7 days of the delete, and before the room's alarm has erased its content. After that the answer is 409 `restore_window_closed`, and nothing can be brought back.
 
+**Finding the room (issue 892, ruling 93):** `GET /api/v1/moderation/deleted-workspaces`, operators only, lists the rooms still inside their 7 days, the most recently deleted first, at most 200, each `{ workspace_id, deleted_at, restorable_until }`: IDs and times, never a name. It is a read model: the room lists itself from its alarm before it gives its slot back, and a restore takes it off. A room deleted before the list existed, whose slot was already given back, isn't on it; its ID still restores. A listed room whose restore answers 409 `invalid_transition` was already restored.
+
 **How:** signed in as the operator, with a fresh idempotency key, through the gateway:
 
 ```bash

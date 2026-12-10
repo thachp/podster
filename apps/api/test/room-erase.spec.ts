@@ -39,6 +39,7 @@ const KEPT: Record<string, string> = {
   custom_marker: "a custom hostname's marker, which the takedown removes",
   demo_config: "the Demo's configuration, naming the scripts the takedown removes (issue 979)",
   demo_custom_host: "the custom Demo hostname's host and applier, which the takedown still needs before the claim is freed (step 119)",
+  demo_custom_marker: "the custom Demo hostname's marker check, codes only, which the takedown's applier still reads (step 120)",
   demo_job: "the Demo's jobs, owed their takedown whether or not the room is deleted (step 113)",
   demo_orphan: "the Demo's orphaned scripts, each removed by its own job (step 115)",
   demo_revision: "the Demo's revisions: IDs, a commit and a label, for the takedown (issue 979)",

@@ -703,8 +703,12 @@ fn end_hostname(sql: &SqlStorage, code: &str, now: i64) -> R<()> {
 
 /// What a custom Demo host's entry should be now, as `podster_core::demo::demo_custom_host_entry` decides it from the
 /// room's own rows: the main host's gate, gate ID, epoch and current script, in the custom form for `host`, while routing
-/// holds it open and nothing holds the room down; otherwise `None`.
+/// holds it open, nothing holds the room down and its marker hasn't set it back; otherwise `None`.
 pub(super) fn custom_host_wanted(sql: &SqlStorage, host: &str, open: bool) -> R<Option<String>> {
+    // A name its marker set back serves nothing until its wait is over (G6 decision 8).
+    if super::demo_hostname::set_back(sql, host, super::release_recheck::release_now(sql))? {
+        return Ok(None);
+    }
     let config = config(sql)?;
     let gate_id = super::demo_job::gate_id(sql)?;
     let script = match (&config.main_label, &config.current) {

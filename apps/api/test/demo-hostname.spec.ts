@@ -360,6 +360,186 @@ describe("the custom Demo host's applier (the security review of PR 1080)", () =
   }));
 });
 
+// --- the 5-minute reconcile and the marker (G6 decision 8) ----------------------------------------------------------
+const moderation = () => BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation"));
+const inModeration = <T>(fn: (sql: any) => T) => runInDurableObject(moderation(), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+/** One 5-minute pass of the serve-entry reconcile, as the scheduled handler runs it. */
+const reconcile = async () => {
+  await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_releases_setting (value TEXT)").run();
+  await BINDINGS.DB.prepare("INSERT INTO test_releases_setting (value) VALUES ('true')").run();
+  try {
+    await inModeration((sql) => sql.exec("DELETE FROM reconcile_pass"));
+    return (await (await moderation().fetch("https://do/reconcile/entries", { method: "POST" })).json()) as any;
+  } finally {
+    await BINDINGS.DB.prepare("DROP TABLE test_releases_setting").run();
+  }
+};
+const findingsFor = (subject: string) => inModeration((sql) => sql.exec("SELECT code FROM takedown_finding WHERE subject = ? ORDER BY code", subject).toArray().map((row: any) => row.code as string));
+const seedEntry = (host: string, value: string) => fetch(`https://${FAKE.control}/seed`, { method: "POST", body: JSON.stringify({ entries: { [host]: value } }) });
+const markerRow = (r: Room, name: string) => inRoom(r.id, (sql) => sql.exec("SELECT value, served_at, set_back_until, set_backs, last_code FROM demo_custom_marker WHERE host = ?", name).toArray()[0] ?? null);
+const clockAt = (r: Room, at: number) => inRoom(r.id, (sql) => sql.exec("UPDATE test_release_clock SET now = ?", at));
+const markerServe = (host: string, body: { status?: number; body?: string }) => fetch(`https://${FAKE.control}/marker-serve?host=${host}`, { method: "POST", body: JSON.stringify(body) });
+const markerTokens = async (host: string) => ((await (await fetch(`https://${FAKE.control}/marker-tokens?host=${host}`)).json()) as { markerTokens: string[] }).markerTokens;
+
+describe("the custom Demo host's reconcile (G6 decision 8)", () => {
+  it("leaves an entry the room confirmed, narrows a drifted wider one at once, even while the object can't be read, and tells nothing of it", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await routed(r);
+    const value = `demo:room:${gate(r)}:0:${demo.script}@${demo.name}`;
+    expect(await reconcile()).toMatchObject({ code: "ok" });
+    expect(await hostRow(r, demo.name)).toMatchObject({ open: 1, confirmed: 1, applied_value: value });
+    // Something other than its applier opened the name to anyone with the link.
+    await seedEntry(demo.name, `demo:open:${gate(r)}:0:${demo.script}@${demo.name}`);
+    await reconcile();
+    expect(await hostRow(r, demo.name)).toMatchObject({ open: 1, confirmed: 0 });
+    // Narrowing back to what the room confirmed never waits on the hostname's object (M1).
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_claim_object_unread (x INTEGER)"));
+    await step(r);
+    expect((await entries())[demo.name]).toBe(value);
+    expect(await hostRow(r, demo.name)).toMatchObject({ open: 1, confirmed: 1, applied_value: value });
+    expect(await findingsFor(demo.name)).toEqual([]);
+  }));
+
+  it("never widens a drifted entry while the object can't be read, and writes it once routing's checks hold (M1)", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await routed(r);
+    await setAccess(r, "public");
+    await step(r);
+    await step(r);
+    const open = `demo:open:${gate(r)}:0:${demo.script}@${demo.name}`;
+    expect((await entries())[demo.name]).toBe(open);
+    // Drifted to something that isn't the Demo's at all: the production form is asked of the room, and the Demo answers.
+    await seedEntry(demo.name, `${demo.script}@${demo.name}`);
+    await reconcile();
+    expect(await hostRow(r, demo.name)).toMatchObject({ confirmed: 0 });
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_claim_object_unread (x INTEGER)"));
+    await step(r);
+    // Open may serve more than the drifted value: it waits, and nothing is written.
+    expect((await entries())[demo.name]).toBe(`${demo.script}@${demo.name}`);
+    await inRoom(r.id, (sql) => sql.exec("DROP TABLE test_claim_object_unread"));
+    await step(r);
+    expect((await entries())[demo.name]).toBe(open);
+    expect(await hostRow(r, demo.name)).toMatchObject({ confirmed: 1, applied_value: open });
+  }));
+
+  it("removes a drifted entry where the room wants none", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await routed(r);
+    expect((await api(r.owner, "POST", `/v1/workspaces/${r.id}/demo/revisions/${demo.revision}/retire`)).status).toBe(200);
+    await step(r);
+    await step(r);
+    expect((await entries())[demo.name]).toBeUndefined();
+    // Written back by something else while the room serves nothing there.
+    await seedEntry(demo.name, `demo:room:${gate(r)}:0:${demo.script}@${demo.name}`);
+    await reconcile();
+    expect(await hostRow(r, demo.name)).toMatchObject({ applied_value: null, confirmed: 0 });
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_claim_object_unread (x INTEGER)"));
+    await step(r);
+    expect((await entries())[demo.name]).toBeUndefined();
+    expect(await hostRow(r, demo.name)).toMatchObject({ applied_value: null, confirmed: 1 });
+  }));
+
+  it("cleans a stale claim: the object's claim isn't live, so the room closes the host and its applier takes the entry down", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await routed(r);
+    await inClaim(demo.name, (sql) => sql.exec("UPDATE claim SET state = 'ending' WHERE held = 1"));
+    await reconcile();
+    expect(await hostRow(r, demo.name)).toMatchObject({ open: 0 });
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_claim_object_unread (x INTEGER)"));
+    await inRoom(r.id, (sql) => sql.exec("UPDATE demo_custom_host SET next_at = NULL"));
+    await alarmPass(stub(r.id));
+    expect((await entries())[demo.name]).toBeUndefined();
+    expect(await hostRow(r, demo.name)).toMatchObject({ open: 0, applied_value: null, confirmed: 1 });
+  }));
+
+  it("cleans an entry whose object holds no claim at all: told to operators, and the room its script names closes the host", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await routed(r);
+    await inClaim(demo.name, (sql) => sql.exec("DELETE FROM claim"));
+    await reconcile();
+    expect(await findingsFor(demo.name)).toEqual(["custom_entry_without_claim"]);
+    expect(await hostRow(r, demo.name)).toMatchObject({ open: 0 });
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_claim_object_unread (x INTEGER)"));
+    await inRoom(r.id, (sql) => sql.exec("UPDATE demo_custom_host SET next_at = NULL"));
+    await alarmPass(stub(r.id));
+    expect((await entries())[demo.name]).toBeUndefined();
+    // Logs and events never name the host.
+    expect(JSON.stringify(await all(r.id, "SELECT * FROM event"))).not.toContain(demo.name);
+  }));
+});
+
+describe("the custom Demo host's marker (G6 decision 8)", () => {
+  it("is fetched through the name at once, with a marker token for that name and the room's gate, and records it served", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await routed(r);
+    const value = `demo:room:${gate(r)}:0:${demo.script}@${demo.name}`;
+    expect(await markerRow(r, demo.name)).toMatchObject({ value, served_at: T, set_back_until: null, set_backs: 0, last_code: null });
+    const [token] = await markerTokens(demo.name);
+    expect(await claimsOf(token)).toMatchObject({ typ: "marker", aud: demo.name, pvw: gate(r), ep: 0 });
+  }));
+
+  it("sets the name back when its marker doesn't come back within the wait, takes the entry down, and writes it again after the wait", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await current(r);
+    const name = newName();
+    const asked = await ask(r, name);
+    await answerWith(name, asked.body.request.challenge_value);
+    await step(r);
+    await step(r);
+    // Something else answers at the name.
+    await markerServe(name, { status: 404 });
+    await setAtCloudflare(name, "active");
+    await step(r);
+    const value = `demo:room:${gate(r)}:0:${demo.script}@${name}`;
+    expect((await entries())[name]).toBe(value);
+    expect(await markerRow(r, name)).toMatchObject({ value, served_at: null, last_code: "custom_marker_awaiting" });
+    // Within the wait: fetched again, still waiting.
+    await clockAt(r, T + 10_000);
+    await step(r);
+    expect(await markerRow(r, name)).toMatchObject({ served_at: null, set_back_until: null, last_code: "custom_marker_awaiting" });
+    // The wait's end: set back, and the entry goes at once, even while the object can't be read.
+    await clockAt(r, T + 30_000);
+    await step(r);
+    expect(await markerRow(r, name)).toMatchObject({ set_back_until: T + 90_000, set_backs: 1, last_code: "custom_marker_missing" });
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_claim_object_unread (x INTEGER)"));
+    await step(r);
+    expect((await entries())[name]).toBeUndefined();
+    expect(await hostRow(r, name)).toMatchObject({ open: 1, applied_value: null, confirmed: 1 });
+    await inRoom(r.id, (sql) => sql.exec("DROP TABLE test_claim_object_unread"));
+    // Nothing is written again until the wait is over.
+    await clockAt(r, T + 89_999);
+    await step(r);
+    expect((await entries())[name]).toBeUndefined();
+    // Then it is, through routing's checks, and its marker is checked afresh: this time it comes back.
+    await markerServe(name, {});
+    await clockAt(r, T + 90_000);
+    await step(r);
+    expect((await entries())[name]).toBe(value);
+    expect(await markerRow(r, name)).toMatchObject({ value, served_at: T + 90_000, set_back_until: null, set_backs: 0, last_code: null });
+  }));
+
+  it("records nothing for a name that moved while its fetch was out", () => switchedOn(async () => {
+    const r = await room();
+    await current(r);
+    const name = newName();
+    const asked = await ask(r, name);
+    await answerWith(name, asked.body.request.challenge_value);
+    await step(r);
+    await step(r);
+    await markerServe(name, { status: 404 });
+    await setAtCloudflare(name, "active");
+    await step(r);
+    expect(await markerRow(r, name)).toMatchObject({ served_at: null });
+    // Removed, so the host closes and its entry goes: the marker's wait running out after that sets nothing back.
+    expect((await api(r.owner, "DELETE", path(r))).status).toBe(200);
+    await step(r);
+    expect((await entries())[name]).toBeUndefined();
+    await clockAt(r, T + 30_000);
+    await step(r);
+    expect(await markerRow(r, name)).toMatchObject({ served_at: null, set_back_until: null, set_backs: 0 });
+  }));
+});
+
 describe("taking a custom Demo hostname down (slice G6)", () => {
   it("on removal: stops serving at once, deletes the name at Cloudflare, and frees the claim only once the entry is gone", () => switchedOn(async () => {
     const r = await room();

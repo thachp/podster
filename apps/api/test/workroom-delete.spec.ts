@@ -595,6 +595,52 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect(await runInDurableObject(index, (_: any, state: any) => state.storage.sql.exec("SELECT workspace_id FROM deleted_room WHERE workspace_id = ?", id).toArray())).toEqual([]);
   });
 
+  const INDEX = () => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName("deleted_rooms_index"));
+  const indexRows = (id: string) => runInDurableObject(INDEX(), (_: any, state: any) =>
+    state.storage.sql.exec("SELECT workspace_id FROM deleted_room WHERE workspace_id = ?", id).toArray());
+  const indexCall = (path: string, body: object) =>
+    INDEX().fetch(`https://principal/internal/deleted-rooms-${path}`, { method: "POST", body: JSON.stringify(body) }).then((res: Response) => res.json() as Promise<any>);
+
+  it("takes a room off the list before its erasure, and every note drops rows past 7 days, read or not (PR 1093's review)", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const id = await deleted();
+    expect(await indexRows(id)).toEqual([{ workspace_id: id }]);
+    // Another room's row already past its 7 days goes at the next note, with no operator read.
+    const stale = `ws_stale_${crypto.randomUUID().replace(/-/g, "")}`;
+    await runInDurableObject(INDEX(), (_: any, state: any) => void state.storage.sql.exec("INSERT INTO deleted_room (workspace_id, deleted_at, noted_at) VALUES (?, ?, 1)", stale, Date.now() - 7 * DAY - 1));
+    expect(await indexCall("note", { workspace_id: `ws_fresh_${crypto.randomUUID().replace(/-/g, "")}`, deleted_at: Date.now() })).toEqual({ noted: true });
+    expect(await indexRows(stale)).toEqual([]);
+    // A note of a delete already past its 7 days lists nothing.
+    expect(await indexCall("note", { workspace_id: stale, deleted_at: Date.now() - 7 * DAY - 1 })).toEqual({ noted: false });
+    expect(await indexRows(stale)).toEqual([]);
+    // The erasure, once due, waits for the room's row to go, then erases.
+    const [{ deleted_at }] = await all(id, "SELECT deleted_at FROM room_deletion");
+    await inRoom(id, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
+      sql.exec("DELETE FROM test_deletion_now");
+      sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", deleted_at + 7 * DAY + 1);
+    });
+    await drain(id);
+    expect((await all(id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(1);
+    expect(await indexRows(id)).toEqual([]);
+  });
+
+  it("never lists a room again from a note its restore overtook, but lists it again once deleted again (PR 1093's review)", async () => {
+    const id = await deleted();
+    const [{ deleted_at }] = await all(id, "SELECT deleted_at FROM room_deletion");
+    expect((await restore(id, OPERATOR)).status).toBe(200);
+    expect(await indexRows(id)).toEqual([]);
+    // The alarm's note of the delete that restore undid, arriving after it: refused, and nothing is listed.
+    expect(await indexCall("note", { workspace_id: id, deleted_at })).toEqual({ noted: false });
+    expect(await indexRows(id)).toEqual([]);
+    expect((await api(OPERATOR, "GET", "/v1/moderation/deleted-workspaces")).body.workspaces.some((w: any) => w.workspace_id === id)).toBe(false);
+    // Deleted again later: a later time, so it is listed.
+    await drain(id);
+    expect((await del(id, OWNER)).status).toBe(200);
+    await drain(id);
+    expect(await indexRows(id)).toEqual([{ workspace_id: id }]);
+  });
+
   it("says a room that had an app comes back without its app's data (issue 892, the design's section 8; SVC-10's notice)", async () => {
     const id = await room();
     await inRoom(id, (sql) => void sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", `rs${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`));

@@ -2226,7 +2226,7 @@ impl Principal {
             let (store, now) = (sql.clone(), now_ms());
             return self.in_transaction(move || match path.as_str() {
                 deleted_rooms::NOTE => deleted_rooms::note(&store, &body, now),
-                deleted_rooms::FORGET => deleted_rooms::forget(&store, &body),
+                deleted_rooms::FORGET => deleted_rooms::forget(&store, &body, now),
                 _ => deleted_rooms::list(&store, now),
             });
         }

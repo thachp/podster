@@ -423,6 +423,17 @@ pub(super) fn erase_if_due(sql: &SqlStorage, now: i64) -> R<bool> {
     Ok(true)
 }
 
+/// Whether the room's erasure is due now: deleted, not yet erased, and its 7 days passed on the erasure's own clock.
+fn erasure_due(sql: &SqlStorage) -> R<bool> {
+    Ok(rows(
+        sql,
+        "SELECT deleted_at FROM room_deletion WHERE erased_at IS NULL",
+        vec![],
+    )?
+    .first()
+    .is_some_and(|row| erase_due(int(&row["deleted_at"]), deletion_now(sql))))
+}
+
 /// The room's owner organization and ID, for the slot, while it's still owed.
 fn slot_owed(sql: &SqlStorage) -> R<Option<(String, String)>> {
     let owed = !rows(
@@ -617,6 +628,17 @@ impl Workspace {
         }
         // A slot that won't give back doesn't hold up the erasure; its failure is answered after.
         let released = self.give_slot_back(&sql).await;
+        // Off the operators' list before the erasure (issue 892, ruling 93; PR 1093's review), so no row outlives the 7
+        // days: an index that doesn't answer holds the erasure to the next pass, with the upkeep's backoff.
+        if erasure_due(&sql)? {
+            let room = objects::room_id(&sql).unwrap_or_default();
+            principal::deleted_rooms::call(
+                &self.env,
+                principal::deleted_rooms::FORGET,
+                &json!({ "workspace_id": room }),
+            )
+            .await?;
+        }
         let erasing = sql.clone();
         let erased = Rc::new(RefCell::new(false));
         let slot = erased.clone();

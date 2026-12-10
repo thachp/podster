@@ -9,9 +9,14 @@
 //! - **Noted by the room's own alarm,** before it gives its organization's room slot back (`room_delete`), and asked again
 //!   with the upkeep's backoff until this object answers, so a deleted room is listed before its slot is marked given back.
 //!   Noting again is noting once; a room deleted again after a restore is noted with its new time.
-//! - **Removed** by the operator's restore once the room answered it, and dropped by the read once its 7 days have
-//!   passed (`podster_core::room_delete::erase_at`), the time its erasure is due. Nothing else is kept: no name, no owner,
-//!   no organization, nothing the room held.
+//! - **Removed** by the operator's restore once the room answered it, and by the room's own alarm before it erases the
+//!   room (its erasure waits for this object's answer), so no row outlives the 7 days whether or not anyone reads the list.
+//!   Every note and every read also drops rows past their 7 days (`podster_core::room_delete::erase_at`).
+//! - **A restore wins over a late note** (PR 1093's review): a restore's removal leaves a tombstone, the time of the
+//!   restore, and a note of a delete at or before it is refused, so an alarm that noted a room while it was being
+//!   restored can't list it again. A room deleted again after its restore has a later time, and is listed. Tombstones go
+//!   after 7 days, when no note they could refuse can still be listed.
+//! - Nothing else is kept: no name, no owner, no organization, nothing the room held.
 use super::*;
 
 /// The index's object, by name. Not a person's or an agent's ID, so no other route reaches it.
@@ -27,7 +32,24 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS deleted_room (workspace_id TEXT PRIMARY KEY CHECK (length(workspace_id) BETWEEN 1 AND 128),
   deleted_at INTEGER NOT NULL CHECK (typeof(deleted_at) = 'integer'),
   noted_at INTEGER NOT NULL CHECK (typeof(noted_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS restored_room (workspace_id TEXT PRIMARY KEY CHECK (length(workspace_id) BETWEEN 1 AND 128),
+  restored_at INTEGER NOT NULL CHECK (typeof(restored_at) = 'integer')) WITHOUT ROWID;
 ";
+
+/// Drops every row past its 7 days at `now`: a room's whose erasure is due, and a tombstone no listed note can predate.
+fn prune(sql: &SqlStorage, now: i64) -> R<()> {
+    let oldest = now.saturating_sub(podster_core::room_delete::DELETED_ROOM_KEPT_MS);
+    exec(
+        sql,
+        "DELETE FROM deleted_room WHERE deleted_at <= ?",
+        vec![oldest.into()],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM restored_room WHERE restored_at <= ?",
+        vec![oldest.into()],
+    )
+}
 
 pub(super) fn handles(path: &str) -> bool {
     matches!(path, NOTE | FORGET | LIST)
@@ -40,7 +62,8 @@ fn room(body: &Value) -> R<&str> {
         .ok_or_else(ApiError::invalid_argument)
 }
 
-/// Lists a deleted room, or moves its time to a later delete. Answers `{ noted: true }`.
+/// Lists a deleted room, or moves its time to a later delete. Answers `{ noted }`: false for a delete a restore already
+/// undid (at or before the room's tombstone), or one already past its 7 days. Either way the room's upkeep goes on.
 pub(super) fn note(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     exec(sql, SCHEMA, vec![])?;
     let room = room(body)?;
@@ -48,6 +71,16 @@ pub(super) fn note(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         .as_i64()
         .filter(|at| *at > 0)
         .ok_or_else(ApiError::invalid_argument)?;
+    prune(sql, now)?;
+    let undone = !rows(
+        sql,
+        "SELECT 1 AS r FROM restored_room WHERE workspace_id = ? AND restored_at >= ?",
+        vec![room.into(), deleted_at.into()],
+    )?
+    .is_empty();
+    if undone || deleted_at <= now.saturating_sub(podster_core::room_delete::DELETED_ROOM_KEPT_MS) {
+        return Ok(json!({ "noted": false }));
+    }
     exec(
         sql,
         "INSERT INTO deleted_room (workspace_id, deleted_at, noted_at) VALUES (?1, ?2, ?3)
@@ -57,8 +90,9 @@ pub(super) fn note(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     Ok(json!({ "noted": true }))
 }
 
-/// Takes a room off the list, after its restore. Forgetting one not listed changes nothing.
-pub(super) fn forget(sql: &SqlStorage, body: &Value) -> R<Value> {
+/// Takes a room off the list: after its restore (`restored: true`), leaving a tombstone at `now` so a late note of the
+/// delete it undid is refused; and before its erasure, with none. Forgetting one not listed changes nothing.
+pub(super) fn forget(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     exec(sql, SCHEMA, vec![])?;
     let room = room(body)?;
     exec(
@@ -66,6 +100,15 @@ pub(super) fn forget(sql: &SqlStorage, body: &Value) -> R<Value> {
         "DELETE FROM deleted_room WHERE workspace_id = ?",
         vec![room.into()],
     )?;
+    if body["restored"] == Value::Bool(true) {
+        exec(
+            sql,
+            "INSERT INTO restored_room (workspace_id, restored_at) VALUES (?1, ?2)
+               ON CONFLICT (workspace_id) DO UPDATE SET restored_at = max(restored_at, ?2)",
+            vec![room.into(), now.into()],
+        )?;
+    }
+    prune(sql, now)?;
     Ok(json!({ "forgotten": true }))
 }
 
@@ -73,12 +116,7 @@ pub(super) fn forget(sql: &SqlStorage, body: &Value) -> R<Value> {
 /// window are dropped first: their rooms' erasure is due, so no restore can succeed.
 pub(super) fn list(sql: &SqlStorage, now: i64) -> R<Value> {
     exec(sql, SCHEMA, vec![])?;
-    let oldest = now.saturating_sub(podster_core::room_delete::DELETED_ROOM_KEPT_MS);
-    exec(
-        sql,
-        "DELETE FROM deleted_room WHERE deleted_at <= ?",
-        vec![oldest.into()],
-    )?;
+    prune(sql, now)?;
     let listed = rows(
         sql,
         "SELECT workspace_id, deleted_at FROM deleted_room ORDER BY deleted_at DESC, workspace_id LIMIT ?",

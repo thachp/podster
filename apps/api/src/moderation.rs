@@ -1498,12 +1498,13 @@ pub async fn restore_room(
     };
     finish(env, seq, &outcome).await;
     if outcome == "done" {
-        // Off the operators' list of deleted rooms (issue 892, ruling 93). A read model: a removal that is lost leaves the
-        // room listed until its 7 days end, and a restore asked from it then answers `invalid_transition`.
+        // Off the operators' list of deleted rooms (issue 892, ruling 93), with a tombstone so the room's alarm can't list it
+        // again from a note sent before this restore. A read model: a removal that is lost leaves the room listed until its
+        // 7 days end or its erasure, and a restore asked from it then answers `invalid_transition`.
         if let Err(error) = principal::deleted_rooms::call(
             env,
             principal::deleted_rooms::FORGET,
-            &json!({ "workspace_id": workspace }),
+            &json!({ "workspace_id": workspace, "restored": true }),
         )
         .await
         {

@@ -186,12 +186,15 @@ struct Config {
     current: Option<String>,
     epoch: i64,
     version: i64,
+    /// Who last changed the access setting, and when; the first Make current's asker before anyone has.
+    set_by: Option<String>,
+    set_at: Option<i64>,
 }
 
 fn config(sql: &SqlStorage) -> R<Config> {
     Ok(match rows(
         sql,
-        "SELECT access, main_label, current_revision_id, access_epoch, version FROM demo_config",
+        "SELECT access, main_label, current_revision_id, access_epoch, version, set_by, set_at FROM demo_config",
         vec![],
     )?
     .first()
@@ -202,6 +205,8 @@ fn config(sql: &SqlStorage) -> R<Config> {
             current: text(&row["current_revision_id"]),
             epoch: int(&row["access_epoch"]),
             version: int(&row["version"]),
+            set_by: text(&row["set_by"]),
+            set_at: (!row["set_at"].is_null()).then(|| int(&row["set_at"])),
         },
         None => Config {
             public: false,
@@ -209,6 +214,8 @@ fn config(sql: &SqlStorage) -> R<Config> {
             current: None,
             epoch: 0,
             version: 0,
+            set_by: None,
+            set_at: None,
         },
     })
 }
@@ -229,6 +236,7 @@ pub(super) fn read(
     who: &Participant,
     url: &Url,
     domain: Option<&str>,
+    now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
     if caller.role == Role::None {
@@ -267,12 +275,18 @@ pub(super) fn read(
             .and_then(RevisionState::parse)
             .ok_or_else(|| ApiError::internal("demo_revision state"))?;
         let task = text(&row["task_id"]);
-        if let Some(task_id) = task.as_deref() {
-            match store::load_task(sql, task_id)? {
-                Some(task) if can_see_task(caller, &task) => {}
+        // The task a draft came from, by its title and board key, for the revision's "From" (a label only, agent content
+        // shown as data). Only a task the caller can see; otherwise the revision is left out.
+        let (task_title, task_key) = match task.as_deref() {
+            Some(task_id) => match store::load_task(sql, task_id)? {
+                Some(found) if can_see_task(caller, &found) => (
+                    json!(found.title),
+                    json!(crate::task_keys::of_task(sql, task_id)?),
+                ),
                 _ => continue,
-            }
-        }
+            },
+            None => (Value::Null, Value::Null),
+        };
         let draft = source == RevisionSource::Draft && state != RevisionState::Approved;
         let shown = state.serves() && host_shown(caller, standing, config.public, draft);
         revisions.push(json!({
@@ -283,6 +297,8 @@ pub(super) fn read(
             "source": source.as_str(),
             "state": state.as_str(),
             "task_id": task,
+            "task_title": task_title,
+            "task_key": task_key,
             "submission_no": row["submission_no"],
             "failure_code": row["failure_code"],
             "requested_at": row["requested_at"],
@@ -294,6 +310,21 @@ pub(super) fn read(
         }));
     }
     let main_shown = config.current.is_some() && host_shown(caller, standing, config.public, false);
+    // Who made the Demo public and when (follow-up of PR 1090's review), to people only, and only while it is public: the
+    // config's `set_by` is the last access change's, so it names who set it public.
+    let person = caller.kind == PrincipalKind::Person;
+    let (access_set_by, access_set_at) = match (config.public, person, &config.set_by) {
+        (true, true, Some(by)) => (json!(by), json!(config.set_at)),
+        _ => (Value::Null, Value::Null),
+    };
+    // The room's limits as they stand (section 4): publishes asked for this UTC day, and revisions kept (failed and retired
+    // left out, decision 78's count), the same counts publishing checks. People other than guests, who see no revisions.
+    let (published_today, kept) = if person && caller.role != Role::Guest {
+        let (today, kept) = counts(sql, now)?;
+        (json!(today), json!(kept))
+    } else {
+        (Value::Null, Value::Null)
+    };
     Ok(json!({
         "enabled": design.on,
         "locked": design.locked,
@@ -303,7 +334,30 @@ pub(super) fn read(
         "host": if main_shown { host(config.main_label.as_deref(), domain) } else { Value::Null },
         "revisions": revisions,
         "next_before": if more { cursor.unwrap_or(Value::Null) } else { Value::Null },
+        "access_set_by": access_set_by,
+        "access_set_at": access_set_at,
+        "published_today": published_today,
+        "kept": kept,
     }))
+}
+
+/// Publishes asked for since the start of `now`'s UTC day, and revisions kept (requested, uploading, served or approved):
+/// what [`podster_core::demo::check_publish`] judges, and what `getDemo` shows.
+fn counts(sql: &SqlStorage, now: i64) -> R<(i64, i64)> {
+    let count = |query: &str, values: Vec<V>| -> R<i64> {
+        Ok(rows(sql, query, values)?
+            .first()
+            .map_or(0, |row| int(&row["n"])))
+    };
+    let today = count(
+        "SELECT count(*) AS n FROM demo_revision WHERE requested_at >= ?",
+        vec![day_start(now).into()],
+    )?;
+    let kept = count(
+        "SELECT count(*) AS n FROM demo_revision WHERE state IN ('requested', 'uploading', 'served', 'approved')",
+        vec![],
+    )?;
+    Ok((today, kept))
 }
 
 /// `PUT demo/access` (Q3, ruling 72): `room` or `public`, with the Demo's `version`. Going public in a private room is the
@@ -810,19 +864,7 @@ pub(super) fn handle_publish(
     podster_policy::demo::authorize_publish(caller, of, holds).map_err(denied)?;
     check_write(state(sql)?, DemoWrite::Publish).map_err(refused)?;
     not_suspended(sql, DemoWrite::Publish)?;
-    let count = |query: &str, values: Vec<V>| -> R<i64> {
-        Ok(rows(sql, query, values)?
-            .first()
-            .map_or(0, |row| int(&row["n"])))
-    };
-    let today = count(
-        "SELECT count(*) AS n FROM demo_revision WHERE requested_at >= ?",
-        vec![day_start(now).into()],
-    )?;
-    let kept = count(
-        "SELECT count(*) AS n FROM demo_revision WHERE state IN ('requested', 'uploading', 'served', 'approved')",
-        vec![],
-    )?;
+    let (today, kept) = counts(sql, now)?;
     podster_core::demo::check_publish(
         &commit,
         podster_core::demo::PublishCounts {

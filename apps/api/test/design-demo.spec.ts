@@ -348,17 +348,30 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     expect(owner.revisions.map((x: any) => x.id)).toEqual([rev(5), rev(4), rev(3), rev(2), rev(1)]);
     expect(hosts(owner)).toEqual({ [rev(5)]: null, [rev(4)]: `dsgmain1.${DOMAIN}`, [rev(3)]: `dsghidden.${DOMAIN}`, [rev(2)]: `dsgapproved.${DOMAIN}`, [rev(1)]: `dsgdraft.${DOMAIN}` });
     expect(owner.revisions.find((x: any) => x.id === rev(5))).toMatchObject({ state: "failed", failure_code: "demo_path_outside", build_id: null });
+    // A draft names its task's title and key; a default-branch revision names none. The limits as they stand: nothing asked
+    // today (these rows are from 1970), and four kept, the failed one left out. Room only, so nobody made it public.
+    const titled = owner.revisions.find((x: any) => x.id === rev(1));
+    expect([typeof titled.task_title, titled.task_title.length > 0, "task_key" in titled]).toEqual(["string", true, true]);
+    expect(owner.revisions.find((x: any) => x.id === rev(4))).toMatchObject({ task_title: null, task_key: null });
+    expect(owner).toMatchObject({ published_today: 0, kept: 4, access_set_by: null, access_set_at: null });
+    expect((await demo(r, r.member)).body).toMatchObject({ published_today: 0, kept: 4 });
     // A guest may view, but sees only its own tasks' drafts (none here) and the default branch's.
     const guest = (await demo(r, r.guest)).body;
     expect(guest.revisions.map((x: any) => x.id)).toEqual([rev(4)]);
     expect(guest.host).toBe(`dsgmain.${DOMAIN}`);
+    expect(guest).toMatchObject({ published_today: null, kept: null });
     // An agent, Room only: no host at all.
     const agent = (await demo(r, AGENT)).body;
     expect(agent.host).toBeNull();
+    expect(agent).toMatchObject({ published_today: null, kept: null, access_set_by: null });
     expect(Object.values(hosts(agent)).every((h) => h === null)).toBe(true);
     // Public: the main host and approved and default-branch hosts to the agent, never a draft's.
     await setAccess(r, "public");
     const open = (await demo(r, AGENT)).body;
+    // Who made it public goes to people, never to an agent.
+    expect(open).toMatchObject({ access_set_by: null, access_set_at: null });
+    const shown = (await demo(r)).body;
+    expect([shown.access_set_by, typeof shown.access_set_at]).toEqual([r.owner.id, "number"]);
     expect(open.host).toBe(`dsgmain.${DOMAIN}`);
     expect(hosts(open)).toMatchObject({ [rev(4)]: `dsgmain1.${DOMAIN}`, [rev(2)]: `dsgapproved.${DOMAIN}`, [rev(1)]: null, [rev(3)]: null });
     expect(JSON.stringify(open)).not.toContain("dsgdraft");

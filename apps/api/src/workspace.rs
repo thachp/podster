@@ -5790,6 +5790,7 @@ impl Workspace {
                     &who,
                     &url,
                     crate::content_provider::content_domain(&self.env).as_deref(),
+                    now_ms(),
                 ),
                 // The room's preview (M8 step 6): whoever may view it, then whether previews are on, after who.
                 ["preview"] if release_route_on => {

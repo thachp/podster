@@ -683,18 +683,23 @@ describe("General's Design row (issue 979)", () => {
     expect(labels.indexOf("Design")).toBe(labels.indexOf("Ship") + 1);
   });
 
-  it("is off and locked, with no switch, in a room on an existing repository", async () => {
+  it("is off and locked, with a greyed switch, in a room on an existing repository", async () => {
     state.design = design({ locked: true, can: { switch: false } });
     await show();
-    expect(within(row("Design")).queryByRole("switch")).toBeNull();
+    const locked = within(row("Design")).getByRole("switch", { name: "Design" });
+    expect(locked).toBeDisabled();
+    expect(locked).toHaveAttribute("aria-checked", "false");
     expect(row("Design")).toHaveTextContent("Locked");
     expect(row("Design")).toHaveTextContent("It can't be turned on here.");
   });
 
-  it("shows a member whether it's on, with no switch, and leaves the row out where the deployment has no Design", async () => {
+  it("shows a member a greyed switch with who can change it, and leaves the row out where the deployment has no Design", async () => {
     state.design = design({ enabled: true, changed_by: "per_owner", can: { switch: false } });
     const { unmount } = await show();
-    expect(within(row("Design")).queryByRole("switch")).toBeNull();
+    const greyed = within(row("Design")).getByRole("switch", { name: "Design" });
+    expect(greyed).toBeDisabled();
+    expect(greyed).toHaveAttribute("aria-checked", "true");
+    expect(greyed).toHaveAttribute("title", "The owner and human admins can change this.");
     expect(row("Design")).toHaveTextContent("On");
     unmount();
     state.design = null;

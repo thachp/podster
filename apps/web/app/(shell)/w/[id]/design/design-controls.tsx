@@ -8,7 +8,7 @@ import { ShowFilter } from "@/components/design-system/controls";
 import { seedDesignNav } from "@/components/shell/design-nav";
 import { Input } from "@/components/ui/input";
 import { CommandNotice, useCommands } from "../team/commands";
-import { commitOf, DEMO_SHOWS, designHref, explainDemoRefusal, shortBuild, shortCommit, shortRevision, type DemoShow } from "./model";
+import { commitOf, DEMO_SHOWS, designHref, explainDemoRefusal, ONLY_MANAGERS, shortBuild, shortCommit, shortRevision, type DemoShow } from "./model";
 
 /**
  * The Design page's controls (issue 979; the demo's `designAct`). Each sends one command and shows what the server said; none
@@ -54,7 +54,7 @@ export function DemoShowPicker({ roomId, value }: { roomId: string; value: DemoS
  * Publish from main (the owner or a human admin): a commit of the default branch, which the server checks is on it
  * (`demo_not_on_default_branch`) before it reads only `mockup/` there. Nothing else in the repository is read.
  */
-export function PublishFromMain({ roomId }: { roomId: string }) {
+export function PublishFromMain({ roomId, why = null }: { roomId: string; why?: string | null }) {
   const commands = useCommands(null);
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
@@ -74,7 +74,7 @@ export function PublishFromMain({ roomId }: { roomId: string }) {
   return (
     <div className="flex flex-col items-end gap-2">
       {open ? null : (
-        <Button kind="ink" onClick={() => setOpen(true)}>
+        <Button kind="ink" disabled={why !== null} aria-disabled={why !== null} title={why ?? undefined} onClick={() => setOpen(true)}>
           Publish from main
         </Button>
       )}
@@ -105,7 +105,7 @@ export function PublishFromMain({ roomId }: { roomId: string }) {
  * Who can open the Demo (owner Q3, ruling 72): Room only, or Anyone with the link after a confirmation that says what becomes
  * visible. Going back to Room only is a takedown, so it works with Design off too (ruling 87). Drafts stay Room only.
  */
-export function DemoAccess({ roomId, access, version, mayRoom, mayPublic, publicWhy, privateRoom, mainHost, currentCommit }: { roomId: string; access: "room" | "public"; version: number; mayRoom: boolean; mayPublic: boolean; publicWhy: string; privateRoom: boolean; mainHost: string | null; currentCommit: string | null }) {
+export function DemoAccess({ roomId, access, version, mayRoom, mayPublic, publicWhy, privateRoom, mainHost, currentCommit, publicSince = null }: { roomId: string; access: "room" | "public"; version: number; mayRoom: boolean; mayPublic: boolean; publicWhy: string; privateRoom: boolean; mainHost: string | null; currentCommit: string | null; publicSince?: string | null }) {
   const commands = useCommands(null);
   const [asking, setAsking] = useState(false);
   const [pending, setPending] = useState(false);
@@ -137,7 +137,7 @@ export function DemoAccess({ roomId, access, version, mayRoom, mayPublic, public
   return (
     <div className="flex flex-col gap-3">
       <div role="group" aria-label="Who can open the Demo" className="inline-flex self-start rounded-md border border-border bg-surface p-0.5">
-        {segment("room", "Room only", mayRoom, "Only the owner or a human admin can do this")}
+        {segment("room", "Room only", mayRoom, ONLY_MANAGERS)}
         {segment("public", "Anyone with the link", mayPublic, publicWhy)}
       </div>
       {asking ? (
@@ -148,14 +148,16 @@ export function DemoAccess({ roomId, access, version, mayRoom, mayPublic, public
           Drafts stay Room only. Search engines are asked not to index it, and it isn&apos;t listed in Explore.
         </Confirm>
       ) : null}
-      <p className="text-[13px] text-faint">Room only: people in this workroom, guests included, sign in through Podster to open it. Agents never get a ticket. Drafts are always Room only, whatever this says.</p>
+      <p className="text-[13px] text-faint">
+        {publicSince ? `${publicSince} ` : ""}Room only: people in this workroom, guests included, sign in through Podster to open it. Agents never get a ticket. Drafts are always Room only, whatever this says.
+      </p>
       <CommandNotice commands={commands} />
     </div>
   );
 }
 
 /** Make current and Retire, each confirmed, on one revision. Retire can't be undone. */
-export function RevisionActions({ roomId, revision, current, mayCurrent, hadCurrent, mainHost }: { roomId: string; revision: { id: string; commit: string; build: string | null }; current: boolean; mayCurrent: boolean; hadCurrent: boolean; mainHost: string | null }) {
+export function RevisionActions({ roomId, revision, current, mayCurrent, hadCurrent, mainHost, why = null, currentWhy = null }: { roomId: string; revision: { id: string; commit: string; build: string | null }; current: boolean; mayCurrent: boolean; hadCurrent: boolean; mainHost: string | null; why?: string | null; currentWhy?: string | null }) {
   const commands = useCommands(null);
   const [asking, setAsking] = useState<"current" | "retire" | null>(null);
   const [pending, setPending] = useState(false);
@@ -169,12 +171,13 @@ export function RevisionActions({ roomId, revision, current, mayCurrent, hadCurr
   const short = shortRevision(revision.id);
   return (
     <>
+      {/* Refused buttons stay visible, greyed, and say who can, as the demo's do. */}
       {!current && mayCurrent ? (
-        <Button kind="plain" size="sm" onClick={() => setAsking("current")} disabled={pending}>
+        <Button kind="plain" size="sm" onClick={() => setAsking("current")} disabled={pending || (why ?? currentWhy) !== null} title={why ?? currentWhy ?? undefined}>
           Make current
         </Button>
       ) : null}
-      <Button kind="danger" size="sm" onClick={() => setAsking("retire")} disabled={pending}>
+      <Button kind="danger" size="sm" onClick={() => setAsking("retire")} disabled={pending || why !== null} title={why ?? undefined}>
         Retire…
       </Button>
       {asking === "current" ? (
@@ -196,10 +199,11 @@ export function RevisionActions({ roomId, revision, current, mayCurrent, hadCurr
 
 /**
  * Demo grants (section 5): the owner or a human admin gives one to a participant, person or agent, or takes it back. A grant
- * lets its holder publish drafts of a design task they've accepted, and nothing else. Taking one back works with Design off.
+ * lets its holder publish drafts of a design task they've accepted, and nothing else. Taking one back narrows access, so it
+ * works with Design off (ruling 95). Members see the controls greyed, with who can.
  * The server keeps who holds one; this page has no read of it yet, so it gives and takes by name.
  */
-export function DemoGrants({ roomId, people, mayGive, mayTake }: { roomId: string; people: { id: string; label: string }[]; mayGive: boolean; mayTake: boolean }) {
+export function DemoGrants({ roomId, people, mayGive, mayTake, giveWhy, takeWhy = ONLY_MANAGERS }: { roomId: string; people: { id: string; label: string }[]; mayGive: boolean; mayTake: boolean; giveWhy: string; takeWhy?: string }) {
   const commands = useCommands(null);
   const [who, setWho] = useState(people[0]?.id ?? "");
   const [pending, setPending] = useState(false);
@@ -225,10 +229,10 @@ export function DemoGrants({ roomId, people, mayGive, mayTake }: { roomId: strin
             </option>
           ))}
         </select>
-        <Button kind="plain" size="sm" disabled={pending || !mayGive} title={mayGive ? undefined : "Design is off. Turn it on in Settings to give a grant."} onClick={() => void send(true)}>
+        <Button kind="plain" size="sm" disabled={pending || !mayGive} title={mayGive ? undefined : giveWhy} onClick={() => void send(true)}>
           Give a Demo grant
         </Button>
-        <Button kind="ghost" size="sm" disabled={pending || !mayTake} onClick={() => void send(false)}>
+        <Button kind="ghost" size="sm" disabled={pending || !mayTake} title={mayTake ? undefined : takeWhy} onClick={() => void send(false)}>
           Take back
         </Button>
       </div>

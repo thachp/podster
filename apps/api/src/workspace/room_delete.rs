@@ -101,6 +101,7 @@ const FEATURE_ERASED: &[&[&str]] = &[
     super::release_branch_setup::ERASED,
     super::repo_tokens::ERASED,
     super::room_tags::ERASED,
+    super::runner_rules::ERASED,
     super::service_size::ERASED,
     super::ship::ERASED,
     super::specialists::ERASED,
@@ -275,6 +276,8 @@ fn end_places(sql: &SqlStorage, caller: &Caller, now: i64) -> R<()> {
         )?;
         repositories::end_grants_of_removed(sql, &caller.id, actor_kind, &principal, now)?;
         specialists::end_for(sql, &principal)?;
+        // An agent's Runner rules status ends with its place, as a removal's does (issue 1046, gate (4)).
+        super::runner_rules::on_departure(sql, &principal)?;
         objects::drop_uploads_of(sql, &caller.id, actor_kind, &principal, now)?;
         end_invitations_of(sql, &caller.id, actor_kind, &principal, REASON, now)?;
         audit_as(

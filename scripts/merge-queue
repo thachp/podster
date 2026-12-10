@@ -16,7 +16,11 @@ line refuses the whole file before anything runs.
 
 For each item, in order:
   1. Bring it up to date with main. A plain item: `gh pr update-branch`, only when its head lacks
-     main's tip. A stacked item, while its head is still REVIEWED_SHA: a fresh worktree at
+     main's tip. When update-branch fails, the pull request's mergeable state is read again 30 s
+     later: CONFLICTING stops the queue (a conflict needs its author); MERGEABLE or UNKNOWN, which
+     GitHub reports for a moment after a push to main, tries update-branch again, at most twice
+     more, and then stops saying the retries ran out. A stacked item, while its head is still
+     REVIEWED_SHA: a fresh worktree at
      REVIEWED_SHA, `git rebase --onto origin/main OLD_BASE_SHA`, `gh pr edit --base main`, then
      `git push --force-with-lease` against REVIEWED_SHA. The base is changed before the push,
      because code scanning only analyses a push to a pull request based on main. While its base is
@@ -68,6 +72,8 @@ output. A line copied from them has any 32-hex-character string and GitHub token
 Every git fetch and push has SSH keepalives, a connect timeout and a deadline (300 s, or
 PODSTER_GIT_DEADLINE seconds; scripts/lib/net-git.sh). One that times out is tried once more; a
 second timeout stops the queue with a line naming the step, so a hung connection never stalls it.
+The gh calls that update a branch and read its mergeable state have the same watchdog, with a 60 s
+deadline (PODSTER_GH_DEADLINE seconds).
 
 It never reruns a workflow, never dismisses an alert and never merges any way but through
 scripts/merge-gate.
@@ -387,13 +393,45 @@ wait_head() { # wait_head PR SHA: GitHub reads the head as SHA
   stop "GitHub doesn't read its head as $2 after two minutes"
 }
 
+# gh calls here are bounded by the same watchdog as git's, with their own deadline.
+gh_deadline=${PODSTER_GH_DEADLINE:-60}
+case "$gh_deadline" in '' | *[!0-9]* | 0) gh_deadline=60 ;; esac
+bounded_gh() { local net_git_deadline=$gh_deadline; net_git_once gh "$@"; } # bounded_gh GH-ARGS...
+
+# Never inside $(...): in a subshell, net_git_once would put back this script's EXIT trap there, and the subshell's
+# exit would then run cleanup, removing the queue's worktrees. So the answer goes through a file.
+mergeable_now() { # mergeable_now PR: sets m and ms ("MERGEABLE" and "BEHIND", and the like), or fails
+  local file="$work/mergeable-$1"
+  m= ms=
+  bounded_gh pr view "$1" --json mergeable,mergeStateStatus --jq '[.mergeable, .mergeStateStatus] | @tsv' > "$file" 2> /dev/null || return 1
+  IFS=$tab read -r m ms < "$file" || true
+  [[ "$m" =~ ^[A-Z_]+$ ]] || return 1
+  ms=${ms:-UNREADABLE}
+}
+
 update_branch() { # update_branch PR: brings a pull request based on main up to date; sets head
-  local pr=$1 before=$head tries
+  local pr=$1 before=$head tries try m ms
   if g merge-base --is-ancestor origin/main "$head" 2> /dev/null; then
     say "#$pr update: $head already contains main"
     return 0
   fi
-  gh pr update-branch "$pr" > /dev/null 2>&1 || stop "gh pr update-branch failed (a conflict needs its author)"
+  # GitHub sometimes refuses update-branch for a moment, as if there were a conflict, then reads MERGEABLE (PRs 1073,
+  # 1076, 1085 and 1088 on 2026-12-08 to 12-10). So a failure is judged by what GitHub reports 30 s later: CONFLICTING
+  # stops; MERGEABLE or UNKNOWN tries again, three tries in all. Only the call is repeated; nothing is forced.
+  for try in 1 2 3; do
+    if bounded_gh pr update-branch "$pr" > /dev/null 2>&1; then break; fi
+    sleep 30
+    mergeable_now "$pr" || stop "gh pr update-branch failed, and its mergeable state could not be read again"
+    case "$m" in
+      CONFLICTING) stop "gh pr update-branch failed and GitHub reports it CONFLICTING ($ms): a conflict needs its author" ;;
+      MERGEABLE | UNKNOWN)
+        if [ "$try" -ge 3 ]; then
+          stop "gh pr update-branch failed three times while GitHub reported it $m ($ms): the retries ran out, and no conflict was reported"
+        fi
+        say "#$pr update: gh pr update-branch failed, but GitHub reports it $m ($ms); trying again (retry $try of 2)" ;;
+      *) stop "gh pr update-branch failed and GitHub reports its mergeable state as $m ($ms)" ;;
+    esac
+  done
   for ((tries = 1; tries <= 20; tries++)); do
     sleep 6
     if read_pr "$pr" && [ "$head" != "$before" ]; then break; fi

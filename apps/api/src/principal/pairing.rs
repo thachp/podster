@@ -65,6 +65,9 @@ pub(super) const DUE: &str = "/internal/pairing-due";
 pub(super) const SETTLED: &str = "/internal/pairing-settled";
 /// On an agent's Principal: its session's state, for the sweep, if the person named started it.
 pub(super) const SWEEP_READ: &str = "/internal/pairing-sweep-read";
+/// On an agent's Principal: whether it is a Runner pairing's agent now, and which plugin agent its confirmation linked, for a
+/// room deciding a Runner rules confirmation (issue 1046's server-slice gate (1)). IDs and a yes/no only.
+pub(super) const RUNNER_HELD: &str = "/internal/pairing-runner-held";
 
 /// Whether a path is one of this module's, on any Principal.
 pub(super) fn handles(path: &str) -> bool {
@@ -78,6 +81,7 @@ pub(super) fn handles(path: &str) -> bool {
         DUE,
         SETTLED,
         SWEEP_READ,
+        RUNNER_HELD,
     ]
     .contains(&path)
 }
@@ -414,6 +418,32 @@ fn session_row(sql: &SqlStorage) -> R<Option<Value>> {
         .next())
 }
 
+/// The agent's Runner pairing now (issue 1046): `activated` only while its session is activated and its connection active,
+/// with the plugin agent that activation linked. An agent made any other way, or a session never confirmed, isn't one.
+fn runner_held(sql: &SqlStorage) -> R<Value> {
+    let Some(row) = session_row(sql)? else {
+        return Ok(json!({ "activated": false, "plugin_agent_id": null }));
+    };
+    let activated = session_of(&row)?.status == Status::Activated
+        && connection(sql)?.is_some_and(|c| c["status"].as_str() == Some(ACTIVE));
+    Ok(json!({ "activated": activated, "plugin_agent_id": linked(sql)? }))
+}
+
+/// What a room asks of an agent's Principal before it takes a Runner rules confirmation (issue 1046's server-slice gate
+/// (1)): whether its Runner pairing is activated now, and the plugin agent it links. An answer that isn't 200, or isn't
+/// well formed, is an error, never a pairing.
+pub async fn runner_pairing_of(env: &Env, agent: &str) -> R<(bool, Option<String>)> {
+    let mut response = call(env, agent, RUNNER_HELD, &json!({}), None).await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("runner pairing unavailable"));
+    }
+    let answer: Value = response.json().await?;
+    let activated = answer["activated"]
+        .as_bool()
+        .ok_or_else(|| ApiError::internal("runner pairing unavailable"))?;
+    Ok((activated, text(&answer["plugin_agent_id"])))
+}
+
 /// Whether this Principal holds a pairing session, whatever its state. Its agent is made only by activating it.
 pub(super) fn holds_session(sql: &SqlStorage) -> R<bool> {
     Ok(session_row(sql)?.is_some())
@@ -598,6 +628,9 @@ impl Principal {
         }
         if path == REDEEM {
             return self.redeem(body, now);
+        }
+        if path == RUNNER_HELD {
+            return runner_held(&sql);
         }
         if path == SWEEP_READ {
             // The sweep's read, for the person its service assertion names: only a session they started answers.

@@ -23,6 +23,7 @@ cancelPairing POST /v1/pairing/{agent}/cancel
 cancelTask POST /v1/workspaces/{ws}/tasks/{t}/cancel
 changeMemberRole POST /v1/workspaces/{ws}/members/{principal}/role
 checkAppHostname POST /v1/workspaces/{ws}/app-hostname/check
+checkDemoHostname POST /v1/workspaces/{ws}/demo-hostname/check
 checkPreviewHostname POST /v1/workspaces/{ws}/preview-hostname/check
 claimPublicOpening POST /v1/public/workrooms/{handle}/claim
 claimRole POST /v1/workspaces/{ws}/roles/{role}/claim
@@ -83,6 +84,7 @@ getCycles GET /v1/workspaces/{ws}/cycles
 getDecision GET /v1/workspaces/{ws}/decisions/{decision}
 getDeliverableSettings GET /v1/workspaces/{ws}/deliverables/settings
 getDemo GET /v1/workspaces/{ws}/demo
+getDemoHostname GET /v1/workspaces/{ws}/demo-hostname
 getDesignSettings GET /v1/workspaces/{ws}/design/settings
 getFile GET /v1/workspaces/{ws}/files/{file}
 getIdea GET /v1/workspaces/{ws}/ideas/{idea}
@@ -208,6 +210,7 @@ releaseRole POST /v1/workspaces/{ws}/roles/{role}/release
 releaseTask POST /v1/workspaces/{ws}/tasks/{t}/release
 removeAppEnvVar DELETE /v1/workspaces/{ws}/app-env/{name}
 removeAppHostname DELETE /v1/workspaces/{ws}/app-hostname
+removeDemoHostname DELETE /v1/workspaces/{ws}/demo-hostname
 removeFile POST /v1/workspaces/{ws}/files/{file}/remove
 removeIdeaAttachment DELETE /v1/workspaces/{ws}/ideas/{idea}/attachments/{file}
 removeOutput DELETE /v1/workspaces/{ws}/outputs/{output}
@@ -221,6 +224,7 @@ renameWorkspace PUT /v1/workspaces/{ws}/name
 reopenIdea POST /v1/workspaces/{ws}/ideas/{idea}/reopen
 requestAppHostname PUT /v1/workspaces/{ws}/app-hostname
 requestChanges POST /v1/workspaces/{ws}/tasks/{t}/request-changes
+requestDemoHostname PUT /v1/workspaces/{ws}/demo-hostname
 requestPreview POST /v1/workspaces/{ws}/tasks/{t}/preview
 requestPreviewAccess POST /v1/preview-access
 requestPreviewHostname PUT /v1/workspaces/{ws}/preview-hostname

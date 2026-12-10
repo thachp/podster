@@ -2,7 +2,7 @@
 // "no problems" in check.mjs means something.
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
-import { ideaRewardProblems } from "./idea-rewards.mjs";
+import { ideaRewardProblems, wordsOf } from "./idea-rewards.mjs";
 import { operationsOf } from "./paid-tasks.mjs";
 
 let failed = 0;
@@ -58,6 +58,20 @@ check(finds("closeIdeaRound: its summary must say \"Every reward set aside", ({ 
 check(finds("acceptIdea: its summary must name `reward_budget_short`", ({ api }) => { const o = op(api, "acceptIdea"); o.summary = o.summary.replace("`reward_budget_short`", "a refusal"); }), "an accept without the budget refusal is found");
 check(finds("AcceptIdea.reward_minor: an integer of 500 to 10000", ({ api }) => { schema(api, "AcceptIdea").properties.reward_minor.minimum = 0; }), "a reward under 5 USD is found");
 check(finds("Idea.reward: must be the IdeaRewardLine", ({ api }) => { schema(api, "Idea").required.push("reward"); }), "a required reward on every idea is found");
+
+// Review of PR 1086: agents' ideas, every owed reward, who sees the payout, room deletion, whole-word names.
+check(finds("acceptIdea: its summary must say \"no triager adds or raises", ({ api }) => { const o = op(api, "acceptIdea"); o.summary = o.summary.replace(", one that reopened included,", ","); }), "a reward on an agent's reopened idea is found");
+check(finds("acceptIdea: its summary must say \"An idea an agent sent", ({ api }) => { const o = op(api, "acceptIdea"); o.summary = o.summary.replace("An idea an agent sent (`submitAgentIdea`", "An idea (`submitIdea`"); }), "a missing agent-idea refusal is found");
+check(finds("AcceptIdea.reward_minor: its description must refuse an idea an agent sent", ({ api }) => { const f = schema(api, "AcceptIdea").properties.reward_minor; f.description = f.description.replace("Never on an idea an agent sent: 403 `reward_not_eligible`.", ""); }), "a raise field open to an agent's idea is found");
+check(finds("IdeaRewards.owed: every reward still owed", ({ api }) => { schema(api, "IdeaRewards").properties.owed.maxItems = 100; }), "a capped list of owed rewards is found");
+check(finds("IdeaRewards.owed: every reward still owed", ({ api }) => { const f = schema(api, "IdeaRewards").properties.owed; f.description = "Rewards from the open and the last round."; }), "owed rewards from only the last round are found");
+check(finds("IdeaRewards.ended_rounds: every ended round", ({ api }) => { const f = schema(api, "IdeaRewards").properties.ended_rounds; f.description = "The newest round that ended."; }), "an expired round hiding an earlier refund is found");
+check(finds("IdeaReward: must say a reader other than the payee", ({ api }) => { const s = schema(api, "IdeaReward"); s.description = s.description.replace("`paid_out` reads as `transferred`", "it reads as it is"); }), "a payout shown to a Coordinator is found");
+check(finds("IdeaReward.payout_status: only for the payee", ({ api }) => { const f = schema(api, "IdeaReward").properties.payout_status; f.description = "The bank payout."; }), "a payout status for every reader is found");
+check(finds("openIdeaRound: its summary must say R6 refuses going public", ({ api }) => { const o = op(api, "openIdeaRound"); o.summary = o.summary.replace("not yet `paid_out` or refunded (IDEAS.md section 10)", "that isn't final"); }), "a room deletable with money open is found");
+check(!finds("background_sync: no capability may reach", ({ classes }) => { classes.capabilities.background_sync = { kind: "query", operation: "getTask" }; }), "a name only containing \"round\" isn't taken for a round");
+check(finds("get_round_state: no capability may reach", ({ classes }) => { classes.capabilities.get_round_state = { kind: "query", operation: "getTask" }; }), "a name with the word round is found");
+check(wordsOf("getIdeaRewards /v1/x/{round}").join() === "get,idea,rewards,v1,x,round", "names split into whole words");
 
 // The schemas.
 check(finds("IdeaReward: must hold exactly", ({ api }) => { schema(api, "IdeaReward").properties.payee_email = { type: "string" }; schema(api, "IdeaReward").required.push("payee_email"); }), "a new field on a reward is found");

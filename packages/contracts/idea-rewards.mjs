@@ -38,8 +38,11 @@ const PUBLIC_REFUSES = ["openIdeaRound"];
 const PUBLIC = "in a public room it answers `rewards_off` (404)";
 const VISIBILITY = "The room's visibility never blocks it";
 const PERSON = "an agent credential, of any role or preset, the Coordinator agent included, gets `person_only` (403)";
-/** Words a capability's name, operation or path may not hold, beyond paid tasks' money words. */
-export const REWARD_WORDS = /reward|round/i;
+/** Words a capability's name, operation or path may not hold, beyond paid tasks' money words: whole words only, so
+ * `background` or `around` never match. A name is split at `_`, `/`, `-`, `{`, `}` and camelCase humps. */
+export const REWARD_WORDS = new Set(["reward", "rewards", "round", "rounds"]);
+export const wordsOf = (text) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const namesReward = (text) => wordsOf(text).some((word) => REWARD_WORDS.has(word));
 /** Schemas no capability's operation may reach, at any depth. */
 export const PERSON_SCHEMAS = ["IdeaRound", "IdeaReward", "IdeaRewardLine", "IdeaRewardOffer", "IdeaRewards", "IdeaRoundCheckout", "OperatorIdeaReward", "OperatorIdeaRound", "OperatorIdeaRewardList"];
 /** Exactly what each holds. */
@@ -51,7 +54,7 @@ export const ALLOWED = {
   IdeaReward: ["id", "idea_id", "idea_key", "round_id", "payee_id", "status", "version", "shown_minor", "final_minor", "currency", "committed_by", "committed_at", "payee_ready_by", "release_confirmed_at", "transferred_at", "payout_status", "review_reason", "refund_status"],
   IdeaRewardLine: ["state", "shown_minor", "currency", "round_id", "reward"],
   IdeaRewardOffer: ["state", "amount_minor", "currency"],
-  IdeaRewards: ["switched_on", "round", "last_round", "promised", "can"],
+  IdeaRewards: ["switched_on", "round", "ended_rounds", "owed", "can"],
   OperatorIdeaReward: ["workspace_id", "reward", "stripe"],
   OperatorIdeaRound: ["workspace_id", "round", "stripe"],
   OperatorIdeaRewardList: ["rewards", "rounds", "next_cursor"],
@@ -101,12 +104,26 @@ export function ideaRewardProblems(api, classes, text) {
   // Never sent twice: a transfer's or refund's Stripe key is built from IDs; transfers only from the round's own charge.
   const confirm = operations.get("confirmIdeaRewardTransfer")?.op.summary ?? "";
   for (const phrase of ["`source_transaction` set to the round's charge", "idempotency key built from the reward's ID", "nothing is transferred until the charge has succeeded", "only ever the person who sent the idea"]) if (!confirm.includes(phrase)) problems.push(`confirmIdeaRewardTransfer: its summary must say "${phrase}"`);
+  // IDEAS.md section 10: R6 refuses going public and deleting the room while money is open, in the section's words.
+  if (!open.includes("Slice R6 must also refuse going public (`setRoomVisibility`) and deleting the room (`deleteWorkspace`) with `payments_open` (409) while the room has an open round (`checkout_open` or `funded`) or a reward not yet `paid_out` or refunded")) problems.push("openIdeaRound: its summary must say R6 refuses going public and room deletion with `payments_open` while a round is open or a reward isn't yet `paid_out` or refunded");
+  // The owner's page lists every reward still owed and every ended round whose refund isn't settled, from any round.
+  const page = schemas.IdeaRewards?.properties ?? {};
+  if (page.owed?.items?.$ref !== "#/components/schemas/IdeaReward" || "maxItems" in (page.owed ?? {}) || !(page.owed?.description ?? "").includes("Every reward still owed, from any round")) problems.push("IdeaRewards.owed: every reward still owed, from any round, uncapped");
+  if (page.ended_rounds?.items?.$ref !== "#/components/schemas/IdeaRound" || "maxItems" in (page.ended_rounds ?? {}) || !(page.ended_rounds?.description ?? "").includes("An expired round never hides an earlier round's pending refund")) problems.push("IdeaRewards.ended_rounds: every ended round whose refund isn't settled, so an expired round never hides an earlier refund");
+  // The payout is the payee's, the owner's, human admins' and operators' only, as for paid tasks.
+  const reward = schemas.IdeaReward ?? {};
+  if (!(reward.description ?? "").includes("to anyone else, a Coordinator or other triager included, `paid_out` reads as `transferred` and `payout_status` is null")) problems.push("IdeaReward: must say a reader other than the payee, owner, human admins and operators never sees `paid_out` or the payout");
+  if (!(reward.properties?.payout_status?.description ?? "").includes("Only for the payee, the room's owner, human admins and operators")) problems.push("IdeaReward.payout_status: only for the payee, the owner, human admins and operators");
   const close = operations.get("closeIdeaRound")?.op.summary ?? "";
   for (const phrase of ["one partial refund", "The rewards promised are still paid", "Every reward set aside from this round and not promised ends, whatever the idea's state"]) if (!close.includes(phrase)) problems.push(`closeIdeaRound: its summary must say "${phrase}"`);
   // Accept: raise, never lower; the budget and eligibility refusals.
   const accept = operations.get("acceptIdea")?.op.summary ?? "";
   for (const reason of ["`reward_budget_short`", "`reward_not_eligible`"]) if (!accept.includes(reason)) problems.push(`acceptIdea: its summary must name ${reason}`);
+  // Only people are paid (decision 282; rulings 44 and 51): an idea an agent sent never gets a reward, added or raised,
+  // reopened or not, and the refusal is `reward_not_eligible`.
+  for (const phrase of ["An idea an agent sent (`submitAgentIdea`", "no triager adds or raises a reward on an agent's idea, one that reopened included, and any `reward_minor` on one is 403 `reward_not_eligible`"]) if (!accept.includes(phrase)) problems.push(`acceptIdea: its summary must say "${phrase}"`);
   const raise = schemas.AcceptIdea?.properties?.reward_minor;
+  if (!(raise?.description ?? "").includes("Never on an idea an agent sent: 403 `reward_not_eligible`")) problems.push("AcceptIdea.reward_minor: its description must refuse an idea an agent sent");
   if (raise?.type !== "integer" || raise.minimum !== BASE[0] || raise.maximum !== BASE[1] || !/\*\*Not built \(idea rewards, slice R6\)\*\*/.test(raise.description ?? "")) problems.push("AcceptIdea.reward_minor: an integer of 500 to 10000 cents, and its description says slice R6 builds it");
   if ((schemas.AcceptIdea?.required ?? []).includes("reward_minor")) problems.push("AcceptIdea.reward_minor: can't be required");
   const line = schemas.Idea?.properties?.reward;
@@ -115,7 +132,7 @@ export function ideaRewardProblems(api, classes, text) {
   const rewardPaths = new Set(Object.values(REWARDS).map(([, path]) => path));
   for (const [name, cap] of Object.entries(capabilities)) {
     const found = operations.get(cap.operation);
-    if (REWARDS[cap.operation] || rewardPaths.has(found?.path) || MONEY_WORDS.test(`${name} ${cap.operation} ${found?.path ?? ""}`) || REWARD_WORDS.test(`${name} ${cap.operation} ${found?.path ?? ""}`)) problems.push(`${name}: no capability may reach an idea reward (IDEAS.md section 7.2)`);
+    if (REWARDS[cap.operation] || rewardPaths.has(found?.path) || MONEY_WORDS.test(`${name} ${cap.operation} ${found?.path ?? ""}`) || namesReward(`${name} ${cap.operation} ${found?.path ?? ""}`)) problems.push(`${name}: no capability may reach an idea reward (IDEAS.md section 7.2)`);
     if (!found) continue;
     const reached = reachableSchemas(api, [found.item.parameters, found.op]);
     for (const schema of PERSON_SCHEMAS) if (reached.has(schema)) problems.push(`${name}: reaches ${schema}, which no agent may read`);

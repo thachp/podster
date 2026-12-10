@@ -3733,11 +3733,20 @@ function irwRewardWhy(rw, x, own) {
   return 'Stripe pays it out to ' + (own ? 'your' : name + '\'s') + ' bank. Podster can\'t see when it arrives yet.';
 }
 /* The idea sheet: what the sender was shown and where the money is. Triagers and the sender only (the sheet is theirs alone). */
+/* Ruling 92: payee readiness and the payout are only the sender's, the owner's and human admins' (and operators') to see. Any other
+   triager, a Coordinator included, sees a neutral Pending until the reward is transferred, then Transferred. */
+const irwSeesPayout = (x, w) => x.by === w || (!!IDEA_PEOPLE[w] && (IDEA_PEOPLE[w][2] === 'Owner' || IDEA_PEOPLE[w][2] === 'Admin'));
+const IRW_NEUTRAL = { pending: ['Pending', 'var(--planned)'], transferred: ['Transferred', 'var(--done)'] };
 function irwSheetPart(x, w) {
   const I3 = S.irw; const rw = I3.rw[x.key]; const s = I3.shown[x.key]; const own = x.by === w;
   if (!rw && !s) return '';
   let line;
-  if (rw) {
+  if (rw && !irwSeesPayout(x, w)) {
+    const done = rw.st === 'transferred'; const st = IRW_NEUTRAL[done ? 'transferred' : 'pending'];
+    line = '<span class="stage"><span class="dot" style="background:' + st[1] + '"></span>' + irwD(rw.final) + ' · ' + st[0] + '</span><span class="faint" style="font-size:13px">' +
+      (rw.shown && rw.final > rw.shown ? 'Raised from the ' + irwD(rw.shown) + ' shown when it was sent. ' : !rw.shown ? 'Added when it was accepted. ' : '') +
+      (done ? 'Sent to ' + ideaFirst(x.by) + ' from the round\'s payment.' : 'Promised to ' + ideaFirst(x.by) + '. Podster pays it through Stripe.') + '</span>';
+  } else if (rw) {
     const st = IRW_ST[rw.st];
     line = '<span class="stage"><span class="dot" style="background:' + st[1] + '"></span>' + irwD(rw.final) + ' · ' + st[0] + '</span><span class="faint" style="font-size:13px">' +
       (rw.shown && rw.final > rw.shown ? 'Raised from the ' + irwD(rw.shown) + ' shown when it was sent. ' : !rw.shown ? 'Added when it was accepted. ' : '') + irwRewardWhy(rw, x, own) + '</span>' +

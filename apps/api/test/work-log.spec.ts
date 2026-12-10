@@ -547,3 +547,92 @@ describe("the staging check of the work log (PR 1036)", () => {
     expect(await events(r, r.member)).toEqual([]);
   });
 });
+
+describe("the web follow-ups of PR 1033: offers, edit marks and checks on the read", () => {
+  const setController = (r: Room, person: string | null) =>
+    inRoom(r.id, (sql) => {
+      sql.exec("DELETE FROM agent_controller WHERE agent_id = ?", AGENT.id);
+      if (person !== null) sql.exec("INSERT INTO agent_controller (agent_id, person_id, since, recorded_at) VALUES (?, ?, 1, 1)", AGENT.id, person);
+    });
+  const NONE = { review: false, withdraw: false, remove: false };
+
+  it("offers each reader only the moves policy would allow now, and nothing to an agent or under oversight", async () => {
+    const r = await room();
+    await inRoom(r.id, (sql) => {
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'member', ?, 1)", ORG_ADMIN.id, ORG_ADMIN.org, r.owner.id);
+      sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, 'all_create', 'all', 'all', 'when_named', ?, 1)", ORG_ADMIN.id, r.owner.id);
+    });
+    expect((await attach(r)).status).toBe(200);
+    expect((await read(r, r.controller)).body.you).toEqual({ review: true, withdraw: false, remove: false });
+    expect((await read(r, AGENT)).body.you).toEqual(NONE);
+    // Control moved: the controller still reads the draft, but is offered nothing.
+    await setController(r, "per_wlog_NextController");
+    expect((await read(r, r.controller)).body).toMatchObject({ state: "draft", you: NONE });
+    await setController(r, CONTROLLER_ID);
+    expect((await move(r, r.controller, "share", 1)).status).toBe(200);
+    expect((await read(r, r.controller)).body.you).toEqual({ review: false, withdraw: true, remove: false });
+    expect((await read(r, r.owner)).body.you).toEqual({ review: false, withdraw: false, remove: true });
+    expect((await read(r, r.member)).body.you).toEqual(NONE);
+    expect((await read(r, ORG_ADMIN)).body.you).toEqual(NONE);
+    // Someone else controls the agent now: its organization's admin is offered Withdraw, and the old controller keeps it.
+    await setController(r, "per_wlog_NextController");
+    expect((await read(r, ORG_ADMIN)).body.you).toEqual({ review: false, withdraw: true, remove: false });
+    expect((await read(r, r.controller)).body.you).toEqual({ review: false, withdraw: true, remove: false });
+    // Oversight (an admin outside the room, reading as the agent) is offered nothing, even once control moved.
+    const s = await room();
+    expect((await attach(s)).status).toBe(200);
+    expect((await move(s, s.controller, "share", 1)).status).toBe(200);
+    await setController(s, "per_wlog_NextController");
+    const overseen = await api(ORG_ADMIN, "GET", `/v1/workspaces/${s.id}/agents/${AGENT.id}/tasks/${s.task}/submissions/1/work-log`);
+    expect(overseen.status, overseen.text).toBe(200);
+    expect(overseen.body.you).toEqual(NONE);
+  });
+
+  it("marks the items the controller changed, keeps them apart from the agent's lists, and erases them with the text", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    expect((await read(r, r.controller)).body.edited).toBeNull();
+    // An agent can't send marks: the field is closed.
+    const s = await room();
+    expect(refused(await attach(s, { ...LOG, edited: { instructions: [true] } }))).toEqual([400, "invalid_argument"]);
+    const changed = { ...LOG, choices: ["Kept orders in the key-value store."], checked: [...LOG.checked, "Read the page aloud."] };
+    expect((await edit(r, r.controller, { ...changed, version: 1 })).status).toBe(200);
+    const marks = { instructions: [false], choices: [true], checked: [false, true], unverified: [false] };
+    expect((await read(r, r.controller)).body).toMatchObject({ reported: changed, edited: marks });
+    // Removing an item afterwards marks nothing new and keeps the earlier marks with their items.
+    expect((await edit(r, r.controller, { ...changed, checked: ["Read the page aloud."], version: 2 })).status).toBe(200);
+    expect((await read(r, AGENT)).body.edited).toEqual({ ...marks, checked: [true] });
+    expect((await move(r, r.controller, "share", 3)).status).toBe(200);
+    expect((await read(r, r.owner)).body).toMatchObject({ state: "shared", edited: { choices: [true], checked: [true] } });
+    expect((await move(r, r.owner, "remove", 4)).status).toBe(200);
+    expect((await read(r, r.member)).body).toMatchObject({ state: "removed", reported: null, edited: null });
+  });
+
+  it("shows the submission commit's checks as last observed, only on a code task, to who sees its change, for that commit", async () => {
+    const r = await room();
+    const sha = "cd".repeat(20);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE submission SET commit_sha = ? WHERE task_id = ?", sha, r.task));
+    expect((await attach(r)).status).toBe(200);
+    expect((await move(r, r.controller, "share", 1)).status).toBe(200);
+    // Not linked yet: a task with no repository has no checks.
+    expect((await read(r, r.owner)).body.recorded.checks).toBeNull();
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE task SET has_linked_repository = 1 WHERE id = ?", r.task);
+      sql.exec(
+        "INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, observed_head_sha, checks_state, checks_json, checks_observed_at, created_at, updated_at) VALUES (?, 4242, 4, 1, ?, 'success', ?, 11, 1, 1)",
+        r.task, sha, JSON.stringify({ sha, success: 14, failure: 0, pending: 0, names: ["not shown"] }),
+      );
+    });
+    const checks = { state: "success", counts: { success: 14, failure: 0, pending: 0 }, observed_at: 11 };
+    for (const reader of [r.owner, r.member, AGENT]) expect((await read(r, reader)).body.recorded.checks, reader.id).toEqual(checks);
+    // Podster's last observation was of another commit: nothing is claimed for this one.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_change SET checks_json = ? WHERE task_id = ?", JSON.stringify({ sha: "ef".repeat(20), success: 1, failure: 0, pending: 0 }), r.task));
+    expect((await read(r, r.owner)).body.recorded.checks).toBeNull();
+    // A no-code task has none.
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE task_change SET checks_json = ? WHERE task_id = ?", JSON.stringify({ sha, success: 14, failure: 0, pending: 0 }), r.task);
+      sql.exec("INSERT INTO task_no_code (task_id) VALUES (?)", r.task);
+    });
+    expect((await read(r, r.owner)).body.recorded.checks).toBeNull();
+  });
+});

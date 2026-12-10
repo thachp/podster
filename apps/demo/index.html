@@ -926,6 +926,9 @@ const S = {
     stale: false,
     svcBound: false,
     svcFail: false,
+    svcFull: false,
+    svcOwed: false,
+    svcRestore: false,
     testfail: false,
     update: false,
     wlogLost: false,
@@ -2925,6 +2928,9 @@ function overlays() {
       ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship'],
       ['svcBound', 'A release still uses this database', 'Deleting a database on Ship \u203a Infrastructure is refused while a release or preview is bound to it. Nothing changes, and Infrastructure says what to do first.', 'ship', 'Try it in Ship'],
       ['svcFail', 'Podster can\'t make a database', 'The previews\' database for ORDERS can\'t be made because Podster\'s limit is reached. Infrastructure says so. Nothing else changes.', 'ship', 'See it in Ship'],
+      ['svcFull', 'An app\'s database fills up', 'ORDERS reaches 500 MB on the live site. The app\'s writes there are refused, whichever database they\'d change, and reads go on. Nothing is deleted, and Infrastructure says so.', 'ship', 'See it in Ship'],
+      ['svcOwed', 'Podster can\'t delete databases here yet', 'Deleting a database on Ship \u203a Infrastructure still takes it out of the app, but this deployment can\'t delete it yet. Its data is kept until it can, and no new release can read it.', 'ship', 'Try it in Ship'],
+      ['svcRestore', 'An operator restores a deleted workroom', 'Elena deleted Customer order tracker and asks Podster\'s support to bring it back. It returns archived and private, without its app\'s data, and the operator\'s answer says so.', 'svc-restore', 'See it as an operator'],
       ['featureFail', 'A feature switch doesn\'t save', 'Turning Cycles, Ideas, Decisions, Testing, the deliverable requirement, Ship or Design on or off fails. A toast says so, and the switch stays where it was.', 'settings', 'Try it in Settings'],
       ['tstNewBuild', 'A new preview build replaces the tested one', 'The preview now serves bld_2d8f61c4, with #15 and #16. Marco\'s pass on #15 was on bld_7c1e94a0, so #15 shows as not tested on the current build until someone reports again.', 'testing', 'See it in Testing'],
       ['tstStale', 'A task changes while you report', 'The task changes after you open Report a test. Your report is refused, nothing is filed, and the form shows the task as it is now.', 'testing', 'Try it in Testing'],
@@ -4195,11 +4201,22 @@ register({
 // == feature: Managed databases ==
 /* ---------- Ship › Infrastructure: the app's databases (issue 892, decision 279; docs/spec/MANAGED-SERVICES.md §3, §8 and §9) ----------
    Binding names, kinds and states only. Podster never shows a database's name, ID, tables, rows or row counts, and nothing here
-   comes from a repository file. The owner and human admins add and change databases, as people; members read; guests see nothing. */
+   comes from a repository file. The owner and human admins add and change databases, as people; members read; guests see nothing.
+   Storage (PR 1079, ruling 88): each database's size against the 500 MB cap, STORE included, read from D1's own metadata, shown to
+   people in the room only, never to agents. A full database refuses its site's writes, reads go on. The deletion and restore words
+   are core's, with one change the server owes: an owed deletion says "no new release can read it". */
 const svcLine = () => svcReleaseText() ? '<span class="muted">' + svcReleaseText() + '</span>' : '';
 const DB_WORDS = { none: 'Not made yet', creating: 'Being made', made: 'Ready', service_quota_exceeded: 'Failed · over the limit', service_create_failed: 'Failed · Cloudflare refused it' };
 const SVC_WORDS = { on: 'Connected', off: 'Disconnected · data kept' };
 const SVC_MAX = 3; // databases per app, its store included
+const SVC_CAP = 500000000; // each database's storage cap in bytes, its store's too (decision 279, question 2)
+// The owner's words of 2026-11-17 (core's DATA_DELETED_NOTICE), shown only while the deletion can run here (ruling 90).
+const SVC_DELETED_NOTICE = 'Your app\u2019s data is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it\u2019s gone for good.';
+// Otherwise (core's SERVICE_DELETE_OWED_NOTICE, with "no new release can read it" for "nothing new can read it": the server owes the change).
+const SVC_OWED_NOTICE = 'Your app\u2019s data is owed its deletion, and no new release can read it. Podster deletes it once managed services are available here; until then it is kept.';
+// The architect's ruling 90 (core's ROOM_RESTORED_WITHOUT_APP_DATA): restoreWorkspace's notice for a room that had an app.
+const SVC_RESTORED_NOTICE = 'Restoring this room doesn\u2019t bring back its app data. Its app\u2019s store and databases were deleted when the room was deleted, or are still being deleted. Cloudflare keeps a recoverable copy for up to 7 days, which Podster doesn\u2019t restore.';
+const SVC_ENVS = [['live site\'s', 'orders.bakeryonelm.example'], ['previews\'', 'the preview host']]; // [whose storage, where its writes go]
 const svcConnected = () => S.svc.list.filter((s) => s.on).map((s) => s.b);
 const svcGuest = () => S.svc.as === 'rosa';
 const svcAdmin = () => !member() && !svcGuest();
@@ -4260,6 +4277,39 @@ function svcAdd() {
     (A.addErr ? '<span id="svc-add-err" role="alert" style="color:var(--need);font-size:13px">' + esc(A.addErr) + '</span>' : '') +
     '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" type="submit">Add database</button><button class="btn ghost" type="button" data-act="svc-add-cancel">Cancel</button></div></form>';
 }
+// Sizes in bytes as D1's metadata last said them, [live, previews]; null until a read answered. STORE is the app's own store.
+function svcUse(b, i) {
+  if (S.trouble.svcFull && b === 'ORDERS' && i === 0) return SVC_CAP;
+  const s = b === 'STORE' ? null : S.svc.list.find((x) => x.b === b);
+  if (s && (i === 0 ? s.live : svcPrev(s)) !== 'made') return undefined; // no database made, nothing to size
+  return ((b === 'STORE' ? S.svc.store : s.use) || [null, null])[i];
+}
+const svcMB = (n) => (n >= 10e6 ? Math.round(n / 1e6) : Math.round(n / 1e5) / 10) + ' MB';
+const svcAll = () => ['STORE'].concat(S.svc.list.map((s) => s.b));
+// A site's writes are refused while any of its databases, its store and disconnected ones included, is at the cap.
+const svcFullOn = (i) => svcAll().filter((b) => { const n = svcUse(b, i); return n != null && n >= SVC_CAP; });
+function svcSize(b, i) {
+  const n = svcUse(b, i);
+  if (n === undefined) return '<span class="faint">No database yet</span>';
+  if (n === null) return '<span class="faint">Not read yet</span>';
+  const full = n >= SVC_CAP; const pct = Math.min(100, Math.max(1, Math.round(n / SVC_CAP * 100)));
+  return '<span style="display:flex;flex-direction:column;gap:5px;min-width:150px"><span' + (full ? ' style="color:var(--need);font-weight:600"' : '') + '>' + (full ? 'Full \u00b7 ' : '') + svcMB(n) + ' of ' + svcMB(SVC_CAP) + '</span>' +
+    '<span class="meter" aria-hidden="true"><i style="width:' + pct + '%' + (full ? ';background:var(--need)' : '') + '"></i></span></span>';
+}
+function svcFullNote() {
+  const adm = svcAdmin();
+  return SVC_ENVS.map((e, i) => {
+    const f = svcFullOn(i); if (!f.length) return '';
+    return '<div class="confirm" role="status"' + (adm ? ' style="border-color:var(--need-line)"' : '') + '><b>The ' + e[0] + ' storage is full</b><span class="muted">' + f.join(' and ') + (f.length === 1 ? ' has' : ' have') + ' reached ' + svcMB(SVC_CAP) + ', so the app\'s writes on ' + e[1] + ' are refused, whichever database they\'d change. Reads go on, and nothing is deleted. Writes start again once every database there is under ' + svcMB(SVC_CAP) + '.</span></div>';
+  }).join('');
+}
+function svcStorage() {
+  const row = (b, sub) => '<tr><td><span class="mono">' + esc(b) + '</span>' + (sub ? '<br><span class="faint" style="font-size:12.5px">' + sub + '</span>' : '') + '</td><td>' + svcSize(b, 0) + '</td><td>' + svcSize(b, 1) + '</td></tr>';
+  return '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="svc-st-h"><span class="label" id="svc-st-h">Storage</span>' +
+    '<div class="panel" style="overflow-x:auto"><table class="tbl infra-tbl"><thead><tr><th scope="col">Database</th><th scope="col">Live site</th><th scope="col">Previews</th></tr></thead><tbody>' +
+    row('STORE', 'The app\'s store') + S.svc.list.map((s) => row(s.b, s.on ? '' : SVC_WORDS.off)).join('') + '</tbody></table></div>' +
+    '<p class="faint" style="font-size:13px;margin:0">Each database holds up to ' + svcMB(SVC_CAP) + ', the store included. When one is full, the app\'s writes on that site are refused and reads go on; nothing is deleted. Sizes come from Cloudflare\'s own record of each database, read about once an hour (last ' + esc(S.svc.readAt) + '), never by looking inside it. Only people in this workroom see them, never agents.</p></section>';
+}
 function infraTab() {
   const A = S.svc; const adm = svcAdmin();
   const as = '<div style="display:flex;justify-content:flex-end"><button class="demo-note" data-act="svc-as">' + (svcGuest() ? 'Demo · back to ' + (member() ? 'Marco' : 'Elena') : 'Demo · see it as Rosa, a guest') + '</button></div>';
@@ -4273,16 +4323,19 @@ function infraTab() {
     : '<div class="panel" style="padding:14px 18px"><span class="muted">No databases yet. The app has only its store.</span></div>';
   // A count, never a name: once deleted, Podster keeps a service only by its ID (slice 3), so it can't name it.
   const nGone = A.gone.length * 2;
-  const gone = nGone ? '<p class="faint" style="font-size:13px;margin:0"><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>Being deleted</span> ' + nGone + ' databases of deleted services are being deleted.</p>' : '';
-  return as + '<div class="panel" style="padding:14px 18px"><span class="muted">Services are added by the room\'s owner or admins here. Changes reach customers with the next release.</span></div>' +
+  const owed = S.trouble.svcOwed;
+  const gone = nGone ? '<p class="faint" style="font-size:13px;margin:0"><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>' + (owed ? 'Waiting to be deleted' : 'Being deleted') + '</span> ' + nGone + ' databases of deleted services ' + (owed ? 'are waiting to be deleted.' : 'are being deleted.') + '</p>' +
+    '<div class="confirm" role="status"><span class="muted">' + (owed ? SVC_OWED_NOTICE : SVC_DELETED_NOTICE) + '</span></div>' : '';
+  return as + svcFullNote() + '<div class="panel" style="padding:14px 18px"><span class="muted">Services are added by the room\'s owner or admins here. Changes reach customers with the next release.</span></div>' +
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">How Customer order tracker runs</span><div class="panel" style="padding:18px 20px">' + infraDiagram() + '</div>' +
     '<p class="faint" style="font-size:13px;margin:0">The app is one Cloudflare Worker that answers every visit to orders.bakeryonelm.example. Lines show the databases it\'s connected to: its store, and each connected database by the name the app reads. A disconnected one isn\'t drawn.</p></section>' +
     '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="svc-h"><span class="label" id="svc-h">Databases</span>' + table + gone +
     (adm ? svcAsk() + svcAdd() + '<p class="faint" style="font-size:13px;margin:0">No database is made until a release or preview needs one. An app has at most ' + SVC_MAX + ' databases, its store included, and a workroom can make 20 changes a day.</p>'
-      : '<p class="faint" style="font-size:13px;margin:0">Only this workroom\'s owner and admins change them.</p>') + '</section>';
+      : '<p class="faint" style="font-size:13px;margin:0">Only this workroom\'s owner and admins change them.</p>') + '</section>' + svcStorage();
 }
 function svcAct(a, el) {
   const A = S.svc; const b = el.dataset.b; const s = A.list.find((x) => x.b === b);
+  if (a.indexOf('svc-restore') === 0) { svcRestoreAct(a, el); return; }
   if (a !== 'svc-as' && !svcAdmin()) return;
   switch (a) {
     case 'svc-as': A.as = svcGuest() ? 'self' : 'rosa'; A.ask = null; A.add = false; break;
@@ -4297,16 +4350,39 @@ function svcAct(a, el) {
     case 'svc-del-go': {
       const q = A.ask; if (!q || q.txt !== q.b) break;
       if (S.trouble.svcBound) { q.refused = true; break; }
-      A.list = A.list.filter((x) => x.b !== q.b); A.gone.push(q.b); A.ask = null; toast('Deleted. Podster is deleting its databases. A release waiting for approval has to be asked for again.'); break;
+      A.list = A.list.filter((x) => x.b !== q.b); A.gone.push(q.b); A.ask = null; toast(S.trouble.svcOwed ? 'Deleted from the app. Podster deletes its databases once it can here; until then they\'re kept. A release waiting for approval has to be asked for again.' : 'Deleted. Podster is deleting its databases. A release waiting for approval has to be asked for again.'); break;
     }
   }
+}
+/* Podster's operators restore a room its owner deleted (decision 276, restoreWorkspace). The answer's notice is the architect's
+   ruling 90 wording for a room that had an app, and null for one that never had one. Operators see room IDs only. */
+const SVC_DELETED_ROOMS = [{ id: 'ws_Ot7Hq2Lx', at: 'Dec 6', left: '4 days', app: true }, { id: 'ws_b3Nf8Wq1', at: 'Dec 8', left: '6 days', app: false }];
+function svcRestorePage() {
+  const R = S.svc.restore; const list = S.trouble.svcRestore ? SVC_DELETED_ROOMS : [];
+  const act = (r) => R.done[r.id] ? '<span class="faint" style="font-size:12.5px">Restored \u00b7 archived and private</span>'
+    : R.ask === r.id ? '<span class="faint" style="font-size:12.5px;max-width:300px">Restore ' + r.id + '? It comes back archived and private, with its owner\'s place. Its other members, agents, custom hostnames and app don\'t come back.</span><button class="btn primary" data-act="svc-restore-go" data-id="' + r.id + '">Restore</button><button class="btn ghost" data-act="svc-restore-ask" data-id="">Cancel</button>'
+      : '<button class="btn ghost" data-act="svc-restore-ask" data-id="' + r.id + '">Restore\u2026</button>';
+  const last = R.last ? SVC_DELETED_ROOMS.find((r) => r.id === R.last) : null;
+  return '<div class="bare"><div class="bar"><div class="brand"><i></i>Podster</div><span class="faint" style="margin-left:12px">Operators</span><span style="margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="demo-note" style="cursor:default">Demo \u00b7 seen as a Podster operator</span><a class="btn ghost" href="#rooms">Back to Your workrooms</a></span></div>' +
+    '<div style="max-width:1100px;width:100%;margin:0 auto;padding:28px 16px;display:flex;flex-direction:column;gap:22px;box-sizing:border-box">' +
+    '<div class="head"><div><h1>Deleted workrooms</h1><p>Workrooms their owners deleted, restorable for 7 days. You see IDs, never names or what the workroom held.</p></div></div>' +
+    (last ? '<div class="confirm" role="status"><b>Restored. ' + last.id + ' is back, archived and private.</b>' + (last.app ? '<span>' + SVC_RESTORED_NOTICE + '</span>' : '') + '<span class="faint" style="font-size:13px">A restore never cancels a deletion that\'s owed.</span></div>' : '') +
+    (list.length ? '<div class="panel" style="overflow-x:auto"><table class="tbl" style="min-width:640px"><thead><tr><th scope="col">Workroom</th><th scope="col">Deleted</th><th scope="col">Time left</th><th scope="col"><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">Actions</span></th></tr></thead><tbody>' +
+      list.map((r) => '<tr><td class="mono">' + r.id + '</td><td>By its owner, ' + r.at + '</td><td>' + (R.done[r.id] ? '\u2014' : r.left) + '</td><td><span style="display:flex;gap:6px;justify-content:flex-end;align-items:center;flex-wrap:wrap">' + act(r) + '</span></td></tr>').join('') + '</tbody></table></div>'
+      : '<div class="panel" style="padding:14px 18px"><span class="muted">No deleted workrooms to restore.</span></div>') +
+    '</div>' + footer() + '</div>' + overlays();
+}
+function svcRestoreAct(a, el) {
+  const R = S.svc.restore; const id = el.dataset.id;
+  if (a === 'svc-restore-ask') R.ask = id || null;
+  if (a === 'svc-restore-go' && R.ask === id && !R.done[id]) { R.done[id] = true; R.ask = null; R.last = id; }
 }
 function svcSubmit(k) {
   const A = S.svc; if (!svcAdmin()) return;
   if (k === 'svc-add') {
     const v = A.addV.trim(); const e2 = svcNameErr(v) || (A.list.length + 1 >= SVC_MAX ? 'An app has at most ' + SVC_MAX + ' databases, its store included. Delete one to add another. Nothing changed.' : '');
     A.addErr = e2; if (e2) return;
-    A.list.push({ b: v, on: true, live: 'none', prev: 'none', by: 'elena', at: 'just now' }); A.add = false; A.addV = ''; toast('Added. No database is made until a release or preview needs one. A release waiting for approval has to be asked for again.');
+    A.list.push({ b: v, on: true, live: 'none', prev: 'none', by: 'elena', at: 'just now', use: [null, null] }); A.add = false; A.addV = ''; toast('Added. No database is made until a release or preview needs one. A release waiting for approval has to be asked for again.');
   }
   if (k === 'svc-ren') {
     const q = A.ask; if (!q) return; const v = q.v.trim();
@@ -4318,7 +4394,11 @@ function svcSubmit(k) {
 register({
   state: {
     // The app's databases (issue 892): binding names and states only. rel: what each release was bound to. SESSIONS was added by Dana Kim, a human admin.
-    svc: { list: [{ b: 'ORDERS', on: true, live: 'made', prev: 'made', by: 'elena', at: 'Dec 2' }, { b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30' }], rel: { 1: [], 2: ['SESSIONS'], 3: ['SESSIONS'] }, ask: null, add: false, addV: '', addErr: '', gone: [], as: 'self' }
+    // use and store: sizes in bytes, [live, previews], as the hourly read last said them (people only). restore: the operators' page.
+    svc: { list: [{ b: 'ORDERS', on: true, live: 'made', prev: 'made', by: 'elena', at: 'Dec 2', use: [212400000, 3900000] }, { b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30', use: [61200000, null] }], store: [38600000, 1600000], readAt: '20 min ago', rel: { 1: [], 2: ['SESSIONS'], 3: ['SESSIONS'] }, ask: null, add: false, addV: '', addErr: '', gone: [], as: 'self', restore: { ask: null, done: {}, last: null } }
+  },
+  views: {
+    'svc-restore': [svcRestorePage, '', true]
   },
   acts: {
     'svc-*': (a, el) => { svcAct(a, el); }

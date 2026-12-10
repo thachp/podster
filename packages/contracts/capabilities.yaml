@@ -465,11 +465,22 @@ person_only:
   # Entries above keep their order. A new one goes below the marker, in name order (sorted-tails.mjs, ruling 82).
   # features (sorted)
   - checkDemoHostname
+  # Idea rewards (issue 919 phase 2, IDEAS.md section 7; idea-rewards.mjs): closeIdeaRound, confirmIdeaRewardTransfer,
+  # getIdeaRewardOffer, getIdeaRewards, listOperatorIdeaRewards, openIdeaRound, refundIdeaRewardAsOperator and
+  # refundIdeaRoundAsOperator. Only people fund, read, promise, confirm or refund a reward; no capability reaches one.
+  - closeIdeaRound
+  - confirmIdeaRewardTransfer
   - getDemoHostname
+  - getIdeaRewardOffer
+  - getIdeaRewards
   # Issue 1046 (RUNNER-POLICY.md, ruling 89): setting the room's Runner rules is a room setting, and the status reads
   # are the owner's, human admins' and an agent's controller's.
   - getRunnerRulesStatus
+  - listOperatorIdeaRewards
   - listRunnerRulesStatus
+  - openIdeaRound
+  - refundIdeaRewardAsOperator
+  - refundIdeaRoundAsOperator
   - removeDemoHostname
   - requestDemoHostname
   - setRunnerRules

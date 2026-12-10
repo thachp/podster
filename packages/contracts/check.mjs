@@ -15,6 +15,7 @@ import { testingProblems } from "./testing.mjs";
 import { deliverableProblems } from "./deliverables.mjs";
 import { referenceProblems } from "./references.mjs";
 import { runnerRulesProblems } from "./runner-rules.mjs";
+import { ideaRewardProblems } from "./idea-rewards.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
 import { contractTailProblems } from "./sorted-tails.mjs";
@@ -212,7 +213,8 @@ for (const id of ["archiveTask", "restoreTask"]) if (!personOnly.includes(id)) p
 // agent tool reaches an idea, its count or its triage.
 {
   const ideaOps = [...operations].filter(([, found]) => /^\/v1\/workspaces\/\{ws\}\/ideas(?:\/|$)/.test(found.path));
-  if (ideaOps.length !== 18) problems.push(`ideas: expected 18 operations, found ${ideaOps.length}`);
+  // 18 of phase 1, and 4 of idea rewards (issue 919 phase 2, idea-rewards.mjs): the owner's page, the send form's line, open and close.
+  if (ideaOps.length !== 22) problems.push(`ideas: expected 22 operations, found ${ideaOps.length}`);
   for (const [id] of ideaOps) if (!personOnly.includes(id)) problems.push(`${id}: an Ideas operation must be person_only`);
   for (const cap of Object.values(capabilities)) if (operations.get(cap.operation)?.path.includes("/ideas")) problems.push(`${cap.operation}: an Ideas operation can't be a capability`);
   // Issue 952: an agent's one Ideas act is to send, write-only, on its own route outside `/ideas`, as `submit_idea`. It takes
@@ -592,6 +594,9 @@ problems.push(...referenceProblems(api, parse(readFileSync(new URL("capabilities
 // Runner rules (issue 1046, RUNNER-POLICY.md; ruling 89): rules that only narrow, a Runner's confirmation and the status reads;
 // runner-rules.mjs has the rules and runner-rules.test.mjs shows each finds what it must.
 problems.push(...runnerRulesProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
+// Idea rewards (issue 919 phase 2, IDEAS.md section 7): every route a person's, none built yet, behind IDEA_REWARDS and PAID_TASKS,
+// and no capability reaches a reward; idea-rewards.mjs has the rules and idea-rewards.test.mjs shows each finds what it must.
+problems.push(...ideaRewardProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8")), apiText));
 
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));

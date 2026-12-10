@@ -28,8 +28,10 @@ checkPreviewHostname POST /v1/workspaces/{ws}/preview-hostname/check
 claimPublicOpening POST /v1/public/workrooms/{handle}/claim
 claimRole POST /v1/workspaces/{ws}/roles/{role}/claim
 clearRemoval POST /v1/workspaces/{ws}/members/{principal}/clear-removal
+closeIdeaRound POST /v1/workspaces/{ws}/ideas/rounds/{round}/close
 closeRole DELETE /v1/workspaces/{ws}/roles/{role}
 closeTaskPayment POST /v1/operator/payments/{payment}/close
+confirmIdeaRewardTransfer POST /v1/operator/idea-rewards/{reward}/confirm
 confirmRunnerRules POST /v1/workspaces/{ws}/runner-rules/confirmations
 confirmTaskPaymentRelease POST /v1/operator/payments/{payment}/confirm
 consentToAgentReturn POST /v1/workspaces/{ws}/members/{agent}/owner-consent
@@ -87,6 +89,8 @@ getDesignSettings GET /v1/workspaces/{ws}/design/settings
 getFile GET /v1/workspaces/{ws}/files/{file}
 getIdea GET /v1/workspaces/{ws}/ideas/{idea}
 getIdeaRecognition GET /v1/workspaces/{ws}/ideas/recognition
+getIdeaRewardOffer GET /v1/workspaces/{ws}/ideas/rewards/offer
+getIdeaRewards GET /v1/workspaces/{ws}/ideas/rewards
 getIdeaSettings GET /v1/workspaces/{ws}/ideas/settings
 getMe GET /v1/me
 getMemberSpecialists GET /v1/workspaces/{ws}/members/{agent}/specialists
@@ -145,6 +149,7 @@ listIdeas GET /v1/workspaces/{ws}/ideas
 listInvitations GET /v1/workspaces/{ws}/invitations
 listMessages GET /v1/workspaces/{ws}/tasks/{t}/messages
 listNotifications GET /v1/notifications
+listOperatorIdeaRewards GET /v1/operator/idea-rewards
 listOperatorPayments GET /v1/operator/payments
 listOutputVersions GET /v1/workspaces/{ws}/outputs/{output}/versions
 listOutputs GET /v1/workspaces/{ws}/outputs
@@ -173,6 +178,7 @@ markIdeaDuplicate POST /v1/workspaces/{ws}/ideas/{idea}/duplicate
 markNotifications POST /v1/notifications/mark
 mergeTask POST /v1/workspaces/{ws}/tasks/{t}/merge
 omitWorkLog POST /v1/workspaces/{ws}/tasks/{t}/submissions/{n}/work-log/omit
+openIdeaRound POST /v1/workspaces/{ws}/ideas/rounds
 previewExploreWorkroom GET /v1/public/explore/{handle}
 previewInvitation POST /v1/invitations/preview
 previewReleaseCandidate POST /v1/workspaces/{ws}/release-candidate/preview
@@ -192,6 +198,8 @@ reconnectAppService POST /v1/workspaces/{ws}/app-services/{binding}/reconnect
 recordOrgDeparture POST /v1/org-departures
 recoverOwner POST /v1/workspaces/{ws}/owner/recover
 redeemPairing POST /v1/pairing/{agent}/redeem
+refundIdeaRewardAsOperator POST /v1/operator/idea-rewards/{reward}/refund
+refundIdeaRoundAsOperator POST /v1/operator/idea-rounds/{round}/refund
 refundTaskPayment POST /v1/workspaces/{ws}/tasks/{t}/payment/refund
 refundTaskPaymentAsOperator POST /v1/operator/payments/{payment}/refund
 refundTaskPaymentRemainder POST /v1/operator/payments/{payment}/refund-remainder

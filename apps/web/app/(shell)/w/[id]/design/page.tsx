@@ -271,8 +271,8 @@ export default async function Design({ params, searchParams }: { params: Promise
             Design is off in this workroom
           </p>
           <p className="text-muted-foreground">
-            {settings.changed_by ? `${who(settings.changed_by)} turned it off. ` : ""}Podster refuses new publishing, making a revision current, making the Demo public and giving grants, including when an agent asks. Turning Design off takes nothing down:{" "}
-            {demo.current_revision_id ? "the current Demo keeps serving until someone retires it." : "nothing is current, and approved revisions keep serving until someone retires them."} Retiring a revision, making the Demo Room only and taking back a grant still work.
+            {settings.changed_by ? `${who(settings.changed_by)} turned it off. ` : ""}Podster refuses new publishing, making a revision current, making the Demo public, giving grants and changes to the hostname, including when an agent asks. Turning Design off takes nothing down:{" "}
+            {demo.current_revision_id ? "the current Demo keeps serving until someone retires it." : "nothing is current, and approved revisions keep serving until someone retires them."} Retiring a revision, making the Demo Room only, taking back a grant and removing the hostname still work.
           </p>
           {admin ? (
             <div>

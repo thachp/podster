@@ -17,6 +17,7 @@ type R<T> = std::result::Result<T, ApiError>;
 mod a2a_endpoint;
 mod archive;
 pub mod host_tokens;
+pub(crate) mod idea_ledger;
 mod notices;
 mod org_delete;
 pub(crate) mod paid_work;
@@ -2216,6 +2217,17 @@ impl Principal {
                 payment_ledger::FIND => payment_ledger::find(&store, &body),
                 payment_ledger::PAYEE => payment_ledger::payee(&store, &body),
                 _ => payment_ledger::close(&store, &body, now),
+            });
+        }
+        // The pilot's idea-reward limit (issue 919, slice R4), in the same object as paid tasks' limits, in a table of its own.
+        if idea_ledger::handles(&path) {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            let (store, now, switches) = (sql.clone(), now_ms(), idea_ledger::switches(&self.env));
+            return self.in_transaction(move || match path.as_str() {
+                idea_ledger::RESERVE => idea_ledger::reserve(&store, &body, switches, now),
+                idea_ledger::SETTLE => idea_ledger::settle(&store, &body, switches, now),
+                _ => idea_ledger::rooms(&store, now),
             });
         }
         // The deployment's managed service databases (issue 892, decision 279), in the one object named for them.

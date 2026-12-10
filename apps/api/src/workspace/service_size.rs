@@ -397,17 +397,51 @@ pub(super) fn storage_view(
           WHERE r.service_id = ? AND r.environment = ? AND r.state = 'made' AND z.bytes IS NOT NULL",
         vec![service_id.into(), environment_name(environment).into()],
     )?;
-    Ok(match found.first() {
-        None => Value::Null,
-        Some(row) => {
-            let bytes = row["bytes"].as_i64().unwrap_or(0).max(0) as u64;
-            json!({
-                "bytes": bytes,
-                "read_at": row["read_at"],
-                "full": podster_core::app_storage::at_cap(bytes),
-            })
-        }
+    Ok(found.first().map_or(Value::Null, storage_json))
+}
+
+/// One size row as a person's read shows it.
+fn storage_json(row: &Value) -> Value {
+    let bytes = row["bytes"].as_i64().unwrap_or(0).max(0) as u64;
+    json!({
+        "bytes": bytes,
+        "read_at": row["read_at"],
+        "full": podster_core::app_storage::at_cap(bytes),
     })
+}
+
+/// The size of a label's own `STORE`, made and not owed its deletion, as D1 last said it; `null` for no label, no
+/// store, or one never read.
+fn store_storage(sql: &SqlStorage, label: Option<String>) -> R<Value> {
+    let Some(label) = label else {
+        return Ok(Value::Null);
+    };
+    let found = rows(
+        sql,
+        "SELECT z.bytes, z.read_at FROM app_store s JOIN app_service_size z ON z.resource_id = s.store_id
+          WHERE s.label = ? AND s.delete_owed_at IS NULL AND z.bytes IS NOT NULL",
+        vec![label.into()],
+    )?;
+    Ok(found.first().map_or(Value::Null, storage_json))
+}
+
+/// What a person's read shows of the app's `STORE` (PR 1088's demo; decision 279 counts it as one of the app's databases
+/// and holds it to the same cap): the current production label's store and the current preview slot's, each as
+/// [`storage_view`] shows a service database's, `null` until a read answered. The same labels [`wanted`] judges. People
+/// only, as every size: an agent's read never has it. Never the store's name or ID.
+pub(super) fn store_view(sql: &SqlStorage) -> R<Value> {
+    if !migrated(sql)? {
+        return Ok(json!({ "production": null, "preview": null }));
+    }
+    let current = |query: &str| -> R<Option<String>> {
+        Ok(rows(sql, query, vec![])?
+            .first()
+            .and_then(|row| text(&row["label"])))
+    };
+    Ok(json!({
+        "production": store_storage(sql, current("SELECT label FROM app_label WHERE current = 1")?)?,
+        "preview": store_storage(sql, current("SELECT label FROM preview_slot WHERE current = 1")?)?,
+    }))
 }
 
 /// The tables the room's erasure empties: the sizes. `app_storage_flag` names a key outside the room and is kept until

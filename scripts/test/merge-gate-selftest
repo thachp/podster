@@ -58,7 +58,12 @@ for arg in "$@"; do
   previous=$arg
 done
 json() { jq -r "$expression" "$fix/$1.json"; }
-answer() { # the whole fixture
+answer() { # the whole fixture; with $fix/KEY.flaky holding N, the first N asks fail first
+  local left
+  if [ -f "$fix/$1.flaky" ]; then
+    left=$(cat "$fix/$1.flaky")
+    if [ "$left" -gt 0 ]; then echo $((left - 1)) > "$fix/$1.flaky"; echo "gh: HTTP 502: Server Error" >&2; exit 1; fi
+  fi
   if [ -f "$fix/$1.json" ]; then json "$1"; return; fi
   [ -f "$fix/$1" ] || { echo "stand-in gh: no fixture $1" >&2; exit 97; }
   [ "$(cat "$fix/$1")" = gh-fails ] && { echo "gh: HTTP 500" >&2; exit 1; }
@@ -898,6 +903,38 @@ refused "alerts that can't be read" 'could not read code scanning alerts for ref
 echo '{"message":"no analysis found"}' > "$fix/alerts-head"
 refused "an alert answer that isn't a count" 'could not read code scanning alerts for refs/pull/77/head'
 
+# A read GitHub fails for a moment is asked again after 30 s, three tries in all; only then is it refused. On
+# 2026-12-08 to 12-10 each of these refused a merge queue item and passed when asked again.
+asks_for() { # asks_for KEY: the text of the gh call that reads that fixture
+  if [ "$1" = alerts-merge ]; then echo 'alerts?ref=refs/pull/77/merge&'; elif [ "$1" = alerts-head ]; then echo 'alerts?ref=refs/pull/77/head&'; else echo 'json headRefOid,statusCheckRollup'; fi
+}
+asks() { grep -c -F -- "$(asks_for "$1")" "$fix/calls" || true; } # asks KEY: how many times that read was asked
+for key in alerts-merge alerts-head checks; do
+  echo 2 > "$fix/$key.flaky"
+  check "$key failing twice, then read, passes: exit 0" run 0 "$gate" 77 "$sha"
+  check "  after two 30 s waits" test "$(grep -c '^sleep 30$' "$fix/calls")" -eq 2
+  check "  and says it asked again" said "could not read .*asking again in 30 s \(2 of 2\)"
+  healthy
+  echo 3 > "$fix/$key.flaky"
+  check "$key failing three times is refused: exit 1" run 1 "$gate" 77 "$sha"
+  check "  after three asks" test "$(asks "$key")" -eq 3
+  healthy
+done
+echo gh-fails > "$fix/alerts-merge"
+check "alerts that can't be read are refused only after three tries" run 1 "$gate" 77 "$sha" --merge
+check "  three" test "$(asks alerts-merge)" -eq 3
+check "  and nothing is merged" never_called "$changes"
+healthy
+echo 1 > "$fix/alerts-head"
+check "an open alert GitHub did report is refused at once, never asked again" run 1 "$gate" 77 "$sha"
+check "  one ask" test "$(asks alerts-head)" -eq 1
+check "  and no 30 s wait" never_called '^sleep 30$'
+healthy
+set_check web COMPLETED FAILURE
+check "a failed check GitHub did report is refused, never asked again" run 1 "$gate" 77 "$sha"
+check "  one ask" test "$(asks checks)" -eq 1
+healthy
+
 # --- ci.yml on main ---
 sed 's/^  gateway:$/  edge:/' "$workflow" > "$fix/workflow"
 refused "a job renamed in ci.yml on main" "ci.yml on main has the jobs 'rust small api-1 api-2 api-3 api web browser screens uploads edge runner e2e rehearsal selftests'"
@@ -924,6 +961,21 @@ for state in BEHIND DIRTY UNSTABLE BLOCKED HAS_HOOKS DRAFT; do
   echo "$state" > "$fix/merge-state"
   refused "a merge state of $state" "merge state is $state"
 done
+
+printf 'gh-fails\ngh-fails\nCLEAN\n' > "$fix/merge-state"
+check "a merge state that fails twice, then reads CLEAN, passes: exit 0" run 0 "$gate" 77 "$sha"
+check "  after two 30 s waits" test "$(grep -c '^sleep 30$' "$fix/calls")" -eq 2
+healthy
+echo gh-fails > "$fix/merge-state"
+refused "a merge state that can't be read three times" 'merge state is UNREADABLE'
+echo gh-fails > "$fix/merge-state"
+check "  is asked three times, then refused" run 1 "$gate" 77 "$sha"
+check "  three times and no more" test "$(grep -c 'json mergeStateStatus' "$fix/calls")" -eq 3
+healthy
+printf 'gh-fails\nDIRTY\n' > "$fix/merge-state"
+check "a merge state read as DIRTY after a failed read is refused" run 1 "$gate" 77 "$sha"
+check "  as DIRTY" said "REFUSE +merge state is DIRTY"
+healthy
 
 echo UNKNOWN > "$fix/merge-state"
 refused "a merge state that stays UNKNOWN" 'merge state is UNKNOWN'

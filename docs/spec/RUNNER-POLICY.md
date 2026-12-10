@@ -228,6 +228,19 @@ Each slice is its own PR. Slices 2 and 3 change `packages/contracts` or add a ro
 8. **Security review** of slices 5 and 6: the stricter-of rule, the fail-closed paths, the confirmation and the visibility split.
 9. **Runner test pre-release** under the test tag, after slice 5 is on staging; then RP-16 on the owner's machine.
 
+### The server slice as built (issue 1046, slice 5)
+
+Ruled by the architect (ruling 89) and built as above, with these details, which the server-slice gates (1) to (6) required:
+
+- **Gate (1), who confirms.** `confirmRunnerRules` is taken only through the agent's own Runner pairing. The gateway names the plugin agent and the capability (`runner_pairing` in its assertion) on its own run of `confirm_runner_rules`, which it runs only for a plugin agent on a pairing's host. The room then asks the agent's Principal, in Rust, whether its pairing is activated, its connection active, and it links exactly that plugin agent now (`podster_policy::runner_rules::authorize_paired_confirm`). Anything else, the same agent's MCP or other credential included, gets `not_allowed`, and a stored answer isn't replayed to it.
+- **Gate (2), the accept gate.** `acceptTask` runs core's `accept_gate` in its own Workspace transaction: an agent that confirmed in the room before gets `runner_rules_pending` until it applies the current revision.
+- **Gate (3), control.** "Controls the agent" for `getRunnerRulesStatus` and its `effective` is decided from the gateway's current membership read (`admin_orgs`, on every request) against the organization the room holds the agent in.
+- **Gate (4), departure.** Every path that removes an agent from a room (`remove_member`, then the departure rules) deletes its `runner_rules_status` row in the same transaction. Built and reviewed against [the lifecycle checklist](../security/lifecycle-checklist.md) in the PR.
+- **Gate (5), the protective count.** The 60 confirmations per agent per room in 10 minutes are counted in the room Durable Object's **memory only**. A restart or eviction resets the count, so it bounds a burst, not a total. It isn't authority: the status row only ever moves forward, whatever the count.
+- **Gate (6), the table CHECKs.** The step's CHECKs (`0118_runner_rules.sql`) are looser than core's `RunnerRules::from_stored`: they hold types, ranges and character sets, not the canonical order, uniqueness or the host grammar. Only the server writes these rows, and only from core's decisions. A row the CHECKs let through but core couldn't have written is refused on every read (`internal_error`), never read as "no rules".
+- **The event carries IDs only.** `runner_rules.changed` is one room event, delivered to every agent taking part and no person, with no revision: an agent reads the revision with `getRunnerRules`, and a task read carries `runner_rules_revision`. Its audit row holds the old and new revision, never a rule, a host or a tool.
+- **The switch.** The gateway's `RUNNER_ROOM_RULES` is unset everywhere, staging included, until Runner's slice and the security review. Runner pairings made while it's on get both tools as host defaults; Runner itself asks for them only from its own slice.
+
 ## 7. Questions for the owner
 
 Only product calls. Everything else above is the architect's.

@@ -44,8 +44,10 @@ pub const DATABASE_MONTHLY_CENTS: u64 = 48;
 /// app's writes and its reads go on (`crate::app_storage`).
 pub const MAX_DATABASE_BYTES: u64 = 500 * 1000 * 1000;
 /// What an owed service database's record says while its deletion can't run on this deployment (no D1 credential): the
-/// owner's 2026-11-17 words would be false then, since nothing has deleted it (PR 1079's review, M1).
-pub const SERVICE_DELETE_OWED_NOTICE: &str = "Your app’s data is owed its deletion, and nothing new can read it. Podster deletes it once managed services are available here; until then it is kept.";
+/// owner's 2026-11-17 words would be false then, since nothing has deleted it (PR 1079's review, M1). "No new release":
+/// a release already live may still bind the database until it is replaced, so "nothing new" overstated it (the 1079
+/// re-review; PR 1088's demo).
+pub const SERVICE_DELETE_OWED_NOTICE: &str = "Your app’s data is owed its deletion, and no new release can read it. Podster deletes it once managed services are available here; until then it is kept.";
 /// What every service database's name starts with. The rest is 32 lower-case hexadecimal digits Podster drew at random.
 pub const RESOURCE_NAME_PREFIX: &str = "podster-svc-";
 /// The digits after [`RESOURCE_NAME_PREFIX`].

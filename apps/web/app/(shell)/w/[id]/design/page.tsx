@@ -11,7 +11,7 @@ import { settingsHref } from "../settings/settings-model";
 import type { RoomVisibility } from "../settings/visibility-model";
 import { membersOf, nameOf, roomPeopleNamesOf } from "../team/model";
 import { DemoAccess, DemoGrants, DemoShowPicker, PublishFromMain, RevisionActions, SeedDesignNav } from "./design-controls";
-import { DEMO_NOT_APP, demoShowOf, demoUrl, designHref, failureText, isDraft, mayBeCurrent, PUBLISHES_A_DAY, REVISIONS_KEPT, revisionChips, revisionWhen, serves, shortBuild, shortCommit, shortRevision, shownIn, type Demo, type DemoRevision, type DesignSettings } from "./model";
+import { day, DEMO_NOT_APP, demoShowOf, demoUrl, designHref, failureText, isDraft, limitsText, mayBeCurrent, OFF_WHY, ONLY_MANAGERS, revisionChips, revisionFrom, revisionWhen, serves, shortBuild, shortCommit, shortRevision, shownIn, type Demo, type DemoRevision, type DesignSettings } from "./model";
 
 type Search = Record<string, string | string[] | undefined>;
 
@@ -143,6 +143,20 @@ export default async function Design({ params, searchParams }: { params: Promise
   const roomPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const mayPublic = isOwner || (admin && roomPublic !== false);
   const names = roomPeopleNamesOf(room);
+  const kindOf = (principal: string) => members.find((member) => member.principal_id === principal)?.kind ?? (principal.startsWith("per_") ? "person" : undefined);
+  const who = (principal: string) => (principal === me ? "You" : nameOf(principal, kindOf(principal), names));
+  const taskHref = (task: string) => `/w/${encodeURIComponent(id)}/tasks?task=${encodeURIComponent(task)}`;
+  // A revision's From, linked to its task where the read named one: "#key title · version N", as plain text.
+  const from = (revision: DemoRevision) =>
+    revision.source === "draft" && revision.task_id && revision.task_title ? (
+      <Link href={taskHref(revision.task_id)} scroll={false} prefetch={false} className="underline">
+        {revisionFrom(revision, plainName)}
+      </Link>
+    ) : (
+      revisionFrom(revision, plainName)
+    );
+  // Members see what the owner and admins can do, greyed, with who can (the demo's tooltips). Off greys what off refuses.
+  const manageWhy = !admin ? ONLY_MANAGERS : null;
   const current = demo.revisions.find((revision) => revision.id === demo.current_revision_id) ?? null;
   const shown = demo.revisions.filter(shownIn(show));
   const writable = !archived;
@@ -157,7 +171,16 @@ export default async function Design({ params, searchParams }: { params: Promise
         {demo.host ? (
           <>
             <dt className="text-muted-foreground">Address</dt>
-            <dd className="font-mono break-all">{demo.host}</dd>
+            <dd className="font-mono break-all">
+              {demo.host}
+              {/* The custom Demo hostname (slice G6) once it's active: it serves what the main address serves. Shown as text. */}
+              {demo.custom_hostname?.setup_status === "active" && demoUrl(demo.custom_hostname.hostname) ? (
+                <>
+                  <br />
+                  {demo.custom_hostname.hostname}
+                </>
+              ) : null}
+            </dd>
           </>
         ) : null}
         <dt className="text-muted-foreground">Revision</dt>
@@ -178,6 +201,12 @@ export default async function Design({ params, searchParams }: { params: Promise
             ) : null}
           </>
         ) : null}
+        {current && !guest ? (
+          <>
+            <dt className="text-muted-foreground">From</dt>
+            <dd>{from(current)}</dd>
+          </>
+        ) : null}
         <dt className="text-muted-foreground">Access</dt>
         <dd>{demo.access === "public" ? "Anyone with the link" : "Room only"}</dd>
       </dl>
@@ -193,19 +222,7 @@ export default async function Design({ params, searchParams }: { params: Promise
           {shortRevision(revision.id)}
         </span>
         <span className="text-[13.5px]">
-          {revision.source === "default_branch" ? (
-            "From main"
-          ) : revision.task_id ? (
-            <>
-              Draft from{" "}
-              <Link href={`/w/${encodeURIComponent(id)}/tasks?task=${encodeURIComponent(revision.task_id)}`} scroll={false} prefetch={false} className="underline">
-                its design task
-              </Link>
-              {revision.submission_no ? `, submission ${revision.submission_no}` : ""}
-            </>
-          ) : (
-            "From a design task"
-          )}
+          {from(revision)}
         </span>
         <span className="text-[12.5px] text-faint">
           <span className="font-mono">{shortCommit(revision.commit_sha)}</span>
@@ -234,7 +251,7 @@ export default async function Design({ params, searchParams }: { params: Promise
           </Status>
         ))}
         {serves(revision) ? <OpenDemo host={revision.host} /> : null}
-        {serves(revision) && admin && writable ? <RevisionActions roomId={id} revision={{ id: revision.id, commit: revision.commit_sha, build: revision.build_id }} current={demo.current_revision_id === revision.id} mayCurrent={mayBeCurrent(revision) && !off} hadCurrent={demo.current_revision_id !== null} mainHost={demo.host} /> : null}
+        {serves(revision) && writable ? <RevisionActions roomId={id} revision={{ id: revision.id, commit: revision.commit_sha, build: revision.build_id }} current={demo.current_revision_id === revision.id} mayCurrent={mayBeCurrent(revision)} why={manageWhy} currentWhy={off ? OFF_WHY : null} hadCurrent={demo.current_revision_id !== null} mainHost={demo.host} /> : null}
       </span>
     </li>
   );
@@ -242,7 +259,7 @@ export default async function Design({ params, searchParams }: { params: Promise
   return (
     <section className="flex flex-col gap-6">
       <SeedDesignNav roomId={id} on={settings.enabled} />
-      <PageHeader title="Design" description={head} actions={admin && !off && writable ? <PublishFromMain roomId={id} /> : null} />
+      <PageHeader title="Design" description={head} actions={writable && !guest ? <PublishFromMain roomId={id} why={manageWhy ?? (off ? OFF_WHY : null)} /> : null} />
       <NotApp />
       {off ? (
         <Panel className="flex flex-col gap-2.5 px-5 py-[18px]">
@@ -250,7 +267,7 @@ export default async function Design({ params, searchParams }: { params: Promise
             Design is off in this workroom
           </p>
           <p className="text-muted-foreground">
-            Podster refuses new publishing, making a revision current, making the Demo public and new grants, including when an agent asks. Turning Design off takes nothing down:{" "}
+            {settings.changed_by ? `${who(settings.changed_by)} turned it off. ` : ""}Podster refuses new publishing, making a revision current, making the Demo public and giving grants, including when an agent asks. Turning Design off takes nothing down:{" "}
             {demo.current_revision_id ? "the current Demo keeps serving until someone retires it." : "nothing is current, and approved revisions keep serving until someone retires them."} Retiring a revision, making the Demo Room only and taking back a grant still work.
           </p>
           {admin ? (
@@ -275,10 +292,11 @@ export default async function Design({ params, searchParams }: { params: Promise
           version={demo.version}
           mayRoom={admin && writable}
           mayPublic={mayPublic && admin && !off && writable}
-          publicWhy={off ? "Design is off. Turn it on in Settings to change this." : !admin ? "Only the owner or a human admin can do this" : "In a private workroom only the owner can make the Demo public"}
+          publicWhy={off ? OFF_WHY : !admin ? ONLY_MANAGERS : "In a private workroom only the owner can make the Demo public"}
           privateRoom={roomPublic !== true}
           mainHost={demo.host}
           currentCommit={current ? current.commit_sha : null}
+          publicSince={demo.access === "public" && demo.access_set_by && typeof demo.access_set_at === "number" ? `Public since ${day(demo.access_set_at)}, set by ${who(demo.access_set_by)}.` : null}
         />
       </Section>
       {guest ? null : (
@@ -300,21 +318,20 @@ export default async function Design({ params, searchParams }: { params: Promise
               Older revisions
             </Link>
           ) : null}
-          <p className="text-[13px] text-faint">
-            Up to {PUBLISHES_A_DAY} publishes a day and {REVISIONS_KEPT} revisions kept. Drafts expire 30 days after they&apos;re served unless approved. Only an approved revision, or one from main, can be current.
-          </p>
+          <p className="text-[13px] text-faint">{limitsText(demo)}</p>
         </Section>
       )}
-      {admin ? (
+      {guest ? null : (
         <Section label="Demo grants" note="A grant lets its holder publish drafts from a design task they've accepted, and nothing else: no release, preview, merge or repository access.">
           <DemoGrants
             roomId={id}
             people={members.filter((member) => member.principal_id !== room.owner).map((member) => ({ id: member.principal_id, label: `${nameOf(member.principal_id, member.kind, names)} · ${member.kind === "agent" ? "agent" : member.role}` }))}
-            mayGive={!off && writable}
-            mayTake={writable}
+            mayGive={admin && !off && writable}
+            mayTake={admin && writable}
+            giveWhy={manageWhy ?? OFF_WHY}
           />
         </Section>
-      ) : null}
+      )}
     </section>
   );
 }

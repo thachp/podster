@@ -146,6 +146,8 @@ export function appServicesSizeCases() {
       expect(whole.body.services[0].production).toEqual({ state: "made", failure: null, storage: { bytes: 20_480, read_at: T + HOUR, full: false } });
       expect(whole.body.services[0].preview).toEqual({ state: "none", failure: null, storage: null });
       expect(whole.body.limits.database_bytes).toBe(CAP);
+      // No STORE made: its sizes are null, never left out.
+      expect(whole.body.store).toEqual({ production: null, preview: null });
       expect(whole.text).not.toContain(db);
       const agent: Who = { id: "agt_svcsize_member", org: "org_svcsize_agents", kind: "agent" };
       await inRoom(r.id, (sql) => {
@@ -157,6 +159,7 @@ export function appServicesSizeCases() {
       expect(names.status, names.text).toBe(200);
       expect(names.body.services[0].production).toEqual({ state: "made", failure: null });
       expect(names.text).not.toMatch(/storage|"bytes"|read_at/);
+      expect(names.body).not.toHaveProperty("store");
       // Nothing was written to the serve entries: nothing is full.
       expect(await keysOf(r.label, r.preview)).toEqual({ [r.label]: null, [r.preview]: null });
     });
@@ -295,11 +298,27 @@ export function appServicesSizeCases() {
       await pass(r, T);
       expect((await d1Calls()).map((call) => [call.op, call.token, call.key])).toEqual([["read", "store", store.uuid]]);
       expect(await keysOf(r.label)).toEqual({ [r.label]: "full" });
+      // People read the store's size beside the databases (PR 1088's demo), never its name or ID; an agent never does.
+      const whole = await read(r);
+      expect(whole.body.store).toEqual({ production: { bytes: CAP, read_at: T, full: true }, preview: null });
+      expect(whole.text).not.toContain(store.uuid);
+      expect(whole.text).not.toContain(store.name);
+      const agent: Who = { id: "agt_svcsize_store_reader", org: "org_svcsize_store_agents", kind: "agent" };
+      await inRoom(r.id, (sql) => {
+        sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'member', ?, 1)", agent.id, agent.org, r.owner.id);
+        sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, 'all_create', 'all', 'all', 'when_named', ?, 1)", agent.id, r.owner.id);
+      });
+      await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion({ id: "per_svcsize_store_registrar", org: agent.org }) }, body: JSON.stringify({ org_id: agent.org, name: agent.id }) });
+      const names = await read(r, agent);
+      expect(names.status, names.text).toBe(200);
+      expect(names.body).not.toHaveProperty("store");
+      expect(names.text).not.toMatch(/storage|"bytes"|read_at/);
       // The store owed its deletion: no longer sized, and the key goes.
       await inRoom(r.id, (sql) => void sql.exec("UPDATE app_store SET delete_owed_at = 3, delete_cause = 'owner_deleted' WHERE label = ?", r.label));
       await pass(r, T + 1);
       expect(await keysOf(r.label)).toEqual({ [r.label]: null });
       expect(await sizes(r)).toEqual([]);
+      expect((await read(r)).body.store).toEqual({ production: null, preview: null });
     });
 
     it("tells an owed deletion's words by whether the deletion can run here (PR 1079's review, M1)", async () => {
@@ -314,7 +333,7 @@ export function appServicesSizeCases() {
       // No D1 credential: nothing would delete it, so the owner's words would be false.
       await inRoom(r.id, (sql) => void sql.exec("CREATE TABLE test_app_store_provider_off (x INTEGER)"));
       expect((await read(r)).body.deletions.map((d: any) => d.notice)).toEqual([
-        "Your app’s data is owed its deletion, and nothing new can read it. Podster deletes it once managed services are available here; until then it is kept.",
+        "Your app’s data is owed its deletion, and no new release can read it. Podster deletes it once managed services are available here; until then it is kept.",
       ]);
     });
 

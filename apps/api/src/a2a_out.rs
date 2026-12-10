@@ -78,6 +78,7 @@ async fn room(
         linker: None,
         agent_link: None,
         upstream_link: None,
+        runner_pairing: None,
         workspace_id: ws.to_string(),
     };
     let stub = env

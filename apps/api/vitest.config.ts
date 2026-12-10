@@ -369,6 +369,7 @@ const OWN_PARTITION: Record<Exclude<ContentPartition, "default">, string> = {
   "custom-marker": "test/custom-marker.spec.ts",
   preview: "test/preview.spec.ts",
   "preview-hostname": "test/preview-hostname.spec.ts",
+  "demo-hostname": "test/demo-hostname.spec.ts",
   takedown: "test/takedown.spec.ts",
 };
 /** The spec file that owns a GitHub fake of its own (`GITHUB_FAKES` above). */

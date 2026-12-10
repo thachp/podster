@@ -6,7 +6,7 @@
 //! | --- | --- |
 //! | Set the rules ([`may_set_rules`]) | `WorkroomAction::ManageRoom`: the owner or a human admin, people only. An agent of any preset is `person_only` at the route; a Coordinator person is `not_allowed` |
 //! | Read the rules ([`may_read_rules`]) | Anyone taking part, person or agent, guests included. Public viewers nothing |
-//! | Confirm a revision ([`authorize_confirm`]) | An agent taking part, for itself only. A person is `not_allowed` |
+//! | Confirm a revision ([`authorize_confirm`], [`authorize_paired_confirm`]) | An agent taking part, for itself only, calling through a Runner pairing that holds `confirm_runner_rules` now. A person, and any other credential, is `not_allowed` |
 //! | Read every agent's status ([`may_list_status`]) | The owner and human admins, people only |
 //! | Read one agent's status ([`authorize_agent_status`]) | The owner and human admins, or a person who controls the agent (an admin of its organization, ruling 27), in or out of the room |
 //! | See an agent's effective summary ([`may_see_effective`]) | Only a person who controls the agent (ruling 89 (1)); never the room as such |
@@ -36,6 +36,43 @@ pub fn authorize_confirm(caller: &Caller) -> Verdict {
         Verdict::Allow
     } else {
         Verdict::Forbidden
+    }
+}
+
+/// The capability a Runner pairing confirms with (issue 1046, RUNNER-POLICY.md decision 6).
+pub const CONFIRM_CAPABILITY: &str = "confirm_runner_rules";
+
+/// What the room knows of how a confirmation reached it (the #1046 server-slice gate (1)), each read in Rust:
+/// - `claimed_plugin_agent` and `claimed_capability`: the gateway's fact on this request, set only on its own run of a
+///   Runner rules tool for a plugin agent on a Runner pairing's host, once the plugin found that agent holds the capability;
+///   `None` for every other credential (MCP, A2A, any other Agent Auth client, a person).
+/// - `pairing_activated` and `linked_plugin_agent`: the agent's own Principal's pairing state now: whether its session was
+///   confirmed by its starter, and the one plugin agent that confirmation linked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PairingFacts<'a> {
+    pub claimed_plugin_agent: Option<&'a str>,
+    pub claimed_capability: Option<&'a str>,
+    pub pairing_activated: bool,
+    pub linked_plugin_agent: Option<&'a str>,
+}
+
+/// Whether this request came through the agent's own Runner pairing, holding `confirm_runner_rules`: the gateway's fact names
+/// that capability and a plugin agent, and the agent's pairing is activated and links exactly that plugin agent now. Never
+/// from the model's words or another of the agent's credentials.
+pub fn holds_runner_pairing(facts: &PairingFacts) -> bool {
+    matches!(
+        (facts.claimed_plugin_agent, facts.claimed_capability, facts.linked_plugin_agent),
+        (Some(claimed), Some(CONFIRM_CAPABILITY), Some(linked)) if !claimed.is_empty() && claimed == linked
+    ) && facts.pairing_activated
+}
+
+/// [`authorize_confirm`], and then the pairing (gate (1)): an agent taking part that didn't call through its Runner
+/// pairing holding the capability is `Forbidden` (`not_allowed`), as a person is.
+pub fn authorize_paired_confirm(caller: &Caller, facts: &PairingFacts) -> Verdict {
+    match authorize_confirm(caller) {
+        Verdict::Allow if holds_runner_pairing(facts) => Verdict::Allow,
+        Verdict::Allow => Verdict::Forbidden,
+        other => other,
     }
 }
 
@@ -131,6 +168,67 @@ mod tests {
                 (_, PrincipalKind::Person) => Verdict::Forbidden,
             };
             assert_eq!(authorize_confirm(&c), expected, "{c:?}");
+        }
+    }
+
+    // The #1046 server-slice gate (1): a confirmation counts only through the agent's own Runner pairing holding the
+    // capability, from the room's facts, never another credential.
+    #[test]
+    fn a_confirmation_needs_the_agents_own_runner_pairing_holding_the_capability() {
+        let held = PairingFacts {
+            claimed_plugin_agent: Some("pa_1"),
+            claimed_capability: Some(CONFIRM_CAPABILITY),
+            pairing_activated: true,
+            linked_plugin_agent: Some("pa_1"),
+        };
+        assert!(holds_runner_pairing(&held));
+        for not in [
+            PairingFacts::default(),
+            PairingFacts {
+                claimed_plugin_agent: None,
+                ..held
+            },
+            PairingFacts {
+                claimed_plugin_agent: Some(""),
+                linked_plugin_agent: Some(""),
+                ..held
+            },
+            PairingFacts {
+                claimed_plugin_agent: Some("pa_2"),
+                ..held
+            },
+            PairingFacts {
+                claimed_capability: None,
+                ..held
+            },
+            PairingFacts {
+                claimed_capability: Some("get_runner_rules"),
+                ..held
+            },
+            PairingFacts {
+                pairing_activated: false,
+                ..held
+            },
+            PairingFacts {
+                linked_plugin_agent: None,
+                ..held
+            },
+        ] {
+            assert!(!holds_runner_pairing(&not), "{not:?}");
+        }
+        for c in every_caller() {
+            for facts in [held, PairingFacts::default()] {
+                let expected = match (c.role, c.kind) {
+                    (Role::None, _) => Verdict::NotParticipant,
+                    (_, PrincipalKind::Agent) if holds_runner_pairing(&facts) => Verdict::Allow,
+                    _ => Verdict::Forbidden,
+                };
+                assert_eq!(
+                    authorize_paired_confirm(&c, &facts),
+                    expected,
+                    "{c:?} {facts:?}"
+                );
+            }
         }
     }
 

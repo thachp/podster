@@ -83,8 +83,10 @@ describe("starting a pairing, on the person's session", () => {
     // Only the plugin's hash of the code is kept, and the session's read never answers it.
     expect(stored.enrollmentTokenHash).not.toBe(res.body.code);
     // Managed repositories are off here, so `get_repo_access` isn't listed and isn't a default (M7 step 10).
-    // RUNNER_REFERENCES is off here too, so neither reference read is a default (issue 1029).
-    expect(JSON.parse(stored.defaultCapabilities).sort()).toEqual(RUNNER_CAPABILITIES.filter((c) => c !== "get_repo_access" && c !== "list_task_references" && c !== "read_task_reference").sort());
+    // RUNNER_REFERENCES is off here too, so neither reference read is a default (issue 1029), nor, with RUNNER_ROOM_RULES
+    // off, either Runner rules tool (issue 1046).
+    const switched = ["get_repo_access", "list_task_references", "read_task_reference", "get_runner_rules", "confirm_runner_rules"];
+    expect(JSON.parse(stored.defaultCapabilities).sort()).toEqual(RUNNER_CAPABILITIES.filter((c) => !switched.includes(c)).sort());
     // Decision 230: never a merge or a release.
     for (const withheld of ["merge_task", "deploy_release"]) {
       expect(RUNNER_CAPABILITIES as readonly string[]).not.toContain(withheld);

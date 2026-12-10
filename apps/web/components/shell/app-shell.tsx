@@ -16,6 +16,7 @@ import { CommandPalette } from "./command-palette";
 import { JumpTargetsProvider } from "./jump-targets";
 import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayRoomOf, visibleRoomPages } from "./nav";
 import { FOOTER_LINKS } from "./footer-links";
+import { useDesignNav } from "./design-nav";
 import { useIdeasNav } from "./ideas-nav";
 import { useTestingNav } from "./testing-nav";
 import { forgetRoomList, readRooms, seedRoomList, withoutDeleted, type RoomList } from "./room-list";
@@ -114,7 +115,8 @@ export function AppShell({
   // Ideas (issue 919) in the Sidebar: asked from the browser once a room, not on every render.
   const ideasOn = useIdeasNav(inRoom?.id ?? null, pathname);
   const testingOn = useTestingNav(inRoom?.id ?? null, pathname);
-  const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false, decisionsOn: known?.decisionsOn ?? true, shipOn: known?.shipOn ?? true, ideasOn, testingOn } : null;
+  const designOn = useDesignNav(inRoom?.id ?? null, pathname);
+  const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false, decisionsOn: known?.decisionsOn ?? true, shipOn: known?.shipOn ?? true, ideasOn, testingOn, designOn } : null;
   const openShortcuts = useCallback(() => setShortcuts(true), []);
 
   // Outside a room the card is a Personal room (owner, 2026-11-29), from the list ⌘K shares. The shell's own read seeds it,
@@ -196,7 +198,7 @@ export function AppShell({
                       <nav aria-labelledby="sidebar-part-workroom">
                         <SidebarMenu>
                           {pagesFor
-                            ? visibleRoomPages(inRoom ? (known?.canManage ?? false) : false, known?.decisionsOn ?? true, known?.shipOn ?? true, ideasOn, testingOn).map((page) => (
+                            ? visibleRoomPages(inRoom ? (known?.canManage ?? false) : false, known?.decisionsOn ?? true, known?.shipOn ?? true, ideasOn, testingOn, designOn).map((page) => (
                                 <NavLink key={page.segment} item={page} href={`/w/${pagesFor.href}/${page.segment}`} current={inRoom !== null && !todayInRoom && roomPageOf(pagesFor.segment) === page} />
                               ))
                             : <NavLink item={SIDEBAR.workroom.start} href={SIDEBAR.workroom.start.href} current={pathname === SIDEBAR.workroom.start.href} />}

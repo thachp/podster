@@ -262,6 +262,7 @@ async fn ask_room(env: &Env, room: &str, path: &str, body: &Value) -> R<Response
         linker: None,
         agent_link: None,
         upstream_link: None,
+        runner_pairing: None,
         workspace_id: room.to_string(),
     };
     let headers = Headers::new();

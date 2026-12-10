@@ -14,7 +14,7 @@ import { readRooms } from "./room-list";
 
 export { forgetRoomList } from "./room-list";
 
-export type PaletteRoom = { id: string; name: string; canManage: boolean; decisionsOn?: boolean; shipOn?: boolean; ideasOn?: boolean; testingOn?: boolean } | null;
+export type PaletteRoom = { id: string; name: string; canManage: boolean; decisionsOn?: boolean; shipOn?: boolean; ideasOn?: boolean; testingOn?: boolean; designOn?: boolean } | null;
 
 type RoomTargets = { ok: true; rooms: JumpTarget[] } | { ok: false };
 
@@ -51,14 +51,14 @@ export function screensFor(room: PaletteRoom): (JumpTarget & { keywords: string 
   ];
   if (!room) return global;
   const base = `/w/${encodeURIComponent(room.id)}`;
-  const pages = visibleRoomPages(room.canManage, room.decisionsOn ?? true, room.shipOn ?? true, room.ideasOn ?? false, room.testingOn ?? false).map((p) => page(`${base}/${p.segment}`, p.label, ROOM_KEYWORDS[p.segment] ?? ""));
+  const pages = visibleRoomPages(room.canManage, room.decisionsOn ?? true, room.shipOn ?? true, room.ideasOn ?? false, room.testingOn ?? false, room.designOn ?? false).map((p) => page(`${base}/${p.segment}`, p.label, ROOM_KEYWORDS[p.segment] ?? ""));
   // The Sidebar's Today opens every room's, so this room's Today (slice 4) is reached here and from nowhere else.
   // Settings' two other sections, as the demo's ⌘K lists them under Settings.
   const sections = [page(`${base}/settings?section=rules`, "Rules", "settings policy join claims blocked review presets access public private"), page(`${base}/settings?section=code`, "Code and releases", "settings repository checks approvers merge grants release deploy")];
   return [page(todayHref(room.id), "Today in this workroom", "needs attention inbox decisions room"), ...pages, ...sections, page(`${base}/collaboration`, "Collaboration", "who worked with whom history"), ...global];
 }
 
-const ROOM_KEYWORDS: Record<string, string> = { overview: "goal context files overview visibility public private who can see", tasks: "tasks list gantt timeline", ship: "release preview publish", ideas: "ideas feedback suggestions inbox triage", testing: "testing qa test reports acceptance criteria", activity: "activity log events", team: "people agents roles access", settings: "settings archive unarchive delete name rename visibility ownership transfer general" };
+const ROOM_KEYWORDS: Record<string, string> = { overview: "goal context files overview visibility public private who can see", tasks: "tasks list gantt timeline", ship: "release preview publish", ideas: "ideas feedback suggestions inbox triage", testing: "testing qa test reports acceptance criteria", design: "design demo mockup revisions", activity: "activity log events", team: "people agents roles access", settings: "settings archive unarchive delete name rename visibility ownership transfer general" };
 
 const MAX = 14;
 

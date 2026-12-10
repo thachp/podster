@@ -5,8 +5,8 @@
     clippy::indexing_slicing
 )]
 //! Custom hostname roles (M8 step 4; the preview plan's section 7, ADR 0010's revision on previews, item 8): each
-//! claim is `production` or `preview`, a room holds at most one of each, one name is one claim whatever its role, and a
-//! preview hostname needs a preview.
+//! claim is `production`, `preview` or, since issue 979's slice G6, `demo`; a room holds at most one of each, one name
+//! is one claim whatever its role, and a preview hostname needs a preview. A Demo hostname needs nothing more.
 
 use podster_core::hostnames::*;
 
@@ -18,11 +18,17 @@ fn held(role: HostnameRole, hostname: &'static str) -> RoomHostname<'static> {
 }
 
 #[test]
-fn there_are_two_roles_and_no_row_is_production() {
+fn there_are_three_roles_and_no_row_is_production() {
     assert_eq!(
         HostnameRole::ALL,
-        [HostnameRole::Production, HostnameRole::Preview]
+        [
+            HostnameRole::Production,
+            HostnameRole::Preview,
+            HostnameRole::Demo
+        ]
     );
+    assert_eq!(HostnameRole::Demo.name(), "demo");
+    assert_eq!(recorded_role(Some("demo")), Some(HostnameRole::Demo));
     for role in HostnameRole::ALL {
         assert_eq!(HostnameRole::parse(role.name()), Some(role));
     }
@@ -30,7 +36,7 @@ fn there_are_two_roles_and_no_row_is_production() {
     assert_eq!(HostnameRole::Preview.name(), "preview");
     assert_eq!(recorded_role(None), Some(HostnameRole::Production));
     assert_eq!(recorded_role(Some("preview")), Some(HostnameRole::Preview));
-    for other in ["", "Preview", "staging", "preview "] {
+    for other in ["", "Preview", "staging", "preview ", "Demo", "demo "] {
         assert_eq!(recorded_role(Some(other)), None, "{other:?}");
         assert_eq!(HostnameRole::parse(other), None, "{other:?}");
     }
@@ -151,6 +157,14 @@ fn exhaustively_a_role_request_is_allowed_exactly_when_its_role_and_name_are_fre
                     held(HostnameRole::Production, p),
                     held(HostnameRole::Preview, q),
                 ]);
+                holdings.push(vec![
+                    held(HostnameRole::Demo, p),
+                    held(HostnameRole::Preview, q),
+                ]);
+                holdings.push(vec![
+                    held(HostnameRole::Production, p),
+                    held(HostnameRole::Demo, q),
+                ]);
             }
         }
     }
@@ -175,4 +189,28 @@ fn exhaustively_a_role_request_is_allowed_exactly_when_its_role_and_name_are_fre
             }
         }
     }
+}
+
+/// One name, one claim, whatever its role (slice G6): a Demo's name is never also the room's app's or preview's, nor the
+/// reverse, and a Demo hostname needs no preview.
+#[test]
+fn a_demo_hostname_never_shares_its_name_with_the_app_or_the_preview() {
+    assert_eq!(
+        role_request_allowed(&[], HostnameRole::Demo, P, false),
+        Ok(())
+    );
+    for other in [HostnameRole::Production, HostnameRole::Preview] {
+        assert_eq!(
+            role_request_allowed(&[held(other, P)], HostnameRole::Demo, P, true),
+            Err(RoleRefusal::Unavailable)
+        );
+        assert_eq!(
+            role_request_allowed(&[held(HostnameRole::Demo, P)], other, P, true),
+            Err(RoleRefusal::Unavailable)
+        );
+    }
+    assert_eq!(
+        role_request_allowed(&[held(HostnameRole::Demo, P)], HostnameRole::Demo, Q, true),
+        Err(RoleRefusal::RoomLimit)
+    );
 }

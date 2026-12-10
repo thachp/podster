@@ -298,6 +298,37 @@ fn an_agent_link_claim_is_read_and_is_optional() {
     }
 }
 
+#[test]
+fn a_runner_pairing_claim_is_read_and_is_optional() {
+    let without = verify(&sign(&claims()), &keys(), NOW).unwrap();
+    assert_eq!(without.runner_pairing, None);
+    let mut body = claims();
+    body["runner_pairing"] =
+        json!({ "plugin_agent": "pa_1", "capability": "confirm_runner_rules" });
+    let with = verify(&sign(&body), &keys(), NOW).unwrap();
+    assert_eq!(
+        with.runner_pairing,
+        Some(RunnerPairing {
+            plugin_agent: "pa_1".into(),
+            capability: "confirm_runner_rules".into()
+        })
+    );
+    // Its shape is exact: a missing field, a wrong type or an extra one is no claim at all.
+    for bad in [
+        json!({ "plugin_agent": "pa_1" }),
+        json!({ "plugin_agent": 1, "capability": "confirm_runner_rules" }),
+        json!({ "plugin_agent": "pa_1", "capability": "confirm_runner_rules", "held": true }),
+    ] {
+        let mut c = claims();
+        c["runner_pairing"] = bad.clone();
+        assert_eq!(
+            verify(&sign(&c), &keys(), NOW),
+            Err(AssertionError::Malformed),
+            "{bad}"
+        );
+    }
+}
+
 fn public_claims() -> Value {
     json!({ "iss": ISSUER, "aud": AUDIENCE, "kind": "public", "jti": "p1", "iat": NOW, "exp": NOW + 60 })
 }

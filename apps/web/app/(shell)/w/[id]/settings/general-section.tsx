@@ -12,7 +12,8 @@ import { CompactRow } from "./compact-row";
 import { FeatureToasts } from "./feature-toasts";
 import { availability, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
-import { agentIdeasText, decisionsText, deliverablesText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText, testingText } from "./planning-text";
+import { agentIdeasText, decisionsText, deliverablesText, designText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText, testingText } from "./planning-text";
+import type { DesignSettings } from "../design/model";
 import type { DeliverableSettings } from "../tasks/deliverable-model";
 import type { TestingSettings } from "../testing/model";
 import { IdeasLimit } from "./ideas-limit";
@@ -44,7 +45,7 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
   const archived = isArchived(room);
   // `policy_version` comes only to the owner and admins.
   const manages = canManageWorkroom(room) && room.policy_version !== null;
-  const [identity, visibility, repositoryResult, releaseResult, ideasResult, testingResult, deliverablesResult] = await Promise.all([
+  const [identity, visibility, repositoryResult, releaseResult, ideasResult, testingResult, deliverablesResult, designResult] = await Promise.all([
     getIdentity(),
     settled(gatewayQuery<RoomVisibility | RoomVisibilityValue>(`/api/v1/workspaces/${id}/visibility`)),
     settled(gatewayQuery<RoomRepository>(`/api/v1/workspaces/${id}/repository`)),
@@ -56,7 +57,11 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
     // Deliverables (issue 977): the "Require a deliverable on new tasks" switch, read only for the owner and admins, who
     // may change it; members don't see the row, as in the demo.
     manages ? settled(gatewayQuery<DeliverableSettings>(`/api/v1/workspaces/${id}/deliverables/settings`)) : null,
+    // Design (issue 979): its switch, for any person in the room. A deployment without Design answers 404, and the row stays out.
+    settled(gatewayQuery<DesignSettings>(`/api/v1/workspaces/${id}/design/settings`)),
   ]);
+  const design = designResult.ok ? designResult.data : null;
+  const designOutage = !designResult.ok && (designResult.status === 0 || designResult.status === 429 || designResult.status >= 500);
   const deliverables = deliverablesResult?.ok ? deliverablesResult.data : null;
   const deliverablesOutage = deliverablesResult !== null && !deliverablesResult.ok && (deliverablesResult.status === 0 || deliverablesResult.status === 429 || deliverablesResult.status >= 500);
   const testing = testingResult.ok ? testingResult.data : null;
@@ -220,6 +225,22 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
           <CompactRow label="Ship" description={shipText(shipOn, shipLocked)}>
             <ShipSwitch roomId={id} on={shipOn} locked={shipLocked} policyVersion={room.policy_version} manages={manages} archived={archived} />
           </CompactRow>
+          {/* Design (issue 979, the demo's `designRow()`): off by default, the owner's or a human admin's as the server's `can.switch`
+              says, and off and locked in a room on an existing repository, as Ship is. Ship never gates it. */}
+          {design || designOutage ? (
+            <CompactRow label="Design" description={designText(design?.enabled === true, design?.locked === true, design?.changed_by != null)}>
+              {design?.locked ? (
+                <div className="flex flex-col gap-0.5 min-[560px]:items-end">
+                  <p>Off</p>
+                  <p className="text-[12.5px] text-faint">Locked</p>
+                </div>
+              ) : design ? (
+                <PlanningSwitch setting="design" roomId={id} on={design.enabled} policyVersion={room.policy_version} manages={design.can.switch && manages} archived={archived} />
+              ) : (
+                <ReadFailure />
+              )}
+            </CompactRow>
+          ) : null}
         </Group>
       </FeatureToasts>
 

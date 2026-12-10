@@ -45,6 +45,12 @@ reported here.
 It never dismisses an alert, resolves a conflict, updates a branch or reruns anything. A failed job is a failure,
 and is looked into.
 
+Three reads GitHub sometimes fails for a moment are asked again: the code scanning alerts, the
+checks and the merge state. Each gh call has a deadline (60 s, or PODSTER_GH_DEADLINE seconds),
+and one that fails or times out is asked again after 30 s, three tries in all, before the gate
+refuses as it would have. Only a failed read is asked again; an answer GitHub gave is judged as
+it is.
+
 Exit codes: 0 passed (and, with --merge, main's CI succeeded); 1 refused; 2 wrong usage;
 3 merged, but main's CI did not succeed; 4 merged, but main's CI did not finish in time (or the merge
 commit could not be read); 5 the merge's answer was lost and whether it merged is unknown.
@@ -91,6 +97,34 @@ bad() { echo "REFUSE  $*"; problems=$((problems + 1)); }
 refuse() { echo "REFUSE  $*"; echo "merge-gate: refused"; exit 1; }
 tab=$'\t'
 
+# A read GitHub sometimes fails for a moment (the alerts, the checks and the merge state: each refused once on
+# 2026-12-08 to 12-10 and passed when asked again) is asked again: each gh call is bounded by scripts/lib/net-git.sh's
+# watchdog, and one that fails or times out is tried again after 30 s, three tries in all. Only a failed call is tried
+# again. An answer GitHub gave, however bad, is judged as it is. gh_read runs inside $(...); that is safe only while this
+# script sets no trap, since net_git_once puts the caller's traps back in whatever shell it runs in.
+. "$(dirname "$0")/lib/net-git.sh"
+gh_deadline=${PODSTER_GH_DEADLINE:-60}
+case "$gh_deadline" in '' | *[!0-9]* | 0) gh_deadline=60 ;; esac
+gh_read() { # gh_read WHAT GH-ARGS...: gh's answer on stdout; fails after three failed tries. Notes go to stderr.
+  local what=$1 try out net_git_deadline=$gh_deadline
+  shift
+  # The answer goes to a file, not $(...), so net_git_problem, which says whether it timed out, is kept.
+  out=$(mktemp "${TMPDIR:-/tmp}/podster-merge-gate.XXXXXX") || return 1
+  for try in 1 2 3; do
+    net_git_problem=
+    if net_git_once gh "$@" > "$out"; then
+      cat "$out"
+      rm -f "$out"
+      return 0
+    fi
+    [ "$try" -lt 3 ] || break
+    echo "        could not read $what (${net_git_problem:-gh failed}), asking again in 30 s ($try of 2)" >&2
+    sleep 30
+  done
+  rm -f "$out"
+  return 1
+}
+
 # The pull request itself, and its head. Nothing else is read unless these all hold.
 pull=$(gh pr view "$pr" --json state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid \
   --jq '[.state, (.isDraft | tostring), (.isCrossRepository | tostring), .baseRefName, .headRefName, .headRefOid] | @tsv') \
@@ -111,7 +145,7 @@ fi
 # as not clean. This repository's results are filed under the head ref; the merge ref is asked too, in case that changes.
 alerts=0
 for ref in "refs/pull/$pr/merge" "refs/pull/$pr/head"; do
-  found=$(gh api "repos/{owner}/{repo}/code-scanning/alerts?ref=$ref&state=open" \
+  found=$(gh_read "code scanning alerts for $ref" api "repos/{owner}/{repo}/code-scanning/alerts?ref=$ref&state=open" \
     --jq 'if type == "array" then length else error("not a list") end') || found=unknown
   case "$found" in
     0) ok "code scanning has no open alert for $ref" ;;
@@ -207,7 +241,7 @@ if [[ "$branch" == docs/* ]]; then
 fi
 
 # Checks, read together with the head they belong to.
-rollup=$(gh pr view "$pr" --json headRefOid,statusCheckRollup --jq '
+rollup=$(gh_read "the checks" pr view "$pr" --json headRefOid,statusCheckRollup --jq '
   .headRefOid,
   (.statusCheckRollup[] |
     if .__typename == "StatusContext"
@@ -261,7 +295,7 @@ fi
 # GitHub works the merge state out after a push, so UNKNOWN is waited on, for a minute at most.
 tries=0
 while :; do
-  merge_state=$(gh pr view "$pr" --json mergeStateStatus --jq .mergeStateStatus) || merge_state=UNREADABLE
+  merge_state=$(gh_read "the merge state" pr view "$pr" --json mergeStateStatus --jq .mergeStateStatus) || merge_state=UNREADABLE
   tries=$((tries + 1))
   if [ "$merge_state" != UNKNOWN ] || [ "$tries" -ge 10 ]; then break; fi
   echo "        merge state is UNKNOWN, asking again ($tries of 10)"

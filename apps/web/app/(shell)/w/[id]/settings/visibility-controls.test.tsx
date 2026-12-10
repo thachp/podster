@@ -186,6 +186,11 @@ describe("visibility in Settings", () => {
     const HOST = "d-2m8x4kq7.podster.site";
     const publicRoom = (demos: RoomVisibility["public_demos"]): RoomVisibility => ({ ...base(), visibility: "public", public_handle: "pub_0123456789abcdef0123456789abcdef", published_on: "2026-11-09", public_demos: demos });
 
+    it("names the custom Demo hostname beside the main host once it is proved (slice G6)", () => {
+      show(publicRoom([{ version: 3, host: HOST, custom_hostname: "demo.example.com" }]));
+      expect(screen.getByRole("note", { name: "" })).toHaveTextContent(`The Demo stays public. Going private doesn't change it: anyone with the link can still open it at ${HOST} and demo.example.com, without signing in.`);
+    });
+
     it("says the Demo stays public, and leaves it alone unless asked", async () => {
       show(publicRoom([{ version: 3, host: HOST }]));
       expect(screen.getByRole("note", { name: "" })).toHaveTextContent(`The Demo stays public. Going private doesn't change it: anyone with the link can still open it at ${HOST}, without signing in.`);

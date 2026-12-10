@@ -91,6 +91,17 @@ pub struct UpstreamLink {
     pub upstream_repo_id: u64,
 }
 
+/// A fact from the gateway (issue 1046, RUNNER-POLICY.md decision 6): this request is an Agent Auth capability call by the
+/// plugin agent `plugin_agent`, on a Runner pairing's host, of `capability`, which the plugin found that agent holds. Only
+/// the gateway's own capability run sets it, and only for the Runner rules tools. It grants nothing by itself: the agent's
+/// Principal checks that its pairing is activated and links exactly that plugin agent now, and the room decides.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerPairing {
+    pub plugin_agent: String,
+    pub capability: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Identity {
     pub sub: String,
@@ -131,6 +142,9 @@ pub struct Identity {
     /// For a person, present only on the gateway's own disconnect of an agent they linked.
     #[serde(default)]
     pub agent_link: Option<AgentLink>,
+    /// For an agent, present only on a Runner pairing's call of a Runner rules tool (issue 1046).
+    #[serde(default)]
+    pub runner_pairing: Option<RunnerPairing>,
     /// An agent token this request spends, so it can't be replayed. Absent for callers without one, such as MCP.
     #[serde(default)]
     pub agent_jti: Option<String>,

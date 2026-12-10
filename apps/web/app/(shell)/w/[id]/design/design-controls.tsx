@@ -1,0 +1,238 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useEffect, useId, useState } from "react";
+import { cn } from "cn";
+import { Button } from "@/components/design-system/button";
+import { ShowFilter } from "@/components/design-system/controls";
+import { seedDesignNav } from "@/components/shell/design-nav";
+import { Input } from "@/components/ui/input";
+import { CommandNotice, useCommands } from "../team/commands";
+import { commitOf, DEMO_SHOWS, designHref, explainDemoRefusal, shortBuild, shortCommit, shortRevision, type DemoShow } from "./model";
+
+/**
+ * The Design page's controls (issue 979; the demo's `designAct`). Each sends one command and shows what the server said; none
+ * is optimistic, and the page changes on the refresh. The Demo's own commands carry its `version` or none, never the room's
+ * policy version. Every confirmation is Podster's own words and IDs, never anything from a mockup.
+ */
+
+const base = (roomId: string) => `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
+
+function Confirm({ title, children, confirm, onConfirm, onCancel, pending, cancel = "Cancel" }: { title: string; children: React.ReactNode; confirm: string; onConfirm: () => void; onCancel: () => void; pending: boolean; cancel?: string }) {
+  const id = useId();
+  return (
+    <div role="group" aria-labelledby={id} className="flex basis-full flex-col gap-2 rounded-lg border border-border bg-sunk p-3">
+      <b id={id} className="font-semibold">
+        {title}
+      </b>
+      <p className="text-[13.5px] text-muted-foreground">{children}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button kind="ink" size="sm" disabled={pending} onClick={onConfirm}>
+          {pending ? "Saving…" : confirm}
+        </Button>
+        <Button kind="ghost" size="sm" disabled={pending} onClick={onCancel}>
+          {cancel}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** What the Design page read of the switch, so the Sidebar doesn't ask again. */
+export function SeedDesignNav({ roomId, on }: { roomId: string; on: boolean }) {
+  useEffect(() => seedDesignNav(roomId, on), [roomId, on]);
+  return null;
+}
+
+/** The Revisions filter: Serving or Everything. */
+export function DemoShowPicker({ roomId, value }: { roomId: string; value: DemoShow }) {
+  const router = useRouter();
+  return <ShowFilter items={DEMO_SHOWS} value={value} onChange={(show) => router.push(designHref(roomId, show), { scroll: false })} />;
+}
+
+/**
+ * Publish from main (the owner or a human admin): a commit of the default branch, which the server checks is on it
+ * (`demo_not_on_default_branch`) before it reads only `mockup/` there. Nothing else in the repository is read.
+ */
+export function PublishFromMain({ roomId }: { roomId: string }) {
+  const commands = useCommands(null);
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [pending, setPending] = useState(false);
+  const [tried, setTried] = useState(false);
+  const field = useId();
+  const sha = commitOf(text);
+
+  const publish = async () => {
+    setTried(true);
+    if (!sha || pending) return;
+    setPending(true);
+    await commands.send(`${base(roomId)}/demo/revisions`, { default_branch_commit: sha }, `Asked to publish mockup/ from main at ${shortCommit(sha)}. It gets its own address once it's uploaded.`, { onOk: () => setOpen(false), explain: explainDemoRefusal });
+    setPending(false);
+  };
+
+  return (
+    <div className="flex flex-col items-end gap-2">
+      {open ? null : (
+        <Button kind="ink" onClick={() => setOpen(true)}>
+          Publish from main
+        </Button>
+      )}
+      {open ? (
+        <div role="group" aria-label="Publish from main" className="flex w-full max-w-[520px] flex-col gap-2 rounded-lg border border-border bg-sunk p-3">
+          <label htmlFor={field} className="font-semibold">
+            Publish mockup/ from main
+          </label>
+          <p className="text-[13.5px] text-muted-foreground">Paste the full commit from the default branch. Podster reads only the mockup/ folder at that commit and uploads its static files to a new revision with its own address. Nothing else in the repository is read, and nothing in the app changes. It&apos;s from main, so it has been reviewed as code and can be made current straight away.</p>
+          <Input id={field} className="font-mono" value={text} onChange={(event) => setText(event.target.value)} placeholder="40-character commit" autoComplete="off" spellCheck={false} aria-invalid={tried && !sha} />
+          {tried && !sha ? <p className="text-[13px]">Paste the whole commit: 40 characters, 0–9 and a–f.</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <Button kind="ink" size="sm" disabled={pending} onClick={() => void publish()}>
+              {pending ? "Publishing…" : "Publish"}
+            </Button>
+            <Button kind="ghost" size="sm" disabled={pending} onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      <CommandNotice commands={commands} />
+    </div>
+  );
+}
+
+/**
+ * Who can open the Demo (owner Q3, ruling 72): Room only, or Anyone with the link after a confirmation that says what becomes
+ * visible. Going back to Room only is a takedown, so it works with Design off too (ruling 87). Drafts stay Room only.
+ */
+export function DemoAccess({ roomId, access, version, mayRoom, mayPublic, publicWhy, privateRoom, mainHost, currentCommit }: { roomId: string; access: "room" | "public"; version: number; mayRoom: boolean; mayPublic: boolean; publicWhy: string; privateRoom: boolean; mainHost: string | null; currentCommit: string | null }) {
+  const commands = useCommands(null);
+  const [asking, setAsking] = useState(false);
+  const [pending, setPending] = useState(false);
+
+  const set = async (next: "room" | "public") => {
+    if (pending) return;
+    setPending(true);
+    await commands.send(`${base(roomId)}/demo/access`, { version, access: next }, next === "public" ? "The Demo is public. Anyone with the link can open it. Drafts stay Room only." : "Room only again. Open links stop working within a minute.", { method: "PUT", onOk: () => setAsking(false), explain: explainDemoRefusal, conflict: "The Demo changed while you were working. Your change isn't saved." });
+    setPending(false);
+  };
+  const segment = (value: "room" | "public", label: string, ok: boolean, why: string) => (
+    <button
+      type="button"
+      aria-pressed={access === value}
+      disabled={!ok || pending}
+      title={ok ? undefined : why}
+      onClick={() => {
+        if (access === value) return;
+        if (value === "public") setAsking(true);
+        else void set("room");
+      }}
+      className={cn("h-7 rounded-[5px] px-2.5 text-[12.5px] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-45 aria-pressed:bg-sunk aria-pressed:font-semibold")}
+    >
+      {label}
+    </button>
+  );
+
+  const where = mainHost ? ` at ${mainHost}` : "";
+  return (
+    <div className="flex flex-col gap-3">
+      <div role="group" aria-label="Who can open the Demo" className="inline-flex self-start rounded-md border border-border bg-surface p-0.5">
+        {segment("room", "Room only", mayRoom, "Only the owner or a human admin can do this")}
+        {segment("public", "Anyone with the link", mayPublic, publicWhy)}
+      </div>
+      {asking ? (
+        <Confirm title="Make the Demo public?" confirm="Make it public" cancel="Keep it Room only" pending={pending} onConfirm={() => void set("public")} onCancel={() => setAsking(false)}>
+          {privateRoom
+            ? `This workroom is private. Anyone with the link will be able to open the current Demo without signing in: every page, image and script in mockup/${currentCommit ? ` at commit ${shortCommit(currentCommit)}` : ""}${where}, and approved revisions at their own addresses. The workroom itself stays private: its tasks, people, code and drafts stay hidden.`
+            : "Anyone with the link can open the current Demo without signing in."}{" "}
+          Drafts stay Room only. Search engines are asked not to index it, and it isn&apos;t listed in Explore.
+        </Confirm>
+      ) : null}
+      <p className="text-[13px] text-faint">Room only: people in this workroom, guests included, sign in through Podster to open it. Agents never get a ticket. Drafts are always Room only, whatever this says.</p>
+      <CommandNotice commands={commands} />
+    </div>
+  );
+}
+
+/** Make current and Retire, each confirmed, on one revision. Retire can't be undone. */
+export function RevisionActions({ roomId, revision, current, mayCurrent, hadCurrent, mainHost }: { roomId: string; revision: { id: string; commit: string; build: string | null }; current: boolean; mayCurrent: boolean; hadCurrent: boolean; mainHost: string | null }) {
+  const commands = useCommands(null);
+  const [asking, setAsking] = useState<"current" | "retire" | null>(null);
+  const [pending, setPending] = useState(false);
+  const path = `${base(roomId)}/demo/revisions/${encodeURIComponent(revision.id)}`;
+  const send = async (which: "current" | "retire") => {
+    if (pending) return;
+    setPending(true);
+    await commands.send(`${path}/${which}`, {}, which === "current" ? `Asked to make ${shortRevision(revision.id)} current. The main address shows it once the switch is done; nothing in the app changes.` : "Retired. Its address stops serving and won't be used again.", { onOk: () => setAsking(null), explain: explainDemoRefusal });
+    setPending(false);
+  };
+  const short = shortRevision(revision.id);
+  return (
+    <>
+      {!current && mayCurrent ? (
+        <Button kind="plain" size="sm" onClick={() => setAsking("current")} disabled={pending}>
+          Make current
+        </Button>
+      ) : null}
+      <Button kind="danger" size="sm" onClick={() => setAsking("retire")} disabled={pending}>
+        Retire…
+      </Button>
+      {asking === "current" ? (
+        <Confirm title={`Make ${short} current?`} confirm="Make current" pending={pending} onConfirm={() => void send("current")} onCancel={() => setAsking(null)}>
+          The Demo&apos;s main address{mainHost ? `, ${mainHost},` : ""} shows it. Podster uploads mockup/ at {shortCommit(revision.commit)} again and switches only if the build ID matches{revision.build ? ` ${shortBuild(revision.build)}` : ""}. {hadCurrent ? "The revision current now stops being current, and its own address keeps serving. " : ""}Nothing in the app changes.
+        </Confirm>
+      ) : null}
+      {asking === "retire" ? (
+        <Confirm title={`Retire ${short}?`} confirm="Retire" pending={pending} onConfirm={() => void send("retire")} onCancel={() => setAsking(null)}>
+          {current ? "It's the current Demo, so the main address stops serving until another revision is made current. " : ""}Its own address stops serving and is never used again. Tasks can&apos;t reference it any more. This can&apos;t be undone.
+        </Confirm>
+      ) : null}
+      <div className="basis-full empty:hidden">
+        <CommandNotice commands={commands} />
+      </div>
+    </>
+  );
+}
+
+/**
+ * Demo grants (section 5): the owner or a human admin gives one to a participant, person or agent, or takes it back. A grant
+ * lets its holder publish drafts of a design task they've accepted, and nothing else. Taking one back works with Design off.
+ * The server keeps who holds one; this page has no read of it yet, so it gives and takes by name.
+ */
+export function DemoGrants({ roomId, people, mayGive, mayTake }: { roomId: string; people: { id: string; label: string }[]; mayGive: boolean; mayTake: boolean }) {
+  const commands = useCommands(null);
+  const [who, setWho] = useState(people[0]?.id ?? "");
+  const [pending, setPending] = useState(false);
+  const field = useId();
+  const chosen = people.find((person) => person.id === who);
+  if (people.length === 0) return <p className="text-faint">Nobody else is in this workroom yet.</p>;
+  const send = async (give: boolean) => {
+    if (pending || !chosen) return;
+    setPending(true);
+    await commands.send(`${base(roomId)}/demo/grants/${encodeURIComponent(chosen.id)}`, {}, give ? "Given. They can publish drafts of design tasks they accept. Nothing else." : "Taken back. They can't publish drafts any more. What they published stays.", { method: give ? "PUT" : "DELETE", explain: explainDemoRefusal });
+    setPending(false);
+  };
+  return (
+    <div className="flex flex-col gap-2 rounded-[14px] border border-border bg-surface px-[18px] py-3">
+      <label htmlFor={field} className="text-[13px] text-muted-foreground">
+        Give a Demo grant to, or take one back from
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <select id={field} value={who} onChange={(event) => setWho(event.target.value)} disabled={pending || (!mayGive && !mayTake)} className="h-[34px] min-w-[180px] flex-1 rounded-md border border-control bg-surface px-2 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+          {people.map((person) => (
+            <option key={person.id} value={person.id}>
+              {person.label}
+            </option>
+          ))}
+        </select>
+        <Button kind="plain" size="sm" disabled={pending || !mayGive} title={mayGive ? undefined : "Design is off. Turn it on in Settings to give a grant."} onClick={() => void send(true)}>
+          Give a Demo grant
+        </Button>
+        <Button kind="ghost" size="sm" disabled={pending || !mayTake} onClick={() => void send(false)}>
+          Take back
+        </Button>
+      </div>
+      <CommandNotice commands={commands} />
+    </div>
+  );
+}

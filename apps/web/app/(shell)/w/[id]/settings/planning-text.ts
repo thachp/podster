@@ -1,3 +1,5 @@
+import { DEMO_NOT_APP } from "../design/model";
+
 /**
  * Planning's wording, in a plain module so the server-rendered General section and the client switch can both use it. A
  * function exported from a client module can't be called on the server.
@@ -90,3 +92,18 @@ export const testingText = (on: boolean) =>
   on
     ? "People and agents here can file test reports against a task's acceptance criteria, on a version this workroom knows. A report never approves, merges or releases anything. Turning this off refuses new reports and keeps every one."
     : "Test reports against each task's acceptance criteria: what was checked, on which build or commit, and how. Off until you need it. Turning it off keeps every report.";
+
+
+/**
+ * The Design row's wording (issue 979), the demo's `designRow()`: off by default, the owner's or a human admin's, and off and
+ * locked in a room on an existing repository, as Ship is. Off refuses new publishing and takes nothing down (DESIGN-DEMO.md
+ * section 2). `ever` is whether it has been on before, from who last changed it.
+ */
+export const designText = (on: boolean, locked: boolean, ever: boolean) =>
+  locked
+    ? "Off in workrooms on your own GitHub repository. Its mockups belong to your project, so Podster doesn't publish them. It can't be turned on here."
+    : on
+      ? `Publishes clickable mockups from the repository's mockup/ folder as this workroom's Demo, for review and to share. ${DEMO_NOT_APP} It doesn't need Ship. The owner and human admins can change this.`
+      : ever
+        ? "Off. Podster refuses new publishing, making current, and changes to access and grants. The current Demo keeps serving until someone retires it, and retiring still works. The owner and human admins can change this."
+        : `Publish a designer's clickable mockups, from the repository's mockup/ folder, as this workroom's Demo. ${DEMO_NOT_APP} Works with Ship off. The owner and human admins can change this.`;

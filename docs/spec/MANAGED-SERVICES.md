@@ -139,6 +139,39 @@ As APP-ENV § 3. A service is release configuration, so [decision 215](PRODUCT.m
 
 **The later answers:** option C, reading rows written per database from D1 analytics and suspending an app past a budget, and a per-visitor limit inside the cap, so one visitor or a few can't spend an app's whole budget. Neither is built, and both are the owner's to call for.
 
+### A full database: the owner's cleanup window (**Proposed**, the architect's ruling 93 of 2026-12-10)
+
+**Why it is needed.** At 500 MB the content Worker refuses every write to the label's hosts, `507 app_storage_full`, whichever database the write would touch, because it can't tell which one a request reaches (built in PR 1079). An app's own deletes are writes, so it can't make room itself; deleting the database is refused `service_still_bound` while a release binds it, and a `STORE` can't be deleted apart from the app. Until this is built the notice says so and sends the owner to Podster's operators, who can lift the hold (ruling 93's interim). Ruling 93 asks for a designed owner remedy before `APP_SERVICES` goes on. **Everything below is Proposed, for the architect's review; nothing of it is built.**
+
+**What it is.** The owner starts a **cleanup window** on one full environment of the app (production's label or the current preview slot's). For its length the room stops wanting that label's storage-cap key, so the key is deleted and the app's writes are counted and served as before; the app's own code can then delete rows. When the window ends the room reads that environment's sizes again at once and wants the key again if any database is still at the cap. Nothing else changes: no database is deleted, nothing is published, and every other cap stands (300 writes and 20,000 code-running reads per 10 minutes).
+
+| Rule | Proposed | Why |
+| --- | --- | --- |
+| Who | The room's owner or a human admin, **as a person** whose place still holds (`authorize_app_service_change`, the same people who add and delete services). Never an agent, whatever its role or grant | It lifts a cost cap; agent text never becomes that authority |
+| When | Only while that environment's label is full (the room wants its key). Otherwise 409 `storage_not_full`. Refused while `APP_SERVICES` is off (`services_off`: off means no provider call, so the key couldn't be removed), in an archived room (`workspace_archived`), while the app is suspended or held, and in a deleted room (404) | Nothing to clean in a room that isn't full; nothing runs in the others |
+| Ship off | **Allowed** | It publishes nothing, and Ship off would otherwise leave a full app with no way out. The architect's to confirm against ruling 36 |
+| Length | **30 minutes**, a Rust constant, ending at a fixed time recorded at the start | Long enough for a cleanup script, short enough that the cap's breach is small |
+| How often | **Once a day per label:** a new window is refused 409 `storage_cleanup_too_soon`, with `details.retry_after`, until 24 hours after the last one started. An operator's window (below) doesn't count against it | Ruling 93's "at most once a day" |
+| Ending early | None in the first build: the window ends at its time | One fewer state; the key returns within the read's own pass anyway |
+| Recorded | One transaction writes the window's row, an audit entry and the room event `app.storage_cleanup_started`, IDs only (the environment, never the label or a database's name), to the owner and human admins; its History label in `event-labels.ts` in the same PR. The window's end is logged by code, with no event | Ruling 93: "recorded with an event" |
+| Idempotent | Keyed: the same key answers the first answer; a second start inside a window answers the running window without extending it | No double window from a retry |
+
+**What it lets through, and the bound.** During the window the app can write anything, not only deletes: the content Worker can't tell them apart. The breach is bounded by the window (30 minutes), by the write cap (at most 900 counted writes in it), by once a day, and by F-2's spend alert; D1's own per-database limit is the hard stop. A database may end a window bigger than it began. That is the trade the ruling accepts for a remedy the owner can use alone. If pilots abuse it, the answer is a shorter window or operator-only, not a cleverer filter.
+
+**How it reaches the content Worker.** The window only changes what the room wants (`service_size::wanted` skips a label inside a running window), so the existing key job deletes the key and writes it back, confirmed by the provider each way, with its backoff. The content Worker caches the key 30 seconds, so a window takes effect, and ends, within about a minute of its times. The words say "about a minute".
+
+**Operators.** Ruling 93's interim, an operator opening the same window, becomes the same command through the operators' route, recorded as Podster (decision 158, the operator named only in the operators' record), not counted against the owner's daily one.
+
+**State (room migration, next free step).** `app_storage_cleanup`: the label, the environment, `started_at`, `ends_at`, `started_by` (a person ID, or `podster`), one row per label, kept 24 hours after it started for the daily rule, then deleted by the size job. Emptied by the room's erasure (it holds a person ID), so it goes in `service_size::ERASED`. A label retired, a preview deleted or the room deleted ends its window at once: the label wants no key then anyway.
+
+**Pure decision (`podster_core::app_storage`).** `decide_cleanup(full, running, last_started_at, now) -> Result<Window, CleanupRefusal>` and `in_window(window, now)`, both tested for the boundaries (the 24-hour edge, a clock set back, a window already running).
+
+**What the owner sees.** The demo's "storage is full" notice gains, for the owner and admins only, "Open a 30-minute cleanup window": a confirm that says writes come back for 30 minutes so the app can delete data, that the cap returns after it, that this can be done once a day, and that changes reach the site within about a minute; then the window's end time. Members see that a window is open, with no control. **The demo screen comes first** (apps/demo is the UI source of truth), then the build.
+
+**Build order, each its own PR:** demo screen → contract (`startStorageCleanup`, `POST /v1/workspaces/{ws}/app-storage/{environment}/cleanup`, person_only; the operators' twin; the read's `cleanup` field; codes `storage_not_full`, `storage_cleanup_too_soon`) and the room migration, merged alone → core → server and the event label → web. Then the independent security review that slice 5 already owes, with this in scope. **Not small enough to build beside this design:** it needs a migration, a contract, a new event and a demo screen.
+
+**Questions for the architect.** (1) Owner and human admins, or the owner alone? Recommended: both, as every other services change. (2) Allowed while Ship is off? Recommended: yes. (3) 30 minutes and once a day per label? Recommended: yes. (4) Should a cleanup window also be offered for the preview's label? Recommended: yes, the same rules, its own daily count.
+
 ## 7. Cost and billing exposure
 
 **Decided by the owner on 2026-12-03** (decision 279, question 2): every managed service is **a new billed resource on the second Cloudflare account, paid by Podster.** Room owners don't pay during free pilots, and no price is quoted. Before any build, the owner sets a monthly spend ceiling and a billing alert on the second account (F-2); $25 a month above the Workers for Platforms subscription was the example, and the figure is still the owner's to set. Cloudflare's published prices on a paid plan, read on 2026-12-03:

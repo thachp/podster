@@ -87,6 +87,7 @@ mod decisions;
 mod deliverables;
 mod demo_hostname;
 mod demo_job;
+mod demo_main_head;
 mod design;
 mod downloads;
 mod held;
@@ -5562,7 +5563,9 @@ impl Workspace {
                 | ["demo", "access"]
                 | ["demo", "revisions"]
                 | ["demo", "revisions", _, "current" | "retire"]
+                | ["demo", "grants"]
                 | ["demo", "grants", _]
+                | ["demo", "main-head"]
                 | ["demo-hostname"]
                 | ["demo-hostname", "check"]
                 | ["tasks", _, "design-refs"]
@@ -5835,6 +5838,10 @@ impl Workspace {
                     crate::content_provider::content_domain(&self.env).as_deref(),
                     now_ms(),
                 ),
+                // Who holds a Demo grant, and the default branch's head for Publish from main (issue 979, owed by PR
+                // 1090's review): the room's own people, and who may publish from main.
+                ["demo", "grants"] if design_route_on => design::read_grants(&sql, &who),
+                ["demo", "main-head"] if design_route_on => self.demo_main_head_read(&who).await,
                 // The custom Demo hostname (issue 979, slice G6): the owner's alone, as a person.
                 ["demo-hostname"] if design_route_on => hostname::read_demo(
                     &sql,

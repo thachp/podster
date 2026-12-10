@@ -372,6 +372,81 @@ pub fn holds_secret(text: &str) -> bool {
     shapes_in(&raw) || shapes_in(&fold_for_secrets(text))
 }
 
+/// Which items of each list the controller changed, in the lists' own order: `true` for an item the agent didn't write
+/// as it stands. For the "edited by" mark (AGENT-WORK-LOG.md section 5; the demo's "· edited by Sam"), which shows that a
+/// person changed the agent's words and grants nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditMarks {
+    pub instructions: Vec<bool>,
+    pub choices: Vec<bool>,
+    pub checked: Vec<bool>,
+    pub unverified: Vec<bool>,
+}
+
+impl EditMarks {
+    /// No item changed: as the agent attached it.
+    pub fn none_for(reported: &Reported) -> EditMarks {
+        EditMarks {
+            instructions: vec![false; reported.instructions.len()],
+            choices: vec![false; reported.choices.len()],
+            checked: vec![false; reported.checked.len()],
+            unverified: vec![false; reported.unverified.len()],
+        }
+    }
+
+    /// Each list's marks with its wire name, in the order [`Reported::lists`] gives.
+    pub fn lists(&self) -> [(&'static str, &Vec<bool>); 4] {
+        [
+            ("instructions", &self.instructions),
+            ("choices", &self.choices),
+            ("checked", &self.checked),
+            ("unverified", &self.unverified),
+        ]
+    }
+
+    /// Whether any item is marked.
+    pub fn any(&self) -> bool {
+        self.lists()
+            .iter()
+            .any(|(_, marks)| marks.iter().any(|m| *m))
+    }
+}
+
+/// The marks after an edit from `before` (with `marks`) to `after`. Within each list, an item of `after` that is the same
+/// text as an item still unclaimed in `before` keeps that item's mark, so removing or reordering items marks nothing;
+/// any other item is the editor's own words and is marked. A missing or short mark list reads as unmarked.
+pub fn edit_marks(before: &Reported, marks: &EditMarks, after: &Reported) -> EditMarks {
+    fn one(before: &[String], marks: &[bool], after: &[String]) -> Vec<bool> {
+        let mut unclaimed: Vec<Option<(&String, bool)>> = before
+            .iter()
+            .enumerate()
+            .map(|(i, item)| Some((item, marks.get(i).copied().unwrap_or(false))))
+            .collect();
+        after
+            .iter()
+            .map(|item| {
+                let found = unclaimed
+                    .iter_mut()
+                    .find(|slot| slot.is_some_and(|(text, _)| text == item));
+                match found {
+                    Some(slot) => slot.take().is_some_and(|(_, mark)| mark),
+                    None => true,
+                }
+            })
+            .collect()
+    }
+    EditMarks {
+        instructions: one(
+            &before.instructions,
+            &marks.instructions,
+            &after.instructions,
+        ),
+        choices: one(&before.choices, &marks.choices, &after.choices),
+        checked: one(&before.checked, &marks.checked, &after.checked),
+        unverified: one(&before.unverified, &marks.unverified, &after.unverified),
+    }
+}
+
 /// The submission's commit as a log may copy it: a full commit ID, 40 to 64 lowercase hex digits, as the room's table
 /// holds it. Anything else is left out rather than refused, so a log never fails on what the submission recorded.
 pub fn recorded_commit(sha: Option<&str>) -> Option<&str> {

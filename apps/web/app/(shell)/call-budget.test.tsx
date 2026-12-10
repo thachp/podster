@@ -73,6 +73,7 @@ const { default: Settings } = await import("./w/[id]/settings/page");
 const settingsAt = (section?: string) => Settings({ params, searchParams: Promise.resolve({ section }) });
 const { default: Ideas } = await import("./w/[id]/ideas/page");
 const { default: Testing } = await import("./w/[id]/testing/page");
+const { default: Design } = await import("./w/[id]/design/page");
 const { default: YourWorkrooms } = await import("./workrooms/page");
 const { default: OrganizationSettings } = await import("./organization/page");
 const { default: NewOrganization } = await import("./organizations/new/page");
@@ -271,15 +272,15 @@ describe("gateway calls per page render", () => {
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/repository"].toSorted());
   });
 
-  it("Settings' General, for the owner: the visibility, repository, release, Ideas (issue 919) Testing (issue 976) and Deliverables (issue 977) reads it shows, and nothing else", async () => {
+  it("Settings' General, for the owner: the visibility, repository, release, Ideas (issue 919) Testing (issue 976), Deliverables (issue 977) and Design (issue 979) reads it shows, and nothing else", async () => {
     await inRoom(() => settingsAt());
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/deliverables/settings", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/deliverables/settings", "/api/v1/workspaces/ws_1/design/settings", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
   it("Settings' General, for a member: no release configuration, which answers only the owner and admins", async () => {
     room = { ...room, policy_version: null };
     await inRoom(() => settingsAt());
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/design/settings", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
   it("Ideas, for a triager: the switch and limit, one page of the inbox, agent names and one organization's people (issue 919)", async () => {
@@ -294,6 +295,13 @@ describe("gateway calls per page render", () => {
     replies.set("/api/v1/workspaces/ws_1/test-reports?limit=50", { ok: true, data: { enabled: true, tasks: [] } });
     await inRoom(() => Testing({ params, searchParams: Promise.resolve({}) }));
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/test-reports?limit=50", "/api/v1/workspaces/ws_1/testing/settings"].toSorted());
+  });
+
+  it("Design: the switch, one page of the Demo and, for who may change its access, the room's visibility (issue 979)", async () => {
+    replies.set("/api/v1/workspaces/ws_1/design/settings", { ok: true, data: { enabled: true, locked: false, changed_by: "per_owner", changed_at: 1, can: { switch: true } } });
+    replies.set("/api/v1/workspaces/ws_1/demo", { ok: true, data: { enabled: true, locked: false, access: "room", version: 1, current_revision_id: null, host: null, revisions: [], next_before: null } });
+    await inRoom(() => Design({ params, searchParams: Promise.resolve({}) }));
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/demo", "/api/v1/workspaces/ws_1/design/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
   it("Settings' Rules, for a member: only the shell's and the room's reads, now that who can see it is General's (issue 739)", async () => {

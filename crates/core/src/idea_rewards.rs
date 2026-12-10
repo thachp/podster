@@ -77,7 +77,10 @@ pub enum RewardError {
 }
 
 impl RewardError {
-    /// The stable code the API answers.
+    /// The stable code the API will answer. No route answers one yet: `rewards_off`, `reward_budget_short`,
+    /// `reward_not_eligible` and `idea_rewards_limit` join `Error.code` with slice R6, which marks this `// codes: errors`
+    /// then (packages/contracts/error-codes.mjs refuses an `ApiError` built from a `code()` marked otherwise).
+    // codes: reasons
     pub fn code(self) -> &'static str {
         match self {
             RewardError::InvalidArgument(_) => "invalid_argument",

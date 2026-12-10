@@ -456,13 +456,14 @@ pub(crate) async fn fetch_marker(env: &Env, host: &str) -> Option<(u16, Vec<u8>)
 
 /// **Fetches the Demo's marker through the room's custom Demo hostname** (issue 979, G6 decision 8), as a visitor would
 /// reach it: as [`fetch_marker`], and on a Room-only name with a marker token for exactly that name, only when the name's
-/// entry, read back from the Demo provider, is a custom Demo entry for exactly this host (`demo_custom_entry_script`)
-/// naming the room's own Demo gate ID, `gate_id`: so no token is signed for another room's gate. The token is for that
+/// entry, read back from the Demo provider, is exactly `value`, the entry the check is for, a custom Demo entry for
+/// exactly this host (`demo_custom_entry_script`) naming the room's own Demo gate ID, `gate_id`: so no token is signed for another room's gate. The token is for that
 /// gate and the epoch the entry names, for 60 seconds, and opens the marker's path with `GET` alone. An open name has no
 /// gate, so its fetch carries nothing. The host is never logged, nor the token.
 pub(crate) async fn fetch_demo_custom_marker(
     env: &Env,
     host: &str,
+    value: &str,
     gate_id: &str,
 ) -> Option<(u16, Vec<u8>)> {
     if !plain_host(host) {
@@ -472,10 +473,14 @@ pub(crate) async fn fetch_demo_custom_marker(
     if provider.on_content_domain(host) {
         return None;
     }
-    let Raw::Value(value) = provider.read_raw_entry(host).await else {
+    let Raw::Value(live) = provider.read_raw_entry(host).await else {
         return None;
     };
-    let entry = podster_core::demo::demo_custom_entry_script(host, &value)?;
+    // Only for exactly the entry the check is for (the security review of PR 1100): anything else there answers nothing.
+    if live != value {
+        return None;
+    }
+    let entry = podster_core::demo::demo_custom_entry_script(host, &live)?;
     if entry.gate_id != gate_id {
         return None;
     }

@@ -518,6 +518,34 @@ describe("the custom Demo host's marker (G6 decision 8)", () => {
     expect(await markerRow(r, name)).toMatchObject({ value, served_at: T + 90_000, set_back_until: null, set_backs: 0, last_code: null });
   }));
 
+  it("checks the marker afresh when a closed name is opened again with the same entry (review of PR 1100)", () => switchedOn(async () => {
+    const r = await room();
+    const demo = await routed(r);
+    const value = `demo:room:${gate(r)}:0:${demo.script}@${demo.name}`;
+    expect(await markerRow(r, demo.name)).toMatchObject({ value, served_at: T });
+    // The object's claim stops being live: the reconcile closes the name, and its entry goes.
+    await inClaim(demo.name, (sql) => sql.exec("UPDATE claim SET state = 'ending' WHERE held = 1"));
+    await reconcile();
+    expect(await hostRow(r, demo.name)).toMatchObject({ open: 0 });
+    expect(await markerRow(r, demo.name)).toMatchObject({ served_at: null });
+    await step(r);
+    expect((await entries())[demo.name]).toBeUndefined();
+    // Live again, and something else now answers at the name: routing opens it, the same entry is written, and the
+    // marker is fetched afresh rather than taken as still served.
+    await inClaim(demo.name, (sql) => sql.exec("UPDATE claim SET state = 'live' WHERE held = 1"));
+    await markerServe(demo.name, { status: 404 });
+    await clockAt(r, T + 1_000);
+    await step(r);
+    await step(r);
+    expect((await entries())[demo.name]).toBe(value);
+    expect(await markerRow(r, demo.name)).toMatchObject({ value, served_at: null, last_code: "custom_marker_awaiting" });
+    // And once it answers with the revision's marker again, it is served.
+    await markerServe(demo.name, {});
+    await clockAt(r, T + 10_000);
+    await step(r);
+    expect(await markerRow(r, demo.name)).toMatchObject({ value, served_at: T + 10_000 });
+  }));
+
   it("records nothing for a name that moved while its fetch was out", () => switchedOn(async () => {
     const r = await room();
     await current(r);

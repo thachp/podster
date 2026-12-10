@@ -80,7 +80,19 @@ pub(super) fn close(sql: &SqlStorage, hostname: &str, now: i64) -> R<bool> {
         "UPDATE demo_custom_host SET open = 0, attempts = 0, next_at = NULL, updated_at = ? WHERE host = ?",
         vec![now.into(), hostname.into()],
     )?;
+    marker_forgotten(sql, hostname, now)?;
     Ok(true)
+}
+
+/// The name stopped serving (closed, or its entry confirmed gone): what its marker last showed no longer holds, so the
+/// next entry that serves there is checked afresh, the same value included (the security review of PR 1100). A set-back
+/// is kept, so closing and opening again never cuts its wait short.
+fn marker_forgotten(sql: &SqlStorage, hostname: &str, now: i64) -> R<()> {
+    exec(
+        sql,
+        "UPDATE demo_custom_marker SET served_at = NULL, next_at = NULL, updated_at = ? WHERE host = ? AND served_at IS NOT NULL",
+        vec![now.into(), hostname.into()],
+    )
 }
 
 /// Whether the room has no custom Demo entry at `hostname` that it may have written: no row, or a closed row whose
@@ -175,9 +187,10 @@ pub(super) fn set_back(sql: &SqlStorage, hostname: &str, now: i64) -> R<bool> {
     .is_empty())
 }
 
-/// A write of `value` confirmed on the name: the marker's wait starts afresh for a value its row isn't checking, or after
-/// a set-back. A value already checking, or seen, keeps its row: a rewrite of the same entry, after the reconcile found it
-/// drifted, is the same switch.
+/// A write of `value` confirmed on the name: the marker's wait starts afresh for a value its row isn't checking, after a
+/// set-back, or once the name stopped serving and its last check was forgotten ([`marker_forgotten`]). Only a value
+/// already seen served keeps its row: a rewrite of that same entry, after the reconcile found it drifted while the name
+/// kept serving, is the same switch.
 fn marker_switched(sql: &SqlStorage, hostname: &str, value: &str, now: i64) -> R<()> {
     exec(
         sql,
@@ -185,7 +198,7 @@ fn marker_switched(sql: &SqlStorage, hostname: &str, value: &str, now: i64) -> R
            VALUES (?1, ?2, ?3, ?3, NULL, NULL, 0, NULL, ?3)
          ON CONFLICT (host) DO UPDATE SET value = ?2, switched_at = ?3, next_at = ?3, served_at = NULL, set_back_until = NULL,
            last_code = NULL, updated_at = ?3
-         WHERE demo_custom_marker.value <> ?2 OR demo_custom_marker.set_back_until IS NOT NULL",
+         WHERE demo_custom_marker.value <> ?2 OR demo_custom_marker.set_back_until IS NOT NULL OR demo_custom_marker.served_at IS NULL",
         vec![hostname.into(), value.into(), now.into()],
     )
 }
@@ -360,7 +373,7 @@ fn answered(sql: &SqlStorage, hostname: &str, value: Option<&str>, taken: bool, 
         )?;
         match value {
             Some(value) => marker_switched(sql, hostname, value, now),
-            None => Ok(()),
+            None => marker_forgotten(sql, hostname, now),
         }
     } else {
         let attempts = int(&row["attempts"]).saturating_add(1);
@@ -527,7 +540,8 @@ impl Workspace {
         let gate = super::demo_job::gate_id(sql)?;
         let seen = match &expected {
             Some(expected) => matches!(
-                crate::content_provider::fetch_demo_custom_marker(&self.env, &name, &gate).await,
+                crate::content_provider::fetch_demo_custom_marker(&self.env, &name, &value, &gate)
+                    .await,
                 Some((200, body)) if body == expected.as_bytes()
             ),
             None => false,

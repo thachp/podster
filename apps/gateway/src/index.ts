@@ -18,6 +18,7 @@ import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from ".
 import { handleUpload } from "./uploads";
 import { handleGithubWebhook } from "./github-webhook";
 import { handleStripeWebhook } from "./stripe-webhook";
+import { RUNNER_RULES_CAPABILITIES } from "./capabilities/runner-rules";
 import { agentAuthCapabilities, executableFor, handlePairing, handlePairingRedeem, onPairingHost, referencesHeldBy, sweepPairings } from "./pairing";
 import { handleUpstreamApi, handleUpstreamCallback, UPSTREAM_CALLBACK_PATH } from "./upstream";
 import { aliasA2aPath, answerA2a, checkA2aRequest, handleA2aCard, isA2aPath, isCardPath } from "./a2a";
@@ -71,6 +72,12 @@ export interface Env {
    * to MCP, A2A or other Agent Auth clients. Unset everywhere until the security review (step 6).
    */
   RUNNER_REFERENCES?: string;
+  /**
+   * Lists Runner's two rules tools, get_runner_rules and confirm_runner_rules, to Runner pairings that hold them when
+   * exactly "true" (issue 1046, the server slice); never to MCP, A2A or other Agent Auth clients. Unset everywhere until
+   * Runner's own slice and the security review.
+   */
+  RUNNER_ROOM_RULES?: string;
   E2E_SIGNUP_SECRET?: string;
   /** GitHub's webhook secret, on the gateway only (M5 step 5). Unset, the webhook route refuses everything. See github-webhook.ts. */
   GITHUB_WEBHOOK_SECRET?: string;
@@ -490,6 +497,10 @@ export function createAuth(env: Env, { testPeople = false, releases = false, app
           let identity: Identity;
           try {
             identity = { ...(await resolveAgent(env, "agent_auth", agentSession.agent.id)), spends } as Identity;
+            // A Runner rules tool is run here only for a Runner pairing that holds it (`executableFor`): the plugin agent
+            // and the capability go to the API, which asks the agent's own Principal about its pairing and decides
+            // (issue 1046, the server-slice gate (1)). No other call carries it.
+            if (RUNNER_RULES_CAPABILITIES.has(capability) && identity.kind === "agent") identity = { ...identity, runnerPairing: { plugin_agent: agentSession.agent.id, capability } };
           } catch (error) {
             if (error instanceof AgentRefused) throw new APIError("FORBIDDEN", { message: error.message });
             throw error;

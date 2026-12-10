@@ -113,6 +113,33 @@ paths:
   /v1/moderation/workspaces/{ws}/restore:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     post: { operationId: restoreWorkspace, tags: [commands], parameters: [{ $ref: "#/components/parameters/idempotencyKey" }], summary: "A Podster operator restores a room its owner deleted, within 7 days of the delete and before its content is erased (decision 276). Operators only: a person the deployment's OPERATORS names, never an agent and never by any place in the room, everyone else `not_allowed` (403). The room comes back archived and private, so nothing runs and nothing is public until its owner acts: its name, goal, context, tasks, messages, plans and files as they were kept, and its owner's place. Nothing the delete ended outside the room's own rows comes back: other members and agents, their claims, grants and tokens, invitations, custom hostnames, the app, its label and store come back only by the owner redoing them. Its organization's room slot is taken again first, `limit_exceeded` (409) when the organization has none free, and the owner's listing row is written again. `workspace.restored`, IDs only, goes to the owner. A room that ever had an app comes back without its app's data, since the delete owed its store's and its managed databases' deletion at once, and the answer's `notice` says so (issue 892, decision 279, question 5; the architect's ruling 90): \"Restoring this room doesn’t bring back its app data. Its app’s store and databases were deleted when the room was deleted, or are still being deleted. Cloudflare keeps a recoverable copy for up to 7 days, which Podster doesn’t restore.\" A restore never cancels a deletion owed. For a room that never had an app it is null. The room records the restore as Podster's act, as every operator action (decision 158): the operator is named only in the operators' own record, written before the restore and marked with its outcome. A refused or unanswered restore gives the slot back only if it took it and the room is still deleted, so a restore that won a race keeps its slot. A room not deleted is 409 `invalid_transition`; after 7 days, or once the erasure ran, 409 `restore_window_closed`; an unknown room 404 `workspace_not_found`. The operator's retry with the same key gets the first answer. Answers `{ status: \"archived\", visibility: \"private\", notice }`", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+  /v1/moderation/deleted-workspaces:
+    get:
+      operationId: listDeletedWorkspaces
+      tags: [queries]
+      summary: "The rooms their owners deleted that a Podster operator may still restore (issue 892; the architect's ruling 93 of 2026-12-10; decision 276), as `{ workspaces }`, the most recently deleted first, at most 200, each `{ workspace_id, deleted_at, restorable_until }`: `restorable_until` is when its 7 days end and its content is erased. Operators only: a person the deployment's OPERATORS names, never an agent, everyone else `not_allowed` (403). IDs and times only, never a room's name, owner, organization or anything it held. A read model that authorizes nothing: `restoreWorkspace` still asks the room itself, so a room listed here whose restore another operator already made answers `invalid_transition`. A room is listed by its own alarm, before it gives its organization's room slot back, and taken off by a restore that succeeded or once its 7 days end. A room deleted before this list existed and whose slot was already given back isn't listed; its ID still restores. A read: nothing is recorded."
+      responses:
+        "200":
+          description: "`{ workspaces }`"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [workspaces]
+                properties:
+                  workspaces:
+                    type: array
+                    maxItems: 200
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [workspace_id, deleted_at, restorable_until]
+                      properties:
+                        workspace_id: { type: string }
+                        deleted_at: { type: integer }
+                        restorable_until: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
   /v1/moderation/organizations/{org}/restore:
     parameters: [{ name: org, in: path, required: true, schema: { type: string } }]
     post: { operationId: restoreOrganization, tags: [commands], parameters: [{ $ref: "#/components/parameters/idempotencyKey" }], summary: "A Podster operator restores an organization deleted within the last 7 days, before its details are erased (decision 278). Operators only: a person the deployment's OPERATORS names, never an agent, everyone else `not_allowed` (403). The organization comes back with its name, its audit, its release switch and delegation as they were, and the person who deleted it as its only admin, through the gateway's directory, which follows this answer; its agents stay disconnected, for an admin to reconnect with new credentials. Other people, invitations, credentials, Runner pairings, agents' places in rooms and its rooms don't come back: each room is restored on its own, by `restoreWorkspace`, while its own window lasts. Its own events record `organization.restored` as Podster, never the operator, whose action the operators' record keeps. 409 `restore_window_closed` after the 7 days or the erasure, 409 `invalid_transition` for an organization that isn't deleted. A retry with the same key gets the first answer. Answers `{ status: \"restored\", deleted_by }`.", responses: { "200": { description: "`{ status: \"restored\", deleted_by }`", content: { application/json: { schema: { type: object, required: [status, deleted_by], properties: { status: { type: string, enum: [restored] }, deleted_by: { type: string } } } } } }, default: { $ref: "#/components/responses/Error" } } }
@@ -845,7 +872,7 @@ paths:
     get:
       operationId: getDemo
       tags: [queries]
-      summary: "The room's Demo (issue 979, DESIGN-DEMO.md sections 4, 6 and 9): whether Design is on, the access setting (`room` or `public`), the current revision's ID, and a page of revisions, newest first, each with its ID (`drv_…`), commit, the `mockup` tree's SHA, build ID (`bld_…`), source (`draft` or `default_branch`), state, the task and submission a draft came from, and when it was asked, served, approved, retired or expires; a failed one's reason code. Filtered per viewer by the room's own policy: a draft of a task the caller can't see is left out. **A host is named only to a person who may view the Demo (people whose own role in the room lets them see it), or to anyone while the Demo is public, and a draft's host only to a person who may view it:** an agent never gets a ticket or a draft's host. A Demo is a design, not the app: nothing here is a release or a preview. **Built behind `DESIGN_DEMOS`** (issue 979, slice G4a): whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true` (staging alone sets it), this is a path nobody defined (`not_found`, 404), whoever asks. Takes `before`, a revision ID from `next_before`, for the next page of 50. Agents reach it through `get_demo`, which the gateway lists only while the API answers Design's routes."
+      summary: "The room's Demo (issue 979, DESIGN-DEMO.md sections 4, 6 and 9): whether Design is on, the access setting (`room` or `public`), the current revision's ID, and a page of revisions, newest first, each with its ID (`drv_…`), commit, the `mockup` tree's SHA, build ID (`bld_…`), source (`draft` or `default_branch`), state, the task and submission a draft came from, and when it was asked, served, approved, retired or expires; a failed one's reason code. Filtered per viewer by the room's own policy: a draft of a task the caller can't see is left out. **A host is named only to a person who may view the Demo (people whose own role in the room lets them see it), or to anyone while the Demo is public, and a draft's host only to a person who may view it:** an agent never gets a ticket or a draft's host. A Demo is a design, not the app: nothing here is a release or a preview. **Built behind `DESIGN_DEMOS`** (issue 979, slice G4a): whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true` (staging alone sets it), this is a path nobody defined (`not_found`, 404), whoever asks. Takes `before`, a revision ID from `next_before`, for the next page of 50. A draft names its task's title and key; to a person, a public Demo names who made it public and when; to people other than guests, the day's publishes and the revisions kept, against the limits. Agents reach it through `get_demo`, which the gateway lists only while the API answers Design's routes."
       responses: { "200": { description: "The room's Demo, as the caller may see it", content: { application/json: { schema: { $ref: "#/components/schemas/Demo" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/demo/access:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -1362,7 +1389,7 @@ paths:
     put:
       operationId: setTaskDesignRefs
       tags: [commands]
-      summary: "Set a task's design references (issue 979, DESIGN-DEMO.md section 7): up to 5 approved revisions of the room's Demo, as a whole list, an empty one unlinking them all. Whoever may edit the task (`updateTask`'s who). Send the task's `version`; it doesn't change it or return the task to `offered`, since a reference isn't instructions or criteria. A revision that isn't approved, or is retired, is refused `invalid_argument`; one the room doesn't have `demo_not_found`. Linking needs Design on (`design_off`, 409); unlinking doesn't. The task read names each reference by revision ID, commit, build ID and the path `mockup/`, and a host only to a person who may view the Demo, or to anyone while it is public: an agent reads the design's source from the repository at that commit. A later approved revision doesn't move a reference. Records `task.design_refs_changed`, IDs only, told to the owner and human admins but whoever set it (section 9.4). **Built behind `DESIGN_DEMOS`** (issue 979, slice G4a): whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true` (staging alone sets it), this is a path nobody defined (`not_found`, 404), whoever asks. Agents reach it through `set_task_design_refs`, which the gateway lists only while the API answers Design's routes."
+      summary: "Set a task's design references (issue 979, DESIGN-DEMO.md section 7): up to 5 approved revisions of the room's Demo, as a whole list, an empty one unlinking them all. Whoever may edit the task (`updateTask`'s who). Send the task's `version`. A change raises it (so a second editor saving against the same version gets `version_conflict`, never a silent overwrite) but never returns the task to `offered`, since a reference isn't instructions or criteria. The list is the references the caller can see: stored references to revisions whose source task the caller can't see are kept, and count toward the 5. A revision that isn't approved, or is retired, is refused `invalid_argument`; one the room doesn't have `demo_not_found`. Linking needs Design on (`design_off`, 409); a list that only takes away from the visible references, or saves them unchanged, is an unlink and doesn't (section 7, ruling 87). The task read names each reference by revision ID, commit, build ID and the path `mockup/`, and a host only to a person who may view the Demo, or to anyone while it is public: an agent reads the design's source from the repository at that commit. A later approved revision doesn't move a reference. Records `task.design_refs_changed`, IDs only, told to the owner and human admins but whoever set it (section 9.4). **Built behind `DESIGN_DEMOS`** (issue 979, slice G4a): whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true` (staging alone sets it), this is a path nobody defined (`not_found`, 404), whoever asks. Agents reach it through `set_task_design_refs`, which the gateway lists only while the API answers Design's routes."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTaskDesignRefs" } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
@@ -2865,7 +2892,7 @@ components:
       additionalProperties: false
       required: [version, revision_ids]
       properties:
-        version: { type: integer, description: "The task's version. It doesn't change." }
+        version: { type: integer, description: "The task's version. A change raises it." }
         revision_ids: { type: array, maxItems: 5, uniqueItems: true, items: { type: string, pattern: "^drv_[0-9a-f]{32}$" }, description: "Approved revisions of the room's Demo, at most 5. An empty list unlinks them all." }
     DemoRevision:
       type: object
@@ -2879,6 +2906,8 @@ components:
         source: { type: string, enum: [draft, default_branch] }
         state: { type: string, enum: [requested, uploading, served, approved, failed, retired] }
         task_id: { type: [string, "null"], description: "The design task a draft came from." }
+        task_title: { type: [string, "null"], description: "That task's title, for the revision's From line: agent content, shown as data. Null for a default-branch revision." }
+        task_key: { type: [string, "null"], description: "That task's board key (issue 793), a label only, or null." }
         submission_no: { type: [integer, "null"], description: "The submission whose commit built it, once submitted." }
         failure_code: { type: [string, "null"], description: "A fixed reason code, only while failed." }
         requested_at: { type: integer }
@@ -2902,6 +2931,10 @@ components:
         custom_hostname: { oneOf: [{ $ref: "#/components/schemas/DemoHostnameView" }, { type: "null" }], description: "The room's custom Demo hostname (slice G6), its name and setup status only, to whoever may be shown the main host (an agent only while the Demo is public, as for the main host), since it serves what the main host serves; null otherwise. Only a name that is claimed and routed is ever shown: a pending, refused, ending or ended request never is. Its challenge, who asked and Cloudflare's status are on `getDemoHostname`, for the owner only." }
         revisions: { type: array, items: { $ref: "#/components/schemas/DemoRevision" } }
         next_before: { type: [string, "null"] }
+        access_set_by: { type: [string, "null"], description: "Who made the Demo public, a participant ID, only to a person and only while it is public." }
+        access_set_at: { type: [integer, "null"], description: "When it was made public, with `access_set_by`." }
+        published_today: { type: [integer, "null"], description: "Publishes asked for in this room this UTC day, of 20 (`demo_limit`). Only to people other than guests." }
+        kept: { type: [integer, "null"], description: "Revisions kept, of 100 (`demo_revisions_full`): requested, uploading, served or approved, so failed and retired ones aren't counted. Only to people other than guests." }
     SetIdeaSettings:
       type: object
       additionalProperties: false
@@ -3608,12 +3641,20 @@ components:
         expected_version: { type: integer, minimum: 0 }
     AppServices:
       type: object
-      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. **An agent's read** (`list_app_services`, slice 4; the architect's ruling on PR 1018, the design's section 3 matrix) has no `deletions`, and each service only its `binding`, `kind`, `state`, `preview` and `production`: never a service's ID, who added it, or a time. People get the whole set, and every command answers it whole."
+      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. **An agent's read** (`list_app_services`, slice 4; the architect's ruling on PR 1018, the design's section 3 matrix) has no `deletions` and no `store`, and each service only its `binding`, `kind`, `state`, `preview` and `production`: never a service's ID, who added it, or a time. People get the whole set, and every command answers it whole."
       additionalProperties: false
       required: [version, services, limits]
       properties:
         version: { type: integer, minimum: 0 }
         services: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/AppService" } }
+        store:
+          type: object
+          description: "People only, never in an agent's read (issue 892; PR 1088's demo): the app's own `STORE`, which decision 279 counts as one of its databases and holds to the same cap, by the current production label's store and the current preview slot's. Each is its size as D1's own metadata last said it, read hourly as a service database's is, never by a query, or `null` for no label, no store made, a store owed its deletion, or one not read yet. Never the store's name or ID. `full` at `limits.database_bytes`, when the content Worker refuses that label's writes, `507 app_storage_full`."
+          additionalProperties: false
+          required: [production, preview]
+          properties:
+            production: { $ref: "#/components/schemas/AppServiceStorage" }
+            preview: { $ref: "#/components/schemas/AppServiceStorage" }
         deletions: { type: array, items: { $ref: "#/components/schemas/AppServiceDeletion" }, description: "Slice 3: each database owed a deletion, by its service's ID and environment, and where it stands. Never a database's name or ID." }
         limits:
           type: object
@@ -3623,7 +3664,7 @@ components:
             databases_per_app: { type: integer, description: "The most databases an app may have, its `STORE` included: 3." }
             store_counted: { type: boolean, description: "Always true: the app's `STORE` counts toward `databases_per_app`." }
             changes_per_day: { type: integer, description: "The most changes a room may make in a rolling day: 20." }
-            database_bytes: { type: integer, description: "The storage cap of each service database, 500 MB (500,000,000 bytes; decision 279, question 2). At it, writes are refused and reads go on." }
+            database_bytes: { type: integer, description: "The storage cap of each service database and of `STORE`, 500 MB (500,000,000 bytes; decision 279, question 2). At it, writes are refused and reads go on." }
     AppService:
       type: object
       description: "One managed service. Never a database's name or ID. `id`, `added_by`, `added_at` and `updated_at` are given to people only, never in an agent's read."
@@ -3647,15 +3688,16 @@ components:
       properties:
         state: { type: string, enum: [none, creating, made, failed] }
         failure: { type: [string, "null"], enum: [service_quota_exceeded, service_create_failed, null], description: "`service_quota_exceeded`: the deployment's ledger refused it, at its 200 databases or the owner's spend ceiling, and nothing was sent. `service_create_failed`: Cloudflare said it made nothing." }
-        storage:
-          type: [object, "null"]
-          description: "People only, never in an agent's read (issue 892's storage cap; the architect's ruling 88): the database's size as D1's own metadata last said it (`file_size`), read hourly by the room with Podster's D1 credential, never by a query; `null` until a read answered. `full` once it is at `limits.database_bytes` (the label's `STORE` is held to the same cap): the content Worker then refuses the app's writes on every host of that environment's label, `507 app_storage_full`, and its reads go on; nothing is deleted."
-          additionalProperties: false
-          required: [bytes, read_at, full]
-          properties:
-            bytes: { type: integer, minimum: 0 }
-            read_at: { type: integer }
-            full: { type: boolean }
+        storage: { $ref: "#/components/schemas/AppServiceStorage" }
+    AppServiceStorage:
+      type: [object, "null"]
+      description: "People only, never in an agent's read (issue 892's storage cap; the architect's ruling 88): the database's size as D1's own metadata last said it (`file_size`), read hourly by the room with Podster's D1 credential, never by a query; `null` until a read answered. `full` once it is at `limits.database_bytes` (the label's `STORE` is held to the same cap): the content Worker then refuses the app's writes on every host of that environment's label, `507 app_storage_full`, and its reads go on; nothing is deleted."
+      additionalProperties: false
+      required: [bytes, read_at, full]
+      properties:
+        bytes: { type: integer, minimum: 0 }
+        read_at: { type: integer }
+        full: { type: boolean }
     AddAppService:
       type: object
       additionalProperties: false
@@ -3676,7 +3718,7 @@ components:
         cause: { type: string, enum: [owner_deleted, operator_takedown, label_retired, room_deleted] }
         owed_at: { type: integer }
         deleted_at: { type: [integer, "null"] }
-        notice: { type: [string, "null"], description: "The owner's words of 2026-11-17 for deleted app data, exactly, once nothing can reach the database (D1 said it gone, or nothing the room serves or keeps is bound to it): Your app’s data is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good. Spike S (PR 1065, 2026-12-07) re-read D1's undelete window as 7 days. Those words only while the deletion can run on this deployment (Podster's D1 credential configured); otherwise: Your app’s data is owed its deletion, and nothing new can read it. Podster deletes it once managed services are available here; until then it is kept. `null` while anything may still reach it." }
+        notice: { type: [string, "null"], description: "The owner's words of 2026-11-17 for deleted app data, exactly, once nothing can reach the database (D1 said it gone, or nothing the room serves or keeps is bound to it): Your app’s data is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good. Spike S (PR 1065, 2026-12-07) re-read D1's undelete window as 7 days. Those words only while the deletion can run on this deployment (Podster's D1 credential configured); otherwise: Your app’s data is owed its deletion, and no new release can read it. Podster deletes it once managed services are available here; until then it is kept. `null` while anything may still reach it." }
     DeleteAppService:
       type: object
       additionalProperties: false

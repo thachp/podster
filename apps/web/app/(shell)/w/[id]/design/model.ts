@@ -21,6 +21,9 @@ export type DemoRevision = {
   source: "draft" | "default_branch";
   state: RevisionState;
   task_id: string | null;
+  /** The draft's task's title (agent content, shown as data) and board key, when the viewer may see that task. */
+  task_title?: string | null;
+  task_key?: string | null;
   submission_no?: number | null;
   failure_code: string | null;
   requested_at: number;
@@ -31,7 +34,24 @@ export type DemoRevision = {
   host: string | null;
 };
 
-export type Demo = { enabled: boolean; locked: boolean; access: "room" | "public"; version: number; current_revision_id: string | null; host: string | null; revisions: DemoRevision[]; next_before: string | null };
+export type Demo = {
+  enabled: boolean;
+  locked: boolean;
+  access: "room" | "public";
+  version: number;
+  current_revision_id: string | null;
+  host: string | null;
+  revisions: DemoRevision[];
+  next_before: string | null;
+  /** The custom Demo hostname (slice G6), name and setup status only, to whoever is shown the main host. */
+  custom_hostname?: { hostname: string; setup_status: "proof_pending" | "provider_pending" | "active" | "ended" | "failed" } | null;
+  /** Who made it public and when: to people, only while it's public. */
+  access_set_by?: string | null;
+  access_set_at?: number | null;
+  /** The limits as they stand, to people other than guests: publishes asked for today (UTC), and revisions kept. */
+  published_today?: number | null;
+  kept?: number | null;
+};
 
 export const DEMO_NOT_APP = "A Demo is a design, not the app. It isn't a release, and Preview and Production are unaffected.";
 
@@ -57,6 +77,27 @@ export const isDraft = (revision: Pick<DemoRevision, "state" | "source">) => rev
 export const mayBeCurrent = (revision: Pick<DemoRevision, "state" | "source">) => revision.state === "approved" || (revision.state === "served" && revision.source === "default_branch");
 export const shownIn = (show: DemoShow) => (revision: Pick<DemoRevision, "state">) => show === "all" || (revision.state !== "retired" && revision.state !== "failed");
 
+/**
+ * Where a revision came from, as the demo's `demoSource()` words it: "From main", or a draft's "{key} {title} · version {N}",
+ * the task's own words as plain text. A draft whose task the read didn't name says only that it came from a design task.
+ */
+export function revisionFrom(revision: Pick<DemoRevision, "source" | "task_title" | "task_key" | "submission_no">, plain: (text: string) => string) {
+  if (revision.source === "default_branch") return "From main";
+  if (!revision.task_title) return "From a design task";
+  const key = revision.task_key ? `${plain(revision.task_key)} ` : "";
+  return `${key}${plain(revision.task_title)}${revision.submission_no ? ` · version ${revision.submission_no}` : ""}`;
+}
+
+/** The limits line under Revisions: today's publishes and the revisions kept when the read gives them, the limits alone otherwise. */
+export function limitsText(demo: Pick<Demo, "published_today" | "kept">) {
+  const counts = typeof demo.published_today === "number" && typeof demo.kept === "number" ? `${demo.published_today} of ${PUBLISHES_A_DAY} publishes today · ${demo.kept} of ${REVISIONS_KEPT} revisions kept.` : `Up to ${PUBLISHES_A_DAY} publishes a day and ${REVISIONS_KEPT} revisions kept.`;
+  return `${counts} Drafts expire 30 days after they're served unless approved. Only an approved revision, or one from main, can be current.`;
+}
+
+/** Why a member's greyed control is greyed, as the demo's tooltips say. */
+export const ONLY_MANAGERS = "Only the owner or a human admin can do this";
+export const OFF_WHY = "Design is off. Turn it on in Settings to change this.";
+
 export const shortRevision = (id: string) => `${id.slice(0, 12)}…`;
 export const shortBuild = (id: string) => `${id.slice(0, 12)}…`;
 export const shortCommit = (sha: string) => sha.slice(0, 7);
@@ -68,7 +109,7 @@ export const shortCommit = (sha: string) => sha.slice(0, 7);
 const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 export const demoUrl = (host: string | null | undefined) => (typeof host === "string" && HOSTNAME.test(host) ? `https://${host}/` : null);
 
-const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+export const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 /** A revision's chips, by what each state means. */
 export function revisionChips(revision: DemoRevision, currentId: string | null): { meaning: StatusMeaning; text: string }[] {

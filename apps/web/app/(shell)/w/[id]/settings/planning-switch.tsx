@@ -110,3 +110,34 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
     </div>
   );
 }
+
+/**
+ * A switch the viewer can't flip, shown greyed with why, as the demo's Design row is for members and in a locked room
+ * (follow-up of PR 1090's review). It sends nothing.
+ */
+export function DisabledSwitch({ label, on, why }: { label: string; on: boolean; why: string }) {
+  const note = useId();
+  return (
+    <div className="flex flex-col gap-1.5 min-[560px]:items-end">
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-label={label}
+          aria-describedby={note}
+          disabled
+          aria-disabled="true"
+          title={why}
+          className={cn("relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border outline-none disabled:opacity-45", on ? "border-primary bg-primary" : "border-control bg-sunk")}
+        >
+          <span aria-hidden className={cn("inline-block size-4 rounded-full bg-surface shadow", on ? "translate-x-[22px]" : "translate-x-[3px]")} />
+        </button>
+        <span aria-hidden>{on ? "On" : "Off"}</span>
+      </div>
+      <p id={note} className="text-[12.5px] text-faint">
+        {why}
+      </p>
+    </div>
+  );
+}

@@ -300,33 +300,36 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     ]);
   }));
 
-  it("links up to five approved revisions to a task, keeps its version, and unlinks while off", () => switchedOn(async () => {
+  it("links up to five approved revisions to a task, raises its version on a change, and unlinks while off", () => switchedOn(async () => {
     const r = await room();
     await setDesign(r, true);
     await revisions(r);
     const refs = (ids: string[], who: Who = r.owner, version = 2) => api(who, "PUT", path(r, "/tasks/tsk_dsg_other/design-refs"), { version, revision_ids: ids });
-    expect((await refs([rev(2)])).body).toEqual({ task_id: "tsk_dsg_other", revision_ids: [rev(2)] });
-    expect(refused(await refs([rev(1)]))).toEqual([400, "invalid_argument"]);
-    expect(refused(await refs([rev(9)]))).toEqual([404, "demo_not_found"]);
-    expect(refused(await refs([rev(2), rev(2)]))).toEqual([400, "invalid_argument"]);
-    expect(refused(await refs([rev(2), rev(3), rev(4), rev(5), rev(6), rev(7)]))).toEqual([400, "invalid_argument"]);
-    expect(refused(await refs(["drv_x"]))).toEqual([400, "invalid_argument"]);
-    expect(refused(await refs([rev(2)], r.owner, 1))).toEqual([409, "version_conflict"]);
+    expect((await refs([rev(2)])).body).toEqual({ task_id: "tsk_dsg_other", revision_ids: [rev(2)], version: 3 });
+    // Two editors saving against the same version: the second is refused, never a silent overwrite (PR 1094's review).
+    expect(refused(await refs([rev(4)], r.owner, 2))).toEqual([409, "version_conflict"]);
+    expect(refused(await refs([rev(1)], r.owner, 3))).toEqual([400, "invalid_argument"]);
+    expect(refused(await refs([rev(9)], r.owner, 3))).toEqual([404, "demo_not_found"]);
+    expect(refused(await refs([rev(2), rev(2)], r.owner, 3))).toEqual([400, "invalid_argument"]);
+    expect(refused(await refs([rev(2), rev(3), rev(4), rev(5), rev(6), rev(7)], r.owner, 3))).toEqual([400, "invalid_argument"]);
+    expect(refused(await refs(["drv_x"], r.owner, 3))).toEqual([400, "invalid_argument"]);
+    // Saving what's there changes nothing, and the version stays.
+    expect((await refs([rev(2)], r.owner, 3)).body).toEqual({ task_id: "tsk_dsg_other", revision_ids: [rev(2)], version: 3 });
     // The guest can't see the task; the agent can't edit a task it doesn't request.
     expect(refused(await refs([], r.guest))).toEqual([404, "task_not_found"]);
     expect(refused(await refs([], AGENT))).toEqual([403, "not_allowed"]);
     // A revision of a task the caller can't see is one they aren't told exists: the guest edits their own task and is
     // refused an approved revision of the design task they can't see, as if it were unknown; the owner may link it.
     await inRoom(r.room, (sql) => sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_dsg_guest', 'Guest task', 'x', ?, ?, 'open', 1, 1, 1)", r.guest.id, r.owner.id));
-    const guestRefs = (ids: string[]) => api(r.guest, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: ids });
+    const guestRefs = (ids: string[], version = 1) => api(r.guest, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version, revision_ids: ids });
     expect(refused(await guestRefs([rev(2)]))).toEqual([404, "demo_not_found"]);
     expect(refused(await guestRefs([rev(9)]))).toEqual([404, "demo_not_found"]);
     expect((await api(r.owner, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: [rev(2)] })).status).toBe(200);
-    await api(r.owner, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: [] });
-    expect(await all(r.room, "SELECT version, status FROM task WHERE id = 'tsk_dsg_other'")).toEqual([{ version: 2, status: "open" }]);
+    await api(r.owner, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 2, revision_ids: [] });
+    expect(await all(r.room, "SELECT version, status FROM task WHERE id = 'tsk_dsg_other'")).toEqual([{ version: 3, status: "open" }]);
     await setDesign(r, false);
-    expect(refused(await refs([rev(2)], r.owner, 2))).toEqual([409, "design_off"]);
-    expect((await refs([], r.owner, 2)).body).toEqual({ task_id: "tsk_dsg_other", revision_ids: [] });
+    expect(refused(await refs([rev(4)], r.owner, 3))).toEqual([409, "design_off"]);
+    expect((await refs([], r.owner, 3)).body).toEqual({ task_id: "tsk_dsg_other", revision_ids: [], version: 4 });
     expect(await all(r.room, "SELECT count(*) AS n FROM task_design_ref")).toEqual([{ n: 0 }]);
     expect(await events(r, "task.design_refs_changed")).toEqual([
       { actor_id: r.owner.id, task_id: "tsk_dsg_other", subject_id: null },
@@ -336,6 +339,39 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     ]);
     // Each told to the human admin, never to the owner who linked, the member, the guest or the agent (section 9.4).
     expect(await told(r, "task.design_refs_changed")).toEqual([r.admin.id, r.admin.id, r.admin.id, r.admin.id]);
+  }));
+
+  it("unlinks one of two references while Design is off: taking away is never design_off (section 7, ruling 87)", () => switchedOn(async () => {
+    const r = await room();
+    await setDesign(r, true);
+    await revisions(r);
+    const refs = (ids: string[], version: number) => api(r.owner, "PUT", path(r, "/tasks/tsk_dsg_other/design-refs"), { version, revision_ids: ids });
+    expect((await refs([rev(2), rev(4)], 2)).status).toBe(200);
+    await setDesign(r, false);
+    const one = await refs([rev(4)], 3);
+    expect([one.status, one.body]).toEqual([200, { task_id: "tsk_dsg_other", revision_ids: [rev(4)], version: 4 }]);
+    expect(await all(r.room, "SELECT revision_id FROM task_design_ref WHERE task_id = 'tsk_dsg_other'")).toEqual([{ revision_id: rev(4) }]);
+    // Adding back is a link, still refused while off.
+    expect(refused(await refs([rev(4), rev(2)], 4))).toEqual([409, "design_off"]);
+  }));
+
+  it("keeps references the editor can't see when it saves: only the visible ones are replaced (PR 1094's review)", () => switchedOn(async () => {
+    const r = await room();
+    await setDesign(r, true);
+    await revisions(r);
+    // The guest requests its own task, so it may edit it, but can't see the design task rev(2) came from.
+    await inRoom(r.room, (sql) => sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_dsg_guest', 'Guest task', 'x', ?, ?, 'open', 1, 1, 1)", r.guest.id, r.owner.id));
+    const linked = await api(r.owner, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: [rev(2), rev(4)] });
+    expect(linked.status).toBe(200);
+    const stored = () => all(r.room, "SELECT revision_id FROM task_design_ref WHERE task_id = 'tsk_dsg_guest' ORDER BY revision_id");
+    // The guest's read names only rev(4).
+    const read = (await api(r.guest, "GET", path(r, "/tasks/tsk_dsg_guest"))).body;
+    expect(read.design_refs.map((x: any) => x.revision_id)).toEqual([rev(4)]);
+    // Saving what it sees changes nothing; clearing what it sees leaves rev(2) linked.
+    expect((await api(r.guest, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 2, revision_ids: [rev(4)] })).body).toEqual({ task_id: "tsk_dsg_guest", revision_ids: [rev(4)], version: 2 });
+    expect(await stored()).toEqual([{ revision_id: rev(2) }, { revision_id: rev(4) }]);
+    expect((await api(r.guest, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 2, revision_ids: [] })).body).toEqual({ task_id: "tsk_dsg_guest", revision_ids: [], version: 3 });
+    expect(await stored()).toEqual([{ revision_id: rev(2) }]);
   }));
 
   it("reads the Demo: hosts only to who may view, a draft's never to an agent, and drafts of hidden tasks left out", () => switchedOn(async () => {
@@ -348,17 +384,33 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     expect(owner.revisions.map((x: any) => x.id)).toEqual([rev(5), rev(4), rev(3), rev(2), rev(1)]);
     expect(hosts(owner)).toEqual({ [rev(5)]: null, [rev(4)]: `dsgmain1.${DOMAIN}`, [rev(3)]: `dsghidden.${DOMAIN}`, [rev(2)]: `dsgapproved.${DOMAIN}`, [rev(1)]: `dsgdraft.${DOMAIN}` });
     expect(owner.revisions.find((x: any) => x.id === rev(5))).toMatchObject({ state: "failed", failure_code: "demo_path_outside", build_id: null });
+    // A draft names its task's title and key; a default-branch revision names none. The limits as they stand: nothing asked
+    // today (these rows are from 1970), and four kept, the failed one left out. Room only, so nobody made it public.
+    const titled = owner.revisions.find((x: any) => x.id === rev(1));
+    expect([typeof titled.task_title, titled.task_title.length > 0, "task_key" in titled]).toEqual(["string", true, true]);
+    expect(owner.revisions.find((x: any) => x.id === rev(4))).toMatchObject({ task_title: null, task_key: null });
+    expect(owner).toMatchObject({ published_today: 0, kept: 4, access_set_by: null, access_set_at: null });
+    expect((await demo(r, r.member)).body).toMatchObject({ published_today: 0, kept: 4 });
     // A guest may view, but sees only its own tasks' drafts (none here) and the default branch's.
     const guest = (await demo(r, r.guest)).body;
     expect(guest.revisions.map((x: any) => x.id)).toEqual([rev(4)]);
     expect(guest.host).toBe(`dsgmain.${DOMAIN}`);
+    expect(guest).toMatchObject({ published_today: null, kept: null });
     // An agent, Room only: no host at all.
     const agent = (await demo(r, AGENT)).body;
     expect(agent.host).toBeNull();
+    expect(agent).toMatchObject({ published_today: null, kept: null, access_set_by: null });
     expect(Object.values(hosts(agent)).every((h) => h === null)).toBe(true);
     // Public: the main host and approved and default-branch hosts to the agent, never a draft's.
     await setAccess(r, "public");
     const open = (await demo(r, AGENT)).body;
+    // Who made it public goes to people, never to an agent.
+    expect(open).toMatchObject({ access_set_by: null, access_set_at: null });
+    const shown = (await demo(r)).body;
+    expect([shown.access_set_by, typeof shown.access_set_at]).toEqual([r.owner.id, "number"]);
+    expect((await demo(r, r.member)).body.access_set_by).toBe(r.owner.id);
+    // Never to a guest (PR 1094's review).
+    expect((await demo(r, r.guest)).body).toMatchObject({ access_set_by: null, access_set_at: null });
     expect(open.host).toBe(`dsgmain.${DOMAIN}`);
     expect(hosts(open)).toMatchObject({ [rev(4)]: `dsgmain1.${DOMAIN}`, [rev(2)]: `dsgapproved.${DOMAIN}`, [rev(1)]: null, [rev(3)]: null });
     expect(JSON.stringify(open)).not.toContain("dsgdraft");

@@ -146,8 +146,8 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // Off: nothing taken down; publishing, current, access, grants and hostname changes refused; retire and hostname removal allowed.
   location.hash = '#settings'; __t.fromHash(); click({ act: 'design-toggle' }); __t.render();
   if (S.design.on || toastNow() !== 'Design turned off. The current Demo keeps serving until someone retires it.') fail('off toast ' + toastNow());
-  none('off sidebar', side(), 'href="#design"'); want('off row', html, 'aria-label="Design" aria-checked="false"', 'retiring and removing the hostname still work');
-  c = page(); want('off page', c, 'Design is off in this workroom', 'the current Demo keeps serving at', 'Retiring a revision, making the Demo Room only and removing the hostname still work', 'Open demo',
+  none('off sidebar', side(), 'href="#design"'); want('off row', html, 'aria-label="Design" aria-checked="false"', 'taking back a grant and removing the hostname still work');
+  c = page(); want('off page', c, 'Design is off in this workroom', 'the current Demo keeps serving at', 'Retiring a revision, making the Demo Room only, taking back a grant and removing the hostname still work', 'Open demo',
     'data-act="demo-pub-ask" disabled', 'data-act="demo-grant-add" disabled', 'data-act="demo-retire-ask"', 'data-act="demo-host-rm"');
   none('off page', c, 'data-act="demo-retire-ask" disabled', 'data-act="demo-host-rm" disabled');
   if (S.design.current !== APPR) fail('off took the Demo down');
@@ -157,6 +157,9 @@ module.exports = ({ src, indexHtml, views, section }) => {
   S.design.access = 'public'; c = page(); none('off room only', c, 'data-act="demo-access" data-v="room" disabled');
   click({ act: 'demo-access', v: 'room' }); if (S.design.access !== 'room') fail('off: back to Room only refused');
   click({ act: 'demo-host-rm' }); if (S.design.host) fail('off hostname removal');
+  // Ruling 95: taking a grant back narrows access, so it works with Design off; giving one doesn't.
+  S.design.grants = [['Design Agent', 'agent', 'Elena Lopez', 'today']]; c = page(); want('off take back', c, 'data-act="demo-grant-rm"'); none('off take back', c, 'data-act="demo-grant-rm" disabled');
+  click({ act: 'demo-grant-rm', p: 'Design Agent' }); if (S.design.grants.length) fail('off: taking back a grant refused');
   c = sheet(25); want('off sheet', c, 'Design is off.', NOT_APP);
   // Locked: a workroom on the owner's own repository.
   S.trouble.existingRepo = true; location.hash = '#settings'; __t.fromHash(); want('locked row', html, 'aria-label="Design" aria-checked="false" disabled'); none('locked', side(), 'href="#design"');

@@ -62,14 +62,29 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // The reviewer's preview carries the controller's edit mark.
   click({ act: 'wlog-edit', k: 'instr', i: '0' }); S.wlog.d.edit.v = 'One page for staff.'; click({ act: 'wlog-edit-save' }); __t.render();
   if (html.indexOf('· edited by Sam') < 0) throw new Error('wlog preview edit mark'); click({ act: 'wlog-demo-reset' });
-  // Organization oversight (decision 7, ruling 75): Elena reads Menu Agent's shared log; withdraw only once control moved.
+  // Ruling 91: the organization's agent page never lists, reads or withdraws a log; it only says one can be withdrawn, once control moved, and links to the task.
   S.as = 'elena'; location.hash = '#org-agent'; __t.fromHash();
-  if (html.indexOf('Work logs') < 0 || html.indexOf('Drafts and logs left out never show here') < 0 || html.indexOf('only he can withdraw it') < 0 || html.indexOf('wlog-org-ask') >= 0) throw new Error('wlog org view');
-  click({ act: 'wlog-org-ask', v: '1' }); click({ act: 'wlog-org-withdraw' }); if (S.wlog.org.st !== 'shared') throw new Error('wlog org withdraw before control moved');
-  click({ act: 'wlog-org-open' }); __t.render(); for (const w of ['Recorded by Podster', 'Checks', 'Build and 6 tests passed', 'The agent says', '30-minute slots']) if (html.indexOf(w) < 0) throw new Error('wlog org read ' + w);
-  S.trouble.wlogMoved = true; __t.render(); if (html.indexOf('Marco no longer controls Menu Agent') < 0 || html.indexOf('data-act="wlog-org-ask" data-v="1"') < 0) throw new Error('wlog org moved');
-  click({ act: 'wlog-org-ask', v: '1' }); __t.render(); if (html.indexOf('Withdraw this work log?') < 0) throw new Error('wlog org confirm');
-  click({ act: 'wlog-org-withdraw' }); __t.render(); if (S.wlog.org.st !== 'withdrawn' || html.indexOf('Withdrawn by you') < 0 || html.indexOf('30-minute slots') >= 0) throw new Error('wlog org withdrawn');
+  for (const w of ['wlog-org', 'Work logs', '30-minute slots', 'A shared work log can be withdrawn']) if (html.indexOf(w) >= 0) throw new Error('wlog org page shows ' + w);
+  S.trouble.wlogMoved = true; __t.render();
+  if (html.indexOf('A shared work log can be withdrawn') < 0 || html.indexOf('href="#wlog-task"') < 0 || html.indexOf('data-act="wlog-org') >= 0 || html.indexOf('30-minute slots') >= 0) throw new Error('wlog org page link only');
+  S.trouble.wlogMoved = false;
+  // On the task (tsk_27): Elena, a person in the room, reads the shared log and may withdraw it only once control moved (ruling 75).
+  location.hash = '#wlog-task'; __t.fromHash();
+  if (html.indexOf('Agent work log') < 0 || html.indexOf('only he can withdraw it') < 0 || html.indexOf('wlog-org-ask') >= 0) throw new Error('wlog task view');
+  click({ act: 'wlog-org-ask', v: '1' }); click({ act: 'wlog-org-withdraw' }); if (S.wlog.org.st !== 'shared') throw new Error('wlog task withdraw before control moved');
+  click({ act: 'wlog-org-open' }); __t.render(); for (const w of ['Recorded by Podster', 'Checks', 'Build and 6 tests passed', 'The agent says', '30-minute slots']) if (html.indexOf(w) < 0) throw new Error('wlog task read ' + w);
+  S.trouble.wlogMoved = true; __t.render(); if (html.indexOf('Marco no longer controls Menu Agent') < 0 || html.indexOf('data-act="wlog-org-ask" data-v="1"') < 0) throw new Error('wlog task moved');
+  click({ act: 'wlog-org-ask', v: '1' }); __t.render(); if (html.indexOf('Withdraw this work log?') < 0) throw new Error('wlog task confirm');
+  click({ act: 'wlog-org-withdraw' }); __t.render(); if (S.wlog.org.st !== 'withdrawn' || html.indexOf('Withdrawn by you') < 0 || html.indexOf('30-minute slots') >= 0) throw new Error('wlog task withdrawn');
+  location.hash = '#org-agent'; __t.fromHash(); if (html.indexOf('A shared work log can be withdrawn') >= 0) throw new Error('wlog org page after withdraw');
+  // Lost control: no orange "check it before Elena sees it" card on Sam's Today.
+  click({ act: 'wlog-demo-reset' }); S.trouble.wlogLost = true; location.hash = '#k-home'; __t.fromHash();
+  if (html.indexOf('Notes Agent sent a work log') >= 0 || html.indexOf('data-act="wlog-open"') >= 0) throw new Error('wlog lost Today card');
+  S.trouble.wlogLost = false;
+  // Removing an item keeps the other items' edit marks, moved with them.
+  location.hash = '#k-wlog'; __t.fromHash(); click({ act: 'wlog-edit', k: 'unverified', i: '1' }); S.wlog.d.edit.v = 'Not read by the bakery.'; click({ act: 'wlog-edit-save' });
+  click({ act: 'wlog-rm', k: 'unverified', i: '0' }); if (!S.wlog.d.edited['unverified:0'] || S.wlog.d.edited['unverified:1']) throw new Error('wlog remove keeps marks');
+  click({ act: 'wlog-demo-reset' });
   S.trouble.wlogMoved = false; S.wlog.org = { st: 'shared', open: false, ask: false };
   S.wlog = { rv: 'shared', rmAsk: false, set: { noReview: false, excerpts: false }, d: S.wlog.d, org: { st: 'shared', open: false, ask: false } }; click({ act: 'wlog-demo-reset' }); S.agentSel = 'coder'; S.toast = '';
   console.log('WORKLOG-OK'); }

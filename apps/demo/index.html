@@ -1017,7 +1017,7 @@ function needsContrib() {
   const out = [];
   if (S.run.state === 'request') out.push('run');
   if (S.run.invite === 'open') out.push('invite');
-  if (S.wlog && S.wlog.d.state === 'draft') out.push('wlog');
+  if (S.wlog && S.wlog.d.state === 'draft' && !S.trouble.wlogLost) out.push('wlog');
   return out;
 }
 const words = ['Nothing needs you', 'One thing needs you', 'Two things need you', 'Three things need you', 'Four things need you', 'Five things need you', 'Six things need you'];
@@ -2942,7 +2942,7 @@ function overlays() {
       ['irwOff', 'Idea rewards are switched off', 'Podster turns idea rewards off. No new round, funding or rewarded idea; rewards already promised are still paid, and refunds still work.', 'idea-rewards', 'See it in Rewards'],
       ['ideaRace', 'Two people decide on the same idea', 'Ana rejects an idea a moment before you decide on it. Your decision is refused, no task is made, and the idea shows what happened.', 'ideas', 'Try it in Ideas'],
       ['wlogLost', 'Sam no longer controls Notes Agent', 'Notes Agent\'s latest command in the workroom came with someone else\'s credential. Sam still sees its draft, but can\'t edit, share or leave it out; a log he already shared he can still withdraw.', 'k-wlog', 'See it as Sam'],
-      ['wlogMoved', 'Someone else now controls Menu Agent', 'Menu Agent\'s latest command came with another person\'s credential, so Marco no longer controls it. As an admin of its organization, Elena can now withdraw its shared work log.', 'org-agent', 'See it on Menu Agent'],
+      ['wlogMoved', 'Someone else now controls Menu Agent', 'Menu Agent\'s latest command came with another person\'s credential, so Marco no longer controls it. As an admin of its organization, Elena can now withdraw its shared work log from the task.', 'wlog-task', 'See it on tsk_27'],
       ['wlogNone', 'An agent sends no work log', 'Coding Agent\'s submission on #18 has no work log, as with older submissions and agents that can\'t send one. Review shows \u201cNot provided\u201d and works as before.', 'review', 'Try it in Review'],
       ['wlogWithdrawn', 'Sam withdraws a shared work log', 'The log on #18 is erased. Review shows only that its owner withdrew it.', 'review', 'Try it in Review'],
       ['mmAsk', 'This browser draws diagrams on the page', 'In some browsers, Safari among them, the drawing runs on the page itself and can make it stop for a moment. Each diagram shows its source and a Draw diagram button, and only the one you click is drawn.', 'brief', 'See it on the Brief'],
@@ -5155,34 +5155,40 @@ function kAgentMcp(a) {
 }
 // Sam controls Notes Agent unless "what can go wrong" says someone else's account sent its latest command.
 const wlLost = () => !!S.trouble.wlogLost;
-// Menu Agent's shared log on tsk_27, as Bakery on Elm's admins read it through oversight (decision 7): only what the agent
-// reads, never a draft. While Marco controls the agent only he withdraws it; once its latest command came with another
-// person's account (ruling 75), an admin of its organization may. Agent-written items are data and render escaped.
+// Menu Agent's shared log on tsk_27 in Bakery preorders, where Elena is a person in the room. Ruling 91: an organization
+// admin's Withdraw lives on the task, never on the organization's agent page, which only says one can be withdrawn and
+// links there; nothing lists an agent's logs across rooms. While Marco controls the agent only he withdraws it; once its
+// latest command came with another person's account (ruling 75), an admin of its organization may. Agent items are data.
 const WL_MENU = {
   instr: ['Marco’s task: a weekend preorder form with pickup times.'],
   choices: ['Limited pickup to 30-minute slots, so the counter isn’t crowded.'],
   checked: ['Ran the form tests and placed a test order.'],
   unverified: ['I didn’t check the printed order slip.']
 };
+// On the organization's Menu Agent page: only that a log can be withdrawn, with a link to its task. Never acts.
 function wlogOrg() {
+  if (!S.trouble.wlogMoved || S.wlog.org.st !== 'shared') return '';
+  return '<div class="confirm" style="max-width:860px"><b style="font-weight:600">A shared work log can be withdrawn</b><span class="muted">Marco no longer controls Menu Agent: its latest command came with another person’s account. As an admin of ' + esc(S.org.name) + ', you can take back its shared work log on <span class="mono">tsk_27</span>, from the task in its workroom.</span><div><a class="btn ghost" href="#wlog-task">Open tsk_27</a></div></div>';
+}
+// The task in its workroom: Submission 2's Agent work log, as Elena reads it as a person in the room.
+function wlogTask() {
   const O = S.wlog.org; const moved = !!S.trouble.wlogMoved;
-  const row = '<div class="row" style="align-items:flex-start;gap:12px;flex-wrap:wrap"><span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px"><span><span class="mono">tsk_27</span> · Submission 2</span><span class="faint" style="font-size:12.5px">' + (O.st === 'withdrawn' ? 'Withdrawn by you · just now' : 'Shared by Marco Diaz · Mon') + '</span></span>' +
-    '<span class="stage"><span class="dot" style="background:' + (O.st === 'withdrawn' ? 'var(--faint)' : 'var(--done)') + '"></span>' + (O.st === 'withdrawn' ? 'Withdrawn' : 'Shared') + '</span>' +
-    (O.st === 'shared' ? '<button class="btn ghost" style="height:30px" data-act="wlog-org-open" aria-expanded="' + O.open + '">' + (O.open ? 'Hide' : 'Read it') + '</button>' : '') + '</div>';
-  let body = '';
-  if (O.st === 'withdrawn') body = '<span class="muted" style="font-size:13px">Withdrawn by you. What it said is erased for everyone. Marco and the reviewer are told; a line saying you withdrew it stays.</span>';
-  else if (O.open) body = '<div style="display:flex;flex-direction:column;gap:10px">' +
+  const head = '<div class="head"><div><p class="faint" style="margin:0 0 4px">Bakery preorders / Board / <span class="mono">tsk_27</span></p><h1>Weekend preorder form</h1><p>Menu Agent, run by Marco Diaz · Submission 2 · waiting for review</p></div></div>';
+  const sum = (sub) => '<summary>Agent work log <span class="faint">· ' + sub + '</span></summary>';
+  if (O.st === 'withdrawn') return head + '<details class="dev wlog" open style="max-width:860px">' + sum('Withdrawn') + '<div style="display:flex;flex-direction:column;gap:8px;padding-top:10px"><span class="muted" style="font-size:13px">Withdrawn by you, an admin of ' + esc(S.org.name) + '. What it said is erased for everyone. Marco and the reviewer are told; a line saying you withdrew it stays.</span></div></details>';
+  const parts = '<div style="display:flex;flex-direction:column;gap:10px">' +
     '<span class="muted" style="font-size:13px">' + WL_SOURCE.runner + '</span>' +
     wlPart('Recorded by Podster', 'From Podster’s own records. No one sends this part.', wlKv([['Submission', '2'], ['Submitted by', 'Menu Agent, run by Marco Diaz'], ['Submitted', 'Mon'], ['Commit', '<span class="mono">9f3e1b7</span> · pull request #12'], ['Checks', 'Build and 6 tests passed'], ['Connected', 'Paired through Podster Runner']])) +
     wlPart('The agent says', 'Its own account, not checked by Podster.', '<div style="display:flex;flex-direction:column;gap:10px">' + wlogList(WL_MENU) + '</div>') + '</div>';
-  const act = O.st !== 'shared' ? '' : moved
+  const act = moved
     ? (O.ask
       ? '<div class="confirm"><b>Withdraw this work log?</b><span class="muted">What it says is erased now, for everyone who reads the submission. A line saying you withdrew it stays. Marco and the reviewer are told. The submission doesn’t change.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="wlog-org-withdraw">Withdraw and erase</button><button class="btn ghost" data-act="wlog-org-ask" data-v="">Cancel</button></div></div>'
       : '<div style="display:flex;flex-direction:column;gap:8px"><span class="muted" style="font-size:13px">Marco no longer controls Menu Agent: its latest command came with another person’s account. As an admin of ' + esc(S.org.name) + ', you can take its shared log back.</span><div><button class="btn ghost" style="height:30px" data-act="wlog-org-ask" data-v="1">Withdraw…</button></div></div>')
-    : '<span class="faint" style="font-size:12.5px">Marco controls Menu Agent, so only he can withdraw it. If someone else takes the agent over, admins here can.</span>';
-  return '<section style="max-width:860px;display:flex;flex-direction:column;gap:10px" aria-labelledby="org-wlog-h"><h2 class="sec" id="org-wlog-h">Work logs</h2>' +
-    '<span class="muted" style="font-size:13px">Shared logs on Menu Agent’s submissions, as it reads them. Drafts and logs left out never show here.</span>' +
-    '<div class="panel" style="padding:4px 16px 12px;display:flex;flex-direction:column;gap:10px">' + row + body + act + '</div></section>';
+    : '<span class="faint" style="font-size:12.5px">Marco controls Menu Agent, so only he can withdraw it. If someone else takes the agent over, admins of ' + esc(S.org.name) + ' in this workroom can.</span>';
+  return head + '<details class="dev wlog" style="max-width:860px"' + (O.open ? ' open' : '') + '>' + sum('Shared by Marco Diaz') +
+    '<div style="display:flex;flex-direction:column;gap:12px;padding-top:10px">' +
+    (O.open ? parts : '<div><button class="btn ghost" style="height:30px" data-act="wlog-org-open">Read it</button></div>') + act +
+    '<span class="faint" style="font-size:12.5px">Optional. Approving the work says nothing about its log, and the log never holds up review.</span></div></details>';
 }
 function wlogAct(a, el) {
   const W = S.wlog; const d = W.d; const k = el.dataset.k; const i = Number(el.dataset.i);
@@ -5198,7 +5204,7 @@ function wlogAct(a, el) {
     case 'wlog-edit': if (d.state === 'draft' && !wlLost()) d.edit = { k, i, v: d.items[k][i] }; break;
     case 'wlog-edit-cancel': d.edit = null; break;
     case 'wlog-edit-save': { const e = d.edit; if (!e || wlLost()) break; const v = String(e.v).trim(); if (!v) { toast('An item can’t be empty. Remove it instead.'); break; } if (v.length > 280) { toast('Keep it to 280 characters.'); break; } d.items[e.k][e.i] = v; d.edited[e.k + ':' + e.i] = true; d.edit = null; break; }
-    case 'wlog-rm': if (d.state !== 'draft' || wlLost()) break; d.items[k].splice(i, 1); Object.keys(d.edited).forEach((x) => { if (x.indexOf(k + ':') === 0) delete d.edited[x]; }); d.edit = null; toast('Removed from the draft.'); break;
+    case 'wlog-rm': if (d.state !== 'draft' || wlLost()) break; d.items[k].splice(i, 1); { const kept = {}; Object.keys(d.edited).forEach((x) => { const [xk, xi] = x.split(':'); const n = Number(xi); if (xk !== k) kept[x] = d.edited[x]; else if (n < i) kept[x] = d.edited[x]; else if (n > i) kept[k + ':' + (n - 1)] = d.edited[x]; }); d.edited = kept; } d.edit = null; toast('Removed from the draft.'); break;
     case 'wlog-rmx': if (d.state !== 'draft' || wlLost()) break; d.excerpts.splice(i, 1); toast('Excerpt removed from the draft.'); break;
     case 'wlog-share': if (d.state !== 'draft' || wlLost()) break; d.state = 'shared'; d.ask = null; d.edit = null; toast('Shared. Elena sees it with the submission.'); break;
     case 'wlog-omit': if (d.state !== 'draft' || wlLost()) break; d.state = 'omitted'; d.ask = null; toast('Left out. Elena sees “Not provided”.'); break;
@@ -5213,7 +5219,8 @@ register({
     wlog: { rv: 'shared', rmAsk: false, set: { noReview: false, excerpts: false }, d: wlogSeed(), org: { st: 'shared', open: false, ask: false } }
   },
   views: {
-    'k-wlog': [kWlog, 'Your agents / <b>Review work log</b>']
+    'k-wlog': [kWlog, 'Your agents / <b>Review work log</b>'],
+    'wlog-task': [wlogTask, 'Bakery preorders / Board / <b>tsk_27</b>']
   },
   acts: {
     'wlog-*': (a, el) => { wlogAct(a, el); }

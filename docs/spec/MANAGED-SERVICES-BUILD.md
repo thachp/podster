@@ -225,7 +225,7 @@ Built 2026-12-08 for issue 892, behind `APP_SERVICES` (still set nowhere), again
 
 ## 15. The cleanup window, as built
 
-Built 2026-12-10 for issue 892, after the architect's ruling 93 and the design in [MANAGED-SERVICES.md section 6](MANAGED-SERVICES.md#a-full-database-the-owners-cleanup-window-proposed-the-architects-ruling-93-of-2026-12-10). It's behind `APP_SERVICES` (still set nowhere) and was tested against D1's and the serve entries' stand-ins only. The design's four questions are built as recommended, which is the architect's to accept: the owner and human admins, allowed while Ship is off, 30 minutes once a day per label, and the preview's label too. **Room step 120** (`0120_app_storage_cleanup.sql`: `app_storage_cleanup`) for now. PRs 1096 and 1100 claim steps 120 and 121, so this step is renumbered to the next free number when it merges.
+Built 2026-12-10 for issue 892, after the architect's ruling 93 and the design in [MANAGED-SERVICES.md section 6](MANAGED-SERVICES.md#a-full-database-the-owners-cleanup-window-proposed-the-architects-ruling-93-of-2026-12-10). It's behind `APP_SERVICES` (still set nowhere) and was tested against D1's and the serve entries' stand-ins only. The design's four questions are built as recommended, which is the architect's to accept: the owner and human admins, allowed while Ship is off, 30 minutes once a day per label, and the preview's label too. **Room step 121** (`0121_app_storage_cleanup.sql`: `app_storage_cleanup`) for now. PR 1100 also claims step 121, so whichever of the two merges second takes 122.
 
 **What it does.**
 

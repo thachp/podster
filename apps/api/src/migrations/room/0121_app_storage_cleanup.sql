@@ -1,4 +1,4 @@
--- Step 120 (issue 892; the architect's ruling 93 of 2026-12-10; docs/spec/MANAGED-SERVICES.md section 6, "A full
+-- Step 121 (issue 892; the architect's ruling 93 of 2026-12-10; docs/spec/MANAGED-SERVICES.md section 6, "A full
 -- database: the owner's cleanup window"): a time-limited window in which a full environment's storage-cap key is taken
 -- away, so the app's own code can delete data.
 -- - `app_storage_cleanup`, one row for each label a window was opened on: the environment it was (`production` or

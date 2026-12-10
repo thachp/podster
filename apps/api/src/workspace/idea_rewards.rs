@@ -6,6 +6,6 @@
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables and before
 /// `ideas::ERASED`: a reward names its idea and its round, so it goes first. Slice R6 refuses a room's deletion while a round
-/// is open or a reward isn't final (`payments_open`), as paid tasks do for their records, so only final records are ever
+/// is open, a closed round's refund is `requested` or `failed` (ruling 97), or a reward isn't final (`payments_open`), as paid tasks do for their records, so only final records are ever
 /// erased, as `payments::ERASED` erases a task's. People and Stripe objects by ID, amounts and codes; never an idea's text.
 pub(super) const ERASED: &[&str] = &["idea_reward", "idea_round"];

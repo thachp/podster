@@ -107,7 +107,7 @@ const OPENED: Row = {
   status: "checkout_open", version: 1, checkout_session_id: "cs_test_1", opened_at: 1, updated_at: 1,
 };
 /** The same round, funded on Podster's read of a succeeded payment for exactly the budget. */
-const FUNDED: Row = { ...OPENED, status: "funded", version: 2, funded_minor: 10000, payment_intent_id: "pi_test_1", charge_id: "ch_test_1", funded_at: 2, closes_at: 2 + 30 * 86_400_000 };
+const FUNDED: Row = { ...OPENED, status: "funded", version: 2, funded_minor: 10000, received_minor: 10000, payment_intent_id: "pi_test_1", charge_id: "ch_test_1", funded_at: 2, closes_at: 2 + 30 * 86_400_000 };
 /** A reward set aside from that round when a person's idea was sent. */
 const SET_ASIDE: Row = {
   id: `irw_${hex("b")}`, idea_id: "idea_irs_1", round_id: ROUND_ID, payee_person_id: SENDER, line_state: "set_aside",
@@ -180,10 +180,20 @@ describe("room step idea_rewards", () => {
     expect(await insert(id, "idea_round", { ...closed, close_reason: null }), "closed with no reason").toBe(false);
     expect(await insert(id, "idea_round", { ...closed, reserved_minor: 1000 }), "set aside after close").toBe(false);
     expect(await insert(id, "idea_round", { ...closed, refund_minor: 0 }), "a refund status with nothing to refund").toBe(false);
-    expect(await insert(id, "idea_round", { ...closed, refund_minor: 10001 }), "a refund over the budget").toBe(false);
+    expect(await insert(id, "idea_round", { ...closed, refund_minor: 10001 }), "a refund over what was charged").toBe(false);
+    expect(await insert(id, "idea_round", { ...FUNDED, received_minor: 9000 }), "funded with another amount charged").toBe(false);
     expect(await insert(id, "idea_round", { ...closed, close_reason: "admin" })).toBe(false);
     expect(await insert(id, "idea_round", { ...FUNDED, closed_at: 5, close_reason: "owner" }), "a close on a round still funded").toBe(false);
     expect(await insert(id, "idea_round", closed)).toBe(true);
+  });
+
+  it("refunds a payment held for review as Stripe charged it, over or under the budget (ruling 97)", async () => {
+    const id = await room();
+    const review = { ...OPENED, status: "needs_review", failure_code: "payment_amount_mismatch", payment_intent_id: "pi_test_1", charge_id: "ch_test_1" };
+    expect(await insert(id, "idea_round", { ...review, received_minor: 12000, refund_minor: 12001, refund_status: "requested" }), "more than charged").toBe(false);
+    expect(await insert(id, "idea_round", { ...review, received_minor: -1 })).toBe(false);
+    expect(await insert(id, "idea_round", { ...review, received_minor: 12000, refund_minor: 12000, refund_status: "requested" }), "an overpayment").toBe(true);
+    expect(await insert(id, "idea_round", { ...review, id: `ird_${hex("9")}`, received_minor: 8000, refund_minor: 8000, refund_status: "requested" }), "an underpayment").toBe(true);
   });
 
   it("holds one open round at a time", async () => {

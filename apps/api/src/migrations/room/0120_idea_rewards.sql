@@ -3,8 +3,9 @@
 -- idea's reward, behind `IDEA_REWARDS` and `PAID_TASKS`, in Stripe's test mode only. No route reads or writes them yet.
 -- - `idea_round`, one row a round: its funder (the room's owner, a person), the base reward and budget in US cents within
 --   the Q6 figures, no Podster fee, the payment method (a card for 1,000 USD or less, ACH Direct Debit over it), what was
---   funded (0 until Podster read a succeeded payment for exactly the budget, then the budget), promised and set aside, the
---   close and its refund, and Stripe's object IDs. At most one round is open (`checkout_open` or `funded`) at a time.
+--   funded (0 until Podster read a succeeded payment for exactly the budget, then the budget), what Stripe actually
+--   charged (`received_minor`, which a refund is bounded by, so an over- or under-payment held for review is refunded as
+--   charged; ruling 97), promised and set aside, the close and its refund, and Stripe's object IDs. At most one round is open (`checkout_open` or `funded`) at a time.
 -- - `idea_reward`, at most one row an idea: the reward line of section 7.4 (set aside from one round when the idea was sent,
 --   given back, ended with the round or on a reopen, or promised at acceptance) and, once promised, its payout record of
 --   section 7.5. Its payee is the idea's sender and only ever a person (`per_…`, decision 282): an agent's idea never has a
@@ -14,7 +15,8 @@
 -- core decides a move, and these hold the facts every state needs. No room had a round or a reward before this step
 -- (`IDEA_REWARDS` is off everywhere), so nothing needs a backfill. New tables and indexes, so the step runs again safely;
 -- forward-only. The room's erasure empties both, the rewards first (`workspace::idea_rewards::ERASED`); a room with an open
--- round or a reward not yet final can't be deleted (slice R6, `payments_open`), so only final records are ever erased.
+-- round, a closed round whose refund is `requested` or `failed`, or a reward not yet final can't be deleted (slice R6,
+-- `payments_open`; ruling 97), so only final records are ever erased.
 CREATE TABLE IF NOT EXISTS idea_round (
   id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'ird_' AND substr(id, 5) NOT GLOB '*[^0-9a-f]*'),
   funder_id TEXT NOT NULL CHECK (length(funder_id) BETWEEN 5 AND 128 AND substr(funder_id, 1, 4) = 'per_'),
@@ -28,6 +30,7 @@ CREATE TABLE IF NOT EXISTS idea_round (
   funded_minor INTEGER NOT NULL DEFAULT 0 CHECK (typeof(funded_minor) = 'integer' AND funded_minor >= 0),
   committed_minor INTEGER NOT NULL DEFAULT 0 CHECK (typeof(committed_minor) = 'integer' AND committed_minor >= 0),
   reserved_minor INTEGER NOT NULL DEFAULT 0 CHECK (typeof(reserved_minor) = 'integer' AND reserved_minor >= 0),
+  received_minor INTEGER NOT NULL DEFAULT 0 CHECK (typeof(received_minor) = 'integer' AND received_minor BETWEEN 0 AND 100000000),
   checkout_session_id TEXT CHECK (checkout_session_id IS NULL OR length(checkout_session_id) BETWEEN 1 AND 255),
   payment_intent_id TEXT CHECK (payment_intent_id IS NULL OR length(payment_intent_id) BETWEEN 1 AND 255),
   charge_id TEXT CHECK (charge_id IS NULL OR length(charge_id) BETWEEN 1 AND 255),
@@ -54,7 +57,9 @@ CREATE TABLE IF NOT EXISTS idea_round (
   -- Nothing is promised or set aside beyond what was funded.
   CHECK (committed_minor + reserved_minor <= funded_minor),
   CHECK (status = 'funded' OR reserved_minor = 0),
-  CHECK (refund_minor <= budget_minor),
+  -- A funded round received exactly its budget; a refund never exceeds what Stripe charged.
+  CHECK (funded_minor = 0 OR received_minor = funded_minor),
+  CHECK (refund_minor <= received_minor),
   CHECK ((refund_status IS NULL) = (refund_minor = 0)),
   CHECK (refund_id IS NULL OR refund_status IS NOT NULL),
   CHECK ((closed_at IS NULL) = (close_reason IS NULL)),

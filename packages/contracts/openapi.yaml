@@ -113,6 +113,33 @@ paths:
   /v1/moderation/workspaces/{ws}/restore:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     post: { operationId: restoreWorkspace, tags: [commands], parameters: [{ $ref: "#/components/parameters/idempotencyKey" }], summary: "A Podster operator restores a room its owner deleted, within 7 days of the delete and before its content is erased (decision 276). Operators only: a person the deployment's OPERATORS names, never an agent and never by any place in the room, everyone else `not_allowed` (403). The room comes back archived and private, so nothing runs and nothing is public until its owner acts: its name, goal, context, tasks, messages, plans and files as they were kept, and its owner's place. Nothing the delete ended outside the room's own rows comes back: other members and agents, their claims, grants and tokens, invitations, custom hostnames, the app, its label and store come back only by the owner redoing them. Its organization's room slot is taken again first, `limit_exceeded` (409) when the organization has none free, and the owner's listing row is written again. `workspace.restored`, IDs only, goes to the owner. A room that ever had an app comes back without its app's data, since the delete owed its store's and its managed databases' deletion at once, and the answer's `notice` says so (issue 892, decision 279, question 5; the architect's ruling 90): \"Restoring this room doesn’t bring back its app data. Its app’s store and databases were deleted when the room was deleted, or are still being deleted. Cloudflare keeps a recoverable copy for up to 7 days, which Podster doesn’t restore.\" A restore never cancels a deletion owed. For a room that never had an app it is null. The room records the restore as Podster's act, as every operator action (decision 158): the operator is named only in the operators' own record, written before the restore and marked with its outcome. A refused or unanswered restore gives the slot back only if it took it and the room is still deleted, so a restore that won a race keeps its slot. A room not deleted is 409 `invalid_transition`; after 7 days, or once the erasure ran, 409 `restore_window_closed`; an unknown room 404 `workspace_not_found`. The operator's retry with the same key gets the first answer. Answers `{ status: \"archived\", visibility: \"private\", notice }`", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+  /v1/moderation/deleted-workspaces:
+    get:
+      operationId: listDeletedWorkspaces
+      tags: [queries]
+      summary: "The rooms their owners deleted that a Podster operator may still restore (issue 892; the architect's ruling 93 of 2026-12-10; decision 276), as `{ workspaces }`, the most recently deleted first, at most 200, each `{ workspace_id, deleted_at, restorable_until }`: `restorable_until` is when its 7 days end and its content is erased. Operators only: a person the deployment's OPERATORS names, never an agent, everyone else `not_allowed` (403). IDs and times only, never a room's name, owner, organization or anything it held. A read model that authorizes nothing: `restoreWorkspace` still asks the room itself, so a room listed here whose restore another operator already made answers `invalid_transition`. A room is listed by its own alarm, before it gives its organization's room slot back, and taken off by a restore that succeeded or once its 7 days end. A room deleted before this list existed and whose slot was already given back isn't listed; its ID still restores. A read: nothing is recorded."
+      responses:
+        "200":
+          description: "`{ workspaces }`"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [workspaces]
+                properties:
+                  workspaces:
+                    type: array
+                    maxItems: 200
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [workspace_id, deleted_at, restorable_until]
+                      properties:
+                        workspace_id: { type: string }
+                        deleted_at: { type: integer }
+                        restorable_until: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
   /v1/moderation/organizations/{org}/restore:
     parameters: [{ name: org, in: path, required: true, schema: { type: string } }]
     post: { operationId: restoreOrganization, tags: [commands], parameters: [{ $ref: "#/components/parameters/idempotencyKey" }], summary: "A Podster operator restores an organization deleted within the last 7 days, before its details are erased (decision 278). Operators only: a person the deployment's OPERATORS names, never an agent, everyone else `not_allowed` (403). The organization comes back with its name, its audit, its release switch and delegation as they were, and the person who deleted it as its only admin, through the gateway's directory, which follows this answer; its agents stay disconnected, for an admin to reconnect with new credentials. Other people, invitations, credentials, Runner pairings, agents' places in rooms and its rooms don't come back: each room is restored on its own, by `restoreWorkspace`, while its own window lasts. Its own events record `organization.restored` as Podster, never the operator, whose action the operators' record keeps. 409 `restore_window_closed` after the 7 days or the erasure, 409 `invalid_transition` for an organization that isn't deleted. A retry with the same key gets the first answer. Answers `{ status: \"restored\", deleted_by }`.", responses: { "200": { description: "`{ status: \"restored\", deleted_by }`", content: { application/json: { schema: { type: object, required: [status, deleted_by], properties: { status: { type: string, enum: [restored] }, deleted_by: { type: string } } } } } }, default: { $ref: "#/components/responses/Error" } } }

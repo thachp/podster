@@ -15,6 +15,7 @@ import {
   evaluate,
   factsKey,
   ideasOf,
+  workLogOf,
   issueRunDecision,
   parsePolicyConfig,
   policyProblem,
@@ -680,6 +681,25 @@ describe("the facts handed to step 9's adapter", () => {
     expect(record.ok && ideasOf(record.record)).toBe(true);
     const off = issueRunDecision(decide(), { task_id: TASK, workspace_id: ROOM, task_version: 2, input_hash: "a".repeat(64), repository_id: null, base_commit: null }, NOW);
     expect(off.ok && ideasOf(off.record)).toBe(false);
+  });
+
+  it("issue 980: a room's work log is on unless the owner sets work_log: false, and a run fact only then", () => {
+    const plain = parsePolicyConfig(config());
+    expect(plain.ok && plain.value.rooms[0].work_log).toBe(true);
+    // On by default, so a room without the field has exactly the facts, and the facts key, it had before.
+    const before = decide();
+    expect(before.facts).not.toHaveProperty("work_log");
+    expect(factsKey(decide({ config: config([room({ extra: { work_log: true } })]) }))).toBe(factsKey(before));
+    const off = config([room({ extra: { work_log: false } })]);
+    const parsed = parsePolicyConfig(off);
+    expect(parsed.ok && parsed.value.rooms[0].work_log).toBe(false);
+    expect(decide({ config: off }).facts?.work_log).toBe(false);
+    expect(parsePolicyConfig(config([room({ extra: { work_log: "no" } })])).ok).toBe(false);
+    const ids = { task_id: TASK, workspace_id: ROOM, task_version: 2, input_hash: "a".repeat(64), repository_id: null, base_commit: null };
+    const on = issueRunDecision(before, ids, NOW);
+    expect(on.ok && workLogOf(on.record)).toBe(true);
+    const offRecord = issueRunDecision(decide({ config: off }), ids, NOW);
+    expect(offRecord.ok && workLogOf(offRecord.record)).toBe(false);
   });
 
   it("issue 1029 (RF-12): references are a run fact only when the room says so and the pairing holds both capabilities", () => {

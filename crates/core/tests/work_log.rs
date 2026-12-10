@@ -395,3 +395,54 @@ fn a_shared_log_is_immutable_and_only_withdrawn_or_removed_at_any_time() {
         assert!(!mv.to().holds_content());
     }
 }
+
+fn lists(instructions: &[&str], checked: &[&str]) -> Reported {
+    Reported {
+        instructions: instructions.iter().map(|s| s.to_string()).collect(),
+        checked: checked.iter().map(|s| s.to_string()).collect(),
+        ..Reported::default()
+    }
+}
+
+#[test]
+fn an_edit_marks_only_the_changed_items() {
+    let agent = lists(&["a", "b", "c"], &["x"]);
+    let marks = EditMarks::none_for(&agent);
+    assert!(!marks.any());
+    let edited = lists(&["a", "B", "c"], &["x"]);
+    let after = edit_marks(&agent, &marks, &edited);
+    assert_eq!(after.instructions, vec![false, true, false]);
+    assert_eq!(after.checked, vec![false]);
+    assert!(after.any());
+}
+
+#[test]
+fn removing_or_reordering_items_marks_nothing_and_keeps_marks() {
+    let agent = lists(&["a", "b", "c"], &[]);
+    let once = edit_marks(
+        &agent,
+        &EditMarks::none_for(&agent),
+        &lists(&["a", "B", "c"], &[]),
+    );
+    // Remove "a": "B" keeps its mark, "c" stays unmarked.
+    let twice = edit_marks(
+        &lists(&["a", "B", "c"], &[]),
+        &once,
+        &lists(&["B", "c"], &[]),
+    );
+    assert_eq!(twice.instructions, vec![true, false]);
+    // Reorder: marks follow their items.
+    let thrice = edit_marks(&lists(&["B", "c"], &[]), &twice, &lists(&["c", "B"], &[]));
+    assert_eq!(thrice.instructions, vec![false, true]);
+}
+
+#[test]
+fn duplicate_items_are_claimed_once_and_missing_marks_read_unmarked() {
+    let before = lists(&["same", "same"], &[]);
+    let marks = EditMarks {
+        instructions: vec![true],
+        ..EditMarks::default()
+    };
+    let after = edit_marks(&before, &marks, &lists(&["same", "same", "same"], &[]));
+    assert_eq!(after.instructions, vec![true, false, true]);
+}

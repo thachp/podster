@@ -309,6 +309,37 @@ impl StoreProvider {
         )
     }
 
+    /// **A database's size, a managed service's or a `STORE`'s** (issue 892; the architect's ruling 88 of 2026-12-08): D1's
+    /// own metadata for the database the room recorded by this ID and name, `file_size`, read by [`podster_core::app_storage::size_read`]
+    /// strictly. It sends no query and reads no row: one `GET` of the database's description, the same call as
+    /// [`StoreProvider::read_service`]. Only the room's size job (`workspace/service_size.rs`) calls it, behind
+    /// `APP_SERVICES`. A name of neither form, or an ID not of D1's, is never sent.
+    pub(crate) async fn size(&self, id: &str, name: &str) -> podster_core::app_storage::SizeRead {
+        use podster_core::app_storage::{size_read, SizeRead};
+        if !d1_id_form(id)
+            || !(podster_core::app_services::is_resource_name(name) || is_store_name(name))
+        {
+            return SizeRead::Unknown;
+        }
+        let Some((status, answer)) = call(
+            Method::Get,
+            format!("{}/{id}", self.base()),
+            &self.token,
+            None,
+        )
+        .await
+        else {
+            return SizeRead::Unknown;
+        };
+        size_read(
+            &envelope(status, &answer),
+            &described(&answer["result"]),
+            answer["result"]["file_size"].as_u64(),
+            id,
+            name,
+        )
+    }
+
     /// Deletes the database with this ID. Its answer isn't trusted: only a read says gone. The room's deletion job
     /// (`workspace/store_delete.rs`, S4 of the store plan) and, for a managed service's database, the room's service deletion
     /// job (`workspace/service_delete.rs`, issue 892's slice 3) are the only callers but the test-only route.

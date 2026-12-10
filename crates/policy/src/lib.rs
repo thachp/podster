@@ -33,6 +33,7 @@ pub mod references;
 pub mod release;
 pub mod repositories;
 pub mod roster_names;
+pub mod runner_rules;
 pub mod ship;
 pub mod specialists;
 pub mod task_archive;

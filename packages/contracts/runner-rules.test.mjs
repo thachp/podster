@@ -1,0 +1,72 @@
+// The Runner rules check, on mutated copies of the real contract: each rule in runner-rules.mjs finds what it must, so
+// "no problems" in check.mjs means something.
+import { readFileSync } from "node:fs";
+import { parse } from "yaml";
+import { FAIL_CODES, FIELDS, runnerRulesProblems, TOOLS } from "./runner-rules.mjs";
+import { operationsOf } from "./paid-tasks.mjs";
+
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed++; };
+
+const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8");
+const classesText = readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8");
+const fresh = () => ({ api: parse(text), classes: parse(classesText) });
+const op = (api, id) => operationsOf(api).get(id).op;
+const schema = (api, name) => api.components.schemas[name];
+const finds = (prefix, mutate) => {
+  const input = fresh();
+  mutate(input);
+  return runnerRulesProblems(input.api, input.classes).some((p) => p.startsWith(prefix));
+};
+const RULES = "/v1/workspaces/{ws}/runner-rules";
+
+{
+  const { api, classes } = fresh();
+  const problems = runnerRulesProblems(api, classes);
+  check(problems.length === 0, `the contract as it is passes${problems.length ? `: ${problems.join("; ")}` : ""}`);
+}
+
+// Core's closed sets, read from its source.
+check(FIELDS.join() === "require_attended,tools,network,outputs_review,max_run_minutes", "the fields are read from crates/core");
+check(TOOLS.join() === "read,search,write,edit,shell", "the tools are read from crates/core");
+check(FAIL_CODES.join() === "runner_update_needed,rules_invalid", "the confirmation codes are read from crates/core");
+
+// The routes.
+check(finds("setRunnerRules: the Runner rules operation is missing", ({ api }) => { delete api.paths[RULES].put; }), "a missing operation is found");
+check(finds("getRunnerRules: must be GET", ({ api }) => { api.paths["/v1/workspaces/{ws}/rules"] = api.paths[RULES]; delete api.paths[RULES]; }), "a moved operation is found");
+check(finds("listRunnerRulesStatus: must be a query", ({ api }) => { op(api, "listRunnerRulesStatus").tags = ["commands"]; }), "a query tagged as a command is found");
+check(finds("confirmRunnerRules: a command lacks an idempotency key", ({ api }) => { op(api, "confirmRunnerRules").parameters = []; }), "a command without a key is found");
+check(finds("getRunnerRules: its summary must say slice 5", ({ api }) => { op(api, "getRunnerRules").summary = "The rules."; }), "a summary that hides it isn't built is found");
+
+// Who reaches them.
+check(finds("setRunnerRules: can't be a capability", ({ classes }) => { classes.capabilities.set_runner_rules = { kind: "command", operation: "setRunnerRules" }; }), "an agent tool that sets rules is found");
+check(finds("setRunnerRules: must be person_only", ({ classes }) => { classes.person_only = classes.person_only.filter((id) => id !== "setRunnerRules"); }), "a write open to agents is found");
+check(finds("getRunnerRulesStatus: must be person_only", ({ classes }) => { classes.person_only = classes.person_only.filter((id) => id !== "getRunnerRulesStatus"); }), "a status read open to agents is found");
+check(finds("confirmRunnerRules: its one capability must be confirm_runner_rules", ({ classes }) => { delete classes.capabilities.confirm_runner_rules; }), "a missing confirm capability is found");
+check(finds("getRunnerRules: can't be person_only", ({ classes }) => { classes.person_only.push("getRunnerRules"); }), "a rules read closed to agents is found");
+
+// Rules only narrow.
+for (const field of ["trust_statement", "public_room_warning", "repository", "mode", "share_outputs"]) {
+  check(finds("RunnerRules: must hold exactly core's FIELDS", ({ api }) => { schema(api, "RunnerRules").properties[field] = { type: "boolean" }; }), `a rules field ${field} is found`);
+  check(finds(`SetRunnerRules.${field}: a rules schema can't name`, ({ api }) => { schema(api, "SetRunnerRules").properties[field] = { type: "boolean" }; }), `a write field ${field} is found`);
+}
+check(finds("SetRunnerRules: takes exactly", ({ api }) => { delete schema(api, "SetRunnerRules").properties.max_run_minutes; }), "a write missing a field is found");
+check(finds("RunnerRules: must be closed", ({ api }) => { delete schema(api, "RunnerRules").additionalProperties; }), "open rules are found");
+check(finds("SetRunnerRules: must be closed", ({ api }) => { schema(api, "SetRunnerRules").additionalProperties = true; }), "an open write is found");
+check(finds("RunnerRules.tools: must be core's Tool", ({ api }) => { schema(api, "RunnerRules").properties.tools.items.enum.push("network"); }), "a tool core doesn't have is found");
+check(finds("ConfirmRunnerRules.code: must be core's FailCode", ({ api }) => { schema(api, "ConfirmRunnerRules").properties.code.enum.push("runner_rules_unsupported"); }), "a confirmation code core doesn't have is found");
+
+// What the room sees.
+check(finds("RunnerRulesRoomStatus: the room never sees `effective`", ({ api }) => { schema(api, "RunnerRulesRoomStatus").properties.effective = { $ref: "#/components/schemas/RunnerRulesEffective" }; }), "an effective summary shown to the room is found");
+check(finds("RunnerRulesStatusList.agents: must be RunnerRulesRoomStatus", ({ api }) => { schema(api, "RunnerRulesStatusList").properties.agents.items.$ref = "#/components/schemas/RunnerRulesStatus"; }), "a room list of controller rows is found");
+check(finds("RunnerRulesEffective: holds exactly", ({ api }) => { schema(api, "RunnerRulesEffective").properties.hosts = { type: "array" }; }), "an effective summary naming hosts is found");
+check(finds("ConfirmRunnerRules: takes exactly", ({ api }) => { schema(api, "ConfirmRunnerRules").properties.site_names = { type: "array" }; }), "a confirmation that sends site names is found");
+
+// The rest of the surface.
+check(finds("Task.runner_rules_revision: must be an integer", ({ api }) => { delete schema(api, "Task").properties.runner_rules_revision; }), "a task read without the revision is found");
+check(finds("Error.code: must list runner_rules_pending", ({ api }) => { const e = schema(api, "Error").properties.error.properties.code; e.enum = e.enum.filter((c) => c !== "runner_rules_pending"); }), "a missing accept-gate code is found");
+check(finds("setRunnerRules: its summary must say `runner_rules.changed`", ({ api }) => { op(api, "setRunnerRules").summary = op(api, "setRunnerRules").summary.replace("`runner_rules.changed` `{ revision }`, IDs only", "an event"); }), "a write that doesn't name its ID-only event is found");
+check(finds("confirmRunnerRules: its summary must say never their names", ({ api }) => { op(api, "confirmRunnerRules").summary = op(api, "confirmRunnerRules").summary.replace("never their names", ""); }), "a confirmation that may name sites is found");
+
+if (failed) { console.error(`${failed} runner rules check(s) failed`); process.exit(1); }
+console.log("RUNNER-RULES-CONTRACT-OK");

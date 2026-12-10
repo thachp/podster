@@ -37,6 +37,12 @@ export const MAX_RESULT_FILES = 100;
 export const MAX_IDEA_TITLE_CHARS = 120;
 /** An idea's description, in UTF-8 bytes after trimming, as `crates/core` `ideas::MAX_DESCRIPTION_BYTES`. */
 export const MAX_IDEA_DESCRIPTION_BYTES = 8_192;
+/** Items in each of a work log's four lists, as `crates/core` `work_log::MAX_ITEMS` (issue 980). */
+export const MAX_WORK_LOG_ITEMS = 10;
+/** One work-log item, in characters after trimming, as `crates/core` `work_log::MAX_ITEM_CHARS`. */
+export const MAX_WORK_LOG_ITEM_CHARS = 280;
+/** A work log's four lists, in the order a log shows them, as `crates/core` `work_log::Reported::lists`. */
+export const WORK_LOG_LISTS = ["instructions", "choices", "checked", "unverified"] as const;
 
 export type ToolCall = { call_id: string; tool: string; input: unknown };
 
@@ -85,6 +91,9 @@ export const RESULT_RULES = [
   "result_idea_invalid",
   "result_idea_title_invalid",
   "result_idea_description_invalid",
+  // Issue 980 (W5): the optional work log, attached to the submission as a draft for the owner.
+  "result_work_log_invalid",
+  "result_work_log_item_invalid",
 ] as const;
 export type ResultRule = (typeof RESULT_RULES)[number];
 
@@ -94,13 +103,20 @@ export type ToolDecision = { allow: true; call: AllowedCall } | { allow: false; 
  * A run's structured result: bounded, and only ever data. `change_type` is the kind of change the agent says it made,
  * kept only when it is one of `CHANGE_TYPES`; it picks the pull request title's type and nothing else (`pull-text.ts`).
  */
-export type RunResult = { status: "completed" | "blocked"; summary: string; files: string[]; change_type?: ChangeType; idea?: RunIdea };
+export type RunResult = { status: "completed" | "blocked"; summary: string; files: string[]; change_type?: ChangeType; idea?: RunIdea; work_log?: RunWorkLog };
 /**
  * An idea the agent proposes for the room's Ideas inbox (issue 952, ruling 84): a title and a description, trimmed, in
  * the server's bounds. Data only: Runner files it with its own credential after the submission, only where the owner's
  * policy and the room's output rule both allow it (`lifecycle.ts`), and nothing in the container can file one.
  */
 export type RunIdea = { title: string; description: string };
+/**
+ * What the agent says of how it did the task (issue 980, AGENT-WORK-LOG.md section 2): four short lists, trimmed, in the
+ * server's bounds, at least one item in all. The agent's claims, never facts. Data only: Runner attaches it to the
+ * submission with `attach_work_log` after `submit_task` succeeds, under the room's output rule (`lifecycle.ts`), where
+ * Podster holds it as a draft for the person who controls the agent; nothing in the container can attach one.
+ */
+export type RunWorkLog = { instructions: string[]; choices: string[]; checked: string[]; unverified: string[] };
 
 const CALL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 /** Control characters, other than tab and newline in free text. */
@@ -190,7 +206,7 @@ export function refusalText(reason: ToolRefusal, rule?: ResultRule, input?: unkn
 export const RESULT_RULE_TEXT: Record<ResultRule, string> = {
   result_not_object: "the result must be an object with status, summary and files.",
   result_missing_field: "a required field is missing: status, summary and files are all required.",
-  result_unknown_field: "it has an unknown field: only status, summary, files, change_type and idea are allowed.",
+  result_unknown_field: "it has an unknown field: only status, summary, files, change_type, idea and work_log are allowed.",
   result_status_invalid: "status must be completed or blocked.",
   result_summary_empty: "summary must not be empty.",
   result_summary_too_long: `summary must be at most ${MAX_SUMMARY_CHARS} characters; shorten it.`,
@@ -203,6 +219,8 @@ export const RESULT_RULE_TEXT: Record<ResultRule, string> = {
   result_idea_invalid: "idea must be an object with exactly a title and a description, or left out.",
   result_idea_title_invalid: `idea's title must be one line of 1 to ${MAX_IDEA_TITLE_CHARS} characters.`,
   result_idea_description_invalid: `idea's description must be 1 to ${MAX_IDEA_DESCRIPTION_BYTES} bytes, with no control characters but tabs and line breaks.`,
+  result_work_log_invalid: `work_log must be an object with only the lists ${WORK_LOG_LISTS.join(", ")}, each a list of at most ${MAX_WORK_LOG_ITEMS} strings, or left out.`,
+  result_work_log_item_invalid: `each work_log item must be one line of 1 to ${MAX_WORK_LOG_ITEM_CHARS} characters, with no control characters.`,
 };
 
 /**
@@ -213,7 +231,7 @@ export function parseRunResult(v: unknown): { ok: true; value: RunResult } | { o
   const no = (rule: ResultRule) => ({ ok: false as const, rule });
   if (!isObj(v)) return no("result_not_object");
   if (!["status", "summary", "files"].every((k) => Object.hasOwn(v, k))) return no("result_missing_field");
-  if (!Object.keys(v).every((k) => ["status", "summary", "files", "change_type", "idea"].includes(k))) return no("result_unknown_field");
+  if (!Object.keys(v).every((k) => ["status", "summary", "files", "change_type", "idea", "work_log"].includes(k))) return no("result_unknown_field");
   if (v.status !== "completed" && v.status !== "blocked") return no("result_status_invalid");
   if (typeof v.summary !== "string" || v.summary.length === 0) return no("result_summary_empty");
   if (!text(v.summary, MAX_SUMMARY_CHARS, 1)) return no("result_summary_too_long");
@@ -229,7 +247,36 @@ export function parseRunResult(v: unknown): { ok: true; value: RunResult } | { o
   }
   const idea = parseIdea(v.idea);
   if (!idea.ok) return no(idea.rule);
-  return { ok: true, value: { status: v.status, summary: v.summary, files, ...(isChangeType(v.change_type) ? { change_type: v.change_type } : {}), ...(idea.value ? { idea: idea.value } : {}) } };
+  const workLog = parseWorkLog(v.work_log);
+  if (!workLog.ok) return no(workLog.rule);
+  return {
+    ok: true,
+    value: { status: v.status, summary: v.summary, files, ...(isChangeType(v.change_type) ? { change_type: v.change_type } : {}), ...(idea.value ? { idea: idea.value } : {}), ...(workLog.value ? { work_log: workLog.value } : {}) },
+  };
+}
+
+/**
+ * The result's optional work log (issue 980), trimmed and held to the server's own rules (`crates/core`
+ * `work_log::check`), so one Podster would refuse for its shape is refused here, where the agent can fix it. Missing or
+ * null is none, a missing or null list is empty, and a log with no item at all is none: it's optional evidence, never
+ * needed. Hidden characters aren't refused here: Runner marks them before anything is shown or sent (`results.ts`).
+ */
+function parseWorkLog(v: unknown): { ok: true; value: RunWorkLog | null } | { ok: false; rule: ResultRule } {
+  if (v === undefined || v === null) return { ok: true, value: null };
+  if (!shaped(v, [], [...WORK_LOG_LISTS])) return { ok: false, rule: "result_work_log_invalid" };
+  const log: RunWorkLog = { instructions: [], choices: [], checked: [], unverified: [] };
+  for (const name of WORK_LOG_LISTS) {
+    const list = v[name];
+    if (list === undefined || list === null) continue;
+    if (!Array.isArray(list) || list.length > MAX_WORK_LOG_ITEMS) return { ok: false, rule: "result_work_log_invalid" };
+    for (const item of list) {
+      if (typeof item !== "string") return { ok: false, rule: "result_work_log_invalid" };
+      const trimmed = item.trim();
+      if (trimmed.length === 0 || [...trimmed].length > MAX_WORK_LOG_ITEM_CHARS || BREAKS.test(trimmed)) return { ok: false, rule: "result_work_log_item_invalid" };
+      log[name].push(trimmed);
+    }
+  }
+  return { ok: true, value: WORK_LOG_LISTS.some((name) => log[name].length > 0) ? log : null };
 }
 
 /** Line breaks and every control character: none may be in an idea's title, as `crates/core` `ideas::has_breaks`. */

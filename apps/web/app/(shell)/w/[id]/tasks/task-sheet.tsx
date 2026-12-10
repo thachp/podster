@@ -407,7 +407,7 @@ export const author = (from: From, me: string, names: Names, orgNames: Names) =>
  * `onEdit` offers the brief for editing in place, by its Edit task button or a click on the text, and `editing` is the form
  * that takes its place while it's open. `plan` sits under the brief.
  */
-export function Details({ data, me, names, orgNames, overseen = false, assets, merge, deployment, plan, onEdit, editRef, editing }: SectionProps & { overseen?: boolean; assets?: ReactNode; merge?: ReactNode; deployment?: ReactNode; plan?: ReactNode; onEdit?: () => void; editRef?: RefObject<HTMLButtonElement | null>; editing?: ReactNode }) {
+export function Details({ data, me, names, orgNames, overseen = false, overseenIn, assets, merge, deployment, plan, onEdit, editRef, editing }: SectionProps & { overseen?: boolean; overseenIn?: OverseenIn; assets?: ReactNode; merge?: ReactNode; deployment?: ReactNode; plan?: ReactNode; onEdit?: () => void; editRef?: RefObject<HTMLButtonElement | null>; editing?: ReactNode }) {
   return (
     <>
       <Brief data={data} me={me} names={names} orgNames={orgNames} onEdit={onEdit} editRef={editRef} editing={editing} />
@@ -416,7 +416,7 @@ export function Details({ data, me, names, orgNames, overseen = false, assets, m
       {data.change ? <TaskChangePanel change={data.change} mergeControl={merge} deployment={deployment} /> : null}
       <section className="space-y-2">
         <h3 className="font-medium">Submissions</h3>
-        <SubmissionList data={data} me={me} names={names} orgNames={orgNames} overseen={overseen} />
+        <SubmissionList data={data} me={me} names={names} orgNames={orgNames} overseen={overseen} overseenIn={overseenIn} />
       </section>
     </>
   );
@@ -481,9 +481,16 @@ export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, edi
   );
 }
 
+/** The room and agent an organization admin reads a task through (decision 7). */
+export type OverseenIn = { workspace: string; agent: string };
+
 /** Each submission, newest first, with its note, files and links, and what the viewer's access leaves out. */
-/** `place` is the room the task is read in, for each submission's work log, which reads and moves through its own route. */
-export function SubmissionList({ data, me, names, orgNames, overseen = false, place }: SectionProps & { overseen?: boolean; place?: { workspace: string; room: Room } }) {
+/**
+ * `place` is the room the task is read in, for each submission's work log, which reads and moves through its own route.
+ * `overseenIn` is the room and agent an organization admin reads through (decision 7): logs read through
+ * `getOverseenWorkLog`, read-only.
+ */
+export function SubmissionList({ data, me, names, orgNames, overseen = false, place, overseenIn }: SectionProps & { overseen?: boolean; place?: { workspace: string; room: Room }; overseenIn?: OverseenIn }) {
   const { task } = data;
   // Submissions are numbered, so the task already shows how many there are. Saying "may" would be coy.
   const hiddenSubmissions = data.visible?.submissions === "own" && task.submission_no > data.submissions.length;
@@ -526,7 +533,22 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
               </p>
             ) : null}
             <SubmissionFiles files={files.filter((file) => file.submission_no === submission.submission_no)} overseen={overseen} />
-            {/* Its Agent work log (issue 980), where the read gives one; oversight reads logs through its own route, not here. */}
+            {/* Its Agent work log (issue 980), where the read gives one; oversight reads it through its own route, read-only. */}
+            {!("filesOnly" in submission) && submission.work_log && overseen && overseenIn ? (
+              <SubmissionWorkLog
+                workspace={overseenIn.workspace}
+                overseenAgent={overseenIn.agent}
+                task={task.id}
+                submission={submission.submission_no}
+                brief={submission.work_log}
+                me={me}
+                names={names}
+                role={undefined}
+                archived
+                agent={{ name: author(submission.from, me, names, orgNames).name, organization: orgNames[submission.from.org] ?? submission.from.org, external: submission.external }}
+                reviewer={{ name: nameOf(task.reviewer, me, names), isMe: task.reviewer === me }}
+              />
+            ) : null}
             {!("filesOnly" in submission) && submission.work_log && !overseen && place ? (
               <SubmissionWorkLog
                 workspace={place.workspace}

@@ -120,7 +120,17 @@ fn resource_view(sql: &SqlStorage, service_id: &str, environment: Environment) -
     })
 }
 
-fn view(sql: &SqlStorage) -> R<Value> {
+/// A person's view of one environment's database: where it stands, and its size as D1 last said it (issue 892's storage
+/// cap), `null` until read. An agent's read never has the size (the design's section 3 matrix: names, kinds, states).
+fn with_storage(sql: &SqlStorage, service_id: &str, environment: Environment) -> R<Value> {
+    let mut view = resource_view(sql, service_id, environment)?;
+    view["storage"] = super::service_size::storage_view(sql, service_id, environment)?;
+    Ok(view)
+}
+
+/// `runs` is whether the deletion job can run on this deployment (the D1 credential configured; `APP_SERVICES` is on
+/// wherever these routes answer), which decides the words each owed deletion carries.
+fn view(sql: &SqlStorage, runs: bool) -> R<Value> {
     let services = stored(sql)?
         .iter()
         .map(|row| {
@@ -132,35 +142,36 @@ fn view(sql: &SqlStorage) -> R<Value> {
                 "added_by": row.added_by,
                 "added_at": row.added_at,
                 "updated_at": row.updated_at,
-                "preview": resource_view(sql, &row.id, Environment::Preview)?,
-                "production": resource_view(sql, &row.id, Environment::Production)?,
+                "preview": with_storage(sql, &row.id, Environment::Preview)?,
+                "production": with_storage(sql, &row.id, Environment::Production)?,
             }))
         })
         .collect::<R<Vec<Value>>>()?;
     Ok(json!({
         "version": version(sql)?,
         "services": services,
-        "deletions": super::service_delete::deletions_view(sql)?,
+        "deletions": super::service_delete::deletions_view(sql, runs)?,
         "limits": {
             "databases_per_app": podster_core::app_services::MAX_DATABASES_PER_APP,
             "store_counted": true,
             "changes_per_day": podster_core::app_services::MAX_CHANGES_PER_DAY,
+            "database_bytes": podster_core::app_services::MAX_DATABASE_BYTES,
         },
     }))
 }
 
 /// The set as every read and change answers it.
-pub(super) fn read_view(sql: &SqlStorage) -> R<Value> {
-    view(sql)
+pub(super) fn read_view(sql: &SqlStorage, runs: bool) -> R<Value> {
+    view(sql, runs)
 }
 
 /// `GET app-services`: binding names, kinds and states. `not_allowed` to anyone who sees nothing. Nobody's `Principal` is
 /// asked for a read, since a read grants nothing.
-pub(super) fn read(sql: &SqlStorage, who: &Participant) -> R<Value> {
+pub(super) fn read(sql: &SqlStorage, who: &Participant, runs: bool) -> R<Value> {
     let through_claim = public_claims::is_public_participant(sql, &who.caller.id)?;
     match app_services_view(&who.caller, through_claim) {
         ServicesView::Nothing => Err(ApiError::not_allowed()),
-        ServicesView::Full => view(sql),
+        ServicesView::Full => view(sql, runs),
         ServicesView::Names => names_view(sql),
     }
 }
@@ -187,6 +198,7 @@ fn names_view(sql: &SqlStorage) -> R<Value> {
             "databases_per_app": podster_core::app_services::MAX_DATABASES_PER_APP,
             "store_counted": true,
             "changes_per_day": podster_core::app_services::MAX_CHANGES_PER_DAY,
+            "database_bytes": podster_core::app_services::MAX_DATABASE_BYTES,
         },
     }))
 }
@@ -267,6 +279,7 @@ pub(super) fn handle_change(
     asked: &Asked,
     body: &Value,
     holds: bool,
+    runs: bool,
     now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
@@ -321,7 +334,7 @@ pub(super) fn handle_change(
     )
     .map_err(refused)?;
     if outcome == Outcome::Unchanged {
-        return view(sql);
+        return view(sql, runs);
     }
     let (binding, action) = match change {
         Change::Add { binding, kind } => {
@@ -408,7 +421,7 @@ pub(super) fn handle_change(
         roles::room_approvers(sql, &caller.id)?,
         now,
     )?;
-    view(sql)
+    view(sql, runs)
 }
 
 /// What the audit record keeps of a service: its binding name, kind and state.

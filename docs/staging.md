@@ -509,6 +509,8 @@ A secret takes effect without a deploy. Taking one away is `npx wrangler secret 
 
 **To stop serving and be able to undo it, use the stop for the whole content domain** (M6 step 4(a)), an operator's command. Lifting the stop serves again what was up. *Decided by the architect on 2026-11-13 ([the step 6 plan](m6-step6-plan.md)), confirmed by the owner on 2026-11-14 ([the owner's words](m6-plan.md#confirmed-by-the-owner-2026-11-14)).*
 
+**Switching `APP_SERVICES` off leaves storage-cap keys in place** (issue 892). A `_full:<label>` key the room wrote while a managed database or `STORE` was at 500 MB keeps refusing that app's writes (`507 app_storage_full`) after `APP_SERVICES` goes off, since off means no provider call, until `APP_SERVICES` is switched back on and the room's size job removes it. The hourly reconcile tells a key no room holds as `storage_key_orphan`.
+
 ## Setting up previews (M8)
 
 *Written 2026-11-28, for decision 258.* Workroom previews ([the M8 plan](m8-preview-plan.md)) need three things only the owner can make, done with `scripts/wizards/preview-setup.sh`, run at a terminal from a clean checkout detached at `origin/main` (its last stage runs `scripts/deploy-content`, which refuses anything else). `--help` says what it needs. It refuses unless `wrangler` is signed in to the staging account in `~/.podster/cloudflare-account-id.staging`, and never prints that ID or the content account's.
@@ -562,6 +564,8 @@ Issue 977, [DELIVERABLES.md](spec/DELIVERABLES.md). `NEW_ROOMS_REQUIRE_DELIVERAB
 ## Runner reference reads on staging
 
 Issue 1029, [RUNNER-REFERENCES.md](spec/RUNNER-REFERENCES.md). `RUNNER_REFERENCES` is `"true"` in the gateway's staging variables in `apps/gateway/wrangler.jsonc` (the architect's ruling 86, set once rollout step 6's security review passed), and on once that's deployed. While it's on, the gateway lists Runner's two reference reads, `list_task_references` and `read_task_reference`, only to a Runner pairing that holds them; MCP, A2A and every other client's lists are unchanged. The API decides each read's scope on every call (only the task's accepted assignee, reading only what the task links to), and an agent reads nothing in a room until its owner sets `references: true` for that room in Runner's `policy.json`. The top level stays unset, and a test fails if any environment but staging sets it, or staging sets anything but `"true"`. Production needs its own yes. Switching it off again is the same one-line change, deployed with `scripts/deploy-staging`; a Runner that registers while it's off registers without them and logs `reference_reads_not_offered` ([RUNNER.md](spec/RUNNER.md#reading-what-a-task-links-to-issue-1029)).
+
+**A Runner pairing made before the switch was deployed doesn't hold the two reference capabilities, and must be re-paired.** Its stored grants were fixed when it paired, so turning the switch on adds nothing to them: its runs go without the reference tools, and Runner logs `lifecycle.references` `unavailable` with `pair_again_for_references` for each room that sets `references: true`. Pairing again makes a new agent with a new ID, never this one: stop Runner, run `forget`, choose Add an agent in Podster, pair with `npx podster@test pair --agent <agt_…>`, start it with `run`, then add the new agent to each room and give it its roles and any push or merge grants again. The same holds for a Runner that registered while the switch was off.
 
 ## Design and the Demo site on staging
 

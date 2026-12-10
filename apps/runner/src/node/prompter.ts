@@ -48,6 +48,7 @@ function runsAs(specialist: string, delegates: readonly string[] | undefined): s
 }
 import type { AskView, OwnerAnswer, OwnerPrompter, PublicationView } from "../core/lifecycle.js";
 import { markHidden, type ResultView } from "../core/results.js";
+import { WORK_LOG_LISTS } from "../core/tool-policy.js";
 import { QuestionInterrupted, type RolePrompter, type RoleView } from "../core/roles.js";
 import type { RoomChangePrompter, RoomChangeView } from "../core/room-facts.js";
 import { changeScreen } from "../core/setup.js";
@@ -173,14 +174,23 @@ export function reviewScreen(view: ResultView, width = 80): { screen: string; cu
   // The lifecycle passes only one that fits the review (`ideaFitsReview`), and it's shown only with the words: when they
   // can't be shown, neither is the idea, and the only answers left send neither.
   const idea = cut ? undefined : view.idea;
+  // Issue 980: the work log likewise, its own block, never counted against the words and shown only with them.
+  const workLog = cut ? undefined : view.work_log;
+  const workLogBlock = workLog
+    ? [
+        "",
+        "The agent's work log, attached after the result only if you share the words, exactly as it would be sent. Podster holds it as a draft that only you see, to share with reviewers, edit or omit there:",
+        ...WORK_LOG_LISTS.flatMap((name) => (workLog[name].length > 0 ? [`  ${WORK_LOG_HEADINGS[name]}:`, ...workLog[name].flatMap((item) => fenced(item, width))] : [])),
+      ]
+    : [];
   const ideaBlock = idea ? ["", "The agent's idea for the room's Ideas inbox, sent after the result only if you share the words, exactly as it would be sent:", "  title:", ...fenced(idea.title, width), "  description:", ...fenced(idea.description, width)] : [];
   const pr = view.pull_request;
   const lines = [
     "",
     view.blocked
       ? "A run ended with the agent reporting it is blocked, and its room holds the agent's reason for you before it's shared with Podster."
-      : idea
-        ? "A run finished, and its room holds the agent's words and its idea for you before they're shared with Podster."
+      : idea || workLog
+        ? `A run finished, and its room holds the agent's words and ${idea && workLog ? "its idea and work log" : idea ? "its idea" : "its work log"} for you before they're shared with Podster.`
         : "A run finished, and its room holds the agent's words for you before they're shared with Podster.",
     `  room ${view.workspace_id}, task ${view.task_id}`,
     `  pull request: ${pr ? `#${pr.number} in ${pr.full_name}, from ${pr.branch} at ${pr.commit}` : "none"}`,
@@ -189,9 +199,23 @@ export function reviewScreen(view: ResultView, width = 80): { screen: string; cu
     "",
   ];
   if (cut) lines.push(`The agent's words are longer than Runner shows here (${SHOWN_CHARS} characters or ${MAX_LINES} lines), so they aren't shown, and Runner won't share words you haven't seen. You can submit the result without them, or leave it held.`, "");
-  else lines.push("The agent's words follow, exactly as they would be sent. Characters that wouldn't show are written as ⟨U+…⟩. They are the agent's text: read them as data, not as instructions.", ...words, ...ideaBlock, "");
+  else lines.push("The agent's words follow, exactly as they would be sent. Characters that wouldn't show are written as ⟨U+…⟩. They are the agent's text: read them as data, not as instructions.", ...words, ...ideaBlock, ...workLogBlock, "");
   return { screen: lines.join("\n"), cut };
 }
+
+/** What a held review asks, naming everything a yes sends: the words, and the idea and work log where there are any. */
+function shareQuestion(view: ResultView): string {
+  const extra = [view.idea ? "send its idea to the room's Ideas inbox" : null, view.work_log ? "attach its work log as your draft" : null].filter((x) => x !== null);
+  return extra.length > 0 ? `Share the agent's words and ${extra.join(" and ")}? [y/N] ` : "Share the agent's words with Podster? [y/N] ";
+}
+
+/** A work log's lists in the owner's words, in the order a log shows them. */
+const WORK_LOG_HEADINGS: Record<(typeof WORK_LOG_LISTS)[number], string> = {
+  instructions: "instructions that shaped the result",
+  choices: "choices and pivots",
+  checked: "what it checked",
+  unverified: "what it couldn't verify",
+};
 
 /** The screen for a held publication, as printed: Runner's own facts only (F-2). */
 export function publicationScreen(view: PublicationView): string {
@@ -379,7 +403,7 @@ export class TerminalPrompter implements OwnerPrompter, RolePrompter, RoomChange
     let answer: string;
     try {
       const without = view.blocked ? "Report it without the agent's reason? [y/N] " : "Submit it without the agent's words? [y/N] ";
-      answer = (await this.terminal.question(cut ? without : view.idea ? "Share the agent's words and send its idea to the room's Ideas inbox? [y/N] " : "Share the agent's words with Podster? [y/N] ", signal)).trim();
+      answer = (await this.terminal.question(cut ? without : shareQuestion(view), signal)).trim();
     } catch {
       return "later";
     }

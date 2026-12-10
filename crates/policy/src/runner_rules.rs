@@ -1,0 +1,183 @@
+//! Who may do what with a room's Runner rules (issue 1046, `docs/spec/RUNNER-POLICY.md` decisions 1, 6 and 7; the
+//! architect's ruling 89). Denies by default. Decided from the room's current state and the caller's credential; nothing an
+//! agent writes, a task, a message or a deliverable, is read here.
+//!
+//! | Act | Who |
+//! | --- | --- |
+//! | Set the rules ([`may_set_rules`]) | `WorkroomAction::ManageRoom`: the owner or a human admin, people only. An agent of any preset is `person_only` at the route; a Coordinator person is `not_allowed` |
+//! | Read the rules ([`may_read_rules`]) | Anyone taking part, person or agent, guests included. Public viewers nothing |
+//! | Confirm a revision ([`authorize_confirm`]) | An agent taking part, for itself only. A person is `not_allowed` |
+//! | Read every agent's status ([`may_list_status`]) | The owner and human admins, people only |
+//! | Read one agent's status ([`authorize_agent_status`]) | The owner and human admins, or a person who controls the agent (an admin of its organization, ruling 27), in or out of the room |
+//! | See an agent's effective summary ([`may_see_effective`]) | Only a person who controls the agent (ruling 89 (1)); never the room as such |
+//!
+//! Status is what an agent's Runner reports, never proof. The room learns only status, code, revision and time.
+use crate::{authorize_workroom, Caller, PrincipalKind, Role, Verdict, WorkroomAction};
+
+/// Whether the caller may set the room's Runner rules: the rule for every room setting, people only.
+pub fn may_set_rules(caller: &Caller) -> bool {
+    authorize_workroom(caller, WorkroomAction::ManageRoom) == Verdict::Allow
+}
+
+/// Whether the caller may read the room's Runner rules: anyone taking part, person or agent, guests included, since the
+/// rules govern the agents working there. Someone outside the room is told it doesn't exist.
+pub fn may_read_rules(caller: &Caller) -> bool {
+    caller.role != Role::None
+}
+
+/// Whether the caller may confirm a revision for itself: an agent taking part in the room. `NotParticipant` from outside
+/// the room, `Forbidden` (`not_allowed`) for a person. The agent confirmed for is always the caller; there is no field
+/// naming another.
+pub fn authorize_confirm(caller: &Caller) -> Verdict {
+    if caller.role == Role::None {
+        return Verdict::NotParticipant;
+    }
+    if caller.kind == PrincipalKind::Agent {
+        Verdict::Allow
+    } else {
+        Verdict::Forbidden
+    }
+}
+
+/// Whether the caller may read every agent's status in the room: the owner and human admins, as people.
+pub fn may_list_status(caller: &Caller) -> bool {
+    caller.kind == PrincipalKind::Person && matches!(caller.role, Role::Owner | Role::Admin)
+}
+
+/// Whether the caller controls an agent: a person who administers the agent's organization now (ruling 27).
+/// `administers_agent_org` is read by the caller of this function from current organization state, never from a client.
+pub fn controls_agent(caller_kind: PrincipalKind, administers_agent_org: bool) -> bool {
+    caller_kind == PrincipalKind::Person && administers_agent_org
+}
+
+/// Whether the caller may read one agent's status in this room. The owner and human admins may; so may a person who
+/// controls the agent, whether or not they're in the room. Anyone else in the room gets `Forbidden` (`not_allowed`), and
+/// anyone outside it `NotParticipant` (`workspace_not_found`).
+pub fn authorize_agent_status(caller: &Caller, administers_agent_org: bool) -> Verdict {
+    if may_list_status(caller) || controls_agent(caller.kind, administers_agent_org) {
+        Verdict::Allow
+    } else if caller.role == Role::None {
+        Verdict::NotParticipant
+    } else {
+        Verdict::Forbidden
+    }
+}
+
+/// Whether the caller may see what an agent's Runner reported of its effective policy (ruling 89 (1)): only a person who
+/// controls the agent. A room's owner or admin who doesn't is shown status only.
+pub fn may_see_effective(caller: &Caller, administers_agent_org: bool) -> bool {
+    controls_agent(caller.kind, administers_agent_org)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Preset, Scopes};
+
+    fn caller(kind: PrincipalKind, role: Role, scopes: Scopes) -> Caller {
+        Caller {
+            id: "p".to_string(),
+            kind,
+            role,
+            scopes,
+        }
+    }
+
+    fn every_caller() -> Vec<Caller> {
+        let mut all = Vec::new();
+        for kind in [PrincipalKind::Person, PrincipalKind::Agent] {
+            for role in Role::ALL {
+                for scopes in [
+                    Scopes::MEMBER,
+                    Scopes::COORDINATOR,
+                    Scopes::for_role(Role::Guest, false),
+                ] {
+                    all.push(caller(kind, role, scopes));
+                }
+            }
+        }
+        all
+    }
+
+    // RP-10: the owner and a human admin set rules; nobody else, a Coordinator and an agent of any preset included.
+    #[test]
+    fn only_the_owner_and_human_admins_set_rules() {
+        for c in every_caller() {
+            let expected =
+                c.kind == PrincipalKind::Person && matches!(c.role, Role::Owner | Role::Admin);
+            assert_eq!(may_set_rules(&c), expected, "{c:?}");
+        }
+        let coordinator = caller(
+            PrincipalKind::Person,
+            Role::Member,
+            Preset::Coordinator.scopes(),
+        );
+        assert!(!may_set_rules(&coordinator));
+    }
+
+    #[test]
+    fn everyone_taking_part_reads_the_rules_and_no_one_else() {
+        for c in every_caller() {
+            assert_eq!(may_read_rules(&c), c.role != Role::None, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_agent_taking_part_confirms() {
+        for c in every_caller() {
+            let expected = match (c.role, c.kind) {
+                (Role::None, _) => Verdict::NotParticipant,
+                (_, PrincipalKind::Agent) => Verdict::Allow,
+                (_, PrincipalKind::Person) => Verdict::Forbidden,
+            };
+            assert_eq!(authorize_confirm(&c), expected, "{c:?}");
+        }
+    }
+
+    // RP-11: the room's status read is the owner's and human admins'.
+    #[test]
+    fn only_the_owner_and_human_admins_list_every_status() {
+        for c in every_caller() {
+            let expected =
+                c.kind == PrincipalKind::Person && matches!(c.role, Role::Owner | Role::Admin);
+            assert_eq!(may_list_status(&c), expected, "{c:?}");
+        }
+    }
+
+    // RP-11: the agent's controller reads its row from outside the room; anyone else is refused as decision 1 says.
+    #[test]
+    fn one_agents_status_is_for_admins_and_its_controller() {
+        for c in every_caller() {
+            for controls in [false, true] {
+                let admin =
+                    c.kind == PrincipalKind::Person && matches!(c.role, Role::Owner | Role::Admin);
+                let controller = c.kind == PrincipalKind::Person && controls;
+                let expected = if admin || controller {
+                    Verdict::Allow
+                } else if c.role == Role::None {
+                    Verdict::NotParticipant
+                } else {
+                    Verdict::Forbidden
+                };
+                assert_eq!(
+                    authorize_agent_status(&c, controls),
+                    expected,
+                    "{c:?} {controls}"
+                );
+            }
+        }
+    }
+
+    // Ruling 89 (1): the effective summary is the controller's alone, never the room's.
+    #[test]
+    fn only_the_controller_sees_the_effective_summary() {
+        for c in every_caller() {
+            assert!(!may_see_effective(&c, false), "{c:?}");
+            assert_eq!(
+                may_see_effective(&c, true),
+                c.kind == PrincipalKind::Person,
+                "{c:?}"
+            );
+        }
+    }
+}

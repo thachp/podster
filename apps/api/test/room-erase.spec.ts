@@ -184,6 +184,8 @@ const SEEDS = [
   `INSERT INTO invitation_agent (invitation_id, agent_id) VALUES ('inv_er_agent', '${A}')`,
   `INSERT INTO invitation (id, role, token_hash, expires_at, status, created_by, created_at) VALUES ('inv_er_person', 'member', '${hex("2", 64)}', 9, 'revoked', '${P}', 1)`,
   `INSERT INTO invitation_invitee (invitation_id, kind, email) VALUES ('inv_er_person', 'person', 'SECRET@example.com')`,
+  `INSERT INTO runner_rules (singleton, revision, schema, require_attended, tools, network, outputs_review, max_run_minutes, updated_at) VALUES (1, 2, 1, 1, 'read,search', 'secret.example.com', 1, 30, 1)`,
+  `INSERT INTO runner_rules_status (agent_id, applied_revision, failed_revision, failed_code, updated_at) VALUES ('${A}', 1, 2, 'rules_invalid', 1)`,
   `INSERT INTO work_role (id, title, responsibilities, capacity, preset, created_by, created_at) VALUES ('wr_er_1', 'SECRET role', 'SECRET', 1, 'custom', '${P}', 1)`,
   `INSERT INTO work_role_catalog (role_id, catalog_id) VALUES ('wr_er_1', 'reviewer')`,
   `INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, funded_at, release_approved_by, release_approved_at, release_confirmed_by, release_confirmed_at, transferred_at, created_at, updated_at) VALUES ('${PAY}', '${T}', '${P}', 'per_er_payee', 2500, 'usd', 0, 'paid_out', 7, 2, '${P}', 3, 'per_er_payee', 4, 5, 1, 7)`,

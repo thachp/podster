@@ -61,6 +61,7 @@ export const NOT_ENTRY = {
   "scripts/setting-names.mjs": "a module deploy-staging's secret-name check is read from, not executable",
   "scripts/lib/content-drift.sh": "sourced by deploy-staging and deploy-content, not executable",
   "scripts/lib/rust-toolchain.sh": "sourced by deploy-staging and with-pinned-rust, not executable",
+  "scripts/lib/net-git.sh": "sourced by merge-queue and deploy-staging, not executable",
   "scripts/test/lib.sh": "sourced by the self-tests, not executable",
   "scripts/test/fixtures/": "captured JSON the merge-gate self-test reads",
 };

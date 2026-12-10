@@ -310,7 +310,7 @@ describe("Rules' Podster Runner rules (issue 1046)", () => {
   });
 
   it("gives the owner the switches, the run limit, the sites and the Machines list, by name and with no machine", async () => {
-    state.runnerRules = answer({ policy_version: 9, can: { change: true } });
+    state.runnerRules = answer({ policy_version: 9, can: { change: true }, updated_at: 1_700_000_000_000 });
     state.runnerStatus = {
       ok: true,
       data: {
@@ -329,6 +329,7 @@ describe("Rules' Podster Runner rules (issue 1046)", () => {
     expect(screen.getByRole("switch", { name: "Owner checks each run before it's sent" })).toHaveAttribute("aria-checked", "false");
     expect(screen.getByRole("combobox", { name: "Longest run you accept" })).toHaveValue("60");
     expect(screen.getByText("registry.npmjs.org")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Revision" })).toHaveTextContent("4 · saved Nov 14, 10:13 PM UTC");
     expect(screen.getByText(/They can only narrow what each machine already allows/)).toBeInTheDocument();
     const machines = screen.getByRole("region", { name: "Machines" });
     expect(within(machines).getByText("Coding Agent")).toBeInTheDocument();

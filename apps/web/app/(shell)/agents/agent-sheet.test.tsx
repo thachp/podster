@@ -617,10 +617,14 @@ describe("each workroom's Runner rules (issue 1046, ruling 89 (1))", () => {
       if (url === "/api/v1/workspaces/ws_mine/runner-rules/status/agt_1") return Response.json(status({ effective: { attended: true, shell: false, outputs_held: false, run_limit_minutes: 45, allowed_sites: 2 } }));
       if (url === "/api/v1/workspaces/ws_other/runner-rules/status/agt_1") return Response.json(status({ status: "pending", confirmed_revision: 3, workspace_id: undefined }));
       if (url === "/api/v1/workspaces/ws_mine/runner-rules") return Response.json(rules);
+      if (url === "/api/v1/workspaces/ws_mine") return Response.json({ id: "ws_mine", owner_name: "Elena" });
       return undefined;
     };
     render(<Screen />);
     await opened();
+    expect(await screen.findByText("Elena's Runner rules, revision 4")).toBeInTheDocument();
+    // Not in the other room, so its owner isn't read for a name.
+    expect(screen.getByText("Runner rules, revision 4")).toBeInTheDocument();
     expect(await screen.findByText("On its machine: asks before each run · commands off · sent once checks pass · 45 minutes · 2 sites")).toBeInTheDocument();
     expect(screen.getByText("Approval before each run · no commands · runs up to 1 hour · 2 sites")).toBeInTheDocument();
     expect(await screen.findByText(/Code Agent can't accept tasks here until it confirms these rules/)).toBeInTheDocument();

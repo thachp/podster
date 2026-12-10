@@ -1595,7 +1595,8 @@ const appHandler = {
     if (isFilePath(path)) return request.method === "GET" ? serveFile(env, identity, path) : denied("not_found", 405);
     if (!allowedPassthrough(path) && !allowedInbox(request.method, path, url.searchParams)) return denied("not_found", 404);
     // People's Runner rules routes (issue 1046) answer only while RUNNER_ROOM_RULES is on, so the web shows its screens only
-    // then, as Design's do. Off answers 404 `not_found` before the API, which narrows nothing it would have allowed.
+    // then. Design's switch is in the Rust API (DESIGN_DEMOS); this one is the gateway's, so the gate is here. Off answers
+    // 404 `not_found` before the API, which narrows nothing it would have allowed.
     if (isRunnerRulesPath(path) && !runnerRulesSwitchedOn(env)) return denied("not_found", 404);
     if (sensitiveCommand(request.method, path) && !(await withinLimit(env.RL_SENSITIVE, `invite-or-create:${session.user.id}`))) return rateLimited();
     const hasBody = !["GET", "HEAD"].includes(request.method);

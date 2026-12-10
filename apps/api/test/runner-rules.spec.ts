@@ -114,11 +114,12 @@ describe("setting and reading the rules (RP-08, RP-10)", () => {
     const id = await room();
     const empty = await api(RUNNER, "GET", rulesPath(id));
     expect(empty.status, empty.text).toBe(200);
-    expect(empty.body).toEqual({ workspace_id: id, revision: 0, schema: 1, rules: { require_attended: false, tools: null, network: null, outputs_review: false, max_run_minutes: null } });
+    expect(empty.body).toEqual({ workspace_id: id, revision: 0, schema: 1, rules: { require_attended: false, tools: null, network: null, outputs_review: false, max_run_minutes: null }, updated_at: null });
     const before = await version(id);
     const made = await set(id, { require_attended: true, tools: ["shell", "read"], network: ["github.com", "api.github.com"], max_run_minutes: 30 });
     expect(made.status, made.text).toBe(200);
     expect(made.body).toMatchObject({ revision: 1, schema: 1, can: { change: true }, rules: { require_attended: true, tools: ["read", "shell"], network: ["api.github.com", "github.com"], outputs_review: false, max_run_minutes: 30 } });
+    expect(made.body.updated_at).toEqual(expect.any(Number));
     expect(made.body.policy_version).toBe(before + 1);
     // Saving what's there changes nothing.
     const again = await set(id, { require_attended: true, tools: ["read", "shell"], network: ["github.com", "api.github.com"], max_run_minutes: 30 });

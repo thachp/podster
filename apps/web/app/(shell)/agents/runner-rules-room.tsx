@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import { Status } from "@/components/design-system/status";
 import { clientQuery } from "@/lib/gateway/client";
-import { agentStatusPath, effectiveText, rulesPath, rulesSummary, statusLabel, type RunnerRulesAnswer, type RunnerRulesStatus } from "../w/[id]/settings/runner-rules-model";
+import { plainName } from "@/components/agent-content/text";
+import { agentStatusPath, effectiveText, rulesPath, rulesSummary, rulesTitle, statusLabel, type RunnerRulesAnswer, type RunnerRulesStatus } from "../w/[id]/settings/runner-rules-model";
 
-type Read = { status: RunnerRulesStatus; rules: RunnerRulesAnswer | null };
+type Read = { status: RunnerRulesStatus; rules: RunnerRulesAnswer | null; owner: string | null };
 
 /**
  * One workroom's Runner rules on an agent's sheet in Your agents (issue 1046; the demo's `rpRoleBlock` and `rpOrgSection`,
@@ -23,20 +24,24 @@ export function RunnerRulesRoom({ roomId, agentId, agentName, inRoom }: { roomId
       const status = await clientQuery<RunnerRulesStatus>(agentStatusPath(roomId, agentId), { signal: controller.signal }).catch(() => null);
       if (!status?.ok || status.data.status === "no_rules" || status.data.revision === 0) return;
       // The rules themselves are for those taking part in the room; anyone else reads the status alone.
-      const rules = inRoom ? await clientQuery<RunnerRulesAnswer>(rulesPath(roomId), { signal: controller.signal }).catch(() => null) : null;
-      if (!controller.signal.aborted) setRead({ status: status.data, rules: rules?.ok ? rules.data : null });
+      // The room's own read names its owner, as the demo's "Elena's Runner rules"; display only, and untrusted text.
+      const [rules, room] = inRoom
+        ? await Promise.all([clientQuery<RunnerRulesAnswer>(rulesPath(roomId), { signal: controller.signal }).catch(() => null), clientQuery<{ owner_name?: string }>(`/api/v1/workspaces/${encodeURIComponent(roomId)}`, { signal: controller.signal }).catch(() => null)])
+        : [null, null];
+      const owner = room?.ok && typeof room.data?.owner_name === "string" && room.data.owner_name.trim() ? plainName(room.data.owner_name) : null;
+      if (!controller.signal.aborted) setRead({ status: status.data, rules: rules?.ok ? rules.data : null, owner });
     })();
     return () => controller.abort();
   }, [roomId, agentId, inRoom]);
 
   if (!read) return null;
-  const { status, rules } = read;
+  const { status, rules, owner } = read;
   const label = statusLabel(status);
   const failed = status.status === "not_applied";
   return (
     <div className="mt-2 space-y-1 text-xs" data-slot="runner-rules">
       <p className="flex flex-wrap items-center gap-2">
-        <span className="text-muted-foreground">Runner rules, revision {status.revision}</span>
+        <span className="text-muted-foreground">{rulesTitle(owner, status.revision)}</span>
         {failed ? (
           <Status meaning="needs-you" needsYou>
             {label.text}

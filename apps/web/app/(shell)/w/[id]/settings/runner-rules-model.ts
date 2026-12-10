@@ -7,7 +7,7 @@ import { explainRefusal } from "../team/model";
  */
 export type RunnerTool = "read" | "search" | "write" | "edit" | "shell";
 export type RunnerRules = { require_attended: boolean; tools: RunnerTool[] | null; network: string[] | null; outputs_review: boolean; max_run_minutes: number | null };
-export type RunnerRulesAnswer = { workspace_id: string; revision: number; schema: number; rules: RunnerRules; policy_version?: number; can?: { change: boolean } };
+export type RunnerRulesAnswer = { workspace_id: string; revision: number; schema: number; rules: RunnerRules; policy_version?: number; can?: { change: boolean }; /** When they last changed; null for none. Display only. */ updated_at?: number | null };
 
 export type RunnerRulesState = "no_rules" | "applied" | "not_applied" | "pending";
 export type RunnerRulesCode = "runner_update_needed" | "rules_invalid" | null;
@@ -30,7 +30,7 @@ export const agentStatusPath = (roomId: string, agent: string) => `${rulesPath(r
 
 /** A switched-off deployment answers the rules routes 404, as Design's: the screens then say so instead of a failure. */
 export const NOT_AVAILABLE = "Runner rules aren't available here yet.";
-export const switchedOff = (read: { ok: boolean; status?: number }) => !read.ok && read.status === 404;
+export const switchedOff = (read: { ok: boolean; status?: number; code?: string }) => !read.ok && read.status === 404 && read.code === "not_found";
 
 export const FIXED_LINE = "These apply to agents run by Podster Runner. They can only narrow what each machine already allows. Podster can't enforce them on other agents.";
 
@@ -127,6 +127,12 @@ export const HELD_TEXT = (revision: number) => `Can't accept tasks here until it
 const FORMAT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" });
 /** The same text on the server and in the browser. */
 export const whenText = (at: number) => `${FORMAT.format(new Date(at))} UTC`;
+
+/** Settings' Revision row, as the demo's "4 · saved Mon 9:12 AM". */
+export const revisionText = (answer: Pick<RunnerRulesAnswer, "revision" | "updated_at">) => (answer.revision === 0 ? "None set yet" : typeof answer.updated_at === "number" ? `${answer.revision} · saved ${whenText(answer.updated_at)}` : String(answer.revision));
+
+/** "Elena's Runner rules", as the demo's agent sheet names them, by the room owner's own name where the viewer reads it. */
+export const rulesTitle = (owner: string | null, revision: number) => `${owner ? `${owner}'s Runner rules` : "Runner rules"}, revision ${revision}`;
 
 /** The line under an agent's name in the Machines list. */
 export function statusDetail(row: RunnerRulesRoomStatus, revision: number) {

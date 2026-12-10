@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowsShell, changesOf, effectiveText, heldAtAccept, rulesSummary, runLimitText, sameRules, siteOf, statusDetail, statusLabel, switchedOff, toBody, validSite, withShell, type RunnerRules } from "./runner-rules-model";
+import { allowsShell, changesOf, revisionText, rulesTitle, effectiveText, heldAtAccept, rulesSummary, runLimitText, sameRules, siteOf, statusDetail, statusLabel, switchedOff, toBody, validSite, withShell, type RunnerRules } from "./runner-rules-model";
 
 const NONE: RunnerRules = { require_attended: false, tools: null, network: null, outputs_review: false, max_run_minutes: null };
 
@@ -59,8 +59,17 @@ describe("Runner rules' model", () => {
     expect(statusDetail({ agent_id: "agt_1", status: "pending", code: null, confirmed_revision: 0, updated_at: null }, 2)).toBe("No report yet");
   });
 
+  it("says when the rules were saved and whose they are, as the demo does", () => {
+    expect(revisionText({ revision: 0, updated_at: null })).toBe("None set yet");
+    expect(revisionText({ revision: 4, updated_at: 1_700_000_000_000 })).toBe("4 · saved Nov 14, 10:13 PM UTC");
+    expect(revisionText({ revision: 4 })).toBe("4");
+    expect(rulesTitle("Elena", 4)).toBe("Elena's Runner rules, revision 4");
+    expect(rulesTitle(null, 4)).toBe("Runner rules, revision 4");
+  });
+
   it("treats only a 404 as switched off", () => {
-    expect(switchedOff({ ok: false, status: 404 })).toBe(true);
+    expect(switchedOff({ ok: false, status: 404, code: "not_found" })).toBe(true);
+    expect(switchedOff({ ok: false, status: 404, code: "workspace_not_found" })).toBe(false);
     expect(switchedOff({ ok: false, status: 500 })).toBe(false);
     expect(switchedOff({ ok: true })).toBe(false);
   });

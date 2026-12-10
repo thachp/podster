@@ -193,11 +193,16 @@ pub(super) fn read(sql: &SqlStorage, caller: &Caller) -> R<Value> {
         return Err(ApiError::workspace_not_found());
     }
     let now = current(sql)?;
+    // When the rules were last changed, for the web's "saved" time; null for a room nobody set them in.
+    let updated_at = rows(sql, "SELECT updated_at FROM runner_rules", vec![])?
+        .first()
+        .and_then(|row| row["updated_at"].as_i64());
     let mut answer = json!({
         "workspace_id": super::objects::room_id(sql)?,
         "revision": now.revision,
         "schema": SCHEMA,
         "rules": rules_json(&now.rules),
+        "updated_at": updated_at,
     });
     if may_set_rules(caller) {
         answer["policy_version"] =

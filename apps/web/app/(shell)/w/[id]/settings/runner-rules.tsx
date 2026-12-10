@@ -8,7 +8,7 @@ import { SettingsRow } from "@/components/design-system/layout";
 import { CommandNotice, useCommands } from "../team/commands";
 import { MOBILE_TARGET } from "../team/field";
 import { Group } from "./group";
-import { allowsShell, changesOf, explainRulesRefusal, FIXED_LINE, MAX_SITES, RUN_LIMITS, runLimitText, rulesPath, sameRules, siteOf, toBody, validSite, withShell, type RunnerRules, type RunnerRulesAnswer } from "./runner-rules-model";
+import { allowsShell, changesOf, explainRulesRefusal, FIXED_LINE, MAX_SITES, RUN_LIMITS, runLimitText, revisionText, rulesPath, sameRules, siteOf, toBody, validSite, withShell, type RunnerRules, type RunnerRulesAnswer } from "./runner-rules-model";
 
 const SWITCHES = {
   require_attended: { label: "Require approval before each run", description: "Runner asks its machine's owner before every run here, even where they let runs start on their own." },
@@ -75,7 +75,7 @@ export function RunnerRulesView({ answer, note }: { answer: RunnerRulesAnswer; n
           <SitesText network={rules.network} />
         </SettingsRow>
         <SettingsRow label="Revision">
-          <p className="pt-1 text-muted-foreground">{answer.revision === 0 ? "None set yet" : answer.revision}</p>
+          <p className="pt-1 text-muted-foreground">{revisionText(answer)}</p>
         </SettingsRow>
       </Group>
       <p className="-mt-3 text-[12.5px] text-faint">{note}</p>
@@ -216,7 +216,7 @@ export function RunnerRulesForm({ roomId, answer, policyVersion }: { roomId: str
           </div>
         </SettingsRow>
         <SettingsRow label="Revision">
-          <p className="pt-1 text-muted-foreground">{answer.revision === 0 ? "None set yet" : answer.revision}</p>
+          <p className="pt-1 text-muted-foreground">{revisionText(answer)}</p>
         </SettingsRow>
       </Group>
       <CommandNotice commands={commands} />

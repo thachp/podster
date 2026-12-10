@@ -16,7 +16,7 @@
  */
 import { isReferenceRecord, type ReferenceRecordEntry } from "./references.js";
 import type { RunDecisionRecord } from "./policy.js";
-import { checkRoomRules, type RoomRulesRecord } from "./room-rules.js";
+import { checkRoomRules, forPairing, type RoomRulesRecord } from "./room-rules.js";
 import { isSpecialistRecord, isSpecialistRun, type SpecialistRun } from "./specialists.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -380,6 +380,6 @@ export function forgetBlocked(state: RunsState): string | null {
 /**
  * What `forget` leaves: no entries, and the day's ledger kept, so forgetting doesn't reset the day's spend (L5). The rooms'
  * rules are kept too (issue 1046): they're the rooms', not a task's, and forgetting them would forget which revisions
- * were already taken.
+ * were already taken. What was confirmed or owed is the old pairing's, so it's reset: the next agent confirms as itself.
  */
-export const afterForget = (state: RunsState): RunsState => ({ ...emptyRuns(), ledger: { day: state.ledger.day, spent_micro_usd: state.ledger.spent_micro_usd, reservations: {} }, next_reservation: state.next_reservation, ...(state.room_rules ? { room_rules: state.room_rules } : {}) });
+export const afterForget = (state: RunsState): RunsState => ({ ...emptyRuns(), ledger: { day: state.ledger.day, spent_micro_usd: state.ledger.spent_micro_usd, reservations: {} }, next_reservation: state.next_reservation, ...(state.room_rules ? { room_rules: forPairing(state.room_rules) } : {}) });

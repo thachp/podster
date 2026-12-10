@@ -115,7 +115,7 @@ import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
 import { MAX_PROMPT_BYTES } from "./run-interface.js";
 import { REFERENCE_CAPABILITIES } from "./references.js";
-import { applyAnswer, boundedRules, confirmedAt, emptyRoomRules, knownRevision, narrowedBy, readRulesAnswer, summaryOf, unusable, type RoomRulesRecord } from "./room-rules.js";
+import { applyAnswer, boundedRules, confirmedAt, emptyRoomRules, forPairing, knownRevision, narrowedBy, owedFor, readRulesAnswer, summaryOf, unusable, type RoomRulesRecord } from "./room-rules.js";
 import { advertisedOf, AUTO, autoFacts, chooseSpecialist, delegatesOfFactsKey, modeOfFactsKey, specialistFacts, specialistRunsOf, type SpecialistRun } from "./specialists.js";
 import type { Offer } from "./state.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
@@ -524,8 +524,14 @@ export class Lifecycle {
     if (this.state.agent_id !== agent) {
       // A record left by an earlier pairing on this home: its tasks aren't this agent's. Spend so far still counts.
       if (this.state.agent_id !== null) await this.abandon("other_agent");
-      await this.save({ ...this.state, agent_id: agent });
+      // Issue 1046: the rooms' rules stay, but what the earlier pairing confirmed or owed was its own.
+      await this.save({ ...this.state, agent_id: agent, ...(this.state.room_rules ? { room_rules: forPairing(this.state.room_rules) } : {}) });
     }
+    // Issue 1046: a revision held but neither confirmed nor owed (a record after `forget`, or one another agent left) is
+    // owed now, as this agent, so its status doesn't stay Pending for a revision it applies.
+    const rooms = this.state.room_rules ?? {};
+    const owing = Object.values(rooms).map((r) => ({ r, owed: owedFor(r, this.newId) })).filter((x) => x.owed !== null);
+    if (owing.length > 0) await this.save({ ...this.state, room_rules: { ...rooms, ...Object.fromEntries(owing.map(({ r, owed }) => [r.workspace_id, { ...r, owed }])) } });
     for (const entry of Object.values(this.state.entries)) {
       if (entry.phase !== "running") continue;
       // Runner stopped mid-run: whatever the run spent is unknown, so the whole reservation counts.
@@ -767,7 +773,7 @@ export class Lifecycle {
    * anything acts on it. `not_held` when this pairing doesn't hold the capability (logged once), `unavailable` when the
    * read failed or its answer can't be tied to a revision of at least `need`, else `read`. An authority error is thrown.
    */
-  private async readRules(workspace: string, need: number): Promise<"read" | "unavailable" | "not_held"> {
+  private async readRules(workspace: string, need: number): Promise<"read" | "unavailable" | "refused" | "not_held"> {
     const agent = this.deps.poller.agentId;
     const granted = await this.deps.poller.granted();
     if (!granted.has("get_runner_rules")) {
@@ -783,12 +789,13 @@ export class Lifecycle {
       const failure = error instanceof GatewayError ? error : new GatewayError(0, "unknown");
       this.deps.log("lifecycle.room_rules", "unavailable", { agent, workspace, status: failure.status, code: failure.code });
       this.deps.diagnostics?.record({ at: "lifecycle.room_rules", code: failure.code, workspace, error });
-      return "unavailable";
+      // Podster's own refusal (a 4xx other than 429) won't change by asking again at once; anything else may.
+      return meaningOf(failure) === "refused" ? "refused" : "unavailable";
     }
     const read = await readRulesAnswer(answer, workspace);
     if (read.kind === "unreadable" || (read.kind !== "none" && read.revision < need) || (read.kind === "none" && need > 0)) {
       this.deps.log("lifecycle.room_rules", "unavailable", { agent, workspace, code: "rules_answer_unreadable" });
-      return "unavailable";
+      return read.kind === "unreadable" ? "refused" : "unavailable";
     }
     const known = this.state.room_rules?.[workspace] ?? emptyRoomRules(workspace, this.now());
     const { record, result } = applyAnswer(known, read, this.now(), this.newId);
@@ -804,8 +811,8 @@ export class Lifecycle {
 
   /**
    * Issue 1046: reads the rules of each room whose inbox said they changed, then sends the confirmations owed. A room is
-   * forgotten from the list only once its read went through (or this pairing can't read rules), so a failed read is tried
-   * at the next pass. Nothing here stops the pass but an authority error.
+   * forgotten from the list once its read went through, was refused, or this pairing can't read rules, so only a transient
+   * failure is tried again at the next pass. Nothing here stops the pass but an authority error.
    */
   private async rulesPass(signal: AbortSignal): Promise<void> {
     for (const [workspace, seq] of Object.entries(this.deps.poller.record.rules_due ?? {})) {
@@ -817,6 +824,8 @@ export class Lifecycle {
         if (error instanceof AuthorityEnded) throw error;
         continue;
       }
+      // A transient failure is tried again at the next pass. A refusal, or an answer Runner can't read, isn't: the room is
+      // dropped from the list, and the next task there reads its rules afresh anyway (and waits while they can't be read).
       if (read === "unavailable") continue;
       await this.deps.poller.updateRecord?.((state) => {
         const due = { ...(state.rules_due ?? {}) };
@@ -848,7 +857,13 @@ export class Lifecycle {
       const owed = record.owed;
       if (!owed || (only !== null && record.workspace_id !== only)) continue;
       if (owed.outcome === "applied" && !this.allCheckedUnder(record.workspace_id, owed.revision)) continue;
-      const summary = owed.outcome === "applied" ? await this.summaryFor(record) : null;
+      // The summary is stored with the key before it's first sent, so a retry under that key sends the same body.
+      let sending = owed;
+      if (owed.outcome === "applied" && owed.summary === undefined) {
+        sending = { ...owed, summary: await this.summaryFor(record) };
+        await this.save({ ...this.state, room_rules: { ...(this.state.room_rules ?? {}), [record.workspace_id]: { ...record, owed: sending } } });
+      }
+      const summary = sending.outcome === "applied" ? (sending.summary ?? null) : null;
       try {
         await this.deps.poller.request("confirm_runner_rules", { workspace_id: record.workspace_id, revision: owed.revision, outcome: owed.outcome, ...(owed.code === null ? {} : { code: owed.code }), ...(summary ?? {}), idempotency_key: owed.key });
         const now = this.state.room_rules?.[record.workspace_id] ?? record;
@@ -869,8 +884,13 @@ export class Lifecycle {
     }
   }
 
-  /** Whether every run going in the room was decided, or passed a check-in, under at least this rules revision. */
+  /**
+   * Whether every run going in the room was decided, or passed a check-in, under at least this rules revision. A run held
+   * until its stop is confirmed (an orphan after a restart, or a stop not yet confirmed) may still be going under older
+   * rules, so it counts as not checked until then; a held publication's stop is already confirmed.
+   */
   private allCheckedUnder(workspace: string, revision: number): boolean {
+    if (this.entries("held").some((e) => e.workspace_id === workspace && !publicationHeld(e))) return false;
     return this.entries("running")
       .filter((e) => e.workspace_id === workspace)
       .every((e) => Math.max(this.checkedUnder.get(keyOf(e.workspace_id, e.task_id)) ?? 0, rulesRevisionOf(e.consumed?.facts_key)) >= revision);
@@ -1378,7 +1398,9 @@ export class Lifecycle {
     const fresh = await this.read(entry.workspace_id, entry.task_id);
     if (signal?.aborted) return "wait";
     if (fresh?.task.no_code === true) return this.publishNoCode(entry, path);
-    // Issue 1046: that read may name newer room rules, which may now ask for review: checked again before anything is pushed.
+    // Issue 1046: that read may name newer room rules, which may now ask for review: checked again before anything is
+    // pushed. Without the owner's yes, a read that failed waits, rather than push on the rules Runner stored before.
+    if (!approved && fresh === null) return { wait: "publish_task_unreadable" };
     if (!approved && !(await this.sharingAllowed(entry.workspace_id, consumed))) return this.reviewPublication(entry, facts, review, "outputs_held", signal);
     try {
       const key = keyOf(entry.workspace_id, entry.task_id);
@@ -1560,8 +1582,15 @@ export class Lifecycle {
       } catch (error) {
         // Issue 1046: the check-in may read the room's rules, and that read may find the agent's authority ended: the run
         // stops first, as for the task's own read.
-        if (error instanceof AuthorityEnded) await this.stopFor(entry, handle, "revoked", { kind: "none" });
-        throw error;
+        if (error instanceof AuthorityEnded) {
+          await this.stopFor(entry, handle, "revoked", { kind: "none" });
+          throw error;
+        }
+        // Anything else that broke the check-in (a record that couldn't be saved, a grant that couldn't be read): the run
+        // is never left going unsupervised. It stops, and the task is evaluated afresh.
+        this.diagnose("lifecycle.check_in", entry, "check_in_failed", error);
+        await this.stopFor(entry, handle, "check_in_failed", { kind: "reconsider" });
+        return "idle";
       }
       if (verdict) {
         await this.stopFor(entry, handle, verdict.outcome, verdict.after);
@@ -2113,6 +2142,8 @@ export class Lifecycle {
     if (!(await this.workLogAllowed(entry.workspace_id, consumed))) return notAttached("work_log_policy_off");
     const sharing = (entry.submission as Submission | null)?.sharing;
     if (!(sharing === "share" || (sharing === "approved" && shown))) return notAttached("work_log_words_withheld");
+    // Issue 1046: words shared by the room's rule, not by the owner's yes, go only while the room's rules still allow it.
+    if (sharing === "share" && (await this.rulesHoldNow(entry.workspace_id, entry.task_id))) return notAttached("work_log_review_required");
     const cleaned = cleanWorkLog(log);
     if (!cleaned.ok) return notAttached(cleaned.reason);
     // A pairing made before Runner named `attach_work_log` doesn't hold it, and calling it would read as an authority error.
@@ -2159,6 +2190,8 @@ export class Lifecycle {
     if (!(await this.ideasAllowed(entry.workspace_id, consumed))) return notFiled("idea_policy_off");
     const sharing = (entry.submission as Submission | null)?.sharing;
     if (!(sharing === "share" || (sharing === "approved" && shown))) return notFiled("idea_words_withheld");
+    // Issue 1046: as for the work log, the room's rules as they stand now.
+    if (sharing === "share" && (await this.rulesHoldNow(entry.workspace_id, entry.task_id))) return notFiled("idea_review_required");
     const cleaned = cleanIdea(idea);
     if (!cleaned.ok) return notFiled(cleaned.reason);
     // A pairing made before Runner named `submit_idea` doesn't hold it, and calling it would read as an authority error.
@@ -2192,6 +2225,17 @@ export class Lifecycle {
     return parsed.ok && parsed.value.owner_org === this.ownerOrg && parsed.value.rooms.some((r) => r.room_id === workspace_id && r.ideas);
   }
 
+  /**
+   * Issue 1046: whether the room's rules as they stand now hold its words for review: they ask for it, can't be applied,
+   * or a newer revision the latest task read named can't be read yet. With `task`, the task is read afresh first, so a
+   * revision set since the submission counts; a read that fails holds.
+   */
+  private async rulesHoldNow(workspace_id: string, task?: string): Promise<boolean> {
+    if (task !== undefined && (await this.read(workspace_id, task)) === null) return true;
+    const rules = await this.rulesFor(workspace_id, this.latestRevision.has(workspace_id) ? (this.latestRevision.get(workspace_id) as number | null) : 0);
+    return rules.kind === "wait" || rules.kind === "unsupported" || (rules.kind === "rules" && rules.rules.outputs_review);
+  }
+
   /** Whether the agent's words may go without the owner's review: the run's facts and the room's policy now both say so. */
   private async sharingAllowed(workspace_id: string, consumed: NonNullable<RunEntry["consumed"]>): Promise<boolean> {
     if (outputsOf(consumed) !== "share") return false;
@@ -2199,8 +2243,7 @@ export class Lifecycle {
     if (!(parsed.ok && parsed.value.owner_org === this.ownerOrg && parsed.value.rooms.some((r) => r.room_id === workspace_id && r.outputs === "share"))) return false;
     // Issue 1046: the room's rules as they stand, read first if the latest task read named a newer revision. Rules that ask
     // for review, can't be applied or can't be read yet hold the words and the push.
-    const rules = await this.rulesFor(workspace_id, this.latestRevision.has(workspace_id) ? (this.latestRevision.get(workspace_id) as number | null) : 0);
-    if (rules.kind === "wait" || rules.kind === "unsupported" || (rules.kind === "rules" && rules.rules.outputs_review)) return false;
+    if (await this.rulesHoldNow(workspace_id)) return false;
     // A public room's acknowledgement must still count now, not only when the run was decided (2026-11-27).
     if (visibilityOf(consumed) === "private") return true;
     return sharedPublicRooms(await this.readShares(), this.deps.sightings ? await readConfig(() => this.deps.sightings?.read()) : null, this.now()).includes(workspace_id);

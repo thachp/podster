@@ -13,7 +13,7 @@ import { Poller, type PollerDeps } from "../src/core/poller.js";
 import { readTaskDetail } from "../src/core/prompt.js";
 import { applyEvents } from "../src/core/record.js";
 import { applyAnswer, emptyRoomRules, readRulesAnswer, summaryOf, unusable } from "../src/core/room-rules.js";
-import { checkRuns, emptyRuns, MemoryRunStore } from "../src/core/runs.js";
+import { afterForget, checkRuns, emptyRuns, MemoryRunStore } from "../src/core/runs.js";
 import { emptyState, MemoryStateStore } from "../src/core/state.js";
 import { MemorySecretStore } from "../src/core/storage.js";
 import { TRUST_STATEMENT_SHA256, TRUST_STATEMENT_VERSION } from "../src/core/trust.js";
@@ -216,12 +216,14 @@ class Adapter implements RunAdapter {
     const report = this.finishWith;
     return { done: report ? Promise.resolve(report) : new Promise<RunReport>(() => undefined), stop: async () => (this.stops++, "stopped" as const) };
   }
+  /** Whether a stop is confirmed when asked. */
+  confirmed = true;
   async confirmStopped() {
-    return true;
+    return this.confirmed;
   }
 }
 
-async function setup(config: unknown | (() => unknown) = policyConfig()) {
+async function setup(config: unknown | (() => unknown) = policyConfig(), runs = new MemoryRunStore()) {
   const clock = new TestClock();
   const gateway = new FakeGateway(clock);
   const secrets = new MemorySecretStore();
@@ -242,7 +244,8 @@ async function setup(config: unknown | (() => unknown) = policyConfig()) {
   const prompter = { ask: async (view: AskView) => (asked.push(view), answers.shift() ?? "later"), review: async (view: unknown) => (reviewed.push(view), "later" as const) };
   const trust = { version: 1, rooms: [ROOM, OTHER].map((room_id) => ({ room_id, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, accepted_at: 0 })) };
   let ids = 0;
-  const lifecycle = await Lifecycle.open({ poller, runs: new MemoryRunStore(), config, adapter, prompter, clock, log, trust, newId: () => `id_${++ids}`, checkInMs: CHECK_IN_MS });
+  const deps = { poller, runs, config, adapter, prompter, clock, log, trust, newId: () => `id_${++ids}`, checkInMs: CHECK_IN_MS };
+  let lifecycle = await Lifecycle.open(deps);
   const stop = new AbortController();
   const offer = (d: Detail) => {
     gateway.details[d.task.id] = d;
@@ -253,10 +256,15 @@ async function setup(config: unknown | (() => unknown) = policyConfig()) {
     expect(await poller.pollOnce()).toBe("ok");
     return lifecycle.tick(stop.signal);
   };
+  /** Runner restarted on this record: a new lifecycle, as `run` opens one. */
+  const restart = async (store = runs) => {
+    lifecycle = await Lifecycle.open({ ...deps, runs: store });
+  };
   const entry = (task: string, ws = ROOM) => lifecycle.record.entries[`${ws}/${task}`];
+  const rules = (ws = ROOM) => lifecycle.record.room_rules?.[ws];
   const commands = (name: string) => gateway.calls.filter((c) => c.capability === name);
   const lines = () => logged.map((l) => JSON.parse(l) as Record<string, unknown>);
-  return { clock, gateway, poller, adapter, asked, answers, reviewed, lifecycle, offer, notice, pass, entry, commands, logged, lines };
+  return { clock, gateway, poller, adapter, asked, answers, reviewed, get lifecycle() { return lifecycle; }, restart, runs, offer, notice, pass, entry, rules, commands, logged, lines };
 }
 
 describe("the lifecycle with room rules", () => {
@@ -410,5 +418,146 @@ describe("the lifecycle with room rules", () => {
     const text = t.logged.join("\n");
     for (const words of [MARKER_HOST, "github.com", '"read"', "evil.example.com"]) expect([words, text.includes(words)]).toEqual([words, false]);
     expect(t.lines().filter((l) => String(l.at).startsWith("room_rules.")).map((l) => [l.at, l.revision])).toEqual([["room_rules.read", 1], ["room_rules.applied", 1]]);
+  });
+
+  it("review fix 1: a run held after a restart, its stop not confirmed, keeps a narrowing from being confirmed applied until it is", async () => {
+    const t = await setup();
+    t.gateway.runnerRules[ROOM] = answer(1);
+    t.adapter.finishWith = null;
+    t.offer(detail("tsk_one", 1));
+    // Runner dies mid-run: the record on disk still says running.
+    let onDisk = "";
+    t.clock.onIdle = (ms) => {
+      if (ms !== CHECK_IN_MS || onDisk) return;
+      onDisk = t.runs.text;
+      // The room narrows while it runs (this process's run then stops at this check-in, and the test goes on from the
+      // record as it was on disk before it).
+      t.gateway.runnerRules[ROOM] = answer(2, { network: [] });
+      t.gateway.details.tsk_one.task.runner_rules_revision = 2;
+    };
+    await t.pass();
+    t.clock.onIdle = null;
+    expect(JSON.parse(onDisk).entries[`${ROOM}/tsk_one`].phase).toBe("running");
+    const crashed = new MemoryRunStore();
+    await crashed.save(JSON.parse(onDisk));
+    t.adapter.confirmed = false;
+    await t.restart(crashed);
+    expect(t.entry("tsk_one").phase).toBe("held");
+    // The narrowing reaches the restarted Runner while the orphan may still be going under revision 1's wider sites.
+    t.notice(ROOM);
+    const before = t.gateway.rulesConfirmations.length;
+    await t.pass();
+    await t.pass();
+    expect(t.rules()?.stored?.revision).toBe(2);
+    expect(t.gateway.rulesConfirmations.slice(before).map((c) => c.revision)).not.toContain(2);
+    // Once its stop is confirmed, revision 2 is confirmed applied.
+    t.adapter.confirmed = true;
+    await t.pass();
+    await t.pass();
+    expect(t.gateway.rulesConfirmations.slice(before).map((c) => [c.revision, c.outcome])).toContainEqual([2, "applied"]);
+  });
+
+  it("review fix 2: review required after the submission went keeps the work log back", async () => {
+    const t = await setup();
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 1_000, result: { ...RESULT, work_log: { instructions: ["Read the task."], choices: [], checked: [], unverified: [] } } };
+    t.offer(detail("tsk_one", 0));
+    await t.pass();
+    t.gateway.onCall = (capability) => {
+      if (capability !== "submit_task") return;
+      t.gateway.runnerRules[ROOM] = answer(1, { outputs_review: true });
+      t.gateway.details.tsk_one.task.runner_rules_revision = 1;
+    };
+    await t.pass();
+    expect(t.gateway.submissions).toHaveLength(1);
+    expect(t.gateway.workLogs).toEqual([]);
+    expect(t.lines().filter((l) => l.at === "lifecycle.work_log").map((l) => l.code)).toEqual(["work_log_review_required"]);
+    // Without the rule, the same run's log goes as before.
+    const plain = await setup();
+    plain.adapter.finishWith = t.adapter.finishWith;
+    plain.offer(detail("tsk_one", 0));
+    await plain.pass();
+    await plain.pass();
+    expect(plain.gateway.workLogs).toHaveLength(1);
+  });
+
+  it("review fix 3: a check-in that breaks stops the run rather than leave it unsupervised", async () => {
+    const t = await setup();
+    t.adapter.finishWith = null;
+    t.offer(detail("tsk_one", 0));
+    let broke = false;
+    t.clock.onIdle = (ms) => {
+      if (ms !== CHECK_IN_MS || broke) return;
+      broke = true;
+      t.poller.granted = async () => {
+        throw new Error("keychain locked");
+      };
+    };
+    expect(await t.pass()).toBe("idle");
+    expect(t.adapter.stops).toBe(1);
+    expect(t.entry("tsk_one").outcome).toBe("check_in_failed");
+    expect(explain("check_in_failed").known).toBe(true);
+  });
+
+  it("review fix 4: after forget, a new pairing confirms the revision it holds as itself", async () => {
+    const t = await setup();
+    t.gateway.runnerRules[ROOM] = answer(3);
+    t.notice(ROOM);
+    await t.pass();
+    expect(t.rules()).toMatchObject({ confirmed: 3, owed: null });
+    const forgotten = afterForget(t.lifecycle.record);
+    expect(forgotten.room_rules?.[ROOM]).toMatchObject({ stored: { revision: 3 }, confirmed: 0, owed: null });
+    const store = new MemoryRunStore();
+    await store.save(forgotten);
+    await t.restart(store);
+    expect(t.rules()?.owed).toMatchObject({ revision: 3, outcome: "applied" });
+    await t.pass();
+    expect(t.gateway.rulesConfirmations.map((c) => c.revision)).toEqual([3, 3]);
+    expect(t.gateway.rulesConfirmations[0].idempotency_key).not.toBe(t.gateway.rulesConfirmations[1].idempotency_key);
+  });
+
+  it("review fix 5: a retried confirmation sends the identical body under its key, its summary stored before it first went", async () => {
+    let local = policyConfig();
+    const t = await setup(() => local);
+    t.gateway.runnerRules[ROOM] = answer(1);
+    t.gateway.loseAnswers.push("confirm_runner_rules");
+    t.notice(ROOM);
+    await t.pass();
+    expect(t.rules()?.owed?.summary).toMatchObject({ allowed_sites: 3 });
+    // The machine's policy changes before the retry: the body doesn't.
+    local = policyConfig({ network: [] });
+    await t.pass();
+    const sent = t.gateway.calls.filter((c) => c.capability === "confirm_runner_rules").map((c) => c.arguments);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    expect(t.rules()).toMatchObject({ confirmed: 1, owed: null });
+  });
+
+  it("review fix 6: a refused rules read leaves the room off the list; a transient one is tried again", async () => {
+    const t = await setup();
+    t.gateway.runnerRulesRefusal = { status: 503, code: "upstream_unavailable" };
+    t.notice(ROOM);
+    await t.pass();
+    expect(t.poller.record.rules_due).toEqual({ [ROOM]: expect.any(Number) });
+    t.gateway.runnerRulesRefusal = { status: 403, code: "not_allowed" };
+    await t.pass();
+    expect(t.poller.record.rules_due).toEqual({});
+    const reads = t.commands("get_runner_rules").length;
+    await t.pass();
+    expect(t.commands("get_runner_rules")).toHaveLength(reads);
+  });
+
+  it("PR 1108: a task read naming revision 0 after the room had rules keeps the highest revision Runner stored", async () => {
+    const t = await setup();
+    t.gateway.runnerRules[ROOM] = answer(2, { network: ["github.com"] });
+    t.offer(detail("tsk_one", 2));
+    await t.pass();
+    // A storage fault: the room's task reads answer 0, and its rules read can't be had.
+    t.gateway.runnerRulesRefusal = { status: 500, code: "internal_error" };
+    t.offer(detail("tsk_two", 0));
+    await t.pass();
+    expect(t.adapter.starts.map((s) => [s.task_id, s.facts.room_rules, s.facts.network])).toEqual([
+      ["tsk_one", { revision: 2 }, ["github.com"]],
+      ["tsk_two", { revision: 2 }, ["github.com"]],
+    ]);
   });
 });

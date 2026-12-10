@@ -32,8 +32,12 @@ export type RulesFailCode = "runner_update_needed" | "rules_invalid";
 /** Rooms a record keeps, at most: past this, those least recently changed go first. */
 export const ROOM_RULES_KEPT = 500;
 
-/** A confirmation owed to Podster: its revision, outcome and code, and the key stored before it's first sent. */
-export type OwedConfirmation = { revision: number; outcome: "applied" | "not_applied"; code: RulesFailCode | null; key: string };
+/**
+ * A confirmation owed to Podster: its revision, outcome and code, and the key stored before it's first sent. An applied
+ * one also stores its effective summary before it's first sent (`null` when the local policy couldn't give one; absent
+ * until then), so a retry under the same key always sends the same body.
+ */
+export type OwedConfirmation = { revision: number; outcome: "applied" | "not_applied"; code: RulesFailCode | null; key: string; summary?: RulesSummary | null };
 
 /** One room's record. Revisions only move forward. */
 export type RoomRulesRecord = {
@@ -123,6 +127,26 @@ export function applyAnswer(record: RoomRulesRecord, answer: RulesAnswer, now: n
   return { record: { ...record, stored: { revision: answer.revision, rules: answer.rules, hash: answer.hash }, failed: null, owed: owe("applied", null), updated_at: now }, result: "taken" };
 }
 
+/**
+ * Each room's rules kept, with nothing confirmed and nothing owed: what a new pairing on this home starts from (`forget`,
+ * or another agent's record found at open), so it confirms the revisions it holds as itself (`owedFor`).
+ */
+export function forPairing(rooms: Record<string, RoomRulesRecord>): Record<string, RoomRulesRecord> {
+  return Object.fromEntries(Object.entries(rooms).map(([k, r]) => [k, { ...r, confirmed: 0, owed: null }]));
+}
+
+/**
+ * A confirmation to owe for the highest revision a record holds that Podster hasn't taken one for, when none is owed:
+ * `not_applied` for a revision the room can't be used at, else `applied`. Null when nothing is to be owed.
+ */
+export function owedFor(record: RoomRulesRecord, newId: () => string): OwedConfirmation | null {
+  if (record.owed) return null;
+  const failed = unusable(record);
+  const revision = knownRevision(record);
+  if (revision < 1 || revision <= record.confirmed) return null;
+  return failed ? { revision, outcome: "not_applied", code: failed, key: newId() } : { revision, outcome: "applied", code: null, key: newId() };
+}
+
 /** The record after Podster took a confirmation: `confirmed` moves forward, and the owed one goes if it was this one. */
 export function confirmedAt(record: RoomRulesRecord, revision: number, now: number): RoomRulesRecord {
   return { ...record, confirmed: Math.max(record.confirmed, revision), owed: record.owed && record.owed.revision <= revision ? null : record.owed, updated_at: now };
@@ -169,9 +193,16 @@ export function checkRoomRules(v: unknown): string | null {
     const f = r.failed;
     if (f !== null && (!isObj(f) || !isCount(f.revision) || f.revision < 1 || (f.code !== "runner_update_needed" && f.code !== "rules_invalid"))) return `${at}.failed`;
     const o = r.owed;
-    if (o !== null && (!isObj(o) || !isCount(o.revision) || o.revision < 1 || (o.outcome !== "applied" && o.outcome !== "not_applied") || typeof o.key !== "string" || o.key.length < 1 || o.key.length > 128 || (o.outcome === "applied" ? o.code !== null : o.code !== "runner_update_needed" && o.code !== "rules_invalid"))) return `${at}.owed`;
+    if (o !== null && (!isObj(o) || !isCount(o.revision) || o.revision < 1 || (o.outcome !== "applied" && o.outcome !== "not_applied") || typeof o.key !== "string" || o.key.length < 1 || o.key.length > 128 || (o.outcome === "applied" ? o.code !== null : o.code !== "runner_update_needed" && o.code !== "rules_invalid") || !(o.summary === undefined || o.summary === null || (o.outcome === "applied" && isSummary(o.summary))))) return `${at}.owed`;
   }
   return null;
+}
+
+function isSummary(v: unknown): v is RulesSummary {
+  if (!isObj(v)) return false;
+  const keys = ["attended", "shell", "outputs_held", "run_limit_minutes", "allowed_sites"];
+  if (Object.keys(v).length !== keys.length || !keys.every((k) => Object.hasOwn(v, k))) return false;
+  return typeof v.attended === "boolean" && typeof v.shell === "boolean" && typeof v.outputs_held === "boolean" && isCount(v.run_limit_minutes) && v.run_limit_minutes >= 1 && v.run_limit_minutes <= MAX_RULE_MINUTES && isCount(v.allowed_sites) && v.allowed_sites <= 50;
 }
 
 /** Bounded: those least recently changed go first. */

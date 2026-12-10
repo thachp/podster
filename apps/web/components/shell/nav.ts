@@ -1,4 +1,4 @@
-import { Bot, CalendarCheck, Compass, FileText, FlaskConical, GitBranch, History, LayoutGrid, Lightbulb, Plus, Rocket, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
+import { Bot, CalendarCheck, Compass, FileText, FlaskConical, GitBranch, History, LayoutGrid, Lightbulb, Palette, Plus, Rocket, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; match: string[] };
 
@@ -75,6 +75,8 @@ export const ROOM_PAGES: RoomPage[] = [
   // Testing (issue 976), after Ideas as the demo has it: shown only as `testingOn` says, and a direct link still reaches it.
   { segment: "testing", label: "Testing", icon: FlaskConical },
   { segment: "ship", label: "Ship", icon: Rocket },
+  // Design (issue 979), after Ship as the demo has it: shown only as `designOn` says, and a direct link still reaches it.
+  { segment: "design", label: "Design", icon: Palette },
   { segment: "activity", label: "History", icon: History, also: ["collaboration"] },
   { segment: "team", label: "Team", icon: Users },
   { segment: "settings", label: "Settings", icon: Settings },
@@ -90,8 +92,8 @@ export const ROOM_PAGES: RoomPage[] = [
  * Ideas (issue 919) is left out unless the room's layout says to show it (the demo's `ideaNavOn`): while it's on, and while
  * it's off to those who triage or sent one, once the room has any.
  */
-export const visibleRoomPages = (canManage: boolean, decisionsOn = true, shipOn = true, ideasOn = false, testingOn = false) =>
-  ROOM_PAGES.filter((page) => (!page.manageOnly || canManage) && (decisionsOn || page.segment !== "decisions") && (shipOn || page.segment !== "ship") && (ideasOn || page.segment !== "ideas") && (testingOn || page.segment !== "testing"));
+export const visibleRoomPages = (canManage: boolean, decisionsOn = true, shipOn = true, ideasOn = false, testingOn = false, designOn = false) =>
+  ROOM_PAGES.filter((page) => (!page.manageOnly || canManage) && (decisionsOn || page.segment !== "decisions") && (shipOn || page.segment !== "ship") && (ideasOn || page.segment !== "ideas") && (testingOn || page.segment !== "testing") && (designOn || page.segment !== "design"));
 
 /** The room ID ends at a slash or the end, so `/w/ws_1.x/tasks` isn't read as room `ws_1`. */
 const ROOM_PATH = /^\/w\/([\w-]{1,128})(?=\/|$)(?:\/([\w-]+)(?=\/|$))?/;

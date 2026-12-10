@@ -298,4 +298,19 @@ describe("Design (issue 979)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Publish from main" }));
     expect(screen.getByRole("textbox", { name: "Publish mockup/ from main" })).toBeInTheDocument();
   });
+
+  it("after publishing a pasted commit, the next Publish from main offers main's head again", async () => {
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    replies.set(`${BASE}/demo/main-head`, { ok: true, data: { commit_sha: hex("f", 40), read_at: 1 } });
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Publish from main" }));
+    await userEvent.click(screen.getByRole("button", { name: "Another commit…" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Publish mockup/ from main" }), hex("e", 40));
+    await userEvent.click(screen.getByRole("button", { name: "Publish" }));
+    expect(sent).toEqual([{ method: "POST", url: `${BASE}/demo/revisions`, body: { default_branch_commit: hex("e", 40) } }]);
+    await userEvent.click(await screen.findByRole("button", { name: "Publish from main" }));
+    expect(screen.getByRole("group", { name: "Publish mockup/ from main at fffffff?" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Publish mockup/ from main" })).toBeNull();
+  });
 });

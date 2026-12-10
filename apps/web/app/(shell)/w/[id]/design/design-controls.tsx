@@ -72,14 +72,21 @@ export function PublishFromMain({ roomId, why = null, head = null }: { roomId: s
     setTried(true);
     if (!sha || pending) return;
     setPending(true);
-    await commands.send(`${base(roomId)}/demo/revisions`, { default_branch_commit: sha }, `Asked to publish mockup/ from main at ${shortCommit(sha)}. It gets its own address once it's uploaded.`, { onOk: () => setOpen(false), explain: explainDemoRefusal });
+    await commands.send(`${base(roomId)}/demo/revisions`, { default_branch_commit: sha }, `Asked to publish mockup/ from main at ${shortCommit(sha)}. It gets its own address once it's uploaded.`, {
+      // Back to where it started, so the next Publish from main offers the head again, not the last pasted commit.
+      onOk: () => {
+        close();
+        setText("");
+      },
+      explain: explainDemoRefusal,
+    });
     setPending(false);
   };
-  const close = () => {
+  function close() {
     setOpen(false);
     setPasting(false);
     setTried(false);
-  };
+  }
   const WORDS = "Podster reads only the mockup/ folder at this commit and uploads its static files to a new revision with its own address. Nothing else in the repository is read, and nothing in the app changes. It's from main, so it has been reviewed as code and can be made current straight away.";
 
   return (

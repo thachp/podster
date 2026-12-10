@@ -25,7 +25,8 @@ use podster_policy::preview::ViewStanding;
 /// A reference names a task, so it goes before the task. The Demo's configuration and its revisions are kept, with the
 /// release and serve records, since they name the scripts and labels the room's takedown still needs. So are its jobs,
 /// its rewrite and its orphans (steps 113 to 115): script names, revision IDs and times only, owed their takedown whether
-/// or not the room is deleted, and each row goes once its script is gone.
+/// or not the room is deleted, and each row goes once its script is gone. The custom Demo hostname's `demo_custom_host`
+/// (step 119) is kept too, as the hostname records are: the long end frees the claim only once its entry is confirmed gone.
 pub(super) const ERASED: &[&str] = &["task_design_ref", "demo_grant", "design_setting"];
 
 /// The room's Design switch changed. Everyone in the room sees it, as Ship's; which way is in the audit log. Told to the
@@ -330,6 +331,13 @@ pub(super) fn read(
     } else {
         (Value::Null, Value::Null)
     };
+    // The custom Demo hostname (slice G6): its name and setup status only, to whoever is shown the main host, since it
+    // serves exactly what the main host serves. Its challenge and setup facts are the owner's, on `getDemoHostname`.
+    let custom_host = if host_shown(caller, standing, config.public, false) {
+        super::hostname::demo_host_view(sql, now)?
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "enabled": design.on,
         "locked": design.locked,
@@ -337,6 +345,7 @@ pub(super) fn read(
         "version": config.version,
         "current_revision_id": config.current,
         "host": if main_shown { host(config.main_label.as_deref(), domain) } else { Value::Null },
+        "custom_hostname": custom_host,
         "revisions": revisions,
         "next_before": if more { cursor.unwrap_or(Value::Null) } else { Value::Null },
         "access_set_by": access_set_by,
@@ -454,7 +463,12 @@ pub(super) fn public_demos(sql: &SqlStorage, domain: Option<&str>) -> R<Vec<Valu
     } else {
         Value::Null
     };
-    Ok(vec![json!({ "version": config.version, "host": main })])
+    // The custom Demo hostname once it is proved (slice G6; ruling 87): it serves what the main host serves, so making the
+    // Demo Room only gates it too.
+    let custom = super::hostname::demo_claimed_host(sql)?;
+    Ok(vec![
+        json!({ "version": config.version, "host": main, "custom_hostname": custom }),
+    ])
 }
 
 /// `PUT` or `DELETE demo/grants/{principal}` (decision 8): the owner or a human admin, people only. A grant names one
@@ -690,6 +704,125 @@ pub(super) fn handle_refs(
 /// the transaction: the owner or a human admin, as people.
 pub(super) fn may_manage(who: &Participant) -> R<()> {
     authorize_manage(&who.caller, true).map_err(denied)
+}
+
+// ── Slice G6: the custom Demo hostname ─────────────────────────────────────────────────────────────────────────────
+
+/// Who may read, ask for, check or remove the room's custom Demo hostname, by the room's rows alone, before the caller's
+/// own record is read and again in the transaction: the owner alone, as a person (`authorize_hostname`; G6 decision 1).
+pub(super) fn may_set_hostname(who: &Participant) -> R<()> {
+    podster_policy::demo::authorize_hostname(&who.caller, true).map_err(denied)
+}
+
+/// **Who and where for a custom Demo hostname command**, in the room's transaction (slice G6): the owner, as a person
+/// whose place still `holds` (`authorize_hostname`); then, for an ask or a check, the Design switch (`design_off`,
+/// `design_locked`) and an operator's hold (`public_surface_suspended`, `app_suspended`), each after who. A removal only
+/// takes down: no switch and no hold refuses it. Ship and release are never read (DESIGN-DEMO.md section 2).
+pub(super) fn hostname_standing(
+    sql: &SqlStorage,
+    who: &Participant,
+    holds: bool,
+    change: podster_policy::release::HostnameChange,
+) -> R<()> {
+    use podster_policy::release::HostnameChange;
+    podster_policy::demo::authorize_hostname(&who.caller, holds).map_err(denied)?;
+    let write = match change {
+        HostnameChange::Request => DemoWrite::RequestHostname,
+        HostnameChange::Check => DemoWrite::CheckHostname,
+        HostnameChange::Remove => DemoWrite::RemoveHostname,
+    };
+    check_write(state(sql)?, write).map_err(refused)?;
+    not_suspended(sql, write)
+}
+
+/// **The Demo's custom hostname goes with the Demo** (slice G6), in the caller's transaction, by `code`: whenever the
+/// whole Demo is taken down ([`take_down_all`]: the room deleted or archived, an operator's suspension of its public
+/// surface, its app or a Demo label), the room's open Demo request ends as a preview's does when the preview goes. One
+/// whose proof was never taken to the hostname's object is over at once; one whose proof was is set `ending`, and the job
+/// withdraws it there or, claimed, ends it the long way: its host closed now, so the applier takes the entry down, the
+/// custom hostname deleted at Cloudflare and read until gone, and only then the claim freed. Told as
+/// `demo_hostname.refused` or `demo_hostname.ending`, IDs and codes only.
+fn end_hostname(sql: &SqlStorage, code: &str, now: i64) -> R<()> {
+    use podster_core::hostnames::HostnameRole;
+    let Some(row) = rows(
+        sql,
+        "SELECT id, hostname, state, proved_at FROM hostname_request WHERE open = 1 AND role = 'demo'",
+        vec![],
+    )?
+    .into_iter()
+    .next() else {
+        return Ok(());
+    };
+    let id = text(&row["id"]).unwrap_or_default();
+    let hostname = text(&row["hostname"]).unwrap_or_default();
+    match row["state"].as_str() {
+        Some("claimed") => {
+            super::custom_hostname::end_committed(sql, &id, &hostname, code, now)?;
+        }
+        Some("pending") => {
+            let state = if row["proved_at"].is_null() {
+                exec(
+                    sql,
+                    "UPDATE hostname_request SET state = 'ended', open = NULL, end_reason = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+                    vec![code.into(), now.into(), now.into(), id.as_str().into()],
+                )?;
+                "ended"
+            } else {
+                exec(
+                    sql,
+                    "UPDATE hostname_request SET state = 'ending', end_reason = ?, updated_at = ? WHERE id = ?",
+                    vec![code.into(), now.into(), id.as_str().into()],
+                )?;
+                "ending"
+            };
+            let role = HostnameRole::Demo;
+            let kind = super::hostname::kind_for(role, super::hostname::HostnameEvent::Refused);
+            audit_as(
+                sql,
+                moderation::PODSTER,
+                moderation::PODSTER_KIND,
+                kind,
+                super::hostname::subject(role),
+                None,
+                Some(json!({ "request_id": id, "state": state, "reason": code }).to_string()),
+                now,
+            )?;
+            record_event(
+                sql,
+                kind,
+                moderation::PODSTER,
+                None,
+                &Transition::NONE,
+                roles::room_managers(sql, moderation::PODSTER)?,
+                now,
+            )?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// What a custom Demo host's entry should be now, as `podster_core::demo::demo_custom_host_entry` decides it from the
+/// room's own rows: the main host's gate, gate ID, epoch and current script, in the custom form for `host`, while routing
+/// holds it open and nothing holds the room down; otherwise `None`.
+pub(super) fn custom_host_wanted(sql: &SqlStorage, host: &str, open: bool) -> R<Option<String>> {
+    let config = config(sql)?;
+    let gate_id = super::demo_job::gate_id(sql)?;
+    let script = match (&config.main_label, &config.current) {
+        (Some(label), Some(current)) => podster_core::demo::demo_script_name(label, current),
+        _ => None,
+    };
+    Ok(podster_core::demo::demo_custom_host_entry(
+        &podster_core::demo::DemoCustomHost {
+            host,
+            open,
+            held: serving_held(sql)?,
+            public: config.public,
+            gate_id: &gate_id,
+            epoch: u64::try_from(config.epoch).unwrap_or(0),
+            current_script: script.as_deref(),
+        },
+    ))
 }
 
 // ── Slice G4b-1: publishing, making current, retiring, approval, departures and the task read ──────────────────────
@@ -1203,6 +1336,12 @@ pub(super) fn on_room_deleted(sql: &SqlStorage, actor: &str, now: i64) -> R<()> 
 /// switch is left waiting, a revision still only asked for fails `reason`, and every served or approved revision is
 /// retired with its takedown owed to the job, the main host's included.
 pub(super) fn take_down_all(sql: &SqlStorage, actor: &str, reason: &str, now: i64) -> R<()> {
+    // The custom Demo hostname goes with it (slice G6), as an unpublish ends a production one.
+    end_hostname(
+        sql,
+        podster_core::hostnames::ClaimEnd::Unpublished.code(),
+        now,
+    )?;
     exec(
         sql,
         "DELETE FROM demo_job WHERE kind IN ('upload', 'current')",

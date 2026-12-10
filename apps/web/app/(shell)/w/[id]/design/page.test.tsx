@@ -82,7 +82,20 @@ describe("Design (issue 979)", () => {
     expect(open).toHaveAttribute("target", "_blank");
     expect(open).toHaveAttribute("rel", "noopener noreferrer");
     expect(section).toHaveTextContent("Room only");
+    expect(section).not.toHaveTextContent("demo.example.com");
     expect(container.querySelector("iframe, object, embed")).toBeNull();
+  });
+
+  it("names the custom Demo hostname beside the main address once it's active, and not before", async () => {
+    const current = rev("c", { source: "default_branch", task_id: null, submission_no: null, expires_at: null, host: "d-5h7c1v9x.podster.site" });
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ current_revision_id: current.id, host: "d-2m8x4kq7.podster.site", custom_hostname: { hostname: "demo.example.com", setup_status: "active" }, revisions: [current] }));
+    const first = await show();
+    expect(screen.getByRole("region", { name: "Current Demo" })).toHaveTextContent("demo.example.com");
+    first.unmount();
+    replies.set(`${BASE}/demo`, demo({ current_revision_id: current.id, host: "d-2m8x4kq7.podster.site", custom_hostname: { hostname: "demo.example.com", setup_status: "provider_pending" }, revisions: [current] }));
+    await show();
+    expect(screen.getByRole("region", { name: "Current Demo" })).not.toHaveTextContent("demo.example.com");
   });
 
   it("lists revisions with their states, offers Make current only where it's allowed, and hides retired and failed ones until Everything", async () => {

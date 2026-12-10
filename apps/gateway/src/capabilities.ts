@@ -121,7 +121,8 @@ export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices
  * own switch is off, so a mismatch between the two fails closed. Design's capabilities ({@link DESIGN_CAPABILITIES}) are
  * listed only while the API says it answers Design's routes (`design`). The reference reads (issue 1029) are listed nowhere
  * until Runner's step and its security review ({@link REFERENCES_CAPABILITIES}), though the API answers their routes now.
- * The Runner rules tools (issue 1046) are listed nowhere until the API builds their routes ({@link RUNNER_RULES_CAPABILITIES}).
+ * Nor are the Runner rules tools (issue 1046): only a Runner pairing that holds them is shown them, and only while
+ * RUNNER_ROOM_RULES is on (`pairing.ts`'s `agentAuthCapabilities`; {@link RUNNER_RULES_CAPABILITIES}).
  */
 export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false, appServices = false, design = false }: ListingOptions = {}): Capability[] {
   const managed = env.MANAGED_REPOSITORIES === "true";

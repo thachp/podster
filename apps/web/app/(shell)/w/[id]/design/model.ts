@@ -43,6 +43,8 @@ export type Demo = {
   host: string | null;
   revisions: DemoRevision[];
   next_before: string | null;
+  /** The custom Demo hostname (slice G6), name and setup status only, to whoever is shown the main host. */
+  custom_hostname?: { hostname: string; setup_status: "proof_pending" | "provider_pending" | "active" | "ended" | "failed" } | null;
   /** Who made it public and when: to people, only while it's public. */
   access_set_by?: string | null;
   access_set_at?: number | null;

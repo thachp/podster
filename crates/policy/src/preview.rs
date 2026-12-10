@@ -167,11 +167,22 @@ pub fn authorize_preview_change(
 /// ([`crate::release::hostname_proof_room`]), and for a preview hostname the same **with the room's visibility left
 /// out**, as for every preview action (decision 251): a private room's preview hostname is never ended for being
 /// private, and every other fact ends it, or makes it wait, exactly as production's.
+///
+/// **A Demo hostname** (issue 979, slice G6) leaves out the room's visibility too, since a private room's Demo may be
+/// public by the owner's own command (Q3) and going private changes no Demo (ruling 87), **and the organization's release
+/// switch**, since Ship and release never gate Design (DESIGN-DEMO.md section 2): only the organization being gone, the
+/// room deleted or archived, and an operator's suspension of its public surface or its app (a Demo label's suspension
+/// among them, which the room folds into `app_suspended` for this role) end it.
 pub fn hostname_proof_for_role(role: HostnameRole, room: &HostnameProofRoom) -> HostnameProofStep {
     match role {
         HostnameRole::Production => hostname_proof_room(room),
         HostnameRole::Preview => hostname_proof_room(&HostnameProofRoom {
             public: true,
+            ..*room
+        }),
+        HostnameRole::Demo => hostname_proof_room(&HostnameProofRoom {
+            public: true,
+            organization_may_release: Some(true),
             ..*room
         }),
     }

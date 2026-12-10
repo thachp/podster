@@ -171,7 +171,16 @@ export default async function Design({ params, searchParams }: { params: Promise
         {demo.host ? (
           <>
             <dt className="text-muted-foreground">Address</dt>
-            <dd className="font-mono break-all">{demo.host}</dd>
+            <dd className="font-mono break-all">
+              {demo.host}
+              {/* The custom Demo hostname (slice G6) once it's active: it serves what the main address serves. Shown as text. */}
+              {demo.custom_hostname?.setup_status === "active" && demoUrl(demo.custom_hostname.hostname) ? (
+                <>
+                  <br />
+                  {demo.custom_hostname.hostname}
+                </>
+              ) : null}
+            </dd>
           </>
         ) : null}
         <dt className="text-muted-foreground">Revision</dt>

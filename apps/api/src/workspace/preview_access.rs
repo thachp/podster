@@ -26,7 +26,10 @@
 //! the room's Demo labels is decided by `podster_policy::demo::decide_demo_access` instead, from the room's own state
 //! (the main label while a revision is current, or a served or approved revision's own, with `DESIGN_DEMOS` on and the
 //! room's app and public surface not suspended), and counted and signed exactly as a preview's, with the room's Demo
-//! gate ID in the slot's place and the Demo's access epoch, which rises with the preview's ([`raise_epoch`]).
+//! gate ID in the slot's place and the Demo's access epoch, which rises with the preview's ([`raise_epoch`]). **A custom
+//! Demo hostname** (slice G6) is decided the same way: the custom host the Worker routed by must be the room's open
+//! `demo_custom_host` under its claimed Demo request for that name, while a revision is current, with the ticket's and
+//! the session's `aud` that custom host, exactly as a custom preview hostname's.
 //!
 //! **Nothing here is logged:** no host, label, ticket, session, state hash or person.
 use super::*;
@@ -96,9 +99,16 @@ pub(super) fn grant(
     // Demo labels are the room's own, never in `app_label`: a revision's, or the main label.
     if let Some(label) = &ask.label {
         if super::design::is_demo_label(sql, label)? {
-            let (gate, epoch) = demo_host(sql, &who, previews, demos_on, label)?;
+            let (gate, epoch) = demo_host(sql, &who, previews, demos_on, DemoAt::Label(label))?;
             let host = format!("{label}.{domain}");
             return issue(sql, &who.caller.id, key, &host, &gate, epoch, ask, now);
+        }
+    }
+    // A custom Demo hostname (slice G6): a name the room holds as its Demo's is never a preview's, by the claim's role.
+    if let Some(host) = &ask.host {
+        if is_demo_custom_host(sql, host)? {
+            let (gate, epoch) = demo_host(sql, &who, previews, demos_on, DemoAt::Custom)?;
+            return issue(sql, &who.caller.id, key, host, &gate, epoch, ask, now);
         }
     }
     let stored = preview::current(sql)?;
@@ -180,7 +190,7 @@ fn demo_host(
     who: &Participant,
     previews: podster_core::preview::DeploymentPreviews,
     demos_on: bool,
-    label: &str,
+    at: DemoAt,
 ) -> R<(String, u64)> {
     let config = rows(
         sql,
@@ -188,18 +198,25 @@ fn demo_host(
         vec![],
     )?;
     let config = config.first();
-    let is_main = config.is_some_and(|row| {
-        row["main_label"].as_str() == Some(label) && !row["current_revision_id"].is_null()
-    });
-    let is_revision = !rows(
-        sql,
-        "SELECT 1 AS live FROM demo_revision WHERE label = ? AND state IN ('served', 'approved')",
-        vec![label.into()],
-    )?
-    .is_empty();
+    let current = config.is_some_and(|row| !row["current_revision_id"].is_null());
+    let serves = match at {
+        DemoAt::Label(label) => {
+            let is_main =
+                current && config.is_some_and(|row| row["main_label"].as_str() == Some(label));
+            let is_revision = !rows(
+                sql,
+                "SELECT 1 AS live FROM demo_revision WHERE label = ? AND state IN ('served', 'approved')",
+                vec![label.into()],
+            )?
+            .is_empty();
+            is_main || is_revision
+        }
+        // The custom host serves the main host's revision, so only while one is current.
+        DemoAt::Custom => current,
+    };
     let facts = podster_policy::demo::DemoAccessFacts {
         demos_on,
-        host_is_rooms_demo_host: is_main || is_revision,
+        host_is_rooms_demo_host: serves,
         suspended: super::design::serving_held(sql)?,
     };
     let standing = ViewStanding {
@@ -224,6 +241,26 @@ fn demo_host(
         return Err(refused());
     }
     Ok((gate, epoch))
+}
+
+/// Which Demo host a ticket is asked for: a default host's label, or a custom Demo hostname.
+#[derive(Clone, Copy)]
+enum DemoAt<'a> {
+    Label(&'a str),
+    /// The room's custom Demo hostname, already found to be its own (`is_demo_custom_host`).
+    Custom,
+}
+
+/// Whether `host` is the room's custom Demo hostname now (slice G6): its `demo_custom_host` row open, under the room's
+/// open Demo request for exactly that name, claimed.
+fn is_demo_custom_host(sql: &SqlStorage, host: &str) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT 1 AS c FROM demo_custom_host d JOIN hostname_request q ON q.id = d.request_id
+           WHERE d.host = ?1 AND d.open = 1 AND q.hostname = ?1 AND q.role = 'demo' AND q.open = 1 AND q.state = 'claimed'",
+        vec![host.into()],
+    )?
+    .is_empty())
 }
 
 /// **Counts and signs**, once access was decided: the person's and the room's hours, then a session row and its ticket

@@ -30,6 +30,14 @@ export const EVENT_LABELS = {
   "demo.revision_failed": "couldn't publish a Demo revision",
   "demo.current_changed": "made a Demo revision current",
   "demo.current_failed": "couldn't make a Demo revision current",
+  "demo_hostname.requested": "asked for a custom domain for the Demo",
+  "demo_hostname.check_asked": "asked to check the Demo's custom domain",
+  "demo_hostname.claimed": "connected a custom domain to the Demo",
+  "demo_hostname.refused": "recorded that the Demo's custom domain was refused",
+  "demo_hostname.suspended": "suspended the Demo's custom domain",
+  "demo_hostname.removed": "removed the Demo's custom domain",
+  "demo_hostname.ending": "started removing the Demo's custom domain",
+  "demo_hostname.ended": "finished removing the Demo's custom domain",
   "task.design_refs_changed": "changed a task's design reference",
   "room.published": "made this workroom public",
   "room.unpublished": "made this workroom private",
@@ -162,6 +170,10 @@ export const EVENT_LABELS = {
 
   // Deliverables (DELIVERABLES.md, issue 977): the room's "Require a deliverable on new tasks". It never touches a task.
   "deliverables.settings_changed": "changed whether new tasks need a deliverable",
+
+  // Runner rules (RUNNER-POLICY.md, issue 1046): the room's rules for Podster Runner, which only ever narrow a machine's own
+  // policy. IDs only: never a rule, a site or a tool.
+  "runner_rules.changed": "changed the room's Runner rules",
 
   // The Ideas inbox (IDEAS.md, issue 919). The room shows these to its owner, human admins and person Coordinators only.
   "ideas.settings_changed": "changed this workroom's Ideas settings",

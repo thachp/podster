@@ -177,7 +177,17 @@ pub(super) fn next_due(
            UNION ALL SELECT expires_at AS due FROM demo_revision WHERE state = 'served' AND expires_at IS NOT NULL)",
         vec![now.into(), flag(takedowns), flag(takedowns && publishing)],
     )?;
-    Ok(found.first().and_then(|row| row["due"].as_i64()))
+    let due = found.first().and_then(|row| row["due"].as_i64());
+    // A custom Demo host's entry owed (slice G6), written or taken down with the Demo provider alone.
+    let custom = if takedowns {
+        super::demo_hostname::next_due(sql, now)?
+    } else {
+        None
+    };
+    Ok(match (due, custom) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    })
 }
 
 /// What the room's own state says of a script in the Demo namespace (M2, the hourly reconcile).
@@ -843,6 +853,10 @@ impl Workspace {
             return self
                 .demo_retire(&sql, &provider, &domain, job, &found)
                 .await;
+        }
+        // The custom Demo host's entry (slice G6): written to follow the main host, or taken down, before anything new.
+        if self.demo_custom_host_pass(&sql, &provider, now).await? {
+            return Ok(());
         }
         // An orphan the hourly reconcile found (M2), takedown first too.
         if let Some(script) = rows(

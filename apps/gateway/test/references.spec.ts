@@ -38,7 +38,8 @@ describe("reference reads before Runner's step", () => {
 
   it("are appended to Runner's pairing list (step 5), and aren't reachable over A2A", () => {
     // Runner's pairing holds them only while RUNNER_REFERENCES is on, and only it is shown them (runner-references.spec.ts).
-    expect(RUNNER_CAPABILITIES.slice(-2)).toEqual(NAMES);
+    // Then the Runner rules tools (issue 1046), appended after them.
+    expect(RUNNER_CAPABILITIES.slice(-4, -2)).toEqual(NAMES);
     for (const name of NAMES) expect(A2A_CAPABILITIES as readonly string[], name).not.toContain(name);
   });
 

@@ -12,8 +12,9 @@
 //! or stored replay answer carries it. Every answer of the attach is IDs, a state and a version.
 use super::*;
 use podster_core::work_log::{
-    check, decide_attach, decide_move, draft_expired, recorded_commit, AttachFacts, LogBody,
-    MoveFacts, Reported, WorkLogError, WorkLogMove, WorkLogSource, WorkLogState,
+    check, decide_attach, decide_move, draft_expired, edit_marks, recorded_commit, AttachFacts,
+    EditMarks, LogBody, MoveFacts, Reported, WorkLogError, WorkLogMove, WorkLogSource,
+    WorkLogState,
 };
 use podster_policy::work_log::{
     may_attach, may_remove, may_review, may_withdraw, reads_log, LogFacts, WORK_LOG_DRAFTED,
@@ -94,12 +95,62 @@ fn body_of(body: &Value) -> R<LogBody> {
     })
 }
 
-fn reported_json(reported: &Reported) -> String {
-    json!({
+/// The stored lists, with the controller's edit marks under `edited` once any item is theirs. The marks are Podster's own
+/// record of who wrote an item, never taken from a client, and a read hands them out apart from the agent's lists.
+fn reported_json(reported: &Reported, marks: Option<&EditMarks>) -> String {
+    let mut stored = json!({
         "instructions": reported.instructions, "choices": reported.choices,
         "checked": reported.checked, "unverified": reported.unverified,
+    });
+    if let Some(marks) = marks.filter(|marks| marks.any()) {
+        stored["edited"] = marks_json(marks);
+    }
+    stored.to_string()
+}
+
+fn marks_json(marks: &EditMarks) -> Value {
+    json!({
+        "instructions": marks.instructions, "choices": marks.choices,
+        "checked": marks.checked, "unverified": marks.unverified,
     })
-    .to_string()
+}
+
+/// The stored lists and marks back, from `reported_json`. Anything unreadable reads as an empty list or no mark.
+fn stored_reported(stored: Option<&str>) -> (Reported, EditMarks) {
+    let value = stored
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .unwrap_or(Value::Null);
+    let texts = |name: &str| -> Vec<String> {
+        value[name]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|i| i.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let flags = |name: &str| -> Vec<bool> {
+        value["edited"][name]
+            .as_array()
+            .map(|items| items.iter().map(|i| i.as_bool().unwrap_or(false)).collect())
+            .unwrap_or_default()
+    };
+    (
+        Reported {
+            instructions: texts("instructions"),
+            choices: texts("choices"),
+            checked: texts("checked"),
+            unverified: texts("unverified"),
+        },
+        EditMarks {
+            instructions: flags("instructions"),
+            choices: flags("choices"),
+            checked: flags("checked"),
+            unverified: flags("unverified"),
+        },
+    )
 }
 
 /// `PUT …/tasks/{t}/submissions/{n}/work-log`, `attach_work_log`: the submission's agent attaches its log as a draft, in
@@ -168,7 +219,7 @@ pub(super) fn handle_attach(
             WorkLogSource::Mcp.name().into(),
             // Only a full commit ID is copied, as the table holds it; anything else is left out, never an error.
             recorded_commit(submission["commit_sha"].as_str()).map_or(V::Null, V::from),
-            reported_json(&log.reported).into(),
+            reported_json(&log.reported, None).into(),
             controller.into(),
             caller.id.as_str().into(),
             now.into(),
@@ -224,7 +275,7 @@ pub(super) fn handle_move(
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::Read))?;
     let found = rows(
         sql,
-        "SELECT l.state, l.controller_id, l.attached_by, l.attached_at, l.version, s.submitted_by, s.submitted_org
+        "SELECT l.state, l.controller_id, l.attached_by, l.attached_at, l.version, l.reported_json, s.submitted_by, s.submitted_org
          FROM submission_work_log l JOIN submission s ON s.task_id = l.task_id AND s.submission_no = l.submission_no
          WHERE l.task_id = ? AND l.submission_no = ?",
         vec![task_id.into(), number.into()],
@@ -301,10 +352,14 @@ pub(super) fn handle_move(
                 return Err(refused(WorkLogError::ExcerptsOff));
             }
             let log = check(&body_of(&lists)?).map_err(refused)?;
+            // Which items are now the controller's words, for the "edited by" mark: decided here from the stored draft,
+            // never from the body.
+            let (before, marks) = stored_reported(row["reported_json"].as_str());
+            let marks = edit_marks(&before, &marks, &log.reported);
             exec(
                 sql,
                 "UPDATE submission_work_log SET reported_json = ?, version = ? WHERE task_id = ? AND submission_no = ?",
-                [vec![reported_json(&log.reported).into(), version.into()], keys()].concat(),
+                [vec![reported_json(&log.reported, Some(&marks)).into(), version.into()], keys()].concat(),
             )?;
         }
         WorkLogMove::Share => exec(
@@ -494,7 +549,13 @@ pub(super) fn erase_ended_drafts(sql: &SqlStorage, task: &Task, now: i64) -> R<(
 /// submission was reviewed, reads as none: a read writes nothing, and the next write erases it.
 ///
 /// `oversight` is an organization admin reading as its own agent (decision 7): they read what the agent may, but never a
-/// draft or an omitted log.
+/// draft or an omitted log, and are offered no move. `admin_orgs` are the organizations a person caller administers now,
+/// for `you.withdraw`.
+///
+/// `you` says which moves policy would allow the caller now, from the same functions the commands ask: an offer for the
+/// web to draw, which authorizes nothing (each command decides again). `edited` marks the agent's items its controller
+/// changed. `recorded.checks` is the submission's commit's checks as Podster last observed them, only for a code task and
+/// a caller shown the task's change, and only when Podster's last observation was of that commit.
 pub(super) fn read(
     sql: &SqlStorage,
     who: &Participant,
@@ -502,6 +563,7 @@ pub(super) fn read(
     number: &str,
     now: i64,
     oversight: bool,
+    admin_orgs: &[String],
 ) -> R<Value> {
     let number = submission_no(number)?;
     let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
@@ -546,6 +608,44 @@ pub(super) fn read(
             .and_then(|text| serde_json::from_str(text).ok())
             .unwrap_or(Value::Null)
     };
+    // The agent's lists alone, and the controller's marks apart.
+    let (reported, edited) = match row["reported_json"].as_str() {
+        Some(stored) => {
+            let (lists, marks) = stored_reported(Some(stored));
+            let lists = json!({
+                "instructions": lists.instructions, "choices": lists.choices,
+                "checked": lists.checked, "unverified": lists.unverified,
+            });
+            (
+                lists,
+                if marks.any() {
+                    marks_json(&marks)
+                } else {
+                    Value::Null
+                },
+            )
+        }
+        None => (Value::Null, Value::Null),
+    };
+    let controller = row["controller_id"].as_str().unwrap_or_default();
+    let you = if oversight || who.caller.kind != PrincipalKind::Person {
+        json!({ "review": false, "withdraw": false, "remove": false })
+    } else {
+        let current = rows(
+            sql,
+            "SELECT person_id FROM agent_controller WHERE agent_id = ?",
+            vec![row["attached_by"].as_str().unwrap_or_default().into()],
+        )?;
+        let current = current.first().and_then(|r| r["person_id"].as_str());
+        let org = row["submitted_org"].as_str().unwrap_or_default();
+        let shared = state == WorkLogState::Shared.name();
+        json!({
+            "review": state == WorkLogState::Draft.name() && may_review(&who.caller, controller, current),
+            "withdraw": shared && may_withdraw(&who.caller, controller, current, admin_orgs.iter().any(|o| o == org)),
+            "remove": shared && may_remove(&who.caller),
+        })
+    };
+    let checks = recorded_checks(sql, &who.caller, &task, row["submission_commit"].as_str())?;
     Ok(json!({
         "task_id": task_id,
         "submission_no": number,
@@ -561,9 +661,12 @@ pub(super) fn read(
             "commit_sha": row["submission_commit"],
             "no_code": task.no_code,
             "connection": row["source"],
+            "checks": checks,
         },
         "observed": part("observed_json"),
-        "reported": part("reported_json"),
+        "reported": reported,
+        "edited": edited,
+        "you": you,
         "excerpts": part("excerpts_json"),
         "attached_at": row["attached_at"],
         "shared_at": row["shared_at"],
@@ -571,6 +674,55 @@ pub(super) fn read(
         "ended_at": row["ended_at"],
         "ended_by": row["ended_by"],
         "version": row["version"],
+    }))
+}
+
+/// The submission's commit's checks as Podster last observed them (AGENT-WORK-LOG.md section 2), or null: a no-code task,
+/// a caller not shown the task's change (as `getReleaseStatus` decides), nothing observed, or an observation of another
+/// commit. Read from the room's own row; nothing is asked of GitHub.
+fn recorded_checks(
+    sql: &SqlStorage,
+    caller: &Caller,
+    task: &Task,
+    commit: Option<&str>,
+) -> R<Value> {
+    let Some(commit) = commit.filter(|_| task.is_code_task()) else {
+        return Ok(Value::Null);
+    };
+    if !podster_policy::repositories::sees_task_change(caller, task) {
+        return Ok(Value::Null);
+    }
+    let found = rows(
+        sql,
+        "SELECT checks_state, checks_json, checks_observed_at FROM task_change WHERE task_id = ?",
+        vec![task.id.as_str().into()],
+    )?;
+    let Some(row) = found.first() else {
+        return Ok(Value::Null);
+    };
+    let stored = row["checks_json"]
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let Some(stored) = stored.filter(|stored| stored["sha"].as_str() == Some(commit)) else {
+        return Ok(Value::Null);
+    };
+    let (Some(state), Some(at)) = (
+        row["checks_state"]
+            .as_str()
+            .and_then(podster_core::release_status::ChecksState::from_name)
+            .map(|state| state.name()),
+        row["checks_observed_at"].as_i64(),
+    ) else {
+        return Ok(Value::Null);
+    };
+    Ok(json!({
+        "state": state,
+        "counts": {
+            "success": stored["success"].as_u64().unwrap_or(0),
+            "failure": stored["failure"].as_u64().unwrap_or(0),
+            "pending": stored["pending"].as_u64().unwrap_or(0),
+        },
+        "observed_at": at,
     }))
 }
 

@@ -159,6 +159,7 @@ mod room_tags;
 mod roster_names;
 mod script_bindings;
 mod service_delete;
+mod service_size;
 mod ship;
 mod specialists;
 mod store_delete;
@@ -4681,6 +4682,17 @@ impl Workspace {
                 due = Some(due.map_or(next, |d| d.min(next)));
             }
         }
+        // A managed database's size due a read, or a storage-cap key to write or remove (issue 892). Nothing while
+        // `APP_SERVICES` is off. The switch is read only while the room has a made database or a key row.
+        if migrated && service_size::has_work(&sql)? {
+            let switched = crate::app_services::switched_on(&self.env).await;
+            if let Some(next) =
+                service_size::next_due(&sql, switched, release_recheck::release_now(&sql))?
+            {
+                let next = next.max(now + 10);
+                due = Some(due.map_or(next, |d| d.min(next)));
+            }
+        }
         // The oldest webhook delivery ID, when it's time to forget it.
         if let Some(next) = migrated
             .then(|| repositories::next_delivery_expiry(&sql, now))
@@ -5428,7 +5440,7 @@ impl Workspace {
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     // A shared log as the agent reads it (issue 980); never a draft under oversight.
                     [task, "submissions", number, "work-log"] => {
-                        work_log::read(&sql, &view, task, number, now_ms(), true)
+                        work_log::read(&sql, &view, task, number, now_ms(), true, &[])
                     }
                     _ => Err(ApiError::not_found()),
                 };
@@ -5703,9 +5715,15 @@ impl Workspace {
                         .await
                 }
                 // A submission's Agent work log (issue 980), as `podster_policy::work_log` lets the caller read it.
-                ["tasks", id, "submissions", number, "work-log"] => {
-                    work_log::read(&sql, &who, id, number, now_ms(), false)
-                }
+                ["tasks", id, "submissions", number, "work-log"] => work_log::read(
+                    &sql,
+                    &who,
+                    id,
+                    number,
+                    now_ms(),
+                    false,
+                    &identity.admin_orgs,
+                ),
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
                 // the read answers below as any route that doesn't exist.
                 ["tasks", id, "release-status"] if provisioning::enabled(&self.env, &sql)? => {
@@ -5760,7 +5778,11 @@ impl Workspace {
                 // The room's app variables (decision 277): names and kinds, and values for those who may read them.
                 ["app-env"] if app_env_route_on => app_env::read(&sql, &who),
                 // The room's managed services (decision 279): binding names, kinds and states, never a database's name or ID.
-                ["app-services"] if app_services_route_on => app_services::read(&sql, &who),
+                ["app-services"] if app_services_route_on => app_services::read(
+                    &sql,
+                    &who,
+                    store_delete::provider_configured(&self.env, &sql),
+                ),
                 // The room's Design switch and its Demo (issue 979, slice G4a), while `DESIGN_DEMOS` is on.
                 ["design", "settings"] if design_route_on => design::read_settings(&sql, &who),
                 ["demo"] if design_route_on => design::read(
@@ -7211,6 +7233,7 @@ impl Workspace {
                 app_services::may_change(&who)?;
                 let reads = self.config_reads(&identity.id, false).await?;
                 let caller_id = identity.id.clone();
+                let runs = store_delete::provider_configured(&self.env, &sql);
                 self.command_checked(
                     &identity,
                     key,
@@ -7226,6 +7249,7 @@ impl Workspace {
                             &app_services::Asked::Add,
                             &body,
                             holds,
+                            runs,
                             now,
                         )
                     },
@@ -7238,6 +7262,7 @@ impl Workspace {
                 app_services::may_change(&who)?;
                 let reads = self.config_reads(&identity.id, false).await?;
                 let caller_id = identity.id.clone();
+                let runs = store_delete::provider_configured(&self.env, &sql);
                 let asked = match *action {
                     "disconnect" => app_services::Asked::Disconnect((*binding).to_owned()),
                     "reconnect" => app_services::Asked::Reconnect((*binding).to_owned()),
@@ -7252,7 +7277,7 @@ impl Workspace {
                     |_: &SqlStorage, who: &Participant| app_services::may_change(who),
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
-                        app_services::handle_change(sql, who, &asked, &body, holds, now)
+                        app_services::handle_change(sql, who, &asked, &body, holds, runs, now)
                     },
                 )
             }
@@ -7391,6 +7416,7 @@ impl Workspace {
                 app_services::may_change(&who)?;
                 let reads = self.config_reads(&identity.id, false).await?;
                 let caller_id = identity.id.clone();
+                let runs = store_delete::provider_configured(&self.env, &sql);
                 let binding = (*binding).to_owned();
                 self.command_checked(
                     &identity,
@@ -7401,7 +7427,7 @@ impl Workspace {
                     |_: &SqlStorage, who: &Participant| app_services::may_change(who),
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
-                        service_delete::handle_delete(sql, who, &binding, &body, holds, now)
+                        service_delete::handle_delete(sql, who, &binding, &body, holds, runs, now)
                     },
                 )
             }
@@ -7885,6 +7911,11 @@ impl DurableObject for Workspace {
         // A managed service's database owed a deletion (issue 892, slice 3), after the store's.
         if let Err(error) = self.service_delete_upkeep().await {
             console_error!("service delete upkeep failed: {:?}", error.code());
+        }
+        // A managed database's size read again, and its label's storage-cap key written or removed (issue 892), after
+        // the deletion job, so a database just owed is no longer counted.
+        if let Err(error) = self.service_size_upkeep().await {
+            console_error!("service size upkeep failed: {:?}", error.code());
         }
         // The custom hostname's proof job (M6 step 8): one bounded step, after the applier.
         if let Err(error) = self.hostname_upkeep().await {

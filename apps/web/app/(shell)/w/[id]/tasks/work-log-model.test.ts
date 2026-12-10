@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { explainWorkLog, itemCount, itemProblem, logPath, offers, summaryOf, withItem, withoutItem, type Reported } from "./work-log-model";
+import { checksLine, explainWorkLog, isEdited, itemCount, itemProblem, logPath, lostControl, offers, overseenLogPath, summaryOf, withItem, withoutItem, type Reported } from "./work-log-model";
 
 // A submission's Agent work log (issue 980): the demo's words and what the page offers. The room decides; these only word it.
 
@@ -29,13 +29,32 @@ describe("the work log model", () => {
     expect(itemProblem("Fine.")).toBeNull();
   });
 
-  it("offers review only on a draft, withdraw only to whoever shared it, and remove to the owner and admins", () => {
-    expect(offers({ state: "draft", shared_by: null }, "per_me", "member", false).review).toBe(true);
-    expect(offers({ state: "draft", shared_by: null }, "per_me", "member", true).review).toBe(false);
-    expect(offers({ state: "shared", shared_by: "per_me" }, "per_me", "member", false)).toEqual({ review: false, withdraw: true, remove: false });
-    expect(offers({ state: "shared", shared_by: "per_ctl" }, "per_me", "owner", false)).toEqual({ review: false, withdraw: false, remove: true });
-    expect(offers({ state: "shared", shared_by: "per_ctl" }, "per_me", "admin", true).remove).toBe(true);
-    expect(offers({ state: "removed", shared_by: "per_ctl" }, "per_me", "owner", false)).toEqual({ review: false, withdraw: false, remove: false });
+  it("offers only what the read's you allows, stops review in an archived room, and never moves an ended log", () => {
+    const all = { review: true, withdraw: true, remove: true };
+    expect(offers({ state: "draft", you: all }, false)).toEqual({ review: true, withdraw: false, remove: false });
+    expect(offers({ state: "draft", you: all }, true).review).toBe(false);
+    expect(offers({ state: "shared", you: all }, true)).toEqual({ review: false, withdraw: true, remove: true });
+    expect(offers({ state: "shared", you: { review: false, withdraw: false, remove: false } }, false)).toEqual({ review: false, withdraw: false, remove: false });
+    expect(offers({ state: "removed", you: all }, false)).toEqual({ review: false, withdraw: false, remove: false });
+    expect(lostControl({ state: "draft", you: { review: false, withdraw: false, remove: false } })).toBe(true);
+    expect(lostControl({ state: "draft", you: all })).toBe(false);
+    expect(lostControl({ state: "shared", you: { review: false, withdraw: true, remove: false } })).toBe(false);
+  });
+
+  it("words the checks Podster observed, and reads edit marks by list and item", () => {
+    const counts = (success: number, failure: number, pending: number) => ({ success, failure, pending });
+    expect(checksLine(true, null)).toBe("None for this task");
+    expect(checksLine(false, null)).toBe("None observed for this commit");
+    expect(checksLine(false, { state: "success", counts: counts(14, 0, 0), observed_at: 1 })).toBe("14 passed");
+    expect(checksLine(false, { state: "failure", counts: counts(3, 1, 2), observed_at: 1 })).toBe("1 failed, 3 passed, 2 still running");
+    expect(checksLine(false, { state: "pending", counts: counts(0, 0, 4), observed_at: 1 })).toBe("4 still running");
+    expect(checksLine(false, { state: "none", counts: counts(0, 0, 0), observed_at: 1 })).toBe("None on this commit");
+    const edited = { instructions: [false, true], choices: [], checked: [], unverified: [] };
+    expect(isEdited(edited, "instructions", 1)).toBe(true);
+    expect(isEdited(edited, "instructions", 0)).toBe(false);
+    expect(isEdited(edited, "choices", 0)).toBe(false);
+    expect(isEdited(null, "instructions", 1)).toBe(false);
+    expect(overseenLogPath("ws 1", "agt_a", "tsk_1", 2)).toBe("/api/v1/workspaces/ws%201/agents/agt_a/tasks/tsk_1/submissions/2/work-log");
   });
 
   it("explains the work log's refusals, and leaves others to the shared wording", () => {

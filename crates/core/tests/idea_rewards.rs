@@ -41,6 +41,7 @@ fn funded(base: i64, budget: i64, committed: i64, reserved: i64) -> Round {
         funded_minor: budget,
         committed_minor: committed,
         reserved_minor: reserved,
+        received_minor: budget,
         closes_at: Some(1_000),
     }
 }
@@ -56,6 +57,13 @@ fn open_facts() -> OpenFacts {
         pilot_outstanding_minor: 0,
         base_minor: 1_000,
         budget_minor: 10_000,
+    }
+}
+
+fn promised(r: AcceptReward) -> Promise {
+    match r {
+        AcceptReward::Promise(p) => p,
+        other => panic!("not a promise: {other:?}"),
     }
 }
 
@@ -207,12 +215,13 @@ fn a_round_is_funded_only_on_a_succeeded_read_of_exactly_its_budget() {
     let open = Round {
         status: RoundStatus::CheckoutOpen,
         funded_minor: 0,
+        received_minor: 0,
         closes_at: None,
         ..funded(1_000, 10_000, 0, 0)
     };
     // An ACH debit still processing, or a browser's return, funds nothing.
     assert_eq!(
-        decide_funding(&open, PaymentRead::Processing, true, 5),
+        decide_funding(&open, PaymentRead::Processing, ON, 5),
         Ok(FundingMove::Wait)
     );
     assert_eq!(
@@ -221,7 +230,7 @@ fn a_round_is_funded_only_on_a_succeeded_read_of_exactly_its_budget() {
             PaymentRead::Succeeded {
                 amount_minor: 10_000
             },
-            true,
+            ON,
             5
         ),
         Ok(FundingMove::Funded {
@@ -235,10 +244,13 @@ fn a_round_is_funded_only_on_a_succeeded_read_of_exactly_its_budget() {
             PaymentRead::Succeeded {
                 amount_minor: 9_999
             },
-            true,
+            ON,
             5
         ),
-        Ok(FundingMove::NeedsReview("payment_amount_mismatch"))
+        Ok(FundingMove::NeedsReview {
+            failure_code: "payment_amount_mismatch",
+            received_minor: 9_999
+        })
     );
     assert_eq!(
         decide_funding(
@@ -246,17 +258,23 @@ fn a_round_is_funded_only_on_a_succeeded_read_of_exactly_its_budget() {
             PaymentRead::Succeeded {
                 amount_minor: 10_000
             },
-            false,
+            Switches {
+                idea_rewards: false,
+                ..ON
+            },
             5
         ),
-        Ok(FundingMove::NeedsReview("rewards_off"))
+        Ok(FundingMove::NeedsReview {
+            failure_code: "rewards_off",
+            received_minor: 10_000
+        })
     );
     assert_eq!(
-        decide_funding(&open, PaymentRead::Failed, true, 5),
+        decide_funding(&open, PaymentRead::Failed, ON, 5),
         Ok(FundingMove::Expired("payment_failed"))
     );
     assert_eq!(
-        decide_funding(&open, PaymentRead::CheckoutExpired, true, 5),
+        decide_funding(&open, PaymentRead::CheckoutExpired, ON, 5),
         Ok(FundingMove::Expired("checkout_expired"))
     );
     let already = funded(1_000, 10_000, 0, 0);
@@ -266,7 +284,7 @@ fn a_round_is_funded_only_on_a_succeeded_read_of_exactly_its_budget() {
             PaymentRead::Succeeded {
                 amount_minor: 10_000
             },
-            true,
+            ON,
             5
         ),
         Err(RewardError::PaymentLocked)
@@ -319,7 +337,7 @@ fn an_agents_idea_is_never_rewarded_added_raised_or_promised() {
     let round = funded(1_000, 10_000, 0, 0);
     assert_eq!(
         decide_accept(&accept(agent(), None, None, &round)),
-        Ok(None)
+        Ok(AcceptReward::None)
     );
     assert_eq!(
         decide_accept(&accept(agent(), None, Some(1_000), &round)),
@@ -368,13 +386,24 @@ fn a_sender_now_the_owner_an_admin_or_the_funder_is_not_paid() {
     ] {
         assert_eq!(
             decide_accept(&accept(who, Some(set_aside(1_000)), None, &round)),
+            Ok(AcceptReward::Release(LineMove {
+                to: LineState::Released,
+                unreserve_minor: 1_000,
+                reserve_minor: 0
+            }))
+        );
+        assert_eq!(
+            decide_accept(&accept(who, Some(set_aside(1_000)), Some(2_000), &round)),
             Err(RewardError::NotEligible)
         );
         assert_eq!(
             decide_accept(&accept(who, None, Some(1_000), &round)),
             Err(RewardError::NotEligible)
         );
-        assert_eq!(decide_accept(&accept(who, None, None, &round)), Ok(None));
+        assert_eq!(
+            decide_accept(&accept(who, None, None, &round)),
+            Ok(AcceptReward::None)
+        );
     }
 }
 
@@ -382,7 +411,7 @@ fn a_sender_now_the_owner_an_admin_or_the_funder_is_not_paid() {
 fn a_promise_is_shown_or_raised_never_lowered_within_5_to_100_usd_and_whats_left() {
     let round = funded(1_000, 10_000, 0, 1_000);
     let at_shown = decide_accept(&accept(person(), Some(set_aside(1_000)), None, &round))
-        .unwrap()
+        .map(promised)
         .unwrap();
     assert_eq!(
         at_shown,
@@ -399,7 +428,7 @@ fn a_promise_is_shown_or_raised_never_lowered_within_5_to_100_usd_and_whats_left
         Some(2_500),
         &round,
     ))
-    .unwrap()
+    .map(promised)
     .unwrap();
     assert_eq!(raised.final_minor, 2_500);
     assert_eq!(
@@ -447,7 +476,7 @@ fn a_promise_is_shown_or_raised_never_lowered_within_5_to_100_usd_and_whats_left
         ..accept(person(), Some(set_aside(1_000)), None, &round)
     };
     assert_eq!(
-        decide_accept(&off_plain).unwrap().unwrap().final_minor,
+        decide_accept(&off_plain).map(promised).unwrap().final_minor,
         1_000
     );
 }
@@ -461,11 +490,11 @@ fn only_an_idea_that_reopened_with_none_may_get_one_added() {
     };
     assert_eq!(
         decide_accept(&accept(person(), Some(reopened), None, &round)),
-        Ok(None)
+        Ok(AcceptReward::None)
     );
     assert_eq!(
         decide_accept(&accept(person(), Some(reopened), Some(700), &round)),
-        Ok(Some(Promise {
+        Ok(AcceptReward::Promise(Promise {
             final_minor: 700,
             shown_minor: None,
             unreserve_minor: 0,
@@ -488,7 +517,7 @@ fn only_an_idea_that_reopened_with_none_may_get_one_added() {
     };
     assert_eq!(
         decide_accept(&accept(person(), Some(ended), None, &round)),
-        Ok(None)
+        Ok(AcceptReward::None)
     );
     assert_eq!(
         decide_accept(&accept(person(), Some(ended), Some(700), &round)),
@@ -559,7 +588,7 @@ fn giving_back_and_reopening_move_the_set_aside_money_of_one_round() {
 fn closing_refunds_what_isnt_promised_once_and_ends_every_line_not_promised() {
     let round = funded(1_000, 10_000, 3_000, 2_000);
     assert_eq!(
-        decide_close(&round),
+        decide_close(&round, ON),
         Ok(Close {
             refund_minor: 7_000
         })
@@ -575,7 +604,7 @@ fn closing_refunds_what_isnt_promised_once_and_ends_every_line_not_promised() {
         status: RoundStatus::Closed,
         ..round
     };
-    assert_eq!(decide_close(&closed), Err(RewardError::PaymentLocked));
+    assert_eq!(decide_close(&closed, ON), Err(RewardError::PaymentLocked));
     assert!(close_due(&round, 1_000));
     assert!(!close_due(&round, 999));
     assert!(!close_due(&closed, 2_000));
@@ -602,6 +631,7 @@ fn confirm(status: RewardStatus) -> ConfirmFacts<'static> {
         funder_id: "per_Owner",
         charge_succeeded: true,
         payee_ready: true,
+        switches: ON,
     }
 }
 
@@ -680,6 +710,7 @@ fn nothing_is_transferred_before_the_charge_succeeded_and_only_to_a_person_by_an
 fn operators_refund_only_what_review_holds_and_never_their_own() {
     assert_eq!(
         decide_reward_refund(
+            ON,
             RewardStatus::NeedsReview,
             false,
             "per_Op",
@@ -690,6 +721,7 @@ fn operators_refund_only_what_review_holds_and_never_their_own() {
     );
     assert_eq!(
         decide_reward_refund(
+            ON,
             RewardStatus::NeedsReview,
             true,
             "per_Op",
@@ -700,6 +732,7 @@ fn operators_refund_only_what_review_holds_and_never_their_own() {
     );
     assert_eq!(
         decide_reward_refund(
+            ON,
             RewardStatus::Committed,
             false,
             "per_Op",
@@ -710,6 +743,7 @@ fn operators_refund_only_what_review_holds_and_never_their_own() {
     );
     assert_eq!(
         decide_reward_refund(
+            ON,
             RewardStatus::NeedsReview,
             false,
             "per_Owner",
@@ -724,7 +758,7 @@ fn operators_refund_only_what_review_holds_and_never_their_own() {
         ..funded(1_000, 10_000, 0, 0)
     };
     assert_eq!(
-        decide_round_refund(&review, false, 0, "per_Op", "per_Owner"),
+        decide_round_refund(ON, &review, false, 0, "per_Op", "per_Owner"),
         Ok(10_000)
     );
     let closed = Round {
@@ -732,21 +766,21 @@ fn operators_refund_only_what_review_holds_and_never_their_own() {
         ..funded(1_000, 10_000, 3_000, 0)
     };
     assert_eq!(
-        decide_round_refund(&closed, true, 7_000, "per_Op", "per_Owner"),
+        decide_round_refund(ON, &closed, true, 7_000, "per_Op", "per_Owner"),
         Ok(7_000)
     );
     assert_eq!(
-        decide_round_refund(&closed, false, 7_000, "per_Op", "per_Owner"),
+        decide_round_refund(ON, &closed, false, 7_000, "per_Op", "per_Owner"),
         Err(RewardError::PaymentLocked)
     );
     assert_eq!(
-        decide_round_refund(&review, false, 0, "per_Owner", "per_Owner"),
+        decide_round_refund(ON, &review, false, 0, "per_Owner", "per_Owner"),
         Err(RewardError::SelfReview)
     );
 }
 
 #[test]
-fn ruling_92_readers_outside_the_list_see_only_pending_then_transferred() {
+fn ruling_92_and_97_readers_outside_the_list_see_only_pending_transferred_or_ended() {
     let waiting = Payout {
         status: RewardStatus::AwaitingPayee,
         transferred: false,
@@ -784,6 +818,8 @@ fn ruling_92_readers_outside_the_list_see_only_pending_then_transferred() {
             shown.status,
             if transferred {
                 "transferred"
+            } else if *status == RewardStatus::Refunded {
+                "ended"
             } else {
                 "pending"
             },
@@ -800,4 +836,118 @@ fn ruling_92_readers_outside_the_list_see_only_pending_then_transferred() {
     }
     // `pending` is a view, never a stored state.
     assert_eq!(RewardStatus::from_name("pending"), None);
+}
+
+#[test]
+fn ruling_97_a_round_refund_returns_what_stripe_charged_over_or_under_the_budget() {
+    let review = |received| Round {
+        status: RoundStatus::NeedsReview,
+        funded_minor: 0,
+        received_minor: received,
+        closes_at: None,
+        ..funded(1_000, 10_000, 0, 0)
+    };
+    // A payment for another amount is held (payment_amount_mismatch) and refunded as charged, never as the budget.
+    assert_eq!(
+        decide_round_refund(ON, &review(12_500), false, 0, "per_Op", "per_Owner"),
+        Ok(12_500),
+        "an overpayment"
+    );
+    assert_eq!(
+        decide_round_refund(ON, &review(7_500), false, 0, "per_Op", "per_Owner"),
+        Ok(7_500),
+        "an underpayment"
+    );
+    assert_eq!(
+        decide_round_refund(ON, &review(0), false, 0, "per_Op", "per_Owner"),
+        Err(RewardError::PaymentLocked)
+    );
+    let closed = Round {
+        status: RoundStatus::Closed,
+        ..funded(1_000, 10_000, 3_000, 0)
+    };
+    assert_eq!(
+        decide_round_refund(ON, &closed, true, 10_001, "per_Op", "per_Owner"),
+        Err(RewardError::PaymentLocked),
+        "more than charged"
+    );
+}
+
+#[test]
+fn ruling_97_no_money_decision_moves_outside_test_mode() {
+    let live = Switches {
+        test_key: false,
+        ..ON
+    };
+    let off_but_test = Switches {
+        idea_rewards: false,
+        paid_tasks: false,
+        test_key: true,
+    };
+    let open = Round {
+        status: RoundStatus::CheckoutOpen,
+        funded_minor: 0,
+        received_minor: 0,
+        closes_at: None,
+        ..funded(1_000, 10_000, 0, 0)
+    };
+    let paid = PaymentRead::Succeeded {
+        amount_minor: 10_000,
+    };
+    assert_eq!(
+        decide_funding(&open, paid, live, 5),
+        Err(RewardError::RewardsOff)
+    );
+    let round = funded(1_000, 10_000, 3_000, 0);
+    assert_eq!(decide_close(&round, live), Err(RewardError::RewardsOff));
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            switches: live,
+            ..confirm(RewardStatus::Committed)
+        }),
+        Err(RewardError::RewardsOff)
+    );
+    assert_eq!(
+        decide_reward_refund(
+            live,
+            RewardStatus::NeedsReview,
+            false,
+            "per_Op",
+            "per_Owner",
+            "per_S"
+        ),
+        Err(RewardError::RewardsOff)
+    );
+    let review = Round {
+        status: RoundStatus::NeedsReview,
+        funded_minor: 0,
+        closes_at: None,
+        ..round
+    };
+    assert_eq!(
+        decide_round_refund(live, &review, false, 0, "per_Op", "per_Owner"),
+        Err(RewardError::RewardsOff)
+    );
+    // With the switches off in test mode, a close, a promised reward's transfer and refunds still work.
+    assert!(decide_close(&round, off_but_test).is_ok());
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            switches: off_but_test,
+            ..confirm(RewardStatus::Committed)
+        }),
+        Ok(ConfirmMove::Transfer)
+    );
+    assert!(decide_reward_refund(
+        off_but_test,
+        RewardStatus::NeedsReview,
+        false,
+        "per_Op",
+        "per_Owner",
+        "per_S"
+    )
+    .is_ok());
+    assert_eq!(
+        decide_round_refund(off_but_test, &review, false, 0, "per_Op", "per_Owner"),
+        Ok(10_000)
+    );
 }

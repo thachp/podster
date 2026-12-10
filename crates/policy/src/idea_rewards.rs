@@ -46,7 +46,8 @@ pub fn may_operate(kind: PrincipalKind, is_operator: bool) -> bool {
 
 /// Whether the caller sees a promised reward's payee readiness and payout (ruling 92): the payee, the room's owner, human
 /// admins and operators, as for paid tasks. Anyone else, a Coordinator or other triager included, sees a neutral `pending`
-/// until it's transferred, then `transferred` (`podster_core::idea_rewards::view`). Never an agent.
+/// until it's transferred, then `transferred`, or `ended` if refunded without a transfer (ruling 97;
+/// `podster_core::idea_rewards::view`). Never an agent.
 pub fn sees_payout(caller: &Caller, payee: &str, is_operator: bool) -> bool {
     caller.kind == PrincipalKind::Person
         && (is_operator || is_human_admin(caller) || caller.id == payee)

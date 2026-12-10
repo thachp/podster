@@ -18,7 +18,7 @@
 //!
 //! **Who sees the payout** (ruling 92): payee readiness and the payout states are the payee's, the owner's, human admins'
 //! and operators' only. Everyone else, Coordinators and other triagers included, sees a neutral `pending` until the reward
-//! is transferred, then `transferred` ([`view`]).
+//! is transferred, then `transferred`, or `ended` if it was refunded without a transfer (ruling 97) ([`view`]).
 
 /// The only currency (the owner's Q6).
 pub const CURRENCY: &str = "usd";
@@ -248,6 +248,9 @@ pub struct Round {
     pub funded_minor: i64,
     pub committed_minor: i64,
     pub reserved_minor: i64,
+    /// What Stripe actually charged for the round, read by Podster: the budget once funded, any amount for a payment
+    /// held for review, 0 before. A round refund is bounded by it, never by the budget (ruling 97).
+    pub received_minor: i64,
     pub closes_at: Option<i64>,
 }
 
@@ -325,23 +328,30 @@ pub enum PaymentRead {
 pub enum FundingMove {
     /// Nothing yet: still `checkout_open`.
     Wait,
-    /// `funded` for exactly the budget, closing itself at `closes_at`.
+    /// `funded` for exactly the budget (also what was received), closing itself at `closes_at`.
     Funded { funded_minor: i64, closes_at: i64 },
     /// `expired` with this `failure_code`; nothing was charged and nothing moves.
     Expired(&'static str),
-    /// `needs_review` with this `failure_code`: money arrived that can't fund the round, for operators to refund.
-    NeedsReview(&'static str),
+    /// `needs_review` with this `failure_code`: money arrived that can't fund the round, for operators to refund. Records
+    /// `received_minor`, what was charged, which their refund returns (ruling 97).
+    NeedsReview {
+        failure_code: &'static str,
+        received_minor: i64,
+    },
 }
 
 /// Decides a read of a `checkout_open` round's payment. Funded only on a succeeded payment for exactly the budget, while
 /// rewards are on; a payment for another amount, or one that lands while they're off, is held for operators and funds
-/// nothing. Any other round is `payment_locked`.
+/// nothing. Any other round is `payment_locked`. Outside test mode it refuses `rewards_off` (ruling 97), so no route can
+/// fund a round from a live key.
 pub fn decide_funding(
     round: &Round,
     read: PaymentRead,
-    switched_on: bool,
+    switches: Switches,
     now: i64,
 ) -> Result<FundingMove, RewardError> {
+    switches.check_test_key()?;
+    let switched_on = switches.on();
     if round.status != RoundStatus::CheckoutOpen {
         return Err(RewardError::PaymentLocked);
     }
@@ -350,9 +360,15 @@ pub fn decide_funding(
         PaymentRead::Failed => FundingMove::Expired("payment_failed"),
         PaymentRead::CheckoutExpired => FundingMove::Expired("checkout_expired"),
         PaymentRead::Succeeded { amount_minor } if amount_minor != round.budget_minor => {
-            FundingMove::NeedsReview("payment_amount_mismatch")
+            FundingMove::NeedsReview {
+                failure_code: "payment_amount_mismatch",
+                received_minor: amount_minor,
+            }
         }
-        PaymentRead::Succeeded { .. } if !switched_on => FundingMove::NeedsReview("rewards_off"),
+        PaymentRead::Succeeded { amount_minor } if !switched_on => FundingMove::NeedsReview {
+            failure_code: "rewards_off",
+            received_minor: amount_minor,
+        },
         PaymentRead::Succeeded { amount_minor } => FundingMove::Funded {
             funded_minor: amount_minor,
             closes_at: now.saturating_add(ROUND_OPEN_MS),
@@ -470,23 +486,35 @@ pub struct Promise {
     pub commit_minor: i64,
 }
 
+/// What an accept does to the idea's reward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcceptReward {
+    /// No reward, and the line, if any, stays as it is.
+    None,
+    /// No reward: the set-aside reward goes back to its round (`released`), because its sender has since become the room's
+    /// owner, a human admin or the funder, who are never paid (IDEAS.md section 7.2; ruling 97).
+    Release(LineMove),
+    /// A reward promised.
+    Promise(Promise),
+}
+
 /// Decides the reward an accept promises, if any. An agent's idea never has one: a set-aside line or a `reward_minor` on it
-/// is `reward_not_eligible`, as is any reward for a sender who is now the room's owner, a human admin or the funder. A
+/// is `reward_not_eligible`. A sender who is now the room's owner, a human admin or the funder is never paid: a
+/// `reward_minor` is `reward_not_eligible`, and a reward set aside for them is released and the idea accepted with none
+/// (ruling 97). A
 /// `reward_minor` while rewards are off is `rewards_off`. A set-aside reward is promised at what was shown or raised, never
 /// lowered (`invalid_argument`), within 5 to 100 USD, the raise within what's left (`reward_budget_short`). A person's idea
 /// that reopened with none may get one added, within what's left; one sent with none, or whose round ended, pays nothing.
-pub fn decide_accept(f: &AcceptFacts) -> Result<Option<Promise>, RewardError> {
-    let asks = f.reward_minor.is_some() || f.line.is_some_and(|l| l.state == LineState::SetAside);
+pub fn decide_accept(f: &AcceptFacts) -> Result<AcceptReward, RewardError> {
     // An agent's idea never holds a line; if the rows say it does, nothing is promised from them.
-    if f.sender.is_agent && (asks || f.line.is_some()) {
+    if f.sender.is_agent && (f.reward_minor.is_some() || f.line.is_some()) {
         return Err(RewardError::NotEligible);
     }
     if !eligible(f.sender) {
-        return if asks {
-            Err(RewardError::NotEligible)
-        } else {
-            Ok(None)
-        };
+        if f.reward_minor.is_some() {
+            return Err(RewardError::NotEligible);
+        }
+        return Ok(decide_give_back(f.line).map_or(AcceptReward::None, AcceptReward::Release));
     }
     if f.reward_minor.is_some() && !f.switched_on {
         return Err(RewardError::RewardsOff);
@@ -504,7 +532,7 @@ pub fn decide_accept(f: &AcceptFacts) -> Result<Option<Promise>, RewardError> {
         // Sent with no reward: locked at zero.
         return match f.reward_minor {
             Some(_) => Err(RewardError::InvalidArgument("reward_minor")),
-            None => Ok(None),
+            None => Ok(AcceptReward::None),
         };
     };
     match line.state {
@@ -519,7 +547,7 @@ pub fn decide_accept(f: &AcceptFacts) -> Result<Option<Promise>, RewardError> {
             if final_minor.saturating_sub(shown) > available {
                 return Err(RewardError::BudgetShort);
             }
-            Ok(Some(Promise {
+            Ok(AcceptReward::Promise(Promise {
                 final_minor,
                 shown_minor: Some(shown),
                 unreserve_minor: shown,
@@ -527,9 +555,9 @@ pub fn decide_accept(f: &AcceptFacts) -> Result<Option<Promise>, RewardError> {
             }))
         }
         LineState::EndedOnReopen => match f.reward_minor {
-            None => Ok(None),
+            None => Ok(AcceptReward::None),
             Some(amount) if amount > available => Err(RewardError::BudgetShort),
-            Some(amount) => Ok(Some(Promise {
+            Some(amount) => Ok(AcceptReward::Promise(Promise {
                 final_minor: amount,
                 shown_minor: None,
                 unreserve_minor: 0,
@@ -537,7 +565,7 @@ pub fn decide_accept(f: &AcceptFacts) -> Result<Option<Promise>, RewardError> {
             })),
         },
         LineState::EndedWithRound => match f.reward_minor {
-            None => Ok(None),
+            None => Ok(AcceptReward::None),
             Some(_) => Err(RewardError::InvalidArgument("reward_minor")),
         },
         // A new idea's line is never released or already promised: the room's rows disagree, so nothing moves.
@@ -606,8 +634,10 @@ pub struct Close {
 }
 
 /// Decides closing a funded round, by its owner or 30 days after funding. Promised rewards are still paid; every line
-/// not promised ends ([`ends_at_close`]) and nothing stays set aside. Any other round is `payment_locked`.
-pub fn decide_close(round: &Round) -> Result<Close, RewardError> {
+/// not promised ends ([`ends_at_close`]) and nothing stays set aside. Any other round is `payment_locked`. It refunds, so it
+/// works while the switches are off, but never outside test mode (`rewards_off`, ruling 97).
+pub fn decide_close(round: &Round, switches: Switches) -> Result<Close, RewardError> {
+    switches.check_test_key()?;
     if round.status != RoundStatus::Funded {
         return Err(RewardError::PaymentLocked);
     }
@@ -663,6 +693,8 @@ pub struct ConfirmFacts<'a> {
     pub charge_succeeded: bool,
     /// The payee is approved for payouts and Stripe-ready now.
     pub payee_ready: bool,
+    /// A promised reward is paid while the switches are off, but never outside test mode.
+    pub switches: Switches,
 }
 
 /// What a confirm does.
@@ -678,6 +710,7 @@ pub enum ConfirmMove {
 /// payee who isn't a person; only from `committed`, `transfer_failed`, or `release_confirmed` with an unknown attempt
 /// (`payment_locked`); and nothing is transferred until the charge has succeeded (`payment_not_funded`).
 pub fn decide_confirm(f: &ConfirmFacts) -> Result<ConfirmMove, RewardError> {
+    f.switches.check_test_key()?;
     if f.operator_id == f.funder_id || f.operator_id == f.payee_id {
         return Err(RewardError::SelfReview);
     }
@@ -703,14 +736,16 @@ pub fn decide_confirm(f: &ConfirmFacts) -> Result<ConfirmMove, RewardError> {
 }
 
 /// Decides an operator's refund of a reward to the round's funder: only from `needs_review`, with no transfer made or in
-/// doubt, and never by an operator who funded the round or is paid the reward.
+/// doubt, and never by an operator who funded the round or is paid the reward. Never outside test mode (`rewards_off`).
 pub fn decide_reward_refund(
+    switches: Switches,
     status: RewardStatus,
     has_transfer: bool,
     operator_id: &str,
     funder_id: &str,
     payee_id: &str,
 ) -> Result<(), RewardError> {
+    switches.check_test_key()?;
     if operator_id == funder_id || operator_id == payee_id {
         return Err(RewardError::SelfReview);
     }
@@ -720,22 +755,29 @@ pub fn decide_reward_refund(
     Ok(())
 }
 
-/// Decides an operator's refund of a round's payment and answers the amount: the whole budget for a round held in
-/// `needs_review` (it was never funded), or the same close refund again for a closed round whose refund failed. Never by
-/// the funder.
+/// Decides an operator's refund of a round's payment and answers the amount: for a round held in `needs_review` (never
+/// funded), what Stripe actually charged, over or under the budget, never the budget itself (ruling 97); or the same close
+/// refund again for a closed round whose refund failed, never more than was charged. Never by the funder, and never
+/// outside test mode (`rewards_off`).
 pub fn decide_round_refund(
+    switches: Switches,
     round: &Round,
     refund_failed: bool,
     refund_minor: i64,
     operator_id: &str,
     funder_id: &str,
 ) -> Result<i64, RewardError> {
+    switches.check_test_key()?;
     if operator_id == funder_id {
         return Err(RewardError::SelfReview);
     }
     match round.status {
-        RoundStatus::NeedsReview => Ok(round.budget_minor),
-        RoundStatus::Closed if refund_failed && refund_minor > 0 => Ok(refund_minor),
+        RoundStatus::NeedsReview if round.received_minor > 0 => Ok(round.received_minor),
+        RoundStatus::Closed
+            if refund_failed && refund_minor > 0 && refund_minor <= round.received_minor =>
+        {
+            Ok(refund_minor)
+        }
         _ => Err(RewardError::PaymentLocked),
     }
 }
@@ -764,8 +806,9 @@ pub struct PayoutView<'a> {
 
 /// The payout as a reader sees it. `sees_payout` is `podster_policy::idea_rewards::sees_payout`: the payee, the room's owner,
 /// human admins and operators see it whole. Anyone else, Coordinators and other triagers included, sees only `pending` until
-/// a transfer was made, then `transferred`, and no readiness, review, payout or refund detail, so a sender not yet set up
-/// for payouts is never shown to them.
+/// a transfer was made, then `transferred`; or `ended` for a reward refunded to the funder without ever being transferred
+/// (ruling 97, amending 92); and no readiness, review, payout or refund detail, so a sender not yet set up for payouts is
+/// never shown to them.
 pub fn view<'a>(payout: &Payout<'a>, sees_payout: bool) -> PayoutView<'a> {
     if sees_payout {
         return PayoutView {
@@ -779,6 +822,8 @@ pub fn view<'a>(payout: &Payout<'a>, sees_payout: bool) -> PayoutView<'a> {
     PayoutView {
         status: if payout.transferred {
             "transferred"
+        } else if payout.status == RewardStatus::Refunded {
+            "ended"
         } else {
             "pending"
         },

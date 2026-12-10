@@ -1,4 +1,4 @@
--- Step 120 (issue 979, G6 decision 8; docs/spec/DESIGN-DEMO.md): the custom Demo hostname's marker check, as production's
+-- Step 121 (issue 979, G6 decision 8; docs/spec/DESIGN-DEMO.md): the custom Demo hostname's marker check, as production's
 -- custom hosts have theirs (`custom_marker`, step 56).
 --
 -- `demo_custom_marker`: one row a name, for the entry its applier last confirmed written there. `value` is that entry;

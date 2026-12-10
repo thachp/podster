@@ -27,7 +27,7 @@
 //!   and only after a wait that doubles from a minute to an hour (`podster_core::custom_marker::reopen_wait_ms`) is it
 //!   written again, a write that may serve more and so waits on routing's checks. A fetch whose host moved meanwhile
 //!   records nothing (`podster_core::custom_marker::custom_record`). Each name's check is a row of `demo_custom_marker`
-//!   (step 120).
+//!   (step 121).
 //! - **The 5-minute reconcile** ([`check_entry`]) never writes or removes an entry: where what the provider holds on the
 //!   name isn't what the applier last confirmed, the room forgets it confirmed it, and the applier makes it right, so a
 //!   drifted entry is narrowed to what the room wants, or removed. Where the hostname's object doesn't hold this row's

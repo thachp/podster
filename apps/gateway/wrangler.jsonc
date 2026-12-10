@@ -56,6 +56,9 @@
       // security review passed. Exactly "true" is on; anything else, or unset, is off. The API decides each read's scope
       // on every call. Production needs its own yes: a test fails if the top level or any other environment sets it, or
       // staging sets anything but "true".
+      // RUNNER_ROOM_RULES (issue 1046, docs/spec/RUNNER-POLICY.md) would list Runner's two rules tools, get_runner_rules and
+      // confirm_runner_rules, to a Runner pairing that holds them. It's set nowhere, staging included, until Runner's own
+      // slice and the security review: a test fails if any environment sets it.
       "vars": { "BASE_URL": "https://gateway-staging.podster.dev", "APP_URL": "https://app-staging.podster.dev", "ENABLE_E2E_SIGNUP": "true", "ENABLE_EMAIL_SIGNIN": "true", "EMAIL_FROM": "sign-in@podster.dev", "MANAGED_REPOSITORIES": "true", "EXISTING_REPOSITORIES": "true", "PAID_TASKS": "true", "RUNNER_REFERENCES": "true" },
       // Sign-in links. This binding can only send from that one address.
       "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["sign-in@podster.dev"] }],

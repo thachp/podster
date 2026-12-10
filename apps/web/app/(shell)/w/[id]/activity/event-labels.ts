@@ -163,6 +163,10 @@ export const EVENT_LABELS = {
   // Deliverables (DELIVERABLES.md, issue 977): the room's "Require a deliverable on new tasks". It never touches a task.
   "deliverables.settings_changed": "changed whether new tasks need a deliverable",
 
+  // Runner rules (RUNNER-POLICY.md, issue 1046): the room's rules for Podster Runner, which only ever narrow a machine's own
+  // policy. IDs only: never a rule, a site or a tool.
+  "runner_rules.changed": "changed the room's Runner rules",
+
   // The Ideas inbox (IDEAS.md, issue 919). The room shows these to its owner, human admins and person Coordinators only.
   "ideas.settings_changed": "changed this workroom's Ideas settings",
   "idea.submitted": "sent an idea",

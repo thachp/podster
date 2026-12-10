@@ -734,6 +734,11 @@ fn handle_task_command_with(
     ApiError::from_verdict(verdict)?;
     // A task whose specialist the room no longer grants can't be accepted or submitted as it (issue 749, slice 3).
     specialists::require_not_revoked(sql, &task, action)?;
+    // An agent that confirmed this room's Runner rules before accepts only once it applied the current revision (issue
+    // 1046, ruling 89 (2)), decided by core in this same transaction.
+    if action == TaskAction::Accept {
+        runner_rules::require_accept_gate(sql, caller)?;
+    }
     if matches!(action, TaskAction::RequestChanges | TaskAction::Verify)
         && !may_decide_review(caller.kind, store::requires_person_review(sql)?)
     {
@@ -2078,6 +2083,8 @@ fn apply_departure_rules(sql: &SqlStorage, actor: &Caller, principal: &str, now:
     testing::on_departure(sql, principal)?;
     // A Demo grant ends with its holder's place, in this transaction (issue 979; the security review of PR 1024).
     design::end_grant_for(sql, principal)?;
+    // And an agent's Runner rules status (issue 1046): it comes back as Pending if it rejoins.
+    runner_rules::on_departure(sql, principal)?;
     let affected = rows(sql, &format!("SELECT *, {} FROM task WHERE status NOT IN ('completed', 'canceled') AND (assignee_id = ? OR reviewer_id = ? OR requester_id = ?)", store::NO_CODE_COLUMN),
         vec![principal.into(), principal.into(), principal.into()])?;
     for row in &affected {
@@ -3639,6 +3646,26 @@ impl Workspace {
             fence_effect(&sql, &principal, floor, now_ms())
         })?;
         Ok(json!({ "acked": true }))
+    }
+
+    /// What a Runner rules confirmation is decided on (issue 1046, gate (1)): the gateway's claim on this request and, only
+    /// for an agent that came with one, its own Principal's pairing now. Anyone else gets no facts, which no policy allows.
+    async fn runner_pairing(&self, identity: &Identity) -> R<runner_rules::Paired> {
+        let Some(claim) = identity
+            .runner_pairing
+            .as_ref()
+            .filter(|_| identity.kind == "agent")
+        else {
+            return Ok(runner_rules::Paired::default());
+        };
+        let (activated, linked) =
+            principal::pairing::runner_pairing_of(&self.env, &identity.id).await?;
+        Ok(runner_rules::Paired {
+            claimed_plugin_agent: Some(claim.plugin_agent.clone()),
+            claimed_capability: Some(claim.capability.clone()),
+            activated,
+            linked_plugin_agent: linked,
+        })
     }
 
     /// Lets an agent's own organization withdraw it, or consent to its return, without any room authority.
@@ -5451,6 +5478,10 @@ impl Workspace {
             if let Some(["agents", agent, "files", id]) = path_parts.get(3..) {
                 return downloads::read_overseen(&sql, &identity, agent, id);
             }
+            // One agent's Runner rules status (issue 1046): also for a person who controls it with no place here.
+            if let Some(["runner-rules", "status", agent]) = path_parts.get(3..) {
+                return runner_rules::status_from_route(&sql, &identity, agent);
+            }
         }
         // Authority comes before anything about the request, so an outsider gets one answer for every request. Taking a
         // grant back is also open to an admin of the room's organization with no place here (AC-11), while the route is
@@ -5578,6 +5609,8 @@ impl Workspace {
                 | (Method::Post, ["ideas", _, "erase"])
                 // Erasing what a test report says only takes away (TESTING.md section 9.5).
                 | (Method::Post, ["tasks", _, "test-reports", _, "erase"])
+                // A Runner's confirmation is state about its machine, taken in an archived room too (issue 1046).
+                | (Method::Post, ["runner-rules", "confirmations"])
                 | (
                     Method::Delete,
                     ["members" | "organizations" | "invitations", _]
@@ -5675,7 +5708,9 @@ impl Workspace {
                         Ok(read)
                     })
                     // Whether it's paid and funded (issue 846, slice P5), for anyone who reads it, in a private room.
-                    .and_then(|read| payments::with_task(&sql, read)),
+                    .and_then(|read| payments::with_task(&sql, read))
+                    // The room's Runner rules revision (issue 1046, decision 5), an integer from this same read.
+                    .and_then(|read| runner_rules::with_task(&sql, read)),
                 // A task's payment record (issue 846, slice P5): people only, the whole record for its people.
                 ["tasks", id, "payment"] => self.payment_read(&sql, &who, id),
                 // Whether new money may go in and the payee is ready, for the panel's up-front states (slice P9b).
@@ -5695,6 +5730,10 @@ impl Workspace {
                 ["testing", "settings"] => testing::read_settings(&sql, &who.caller),
                 // The room's "Require a deliverable on new tasks" (issue 977): any person in the room reads it.
                 ["deliverables", "settings"] => deliverables::read_settings(&sql, &who.caller),
+                // The room's Runner rules (issue 1046): anyone taking part reads them; the owner and human admins every
+                // agent's status.
+                ["runner-rules"] => runner_rules::read(&sql, &who.caller),
+                ["runner-rules", "status"] => runner_rules::list_status(&sql, &who.caller),
                 ["test-reports"] => testing::read_room_page(&sql, &who, &url),
                 ["tasks", id, "test-reports"] => testing::read_task_reports(&sql, &who, id, &url),
                 ["tasks", id, "test-reports", report] => {
@@ -5882,6 +5921,34 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| testing::handle_switch(sql, &who.caller, &body, now),
             ),
+            // The room's Runner rules (issue 1046): its owner's and human admins', as people.
+            (Method::Put, ["runner-rules"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| runner_rules::handle_set(sql, &who.caller, &body, now),
+            ),
+            // An agent's Runner confirms a revision for itself, through its own Runner pairing (issue 1046, gate (1)): the
+            // agent's Principal is asked about its pairing now, and the protective count is taken after authority.
+            (Method::Post, ["runner-rules", "confirmations"]) => {
+                let paired = self.runner_pairing(&identity).await?;
+                runner_rules::authorize_confirmation(&who.caller, &paired)?;
+                runner_rules::count_confirmation(&objects::room_id(&sql)?, &identity.id, now_ms())?;
+                let again = paired.clone();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |_, who| runner_rules::authorize_confirmation(&who.caller, &again),
+                    move |sql, who, now| {
+                        runner_rules::handle_confirm(sql, &who.caller, &paired, &body, now)
+                    },
+                )
+            }
             // The room's "Require a deliverable on new tasks" (issue 977): its owner's and human admins', as people.
             (Method::Put, ["deliverables", "settings"]) => self.command(
                 &identity,

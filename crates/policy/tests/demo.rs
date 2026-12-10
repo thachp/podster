@@ -323,3 +323,100 @@ fn a_demo_ticket_follows_the_preview_gate_and_only_for_the_rooms_own_serving_dem
     };
     assert!(decide_demo_access(DeploymentPreviews::On, &owner, claimed, facts).is_err());
 }
+
+/// The custom Demo hostname (slice G6; section 5's table, G6 decision 1): the owner alone, as a person whose place holds.
+/// A human admin, who may set the Demo Room only, never maps a name to it; no agent does, whatever its role.
+#[test]
+fn only_the_owner_as_a_person_reads_asks_for_checks_or_removes_the_demo_hostname() {
+    for kind in [Person, Agent] {
+        for role in ROLES {
+            for holds in [true, false] {
+                let expected = if role == Role::None {
+                    Err(DemoDenial::NotParticipant)
+                } else if kind == Person && role == Role::Owner && holds {
+                    Ok(())
+                } else {
+                    Err(DemoDenial::NotAllowed)
+                };
+                assert_eq!(
+                    authorize_hostname(&caller(kind, role), holds),
+                    expected,
+                    "{kind:?} {role:?} {holds}"
+                );
+            }
+        }
+    }
+}
+
+/// A Demo hostname's room facts (slice G6): never the room's visibility, never the organization's release switch, since
+/// Ship and release never gate Design; every other fact ends it exactly as production's.
+#[test]
+fn a_demo_hostnames_room_facts_leave_out_visibility_and_the_release_switch() {
+    use podster_core::hostnames::HostnameRole;
+    use podster_policy::preview::hostname_proof_for_role;
+    use podster_policy::release::{HostnameProofRoom, HostnameProofStep, ReleaseDenial};
+    let open = HostnameProofRoom::OPEN;
+    for room in [
+        HostnameProofRoom {
+            public: false,
+            ..open
+        },
+        HostnameProofRoom {
+            organization_may_release: None,
+            ..open
+        },
+        HostnameProofRoom {
+            organization_may_release: Some(false),
+            ..open
+        },
+    ] {
+        assert_eq!(
+            hostname_proof_for_role(HostnameRole::Demo, &room),
+            HostnameProofStep::Go,
+            "{room:?}"
+        );
+    }
+    for (room, denial) in [
+        (
+            HostnameProofRoom {
+                organization_exists: false,
+                ..open
+            },
+            ReleaseDenial::OrganizationDeleted,
+        ),
+        (
+            HostnameProofRoom {
+                deleted: true,
+                ..open
+            },
+            ReleaseDenial::Deleted,
+        ),
+        (
+            HostnameProofRoom {
+                archived: true,
+                ..open
+            },
+            ReleaseDenial::Archived,
+        ),
+        (
+            HostnameProofRoom {
+                public_surface_suspended: true,
+                ..open
+            },
+            ReleaseDenial::PublicSurfaceSuspended,
+        ),
+        (
+            HostnameProofRoom {
+                app_suspended: true,
+                ..open
+            },
+            ReleaseDenial::AppSuspended,
+        ),
+    ] {
+        assert_eq!(
+            hostname_proof_for_role(HostnameRole::Demo, &room),
+            HostnameProofStep::End(denial),
+            "{room:?}"
+        );
+    }
+}

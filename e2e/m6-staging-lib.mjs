@@ -284,6 +284,16 @@ export const snake = (name) => name.replace(/^[A-Z]/, (letter) => letter.toLower
  */
 const M8_PREVIEW_MARK = "(M8, the preview plan";
 const isPreviewOperation = (op) => /(^|\/)preview(-[a-z]+)?(\/|$)/.test(op.path) && op.text.includes(M8_PREVIEW_MARK);
+/**
+ * Issue 979's custom Demo hostname (slice G6) answers M6's own hostname shape, `AppHostname`, for the claim's `demo` role.
+ * Its routes are Design's, never probed here as M6's, so sharing that shape with them doesn't make it any less M6's, as
+ * sharing it with M8's previews doesn't.
+ */
+const DEMO_HOSTNAME_MARK = "slice G6";
+const isDemoHostnameOperation = (op) => /\/demo-hostname(\/check)?$/.test(op.path) && op.text.includes(DEMO_HOSTNAME_MARK);
+const sharesM6Hostname = (op) => isPreviewOperation(op) || isDemoHostnameOperation(op);
+/** The Demo's viewer shape of its custom hostname (slice G6): M6's setup words, as M8's preview view has them. */
+const DEMO_HOSTNAME_SCHEMAS = new Set(["DemoHostnameView"]);
 
 /**
  * The fields that are M6's, derived from the contract. A schema is M6's when its own description marks it, or when only
@@ -301,7 +311,7 @@ export function m6Keys(openapi) {
     const users = ops.filter((op) => refersTo(op.text, schema.name));
     const viaSchemas = all.filter((other) => other.name !== schema.name && refersTo(other.text, schema.name));
     const m6Users = users.filter((op) => op.m6);
-    return m6Users.length + viaSchemas.length > 0 && users.every((op) => op.m6 || isPreviewOperation(op)) && viaSchemas.every((other) => other.text.includes(M6_MARK));
+    return m6Users.length + viaSchemas.length > 0 && users.every((op) => op.m6 || sharesM6Hostname(op)) && viaSchemas.every((other) => other.text.includes(M6_MARK));
   };
   const ours = all.filter(isM6);
   // A schema only M8's preview operations or other preview schemas use is release's, never M6's: it adds no key, and its
@@ -321,8 +331,8 @@ export function m6Keys(openapi) {
   }
   // Everything of the contract's that isn't release's: a property named anywhere in it isn't distinctive enough to count.
   let rest = String(openapi);
-  const released = [...ours, ...all.filter((schema) => previewOnly.has(schema.name))].map((schema) => schema.text);
-  for (const text of [...released, ...ops.filter((op) => op.m6 || isPreviewOperation(op)).map((op) => op.text)]) rest = rest.split(text).join("");
+  const released = [...ours, ...all.filter((schema) => previewOnly.has(schema.name) || DEMO_HOSTNAME_SCHEMAS.has(schema.name))].map((schema) => schema.text);
+  for (const text of [...released, ...ops.filter((op) => op.m6 || sharesM6Hostname(op)).map((op) => op.text)]) rest = rest.split(text).join("");
   const elsewhere = (name) => new RegExp(`\\b${name}\\b`).test(rest);
   const keys = new Set(ours.map((schema) => snake(schema.name)));
   for (const schema of ours) for (const property of schema.properties) if (!elsewhere(property)) keys.add(property);

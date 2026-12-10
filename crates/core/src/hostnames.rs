@@ -1032,26 +1032,33 @@ pub fn free<'a>(record: &HostnameRecord<'a>, now: i64) -> HostnameRecord<'a> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Roles: production or preview (M8 step 4)
+// Roles: production, preview (M8 step 4) or the room's Demo (issue 979, slice G6)
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// What a room's custom hostname maps to (M8; the preview plan's section 7, ADR 0010's revision on previews, item 8):
-/// the room's production app or its preview. The claim itself, in the hostname's own object, holds no role: one name
-/// is one claim for one room's request whatever it maps to (decision 201), so a name can never be split between roles
-/// or rooms. Only the room records the role, beside its request (Workspace step 63).
+/// the room's production app, its preview, or, since slice G6 of issue 979 (DESIGN-DEMO.md section 6, "Custom host"),
+/// its Demo's main host. The claim itself, in the hostname's own object, holds no role: one name is one claim for one
+/// room's request whatever it maps to (decision 201), so a name can never be split between roles or rooms, and a Demo's
+/// name can never also be an app's. Only the room records the role, beside its request (Workspace step 63).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostnameRole {
     Production,
     Preview,
+    Demo,
 }
 
 impl HostnameRole {
-    pub const ALL: [HostnameRole; 2] = [HostnameRole::Production, HostnameRole::Preview];
+    pub const ALL: [HostnameRole; 3] = [
+        HostnameRole::Production,
+        HostnameRole::Preview,
+        HostnameRole::Demo,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             HostnameRole::Production => "production",
             HostnameRole::Preview => "preview",
+            HostnameRole::Demo => "demo",
         }
     }
 
@@ -1089,8 +1096,8 @@ pub struct RoomHostname<'a> {
 pub enum RoleRefusal {
     /// `preview_none`: a preview hostname asked for before the room has a preview (the plan's section 7).
     PreviewNone,
-    /// `hostname_unavailable`: the room already holds or asks for this name in the other role. One name, one claim,
-    /// whatever its role (the plan's section 7, "Conflicts").
+    /// `hostname_unavailable`: the room already holds or asks for this name in another role. One name, one claim,
+    /// whatever its role (the plan's section 7, "Conflicts"; DESIGN-DEMO.md section 6).
     Unavailable,
     /// `hostname_limit`: the room already has its one custom hostname of this role.
     RoomLimit,
@@ -1108,10 +1115,11 @@ impl RoleRefusal {
 }
 
 /// Whether the room may ask for `hostname`, already normalized, in `role`, given its own live requests (`held`) and
-/// whether it has a preview slot. In this order: a preview hostname needs a preview; a name the room holds in the other
-/// role is refused, so one room never maps one name to both its production app and its preview; then one of each
-/// role. Another room's claim on the name is the hostname object's to refuse ([`decide_claim`]), unchanged: it holds
-/// no role, so a name held anywhere for one role is held for both.
+/// whether it has a preview slot. In this order: a preview hostname needs a preview; a name the room holds in another
+/// role is refused, so one room never maps one name to two of its production app, its preview and its Demo; then one of
+/// each role. A Demo hostname needs nothing more here: it serves the Demo's current revision once there is one, and
+/// nothing before (slice G6). Another room's claim on the name is the hostname object's to refuse ([`decide_claim`]),
+/// unchanged: it holds no role, so a name held anywhere for one role is held for every role.
 pub fn role_request_allowed(
     held: &[RoomHostname],
     role: HostnameRole,

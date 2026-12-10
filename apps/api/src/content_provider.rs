@@ -571,6 +571,54 @@ impl Provider {
         }
     }
 
+    /// **Writes a custom Demo hostname's serve entry** (issue 979, slice G6), exactly `value`, which must be a custom Demo
+    /// entry for exactly this host (`podster_core::demo::demo_custom_entry_script`) whose script is under the Demo's main
+    /// `label`. The host is off the content domain, so no default host's entry is ever written here. Only the Demo
+    /// provider writes one. `true` only when the provider said it was written.
+    pub(crate) async fn write_demo_custom_entry(
+        &self,
+        host: &str,
+        value: &str,
+        label: &str,
+    ) -> bool {
+        if self.scripts != ScriptRule::Demo || self.on_content_domain(host) {
+            return false;
+        }
+        let own = podster_core::demo::demo_custom_entry_script(host, value)
+            .and_then(|entry| podster_core::demo::demo_script_owner(entry.script))
+            .is_some_and(|(owner, _)| owner == label);
+        let Some(url) = self.entry_url(host).filter(|_| own) else {
+            return false;
+        };
+        call(
+            Method::Put,
+            url,
+            &self.routing_token,
+            Some(value.to_owned()),
+        )
+        .await
+        .is_some_and(|answer| answer.status == 200 && answer.json()["success"] == true)
+    }
+
+    /// Deletes a custom Demo hostname's serve entry (slice G6), **only while it holds a custom Demo entry for exactly this
+    /// host**: `true` once none is there, read as absent, or holding something else, which is left alone. Only the Demo
+    /// provider deletes one, and never on the content domain. `false` when that can't be told, or the delete wasn't taken.
+    pub(crate) async fn delete_demo_custom_entry(&self, host: &str) -> bool {
+        if self.scripts != ScriptRule::Demo || self.on_content_domain(host) {
+            return false;
+        }
+        match self.read_raw_entry(host).await {
+            Raw::Absent | Raw::NotText => true,
+            Raw::Value(value)
+                if podster_core::demo::demo_custom_entry_script(host, &value).is_none() =>
+            {
+                true
+            }
+            Raw::Value(_) => self.delete_entry(host).await,
+            Raw::Unknown => false,
+        }
+    }
+
     /// **The preview provider** (M8 step 6; the preview plan's 3.1, "Namespace"): production's provider in every way
     /// but its dispatch namespace, which is the preview namespace named by [`PREVIEW_NAMESPACE`]. So a preview's script
     /// is uploaded, read, listed and deleted only there, and never in production's namespace. The tokens are shared,

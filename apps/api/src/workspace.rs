@@ -85,6 +85,7 @@ mod custom_marker;
 mod cycles;
 mod decisions;
 mod deliverables;
+mod demo_hostname;
 mod demo_job;
 mod design;
 mod downloads;
@@ -5562,6 +5563,8 @@ impl Workspace {
                 | ["demo", "revisions"]
                 | ["demo", "revisions", _, "current" | "retire"]
                 | ["demo", "grants", _]
+                | ["demo-hostname"]
+                | ["demo-hostname", "check"]
                 | ["tasks", _, "design-refs"]
         ) && crate::design_demos::switched_on(&self.env).await;
         // The `deploy` action of the grant route (M6 step 6) is there only while release is switched on, as every M6
@@ -5829,6 +5832,13 @@ impl Workspace {
                     &sql,
                     &who,
                     &url,
+                    crate::content_provider::content_domain(&self.env).as_deref(),
+                ),
+                // The custom Demo hostname (issue 979, slice G6): the owner's alone, as a person.
+                ["demo-hostname"] if design_route_on => hostname::read_demo(
+                    &sql,
+                    &who,
+                    now_ms(),
                     crate::content_provider::content_domain(&self.env).as_deref(),
                 ),
                 // The room's preview (M8 step 6): whoever may view it, then whether previews are on, after who.
@@ -7412,6 +7422,103 @@ impl Workspace {
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
                         design::handle_grant(sql, &who.caller, &principal, give, holds, now)
+                    },
+                )
+            }
+            // The custom Demo hostname (issue 979, slice G6), while `DESIGN_DEMOS` is on: the room's owner alone, as a person.
+            // Who first, by the room's rows, then the name, then the caller's own record and the hostname's object; the
+            // transaction decides again, Design's switch and an operator's hold after who, and a stored answer goes only
+            // to someone who may still ask. Ship and release are never read.
+            (Method::Put, ["demo-hostname"]) if design_route_on => {
+                design::may_set_hostname(&who)?;
+                let asked = hostname::asked(&body)?;
+                let reads = Rc::new(
+                    self.hostname_request_reads(&identity.id, &asked, HostnameRole::Demo)
+                        .await?,
+                );
+                let again = reads.clone();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql: &SqlStorage, who: &Participant| {
+                        hostname::request_standing(sql, who, &again)
+                    },
+                    move |sql, who, now| hostname::handle_request(sql, who, &body, &reads, now),
+                )
+            }
+            (Method::Post, ["demo-hostname", "check"]) if design_route_on => {
+                design::may_set_hostname(&who)?;
+                let reads = Rc::new(self.config_reads(&identity.id, false).await?);
+                let again = reads.clone();
+                let caller_id = identity.id.clone();
+                let domain = crate::content_provider::content_domain(&self.env);
+                let go = Rc::new(RefCell::new(None));
+                let slot = go.clone();
+                let answer = self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql: &SqlStorage, who: &Participant| {
+                        let holds = release_config::caller_holds(sql, &again, &caller_id)?;
+                        design::hostname_standing(
+                            sql,
+                            who,
+                            holds,
+                            podster_policy::release::HostnameChange::Check,
+                        )
+                    },
+                    move |sql, who, now| {
+                        let standing = hostname::Standing::Demo(reads);
+                        hostname::handle_check(sql, who, &standing, domain.as_deref(), now, &slot)
+                    },
+                )?;
+                let Some(id) = go.borrow_mut().take() else {
+                    return Ok(answer);
+                };
+                if let Err(error) = self.hostname_check_now(&id).await {
+                    console_error!("hostname check failed: {:?}", error.code());
+                }
+                hostname::after_check(
+                    &sql,
+                    HostnameRole::Demo,
+                    now_ms(),
+                    crate::content_provider::content_domain(&self.env).as_deref(),
+                )
+            }
+            // Removing it only takes down: the owner, whose place still holds, and no switch or hold refuses it.
+            (Method::Delete, ["demo-hostname"]) if design_route_on => {
+                design::may_set_hostname(&who)?;
+                let reads = self.config_reads(&identity.id, false).await?;
+                let caller_id = identity.id.clone();
+                let domain = crate::content_provider::content_domain(&self.env);
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| design::may_set_hostname(who),
+                    move |sql, who, now| {
+                        let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
+                        design::hostname_standing(
+                            sql,
+                            who,
+                            holds,
+                            podster_policy::release::HostnameChange::Remove,
+                        )?;
+                        hostname::handle_remove(
+                            sql,
+                            who,
+                            None,
+                            HostnameRole::Demo,
+                            domain.as_deref(),
+                            now,
+                        )
                     },
                 )
             }

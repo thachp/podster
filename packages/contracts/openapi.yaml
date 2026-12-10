@@ -3635,12 +3635,20 @@ components:
         expected_version: { type: integer, minimum: 0 }
     AppServices:
       type: object
-      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. **An agent's read** (`list_app_services`, slice 4; the architect's ruling on PR 1018, the design's section 3 matrix) has no `deletions`, and each service only its `binding`, `kind`, `state`, `preview` and `production`: never a service's ID, who added it, or a time. People get the whole set, and every command answers it whole."
+      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. **An agent's read** (`list_app_services`, slice 4; the architect's ruling on PR 1018, the design's section 3 matrix) has no `deletions` and no `store`, and each service only its `binding`, `kind`, `state`, `preview` and `production`: never a service's ID, who added it, or a time. People get the whole set, and every command answers it whole."
       additionalProperties: false
       required: [version, services, limits]
       properties:
         version: { type: integer, minimum: 0 }
         services: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/AppService" } }
+        store:
+          type: object
+          description: "People only, never in an agent's read (issue 892; PR 1088's demo): the app's own `STORE`, which decision 279 counts as one of its databases and holds to the same cap, by the current production label's store and the current preview slot's. Each is its size as D1's own metadata last said it, read hourly as a service database's is, never by a query, or `null` for no label, no store made, a store owed its deletion, or one not read yet. Never the store's name or ID. `full` at `limits.database_bytes`, when the content Worker refuses that label's writes, `507 app_storage_full`."
+          additionalProperties: false
+          required: [production, preview]
+          properties:
+            production: { $ref: "#/components/schemas/AppServiceStorage" }
+            preview: { $ref: "#/components/schemas/AppServiceStorage" }
         deletions: { type: array, items: { $ref: "#/components/schemas/AppServiceDeletion" }, description: "Slice 3: each database owed a deletion, by its service's ID and environment, and where it stands. Never a database's name or ID." }
         limits:
           type: object
@@ -3650,7 +3658,7 @@ components:
             databases_per_app: { type: integer, description: "The most databases an app may have, its `STORE` included: 3." }
             store_counted: { type: boolean, description: "Always true: the app's `STORE` counts toward `databases_per_app`." }
             changes_per_day: { type: integer, description: "The most changes a room may make in a rolling day: 20." }
-            database_bytes: { type: integer, description: "The storage cap of each service database, 500 MB (500,000,000 bytes; decision 279, question 2). At it, writes are refused and reads go on." }
+            database_bytes: { type: integer, description: "The storage cap of each service database and of `STORE`, 500 MB (500,000,000 bytes; decision 279, question 2). At it, writes are refused and reads go on." }
     AppService:
       type: object
       description: "One managed service. Never a database's name or ID. `id`, `added_by`, `added_at` and `updated_at` are given to people only, never in an agent's read."
@@ -3674,15 +3682,16 @@ components:
       properties:
         state: { type: string, enum: [none, creating, made, failed] }
         failure: { type: [string, "null"], enum: [service_quota_exceeded, service_create_failed, null], description: "`service_quota_exceeded`: the deployment's ledger refused it, at its 200 databases or the owner's spend ceiling, and nothing was sent. `service_create_failed`: Cloudflare said it made nothing." }
-        storage:
-          type: [object, "null"]
-          description: "People only, never in an agent's read (issue 892's storage cap; the architect's ruling 88): the database's size as D1's own metadata last said it (`file_size`), read hourly by the room with Podster's D1 credential, never by a query; `null` until a read answered. `full` once it is at `limits.database_bytes` (the label's `STORE` is held to the same cap): the content Worker then refuses the app's writes on every host of that environment's label, `507 app_storage_full`, and its reads go on; nothing is deleted."
-          additionalProperties: false
-          required: [bytes, read_at, full]
-          properties:
-            bytes: { type: integer, minimum: 0 }
-            read_at: { type: integer }
-            full: { type: boolean }
+        storage: { $ref: "#/components/schemas/AppServiceStorage" }
+    AppServiceStorage:
+      type: [object, "null"]
+      description: "People only, never in an agent's read (issue 892's storage cap; the architect's ruling 88): the database's size as D1's own metadata last said it (`file_size`), read hourly by the room with Podster's D1 credential, never by a query; `null` until a read answered. `full` once it is at `limits.database_bytes` (the label's `STORE` is held to the same cap): the content Worker then refuses the app's writes on every host of that environment's label, `507 app_storage_full`, and its reads go on; nothing is deleted."
+      additionalProperties: false
+      required: [bytes, read_at, full]
+      properties:
+        bytes: { type: integer, minimum: 0 }
+        read_at: { type: integer }
+        full: { type: boolean }
     AddAppService:
       type: object
       additionalProperties: false
@@ -3703,7 +3712,7 @@ components:
         cause: { type: string, enum: [owner_deleted, operator_takedown, label_retired, room_deleted] }
         owed_at: { type: integer }
         deleted_at: { type: [integer, "null"] }
-        notice: { type: [string, "null"], description: "The owner's words of 2026-11-17 for deleted app data, exactly, once nothing can reach the database (D1 said it gone, or nothing the room serves or keeps is bound to it): Your app’s data is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good. Spike S (PR 1065, 2026-12-07) re-read D1's undelete window as 7 days. Those words only while the deletion can run on this deployment (Podster's D1 credential configured); otherwise: Your app’s data is owed its deletion, and nothing new can read it. Podster deletes it once managed services are available here; until then it is kept. `null` while anything may still reach it." }
+        notice: { type: [string, "null"], description: "The owner's words of 2026-11-17 for deleted app data, exactly, once nothing can reach the database (D1 said it gone, or nothing the room serves or keeps is bound to it): Your app’s data is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good. Spike S (PR 1065, 2026-12-07) re-read D1's undelete window as 7 days. Those words only while the deletion can run on this deployment (Podster's D1 credential configured); otherwise: Your app’s data is owed its deletion, and no new release can read it. Podster deletes it once managed services are available here; until then it is kept. `null` while anything may still reach it." }
     DeleteAppService:
       type: object
       additionalProperties: false

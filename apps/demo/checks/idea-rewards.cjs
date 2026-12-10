@@ -99,7 +99,14 @@ module.exports = ({ src: page0, section }) => {
   input('irw-raise', '5'); click({ act: 'idea-accept' }); eq('added', v.st, 'accepted'); eq('added amount', S.irw.rw[v.key].final, 500); eq('added round', S.irw.rw[v.key].round, S.irw.round.id);
   // Marco is payout-ready: the transfer fails, then an operator tries it again, once.
   page('elena'); c = go('idea-rewards'); click({ act: 'irw-fail', k: v.key }); eq('transfer failed', S.irw.rw[v.key].st, 'transfer_failed'); want('failed row', go('idea-rewards'), 'Transfer failed', 'never sent twice');
+  // Ruling 92: Ana, a Coordinator who isn't the sender, sees only Pending, never the failure or payee readiness; Marco sees it all.
+  const neutral = (what) => { page('ana'); click({ act: 'idea-open', k: v.key }); const h = sheet(); want(what, h, 'Pending', 'Promised to Marco'); none(what, h, 'Transfer failed', 'refused', 'Waiting for payouts', 'set up payouts', '60 days', 'With Podster', 'data-act="irw-ready"', 'Transferred'); };
+  neutral('coordinator, transfer failed');
+  page('marco'); click({ act: 'idea-open', k: v.key }); want('sender, transfer failed', sheet(), 'Transfer failed');
+  S.irw.rw[v.key].st = 'awaiting_payee'; neutral('coordinator, awaiting payee'); S.irw.rw[v.key].st = 'needs_review'; neutral('coordinator, needs review'); S.irw.rw[v.key].st = 'transfer_failed';
+  page('elena'); go('idea-rewards');
   click({ act: 'irw-ops', k: v.key }); eq('retried', S.irw.rw[v.key].st, 'transferred');
+  page('ana'); click({ act: 'idea-open', k: v.key }); want('coordinator, transferred', sheet(), 'Transferred', 'from the round\'s payment'); none('coordinator, transferred', sheet(), 'Pending', 'bank');
   let z; [f, z] = send('ana', 'Sort by pickup time'); eq('one fits', S.irw.shown[z.key].amt, 2000);
   page('ana'); click({ act: 'idea-new' }); want('paused form', form(), 'Rewards are paused'); click({ act: 'close' });
   let u; [f, u] = send('ana', 'Bigger buttons'); eq('paused: no reward', S.irw.shown[u.key], undefined); eq('never overspent', sums().available >= 0, true);

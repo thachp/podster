@@ -409,7 +409,7 @@ describe("taking a custom Demo hostname down (slice G6)", () => {
   }
 });
 
-describe("the room step for the Demo role (step 118)", () => {
+describe("the room step for the Demo role (step 119)", () => {
   it("admits demo in both role checks and keeps every request and role as it was", async () => {
     const r = await switchedOn(() => room());
     const step = roomStep("demo_hostname");

@@ -737,7 +737,7 @@ pub(super) fn handle_request(
         ],
     )?;
     // The role's record (step 63), which step 67's `role` is filled from on every rerun: a row for a preview or a Demo
-    // request (step 118 admits `demo`), none for production's.
+    // request (step 119 admits `demo`), none for production's.
     if role != HostnameRole::Production {
         exec(
             sql,

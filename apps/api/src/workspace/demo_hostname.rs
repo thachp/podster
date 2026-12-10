@@ -2,7 +2,7 @@
 //! host"). The request, its proof, the claim, Cloudflare's custom hostname and the long end are the claim machinery's own,
 //! with the role `demo` (`hostname`, `custom_hostname`); this is only what serves on the name once routing opens it.
 //!
-//! - **One row a name** in `demo_custom_host` (step 118): routing opens it once the room's claim is committed, Cloudflare
+//! - **One row a name** in `demo_custom_host` (step 119): routing opens it once the room's claim is committed, Cloudflare
 //!   reads it `active` and the hostname's object holds this request's claim, live (`custom_hostname::route_demo`), and
 //!   closes it as soon as any of that is read and fails, the claim ends, or the Demo is taken down.
 //! - **What it serves is the main Demo host's,** worked out from the room's own rows each pass

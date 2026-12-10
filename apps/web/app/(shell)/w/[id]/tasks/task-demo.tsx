@@ -195,7 +195,8 @@ export function TaskDemoSection({ api, me, demoRead, onPublished }: { api: Sheet
 
 /**
  * Any task's Design reference (section 7): up to five approved revisions. Whoever may edit the task links and unlinks them,
- * sending the task's version, which doesn't change. Linking needs Design on; unlinking doesn't. Shown while Design is on, or
+ * sending the task's version, which a change raises. Linking needs Design on; unlinking doesn't. References the viewer
+ * can't see aren't listed, and the server keeps them. Shown while Design is on, or
  * while the task has references. A host shows only where the Demo read gave this viewer one.
  */
 export function TaskDesignRefs({ api, refs, demoRead, mayEdit }: { api: SheetApi<LoadedTask>; refs: DesignRef[]; demoRead: DemoRead; mayEdit: boolean }) {

@@ -96,7 +96,7 @@ served or approved ──retire──▶ retired           (owner, admins; draft
 
 ## 7. Engineers referencing an approved design
 
-- **Architect:** whoever may edit a task (`update_task`'s who) may link up to 5 **approved** revisions of the room's Demo to it as its design reference. Linking doesn't change the task's version or return it to `offered`, since it's not instructions or criteria.
+- **Architect:** whoever may edit a task (`update_task`'s who) may link up to 5 **approved** revisions of the room's Demo to it as its design reference. Linking doesn't return it to `offered`, since it's not instructions or criteria. A change raises the task's version, so two editors saving at once can't overwrite each other, and a save replaces only the references the editor can see: others are kept. Taking references away, or saving them unchanged, is an unlink, allowed while Design is off (review of PR 1094).
 - The task read names each reference as the revision ID, commit, build ID and the path `mockup/`. **A host is shown only to a person who may view the Demo, or to anyone when the Demo is public.** An agent engineer reads the design's source from the repository at that commit, with the task's existing repository access (or a plain read, where the repository is public, as managed repositories are under [decision 181](PRODUCT.md#decisions-needed)'s working assumption). This is the same line as previews: agents get no ticket.
 - A later approved revision doesn't move a reference. A retired revision can't be referenced.
 

@@ -313,7 +313,12 @@ pub(super) fn read(
     // Who made the Demo public and when (follow-up of PR 1090's review), to people only, and only while it is public: the
     // config's `set_by` is the last access change's, so it names who set it public.
     let person = caller.kind == PrincipalKind::Person;
-    let (access_set_by, access_set_at) = match (config.public, person, &config.set_by) {
+    // Only the room's own people (owner, admins, members), never a guest, a public-claim participant or an agent (PR 1094's
+    // review).
+    let insider = person
+        && matches!(caller.role, Role::Owner | Role::Admin | Role::Member)
+        && !standing.through_public_claim;
+    let (access_set_by, access_set_at) = match (config.public, insider, &config.set_by) {
         (true, true, Some(by)) => (json!(by), json!(config.set_at)),
         _ => (Value::Null, Value::Null),
     };
@@ -526,11 +531,14 @@ pub(super) fn handle_grant(
     Ok(json!({ "principal_id": principal, "granted": give }))
 }
 
-/// `PUT tasks/{t}/design-refs` (decision 10): the whole list of approved revisions a task names, at most 5, with the task's
-/// `version`. Whoever may edit the task (`TaskAction::Update`). It changes neither the task's version nor its status.
-/// Linking needs Design on (`design_off`); an empty list unlinks and doesn't. A revision that isn't approved is
-/// `invalid_argument`; one the room doesn't have `demo_not_found`. Records [`TASK_DESIGN_REFS_CHANGED`], IDs only, told to
-/// the owner and human admins but whoever linked.
+/// `PUT tasks/{t}/design-refs` (decision 10): the whole list of approved revisions a task names that the caller can see,
+/// at most 5 in all, with the task's `version`. Whoever may edit the task (`TaskAction::Update`). It never changes the
+/// task's status; a change raises its version, so two editors saving at once can't overwrite each other
+/// (`version_conflict` for the second; PR 1094's review). **Stored references the caller can't see are kept:** only the
+/// visible ones are replaced. Linking needs Design on (`design_off`); a list that only takes away from the visible ones is
+/// an unlink and doesn't (section 7, ruling 87). A revision that isn't approved is `invalid_argument`; one the room doesn't
+/// have `demo_not_found`. Records [`TASK_DESIGN_REFS_CHANGED`], IDs only, told to the owner and human admins but whoever
+/// linked.
 pub(super) fn handle_refs(
     sql: &SqlStorage,
     caller: &Caller,
@@ -553,9 +561,36 @@ pub(super) fn handle_refs(
         .iter()
         .map(|id| id.as_str().ok_or_else(ApiError::invalid_argument))
         .collect::<R<Vec<&str>>>()?;
+    // What the task names now, split by whether the caller can see the revision's source task. Those it can't are never
+    // shown to it, so a save keeps them as they are and replaces only the visible ones.
+    let mut visible = Vec::new();
+    let mut hidden = Vec::new();
+    for row in rows(
+        sql,
+        "SELECT d.revision_id, r.task_id FROM task_design_ref d JOIN demo_revision r ON r.id = d.revision_id
+          WHERE d.task_id = ? ORDER BY d.revision_id",
+        vec![task_id.into()],
+    )? {
+        let Some(id) = text(&row["revision_id"]) else {
+            continue;
+        };
+        let seen = match text(&row["task_id"]) {
+            Some(source) => {
+                matches!(store::load_task(sql, &source)?, Some(source) if can_see_task(caller, &source))
+            }
+            None => true,
+        };
+        if seen {
+            visible.push(id);
+        } else {
+            hidden.push(id);
+        }
+    }
+    // Taking away only, or saving what's there, is an unlink: a takedown, allowed while Design is off.
+    let unlink = ids.iter().all(|id| visible.iter().any(|seen| seen == id));
     check_write(
         state(sql)?,
-        if ids.is_empty() {
+        if unlink {
             DemoWrite::UnlinkReference
         } else {
             DemoWrite::LinkReference
@@ -603,40 +638,52 @@ pub(super) fn handle_refs(
         DemoError::NotFound => ApiError::api(404, "demo_not_found"),
         _ => ApiError::invalid_argument(),
     })?;
-    let before: Vec<String> = rows(
-        sql,
-        "SELECT revision_id FROM task_design_ref WHERE task_id = ? ORDER BY revision_id",
-        vec![task_id.into()],
-    )?
-    .iter()
-    .filter_map(|row| text(&row["revision_id"]))
-    .collect();
+    // The hidden ones count toward the task's 5 too.
+    if hidden.len() + ids.len() > podster_core::demo::MAX_DESIGN_REFS {
+        return Err(ApiError::invalid_argument());
+    }
     let mut after: Vec<String> = ids.iter().map(|id| (*id).to_string()).collect();
     after.sort();
-    if before != after {
+    let mut next = task.version as i64;
+    if visible != after {
+        for id in &visible {
+            if !after.contains(id) {
+                exec(
+                    sql,
+                    "DELETE FROM task_design_ref WHERE task_id = ? AND revision_id = ?",
+                    vec![task_id.into(), id.as_str().into()],
+                )?;
+            }
+        }
+        for id in &ids {
+            if !visible.iter().any(|seen| seen == id) {
+                exec(
+                    sql,
+                    "INSERT INTO task_design_ref (task_id, revision_id, linked_by, linked_at) VALUES (?, ?, ?, ?)",
+                    vec![task_id.into(), (*id).into(), caller.id.as_str().into(), now.into()],
+                )?;
+            }
+        }
+        next += 1;
         exec(
             sql,
-            "DELETE FROM task_design_ref WHERE task_id = ?",
-            vec![task_id.into()],
+            "UPDATE task SET version = ?, updated_at = ? WHERE id = ?",
+            vec![next.into(), now.into(), task_id.into()],
         )?;
-        for id in &ids {
-            exec(
-                sql,
-                "INSERT INTO task_design_ref (task_id, revision_id, linked_by, linked_at) VALUES (?, ?, ?, ?)",
-                vec![task_id.into(), (*id).into(), caller.id.as_str().into(), now.into()],
-            )?;
-        }
         record_event(
             sql,
             TASK_DESIGN_REFS_CHANGED,
             &caller.id,
             Some(task_id),
-            &Transition::NONE,
+            &Transition {
+                task_version: Some(next as u64),
+                ..Transition::NONE
+            },
             managers(sql, &caller.id)?,
             now,
         )?;
     }
-    Ok(json!({ "task_id": task_id, "revision_ids": ids }))
+    Ok(json!({ "task_id": task_id, "revision_ids": ids, "version": next }))
 }
 
 /// Who may manage the Demo (access, grants), by the room's rows alone, before the caller's own record is read and again in

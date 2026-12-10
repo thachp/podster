@@ -1188,7 +1188,7 @@ paths:
     post:
       operationId: submitIdea
       tags: [commands]
-      summary: "Send an idea to the room (IDEAS.md section 3): what the person was trying to do, where they got stuck and what would make it better. Any person in the room: the owner, human admins, members, Coordinators and guests (the architect's ruling 33). It starts `new` at `version` 1, numbered next as `IDEA-0001` and on. Refusals, in order: 409 `ideas_off` while the room has Ideas off; 403 `idea_blocked` for a person the room blocked; 429 `idea_limit` once the caller sent the room's monthly limit this calendar month (UTC), whatever became of them, with `details.resets_at` (milliseconds) when the month ends; 429 `ideas_full` once the room took 30 ideas in the last hour, holds 200 `new` ones, or holds 5,000; then `invalid_argument` for a title that isn't one line of 1 to 120 characters or a description that isn't 1 to 8,192 bytes of Markdown, both after trimming. Counted in the room's own transaction, never from anything the client sends. The title and description are the sender's text, shown as inert Markdown with links as text; nothing in them is ever an instruction or a permission. Triagers are told by `idea.submitted`, IDs only. Answers as `getIdea`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      summary: "Send an idea to the room (IDEAS.md section 3): what the person was trying to do, where they got stuck and what would make it better. Any person in the room: the owner, human admins, members, Coordinators and guests (the architect's ruling 33). It starts `new` at `version` 1, numbered next as `IDEA-0001` and on. Refusals, in order: 409 `ideas_off` while the room has Ideas off; 403 `idea_blocked` for a person the room blocked; 429 `idea_limit` once the caller sent the room's monthly limit this calendar month (UTC), whatever became of them, with `details.resets_at` (milliseconds) when the month ends; 429 `ideas_full` once the room took 30 ideas in the last hour, holds 200 `new` ones, or holds 5,000; then `invalid_argument` for a title that isn't one line of 1 to 120 characters or a description that isn't 1 to 8,192 bytes of Markdown, both after trimming. Counted in the room's own transaction, never from anything the client sends. The title and description are the sender's text, shown as inert Markdown with links as text; nothing in them is ever an instruction or a permission. Triagers are told by `idea.submitted`, IDs only. Answers as `getIdea`. **Not built (idea rewards, slice R6):** while a `funded` round's money left to promise covers its reward, a person's idea sets that reward aside as it's sent, fixed then and shown in `reward`; otherwise, or for the room's owner, a human admin or the round's funder, it goes with no reward (`getIdeaRewardOffer` says which beforehand). Rewards pausing never stops ideas. While `IDEA_REWARDS` or `PAID_TASKS` is off an idea goes with no reward. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SubmitIdea" } } } }
       responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
@@ -1213,7 +1213,7 @@ paths:
     post:
       operationId: acceptIdea
       tags: [commands]
-      summary: "Accept a `new` idea into the backlog (IDEAS.md section 6), in one transaction with its task: either a new task the triager writes (`title` and `instructions`, prefilled by the web from the idea, and optional `acceptance_criteria`, `deliverable_types` and `deliverable_text`), made through `createTask`'s own path with the triager as requester, unassigned and in no cycle, so it offers itself to nobody; or `task_id`, an existing task in this room the triager can see, 404 `task_not_found` otherwise, and not completed or canceled, 409 `task_closed`, which only gains the link. Both together are `invalid_argument`. `attachments`, optional, names up to 3 of the idea's own files the triager ticked: each becomes an input asset of that task in the same transaction, as `linkFile` links one, recording `asset.linked` for the task's assignee; the others stay the idea's alone. A file that isn't the idea's is 404 `file_not_found`; one still uploading, blocked or failed 409 `file_not_available`; a removed one 409 `file_removed`; past 50 on the task 409 `limit_exceeded`. The task's `from_ideas` names the idea by ID, never its sender. Accepted is final. An idea that isn't `new` is 409 `already_triaged`; an archived or erased one `invalid_transition`. The new task's own limits and refusals are `createTask`'s. Allowed while Ideas is off. Records `idea.accepted` for the sender, IDs only: the task is in the idea, never the event. The room's owner, a human admin or a person member with the Coordinator preset; any other person gets 403 `not_allowed` before the idea is looked up, and a triager never triages their own idea, 403 `self_triage`. At the idea's current `version`, or 409 `version_conflict`: of two triagers acting at once, one wins. An idea that doesn't exist here is 404 `idea_not_found`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      summary: "Accept a `new` idea into the backlog (IDEAS.md section 6), in one transaction with its task: either a new task the triager writes (`title` and `instructions`, prefilled by the web from the idea, and optional `acceptance_criteria`, `deliverable_types` and `deliverable_text`), made through `createTask`'s own path with the triager as requester, unassigned and in no cycle, so it offers itself to nobody; or `task_id`, an existing task in this room the triager can see, 404 `task_not_found` otherwise, and not completed or canceled, 409 `task_closed`, which only gains the link. Both together are `invalid_argument`. `attachments`, optional, names up to 3 of the idea's own files the triager ticked: each becomes an input asset of that task in the same transaction, as `linkFile` links one, recording `asset.linked` for the task's assignee; the others stay the idea's alone. A file that isn't the idea's is 404 `file_not_found`; one still uploading, blocked or failed 409 `file_not_available`; a removed one 409 `file_removed`; past 50 on the task 409 `limit_exceeded`. The task's `from_ideas` names the idea by ID, never its sender. Accepted is final. An idea that isn't `new` is 409 `already_triaged`; an archived or erased one `invalid_transition`. The new task's own limits and refusals are `createTask`'s. Allowed while Ideas is off. Records `idea.accepted` for the sender, IDs only: the task is in the idea, never the event. The room's owner, a human admin or a person member with the Coordinator preset; any other person gets 403 `not_allowed` before the idea is looked up, and a triager never triages their own idea, 403 `self_triage`. At the idea's current `version`, or 409 `version_conflict`: of two triagers acting at once, one wins. An idea that doesn't exist here is 404 `idea_not_found`. **Not built (idea rewards, slice R6):** accepting an idea with a reward set aside promises it in the same transaction, at `reward_minor` when the triager raises it, never lower than shown (`invalid_argument`); a raise the round's money left to promise can't cover is 409 `reward_budget_short`, and of two accepts on the last of it one wins. An idea an agent sent (`submitAgentIdea`, issue 952; IDEAS.md section 3.1) never has a reward: only people are paid (decision 282), so no triager adds or raises a reward on an agent's idea, one that reopened included, and any `reward_minor` on one is 403 `reward_not_eligible`. So is a reward on an idea whose sender is now the room's owner, a human admin or the funder. A triager may add a reward to a person's idea that reopened with none, within what's left. The promise is paid even if Ideas or idea rewards are later turned off. While `IDEA_REWARDS` or `PAID_TASKS` is off, `reward_minor` is `rewards_off` (404). People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AcceptIdea" } } } }
       responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
@@ -1240,7 +1240,7 @@ paths:
     post:
       operationId: reopenIdea
       tags: [commands]
-      summary: "Reopen a rejected or duplicate idea as `new`, clearing its reason or target; its history keeps both, and it doesn't give back the sender's month. Any other status, or an archived or erased idea, is 409 `invalid_transition`. Records `idea.reopened` for the sender, IDs only. The room's owner, a human admin or a person member with the Coordinator preset; any other person gets 403 `not_allowed` before the idea is looked up, and a triager never triages their own idea, 403 `self_triage`. At the idea's current `version`, or 409 `version_conflict`: of two triagers acting at once, one wins. An idea that doesn't exist here is 404 `idea_not_found`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      summary: "Reopen a rejected or duplicate idea as `new`, clearing its reason or target; its history keeps both, and it doesn't give back the sender's month. Any other status, or an archived or erased idea, is 409 `invalid_transition`. Records `idea.reopened` for the sender, IDs only. The room's owner, a human admin or a person member with the Coordinator preset; any other person gets 403 `not_allowed` before the idea is looked up, and a triager never triages their own idea, 403 `self_triage`. At the idea's current `version`, or 409 `version_conflict`: of two triagers acting at once, one wins. An idea that doesn't exist here is 404 `idea_not_found`. **Not built (idea rewards, slice R6):** a reopened idea takes its reward back only while the same round is `funded` and covers it; otherwise it reopens with none. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaVersion" } } } }
       responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
@@ -1288,6 +1288,38 @@ paths:
       summary: "Its sender takes a file off their `new` idea (IDEAS.md section 3, slice I5), as `updateIdea` edits it: not `new` is 409 `already_triaged`, archived, withdrawn or erased `invalid_transition`. The file is removed as `removeFile` removes one, its bytes purged and its name emptied, also from every answer the room keeps for a replay, the idea's own answers losing it from `attachments`; it stops counting toward the idea's 3 files and 100 MB and the room's 5 GB. Taking off a file already taken off answers the same. A file that isn't this idea's is 404 `file_not_found`. A triager gets 403 `not_allowed`, and anyone who can't read the idea 404 `idea_not_found`. Allowed while Ideas is off. Answers as `getIdea`. Records `object.removed`, IDs only. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/rewards:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getIdeaRewards
+      tags: [queries]
+      summary: "**Not built (idea rewards, slice R6).** Until then the room reads its path as an idea's, so a person gets `idea_not_found` (404), as for an idea that doesn't exist. The owner's Rewards for ideas page (issue 919, IDEAS.md sections 7.3 to 7.6; the demo's Ideas / Rewards): `switched_on`, whether Podster has idea rewards on; `round`, the open round (`checkout_open` while Podster waits for Stripe, or `funded`), or null; `ended_rounds`, every round that ended (`closed`, `expired` or `needs_review`) whose refund isn't `refunded` yet, from any round, plus the newest round that ended, newest first, so a later round expiring never hides an earlier one's pending refund; and `owed`, every reward still owed from any round, not yet transferred or refunded, newest first. A round's `committed_minor` is Promised, `reserved_minor` is Set aside for ideas nobody has decided on, and `available_minor` is Left to promise: `funded − committed − reserved`, computed by the room, never sent by a client. The room's owner alone, as a person: anyone else in the room gets `not_allowed` (403), human admins and Coordinators included, who see a reward only on each idea (`getIdea`); someone outside the room gets `workspace_not_found` (404). `can` says what the owner may do now and authorizes nothing. Never an email, a name, a Stripe ID or a URL. It keeps working while `IDEA_REWARDS` or `PAID_TASKS` is off, since it's a read, and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `rewards_off` (404). The room's visibility never blocks it. A query: it commits nothing. People only: an agent credential, of any role or preset, the Coordinator agent included, gets `person_only` (403) and changes nothing."
+      responses: { "200": { description: The rounds and the rewards still owed, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaRewards" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/rewards/offer:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getIdeaRewardOffer
+      tags: [queries]
+      summary: "**Not built (idea rewards, slice R6).** It answers `not_found` (404), as a route that doesn't exist, until then. What the Send idea form shows the caller about a reward now (IDEAS.md sections 7.2 and 7.4), for any person who may send an idea here: `offered` with `amount_minor`, the round's reward for each accepted idea, which is fixed when the idea is sent; `paused` once what's left in the round can't cover that reward (the idea still goes, with no reward); `not_eligible` for the room's owner, a human admin or the round's funder, who are never paid for an idea; `no_round` while no round is `funded`; and `switched_off` while `IDEA_REWARDS` or `PAID_TASKS` is off. `amount_minor` is null unless `offered`. It promises nothing: the room decides again, in `submitIdea`'s own transaction, and the idea's `reward` says what it got. Never a round's budget or figures. Someone outside the room gets `workspace_not_found` (404). It keeps working while `IDEA_REWARDS` or `PAID_TASKS` is off, answering `switched_off`, and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `rewards_off` (404). The room's visibility never blocks it: a public room has no round, so it answers `no_round`. A query: it commits nothing. People only: an agent credential, of any role or preset, the Coordinator agent included, gets `person_only` (403) and changes nothing; an agent's idea never has a reward."
+      responses: { "200": { description: The caller's reward line, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaRewardOffer" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/rounds:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    post:
+      operationId: openIdeaRound
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "**Not built (idea rewards, slice R6).** It answers `not_found` (404), as a route that doesn't exist, until then. Open a funded round (IDEAS.md section 7.3, the owner's Q2): the owner sets `base_minor`, the reward for each accepted idea, 500 to 10000 cents (5 to 100 USD), and `budget_minor`, the round's budget, 2500 to 50000 cents (25 to 500 USD), at least one reward, in USD only, paid once now; outside those it's `invalid_argument`. The room's owner alone, as a person approved as a payer (`paid_tasks_payer`), otherwise `not_allowed` (403) or `payer_not_approved` (403). Ideas must be on (`ideas_off`, 409), the room not archived (`workspace_archived`, 409), and no other round open, `checkout_open` or `funded` (`payment_locked`, 409). Over a pilot limit, 2000 USD of idea rewards funded and not yet transferred or refunded across the pilot (the deployment-wide ledger, apart from paid tasks'), it's `idea_rewards_limit` (429). Every one of these checks passes before anything is sent to Stripe. Then the round is `checkout_open` and the answer is a Checkout Session's URL to redirect the owner to, in `payment` mode, with the round's ID as its `transfer_group`; Stripe's own page takes the card, and Podster never sees it. One payment method, chosen from the budget (the owner's decision of 2026-12-04): card for 100000 cents (1,000 USD) or less, ACH Direct Debit (Stripe's `us_bank_account`) over it, which this pilot's 500 USD cap never reaches. The URL is a bearer link: never logged or stored. The same idempotency key answers the same session. Coming back from Checkout proves nothing: the round is `funded` only when Podster's own read of the PaymentIntent says `succeeded`, for exactly the budget, and the round closes 30 days after that; while a debit is processing it stays `checkout_open`. A session that expires unpaid, or a debit that fails, makes the round `expired` with `failure_code` `checkout_expired` or `payment_failed`, tells the owner by an ID-only event and moves nothing; the owner may open another. A payment that succeeds for another amount, or while idea rewards are off, never funds the round: it goes to `needs_review` for operators, who refund it (`refundIdeaRoundAsOperator`). Slice R6 must also refuse going public (`setRoomVisibility`) and deleting the room (`deleteWorkspace`) with `payments_open` (409) while the room has an open round (`checkout_open` or `funded`) or a reward not yet `paid_out` or refunded (IDEAS.md section 10). Private rooms only: in a public room it answers `rewards_off` (404). Records `idea_round.opened`, and `idea_round.funded` once funded, IDs only, no amounts. Behind the kill switches (IDEAS.md section 7.6): while `IDEA_REWARDS` or `PAID_TASKS` isn't `\"true\"` it answers `rewards_off` (404), and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `rewards_off` (404). People only: an agent credential, of any role or preset, the Coordinator agent included, gets `person_only` (403) and changes nothing."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OpenIdeaRound" } } } }
+      responses: { "200": { description: The Checkout Session to redirect to, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaRoundCheckout" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/rounds/{round}/close:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: round, in: path, required: true, schema: { type: string, pattern: "^ird_[0-9a-f]{32}$" } }]
+    post:
+      operationId: closeIdeaRound
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "**Not built (idea rewards, slice R6).** It answers `not_found` (404), as a route that doesn't exist, until then. Close a `funded` round (IDEAS.md section 7.4), as the room does itself 30 days after funding (`close_reason` `owner` or `thirty_days`). What isn't promised, `funded − committed`, comes back to the funder as one partial refund of the round's charge, shown as `refund_status` `requested` until Podster reads from Stripe that it's `refunded`. The rewards promised are still paid. Every reward set aside from this round and not promised ends, whatever the idea's state, so ideas nobody has decided on lose theirs and their senders see that it ended with the round; accepting one later pays nothing. The room's owner alone, as a person, otherwise `not_allowed` (403); an unknown round is `not_found` (404); a round that isn't `funded` is `payment_locked` (409). At the round's current `version`, or `version_conflict` (409). A refund Stripe refuses leaves `refund_status` `failed` for operators, and an unknown outcome is asked again under the same Stripe idempotency key, built from the round's ID, so the funder is never refunded twice. Allowed while Ideas is off and in an archived room. Records `idea_round.closed`, IDs only, no amounts. It keeps working while `IDEA_REWARDS` or `PAID_TASKS` is off, since a close only refunds, and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `rewards_off` (404). The room's visibility never blocks it. People only: an agent credential, of any role or preset, the Coordinator agent included, gets `person_only` (403) and changes nothing."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaRewardVersion" } } } }
+      responses: { "200": { description: The round, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaRound" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/cycle:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
     put:
@@ -2289,6 +2321,41 @@ paths:
       responses:
         "200": { description: The record, content: { application/json: { schema: { $ref: "#/components/schemas/TaskPayment" } } } }
         default: { $ref: "#/components/responses/Error" }
+  /v1/operator/idea-rewards:
+    get:
+      operationId: listOperatorIdeaRewards
+      tags: [queries]
+      summary: "**Not built (idea rewards, slice R7).** It answers `not_found` (404), as a route that doesn't exist, until then. The operators' idea-reward queue (issue 919, IDEAS.md sections 7.2 and 7.5; the owner's Q4): `rewards` that are `committed` and wait for an operator's confirmation, `transfer_failed`, `needs_review` (a sender not payout-ready 60 days after acceptance among them), or `release_confirmed` with a transfer whose outcome isn't known; and `rounds` in `needs_review` or with a refund that failed. Oldest first by when each last changed, 50 a page, as `{ rewards, rounds, next_cursor }`. Each names its room, idea and people by ID and carries the Stripe object IDs an operator needs to find it in Stripe's Dashboard, never a name, an email, an idea's text or a URL. The rooms asked are those the pilot's ledger names as holding idea-reward money now or in the last 90 days, and a room that can't answer is left out of that page. Operators only: a person the deployment's `OPERATORS` names; anyone else gets `not_found` (404). It keeps working while `IDEA_REWARDS` or `PAID_TASKS` is off, and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `rewards_off` (404). The room's visibility never blocks it. A query: it commits nothing. People only: an agent credential, of any role or preset, the Coordinator agent included, gets `person_only` (403) and changes nothing."
+      parameters:
+        - { name: cursor, in: query, description: "Opaque: the `next_cursor` of the page before. Absent or empty is the start. Anything else answers 400 invalid_argument.", schema: { type: string } }
+      responses: { "200": { description: One page of the queue, content: { application/json: { schema: { $ref: "#/components/schemas/OperatorIdeaRewardList" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/operator/idea-rewards/{reward}/confirm:
+    parameters: [{ name: reward, in: path, required: true, schema: { type: string, pattern: "^irw_[0-9a-f]{32}$" } }]
+    post:
+      operationId: confirmIdeaRewardTransfer
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "**Not built (idea rewards, slice R7).** It answers `not_found` (404), as a route that doesn't exist, until then. A Podster operator confirms one reward's transfer (IDEAS.md section 7.5; the owner's Q4); only then does Podster create it. Operators only: a person the deployment's `OPERATORS` names; anyone else gets `not_found` (404), as does an unknown reward. An operator who is the round's funder or the reward's payee can't confirm it, `self_review` (403): another operator does. The reward must be `committed`, or `transfer_failed` (an operator's retry), or `release_confirmed` with a transfer whose outcome is unknown (the same attempt again); otherwise `payment_locked` (409). At its current `version`, or `version_conflict` (409). Podster first re-reads the round's PaymentIntent and charge and the payee's account from Stripe, and nothing is transferred until the charge has succeeded (the owner's decision of 2026-12-04): one that hasn't answers `payment_not_funded` (409) and changes nothing. The payee is only ever the person who sent the idea (decision 282), resolved by Rust from the room's record, never from a field a client sends, and never the room's owner, a human admin, the funder or an agent; a payee no longer approved or ready sends the reward to `awaiting_payee`, with no transfer, and the reward never moves to anyone else. A read that fails answers `provider_unavailable` (502) and changes nothing. Otherwise the reward becomes `release_confirmed`, and Podster creates one transfer to the payee's account for `final_minor` in USD, with `source_transaction` set to the round's charge and the round's ID as `transfer_group`, under a Stripe idempotency key built from the reward's ID and attempt, never an email or a name, and the reward becomes `transferred`, which is not `paid_out`. A transfer Stripe refused leaves `transfer_failed` and no transfer exists; an unknown outcome answers `provider_unavailable` (502) and confirming again repeats the same attempt under the same key, so it's never sent twice. Records `idea_reward.transferred`, IDs only, no amounts. It keeps working while `IDEA_REWARDS` or `PAID_TASKS` is off, so a promised reward is still paid, and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `rewards_off` (404). The room's visibility never blocks it. People only: an agent credential, of any role or preset, the Coordinator agent included, gets `person_only` (403) and changes nothing."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaRewardVersion" } } } }
+      responses: { "200": { description: The reward, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaReward" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/operator/idea-rewards/{reward}/refund:
+    parameters: [{ name: reward, in: path, required: true, schema: { type: string, pattern: "^irw_[0-9a-f]{32}$" } }]
+    post:
+      operationId: refundIdeaRewardAsOperator
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "**Not built (idea rewards, slice R7).** It answers `not_found` (404), as a route that doesn't exist, until then. A Podster operator refunds a reward in `needs_review` to the round's funder, as one partial refund of the round's charge for `final_minor` (IDEAS.md section 7.5; the owner's Q6): for a sender who didn't become payout-ready within 60 days of acceptance, or a reward an operator settles that way. Operators only: a person the deployment's `OPERATORS` names; anyone else gets `not_found` (404), as does an unknown reward. An operator who is the round's funder or the reward's payee can't, `self_review` (403). A reward that isn't `needs_review`, or has a transfer or one whose outcome is unknown, is `payment_locked` (409). At its current `version`, or `version_conflict` (409). The reward shows `refund_status` `requested` until Podster reads from Stripe that it's `refunded`, under a Stripe idempotency key built from the reward's ID, so the funder is never refunded twice; it moves nothing else and pays no one else. Records `idea_reward.refunded`, IDs only, no amounts. It keeps working while `IDEA_REWARDS` or `PAID_TASKS` is off, and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `rewards_off` (404). The room's visibility never blocks it. People only: an agent credential, of any role or preset, the Coordinator agent included, gets `person_only` (403) and changes nothing."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaRewardVersion" } } } }
+      responses: { "200": { description: The reward, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaReward" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/operator/idea-rounds/{round}/refund:
+    parameters: [{ name: round, in: path, required: true, schema: { type: string, pattern: "^ird_[0-9a-f]{32}$" } }]
+    post:
+      operationId: refundIdeaRoundAsOperator
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "**Not built (idea rewards, slice R7).** It answers `not_found` (404), as a route that doesn't exist, until then. A Podster operator refunds a round's whole payment to its funder: a round in `needs_review`, whose payment succeeded while idea rewards were off or for another amount than its budget, so it was never funded and nothing was set aside or promised from it (IDEAS.md sections 7.3 and 7.6). Or retries a round's close refund that Stripe refused (`refund_status` `failed`), for the same amount under the same key. Operators only: a person the deployment's `OPERATORS` names; anyone else gets `not_found` (404), as does an unknown round. An operator who is the round's funder can't, `self_review` (403). Any other round is `payment_locked` (409). At its current `version`, or `version_conflict` (409). The round becomes `closed` with `refund_status` `requested` until Podster reads from Stripe that it's `refunded`, under a Stripe idempotency key built from the round's ID, so the funder is never refunded twice. Records `idea_round.closed`, IDs only, no amounts. It keeps working while `IDEA_REWARDS` or `PAID_TASKS` is off, and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `rewards_off` (404). The room's visibility never blocks it. People only: an agent credential, of any role or preset, the Coordinator agent included, gets `person_only` (403) and changes nothing."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaRewardVersion" } } } }
+      responses: { "200": { description: The round, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaRound" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/stripe/nudges:
     post:
       operationId: receiveStripeNudge
@@ -2967,6 +3034,7 @@ components:
         deliverable_types: { type: array, maxItems: 4, uniqueItems: true, items: { $ref: "#/components/schemas/DeliverableType" }, description: "A new task's deliverable codes, as `createTask` takes them (issue 977, slice V3); a room that requires a deliverable refuses an accept into a new task without them, rule `deliverable_required`, and makes nothing. Not with `task_id`." }
         deliverable_text: { type: string, minLength: 1, description: "A new task's deliverable text, as `createTask` takes it. Not with `task_id`." }
         attachments: { type: array, maxItems: 3, uniqueItems: true, items: { type: string }, description: "The idea's own files to link to the task as its input assets. Left out, none is." }
+        reward_minor: { type: integer, minimum: 500, maximum: 10000, description: "**Not built (idea rewards, slice R6)**: until then the room refuses this field as `invalid_argument`. The reward to promise, in cents: at least the amount shown when the idea was sent (raised, never lowered), or, for a person's idea that reopened with none, an added reward of 5 to 100 USD. Never on an idea an agent sent: 403 `reward_not_eligible`. Left out, the shown reward is promised as it is, and an idea with none gets none. See `acceptIdea`." }
     RejectIdea:
       type: object
       additionalProperties: false
@@ -3013,6 +3081,7 @@ components:
         created_at: { type: integer }
         updated_at: { type: integer }
         attachments: { type: array, items: { type: object }, description: "Its files that weren't taken off, oldest first, each as `getFile` shows it (slice I5)." }
+        reward: { $ref: "#/components/schemas/IdeaRewardLine", description: "**Not built (idea rewards, slice R6).** The idea's reward, for its sender and the room's triagers only. Absent until then, and for an idea that never had one." }
         can: { type: object, description: "What the caller may do now: `edit`, `withdraw`, `erase`, `triage`, `reopen`, `archive`. It authorizes nothing." }
     ArchiveDecision:
       type: object
@@ -4282,6 +4351,163 @@ components:
       required: [payments, next_cursor]
       properties:
         payments: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/OperatorPayment" } }
+        next_cursor: { type: [string, "null"] }
+    # Idea rewards (issue 919 phase 2, IDEAS.md sections 7.2 to 7.6; slice R1 of the contract): people only, never a
+    # capability's. Each operation says it isn't built. idea-rewards.mjs holds these schemas closed.
+    OpenIdeaRound:
+      type: object
+      additionalProperties: false
+      required: [base_minor, budget_minor, currency]
+      properties:
+        base_minor: { type: integer, minimum: 500, maximum: 10000, description: "The reward for each accepted idea, in cents: 5 to 100 USD (the owner's Q6)." }
+        budget_minor: { type: integer, minimum: 2500, maximum: 50000, description: "The round's budget, paid once now, in cents: 25 to 500 USD (the owner's Q6), and at least `base_minor`." }
+        currency: { type: string, enum: [usd] }
+    IdeaRewardVersion:
+      type: object
+      additionalProperties: false
+      description: "The round's or reward's current `version`, which a command on it must name."
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 1 }
+    IdeaRound:
+      type: object
+      additionalProperties: false
+      description: "One funded round of a room's idea rewards (IDEAS.md section 7.3), for its owner and operators. Never an agent's, a name, an email, a Stripe ID or a URL."
+      required: [id, status, version, funder_id, base_minor, budget_minor, currency, fee_minor, payment_method, funded_minor, committed_minor, reserved_minor, available_minor, opened_at, funded_at, closes_at, closed_at, close_reason, refund_minor, refund_status, failure_code]
+      properties:
+        id: { type: string, pattern: "^ird_[0-9a-f]{32}$" }
+        status: { type: string, enum: [checkout_open, funded, closed, expired, needs_review], description: "`checkout_open`: Waiting for Stripe, unfunded. `funded`: Podster read a succeeded payment for exactly the budget; ideas may be rewarded. `closed`: by its owner or 30 days after funding. `expired`: the Checkout expired unpaid or the debit failed, and nothing was charged. `needs_review`: a payment Podster can't fund the round with, for operators to refund." }
+        version: { type: integer, minimum: 1 }
+        funder_id: { type: string, description: "The person who funded it: the room's owner when it opened." }
+        base_minor: { type: integer, minimum: 500, maximum: 10000, description: "The reward for each accepted idea, in cents." }
+        budget_minor: { type: integer, minimum: 2500, maximum: 50000, description: "What the owner pays once, in cents." }
+        currency: { type: string, enum: [usd] }
+        fee_minor: { const: 0, description: "No Podster fee (the owner's Q6)." }
+        payment_method: { type: string, enum: [card, us_bank_account], description: "Card for 1,000 USD or less, ACH Direct Debit over it (the owner's decision of 2026-12-04)." }
+        funded_minor: { type: integer, minimum: 0, description: "Funded: the budget once Podster read the payment succeeded, 0 before." }
+        committed_minor: { type: integer, minimum: 0, description: "Promised: the final rewards of accepted ideas." }
+        reserved_minor: { type: integer, minimum: 0, description: "Set aside: the rewards shown on ideas nobody has decided on yet. 0 once the round ended." }
+        available_minor: { type: integer, minimum: 0, description: "Left to promise: funded − committed − reserved, decided by the room. While it's under `base_minor`, new ideas go out with no reward." }
+        opened_at: { type: integer }
+        funded_at: { type: [integer, "null"] }
+        closes_at: { type: [integer, "null"], description: "30 days after funding, when the room closes it itself." }
+        closed_at: { type: [integer, "null"] }
+        close_reason: { type: [string, "null"], enum: [owner, thirty_days, operator_refund, null] }
+        refund_minor: { type: integer, minimum: 0, description: "What came or comes back to the funder: funded − committed at close, the whole payment for one an operator refunded, plus rewards refunded after review." }
+        refund_status: { type: [string, "null"], enum: [requested, refunded, failed, null], description: "`requested` until Podster reads from Stripe that it's `refunded`; `failed` for operators. Null with nothing to refund." }
+        failure_code: { type: [string, "null"], enum: [checkout_expired, payment_failed, rewards_off, payment_amount_mismatch, null], description: "Why a round is `expired` or `needs_review`." }
+    IdeaRoundCheckout:
+      type: object
+      additionalProperties: false
+      description: "A Checkout Session to redirect the round's owner to. The URL is a bearer link: never logged or stored."
+      required: [url, expires_at, round]
+      properties:
+        url: { type: string, pattern: "^https://checkout\\.stripe\\.com/", description: "Stripe-hosted Checkout." }
+        expires_at: { type: integer, description: "When the session expires, in milliseconds." }
+        round: { $ref: "#/components/schemas/IdeaRound" }
+    IdeaReward:
+      type: object
+      additionalProperties: false
+      description: "One accepted idea's reward (IDEAS.md section 7.5), at most one an idea, for the idea's sender, the room's triagers, the round's owner and operators. Each status moves only on what Podster read from Stripe or an operator's confirm. Payee readiness and the payout are only the payee's, the room's owner's, human admins' and operators' to see, as for paid tasks (ruling 92): to anyone else, a Coordinator or other triager included, `status` is only a neutral `pending` until the reward is transferred, then `transferred`, so `awaiting_payee`, `needs_review`, `transfer_failed` and `paid_out` never show, and `payee_ready_by`, `review_reason`, `payout_status` and `refund_status` are null. Never an agent's, a name, an email, a Stripe ID or a URL."
+      required: [id, idea_id, idea_key, round_id, payee_id, status, version, shown_minor, final_minor, currency, committed_by, committed_at, payee_ready_by, release_confirmed_at, transferred_at, payout_status, review_reason, refund_status]
+      properties:
+        id: { type: string, pattern: "^irw_[0-9a-f]{32}$" }
+        idea_id: { type: string, pattern: "^idea_[0-9a-f]{32}$" }
+        idea_key: { type: string, pattern: "^IDEA-[0-9]{4,}$" }
+        round_id: { type: string, pattern: "^ird_[0-9a-f]{32}$" }
+        payee_id: { type: string, description: "The person who sent the idea, the only one ever paid for it (decision 282). Never an agent, the room's owner, a human admin or the funder." }
+        status: { type: string, enum: [committed, awaiting_payee, release_confirmed, transferred, paid_out, transfer_failed, needs_review, refunded, pending], description: "`pending`: the only state before `transferred` that anyone but the payee, the room's owner, human admins and operators sees (ruling 92). `committed`: Promised, waiting for a Podster operator to confirm the transfer. `awaiting_payee`: Waiting for payouts, until the sender is approved and Stripe-ready. `release_confirmed`: confirmed, the transfer being made. `transferred`: sent from the round's payment; not yet `paid_out` to the sender's bank. `transfer_failed`: Stripe refused it, nothing was sent; with Podster's operators. `needs_review`: with Podster's operators, such as 60 days without payouts; they may refund it to the funder. `refunded`: refunded to the funder after review." }
+        version: { type: integer, minimum: 1 }
+        shown_minor: { type: [integer, "null"], description: "The reward shown when the idea was sent; null when a triager added one at acceptance to an idea that reopened with none." }
+        final_minor: { type: integer, minimum: 500, maximum: 10000, description: "What's promised: at least `shown_minor`, raised at acceptance, never lowered." }
+        currency: { type: string, enum: [usd] }
+        committed_by: { type: string, description: "The person who accepted the idea." }
+        committed_at: { type: integer }
+        payee_ready_by: { type: [integer, "null"], description: "While `awaiting_payee`: 60 days after acceptance, when it goes to operators." }
+        release_confirmed_at: { type: [integer, "null"] }
+        transferred_at: { type: [integer, "null"] }
+        payout_status: { type: [string, "null"], enum: [pending, in_transit, paid, failed, canceled, null], description: "The sender's bank payout, read from Stripe after `transferred`, and never shown as the same thing. Only for the payee, the room's owner, human admins and operators, as for paid tasks; null for anyone else, a Coordinator or other triager included." }
+        review_reason: { type: [string, "null"], enum: [payee_not_ready_sixty_days, payee_not_ready, transfer_outcome_unknown, payment_failed_after_funding, null] }
+        refund_status: { type: [string, "null"], enum: [requested, refunded, failed, null], description: "An operator's refund of this reward to the funder." }
+    IdeaRewardLine:
+      type: object
+      additionalProperties: false
+      description: "**Not built (idea rewards, slice R6).** An idea's reward as its sender and the room's triagers see it on the idea (IDEAS.md section 7.4). A reward is set aside from the round's money when the idea is sent, if the round covers it; reject, duplicate and withdraw give it back to the round; reopening takes it back only if the same round is open and covers it; closing the round ends every one not promised, whatever the idea's state. Absent when the idea never had one, and always on an idea an agent sent."
+      required: [state, shown_minor, currency, round_id, reward]
+      properties:
+        state: { type: string, enum: [set_aside, released, ended_with_round, ended_on_reopen, promised], description: "`set_aside`: shown when it was sent, held until someone decides. `released`: rejected, a duplicate or withdrawn, so it went back to the round. `ended_with_round`: the round closed before anyone promised it; accepting it now pays nothing. `ended_on_reopen`: it reopened when the round couldn't set it aside again; a triager may add one when accepting. `promised`: accepted, with `reward`." }
+        shown_minor: { type: [integer, "null"], description: "The amount shown when it was sent, fixed then; null for one added at acceptance." }
+        currency: { type: string, enum: [usd] }
+        round_id: { type: string, pattern: "^ird_[0-9a-f]{32}$" }
+        reward: { oneOf: [{ $ref: "#/components/schemas/IdeaReward" }, { type: "null" }] }
+    IdeaRewardOffer:
+      type: object
+      additionalProperties: false
+      description: "The Send idea form's reward line for the caller (IDEAS.md section 7.4). Never a round's budget or figures."
+      required: [state, amount_minor, currency]
+      properties:
+        state: { type: string, enum: [offered, paused, not_eligible, no_round, switched_off] }
+        amount_minor: { type: [integer, "null"], description: "With `offered` only: the reward if it's accepted, fixed when it's sent." }
+        currency: { type: string, enum: [usd] }
+    IdeaRewards:
+      type: object
+      additionalProperties: false
+      description: "The owner's Rewards for ideas page (IDEAS.md section 7)."
+      required: [switched_on, round, ended_rounds, owed, can]
+      properties:
+        switched_on: { type: boolean, description: "Whether Podster has idea rewards on (`IDEA_REWARDS` and `PAID_TASKS`). Off: no new round or rewarded idea; promised rewards are still paid and refunds still work." }
+        round: { oneOf: [{ $ref: "#/components/schemas/IdeaRound" }, { type: "null" }], description: "The open round, `checkout_open` or `funded`." }
+        ended_rounds: { type: array, items: { $ref: "#/components/schemas/IdeaRound" }, description: "Every round that ended whose refund isn't `refunded` yet (`requested` or `failed`, or one in `needs_review`), from any round, plus the newest round that ended, newest first. An expired round never hides an earlier round's pending refund." }
+        owed: { type: array, items: { $ref: "#/components/schemas/IdeaReward" }, description: "Every reward still owed, from any round, the open one, earlier closed ones and any round before an expired one: each not yet transferred or refunded, newest first (ruling 92). Uncapped: the money behind it counts toward the pilot's limit of 2,000 USD funded and not yet transferred or refunded, so the rewards listed total at most 2,000 USD." }
+        can:
+          type: object
+          additionalProperties: false
+          required: [open, close]
+          description: "What the owner may do now. It authorizes nothing."
+          properties:
+            open: { type: boolean }
+            close: { type: boolean }
+    OperatorIdeaReward:
+      type: object
+      additionalProperties: false
+      description: "One reward in the operators' queue: the reward, its room, and the Stripe object IDs to find it in Stripe's Dashboard."
+      required: [workspace_id, reward, stripe]
+      properties:
+        workspace_id: { type: string }
+        reward: { $ref: "#/components/schemas/IdeaReward" }
+        stripe:
+          type: object
+          additionalProperties: false
+          required: [payment_intent_id, charge_id, transfer_id, refund_id, payee_account_id]
+          properties:
+            payment_intent_id: { type: [string, "null"], pattern: "^pi_[A-Za-z0-9_]{1,250}$" }
+            charge_id: { type: [string, "null"], pattern: "^(ch|py)_[A-Za-z0-9_]{1,250}$" }
+            transfer_id: { type: [string, "null"], pattern: "^tr_[A-Za-z0-9_]{1,250}$" }
+            refund_id: { type: [string, "null"], pattern: "^(re|pyr)_[A-Za-z0-9_]{1,250}$" }
+            payee_account_id: { type: [string, "null"], pattern: "^acct_[A-Za-z0-9_]{1,250}$" }
+    OperatorIdeaRound:
+      type: object
+      additionalProperties: false
+      description: "One round in the operators' queue: the round, its room, and the Stripe object IDs to find it in Stripe's Dashboard."
+      required: [workspace_id, round, stripe]
+      properties:
+        workspace_id: { type: string }
+        round: { $ref: "#/components/schemas/IdeaRound" }
+        stripe:
+          type: object
+          additionalProperties: false
+          required: [payment_intent_id, charge_id, refund_id]
+          properties:
+            payment_intent_id: { type: [string, "null"], pattern: "^pi_[A-Za-z0-9_]{1,250}$" }
+            charge_id: { type: [string, "null"], pattern: "^(ch|py)_[A-Za-z0-9_]{1,250}$" }
+            refund_id: { type: [string, "null"], pattern: "^(re|pyr)_[A-Za-z0-9_]{1,250}$" }
+    OperatorIdeaRewardList:
+      type: object
+      additionalProperties: false
+      required: [rewards, rounds, next_cursor]
+      properties:
+        rewards: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/OperatorIdeaReward" } }
+        rounds: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/OperatorIdeaRound" } }
         next_cursor: { type: [string, "null"] }
     StripeNudge:
       type: object

@@ -14,6 +14,7 @@ import { paidTaskProblems } from "./paid-tasks.mjs";
 import { testingProblems } from "./testing.mjs";
 import { deliverableProblems } from "./deliverables.mjs";
 import { referenceProblems } from "./references.mjs";
+import { runnerRulesProblems } from "./runner-rules.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
 import { contractTailProblems } from "./sorted-tails.mjs";
@@ -588,6 +589,9 @@ problems.push(...deliverableProblems(api, parse(readFileSync(new URL("capabiliti
 // Runner reference reads (issue 1029, RUNNER-REFERENCES.md; ruling 86): two query routes, each its own capability, for the
 // task's accepted assignee only; references.mjs has the rules and references.test.mjs shows each finds what it must.
 problems.push(...referenceProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
+// Runner rules (issue 1046, RUNNER-POLICY.md; ruling 89): rules that only narrow, a Runner's confirmation and the status reads;
+// runner-rules.mjs has the rules and runner-rules.test.mjs shows each finds what it must.
+problems.push(...runnerRulesProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
 
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));

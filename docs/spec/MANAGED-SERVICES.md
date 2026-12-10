@@ -197,7 +197,7 @@ Built and reviewed against [the lifecycle checklist](../security/lifecycle-check
 | The demo shows | The spec | What the web shows instead |
 | --- | --- | --- |
 | "This comes from `wrangler.jsonc` in the repository. To change it, an agent edits the code in a pull request", and **View wrangler.jsonc** | Decision 220: a release with code that carries a `wrangler` file is refused, and nothing in a repository becomes configuration. Decision 215: people, not agents, configure | "Services are added by the room's owner or admins here. Changes reach customers with the next release." No link to a repository file |
-| "`orders-db` has 3 tables: `orders` · 214 rows, ..." | Decision 267: "Podster never reads an app's database for row counts" | Storage used, from D1's own metadata (whether a token can read it without query access is spike S's), and no tables or rows |
+| "`orders-db` has 3 tables: `orders` · 214 rows, ..." | Decision 267: "Podster never reads an app's database for row counts" | Storage used, from D1's own metadata, read server-side with D1 Edit (no narrower token exists, spike S; the architect's ruling 88), and no tables or rows |
 | "Use Cloudflare's dashboard for that" | Room owners have no access to the second account, which is Podster's | Nothing. Exporting data is a later question |
 | Resource names `orders-db`, `sessions`, `receipts`, `notify-ready` | Names are random and never shown (decision 267, ACCESS-CONTROL `getRoomApp`) | The binding name and an optional label the owner types, as data |
 | KV `SESSIONS`, R2 `RECEIPTS`, Queue `NOTIFY_READY` | Not offered ([section 2](#2-which-services-and-why-or-why-not-each)) | Database only |
@@ -219,7 +219,7 @@ The demo's diagram (a Worker with lines to its bindings) and its "What it uses" 
 | 2 | **Contracts:** `getAppServices`, `addAppService`, `updateAppService` (rename, disconnect, reconnect), `deleteAppService`, the operator's delete, `services_version` on `Release` and `approveRelease`, the `list_app_services` capability, events and codes | Merges alone |
 | 3 | **Core and policy:** `crates/policy` `authorize_app_services`, and `crates/core` `app_services` (names shared with `app_env`, caps, versions, the rollback rule, binding JSON from rows, rule 3(b) widened) | Pure, tested |
 | 4 | **Room:** a forward-only `Workspace` step (`app_service`, `app_service_state`, `release_services`), the commands, the release and preview binding, create in the upload's write check, the delete job and the reconcile's orphan list | One migration PR |
-| 5 | **The content Worker's storage cap** (`app_storage_full`), fed from the reconcile's metadata read | `apps/content`, deployed only through `scripts/deploy-content` by the owner |
+| 5 | **The content Worker's storage cap** (`app_storage_full`), fed from the room's hourly metadata read (built, MANAGED-SERVICES-BUILD.md section 14) | `apps/content`, deployed only through `scripts/deploy-content` by the owner |
 | 6 | **Web:** Ship · Infrastructure as [section 9](#9-what-the-demo-shows-that-the-specs-forbid) adjusts the demo, within section 3's visibility | |
 | 7 | **An independent security review** of the credential reach, rule 3(b), the preview split, the delete job and the caps. Then a staging run of acceptance tests SVC-01 to SVC-10 (below) and the owner's gate | |
 | Later | KV, R2 or queues, each with its own design, spike and yes | |

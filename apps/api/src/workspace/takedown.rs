@@ -1839,6 +1839,13 @@ impl Workspace {
         self.migrate_if_needed()?;
         let body: Value =
             serde_json::from_str(&req.text().await?).map_err(|_| ApiError::invalid_argument())?;
+        // The serve reconcile's question about a storage-cap key (issue 892): whether this room holds it.
+        if body["kind"] == "storage_key" {
+            let label = body["label"]
+                .as_str()
+                .ok_or_else(ApiError::invalid_argument)?;
+            return Ok(json!({ "held": super::service_size::holds_key(&sql, label)? }));
+        }
         // The store reconcile's question (S5 of the store plan, its second PR): the room's record of one label's store,
         // and, when the pass's whole list shows a name the record holds with no ID, that ID recorded made by the store's
         // own module. Nothing else of the reconcile's question runs for it.

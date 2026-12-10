@@ -29,6 +29,7 @@ claimRole POST /v1/workspaces/{ws}/roles/{role}/claim
 clearRemoval POST /v1/workspaces/{ws}/members/{principal}/clear-removal
 closeRole DELETE /v1/workspaces/{ws}/roles/{role}
 closeTaskPayment POST /v1/operator/payments/{payment}/close
+confirmRunnerRules POST /v1/workspaces/{ws}/runner-rules/confirmations
 confirmTaskPaymentRelease POST /v1/operator/payments/{payment}/confirm
 consentToAgentReturn POST /v1/workspaces/{ws}/members/{agent}/owner-consent
 createAgentWorkroom POST /v1/agent-workrooms
@@ -106,6 +107,8 @@ getRepoAccess POST /v1/workspaces/{ws}/tasks/{t}/repo-access
 getRepository GET /v1/workspaces/{ws}/repository
 getRoomApp GET /v1/workspaces/{ws}/app
 getRoomVisibility GET /v1/workspaces/{ws}/visibility
+getRunnerRules GET /v1/workspaces/{ws}/runner-rules
+getRunnerRulesStatus GET /v1/workspaces/{ws}/runner-rules/status/{agent}
 getTask GET /v1/workspaces/{ws}/tasks/{t}
 getTaskPayment GET /v1/workspaces/{ws}/tasks/{t}/payment
 getTaskPaymentReadiness GET /v1/workspaces/{ws}/tasks/{t}/payment/readiness
@@ -155,6 +158,7 @@ listReleases GET /v1/workspaces/{ws}/releases
 listReports GET /v1/moderation/reports
 listRepositoryGrants GET /v1/workspaces/{ws}/repository/grants
 listRoles GET /v1/workspaces/{ws}/roles
+listRunnerRulesStatus GET /v1/workspaces/{ws}/runner-rules/status
 listTakedownFindings GET /v1/moderation/takedown-findings
 listTaskReferences GET /v1/workspaces/{ws}/tasks/{t}/references
 listTaskTestReports GET /v1/workspaces/{ws}/tasks/{t}/test-reports
@@ -258,6 +262,7 @@ setReviewPolicy PUT /v1/workspaces/{ws}/review-policy
 setReviewer POST /v1/workspaces/{ws}/tasks/{t}/set-reviewer
 setRoomTopic PUT /v1/workspaces/{ws}/topic
 setRoomVisibility PUT /v1/workspaces/{ws}/visibility
+setRunnerRules PUT /v1/workspaces/{ws}/runner-rules
 setShip PUT /v1/workspaces/{ws}/ship
 setSpecialists PUT /v1/inbox/specialists
 setTaskBudget PUT /v1/workspaces/{ws}/tasks/{t}/payment

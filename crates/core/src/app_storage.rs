@@ -1,0 +1,119 @@
+//! **The storage cap of an app's databases, its managed services' and its `STORE`** (issue 892; `docs/spec/MANAGED-SERVICES.md` section 6, decision 279,
+//! question 2; the architect's ruling 88 of 2026-12-08). Pure, with no I/O.
+//!
+//! - **The size is D1's own.** The room reads each made service database's, and each live `STORE`'s, `file_size` from D1's database metadata
+//!   (`GET …/d1/database/<id>`), never from a query (decision 267: Podster never reads an app's database). Ruling 88:
+//!   the token that can read it is D1 Edit, which can also query; it is accepted because it is held only by the API,
+//!   never reaches an app, the content Worker or a Runner, and only this read and the delete job use it. [`size_read`]
+//!   reads an answer strictly: a size only from a `200` that describes exactly the database the room recorded, by its
+//!   ID and its name, with a whole number of bytes.
+//! - **At the cap, writes are refused and reads go on.** An environment is full when any of its databases the room
+//!   last read is at or past [`crate::app_services::MAX_DATABASE_BYTES`] ([`environment_full`]). A database never read
+//!   counts as not full: the cap waits for a size rather than refusing an app that never had one. Nothing is deleted.
+//! - **The content Worker learns it from one key per label** in the serve entries' namespace, which only the private
+//!   API writes: [`storage_full_key`], holding [`STORAGE_FULL_VALUE`]. Present, the content Worker refuses a write to
+//!   any host of that label, production's or a preview's, with [`APP_STORAGE_FULL`]; absent, it counts the write as
+//!   before. The key's prefix holds `_`, which no host can, so no serve entry and no stop key is ever one.
+//!   `packages/contracts/serve-entry.fixture.json` holds the form both sides are tested against.
+//! - **Read again hourly** ([`READ_INTERVAL_MS`]), and a read that decides nothing keeps the last size.
+use crate::app_services::{is_resource_name, MAX_DATABASE_BYTES};
+use crate::app_store::{is_store_name, read, read_service, Described, Envelope, StoreRead};
+use crate::release::is_label;
+
+/// Before a label in the key that says the label's app is at its storage cap. `_` is in no host, so no serve entry's
+/// key, and not the stop key, `_stop`, can begin with it.
+pub const STORAGE_FULL_PREFIX: &str = "_full:";
+/// What the key holds. Its presence is what counts; the content Worker reads the value exactly.
+pub const STORAGE_FULL_VALUE: &str = "full";
+/// The content Worker's refusal of a write while the key is there: `507`, and this code.
+pub const APP_STORAGE_FULL: &str = "app_storage_full";
+/// The content Worker's refusal of a write while the key can't be read: `503`, and this code. It fails closed.
+pub const APP_STORAGE_UNKNOWN: &str = "app_storage_unknown";
+/// How often the room reads each made database's size again: hourly, the store reconcile's pace.
+pub const READ_INTERVAL_MS: i64 = 60 * 60 * 1000;
+
+/// The key for `label`, or `None` for anything that isn't a label (`crate::release::is_label`).
+pub fn storage_full_key(label: &str) -> Option<String> {
+    is_label(label).then(|| format!("{STORAGE_FULL_PREFIX}{label}"))
+}
+
+/// The label a key names, when it is exactly [`storage_full_key`]'s form, or `None`.
+pub fn storage_full_label(key: &str) -> Option<&str> {
+    key.strip_prefix(STORAGE_FULL_PREFIX)
+        .filter(|label| is_label(label))
+}
+
+/// What a read of a database's size says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeRead {
+    /// D1 described exactly this database, with this many bytes.
+    Bytes(u64),
+    /// D1's own not-found: the database is gone. The size isn't this read's to decide; the delete job's is.
+    Gone,
+    /// Anything else. The last size read stands.
+    Unknown,
+}
+
+/// A size read of the database the room recorded by `id` and `name`, a service database's or the app's `STORE` (which
+/// counts as one of its databases, decision 279, question 1, and is held to the same cap): bytes only when the read
+/// describes exactly that database ([`read_service`]'s or [`read`]'s present) and `file_size` is a whole number; gone
+/// only on D1's own not-found. A name of neither form is never read.
+pub fn size_read(
+    envelope: &Envelope,
+    result: &Described<'_>,
+    file_size: Option<u64>,
+    id: &str,
+    name: &str,
+) -> SizeRead {
+    let described = if is_resource_name(name) {
+        read_service(envelope, result, id, name)
+    } else if is_store_name(name) {
+        read(envelope, result, id, name)
+    } else {
+        return SizeRead::Unknown;
+    };
+    match (described, file_size) {
+        (StoreRead::Present, Some(bytes)) => SizeRead::Bytes(bytes),
+        (StoreRead::Gone, _) => SizeRead::Gone,
+        _ => SizeRead::Unknown,
+    }
+}
+
+/// Whether a database of `bytes` is at its cap.
+pub fn at_cap(bytes: u64) -> bool {
+    bytes >= MAX_DATABASE_BYTES
+}
+
+/// Whether an environment is full: any of its made databases' last read sizes at its cap. Databases never read don't
+/// count.
+pub fn environment_full(sizes: impl IntoIterator<Item = u64>) -> bool {
+    sizes.into_iter().any(at_cap)
+}
+
+/// What the room does next about one label's key: what it wants (`wanted`, the label is full) against what it last
+/// confirmed written (`written`; `None` for never confirmed, or a write or delete whose answer wasn't confirmed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlagStep {
+    /// Write the key.
+    Write,
+    /// Delete the key.
+    Delete,
+    /// The key is as wanted.
+    Settled,
+}
+
+/// The step for one label's key. An unconfirmed state is written again, either way: a lost answer is never taken as
+/// done.
+pub fn flag_step(wanted: bool, written: Option<bool>) -> FlagStep {
+    match (wanted, written) {
+        (true, Some(true)) | (false, Some(false)) => FlagStep::Settled,
+        (true, _) => FlagStep::Write,
+        (false, _) => FlagStep::Delete,
+    }
+}
+
+/// The wait before a key's next try after one that wasn't confirmed: 5 seconds, doubling, to 5 minutes at most. It never
+/// gives up, as the applier's writes don't.
+pub fn flag_wait_ms(attempts: i64) -> i64 {
+    crate::app_store::delete_wait_ms(attempts)
+}

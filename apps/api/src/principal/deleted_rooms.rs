@@ -10,8 +10,8 @@
 //!   with the upkeep's backoff until this object answers, so a deleted room is listed before its slot is marked given back.
 //!   Noting again is noting once; a room deleted again after a restore is noted with its new time.
 //! - **Removed** by the operator's restore once the room answered it, and by the room's own alarm before it erases the
-//!   room (its erasure waits for this object's answer), so no row outlives the 7 days whether or not anyone reads the list.
-//!   Every note and every read also drops rows past their 7 days (`podster_core::room_delete::erase_at`).
+//!   room, best effort: the erasure never waits on this object. Every note, removal and read also drops rows past their 7
+//!   days (`podster_core::room_delete::erase_at`), so a row whose removal failed is gone before any list shows it.
 //! - **A restore wins over a late note** (PR 1093's review): a restore's removal leaves a tombstone, the time of the
 //!   restore, and a note of a delete at or before it is refused, so an alarm that noted a room while it was being
 //!   restored can't list it again. A room deleted again after its restore has a later time, and is listed. Tombstones go

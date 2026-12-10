@@ -625,6 +625,27 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect(await indexRows(id)).toEqual([]);
   });
 
+  it("erases the room even when the index can't be reached, and no list shows its row after (PR 1093's re-review)", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const id = await deleted();
+    expect(await indexRows(id)).toEqual([{ workspace_id: id }]);
+    const [{ deleted_at }] = await all(id, "SELECT deleted_at FROM room_deletion");
+    await inRoom(id, (sql) => {
+      sql.exec("CREATE TABLE test_deleted_rooms_down (x INTEGER)");
+      sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
+      sql.exec("DELETE FROM test_deletion_now");
+      sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", deleted_at + 7 * DAY + 1);
+    });
+    await alarmPass(stub(id));
+    // Erased on the first due pass: the erasure never waits on the index.
+    expect((await all(id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(1);
+    expect(await indexRows(id)).toEqual([{ workspace_id: id }]);
+    // Its row, past its 7 days, goes by the index's own pruning before any list.
+    await runInDurableObject(INDEX(), (_: any, state: any) => void state.storage.sql.exec("UPDATE deleted_room SET deleted_at = ? WHERE workspace_id = ?", Date.now() - 7 * DAY - 1, id));
+    expect((await api(OPERATOR, "GET", "/v1/moderation/deleted-workspaces")).body.workspaces.some((w: any) => w.workspace_id === id)).toBe(false);
+    expect(await indexRows(id)).toEqual([]);
+  });
+
   it("never lists a room again from a note its restore overtook, but lists it again once deleted again (PR 1093's review)", async () => {
     const id = await deleted();
     const [{ deleted_at }] = await all(id, "SELECT deleted_at FROM room_deletion");

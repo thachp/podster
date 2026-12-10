@@ -423,6 +423,23 @@ pub(super) fn erase_if_due(sql: &SqlStorage, now: i64) -> R<bool> {
     Ok(true)
 }
 
+/// Test builds only: whether a test made the deleted-rooms index unreachable for this room, by its
+/// `test_deleted_rooms_down` table. Always false in a deployed build.
+fn deleted_rooms_down(sql: &SqlStorage) -> bool {
+    #[cfg(feature = "failpoints")]
+    if rows(
+        sql,
+        "SELECT 1 AS t FROM sqlite_master WHERE type = 'table' AND name = 'test_deleted_rooms_down'",
+        vec![],
+    )
+    .is_ok_and(|found| !found.is_empty())
+    {
+        return true;
+    }
+    let _ = sql;
+    false
+}
+
 /// Whether the room's erasure is due now: deleted, not yet erased, and its 7 days passed on the erasure's own clock.
 fn erasure_due(sql: &SqlStorage) -> R<bool> {
     Ok(rows(
@@ -628,16 +645,28 @@ impl Workspace {
         }
         // A slot that won't give back doesn't hold up the erasure; its failure is answered after.
         let released = self.give_slot_back(&sql).await;
-        // Off the operators' list before the erasure (issue 892, ruling 93; PR 1093's review), so no row outlives the 7
-        // days: an index that doesn't answer holds the erasure to the next pass, with the upkeep's backoff.
+        // Off the operators' list before the erasure (issue 892, ruling 93; PR 1093's reviews), best effort: the erasure
+        // never waits on the index. A removal that fails is logged by the room's ID and a code, and the index's own 7-day
+        // pruning, which runs before every list, drops the row, so an operator never sees it.
         if erasure_due(&sql)? {
             let room = objects::room_id(&sql).unwrap_or_default();
-            principal::deleted_rooms::call(
-                &self.env,
-                principal::deleted_rooms::FORGET,
-                &json!({ "workspace_id": room }),
-            )
-            .await?;
+            let forgotten = if deleted_rooms_down(&sql) {
+                Err(ApiError::internal("deleted rooms index down (test)"))
+            } else {
+                principal::deleted_rooms::call(
+                    &self.env,
+                    principal::deleted_rooms::FORGET,
+                    &json!({ "workspace_id": room }),
+                )
+                .await
+                .map(|_| ())
+            };
+            if forgotten.is_err() {
+                console_error!(
+                    "{}",
+                    json!({ "at": "workspace.erase", "ws": room, "code": "deleted_rooms_forget_failed" })
+                );
+            }
         }
         let erasing = sql.clone();
         let erased = Rc::new(RefCell::new(false));

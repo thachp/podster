@@ -157,6 +157,7 @@ mod room_app;
 mod room_delete;
 mod room_tags;
 mod roster_names;
+mod runner_rules;
 mod script_bindings;
 mod service_delete;
 mod service_size;

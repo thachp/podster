@@ -16,6 +16,7 @@
  */
 import { isReferenceRecord, type ReferenceRecordEntry } from "./references.js";
 import type { RunDecisionRecord } from "./policy.js";
+import { checkRoomRules, type RoomRulesRecord } from "./room-rules.js";
 import { isSpecialistRecord, isSpecialistRun, type SpecialistRun } from "./specialists.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -183,6 +184,11 @@ export type RunsState = {
   entries: Record<string, RunEntry>;
   ledger: Ledger;
   next_reservation: number;
+  /**
+   * Issue 1046: each room's Runner rules as Runner took them, and the confirmation it owes, keyed by room (`room-rules.ts`).
+   * Missing in a record from before. Never `policy.json`, which Runner doesn't rewrite.
+   */
+  room_rules?: Record<string, RoomRulesRecord>;
 };
 
 export const emptyRuns = (): RunsState => ({ version: 1, agent_id: null, entries: {}, ledger: { day: 0, spent_micro_usd: 0, reservations: {} }, next_reservation: 1 });
@@ -290,6 +296,10 @@ export function checkRuns(v: unknown): string | null {
   const ledger = v.ledger;
   if (!isObj(ledger) || !isCount(ledger.day) || !isCount(ledger.spent_micro_usd) || !isObj(ledger.reservations)) return "ledger";
   for (const amount of Object.values(ledger.reservations)) if (!isCount(amount) || amount === 0) return "ledger.reservations";
+  if (v.room_rules !== undefined) {
+    const rules = checkRoomRules(v.room_rules);
+    if (rules) return rules;
+  }
   if (!isObj(v.entries)) return "entries";
   for (const [key, e] of Object.entries(v.entries)) {
     const at = `entries[${JSON.stringify(key.slice(0, 80))}]`;
@@ -367,5 +377,9 @@ export function forgetBlocked(state: RunsState): string | null {
   return null;
 }
 
-/** What `forget` leaves: no entries, and the day's ledger kept, so forgetting doesn't reset the day's spend (L5). */
-export const afterForget = (state: RunsState): RunsState => ({ ...emptyRuns(), ledger: { day: state.ledger.day, spent_micro_usd: state.ledger.spent_micro_usd, reservations: {} }, next_reservation: state.next_reservation });
+/**
+ * What `forget` leaves: no entries, and the day's ledger kept, so forgetting doesn't reset the day's spend (L5). The rooms'
+ * rules are kept too (issue 1046): they're the rooms', not a task's, and forgetting them would forget which revisions
+ * were already taken.
+ */
+export const afterForget = (state: RunsState): RunsState => ({ ...emptyRuns(), ledger: { day: state.ledger.day, spent_micro_usd: state.ledger.spent_micro_usd, reservations: {} }, next_reservation: state.next_reservation, ...(state.room_rules ? { room_rules: state.room_rules } : {}) });

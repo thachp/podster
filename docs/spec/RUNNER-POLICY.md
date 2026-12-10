@@ -241,6 +241,20 @@ Ruled by the architect (ruling 89) and built as above, with these details, which
 - **The event carries IDs only.** `runner_rules.changed` is one room event, delivered to every agent taking part and no person, with no revision: an agent reads the revision with `getRunnerRules`, and a task read carries `runner_rules_revision`. Its audit row holds the old and new revision, never a rule, a host or a tool.
 - **The switch.** The gateway's `RUNNER_ROOM_RULES` is unset everywhere, staging included, until Runner's slice and the security review. Runner pairings made while it's on get both tools as host defaults; Runner itself asks for them only from its own slice.
 
+### The Runner slice as built (issue 1046, slice 6)
+
+Built as decisions 4 to 9 say (`apps/runner/src/core/room-rules.ts`, `policy.ts`'s `effectiveRoom`, `parseRoomRules` and `factsFit`, and `lifecycle.ts`). Where the design left a behaviour open, Runner takes the more restrictive choice:
+
+- **An older pairing in a room with rules runs nothing there.** A pairing without `get_runner_rules` can't read the rules, so a task whose `get_task` names a revision above 0 is declined, or released, with `runner_rules_unsupported`, and Runner logs `pair_again_for_room_rules` once. Rooms without rules (revision 0) run exactly as before. Its status stays Pending, as RP-15 says.
+- **A revision Runner can't read waits, and stops a run.** A `runner_rules_revision` on `get_task` that isn't a whole number is never read as 0: the task waits (`rules_unavailable`). So does a failed rules read, or an answer that can't be tied to the room or to at least the revision named; none of these is confirmed. At an active run's check-in, the same failure stops the run (`policy_rules_unavailable`), which is then evaluated afresh.
+- **Strict answers.** An unknown key, top-level or in `rules`, is `runner_update_needed`, like an unknown schema. Tools out of `TOOLS`' order, hosts unsorted or repeated, and anything else core wouldn't have written are `rules_invalid`.
+- **The stored revision wins over a lower one named later.** Runner keeps applying the highest revision it took, even when a task read names a lower one, 0 included. `forget` keeps the rules record, since it belongs to the rooms, not to a task.
+- **The summary's `attended`** is true when the effective mode asks or the machine's owner hasn't accepted the trust statement for the room, since either way runs there ask first.
+- **Confirmation before accepting.** Runner sends a confirmation owed for the room just before `accept_task`, so the accept gate (ruling 89 (2)) doesn't hold it on a revision it already applied. A `runner_rules_pending` refusal has the task evaluated afresh at the next pass. A confirmation Podster refuses is dropped and logged by code, not resent; any other failure is retried with the same key.
+- **The check-in fit** (decision 8) is used only where the decided or the fresh facts name room rules. Everywhere else a check-in compares the facts exactly, as before.
+
+Runner logs `room_rules.read`, `room_rules.applied` and `room_rules.not_applied` with the room's ID, the revision and a code, never a host, a tool list or a rule's value. The gateway's runner-core spec runs RP-01, RP-05 and RP-07 against the real API with `RUNNER_ROOM_RULES` on; the Runner unit tests run RP-01, RP-03 to RP-07, RP-12, RP-13 and RP-15. RP-16, on the owner's machine against staging, hasn't run.
+
 ## 7. Questions for the owner
 
 Only product calls. Everything else above is the architect's.

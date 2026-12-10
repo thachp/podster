@@ -101,6 +101,7 @@ const FEATURE_ERASED: &[&[&str]] = &[
     super::release_branch_setup::ERASED,
     super::repo_tokens::ERASED,
     super::room_tags::ERASED,
+    super::runner_rules::ERASED,
     super::service_size::ERASED,
     super::ship::ERASED,
     super::specialists::ERASED,

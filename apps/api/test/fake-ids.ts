@@ -18,6 +18,7 @@ const FIXED = 1_000;
 /** Each spec file's block, and its label tag: two lowercase letters, so one label prefix is never the start of another. */
 export const FAKE_ID_BLOCKS = {
   "app-store": { block: 13, tag: "as" },
+  "demo-hostname": { block: 27, tag: "dh" },
   "design-demo-job": { block: 26, tag: "dj" },
   "existing-repo-link": { block: 16, tag: "el" },
   "existing-repo-sync": { block: 17, tag: "es" },

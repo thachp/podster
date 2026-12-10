@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState } from "react";
 import { cn } from "cn";
+import { seedDesignNav } from "@/components/shell/design-nav";
 import { seedIdeasNav } from "@/components/shell/ideas-nav";
 import { seedTestingNav } from "@/components/shell/testing-nav";
 import { CommandNotice, useCommands } from "../team/commands";
@@ -32,6 +33,9 @@ const SWITCHES = {
     on: "Deliverables required. Each new task needs at least one type; older tasks are left as they are.",
     who: WHO_SWITCHES,
   },
+  // Design (issue 979, DESIGN-DEMO.md section 2): the owner's or a human admin's, at the room's policy version, after Ship.
+  // Off takes nothing down: the current Demo keeps serving until someone retires it.
+  design: { path: "design/settings", field: "enabled", label: "Design", off: "Design turned off. The current Demo keeps serving until someone retires it.", on: "Design turned on. Its page is in the Sidebar.", who: WHO_SWITCHES },
   // The owner's decision of 2026-12-03, on Code and releases, as the demo's toggles there: the owner's alone.
   mergeWhenApproved: {
     path: "merge-when-approved",
@@ -76,7 +80,7 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
     refocus();
     // The Sidebar's Ideas follows the switch once it saves (issues 919 and 958): shown while it's on, gone while it's off.
     const next = !on;
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: next }, next ? which.on : which.off, { method: "PUT", focus: !toasts, explain, onOk: setting === "ideas" ? () => seedIdeasNav(roomId, next) : setting === "testing" ? () => seedTestingNav(roomId, next) : undefined });
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: next }, next ? which.on : which.off, { method: "PUT", focus: !toasts, explain, onOk: setting === "ideas" ? () => seedIdeasNav(roomId, next) : setting === "testing" ? () => seedTestingNav(roomId, next) : setting === "design" ? () => seedDesignNav(roomId, next) : undefined });
     setPending(false);
   };
 

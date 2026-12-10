@@ -65,6 +65,10 @@ Output is one line per step, with pull request numbers, shas and run IDs only. m
 deploy-staging's whole output goes to log files under $TMPDIR/podster-merge-queue/, named in the
 output. A line copied from them has any 32-hex-character string and GitHub token masked.
 
+Every git fetch and push has SSH keepalives, a connect timeout and a deadline (300 s, or
+PODSTER_GIT_DEADLINE seconds; scripts/lib/net-git.sh). One that times out is tried once more; a
+second timeout stops the queue with a line naming the step, so a hung connection never stalls it.
+
 It never reruns a workflow, never dismisses an alert and never merges any way but through
 scripts/merge-gate.
 
@@ -139,12 +143,25 @@ say() { echo "merge-queue: $*"; }
 # Lines copied from a log: an account ID's shape (32 hex characters) and GitHub tokens are masked.
 masked() { sed -E 's/(^|[^0-9a-fA-F])[0-9a-fA-F]{32}([^0-9a-fA-F]|$)/\1[masked]\2/g; s/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/[masked]/g'; }
 g() { git -C "$root" "$@"; }
-fetch() { # fetch [ARGS...]: git fetch from origin, five tries for a flaky network
-  local n
+# Every git call that reaches the network is bounded: SSH keepalives, a connect timeout and a watchdog deadline
+# (scripts/lib/net-git.sh). A hung fetch or push stops the queue with a line that names the step.
+. "$root/scripts/lib/net-git.sh"
+net_git_init "$root"
+fetch() { # fetch [ARGS...]: git fetch from origin, five tries for a flaky network, but a second timeout gives up
+  local n code timeouts=0
+  net_git_problem=
   for n in 1 2 3 4 5; do
-    g fetch -q origin "$@" 2> /dev/null && return 0
+    code=0
+    net_git_once g fetch -q origin "$@" 2> /dev/null || code=$?
+    [ "$code" -ne 0 ] || return 0
+    if [ "$code" -eq 124 ]; then
+      timeouts=$((timeouts + 1))
+      if [ "$timeouts" -ge 2 ]; then net_git_problem="$net_git_problem, twice"; return 1; fi
+      continue
+    fi
     sleep $((n * 5))
   done
+  net_git_problem="$net_git_problem, five times"
   return 1
 }
 
@@ -193,7 +210,7 @@ if [ "$dry" = true ]; then
     holder=$(lock_holder || true)
     if [ -n "$holder" ] && kill -0 "$holder" 2> /dev/null; then say "dry run: note that another queue is running (pid $holder)"; fi
   fi
-  fetch || { echo "merge-queue: could not fetch origin" >&2; exit 1; }
+  fetch || { echo "merge-queue: stopped before the first item, at the fetch: could not fetch origin: $net_git_problem" >&2; exit 1; }
   for ((current = start; current < ${#prs[@]}; current++)); do
     pr=${prs[$current]} sha=${reviewed[$current]} old=${olds[$current]}
     current_step="read"
@@ -260,7 +277,7 @@ work="${work%/}/podster-merge-queue/run-$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$work"
 say "queue ${prs[*]/#/#} from #${prs[$start]}; logs in $work"
 
-fetch || { echo "merge-queue: could not fetch origin" >&2; exit 1; }
+fetch || { echo "merge-queue: stopped before the first item, at the fetch: could not fetch origin: $net_git_problem" >&2; exit 1; }
 main_wt="$work/main"
 g worktree add -q --detach "$main_wt" origin/main > /dev/null 2>&1 || { echo "merge-queue: could not make a worktree at origin/main" >&2; exit 1; }
 worktrees+=("$main_wt")
@@ -347,8 +364,15 @@ stacked_rebase() { # stacked_rebase PR SHA OLD BRANCH: rebases onto main, retarg
   new=$(git -C "$w" rev-parse HEAD) || stop "could not read the rebased head"
   gh pr edit "$pr" --base main > /dev/null 2>&1 || stop "could not retarget it to main; nothing was pushed"
   say "#$pr retargeted $base -> main"
-  git -C "$w" push -q --force-with-lease="refs/heads/$br:$sha" origin "HEAD:refs/heads/$br" > /dev/null 2>&1 \
-    || stop "the push of $new was refused (the branch is no longer at the reviewed $sha, or the network failed)"
+  # A push that times out is tried once more, with the same lease. A second try refused after the first timed out may
+  # mean the first landed, so the line says so.
+  net_git git -C "$w" push -q --force-with-lease="refs/heads/$br:$sha" origin "HEAD:refs/heads/$br" > /dev/null 2>&1 || {
+    case "$net_git_problem" in
+      *"timed out"*", twice") stop "the push of $new: $net_git_problem; nothing else was pushed" ;;
+      *"then its retry failed"*) stop "the push of $new timed out once and its retry was refused: the first try may have landed; look at $br before resuming" ;;
+      *) stop "the push of $new was refused (the branch is no longer at the reviewed $sha, or the network failed)" ;;
+    esac
+  }
   say "#$pr rebased onto main from $old and pushed $new"
   head=$new
   wait_head "$pr" "$new"
@@ -375,7 +399,7 @@ update_branch() { # update_branch PR: brings a pull request based on main up to 
     if read_pr "$pr" && [ "$head" != "$before" ]; then break; fi
   done
   [ "$head" != "$before" ] || stop "its head did not move after gh pr update-branch"
-  fetch || stop "could not fetch origin"
+  fetch || stop "could not fetch origin: $net_git_problem"
   say "#$pr update: head now $head"
 }
 
@@ -410,15 +434,15 @@ merge_item() {
   local pr=${prs[$current]} sha=${reviewed[$current]} old=${olds[$current]} attempt reviewed_base code out log
   for attempt in 1 2 3; do
     current_step="update"
-    fetch || stop "could not fetch origin"
+    fetch || stop "could not fetch origin: $net_git_problem"
     read_pr "$pr" || stop "could not read the pull request"
     if [ "$state" = MERGED ]; then check_merged; return 0; fi
     [ "$state" = OPEN ] || stop "it is $state"
-    g cat-file -e "$sha^{commit}" 2> /dev/null || fetch "$sha" || stop "the reviewed $sha can't be fetched"
+    g cat-file -e "$sha^{commit}" 2> /dev/null || fetch "$sha" || stop "the reviewed $sha can't be fetched: $net_git_problem"
     if [ -n "$old" ] && [ "$head" = "$sha" ]; then
-      g cat-file -e "$old^{commit}" 2> /dev/null || fetch "$old" || stop "the old base $old can't be fetched"
+      g cat-file -e "$old^{commit}" 2> /dev/null || fetch "$old" || stop "the old base $old can't be fetched: $net_git_problem"
       stacked_rebase "$pr" "$sha" "$old" "$branch"
-      fetch || stop "could not fetch origin"
+      fetch || stop "could not fetch origin: $net_git_problem"
     else
       if [ "$base" != main ]; then
         if [ -n "$old" ]; then stop "its head $head isn't the reviewed sha and it still targets $base"; fi
@@ -443,7 +467,8 @@ merge_item() {
     wait_pr_ci "$pr" "$head"
 
     current_step="merge-gate"
-    to_main > /dev/null || stop "could not bring the main worktree to origin/main"
+    net_git_problem=
+    to_main > /dev/null || stop "could not bring the main worktree to origin/main${net_git_problem:+: $net_git_problem}"
     log="$work/merge-gate-$pr-$attempt.log"
     code=0
     (cd "$main_wt" && scripts/merge-gate "$pr" "$head" --merge) > "$log" 2>&1 < /dev/null || code=$?
@@ -464,7 +489,9 @@ merge_item() {
 deploy_item() {
   local pr=${prs[$current]} tip try code log
   current_step="deploy"
-  tip=$(to_main) || stop "could not bring the main worktree to origin/main"
+  net_git_problem=
+  to_main > "$work/main-tip" || stop "could not bring the main worktree to origin/main${net_git_problem:+: $net_git_problem}"
+  tip=$(cat "$work/main-tip")
   wait_main_ci "$tip"
   for try in 1 2 3; do
     log="$work/deploy-$pr-$try.log"

@@ -4300,7 +4300,7 @@ function svcFullNote() {
   const adm = svcAdmin();
   return SVC_ENVS.map((e, i) => {
     const f = svcFullOn(i); if (!f.length) return '';
-    return '<div class="confirm" role="status"' + (adm ? ' style="border-color:var(--need-line)"' : '') + '><b>The ' + e[0] + ' storage is full</b><span class="muted">' + f.join(' and ') + (f.length === 1 ? ' has' : ' have') + ' reached ' + svcMB(SVC_CAP) + ', so the app\'s writes on ' + e[1] + ' are refused, whichever database they\'d change. Reads go on, and nothing is deleted. Writes start again once every database there is under ' + svcMB(SVC_CAP) + '.</span></div>';
+    return '<div class="confirm" role="status"' + (adm ? ' style="border-color:var(--need-line)"' : '') + '><b>The ' + e[0] + ' storage is full</b><span class="muted">' + f.join(' and ') + (f.length === 1 ? ' has' : ' have') + ' reached ' + svcMB(SVC_CAP) + ', so the app\'s writes on ' + e[1] + ' are refused, whichever database they\'d change. Reads go on, and nothing is deleted. Writes stay refused while it\'s full, and the app\'s own deletes are writes too, so it can\'t make room itself. Ask Podster\'s operators: they can open a short cleanup window.</span></div>';
   }).join('');
 }
 function svcStorage() {
@@ -4308,7 +4308,7 @@ function svcStorage() {
   return '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="svc-st-h"><span class="label" id="svc-st-h">Storage</span>' +
     '<div class="panel" style="overflow-x:auto"><table class="tbl infra-tbl"><thead><tr><th scope="col">Database</th><th scope="col">Live site</th><th scope="col">Previews</th></tr></thead><tbody>' +
     row('STORE', 'The app\'s store') + S.svc.list.map((s) => row(s.b, s.on ? '' : SVC_WORDS.off)).join('') + '</tbody></table></div>' +
-    '<p class="faint" style="font-size:13px;margin:0">Each database holds up to ' + svcMB(SVC_CAP) + ', the store included. When one is full, the app\'s writes on that site are refused and reads go on; nothing is deleted. Sizes come from Cloudflare\'s own record of each database, read about once an hour (last ' + esc(S.svc.readAt) + '), never by looking inside it. Only people in this workroom see them, never agents.</p></section>';
+    '<p class="faint" style="font-size:13px;margin:0">Each database holds up to ' + svcMB(SVC_CAP) + ', the store included. When one is full, the app\'s writes on that site are refused and reads go on; nothing is deleted. Sizes come from Cloudflare\'s own record of each database, read about once an hour (last ' + esc(S.svc.readAt) + '), never by looking inside it. The owner, admins and members see them, never agents.</p></section>';
 }
 function infraTab() {
   const A = S.svc; const adm = svcAdmin();

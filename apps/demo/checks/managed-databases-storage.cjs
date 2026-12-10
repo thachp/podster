@@ -16,13 +16,13 @@ module.exports = () => {
   // Sizes against the cap, the store first; a database not made has no size, one never read says so
   want('seed', '>Storage<', '<th scope="col">Database</th><th scope="col">Live site</th><th scope="col">Previews</th>', '<span class="mono">STORE</span><br><span class="faint" style="font-size:12.5px">The app\'s store</span>',
     '39 MB of 500 MB', '1.6 MB of 500 MB', '212 MB of 500 MB', '3.9 MB of 500 MB', '61 MB of 500 MB', 'No database yet', 'Each database holds up to 500 MB, the store included.',
-    'read about once an hour (last 20 min ago), never by looking inside it. Only people in this workroom see them, never agents.');
+    'read about once an hour (last 20 min ago), never by looking inside it. The owner, admins and members see them, never agents.');
   none('seed', 'storage is full', 'Full ·', 'Not read yet', 'rows', 'tables');
   if (panel().indexOf('>Storage<') < panel().indexOf('>Databases<')) throw new Error('storage: comes after the databases');
   S.svc.list[0].use[1] = null; __t.render(); want('not read', 'Not read yet'); S.svc.list[0].use[1] = 3900000;
   // Full: the live site's writes are refused, whichever database; reads go on; the previews aren't touched
   S.trouble.svcFull = true; __t.render();
-  want('full', '<b>The live site\'s storage is full</b>', 'ORDERS has reached 500 MB, so the app\'s writes on orders.bakeryonelm.example are refused, whichever database they\'d change. Reads go on, and nothing is deleted. Writes start again once every database there is under 500 MB.',
+  want('full', '<b>The live site\'s storage is full</b>', 'ORDERS has reached 500 MB, so the app\'s writes on orders.bakeryonelm.example are refused, whichever database they\'d change. Reads go on, and nothing is deleted. Writes stay refused while it\'s full, and the app\'s own deletes are writes too, so it can\'t make room itself. Ask Podster\'s operators: they can open a short cleanup window.',
     'Full · 500 MB of 500 MB', 'style="border-color:var(--need-line)"><b>The live site');
   none('full', 'The previews\' storage is full', 'previews\'s');
   // The store is held to the same cap; a full preview database refuses the preview host's writes

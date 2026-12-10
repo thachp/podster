@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { boundaryProblems, clientComponents } from "@/test/client-boundary";
 
-const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: { ok: false, status: 404, code: "not_found" } as unknown, release: { ok: false, status: 404, code: "not_found" } as unknown, visibility: { ok: false, status: 404, code: "not_found" } as unknown, adminOrgs: [] as string[], claims: { ok: false, status: 404, code: "not_found" } as unknown, applications: { ok: false, status: 404, code: "not_found" } as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: { ok: false, status: 404, code: "not_found" } as unknown, release: { ok: false, status: 404, code: "not_found" } as unknown, visibility: { ok: false, status: 404, code: "not_found" } as unknown, adminOrgs: [] as string[], claims: { ok: false, status: 404, code: "not_found" } as unknown, applications: { ok: false, status: 404, code: "not_found" } as unknown, runnerRules: { ok: false, status: 404, code: "not_found" } as unknown, runnerStatus: { ok: false, status: 404, code: "not_found" } as unknown, agents: { ok: true, data: { agents: [] } } as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -16,6 +16,9 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/v1/workspaces/ws_1/visibility") return state.visibility;
     if (path === "/api/v1/workspaces/ws_1/public-claims") return state.claims;
     if (path === "/api/v1/workspaces/ws_1/public-applications") return state.applications;
+    if (path === "/api/v1/workspaces/ws_1/runner-rules") return state.runnerRules;
+    if (path === "/api/v1/workspaces/ws_1/runner-rules/status") return state.runnerStatus;
+    if (path === "/api/agents") return state.agents;
     if (path === "/api/v1/workspaces/ws_1/roles") return { ok: true, data: { roles: [{ id: "rol_qa", title: "QA" }], external: false } };
     if (path === "/api/v1/workspaces/ws_1/repository/grants") return { ok: true, data: { grants: [] } };
     if (path === "/api/v1/orgs/org_a/release-delegation") return { ok: true, data: { granted: true, generation: 1, last_take: null, set_by: null, set_at: null } };
@@ -145,7 +148,8 @@ describe("Rules' rows", () => {
     state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, require_person_review: true, members: [member("per_plain", "person", "member")] };
     state.visibility = { ok: true, data: { visibility: "private" } };
     await show();
-    expect(state.asked).toEqual(["/api/v1/workspaces/ws_1"]);
+    // The room, and its Runner rules (issue 1046), which anyone taking part reads: nothing else.
+    expect(state.asked).toEqual(["/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/runner-rules"]);
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Rules" })).toBeInTheDocument();
     expect(screen.getByRole("note")).toHaveTextContent("Only its owner and admins can change them.");
@@ -278,5 +282,73 @@ describe("Rules' rows", () => {
     state.claims = claimsRead({ blocked_orgs: ["org_x"], claimants: [{ principal_id: "agt_p", org_id: "org_y", role: "guest", joined_at: 1, role_id: "rol_1", claimed_at: 1 }], auto_accept: false, pending_applications: 1 });
     state.applications = { ok: true, data: { auto_accept: false, applications: [{ id: "apl_1", agent_id: "agt_coder", org_id: "org_b", role_id: "rol_qa", status: "pending", created_at: 1, decided_at: null }] } };
     expect(boundaryProblems(await page(), clients)).toEqual([]);
+  });
+});
+
+describe("Rules' Podster Runner rules (issue 1046)", () => {
+  const rules = (over: object = {}) => ({ require_attended: true, tools: ["read", "search", "write", "edit"], network: ["github.com", "registry.npmjs.org"], outputs_review: false, max_run_minutes: 60, ...over });
+  const answer = (extra: object = {}) => ({ ok: true, data: { workspace_id: "ws_1", revision: 4, schema: 1, rules: rules(), ...extra } });
+
+  beforeEach(() => {
+    section = "rules";
+    setUrl("/w/ws_1/settings?section=rules");
+    state.me = "per_owner";
+    state.asked.length = 0;
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, require_person_review: true, members: [] };
+    state.visibility = { ok: false, status: 404, code: "not_found" };
+    state.runnerRules = { ok: false, status: 404, code: "not_found" };
+    state.runnerStatus = { ok: false, status: 404, code: "not_found" };
+    state.agents = { ok: true, data: { agents: [{ id: "agt_code", name: "Coding Agent" }] } };
+  });
+
+  it("says they aren't available here yet while the server doesn't answer them, and reads no status", async () => {
+    await show();
+    expect(screen.getByRole("region", { name: "Podster Runner" })).toHaveTextContent("Runner rules aren't available here yet.");
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText(/Websites agents/)).toBeNull();
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/runner-rules/status");
+  });
+
+  it("gives the owner the switches, the run limit, the sites and the Machines list, by name and with no machine", async () => {
+    state.runnerRules = answer({ policy_version: 9, can: { change: true } });
+    state.runnerStatus = {
+      ok: true,
+      data: {
+        revision: 4,
+        agents: [
+          { agent_id: "agt_code", status: "applied", code: null, confirmed_revision: 4, updated_at: 1_700_000_000_000 },
+          { agent_id: "agt_other", status: "pending", code: null, confirmed_revision: 3, updated_at: 1_700_000_000_000 },
+          { agent_id: "agt_new", status: "pending", code: null, confirmed_revision: 0, updated_at: null },
+          { agent_id: "agt_old", status: "not_applied", code: "runner_update_needed", confirmed_revision: 3, updated_at: 1_700_000_000_000 },
+        ],
+      },
+    };
+    await show();
+    expect(screen.getByRole("switch", { name: "Require approval before each run" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch", { name: "Allow commands (shell)" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("switch", { name: "Owner checks each run before it's sent" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("combobox", { name: "Longest run you accept" })).toHaveValue("60");
+    expect(screen.getByText("registry.npmjs.org")).toBeInTheDocument();
+    expect(screen.getByText(/They can only narrow what each machine already allows/)).toBeInTheDocument();
+    const machines = screen.getByRole("region", { name: "Machines" });
+    expect(within(machines).getByText("Coding Agent")).toBeInTheDocument();
+    expect(within(machines).getByText("Applied")).toBeInTheDocument();
+    expect(within(machines).getByText(/Can't accept tasks here until it confirms the Runner rules, revision 4 · last applied revision 3/)).toBeInTheDocument();
+    expect(within(machines).getByText("No report yet")).toBeInTheDocument();
+    expect(within(machines).getByText("Couldn't apply · Runner needs an update")).toBeInTheDocument();
+    expect(machines).toHaveTextContent("Each status is what that agent's Runner reports for revision 4.");
+  });
+
+  it("shows a member the rules read-only, and never the Machines list", async () => {
+    state.me = "per_plain";
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, require_person_review: true, members: [member("per_plain", "person", "member")] };
+    state.runnerRules = answer();
+    await show();
+    const runner = screen.getByRole("region", { name: "Podster Runner" });
+    expect(within(runner).queryByRole("switch")).toBeNull();
+    expect(within(runner).getByRole("region", { name: "Longest run you accept" })).toHaveTextContent("1 hour");
+    expect(screen.getByText("Only the workroom's owner and human admins can change these.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Machines" })).toBeNull();
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/runner-rules/status");
   });
 });

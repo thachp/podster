@@ -18,7 +18,7 @@ import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from ".
 import { handleUpload } from "./uploads";
 import { handleGithubWebhook } from "./github-webhook";
 import { handleStripeWebhook } from "./stripe-webhook";
-import { RUNNER_RULES_CAPABILITIES } from "./capabilities/runner-rules";
+import { isRunnerRulesPath, RUNNER_RULES_CAPABILITIES, runnerRulesSwitchedOn } from "./capabilities/runner-rules";
 import { agentAuthCapabilities, executableFor, handlePairing, handlePairingRedeem, onPairingHost, referencesHeldBy, sweepPairings } from "./pairing";
 import { handleUpstreamApi, handleUpstreamCallback, UPSTREAM_CALLBACK_PATH } from "./upstream";
 import { aliasA2aPath, answerA2a, checkA2aRequest, handleA2aCard, isA2aPath, isCardPath } from "./a2a";
@@ -1594,6 +1594,9 @@ const appHandler = {
     const path = url.pathname.slice("/api".length);
     if (isFilePath(path)) return request.method === "GET" ? serveFile(env, identity, path) : denied("not_found", 405);
     if (!allowedPassthrough(path) && !allowedInbox(request.method, path, url.searchParams)) return denied("not_found", 404);
+    // People's Runner rules routes (issue 1046) answer only while RUNNER_ROOM_RULES is on, so the web shows its screens only
+    // then, as Design's do. Off answers 404 `not_found` before the API, which narrows nothing it would have allowed.
+    if (isRunnerRulesPath(path) && !runnerRulesSwitchedOn(env)) return denied("not_found", 404);
     if (sensitiveCommand(request.method, path) && !(await withinLimit(env.RL_SENSITIVE, `invite-or-create:${session.user.id}`))) return rateLimited();
     const hasBody = !["GET", "HEAD"].includes(request.method);
     const text = hasBody ? await request.text() : undefined;

@@ -15,6 +15,8 @@ const PRIMARY = "min-h-11 sm:min-h-9";
 const REFUSED: Record<string, string> = {
   not_allowed: "Only the person this task is offered to can accept or decline it.",
   invalid_argument: "Declining needs a reason.",
+  // Ruling 89 (2): an agent whose Runner reported here before accepts only once it has applied the room's current Runner rules.
+  runner_rules_pending: "This workroom's Runner rules changed, and this agent's Runner hasn't confirmed them yet. It can accept once its Runner applies them at its next check-in.",
 };
 
 /** What to say when accepting or declining doesn't go through. A lost answer reaches this as "unknown". */

@@ -1,0 +1,787 @@
+//! Idea rewards (issue 919 phase 2, slice R5; [ideas](../../../docs/spec/IDEAS.md) sections 7.2 to 7.6; the owner's Q1 to
+//! Q7 and ACH rule of 2026-12-04; decision 282; the architect's ruling 92). Pure: the Workspace reads the rows, asks this,
+//! and writes what it decides. Who may ask is `podster_policy::idea_rewards`'s rule, never this module's.
+//!
+//! A room's owner funds a **round** once, through Checkout: a base reward and a budget within the Q6 figures, paid by card
+//! for 1,000 USD or less and by ACH Direct Debit over it ([`payment_method`]). The round is funded only on Podster's own read
+//! of a succeeded payment for exactly the budget ([`decide_funding`]); nothing is set aside, promised or transferred before
+//! that. A person's idea sent while the round's money left covers the base reward **sets it aside** ([`submit_reward`]); a
+//! triager **promises** it at acceptance, at that amount or raised, never lowered, within 5 to 100 USD and what's left
+//! ([`decide_accept`]); reject, duplicate and withdraw **give it back** ([`decide_give_back`]); a reopen takes it back only
+//! while the same round is funded and covers it ([`decide_reopen`]); closing the round ends every reward not promised and
+//! refunds `funded − committed` once ([`decide_close`]).
+//!
+//! **Only people are paid** (decision 282). An idea an agent sent never has a reward, set aside, added or raised, and its
+//! sender is never a payee ([`eligible`], [`payee_is_person`]). Nor is the room's owner, a human admin or the round's funder,
+//! who control the money. A promised reward is paid only to the idea's sender, after an operator confirms it and only from a
+//! charge that has succeeded ([`decide_confirm`]). Turning rewards off never cancels a promise.
+//!
+//! **Who sees the payout** (ruling 92): payee readiness and the payout states are the payee's, the owner's, human admins'
+//! and operators' only. Everyone else, Coordinators and other triagers included, sees a neutral `pending` until the reward
+//! is transferred, then `transferred` ([`view`]).
+
+/// The only currency (the owner's Q6).
+pub const CURRENCY: &str = "usd";
+/// The smallest reward for an accepted idea, in cents: 5 USD (the owner's Q6). A raise never goes below it.
+pub const MIN_REWARD_MINOR: i64 = 500;
+/// The largest reward for an accepted idea, in cents: 100 USD (the owner's Q6). A raise never goes above it.
+pub const MAX_REWARD_MINOR: i64 = 10_000;
+/// The smallest round budget, in cents: 25 USD (the owner's Q6).
+pub const MIN_BUDGET_MINOR: i64 = 2_500;
+/// The largest round budget, in cents: 500 USD (the owner's Q6).
+pub const MAX_BUDGET_MINOR: i64 = 50_000;
+/// The largest charge paid by card, in cents: 1,000 USD. Over it, ACH Direct Debit (the owner's decision of 2026-12-04).
+pub const CARD_MAX_MINOR: i64 = 100_000;
+/// Idea-reward money funded and not yet transferred or refunded across the whole pilot, in cents: 2,000 USD (the owner's
+/// Q6), held apart from paid tasks' own limit by the pilot ledger (slice R4).
+pub const PILOT_OUTSTANDING_MAX_MINOR: i64 = 200_000;
+/// One day, in milliseconds.
+pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// A funded round closes itself this long after funding: the paid-tasks holding rule.
+pub const ROUND_OPEN_MS: i64 = 30 * DAY_MS;
+/// A sender not payout-ready this long after acceptance goes to operator review (the owner's Q6).
+pub const PAYEE_READY_MS: i64 = 60 * DAY_MS;
+/// What every round's ID starts with.
+pub const ROUND_ID_PREFIX: &str = "ird_";
+/// What every reward's ID starts with.
+pub const REWARD_ID_PREFIX: &str = "irw_";
+/// What every person's ID starts with, as the gateway names one. An agent's never does.
+pub const PERSON_ID_PREFIX: &str = "per_";
+
+/// Why an idea-reward decision was refused. The Workspace answers each with its stable code ([`RewardError::code`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RewardError {
+    /// `invalid_argument`, naming the field: an amount outside the Q6 figures, a lowered reward, or a reward on an idea
+    /// whose line can't take one.
+    InvalidArgument(&'static str),
+    /// `rewards_off`: `IDEA_REWARDS` or `PAID_TASKS` is off, or the Stripe key isn't a test key, or the room is public.
+    RewardsOff,
+    /// `payer_not_approved`: the owner isn't an operator-approved payer.
+    PayerNotApproved,
+    /// `ideas_off`: the room has Ideas off.
+    IdeasOff,
+    /// `workspace_archived`: the room is archived.
+    WorkspaceArchived,
+    /// `payment_locked`: the round or reward isn't in a state this move starts from.
+    PaymentLocked,
+    /// `idea_rewards_limit`: the pilot's outstanding idea-reward money would pass [`PILOT_OUTSTANDING_MAX_MINOR`].
+    RewardsLimit,
+    /// `reward_budget_short`: what's left to promise can't cover it.
+    BudgetShort,
+    /// `reward_not_eligible`: never paid to an agent, the room's owner, a human admin or the round's funder.
+    NotEligible,
+    /// `self_review`: an operator never acts on a round they funded or a reward they're paid.
+    SelfReview,
+    /// `payment_not_funded`: the round's charge hasn't succeeded, so nothing is transferred from it.
+    NotFunded,
+}
+
+impl RewardError {
+    /// The stable code the API answers.
+    pub fn code(self) -> &'static str {
+        match self {
+            RewardError::InvalidArgument(_) => "invalid_argument",
+            RewardError::RewardsOff => "rewards_off",
+            RewardError::PayerNotApproved => "payer_not_approved",
+            RewardError::IdeasOff => "ideas_off",
+            RewardError::WorkspaceArchived => "workspace_archived",
+            RewardError::PaymentLocked => "payment_locked",
+            RewardError::RewardsLimit => "idea_rewards_limit",
+            RewardError::BudgetShort => "reward_budget_short",
+            RewardError::NotEligible => "reward_not_eligible",
+            RewardError::SelfReview => "self_review",
+            RewardError::NotFunded => "payment_not_funded",
+        }
+    }
+}
+
+macro_rules! named {
+    ($(#[$doc:meta])* $name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+            /// The stored and answered name.
+            pub fn name(self) -> &'static str {
+                match self { $($name::$variant => $text),+ }
+            }
+            /// The value a stored name holds, or `None` for a name core never writes.
+            pub fn from_name(name: &str) -> Option<$name> {
+                Self::ALL.iter().copied().find(|v| v.name() == name)
+            }
+        }
+    };
+}
+
+named!(
+    /// A round's state (`IdeaRound.status`).
+    RoundStatus {
+        CheckoutOpen => "checkout_open",
+        Funded => "funded",
+        Closed => "closed",
+        Expired => "expired",
+        NeedsReview => "needs_review",
+    }
+);
+
+named!(
+    /// How a round's budget is paid: a card for 1,000 USD or less, ACH Direct Debit over it.
+    PaymentMethod {
+        Card => "card",
+        UsBankAccount => "us_bank_account",
+    }
+);
+
+named!(
+    /// An idea's reward line (`IdeaRewardLine.state`, IDEAS.md section 7.4).
+    LineState {
+        SetAside => "set_aside",
+        Released => "released",
+        EndedWithRound => "ended_with_round",
+        EndedOnReopen => "ended_on_reopen",
+        Promised => "promised",
+    }
+);
+
+named!(
+    /// A promised reward's payout state as stored (IDEAS.md section 7.5). `pending` is never stored: it's what readers outside
+    /// ruling 92's list see ([`view`]).
+    RewardStatus {
+        Committed => "committed",
+        AwaitingPayee => "awaiting_payee",
+        ReleaseConfirmed => "release_confirmed",
+        Transferred => "transferred",
+        PaidOut => "paid_out",
+        TransferFailed => "transfer_failed",
+        NeedsReview => "needs_review",
+        Refunded => "refunded",
+    }
+);
+
+named!(
+    /// Why a round closed.
+    CloseReason {
+        Owner => "owner",
+        ThirtyDays => "thirty_days",
+        OperatorRefund => "operator_refund",
+    }
+);
+
+/// Whether an ID names a person, as the gateway names one: never an agent, which is never paid.
+pub fn payee_is_person(id: &str) -> bool {
+    id.len() > PERSON_ID_PREFIX.len() && id.starts_with(PERSON_ID_PREFIX)
+}
+
+/// Whether a reward, set aside, promised or raised, is in the Q6 figures: 5 to 100 USD.
+pub fn reward_in_range(minor: i64) -> bool {
+    (MIN_REWARD_MINOR..=MAX_REWARD_MINOR).contains(&minor)
+}
+
+/// A round's figures: a base reward of 5 to 100 USD and a budget of 25 to 500 USD, holding at least one reward.
+pub fn check_figures(base_minor: i64, budget_minor: i64) -> Result<(), RewardError> {
+    if !reward_in_range(base_minor) {
+        return Err(RewardError::InvalidArgument("base_minor"));
+    }
+    if !(MIN_BUDGET_MINOR..=MAX_BUDGET_MINOR).contains(&budget_minor) || budget_minor < base_minor {
+        return Err(RewardError::InvalidArgument("budget_minor"));
+    }
+    Ok(())
+}
+
+/// The one payment method a budget is paid by (the owner's decision of 2026-12-04): a card for 1,000 USD or less, ACH Direct
+/// Debit over it. At the Q6 cap every round is a card's.
+pub fn payment_method(budget_minor: i64) -> PaymentMethod {
+    if budget_minor > CARD_MAX_MINOR {
+        PaymentMethod::UsBankAccount
+    } else {
+        PaymentMethod::Card
+    }
+}
+
+/// Whether the pilot's ledger may take a new round: what's funded and not yet transferred or refunded, with this budget,
+/// stays within [`PILOT_OUTSTANDING_MAX_MINOR`].
+pub fn pilot_allows(outstanding_minor: i64, budget_minor: i64) -> bool {
+    outstanding_minor >= 0
+        && budget_minor >= 0
+        && outstanding_minor
+            .checked_add(budget_minor)
+            .is_some_and(|total| total <= PILOT_OUTSTANDING_MAX_MINOR)
+}
+
+/// The kill switches and the key guard (IDEAS.md section 7.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Switches {
+    /// `IDEA_REWARDS` is `"true"`.
+    pub idea_rewards: bool,
+    /// `PAID_TASKS` is `"true"`.
+    pub paid_tasks: bool,
+    /// `STRIPE_API_KEY` starts with `rk_test_`. Without it every reward route answers `rewards_off`.
+    pub test_key: bool,
+}
+
+impl Switches {
+    /// Whether new money may go in: both switches on, with a test key.
+    pub fn on(self) -> bool {
+        self.idea_rewards && self.paid_tasks && self.test_key
+    }
+
+    /// Every reward route, reads included, refuses unless the key is a test key: test mode only.
+    pub fn check_test_key(self) -> Result<(), RewardError> {
+        if self.test_key {
+            Ok(())
+        } else {
+            Err(RewardError::RewardsOff)
+        }
+    }
+}
+
+/// A round as the room holds it, for a decision about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Round {
+    pub status: RoundStatus,
+    pub base_minor: i64,
+    pub budget_minor: i64,
+    pub funded_minor: i64,
+    pub committed_minor: i64,
+    pub reserved_minor: i64,
+    pub closes_at: Option<i64>,
+}
+
+impl Round {
+    /// Left to promise: `funded − committed − reserved`, and nothing unless the round is funded.
+    pub fn available(&self) -> i64 {
+        if self.status != RoundStatus::Funded {
+            return 0;
+        }
+        self.funded_minor
+            .saturating_sub(self.committed_minor)
+            .saturating_sub(self.reserved_minor)
+            .max(0)
+    }
+}
+
+/// What opening a round rests on. The owner as a person is policy's; everything here is current room and pilot state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenFacts {
+    pub switches: Switches,
+    pub public_room: bool,
+    pub ideas_on: bool,
+    pub archived: bool,
+    pub payer_approved: bool,
+    /// A round is `checkout_open` or `funded` here.
+    pub round_open: bool,
+    /// The pilot ledger's idea-reward money funded and not yet transferred or refunded.
+    pub pilot_outstanding_minor: i64,
+    pub base_minor: i64,
+    pub budget_minor: i64,
+}
+
+/// Decides opening a round, every check before anything is sent to Stripe, and answers how it's paid. Refusals in order:
+/// `rewards_off` (test key, switches, public room), `invalid_argument`, `payer_not_approved`, `ideas_off`,
+/// `workspace_archived`, `payment_locked` (one open round a room) and `idea_rewards_limit`.
+pub fn decide_open(f: &OpenFacts) -> Result<PaymentMethod, RewardError> {
+    f.switches.check_test_key()?;
+    if !f.switches.on() || f.public_room {
+        return Err(RewardError::RewardsOff);
+    }
+    check_figures(f.base_minor, f.budget_minor)?;
+    if !f.payer_approved {
+        return Err(RewardError::PayerNotApproved);
+    }
+    if !f.ideas_on {
+        return Err(RewardError::IdeasOff);
+    }
+    if f.archived {
+        return Err(RewardError::WorkspaceArchived);
+    }
+    if f.round_open {
+        return Err(RewardError::PaymentLocked);
+    }
+    if !pilot_allows(f.pilot_outstanding_minor, f.budget_minor) {
+        return Err(RewardError::RewardsLimit);
+    }
+    Ok(payment_method(f.budget_minor))
+}
+
+/// What Podster's own read of the round's PaymentIntent and Checkout Session said. A browser's return proves nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaymentRead {
+    /// Not paid yet, or an ACH debit still processing.
+    Processing,
+    /// The PaymentIntent `succeeded`, for this amount.
+    Succeeded { amount_minor: i64 },
+    /// The payment failed, a debit after processing included. Nothing was charged.
+    Failed,
+    /// The Checkout Session expired unpaid.
+    CheckoutExpired,
+}
+
+/// What a read of the round's payment does to a `checkout_open` round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FundingMove {
+    /// Nothing yet: still `checkout_open`.
+    Wait,
+    /// `funded` for exactly the budget, closing itself at `closes_at`.
+    Funded { funded_minor: i64, closes_at: i64 },
+    /// `expired` with this `failure_code`; nothing was charged and nothing moves.
+    Expired(&'static str),
+    /// `needs_review` with this `failure_code`: money arrived that can't fund the round, for operators to refund.
+    NeedsReview(&'static str),
+}
+
+/// Decides a read of a `checkout_open` round's payment. Funded only on a succeeded payment for exactly the budget, while
+/// rewards are on; a payment for another amount, or one that lands while they're off, is held for operators and funds
+/// nothing. Any other round is `payment_locked`.
+pub fn decide_funding(
+    round: &Round,
+    read: PaymentRead,
+    switched_on: bool,
+    now: i64,
+) -> Result<FundingMove, RewardError> {
+    if round.status != RoundStatus::CheckoutOpen {
+        return Err(RewardError::PaymentLocked);
+    }
+    Ok(match read {
+        PaymentRead::Processing => FundingMove::Wait,
+        PaymentRead::Failed => FundingMove::Expired("payment_failed"),
+        PaymentRead::CheckoutExpired => FundingMove::Expired("checkout_expired"),
+        PaymentRead::Succeeded { amount_minor } if amount_minor != round.budget_minor => {
+            FundingMove::NeedsReview("payment_amount_mismatch")
+        }
+        PaymentRead::Succeeded { .. } if !switched_on => FundingMove::NeedsReview("rewards_off"),
+        PaymentRead::Succeeded { amount_minor } => FundingMove::Funded {
+            funded_minor: amount_minor,
+            closes_at: now.saturating_add(ROUND_OPEN_MS),
+        },
+    })
+}
+
+/// An idea's sender, as the room holds them now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sender {
+    /// The idea came through `submitAgentIdea`: its sender is an agent.
+    pub is_agent: bool,
+    pub is_owner: bool,
+    pub is_human_admin: bool,
+    /// The sender funded the round asked about.
+    pub is_funder: bool,
+}
+
+/// Whether a sender may ever be paid for an idea (the owner's Q3; decision 282): a person who isn't the room's owner, a human
+/// admin or the round's funder. Never an agent, whoever controls it.
+pub fn eligible(sender: Sender) -> bool {
+    !sender.is_agent && !sender.is_owner && !sender.is_human_admin && !sender.is_funder
+}
+
+/// What the Send idea form says about a reward now (`IdeaRewardOffer.state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// This reward, fixed when the idea is sent.
+    Offered(i64),
+    /// The round's money left can't cover the base reward: the idea still goes, with none.
+    Paused,
+    /// The sender is never paid for an idea.
+    NotEligible,
+    /// No round is funded.
+    NoRound,
+    /// `IDEA_REWARDS` or `PAID_TASKS` is off.
+    SwitchedOff,
+}
+
+impl Offer {
+    /// The answered state.
+    pub fn name(self) -> &'static str {
+        match self {
+            Offer::Offered(_) => "offered",
+            Offer::Paused => "paused",
+            Offer::NotEligible => "not_eligible",
+            Offer::NoRound => "no_round",
+            Offer::SwitchedOff => "switched_off",
+        }
+    }
+}
+
+/// Decides the reward a sender is offered now. `round` is the room's open round, if any.
+pub fn offer(switched_on: bool, round: Option<&Round>, sender: Sender) -> Offer {
+    if !switched_on {
+        return Offer::SwitchedOff;
+    }
+    if !eligible(sender) {
+        return Offer::NotEligible;
+    }
+    match round {
+        Some(r) if r.status == RoundStatus::Funded => {
+            if r.available() >= r.base_minor {
+                Offer::Offered(r.base_minor)
+            } else {
+                Offer::Paused
+            }
+        }
+        _ => Offer::NoRound,
+    }
+}
+
+/// The reward an idea sets aside as it's sent, in the send's own transaction: the offer's amount, or none. Sending never
+/// stops for want of money; only the reward pauses.
+pub fn submit_reward(switched_on: bool, round: Option<&Round>, sender: Sender) -> Option<i64> {
+    match offer(switched_on, round, sender) {
+        Offer::Offered(amount) => Some(amount),
+        _ => None,
+    }
+}
+
+/// An idea's reward line, as the room holds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub state: LineState,
+    /// The amount shown when it was sent; `None` only for one added at acceptance.
+    pub shown_minor: Option<i64>,
+    /// The line's round is the room's open round now.
+    pub round_is_open: bool,
+}
+
+/// What accepting an idea rests on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcceptFacts<'a> {
+    /// `IDEA_REWARDS` and `PAID_TASKS` on, with a test key.
+    pub switched_on: bool,
+    pub sender: Sender,
+    pub line: Option<Line>,
+    /// The triager's `reward_minor`, to raise a set-aside reward or add one to an idea that reopened with none.
+    pub reward_minor: Option<i64>,
+    /// The room's open round, if any.
+    pub open_round: Option<&'a Round>,
+}
+
+/// A reward promised at acceptance, in the accept's own transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Promise {
+    /// What's promised: at least what was shown.
+    pub final_minor: i64,
+    /// What was shown when it was sent; `None` for one added now.
+    pub shown_minor: Option<i64>,
+    /// Taken off the open round's set-aside money.
+    pub unreserve_minor: i64,
+    /// Added to the open round's promised money.
+    pub commit_minor: i64,
+}
+
+/// Decides the reward an accept promises, if any. An agent's idea never has one: a set-aside line or a `reward_minor` on it
+/// is `reward_not_eligible`, as is any reward for a sender who is now the room's owner, a human admin or the funder. A
+/// `reward_minor` while rewards are off is `rewards_off`. A set-aside reward is promised at what was shown or raised, never
+/// lowered (`invalid_argument`), within 5 to 100 USD, the raise within what's left (`reward_budget_short`). A person's idea
+/// that reopened with none may get one added, within what's left; one sent with none, or whose round ended, pays nothing.
+pub fn decide_accept(f: &AcceptFacts) -> Result<Option<Promise>, RewardError> {
+    let asks = f.reward_minor.is_some() || f.line.is_some_and(|l| l.state == LineState::SetAside);
+    // An agent's idea never holds a line; if the rows say it does, nothing is promised from them.
+    if f.sender.is_agent && (asks || f.line.is_some()) {
+        return Err(RewardError::NotEligible);
+    }
+    if !eligible(f.sender) {
+        return if asks {
+            Err(RewardError::NotEligible)
+        } else {
+            Ok(None)
+        };
+    }
+    if f.reward_minor.is_some() && !f.switched_on {
+        return Err(RewardError::RewardsOff);
+    }
+    if let Some(amount) = f.reward_minor {
+        if !reward_in_range(amount) {
+            return Err(RewardError::InvalidArgument("reward_minor"));
+        }
+    }
+    let available = f
+        .open_round
+        .filter(|r| r.status == RoundStatus::Funded)
+        .map_or(0, Round::available);
+    let Some(line) = f.line else {
+        // Sent with no reward: locked at zero.
+        return match f.reward_minor {
+            Some(_) => Err(RewardError::InvalidArgument("reward_minor")),
+            None => Ok(None),
+        };
+    };
+    match line.state {
+        LineState::SetAside => {
+            let (Some(shown), true) = (line.shown_minor, line.round_is_open) else {
+                return Err(RewardError::PaymentLocked);
+            };
+            let final_minor = f.reward_minor.unwrap_or(shown);
+            if final_minor < shown {
+                return Err(RewardError::InvalidArgument("reward_minor"));
+            }
+            if final_minor.saturating_sub(shown) > available {
+                return Err(RewardError::BudgetShort);
+            }
+            Ok(Some(Promise {
+                final_minor,
+                shown_minor: Some(shown),
+                unreserve_minor: shown,
+                commit_minor: final_minor,
+            }))
+        }
+        LineState::EndedOnReopen => match f.reward_minor {
+            None => Ok(None),
+            Some(amount) if amount > available => Err(RewardError::BudgetShort),
+            Some(amount) => Ok(Some(Promise {
+                final_minor: amount,
+                shown_minor: None,
+                unreserve_minor: 0,
+                commit_minor: amount,
+            })),
+        },
+        LineState::EndedWithRound => match f.reward_minor {
+            None => Ok(None),
+            Some(_) => Err(RewardError::InvalidArgument("reward_minor")),
+        },
+        // A new idea's line is never released or already promised: the room's rows disagree, so nothing moves.
+        LineState::Released | LineState::Promised => Err(RewardError::PaymentLocked),
+    }
+}
+
+/// A line's move, with what it gives back to or takes from its round's set-aside money.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineMove {
+    pub to: LineState,
+    /// Taken off the round's set-aside money (given back).
+    pub unreserve_minor: i64,
+    /// Added to the round's set-aside money (taken again).
+    pub reserve_minor: i64,
+}
+
+/// Reject, duplicate, withdraw, or an erase that withdraws a new idea: a set-aside reward goes back to its round. Any other
+/// line is left as it is.
+pub fn decide_give_back(line: Option<Line>) -> Option<LineMove> {
+    let line = line?;
+    match (line.state, line.shown_minor) {
+        (LineState::SetAside, Some(shown)) => Some(LineMove {
+            to: LineState::Released,
+            unreserve_minor: if line.round_is_open { shown } else { 0 },
+            reserve_minor: 0,
+        }),
+        _ => None,
+    }
+}
+
+/// A reopen: a reward given back, or ended with its round, is set aside again only while the same round is funded, covers
+/// it, and the sender may still be paid; otherwise it reopens with none (`ended_on_reopen`), and a triager may add one
+/// when accepting. `line_round` is the line's own round.
+pub fn decide_reopen(
+    line: Option<Line>,
+    line_round: Option<&Round>,
+    sender: Sender,
+) -> Option<LineMove> {
+    let line = line?;
+    if !matches!(line.state, LineState::Released | LineState::EndedWithRound) {
+        return None;
+    }
+    let shown = line.shown_minor?;
+    let covered = line.round_is_open
+        && line_round.is_some_and(|r| r.status == RoundStatus::Funded && r.available() >= shown);
+    Some(if covered && eligible(sender) {
+        LineMove {
+            to: LineState::SetAside,
+            unreserve_minor: 0,
+            reserve_minor: shown,
+        }
+    } else {
+        LineMove {
+            to: LineState::EndedOnReopen,
+            unreserve_minor: 0,
+            reserve_minor: 0,
+        }
+    })
+}
+
+/// A round's close: what comes back to the funder as one partial refund of the round's charge, `funded − committed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Close {
+    pub refund_minor: i64,
+}
+
+/// Decides closing a funded round, by its owner or 30 days after funding. Promised rewards are still paid; every line
+/// not promised ends ([`ends_at_close`]) and nothing stays set aside. Any other round is `payment_locked`.
+pub fn decide_close(round: &Round) -> Result<Close, RewardError> {
+    if round.status != RoundStatus::Funded {
+        return Err(RewardError::PaymentLocked);
+    }
+    Ok(Close {
+        refund_minor: round
+            .funded_minor
+            .saturating_sub(round.committed_minor)
+            .max(0),
+    })
+}
+
+/// Whether closing a round ends a line of its own (`ended_with_round`): every one set aside or given back, whatever the
+/// idea's state. A promised one is still paid.
+pub fn ends_at_close(state: LineState) -> bool {
+    matches!(state, LineState::SetAside | LineState::Released)
+}
+
+/// Whether the room closes a funded round itself now, 30 days after funding.
+pub fn close_due(round: &Round, now: i64) -> bool {
+    round.status == RoundStatus::Funded && round.closes_at.is_some_and(|at| now >= at)
+}
+
+/// The payout state a promise starts in: `committed` for a payee who's approved and Stripe-ready, waiting for an operator;
+/// otherwise `awaiting_payee`, with the time 60 days on when it goes to review.
+pub fn commit_status(payee_ready: bool, committed_at: i64) -> (RewardStatus, Option<i64>) {
+    if payee_ready {
+        (RewardStatus::Committed, None)
+    } else {
+        (
+            RewardStatus::AwaitingPayee,
+            Some(committed_at.saturating_add(PAYEE_READY_MS)),
+        )
+    }
+}
+
+/// Whether a reward waiting for its payee goes to operators now: 60 days after acceptance (`payee_not_ready_sixty_days`).
+/// It never moves to anyone else.
+pub fn payee_overdue(status: RewardStatus, payee_ready_by: Option<i64>, now: i64) -> bool {
+    status == RewardStatus::AwaitingPayee && payee_ready_by.is_some_and(|by| now >= by)
+}
+
+/// What an operator's confirm of a transfer rests on, read from the room and from Stripe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfirmFacts<'a> {
+    pub status: RewardStatus,
+    /// A transfer attempt is recorded whose outcome isn't known.
+    pub transfer_unknown: bool,
+    /// The room's payee, from its own record.
+    pub payee_id: &'a str,
+    pub operator_id: &'a str,
+    pub funder_id: &'a str,
+    /// Podster's read of the round's charge says it succeeded.
+    pub charge_succeeded: bool,
+    /// The payee is approved for payouts and Stripe-ready now.
+    pub payee_ready: bool,
+}
+
+/// What a confirm does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmMove {
+    /// `release_confirmed`, then one transfer to the payee from the round's charge.
+    Transfer,
+    /// `awaiting_payee`: no transfer, and the reward stays the payee's.
+    AwaitPayee,
+}
+
+/// Decides an operator's confirm. Never an operator who funded the round or is paid the reward (`self_review`); never a
+/// payee who isn't a person; only from `committed`, `transfer_failed`, or `release_confirmed` with an unknown attempt
+/// (`payment_locked`); and nothing is transferred until the charge has succeeded (`payment_not_funded`).
+pub fn decide_confirm(f: &ConfirmFacts) -> Result<ConfirmMove, RewardError> {
+    if f.operator_id == f.funder_id || f.operator_id == f.payee_id {
+        return Err(RewardError::SelfReview);
+    }
+    if !payee_is_person(f.payee_id) {
+        return Err(RewardError::NotEligible);
+    }
+    let from = match f.status {
+        RewardStatus::Committed | RewardStatus::TransferFailed => true,
+        RewardStatus::ReleaseConfirmed => f.transfer_unknown,
+        _ => false,
+    };
+    if !from {
+        return Err(RewardError::PaymentLocked);
+    }
+    if !f.charge_succeeded {
+        return Err(RewardError::NotFunded);
+    }
+    Ok(if f.payee_ready {
+        ConfirmMove::Transfer
+    } else {
+        ConfirmMove::AwaitPayee
+    })
+}
+
+/// Decides an operator's refund of a reward to the round's funder: only from `needs_review`, with no transfer made or in
+/// doubt, and never by an operator who funded the round or is paid the reward.
+pub fn decide_reward_refund(
+    status: RewardStatus,
+    has_transfer: bool,
+    operator_id: &str,
+    funder_id: &str,
+    payee_id: &str,
+) -> Result<(), RewardError> {
+    if operator_id == funder_id || operator_id == payee_id {
+        return Err(RewardError::SelfReview);
+    }
+    if status != RewardStatus::NeedsReview || has_transfer {
+        return Err(RewardError::PaymentLocked);
+    }
+    Ok(())
+}
+
+/// Decides an operator's refund of a round's payment and answers the amount: the whole budget for a round held in
+/// `needs_review` (it was never funded), or the same close refund again for a closed round whose refund failed. Never by
+/// the funder.
+pub fn decide_round_refund(
+    round: &Round,
+    refund_failed: bool,
+    refund_minor: i64,
+    operator_id: &str,
+    funder_id: &str,
+) -> Result<i64, RewardError> {
+    if operator_id == funder_id {
+        return Err(RewardError::SelfReview);
+    }
+    match round.status {
+        RoundStatus::NeedsReview => Ok(round.budget_minor),
+        RoundStatus::Closed if refund_failed && refund_minor > 0 => Ok(refund_minor),
+        _ => Err(RewardError::PaymentLocked),
+    }
+}
+
+/// A promised reward's payout facts, as stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Payout<'a> {
+    pub status: RewardStatus,
+    /// A transfer was made (`transferred_at` is set).
+    pub transferred: bool,
+    pub payee_ready_by: Option<i64>,
+    pub review_reason: Option<&'a str>,
+    pub payout_status: Option<&'a str>,
+    pub refund_status: Option<&'a str>,
+}
+
+/// A promised reward's payout as one reader sees it (ruling 92).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayoutView<'a> {
+    pub status: &'static str,
+    pub payee_ready_by: Option<i64>,
+    pub review_reason: Option<&'a str>,
+    pub payout_status: Option<&'a str>,
+    pub refund_status: Option<&'a str>,
+}
+
+/// The payout as a reader sees it. `sees_payout` is `podster_policy::idea_rewards::sees_payout`: the payee, the room's owner,
+/// human admins and operators see it whole. Anyone else, Coordinators and other triagers included, sees only `pending` until
+/// a transfer was made, then `transferred`, and no readiness, review, payout or refund detail, so a sender not yet set up
+/// for payouts is never shown to them.
+pub fn view<'a>(payout: &Payout<'a>, sees_payout: bool) -> PayoutView<'a> {
+    if sees_payout {
+        return PayoutView {
+            status: payout.status.name(),
+            payee_ready_by: payout.payee_ready_by,
+            review_reason: payout.review_reason,
+            payout_status: payout.payout_status,
+            refund_status: payout.refund_status,
+        };
+    }
+    PayoutView {
+        status: if payout.transferred {
+            "transferred"
+        } else {
+            "pending"
+        },
+        payee_ready_by: None,
+        review_reason: None,
+        payout_status: None,
+        refund_status: None,
+    }
+}

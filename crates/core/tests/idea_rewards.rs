@@ -1,0 +1,803 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+//! Idea rewards' pure decisions (IDEAS.md sections 7.2 to 7.6; decision 282; ruling 92): the Q6 figures and the card/ACH
+//! rule, funding only on a succeeded read of exactly the budget, reservations, promises that are never lowered and stay
+//! within 5 to 100 USD and what's left, an agent's idea never rewarded, no transfer before the charge succeeded, and the
+//! payout hidden from readers outside ruling 92's list.
+
+use podster_core::idea_rewards::*;
+
+const ON: Switches = Switches {
+    idea_rewards: true,
+    paid_tasks: true,
+    test_key: true,
+};
+
+fn person() -> Sender {
+    Sender {
+        is_agent: false,
+        is_owner: false,
+        is_human_admin: false,
+        is_funder: false,
+    }
+}
+
+fn agent() -> Sender {
+    Sender {
+        is_agent: true,
+        ..person()
+    }
+}
+
+fn funded(base: i64, budget: i64, committed: i64, reserved: i64) -> Round {
+    Round {
+        status: RoundStatus::Funded,
+        base_minor: base,
+        budget_minor: budget,
+        funded_minor: budget,
+        committed_minor: committed,
+        reserved_minor: reserved,
+        closes_at: Some(1_000),
+    }
+}
+
+fn open_facts() -> OpenFacts {
+    OpenFacts {
+        switches: ON,
+        public_room: false,
+        ideas_on: true,
+        archived: false,
+        payer_approved: true,
+        round_open: false,
+        pilot_outstanding_minor: 0,
+        base_minor: 1_000,
+        budget_minor: 10_000,
+    }
+}
+
+fn set_aside(shown: i64) -> Line {
+    Line {
+        state: LineState::SetAside,
+        shown_minor: Some(shown),
+        round_is_open: true,
+    }
+}
+
+fn accept<'a>(
+    sender: Sender,
+    line: Option<Line>,
+    raise: Option<i64>,
+    round: &'a Round,
+) -> AcceptFacts<'a> {
+    AcceptFacts {
+        switched_on: true,
+        sender,
+        line,
+        reward_minor: raise,
+        open_round: Some(round),
+    }
+}
+
+#[test]
+fn a_round_holds_the_q6_figures_and_pays_by_card_up_to_1000_usd_and_by_ach_over_it() {
+    assert!(check_figures(500, 2_500).is_ok());
+    assert!(check_figures(10_000, 50_000).is_ok());
+    for (base, budget, field) in [
+        (499, 10_000, "base_minor"),
+        (10_001, 50_000, "base_minor"),
+        (500, 2_499, "budget_minor"),
+        (500, 50_001, "budget_minor"),
+        (5_000, 4_000, "budget_minor"),
+    ] {
+        assert_eq!(
+            check_figures(base, budget),
+            Err(RewardError::InvalidArgument(field))
+        );
+    }
+    assert_eq!(payment_method(50_000), PaymentMethod::Card);
+    assert_eq!(payment_method(100_000), PaymentMethod::Card);
+    assert_eq!(payment_method(100_001), PaymentMethod::UsBankAccount);
+    assert_eq!(PaymentMethod::UsBankAccount.name(), "us_bank_account");
+}
+
+#[test]
+fn opening_checks_everything_before_stripe_in_order() {
+    assert_eq!(decide_open(&open_facts()), Ok(PaymentMethod::Card));
+    let refusals = [
+        (
+            OpenFacts {
+                switches: Switches {
+                    test_key: false,
+                    ..ON
+                },
+                ..open_facts()
+            },
+            RewardError::RewardsOff,
+        ),
+        (
+            OpenFacts {
+                switches: Switches {
+                    idea_rewards: false,
+                    ..ON
+                },
+                ..open_facts()
+            },
+            RewardError::RewardsOff,
+        ),
+        (
+            OpenFacts {
+                switches: Switches {
+                    paid_tasks: false,
+                    ..ON
+                },
+                ..open_facts()
+            },
+            RewardError::RewardsOff,
+        ),
+        (
+            OpenFacts {
+                public_room: true,
+                ..open_facts()
+            },
+            RewardError::RewardsOff,
+        ),
+        (
+            OpenFacts {
+                base_minor: 499,
+                ..open_facts()
+            },
+            RewardError::InvalidArgument("base_minor"),
+        ),
+        (
+            OpenFacts {
+                payer_approved: false,
+                ..open_facts()
+            },
+            RewardError::PayerNotApproved,
+        ),
+        (
+            OpenFacts {
+                ideas_on: false,
+                ..open_facts()
+            },
+            RewardError::IdeasOff,
+        ),
+        (
+            OpenFacts {
+                archived: true,
+                ..open_facts()
+            },
+            RewardError::WorkspaceArchived,
+        ),
+        (
+            OpenFacts {
+                round_open: true,
+                ..open_facts()
+            },
+            RewardError::PaymentLocked,
+        ),
+        (
+            OpenFacts {
+                pilot_outstanding_minor: 190_001,
+                ..open_facts()
+            },
+            RewardError::RewardsLimit,
+        ),
+    ];
+    for (facts, want) in refusals {
+        assert_eq!(decide_open(&facts), Err(want), "{facts:?}");
+    }
+    assert_eq!(RewardError::RewardsLimit.code(), "idea_rewards_limit");
+}
+
+#[test]
+fn the_pilot_ledger_holds_2000_usd_outstanding() {
+    assert!(pilot_allows(150_000, 50_000));
+    assert!(!pilot_allows(150_001, 50_000));
+    assert!(!pilot_allows(i64::MAX, 50_000));
+    assert!(!pilot_allows(-1, 2_500));
+}
+
+#[test]
+fn a_round_is_funded_only_on_a_succeeded_read_of_exactly_its_budget() {
+    let open = Round {
+        status: RoundStatus::CheckoutOpen,
+        funded_minor: 0,
+        closes_at: None,
+        ..funded(1_000, 10_000, 0, 0)
+    };
+    // An ACH debit still processing, or a browser's return, funds nothing.
+    assert_eq!(
+        decide_funding(&open, PaymentRead::Processing, true, 5),
+        Ok(FundingMove::Wait)
+    );
+    assert_eq!(
+        decide_funding(
+            &open,
+            PaymentRead::Succeeded {
+                amount_minor: 10_000
+            },
+            true,
+            5
+        ),
+        Ok(FundingMove::Funded {
+            funded_minor: 10_000,
+            closes_at: 5 + ROUND_OPEN_MS
+        })
+    );
+    assert_eq!(
+        decide_funding(
+            &open,
+            PaymentRead::Succeeded {
+                amount_minor: 9_999
+            },
+            true,
+            5
+        ),
+        Ok(FundingMove::NeedsReview("payment_amount_mismatch"))
+    );
+    assert_eq!(
+        decide_funding(
+            &open,
+            PaymentRead::Succeeded {
+                amount_minor: 10_000
+            },
+            false,
+            5
+        ),
+        Ok(FundingMove::NeedsReview("rewards_off"))
+    );
+    assert_eq!(
+        decide_funding(&open, PaymentRead::Failed, true, 5),
+        Ok(FundingMove::Expired("payment_failed"))
+    );
+    assert_eq!(
+        decide_funding(&open, PaymentRead::CheckoutExpired, true, 5),
+        Ok(FundingMove::Expired("checkout_expired"))
+    );
+    let already = funded(1_000, 10_000, 0, 0);
+    assert_eq!(
+        decide_funding(
+            &already,
+            PaymentRead::Succeeded {
+                amount_minor: 10_000
+            },
+            true,
+            5
+        ),
+        Err(RewardError::PaymentLocked)
+    );
+}
+
+#[test]
+fn available_is_funded_less_promised_and_set_aside_and_nothing_unless_funded() {
+    assert_eq!(funded(1_000, 10_000, 3_000, 2_000).available(), 5_000);
+    let closed = Round {
+        status: RoundStatus::Closed,
+        ..funded(1_000, 10_000, 3_000, 0)
+    };
+    assert_eq!(closed.available(), 0);
+}
+
+#[test]
+fn the_offer_pauses_when_money_runs_short_and_never_reaches_an_agent_owner_admin_or_funder() {
+    let round = funded(1_000, 10_000, 8_000, 1_000);
+    assert_eq!(offer(true, Some(&round), person()), Offer::Offered(1_000));
+    assert_eq!(submit_reward(true, Some(&round), person()), Some(1_000));
+    let short = funded(1_000, 10_000, 8_000, 1_001);
+    assert_eq!(offer(true, Some(&short), person()), Offer::Paused);
+    assert_eq!(submit_reward(true, Some(&short), person()), None);
+    assert_eq!(offer(false, Some(&round), person()), Offer::SwitchedOff);
+    assert_eq!(offer(true, None, person()), Offer::NoRound);
+    for who in [
+        agent(),
+        Sender {
+            is_owner: true,
+            ..person()
+        },
+        Sender {
+            is_human_admin: true,
+            ..person()
+        },
+        Sender {
+            is_funder: true,
+            ..person()
+        },
+    ] {
+        assert!(!eligible(who));
+        assert_eq!(offer(true, Some(&round), who), Offer::NotEligible);
+        assert_eq!(submit_reward(true, Some(&round), who), None);
+    }
+}
+
+#[test]
+fn an_agents_idea_is_never_rewarded_added_raised_or_promised() {
+    let round = funded(1_000, 10_000, 0, 0);
+    assert_eq!(
+        decide_accept(&accept(agent(), None, None, &round)),
+        Ok(None)
+    );
+    assert_eq!(
+        decide_accept(&accept(agent(), None, Some(1_000), &round)),
+        Err(RewardError::NotEligible)
+    );
+    // Rows that say an agent's idea holds a line never pay it.
+    assert_eq!(
+        decide_accept(&accept(agent(), Some(set_aside(1_000)), None, &round)),
+        Err(RewardError::NotEligible)
+    );
+    let reopened = Line {
+        state: LineState::EndedOnReopen,
+        ..set_aside(1_000)
+    };
+    assert_eq!(
+        decide_accept(&accept(agent(), Some(reopened), Some(1_000), &round)),
+        Err(RewardError::NotEligible)
+    );
+    // Even while rewards are off, the refusal is eligibility.
+    let off = AcceptFacts {
+        switched_on: false,
+        ..accept(agent(), None, Some(1_000), &round)
+    };
+    assert_eq!(decide_accept(&off), Err(RewardError::NotEligible));
+    assert!(!payee_is_person("agt_1"));
+    assert!(!payee_is_person("per_"));
+    assert!(payee_is_person("per_AbC"));
+}
+
+#[test]
+fn a_sender_now_the_owner_an_admin_or_the_funder_is_not_paid() {
+    let round = funded(1_000, 10_000, 0, 1_000);
+    for who in [
+        Sender {
+            is_owner: true,
+            ..person()
+        },
+        Sender {
+            is_human_admin: true,
+            ..person()
+        },
+        Sender {
+            is_funder: true,
+            ..person()
+        },
+    ] {
+        assert_eq!(
+            decide_accept(&accept(who, Some(set_aside(1_000)), None, &round)),
+            Err(RewardError::NotEligible)
+        );
+        assert_eq!(
+            decide_accept(&accept(who, None, Some(1_000), &round)),
+            Err(RewardError::NotEligible)
+        );
+        assert_eq!(decide_accept(&accept(who, None, None, &round)), Ok(None));
+    }
+}
+
+#[test]
+fn a_promise_is_shown_or_raised_never_lowered_within_5_to_100_usd_and_whats_left() {
+    let round = funded(1_000, 10_000, 0, 1_000);
+    let at_shown = decide_accept(&accept(person(), Some(set_aside(1_000)), None, &round))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        at_shown,
+        Promise {
+            final_minor: 1_000,
+            shown_minor: Some(1_000),
+            unreserve_minor: 1_000,
+            commit_minor: 1_000
+        }
+    );
+    let raised = decide_accept(&accept(
+        person(),
+        Some(set_aside(1_000)),
+        Some(2_500),
+        &round,
+    ))
+    .unwrap()
+    .unwrap();
+    assert_eq!(raised.final_minor, 2_500);
+    assert_eq!(
+        decide_accept(&accept(person(), Some(set_aside(1_000)), Some(900), &round)),
+        Err(RewardError::InvalidArgument("reward_minor"))
+    );
+    for over in [499, 10_001] {
+        assert_eq!(
+            decide_accept(&accept(
+                person(),
+                Some(set_aside(1_000)),
+                Some(over),
+                &round
+            )),
+            Err(RewardError::InvalidArgument("reward_minor"))
+        );
+    }
+    // The raise must fit what's left: 9,000 here, so 1,000 shown + 9,000 raise = 10,000 fits; the last of it goes once.
+    let tight = funded(1_000, 10_000, 8_000, 1_000);
+    assert_eq!(tight.available(), 1_000);
+    assert!(decide_accept(&accept(
+        person(),
+        Some(set_aside(1_000)),
+        Some(2_000),
+        &tight
+    ))
+    .is_ok());
+    assert_eq!(
+        decide_accept(&accept(
+            person(),
+            Some(set_aside(1_000)),
+            Some(2_001),
+            &tight
+        )),
+        Err(RewardError::BudgetShort)
+    );
+    // A raise while rewards are off is rewards_off; the set-aside promise itself still holds.
+    let off = AcceptFacts {
+        switched_on: false,
+        ..accept(person(), Some(set_aside(1_000)), Some(2_000), &round)
+    };
+    assert_eq!(decide_accept(&off), Err(RewardError::RewardsOff));
+    let off_plain = AcceptFacts {
+        switched_on: false,
+        ..accept(person(), Some(set_aside(1_000)), None, &round)
+    };
+    assert_eq!(
+        decide_accept(&off_plain).unwrap().unwrap().final_minor,
+        1_000
+    );
+}
+
+#[test]
+fn only_an_idea_that_reopened_with_none_may_get_one_added() {
+    let round = funded(1_000, 10_000, 0, 0);
+    let reopened = Line {
+        state: LineState::EndedOnReopen,
+        ..set_aside(1_000)
+    };
+    assert_eq!(
+        decide_accept(&accept(person(), Some(reopened), None, &round)),
+        Ok(None)
+    );
+    assert_eq!(
+        decide_accept(&accept(person(), Some(reopened), Some(700), &round)),
+        Ok(Some(Promise {
+            final_minor: 700,
+            shown_minor: None,
+            unreserve_minor: 0,
+            commit_minor: 700
+        }))
+    );
+    let nearly = funded(1_000, 10_000, 9_500, 0);
+    assert_eq!(
+        decide_accept(&accept(person(), Some(reopened), Some(600), &nearly)),
+        Err(RewardError::BudgetShort)
+    );
+    // Sent with none: locked at zero. Ended with its round: pays nothing.
+    assert_eq!(
+        decide_accept(&accept(person(), None, Some(700), &round)),
+        Err(RewardError::InvalidArgument("reward_minor"))
+    );
+    let ended = Line {
+        state: LineState::EndedWithRound,
+        ..set_aside(1_000)
+    };
+    assert_eq!(
+        decide_accept(&accept(person(), Some(ended), None, &round)),
+        Ok(None)
+    );
+    assert_eq!(
+        decide_accept(&accept(person(), Some(ended), Some(700), &round)),
+        Err(RewardError::InvalidArgument("reward_minor"))
+    );
+}
+
+#[test]
+fn giving_back_and_reopening_move_the_set_aside_money_of_one_round() {
+    assert_eq!(
+        decide_give_back(Some(set_aside(1_000))),
+        Some(LineMove {
+            to: LineState::Released,
+            unreserve_minor: 1_000,
+            reserve_minor: 0
+        })
+    );
+    assert_eq!(decide_give_back(None), None);
+    let released = Line {
+        state: LineState::Released,
+        ..set_aside(1_000)
+    };
+    assert_eq!(decide_give_back(Some(released)), None);
+    let round = funded(1_000, 10_000, 0, 0);
+    assert_eq!(
+        decide_reopen(Some(released), Some(&round), person()),
+        Some(LineMove {
+            to: LineState::SetAside,
+            unreserve_minor: 0,
+            reserve_minor: 1_000
+        })
+    );
+    let short = funded(1_000, 10_000, 9_500, 0);
+    let none = Some(LineMove {
+        to: LineState::EndedOnReopen,
+        unreserve_minor: 0,
+        reserve_minor: 0,
+    });
+    assert_eq!(decide_reopen(Some(released), Some(&short), person()), none);
+    let other_round = Line {
+        round_is_open: false,
+        ..released
+    };
+    assert_eq!(
+        decide_reopen(Some(other_round), Some(&round), person()),
+        none
+    );
+    assert_eq!(
+        decide_reopen(
+            Some(released),
+            Some(&round),
+            Sender {
+                is_human_admin: true,
+                ..person()
+            }
+        ),
+        none
+    );
+    let ended = Line {
+        state: LineState::EndedWithRound,
+        round_is_open: false,
+        ..released
+    };
+    assert_eq!(decide_reopen(Some(ended), None, person()), none);
+}
+
+#[test]
+fn closing_refunds_what_isnt_promised_once_and_ends_every_line_not_promised() {
+    let round = funded(1_000, 10_000, 3_000, 2_000);
+    assert_eq!(
+        decide_close(&round),
+        Ok(Close {
+            refund_minor: 7_000
+        })
+    );
+    for state in LineState::ALL {
+        assert_eq!(
+            ends_at_close(*state),
+            matches!(state, LineState::SetAside | LineState::Released),
+            "{state:?}"
+        );
+    }
+    let closed = Round {
+        status: RoundStatus::Closed,
+        ..round
+    };
+    assert_eq!(decide_close(&closed), Err(RewardError::PaymentLocked));
+    assert!(close_due(&round, 1_000));
+    assert!(!close_due(&round, 999));
+    assert!(!close_due(&closed, 2_000));
+}
+
+#[test]
+fn a_payee_not_ready_waits_60_days_then_goes_to_operators() {
+    assert_eq!(commit_status(true, 10), (RewardStatus::Committed, None));
+    assert_eq!(
+        commit_status(false, 10),
+        (RewardStatus::AwaitingPayee, Some(10 + PAYEE_READY_MS))
+    );
+    assert!(!payee_overdue(RewardStatus::AwaitingPayee, Some(100), 99));
+    assert!(payee_overdue(RewardStatus::AwaitingPayee, Some(100), 100));
+    assert!(!payee_overdue(RewardStatus::Committed, Some(100), 200));
+}
+
+fn confirm(status: RewardStatus) -> ConfirmFacts<'static> {
+    ConfirmFacts {
+        status,
+        transfer_unknown: false,
+        payee_id: "per_Sender",
+        operator_id: "per_Op",
+        funder_id: "per_Owner",
+        charge_succeeded: true,
+        payee_ready: true,
+    }
+}
+
+#[test]
+fn nothing_is_transferred_before_the_charge_succeeded_and_only_to_a_person_by_another_operator() {
+    assert_eq!(
+        decide_confirm(&confirm(RewardStatus::Committed)),
+        Ok(ConfirmMove::Transfer)
+    );
+    assert_eq!(
+        decide_confirm(&confirm(RewardStatus::TransferFailed)),
+        Ok(ConfirmMove::Transfer)
+    );
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            charge_succeeded: false,
+            ..confirm(RewardStatus::Committed)
+        }),
+        Err(RewardError::NotFunded)
+    );
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            payee_ready: false,
+            ..confirm(RewardStatus::Committed)
+        }),
+        Ok(ConfirmMove::AwaitPayee)
+    );
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            operator_id: "per_Owner",
+            ..confirm(RewardStatus::Committed)
+        }),
+        Err(RewardError::SelfReview)
+    );
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            operator_id: "per_Sender",
+            ..confirm(RewardStatus::Committed)
+        }),
+        Err(RewardError::SelfReview)
+    );
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            payee_id: "agt_Bot",
+            ..confirm(RewardStatus::Committed)
+        }),
+        Err(RewardError::NotEligible)
+    );
+    assert_eq!(
+        decide_confirm(&confirm(RewardStatus::ReleaseConfirmed)),
+        Err(RewardError::PaymentLocked)
+    );
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            transfer_unknown: true,
+            ..confirm(RewardStatus::ReleaseConfirmed)
+        }),
+        Ok(ConfirmMove::Transfer)
+    );
+    for status in [
+        RewardStatus::Transferred,
+        RewardStatus::PaidOut,
+        RewardStatus::NeedsReview,
+        RewardStatus::Refunded,
+        RewardStatus::AwaitingPayee,
+    ] {
+        assert_eq!(
+            decide_confirm(&confirm(status)),
+            Err(RewardError::PaymentLocked),
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn operators_refund_only_what_review_holds_and_never_their_own() {
+    assert_eq!(
+        decide_reward_refund(
+            RewardStatus::NeedsReview,
+            false,
+            "per_Op",
+            "per_Owner",
+            "per_S"
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        decide_reward_refund(
+            RewardStatus::NeedsReview,
+            true,
+            "per_Op",
+            "per_Owner",
+            "per_S"
+        ),
+        Err(RewardError::PaymentLocked)
+    );
+    assert_eq!(
+        decide_reward_refund(
+            RewardStatus::Committed,
+            false,
+            "per_Op",
+            "per_Owner",
+            "per_S"
+        ),
+        Err(RewardError::PaymentLocked)
+    );
+    assert_eq!(
+        decide_reward_refund(
+            RewardStatus::NeedsReview,
+            false,
+            "per_Owner",
+            "per_Owner",
+            "per_S"
+        ),
+        Err(RewardError::SelfReview)
+    );
+    let review = Round {
+        status: RoundStatus::NeedsReview,
+        funded_minor: 0,
+        ..funded(1_000, 10_000, 0, 0)
+    };
+    assert_eq!(
+        decide_round_refund(&review, false, 0, "per_Op", "per_Owner"),
+        Ok(10_000)
+    );
+    let closed = Round {
+        status: RoundStatus::Closed,
+        ..funded(1_000, 10_000, 3_000, 0)
+    };
+    assert_eq!(
+        decide_round_refund(&closed, true, 7_000, "per_Op", "per_Owner"),
+        Ok(7_000)
+    );
+    assert_eq!(
+        decide_round_refund(&closed, false, 7_000, "per_Op", "per_Owner"),
+        Err(RewardError::PaymentLocked)
+    );
+    assert_eq!(
+        decide_round_refund(&review, false, 0, "per_Owner", "per_Owner"),
+        Err(RewardError::SelfReview)
+    );
+}
+
+#[test]
+fn ruling_92_readers_outside_the_list_see_only_pending_then_transferred() {
+    let waiting = Payout {
+        status: RewardStatus::AwaitingPayee,
+        transferred: false,
+        payee_ready_by: Some(9),
+        review_reason: None,
+        payout_status: None,
+        refund_status: None,
+    };
+    let whole = view(&waiting, true);
+    assert_eq!(whole.status, "awaiting_payee");
+    assert_eq!(whole.payee_ready_by, Some(9));
+    let neutral = view(&waiting, false);
+    assert_eq!(
+        neutral,
+        PayoutView {
+            status: "pending",
+            payee_ready_by: None,
+            review_reason: None,
+            payout_status: None,
+            refund_status: None
+        }
+    );
+    for status in RewardStatus::ALL {
+        let transferred = matches!(status, RewardStatus::Transferred | RewardStatus::PaidOut);
+        let p = Payout {
+            status: *status,
+            transferred,
+            payee_ready_by: None,
+            review_reason: Some("payee_not_ready_sixty_days"),
+            payout_status: transferred.then_some("in_transit"),
+            refund_status: Some("requested"),
+        };
+        let shown = view(&p, false);
+        assert_eq!(
+            shown.status,
+            if transferred {
+                "transferred"
+            } else {
+                "pending"
+            },
+            "{status:?}"
+        );
+        assert_eq!(
+            (
+                shown.review_reason,
+                shown.payout_status,
+                shown.refund_status
+            ),
+            (None, None, None)
+        );
+    }
+    // `pending` is a view, never a stored state.
+    assert_eq!(RewardStatus::from_name("pending"), None);
+}

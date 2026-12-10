@@ -16,6 +16,7 @@ pub mod decisions;
 pub mod deliverables;
 pub mod demo;
 pub mod files;
+pub mod idea_rewards;
 pub mod ideas;
 pub mod invitations;
 pub mod moderation;
@@ -936,6 +937,10 @@ pub fn can_see_event(
     // An Ideas event is for those who triage alone, whatever task it might name (IDEAS.md, section 11.3).
     if ideas::is_idea_event(kind) {
         return ideas::may_triage(caller);
+    }
+    // A round's or reward's events: the owner, human admins and the person named (IDEAS.md 11.3; ruling 92).
+    if idea_rewards::is_reward_event(kind) {
+        return idea_rewards::sees_reward_event(caller, subject);
     }
     // A payment record's events are people's, and name its payer (PAID-TASKS.md section 3.4, slice P5).
     if payments::is_payment_event(kind) {

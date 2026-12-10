@@ -5440,7 +5440,7 @@ impl Workspace {
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     // A shared log as the agent reads it (issue 980); never a draft under oversight.
                     [task, "submissions", number, "work-log"] => {
-                        work_log::read(&sql, &view, task, number, now_ms(), true)
+                        work_log::read(&sql, &view, task, number, now_ms(), true, &[])
                     }
                     _ => Err(ApiError::not_found()),
                 };
@@ -5715,9 +5715,15 @@ impl Workspace {
                         .await
                 }
                 // A submission's Agent work log (issue 980), as `podster_policy::work_log` lets the caller read it.
-                ["tasks", id, "submissions", number, "work-log"] => {
-                    work_log::read(&sql, &who, id, number, now_ms(), false)
-                }
+                ["tasks", id, "submissions", number, "work-log"] => work_log::read(
+                    &sql,
+                    &who,
+                    id,
+                    number,
+                    now_ms(),
+                    false,
+                    &identity.admin_orgs,
+                ),
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
                 // the read answers below as any route that doesn't exist.
                 ["tasks", id, "release-status"] if provisioning::enabled(&self.env, &sql)? => {

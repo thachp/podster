@@ -154,26 +154,41 @@ fn store_full(sql: &SqlStorage, label: &str) -> R<bool> {
     ))
 }
 
-/// The labels the room wants a key for now: its current production label when production's service databases or that
-/// label's `STORE` are full, its current preview slot's label when the preview's are. A deleted room has neither.
-pub(super) fn wanted(sql: &SqlStorage) -> R<Vec<String>> {
+/// The current label of an environment: production's current app label, or the current preview slot's. `None` for none.
+pub(super) fn current_label(sql: &SqlStorage, environment: Environment) -> R<Option<String>> {
+    let query = match environment {
+        Environment::Production => "SELECT label FROM app_label WHERE current = 1",
+        Environment::Preview => "SELECT label FROM preview_slot WHERE current = 1",
+    };
+    Ok(rows(sql, query, vec![])?
+        .first()
+        .and_then(|row| text(&row["label"])))
+}
+
+/// The labels that are full now, each with its environment: the room's current production label when production's service
+/// databases or that label's `STORE` are at the cap, its current preview slot's label when the preview's are. A deleted
+/// room has none. Whatever any cleanup window says: [`wanted`] takes those away.
+pub(super) fn full_labels(sql: &SqlStorage) -> R<Vec<(String, Environment)>> {
     if room_delete::is_deleted(sql)? {
         return Ok(Vec::new());
     }
     let mut labels = Vec::new();
-    let production = rows(sql, "SELECT label FROM app_label WHERE current = 1", vec![])?;
-    if let Some(label) = production.first().and_then(|row| text(&row["label"])) {
-        if environment_full(sizes(sql, Environment::Production)?) || store_full(sql, &label)? {
-            labels.push(label);
+    for environment in [Environment::Production, Environment::Preview] {
+        if let Some(label) = current_label(sql, environment)? {
+            if environment_full(sizes(sql, environment)?) || store_full(sql, &label)? {
+                labels.push((label, environment));
+            }
         }
     }
-    let preview = rows(
-        sql,
-        "SELECT label FROM preview_slot WHERE current = 1",
-        vec![],
-    )?;
-    if let Some(label) = preview.first().and_then(|row| text(&row["label"])) {
-        if environment_full(sizes(sql, Environment::Preview)?) || store_full(sql, &label)? {
+    Ok(labels)
+}
+
+/// The labels the room wants a key for at `now`: every full label ([`full_labels`]) but one inside an open cleanup window
+/// (the architect's ruling 93; `storage_cleanup`), whose writes go through until the window ends.
+pub(super) fn wanted(sql: &SqlStorage, now: i64) -> R<Vec<String>> {
+    let mut labels = Vec::new();
+    for (label, _) in full_labels(sql)? {
+        if !super::storage_cleanup::open(sql, &label, now)? {
             labels.push(label);
         }
     }
@@ -183,7 +198,7 @@ pub(super) fn wanted(sql: &SqlStorage) -> R<Vec<String>> {
 /// Brings `app_storage_flag` to what [`wanted`] says: a row wanting the key for each full label, and every other row
 /// wanting it gone. A row whose want changes is due at once. Answers whether anything changed.
 fn settle_wants(sql: &SqlStorage, now: i64) -> R<bool> {
-    let want = wanted(sql)?;
+    let want = wanted(sql, now)?;
     let mut changed = false;
     for label in &want {
         let held = rows(
@@ -323,8 +338,13 @@ pub(super) fn next_due(sql: &SqlStorage, switched_on: bool, now: i64) -> R<Optio
     {
         take(at);
     }
-    // A want that changed since the last pass (a database deleted, a label retired, a preview gone) is due now.
-    let want = wanted(sql)?;
+    // A cleanup window's end (ruling 93): the sizes are read again and the key wanted again then.
+    if let Some(at) = super::storage_cleanup::next_due(sql, now)? {
+        take(at);
+    }
+    // A want that changed since the last pass (a database deleted, a label retired, a preview gone, a window opened) is
+    // due now.
+    let want = wanted(sql, now)?;
     let held: Vec<String> = rows(
         sql,
         "SELECT label FROM app_storage_flag WHERE wanted = 1",
@@ -364,7 +384,8 @@ pub(super) fn has_work(sql: &SqlStorage) -> R<bool> {
         ),
         vec![],
     )?
-    .is_empty())
+    .is_empty()
+        || super::storage_cleanup::has_rows(sql)?)
 }
 
 /// Whether the room holds a storage-cap key for `label`: it wants it written, or its removal isn't yet confirmed. The
@@ -444,9 +465,10 @@ pub(super) fn store_view(sql: &SqlStorage) -> R<Value> {
     }))
 }
 
-/// The tables the room's erasure empties: the sizes. `app_storage_flag` names a key outside the room and is kept until
+/// The tables the room's erasure empties: the sizes, and the cleanup windows, which hold who started each.
+/// `app_storage_flag` names a key outside the room and is kept until
 /// the key is gone.
-pub(super) const ERASED: &[&str] = &["app_service_size"];
+pub(super) const ERASED: &[&str] = &["app_service_size", "app_storage_cleanup"];
 
 impl Workspace {
     /// **One pass of the storage cap** (issue 892), from the room's alarm after the service deletion job: the sizes due,
@@ -461,6 +483,12 @@ impl Workspace {
             return Ok(());
         }
         let now = release_now(&sql);
+        // A cleanup window that ended has its environment's sizes read again in this pass, before the key is decided; a row
+        // the daily rule no longer needs goes (ruling 93).
+        let ending = sql.clone();
+        transaction_sync(&self.state, move || {
+            super::storage_cleanup::upkeep(&ending, release_now(&ending))
+        })?;
         let reads = due_reads(&sql, now)?;
         if !reads.is_empty() {
             match StoreProvider::from_env(&self.env) {

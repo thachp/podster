@@ -146,10 +146,10 @@ describe("the switch", () => {
 describe("who may change them", () => {
   it("the owner and an admin, as people; the set's version rises on each change, and disconnecting keeps the service", async () => {
     const r = await room();
-    expect((await read(r)).body).toEqual({ version: 0, services: [], store: { production: null, preview: null }, deletions: [], limits: LIMITS });
+    expect((await read(r)).body).toEqual({ version: 0, services: [], store: { production: null, preview: null }, cleanup: { production: null, preview: null }, deletions: [], limits: LIMITS });
     const added = await add(r, "ORDERS", 0);
     expect(added.status, added.text).toBe(200);
-    expect(added.body).toEqual({ version: 1, limits: LIMITS, store: { production: null, preview: null }, deletions: [], services: [
+    expect(added.body).toEqual({ version: 1, limits: LIMITS, store: { production: null, preview: null }, cleanup: { production: null, preview: null }, deletions: [], services: [
       { id: expect.stringMatching(/^svc_[0-9a-f]{32}$/), binding: "ORDERS", kind: "d1", state: "connected", added_by: r.owner.id, added_at: expect.any(Number), updated_at: expect.any(Number), preview: NONE, production: NONE },
     ] });
     const off = await act(r, "ORDERS", "disconnect", 1, r.admin);
@@ -218,7 +218,7 @@ describe("who may read them", () => {
     }
     // People keep the whole set.
     const whole = await read(r, r.member);
-    expect(Object.keys(whole.body).sort()).toEqual(["deletions", "limits", "services", "store", "version"]);
+    expect(Object.keys(whole.body).sort()).toEqual(["cleanup", "deletions", "limits", "services", "store", "version"]);
     expect(Object.keys(whole.body.services[0]).sort()).toEqual(["added_at", "added_by", "binding", "id", "kind", "preview", "production", "state", "updated_at"]);
   });
 });

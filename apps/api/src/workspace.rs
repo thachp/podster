@@ -165,6 +165,7 @@ mod service_delete;
 mod service_size;
 mod ship;
 mod specialists;
+mod storage_cleanup;
 mod store_delete;
 mod submission_files;
 mod submit_fields;
@@ -201,6 +202,7 @@ pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
 pub(crate) use room_delete::erased_tables;
 pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
 pub(crate) use service_delete::INTERNAL_APP_SERVICES_DELETE;
+pub(crate) use storage_cleanup::INTERNAL_STORAGE_CLEANUP;
 pub(crate) use store_delete::INTERNAL_APP_DATA_DELETE;
 pub(crate) use takedown::{
     INTERNAL_APP_SUSPENSION, INTERNAL_HOSTNAME_NOTICE, INTERNAL_TAKEDOWN_CHECK,
@@ -5118,6 +5120,9 @@ impl Workspace {
         if req.path() == service_delete::INTERNAL_APP_SERVICES_DELETE {
             return self.app_services_delete(req).await;
         }
+        if req.path() == storage_cleanup::INTERNAL_STORAGE_CLEANUP {
+            return self.storage_cleanup_operator(req).await;
+        }
         if req.path() == label_retire::INTERNAL_LABEL_RETIRE {
             return self.label_retire(req).await;
         }
@@ -5548,6 +5553,7 @@ impl Workspace {
                     _,
                     "disconnect" | "reconnect" | "rename" | "delete"
                 ]
+                | ["app-storage", "production" | "preview", "cleanup"]
         ) && crate::releases::switched_on(&self.env).await
             && crate::app_services::switched_on(&self.env).await;
         // Design and the Demo site (issue 979, slice G4a) is there only while `DESIGN_DEMOS` is on. Publishing, making a
@@ -7605,6 +7611,29 @@ impl Workspace {
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
                         service_delete::handle_delete(sql, who, &binding, &body, holds, runs, now)
+                    },
+                )
+            }
+            // A cleanup window on a full environment (issue 892, ruling 93), as the services' changes: who first, by the
+            // room's rows, then the caller's own record, and the transaction checks again. No cloud call is made here: the
+            // size job takes the key away, and puts it back at the window's end if still full.
+            (Method::Post, ["app-storage", environment, "cleanup"]) if app_services_route_on => {
+                app_services::may_change(&who)?;
+                let environment =
+                    storage_cleanup::environment(environment).ok_or_else(ApiError::not_found)?;
+                let reads = self.config_reads(&identity.id, false).await?;
+                let caller_id = identity.id.clone();
+                let runs = store_delete::provider_configured(&self.env, &sql);
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| app_services::may_change(who),
+                    move |sql, who, _now| {
+                        let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
+                        storage_cleanup::handle_start(sql, who, environment, &body, holds, runs)
                     },
                 )
             }

@@ -117,3 +117,102 @@ pub fn flag_step(wanted: bool, written: Option<bool>) -> FlagStep {
 pub fn flag_wait_ms(attempts: i64) -> i64 {
     crate::app_store::delete_wait_ms(attempts)
 }
+
+// --- The owner's cleanup window (the architect's ruling 93 of 2026-12-10; MANAGED-SERVICES.md section 6) ---------------
+
+/// How long a cleanup window lets a full environment's writes through: 30 minutes, ending at a time fixed when it starts.
+pub const CLEANUP_WINDOW_MS: i64 = 30 * 60 * 1000;
+/// How often a person may start one on a label: once in 24 hours, from when the last a person started began. An
+/// operator's window doesn't count.
+pub const CLEANUP_EVERY_MS: i64 = 24 * 60 * 60 * 1000;
+/// The room's refusal of a window on a label that isn't full: `409`.
+pub const STORAGE_NOT_FULL: &str = "storage_not_full";
+/// The room's refusal of a person's second window within the day: `409`, with when the next may start.
+pub const STORAGE_CLEANUP_TOO_SOON: &str = "storage_cleanup_too_soon";
+
+/// A cleanup window: from when it started until when it ends, both fixed at the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CleanupWindow {
+    pub started_at: i64,
+    pub ends_at: i64,
+}
+
+impl CleanupWindow {
+    /// Whether the window lets writes through at `now`: from its start, until its end. A clock that reads earlier than
+    /// its start (set back) is outside it, so the cap holds: the window errs toward the cap, never toward more writes.
+    pub fn open_at(&self, now: i64) -> bool {
+        now >= self.started_at && now < self.ends_at
+    }
+}
+
+/// What a start does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupStart {
+    /// A new window, from `now` for [`CLEANUP_WINDOW_MS`].
+    Started(CleanupWindow),
+    /// A window is already open on the label: it is answered as it is, never extended, and nothing is written.
+    Running(CleanupWindow),
+}
+
+/// Why a start is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupRefusal {
+    /// The label isn't full: the room doesn't want its key.
+    NotFull,
+    /// A person started one less than [`CLEANUP_EVERY_MS`] ago; the next may start at `retry_after`.
+    TooSoon { retry_after: i64 },
+}
+
+impl CleanupRefusal {
+    // codes: errors
+    pub fn code(&self) -> &'static str {
+        match self {
+            CleanupRefusal::NotFull => "storage_not_full",
+            CleanupRefusal::TooSoon { .. } => "storage_cleanup_too_soon",
+        }
+    }
+
+    pub fn status(&self) -> u16 {
+        409
+    }
+}
+
+/// **Whether a cleanup window starts on one label** (ruling 93). `full` is whether the room wants the label's storage-cap
+/// key without any window (any of the environment's databases last read at its cap); `last` is the label's last window, if
+/// one is kept; `last_person_start` is when the last window a person started on it began; `by_operator` is an operator's
+/// start, which the daily rule doesn't count. In this order: an open window is answered as it is; a label that isn't full
+/// is refused; a person's start within a day of the last a person started is refused, and so is one whose clock reads
+/// earlier than that start (set back), until a day after it.
+pub fn decide_cleanup(
+    full: bool,
+    last: Option<CleanupWindow>,
+    last_person_start: Option<i64>,
+    by_operator: bool,
+    now: i64,
+) -> Result<CleanupStart, CleanupRefusal> {
+    if let Some(window) = last.filter(|window| window.open_at(now)) {
+        return Ok(CleanupStart::Running(window));
+    }
+    if !full {
+        return Err(CleanupRefusal::NotFull);
+    }
+    if !by_operator {
+        if let Some(started) = last_person_start {
+            let next = started.saturating_add(CLEANUP_EVERY_MS);
+            if now < next {
+                return Err(CleanupRefusal::TooSoon { retry_after: next });
+            }
+        }
+    }
+    Ok(CleanupStart::Started(CleanupWindow {
+        started_at: now,
+        ends_at: now.saturating_add(CLEANUP_WINDOW_MS),
+    }))
+}
+
+/// Whether a kept window's row may go at `now`: its window over and a day past the later of its start and the last start a
+/// person made, so the daily rule no longer needs it. A clock set back keeps it.
+pub fn cleanup_forgotten(window: CleanupWindow, last_person_start: Option<i64>, now: i64) -> bool {
+    let latest = last_person_start.map_or(window.started_at, |at| at.max(window.started_at));
+    now >= window.ends_at && now >= latest.saturating_add(CLEANUP_EVERY_MS)
+}

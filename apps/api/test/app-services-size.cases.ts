@@ -289,6 +289,134 @@ export function appServicesSizeCases() {
       expect(await flags(c)).toEqual([]);
     });
 
+    it("lets the owner open a 30-minute cleanup window on a full environment, once a day (ruling 93)", async () => {
+      const r = await room();
+      await make(r, "production");
+      const db = await dbOf(r, "production");
+      const cleanup = (who: Who, environment = "production", body: unknown = {}) =>
+        switchedOn(() => api(who, "POST", `/v1/workspaces/${r.id}/app-storage/${environment}/cleanup`, body));
+      const events = () => all(r.id, "SELECT type, actor_id, reason FROM event WHERE type = 'app.storage_cleanup_started' ORDER BY created_at");
+      // Not full: nothing to clean, and nothing written.
+      await size(db, CAP - 1);
+      await pass(r, T);
+      expect([(await cleanup(r.owner)).status, (await cleanup(r.owner)).code]).toEqual([409, "storage_not_full"]);
+      // The preview has no database: not full either.
+      expect((await cleanup(r.owner, "preview")).code).toBe("storage_not_full");
+      expect((await cleanup(r.owner, "staging")).code).toBe("not_found");
+      // Full: the key is written.
+      await size(db, CAP);
+      await pass(r, T + HOUR);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: "full" });
+      // Only the owner or an admin, as a person: a member and an agent are refused, and the body takes nothing.
+      const member: Who = { id: "per_svcsize_cleanup_member", org: "org_svcsize_cleanup_member" };
+      const agent: Who = { id: "agt_svcsize_cleanup", org: "org_svcsize_cleanup_agents", kind: "agent" };
+      await inRoom(r.id, (sql) => {
+        sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'member', ?, 1)", member.id, member.org, r.owner.id);
+        sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'admin', ?, 1)", agent.id, agent.org, r.owner.id);
+      });
+      await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion({ id: "per_svcsize_cleanup_registrar", org: agent.org }) }, body: JSON.stringify({ org_id: agent.org, name: agent.id }) });
+      expect((await cleanup(member)).code).toBe("not_allowed");
+      expect((await cleanup(agent)).code).toBe("not_allowed");
+      expect((await cleanup(r.owner, "production", { minutes: 60 })).code).toBe("invalid_argument");
+      expect(await events()).toEqual([]);
+      // Ship off doesn't refuse it: it publishes nothing.
+      await inRoom(r.id, (sql) => void sql.exec("INSERT INTO ship_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", r.owner.id));
+      await inRoom(r.id, (sql) => void sql.exec("UPDATE test_release_clock SET now = ?", T + HOUR + 1));
+      const opened = await cleanup(r.owner);
+      expect(opened.status, opened.text).toBe(200);
+      const window = { started_at: T + HOUR + 1, ends_at: T + HOUR + 1 + 30 * 60_000, open: true, next_start_at: T + HOUR + 1 + 24 * HOUR };
+      expect(opened.body.cleanup).toEqual({ production: window, preview: null });
+      expect(opened.text).not.toContain(r.label);
+      // Recorded once, IDs only: the environment, never the label or a database.
+      expect(await events()).toEqual([{ type: "app.storage_cleanup_started", actor_id: r.owner.id, reason: "production" }]);
+      const trail = JSON.stringify(await all(r.id, "SELECT * FROM event WHERE type = 'app.storage_cleanup_started'")) + JSON.stringify(await all(r.id, "SELECT * FROM audit_event WHERE action = 'app.storage_cleanup_started'"));
+      expect(trail).not.toContain(r.label);
+      expect(trail).not.toContain(db);
+      expect((await all(r.id, "SELECT actor_id, new_json FROM audit_event WHERE action = 'app.storage_cleanup_started'")).map((row) => [row.actor_id, JSON.parse(row.new_json)])).toEqual([
+        [r.owner.id, { environment: "production", started_at: window.started_at, ends_at: window.ends_at }],
+      ]);
+      // The size job takes the key away: the app's writes go through.
+      await pass(r, T + HOUR + 2);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: null });
+      // Asking again inside the window answers it as it is: not extended, not recorded again.
+      await inRoom(r.id, (sql) => void sql.exec("UPDATE test_release_clock SET now = ?", T + HOUR + 10 * 60_000));
+      const again = await cleanup(r.owner);
+      expect(again.body.cleanup.production).toEqual(window);
+      expect(await events()).toHaveLength(1);
+      // A member sees the window, with no control; an agent's read has none of it.
+      expect((await read(r, member)).body.cleanup.production).toEqual({ ...window, open: true });
+      await inRoom(r.id, (sql) => void sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, 'all_create', 'all', 'all', 'when_named', ?, 1)", agent.id, r.owner.id));
+      const names = await read(r, agent);
+      expect(names.status, names.text).toBe(200);
+      expect(names.body).not.toHaveProperty("cleanup");
+      // At its end the sizes are read again in the same pass: still full, so the key comes back.
+      const reads = (await d1Calls()).length;
+      await pass(r, window.ends_at);
+      expect((await d1Calls()).length).toBe(reads + 1);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: "full" });
+      expect((await read(r)).body.cleanup.production).toEqual({ ...window, open: false });
+      // Once a day: refused until 24 hours after the start, with when.
+      const soon = await cleanup(r.owner);
+      expect([soon.status, soon.code, soon.body.error.details]).toEqual([409, "storage_cleanup_too_soon", { retry_after: window.next_start_at }]);
+      // An archived room refuses it; a suspended app does too.
+      await inRoom(r.id, (sql) => void sql.exec("UPDATE workspace SET status = 'archived'"));
+      expect((await cleanup(r.owner)).code).toBe("workspace_archived");
+      await inRoom(r.id, (sql) => { sql.exec("UPDATE workspace SET status = 'active'"); sql.exec("UPDATE app_label SET suspended_at = 1, suspension_reason = 'abuse' WHERE label = ?", r.label); });
+      await inRoom(r.id, (sql) => void sql.exec("UPDATE test_release_clock SET now = ?", window.next_start_at));
+      expect((await cleanup(r.owner)).code).toBe("app_suspended");
+      await inRoom(r.id, (sql) => void sql.exec("UPDATE app_label SET suspended_at = NULL, suspension_reason = NULL WHERE label = ?", r.label));
+      // A day after the last start, a new window opens; this time the cleanup worked, so at its end the key stays away.
+      const next = await cleanup(r.owner);
+      expect(next.status, next.text).toBe(200);
+      expect(next.body.cleanup.production).toMatchObject({ started_at: window.next_start_at, open: true });
+      await pass(r, window.next_start_at + 1);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: null });
+      await size(db, 1_000);
+      await pass(r, window.next_start_at + 30 * 60_000);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: null });
+      expect(await flags(r)).toEqual([]);
+      // The row goes once the daily rule no longer needs it.
+      await pass(r, window.next_start_at + 24 * HOUR);
+      expect(await all(r.id, "SELECT label FROM app_storage_cleanup")).toEqual([]);
+      // With APP_SERVICES off, the route is an unknown path.
+      const off = await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-storage/production/cleanup`, {}), { services: false });
+      expect(off.status).toBe(404);
+    });
+
+    it("lets an operator open the same window as Podster, not counted against the owner's day (ruling 93)", async () => {
+      const r = await room();
+      await make(r, "production");
+      await make(r, "preview");
+      await size(await dbOf(r, "preview"), CAP);
+      await pass(r, T);
+      expect(await keysOf(r.label, r.preview)).toEqual({ [r.label]: null, [r.preview]: "full" });
+      // The lookup table routes a preview's label to its room too (M8 step 5).
+      await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(r.preview, r.id).run();
+      const operator: Who = { id: "per_operator_one", org: "org_podster" };
+      const asOperator = (label: string, who: Who = operator) =>
+        switchedOn(() => api(who, "POST", `/v1/moderation/apps/${label}/storage-cleanup`, { reason: "other" }));
+      expect((await asOperator(r.preview, r.owner)).code).toBe("not_allowed");
+      // Production isn't full.
+      expect((await asOperator(r.label)).code).toBe("storage_not_full");
+      expect((await asOperator("zzunknownlabel")).code).toBe("not_found");
+      const opened = await asOperator(r.preview);
+      expect(opened.status, opened.text).toBe(200);
+      expect(opened.body).toEqual({ label: r.preview, environment: "preview", started_at: T, ends_at: T + 30 * 60_000, open: true });
+      // Recorded as Podster's act: the operator's own ID is in neither the room's events nor its audit.
+      const trail = JSON.stringify(await all(r.id, "SELECT * FROM event WHERE type = 'app.storage_cleanup_started'")) + JSON.stringify(await all(r.id, "SELECT * FROM audit_event WHERE action = 'app.storage_cleanup_started'"));
+      expect(trail).not.toContain(operator.id);
+      expect(await all(r.id, "SELECT actor_id, reason FROM event WHERE type = 'app.storage_cleanup_started'")).toEqual([{ actor_id: "podster", reason: "preview" }]);
+      await pass(r, T + 1);
+      expect(await keysOf(r.preview)).toEqual({ [r.preview]: null });
+      // The owner's day isn't spent: after the operator's window, the owner may open one at once.
+      await pass(r, T + 30 * 60_000);
+      expect(await keysOf(r.preview)).toEqual({ [r.preview]: "full" });
+      expect((await read(r)).body.cleanup.preview).toMatchObject({ open: false, next_start_at: null });
+      const owners = await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-storage/preview/cleanup`, {}));
+      expect(owners.status, owners.text).toBe(200);
+      expect(owners.body.cleanup.preview).toMatchObject({ started_at: T + 30 * 60_000, open: true });
+    });
+
     it("holds the label's STORE to the same cap, by its own size read (decision 279 counts it as a database)", async () => {
       const r = await room();
       const store = { uuid: crypto.randomUUID(), name: `podster-store-${crypto.randomUUID().replace(/-/g, "")}` };

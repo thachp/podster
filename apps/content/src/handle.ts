@@ -70,7 +70,7 @@ import { READ_BUDGET_REFUSAL_STATUS, type ReadGate, type ReadRefusal, type Write
 import { HOLD_MS, holdBody } from "./hold";
 import type { DispatchLimits } from "./limits";
 import { customEntryKind, defaultEntryKind, defaultHostLabel, isHost, isWrittenHost, onDomain, scriptLabel, scriptRelease, STOP_KEY, STORAGE_FULL_VALUE, storageFullKey } from "./names";
-import { DEMO_MARK, demoEntry, demoSandboxPolicy, demoScriptLabel } from "./demo";
+import { DEMO_MARK, demoCustomEntry, demoEntry, demoSandboxPolicy, demoScriptLabel } from "./demo";
 import { cookiePairs, ENTER_PAGE, ENTER_PATH, ENTER_POLICY, gateCookies, isPodsterPath, MARKER_HEADER, nextRound, PREVIEW_MARK, PREVIEW_ROBOTS, previewCustomEntry, previewEntry, type PreviewEntry, type PreviewKeys, previewSandboxPolicy, readState, refusalCode, returnPathOk, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, setCookie, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, STOPPED_PAGE, base64url, checkClaims, type TokenRefusal, type TokenType, verifiedClaims, writeAllowed, writeState } from "./preview";
 import { allowedMethods, bodyWithinCap, CODE_ALLOW_ORIGIN, checkPreflight, checkRequest, forwardedHeaders, type HostKind, isJsonContentType, READ_HEADERS, REFUSAL_STATUS, type RequestClass } from "./requests";
 
@@ -785,7 +785,8 @@ async function podsterPath(request: Request, url: URL, site: Site, label: string
   if (!demo && !value.startsWith(PREVIEW_MARK)) return notFound(request, site);
   const previewSite: Site = { ...site, preview: true, demo };
   // A Demo host's way in exists only while it is behind the gate: an open one has nothing to exchange.
-  const host = demo ? (label === null ? null : confirmedDemo(value, label, deps, true)?.gated ?? null) : confirmedPreview(value, label === null ? { custom: url.hostname } : { label }, deps);
+  const at: PreviewAt = label === null ? { custom: url.hostname } : { label };
+  const host = demo ? confirmedDemo(value, at, deps, true)?.gated ?? null : confirmedPreview(value, at, deps);
   if (host === null || url.pathname !== ENTER_PATH) return notFound(request, previewSite);
   if (request.method === "POST") return await exchange(request, url, previewSite, host, deps);
   if (request.method !== "GET" && request.method !== "HEAD") return own(request, previewSite, 405, "method_not_allowed", { allow: "GET, HEAD, POST" });
@@ -829,13 +830,15 @@ async function previewHost(request: Request, url: URL, site: Site, at: PreviewAt
 type DemoHost = { script: string; apps: Apps; gated: PreviewHost | null };
 
 /**
- * The entry read as a default Demo host's, or null: not the Demo form, Demos or previews not configured, or a script
- * under another label than the host's. `roomOnly` asks only for a gated one.
+ * The entry read as a Demo host's, or null: not the Demo form, Demos or previews not configured, on a default host a
+ * script under another label than the host's, on a custom Demo hostname (slice G6) an entry naming another host
+ * (`demoCustomEntry`). A custom hostname's script is the API's applier's to hold to the Demo's main label, as a custom
+ * preview hostname's is. `roomOnly` asks only for a gated one.
  */
-function confirmedDemo(value: string, label: string, deps: Deps, roomOnly = false): DemoHost | null {
+function confirmedDemo(value: string, at: PreviewAt, deps: Deps, roomOnly = false): DemoHost | null {
   if (deps.demos === null || deps.previews === null) return null;
-  const entry = demoEntry(value);
-  if (entry === null || demoScriptLabel(entry.script) !== label) return null;
+  const entry = "label" in at ? demoEntry(value) : demoCustomEntry(at.custom, value);
+  if (entry === null || ("label" in at && demoScriptLabel(entry.script) !== at.label)) return null;
   if (roomOnly && entry.gate !== "room") return null;
   const gated: PreviewHost | null = entry.gate === "room" ? { entry: { slot: entry.gateId, epoch: entry.epoch, kind: "static", script: entry.script }, previews: deps.previews } : null;
   return { script: entry.script, apps: deps.demos, gated };
@@ -849,8 +852,8 @@ function confirmedDemo(value: string, label: string, deps: Deps, roomOnly = fals
  * binding and never production's or the previews', with the preview hosts' headers and the Demo's own policy. An open
  * host has no gate: anyone with the link is served, still never indexed.
  */
-async function demoHost(request: Request, url: URL, site: Site, label: string, value: string, deps: Deps, methodRefused: () => Response): Promise<Response> {
-  const host = confirmedDemo(value, label, deps);
+async function demoHost(request: Request, url: URL, site: Site, at: PreviewAt, value: string, deps: Deps, methodRefused: () => Response): Promise<Response> {
+  const host = confirmedDemo(value, at, deps);
   if (host === null) return isRead(request.method) ? notFound(request, site) : methodRefused();
   if (isRead(request.method) && url.pathname === "/robots.txt") {
     const headers = new Headers({ "content-type": "text/plain; charset=utf-8" });
@@ -918,10 +921,12 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     // with its own name as the tokens' `aud`.
     // A default host's entry in the Demo form is a Demo host's (issue 979, slice G5), served only through the Demo
     // namespace's binding. While Demos are off it is read by nothing here, so it is not-found as any host with no entry.
-    if (value !== null && deps.demos !== null && deps.previews !== null && value.startsWith(DEMO_MARK) && label !== null) {
+    // A custom hostname's entry in the Demo form is a custom Demo hostname's (slice G6), behind the same gate, with its
+    // own name as the tokens' `aud`.
+    if (value !== null && deps.demos !== null && deps.previews !== null && value.startsWith(DEMO_MARK) && (label !== null || custom)) {
       site.preview = true;
       site.demo = true;
-      return await demoHost(request, url, site, label, value, deps, methodRefused);
+      return await demoHost(request, url, site, label !== null ? { label } : { custom: host }, value, deps, methodRefused);
     }
     if (value !== null && deps.previews !== null && value.startsWith(PREVIEW_MARK) && (label !== null || custom)) {
       site.preview = true;

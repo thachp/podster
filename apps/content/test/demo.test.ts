@@ -2,10 +2,10 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import fixture from "../../../packages/contracts/serve-entry.fixture.json";
-import { DEMO_MARK, demoEntry, demoSandboxPolicy, demoScriptLabel, isDemoScriptName } from "../src/demo";
+import { DEMO_MARK, demoCustomEntry, demoEntry, demoSandboxPolicy, demoScriptLabel, isDemoScriptName } from "../src/demo";
 import { type Deps, handle } from "../src/handle";
-import { defaultEntryKind } from "../src/names";
-import { base64url, ENTER_PAGE, MARKER_HEADER, PREVIEW_ROBOTS, previewEntry, publicKeysFromSetting, SESSION_COOKIE, STATE_COOKIE, webCryptoKeys } from "../src/preview";
+import { customEntryKind, defaultEntryKind } from "../src/names";
+import { base64url, ENTER_PAGE, MARKER_HEADER, PREVIEW_ROBOTS, previewCustomEntry, previewEntry, publicKeysFromSetting, SESSION_COOKIE, STATE_COOKIE, webCryptoKeys } from "../src/preview";
 
 // Demo hosts (issue 979, slice G5; docs/spec/DESIGN-DEMO.md section 6), through the content Worker's handler, against
 // stand-ins for its bindings. The entry's parse is held to `packages/contracts/serve-entry.fixture.json`'s vectors, which
@@ -237,7 +237,7 @@ describe("an open Demo host, and Demos off", () => {
     }
   });
 
-  it("refuses an entry naming a script under another label, a malformed one, and a Demo entry on a custom host", async () => {
+  it("refuses an entry naming a script under another label, a malformed one, and a default host's Demo form on a custom host", async () => {
     const w = world();
     w.kv.set(HOST, `demo:open:${GATE}:${EPOCH}:${OPEN_SCRIPT}`);
     expect((await req(w, "/")).status).toBe(404);
@@ -249,5 +249,79 @@ describe("an open Demo host, and Demos off", () => {
     expect((await req(w, "/", {}, PROD_HOST)).status).toBe(200);
     expect(w.sent).toEqual([{ script: PROD_SCRIPT, via: "APPS" }]);
     expect(w.logged).toEqual([]);
+  });
+});
+
+// A custom Demo hostname (slice G6): the main host's entry in the custom form, `@` and the very host, behind the same gate
+// with the custom host as the tokens' `aud`.
+const CUSTOM = "demo.customer.example";
+const CUSTOM_ORIGIN = `https://${CUSTOM}`;
+
+describe("a custom Demo hostname (slice G6)", () => {
+  it("reads every valid custom vector for its host alone, and refuses every invalid one", () => {
+    const host = fixture.custom_entry_host;
+    expect(fixture.valid_demo_custom_entries.length).toBeGreaterThanOrEqual(3);
+    for (const value of fixture.valid_demo_custom_entries) {
+      const entry = demoCustomEntry(host, value);
+      expect(entry, value).not.toBeNull();
+      expect(`${DEMO_MARK}${entry!.gate}:${entry!.gateId}:${entry!.epoch}:${entry!.script}@${host}`).toBe(value);
+      expect(demoCustomEntry("other.example.com", value), value).toBeNull();
+      expect(demoEntry(value), value).toBeNull();
+      expect(customEntryKind(host, value), value).toBeNull();
+      expect(previewCustomEntry(host, value), value).toBeNull();
+    }
+    expect(fixture.invalid_demo_custom_entries.length).toBeGreaterThanOrEqual(20);
+    for (const value of [...fixture.invalid_demo_custom_entries, ...fixture.valid_demo_entries, ...fixture.valid_custom_entries, ...fixture.valid_preview_custom_entries]) {
+      expect(demoCustomEntry(host, value), JSON.stringify(value)).toBeNull();
+    }
+  });
+
+  it("serves a Room-only custom host to a session for that very host, through the Demo namespace, and sends anyone else round the flow", async () => {
+    const w = world();
+    w.kv.set(CUSTOM, `demo:room:${GATE}:${EPOCH}:${SCRIPT}@${CUSTOM}`);
+    const ok = await req(w, "/index.html", nav(cookie(await token({ typ: "session", aud: CUSTOM }))), CUSTOM);
+    expect([ok.status, await ok.text()]).toEqual([200, `APP BODY ${SCRIPT}`]);
+    // The customer's own domain: HSTS without includeSubDomains, as on every custom hostname.
+    expect(headersOf(ok)).toEqual({ ...DEMO_FIXED(CUSTOM_ORIGIN), "strict-transport-security": "max-age=31536000", "content-type": "text/html" });
+    // A session for the default host, another room's gate, or an older epoch isn't one for this host.
+    for (const claims of [{ aud: HOST }, { aud: CUSTOM, pvw: OTHER_GATE }, { aud: CUSTOM, ep: EPOCH - 1 }]) {
+      const refused = await req(w, "/index.html", { headers: { "sec-fetch-mode": "cors", cookie: cookie(await token({ typ: "session", ...claims })) } }, CUSTOM);
+      expect(refused.status, JSON.stringify(claims)).toBe(401);
+    }
+    const round = await req(w, "/index.html", nav(), CUSTOM);
+    expect(round.status).toBe(303);
+    expect(new URL(round.headers.get("location") ?? "").searchParams.get("host")).toBe(CUSTOM);
+    expect(w.sent).toEqual([{ script: SCRIPT, via: "DEMO_APPS" }]);
+  });
+
+  it("has the exchange page while Room only, and serves an open custom host to anyone, never indexed", async () => {
+    const w = world();
+    w.kv.set(CUSTOM, `demo:room:${GATE}:${EPOCH}:${SCRIPT}@${CUSTOM}`);
+    const page = await req(w, "/__podster/enter", nav(), CUSTOM);
+    expect([page.status, await page.text()]).toEqual([200, ENTER_PAGE]);
+    w.kv.set(CUSTOM, `demo:open:${GATE}:${EPOCH}:${SCRIPT}@${CUSTOM}`);
+    const open = await req(w, "/", {}, CUSTOM);
+    expect([open.status, await open.text()]).toEqual([200, `APP BODY ${SCRIPT}`]);
+    expect(open.headers.get("x-robots-tag")).toBe("noindex, nofollow, noarchive");
+    expect((await req(w, "/__podster/enter", nav(), CUSTOM)).status).toBe(404);
+    expect(w.sent).toEqual([{ script: SCRIPT, via: "DEMO_APPS" }]);
+  });
+
+  it("refuses an entry naming another host, the default host's form, and anything while Demos are off", async () => {
+    const w = world();
+    w.kv.set(CUSTOM, `demo:open:${GATE}:${EPOCH}:${SCRIPT}@other.customer.example`);
+    expect((await req(w, "/", {}, CUSTOM)).status).toBe(404);
+    w.kv.set(CUSTOM, `demo:open:${GATE}:${EPOCH}:${SCRIPT}`);
+    expect((await req(w, "/", {}, CUSTOM)).status).toBe(404);
+    // The custom form is never read on a default host.
+    w.kv.set(HOST, `demo:open:${GATE}:${EPOCH}:${SCRIPT}@${HOST}`);
+    expect((await req(w, "/")).status).toBe(404);
+    for (const opts of [{ demos: false }, { previews: false }]) {
+      const off = world(opts);
+      off.kv.set(CUSTOM, `demo:open:${GATE}:${EPOCH}:${SCRIPT}@${CUSTOM}`);
+      expect((await req(off, "/", {}, CUSTOM)).status, JSON.stringify(opts)).toBe(404);
+      expect(off.sent).toEqual([]);
+    }
+    expect(w.sent).toEqual([]);
   });
 });

@@ -60,6 +60,16 @@
 //! room refuses a name it holds or asks for in the other role (`role_request_allowed`), and the hostname's object, which
 //! holds no role, refuses a name another room holds in either.
 //!
+//! **The Demo's role (issue 979, slice G6; DESIGN-DEMO.md section 6, "Custom host").** `/demo-hostname` is production's
+//! path again with these differences: **who** is the room's owner alone, as a person whose place holds
+//! (`podster_policy::demo::authorize_hostname`); **where** is the room's Design switch, never Ship or release
+//! (`design_off` after who, `design_locked`, and an operator's hold refuses an ask or a check, never a removal); its routes
+//! exist only while `DESIGN_DEMOS` is on; its proof is looked for only while Design is on in the room and `DESIGN_DEMOS`
+//! is on; its room facts leave out the room's visibility and the organization's release switch
+//! (`podster_policy::preview::hostname_proof_for_role`); its events are `demo_hostname.*`; and its host is the Demo's own
+//! (`demo_custom_host`), which the Demo applier writes only in the Demo's custom form, behind the main host's gate and
+//! epoch. One name, one claim, whatever its role, so a Demo's name is never an app's or a preview's.
+//!
 //! Logs carry IDs and codes only, never a hostname or a challenge's value.
 use super::*;
 use crate::hostname_proof::Resolver;
@@ -121,6 +131,8 @@ pub(super) struct Asked {
 pub(super) enum Standing {
     Production(ConfigReads),
     Preview(Rc<super::preview_request::PreviewReads>),
+    /// The Demo's (slice G6): the caller's own record, for whether their owner place still holds.
+    Demo(Rc<ConfigReads>),
 }
 
 /// What `PUT app-hostname` and `PUT preview-hostname` read outside the room before their transaction.
@@ -157,6 +169,7 @@ pub(super) fn may_change_role(who: &Participant, role: HostnameRole) -> R<()> {
             PreviewChange::HostnameRemove,
         )
         .map_err(super::preview::denied),
+        HostnameRole::Demo => super::design::may_set_hostname(who),
     }
 }
 
@@ -166,6 +179,7 @@ pub(super) fn subject(role: HostnameRole) -> &'static str {
     match role {
         HostnameRole::Production => "app_hostname",
         HostnameRole::Preview => "preview_hostname",
+        HostnameRole::Demo => "demo_hostname",
     }
 }
 
@@ -190,20 +204,28 @@ pub(super) fn kind_for(role: HostnameRole, what: HostnameEvent) -> &'static str 
     match (role, what) {
         (HostnameRole::Production, HostnameEvent::Requested) => "app_hostname.requested",
         (HostnameRole::Preview, HostnameEvent::Requested) => "preview_hostname.requested",
+        (HostnameRole::Demo, HostnameEvent::Requested) => "demo_hostname.requested",
         (HostnameRole::Production, HostnameEvent::Removed) => "app_hostname.removed",
         (HostnameRole::Preview, HostnameEvent::Removed) => "preview_hostname.removed",
+        (HostnameRole::Demo, HostnameEvent::Removed) => "demo_hostname.removed",
         (HostnameRole::Production, HostnameEvent::CheckAsked) => "app_hostname.check_asked",
         (HostnameRole::Preview, HostnameEvent::CheckAsked) => "preview_hostname.check_asked",
+        (HostnameRole::Demo, HostnameEvent::CheckAsked) => "demo_hostname.check_asked",
         (HostnameRole::Production, HostnameEvent::Refused) => "app_hostname.refused",
         (HostnameRole::Preview, HostnameEvent::Refused) => "preview_hostname.refused",
+        (HostnameRole::Demo, HostnameEvent::Refused) => "demo_hostname.refused",
         (HostnameRole::Production, HostnameEvent::Claimed) => "app_hostname.claimed",
         (HostnameRole::Preview, HostnameEvent::Claimed) => "preview_hostname.claimed",
+        (HostnameRole::Demo, HostnameEvent::Claimed) => "demo_hostname.claimed",
         (HostnameRole::Production, HostnameEvent::Ending) => "app_hostname.ending",
         (HostnameRole::Preview, HostnameEvent::Ending) => "preview_hostname.ending",
+        (HostnameRole::Demo, HostnameEvent::Ending) => "demo_hostname.ending",
         (HostnameRole::Production, HostnameEvent::Suspended) => "app_hostname.suspended",
         (HostnameRole::Preview, HostnameEvent::Suspended) => "preview_hostname.suspended",
+        (HostnameRole::Demo, HostnameEvent::Suspended) => "demo_hostname.suspended",
         (HostnameRole::Production, HostnameEvent::Ended) => "app_hostname.ended",
         (HostnameRole::Preview, HostnameEvent::Ended) => "preview_hostname.ended",
+        (HostnameRole::Demo, HostnameEvent::Ended) => "demo_hostname.ended",
     }
 }
 
@@ -489,6 +511,56 @@ pub(super) fn read_preview(
     view(sql, HostnameRole::Preview, now, domain)
 }
 
+/// `GET demo-hostname` (issue 979, slice G6): for the room's owner alone, as a person, by the room's rows. A read grants
+/// nothing, so nobody's `Principal` is asked. Anyone else in the room, an admin included, is `not_allowed`: the
+/// challenge and the setup facts are the owner's, and viewers of the Demo see the name and its status on `getDemo`.
+pub(super) fn read_demo(
+    sql: &SqlStorage,
+    who: &Participant,
+    now: i64,
+    domain: Option<&str>,
+) -> R<Value> {
+    super::design::may_set_hostname(who)?;
+    view(sql, HostnameRole::Demo, now, domain)
+}
+
+/// What a viewer of the room's Demo is shown of its custom hostname (`getDemo`'s `custom_host`, the contract's
+/// `PreviewHostnameView` shape): the latest Demo request's name and setup status, and nothing else, or null.
+///
+/// **Only a name that serves** (the security review of PR 1080, L5): the open Demo request, `claimed`, whose
+/// `demo_custom_host` routing holds open. A pending, refused, ending or ended request, which may name a domain the room
+/// never proved, is never shown here; the owner reads those on `getDemoHostname`.
+pub(super) fn demo_host_view(sql: &SqlStorage, now: i64) -> R<Value> {
+    let Some(row) = open_request(sql, HostnameRole::Demo)?
+        .filter(|row| row["state"].as_str() == Some("claimed"))
+    else {
+        return Ok(Value::Null);
+    };
+    let serving = row["hostname"]
+        .as_str()
+        .map(|host| super::demo_hostname::is_open(sql, host))
+        .transpose()?
+        .flatten()
+        == Some(true);
+    if !serving {
+        return Ok(Value::Null);
+    }
+    let whole = request_view(sql, &row, now, None)?;
+    Ok(json!({ "hostname": whole["hostname"], "setup_status": whole["setup_status"] }))
+}
+
+/// The room's Demo hostname once it is proved and claimed, ending or not: its name, or none. For the visibility read's
+/// `public_demos` (ruling 87), which names it once proved.
+pub(super) fn demo_claimed_host(sql: &SqlStorage) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT hostname FROM hostname_request WHERE open = 1 AND role = 'demo' AND state = 'claimed'",
+        vec![],
+    )?
+    .first()
+    .and_then(|row| text(&row["hostname"])))
+}
+
 /// Ends every pending request whose 72 hours are over and whose proof was never taken to the object, in the caller's
 /// transaction. A request whose proof was taken there waits for the object's answer.
 fn sweep_expired(sql: &SqlStorage, now: i64) -> R<()> {
@@ -540,6 +612,10 @@ fn standing_holds(
                 .map_err(release_config::denial)
         }
         Standing::Preview(reads) => super::preview_request::standing_for(sql, who, reads, preview),
+        Standing::Demo(config) => {
+            let holds = release_config::caller_holds(sql, config, &who.caller.id)?;
+            super::design::hostname_standing(sql, who, holds, production)
+        }
     }
 }
 
@@ -562,6 +638,10 @@ pub(super) fn request_standing(sql: &SqlStorage, who: &Participant, reads: &Requ
         Standing::Preview(preview) => {
             preview_standing(sql, who, preview, PreviewChange::HostnameRequest)
         }
+        Standing::Demo(config) => {
+            let holds = release_config::caller_holds(sql, config, &who.caller.id)?;
+            super::design::hostname_standing(sql, who, holds, HostnameChange::Request)
+        }
     }
 }
 
@@ -576,8 +656,11 @@ pub(super) fn handle_request(
 ) -> R<Value> {
     let role = reads.role();
     may_change_role(who, role)?;
-    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
-    super::ship::require_on(sql)?;
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing. Ship never gates the Demo's
+    // (DESIGN-DEMO.md section 2): its standing reads the Design switch instead.
+    if role != HostnameRole::Demo {
+        super::ship::require_on(sql)?;
+    }
     let asked = asked(body)?;
     standing_holds(
         sql,
@@ -653,9 +736,9 @@ pub(super) fn handle_request(
             now.into(),
         ],
     )?;
-    // The role's record (step 63), which step 67's `role` is filled from on every rerun: a row for a preview request,
-    // none for production's.
-    if role == HostnameRole::Preview {
+    // The role's record (step 63), which step 67's `role` is filled from on every rerun: a row for a preview or a Demo
+    // request (step 119 admits `demo`), none for production's.
+    if role != HostnameRole::Production {
         exec(
             sql,
             "INSERT INTO custom_hostname_role (request_id, role) VALUES (?, ?)",
@@ -805,8 +888,10 @@ pub(super) fn handle_check(
 ) -> R<Value> {
     let role = standing_role(standing);
     may_change_role(who, role)?;
-    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
-    super::ship::require_on(sql)?;
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing. Never the Demo's.
+    if role != HostnameRole::Demo {
+        super::ship::require_on(sql)?;
+    }
     standing_holds(
         sql,
         who,
@@ -865,6 +950,7 @@ fn standing_role(standing: &Standing) -> HostnameRole {
     match standing {
         Standing::Production(_) => HostnameRole::Production,
         Standing::Preview(_) => HostnameRole::Preview,
+        Standing::Demo(_) => HostnameRole::Demo,
     }
 }
 
@@ -963,9 +1049,12 @@ fn retry_due(sql: &SqlStorage, row: &Value, state: Option<HostnameRequestState>)
     // D5): routing gives the read its purpose, and once routed it only has to notice a change. A host the applier
     // refused isn't routed in that sense: it is read again at the shortest wait, so it opens again once the cause clears
     // (the review of PR #404, S3).
-    // A preview's custom host is routed while the slot holds it open (M8 step 10).
+    // A preview's custom host is routed while the slot holds it open (M8 step 10); a Demo's while its row is open (G6).
     let routed_query = if row["role"].as_str() == Some(HostnameRole::Preview.name()) {
         "SELECT 1 AS r FROM hostname_provider p JOIN preview_slot s ON s.custom_host = ? AND s.current = 1 AND s.custom_closed = 0
+           WHERE p.request_id = ? AND p.provider_status = 'active'"
+    } else if row["role"].as_str() == Some(HostnameRole::Demo.name()) {
+        "SELECT 1 AS r FROM hostname_provider p JOIN demo_custom_host d ON d.host = ? AND d.open = 1
            WHERE p.request_id = ? AND p.provider_status = 'active'"
     } else {
         "SELECT 1 AS r FROM hostname_provider p JOIN serve_state s ON s.host = ? AND s.kind = 'custom' AND s.closed = 0
@@ -1026,6 +1115,9 @@ impl Workspace {
             HostnameRole::Preview => {
                 Standing::Preview(Rc::new(self.preview_reads(caller_id).await?))
             }
+            HostnameRole::Demo => {
+                Standing::Demo(Rc::new(self.config_reads(caller_id, false).await?))
+            }
         };
         let object = self
             .claim_object(&asked.name, Method::Get, "/internal/state", None)
@@ -1052,6 +1144,25 @@ impl Workspace {
             object,
             domain: crate::content_provider::content_domain(&self.env),
         })
+    }
+
+    /// Whether a new proof may be looked for, or a custom hostname created at Cloudflare, for `role` now: production's and
+    /// a preview's while release is switched on for the deployment and in the room, a preview's while previews are on
+    /// too and the room has its preview; **the Demo's while Design is on in the room and `DESIGN_DEMOS` is on, never
+    /// reading Ship or release** (DESIGN-DEMO.md section 2). Off, the request waits its turn, and expires.
+    pub(super) async fn role_switched_on(&self, sql: &SqlStorage, role: HostnameRole) -> R<bool> {
+        if role == HostnameRole::Demo {
+            return Ok(
+                super::design::state(sql)?.on && crate::design_demos::switched_on(&self.env).await
+            );
+        }
+        let room_on = rows(sql, "SELECT enabled FROM release_config", vec![])?
+            .first()
+            .is_some_and(|row| int(&row["enabled"]) == 1);
+        let previews_on = role == HostnameRole::Production
+            || (crate::previews::setting(&self.env).await.allows_previews()
+                && super::preview::current(sql)?.is_some());
+        Ok(room_on && previews_on && crate::releases::switched_on(&self.env).await)
     }
 
     /// **The gate on claims** ([`HOSTNAME_CLAIMS_COMPLETE`]): whether a hostname may be asked for and its proof job may
@@ -1177,7 +1288,7 @@ impl Workspace {
             let store = sql.clone();
             return transaction_sync(&self.state, move || checked(&store, &id, now));
         }
-        match hostname_proof_for_role(role, &proof_room(&sql)?) {
+        match hostname_proof_for_role(role, &proof_room_for(&sql, role)?) {
             HostnameProofStep::Go => {}
             HostnameProofStep::Wait => {
                 console_error!(
@@ -1199,14 +1310,7 @@ impl Workspace {
             // A new proof is looked for only while release is switched on for the deployment and in the room. Off,
             // the request waits its turn, and expires. An ask already out is finished whatever the switches say:
             // the object may have given the claim, and only its answer settles the request.
-            let room_on = rows(&sql, "SELECT enabled FROM release_config", vec![])?
-                .first()
-                .is_some_and(|row| int(&row["enabled"]) == 1);
-            // A preview's proof is looked for only while previews are on too, and the room has its preview.
-            let previews_on = role == HostnameRole::Production
-                || (crate::previews::setting(&self.env).await.allows_previews()
-                    && super::preview::current(&sql)?.is_some());
-            if !room_on || !previews_on || !crate::releases::switched_on(&self.env).await {
+            if !self.role_switched_on(&sql, role).await? {
                 let store = sql.clone();
                 return transaction_sync(&self.state, move || checked(&store, &id, now));
             }
@@ -1289,6 +1393,19 @@ pub(super) fn claims_open(sql: &SqlStorage) -> bool {
     #[cfg(not(feature = "failpoints"))]
     let _ = sql;
     HOSTNAME_CLAIMS_COMPLETE
+}
+
+/// The room's own facts for a request of `role`: [`proof_room`], with a Demo label's suspension (step 116) read as the
+/// app's for the Demo's role, since it holds the whole Demo down (`design::serving_held`).
+pub(super) fn proof_room_for(sql: &SqlStorage, role: HostnameRole) -> R<HostnameProofRoom> {
+    let room = proof_room(sql)?;
+    if role != HostnameRole::Demo {
+        return Ok(room);
+    }
+    Ok(HostnameProofRoom {
+        app_suspended: room.app_suspended || super::design::demo_suspended(sql)?,
+        ..room
+    })
 }
 
 /// Records that the job looked at a request now, so its next look waits its turn. It isn't a change to the request,

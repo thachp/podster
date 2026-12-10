@@ -11,8 +11,11 @@
 //   ID standing where a preview's slot stands, and the Demo's access epoch. **`open`** is Anyone with the link: no gate.
 // - **Static only:** a Demo script's name is a label and a revision's ID (`drv_` and 32 lower-case hexadecimal
 //   characters), never a release's, and carries no code mark.
-// - **Default hosts only.** A custom Demo hostname is slice G6's; until then a custom host never reads this form.
+// - **A custom Demo hostname** (slice G6) holds the same form, then `@` and that very host, as a custom hostname's
+//   production entry names its host (`podster_core::demo::demo_custom_entry_value`): so a value written for one name
+//   never serves on another, and a default Demo host never reads it.
 
+import { CUSTOM_ENTRY_SEPARATOR, isWrittenHost } from "./names";
 import { isSlotId, MAX_ACCESS_EPOCH, previewSandboxPolicy } from "./preview";
 
 /** `podster_core::demo::DEMO_MARK`. */
@@ -52,6 +55,16 @@ export function demoEntry(value: string): DemoEntry | null {
   const epoch = Number(epochText);
   if (epoch > MAX_ACCESS_EPOCH) return null;
   return { gate, gateId, epoch, script };
+}
+
+/**
+ * `podster_core::demo::demo_custom_entry_script`: a custom Demo hostname's entry read for exactly `host`, the Demo form
+ * then the separator then that host, and nothing else. Null for anything else.
+ */
+export function demoCustomEntry(host: string, value: string): DemoEntry | null {
+  const at = value.lastIndexOf(CUSTOM_ENTRY_SEPARATOR);
+  if (at < 0 || !isWrittenHost(host) || !host.includes(".") || value.slice(at + 1) !== host) return null;
+  return demoEntry(value.slice(0, at));
 }
 
 /**

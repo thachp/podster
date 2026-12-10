@@ -54,6 +54,8 @@ export const CONTENT_PARTITIONS = {
   preview: { namespace: "podster-test-apps-preview", previewNamespace: "podster-test-previews-preview", demoNamespace: "podster-test-demos-preview", kvNamespace: "d5".repeat(16), control: "preview.content-fake.example.com" },
   // M8 step 10: a preview's custom hostname, its entry in the preview form beside production's.
   "preview-hostname": { namespace: "podster-test-apps-preview-hostname", previewNamespace: "podster-test-previews-preview-hostname", demoNamespace: "podster-test-demos-preview-hostname", kvNamespace: "d6".repeat(16), control: "preview-hostname.content-fake.example.com" },
+  // Issue 979, slice G6: a custom Demo hostname, its own partition so its entry writes never meet another file's counts.
+  "demo-hostname": { namespace: "podster-test-apps-demo-hostname", previewNamespace: "podster-test-previews-demo-hostname", demoNamespace: "podster-test-demos-demo-hostname", kvNamespace: "d8".repeat(16), control: "demo-hostname.content-fake.example.com" },
   // The takedown spec counts every call the stand-in holds, resets it before each test and lists whole namespaces, so
   // in the default partition it read the calls other spec files' rooms made at the same time (a full run once counted
   // another file's `entry.get` as its own second pass's), and its resets wiped their state.

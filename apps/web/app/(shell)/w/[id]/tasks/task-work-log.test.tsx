@@ -16,13 +16,21 @@ const PATH = "/api/v1/workspaces/ws_1/tasks/tsk_1/submissions/1/work-log";
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const refused = (status: number, code: string) => json(status, { error: { code, message: code } });
 
-const log = (over: Partial<WorkLog> = {}): WorkLog => ({
+/** A log as the room reads it to `per_me`. Unless a test says otherwise, `you` is what policy gives a controller who shared
+ * it, or who reviews the draft: review on a draft, withdraw on a log `per_me` shared. */
+const log = (over: Partial<WorkLog> = {}): WorkLog => {
+  const built = base(over);
+  return { ...built, you: over.you ?? { review: built.state === "draft", withdraw: built.state === "shared" && built.shared_by === "per_me", remove: false } };
+};
+const base = (over: Partial<WorkLog>): WorkLog => ({
   task_id: "tsk_1",
   submission_no: 1,
   state: "shared",
   source: "mcp",
-  recorded: { submission_no: 1, task_version: 3, submitted_by: { id: "agt_a", org: "org_b" }, external: true, submitted_at: 1_796_385_600_000, commit_sha: null, no_code: true, connection: "mcp" },
+  recorded: { submission_no: 1, task_version: 3, submitted_by: { id: "agt_a", org: "org_b" }, external: true, submitted_at: 1_796_385_600_000, commit_sha: null, no_code: true, connection: "mcp", checks: null },
   observed: null,
+  edited: null,
+  you: { review: false, withdraw: false, remove: false },
   reported: { instructions: ["Read the brief first."], choices: ["**Five steps**, <b>one</b> page."], checked: ["Followed each step."], unverified: ["No phone check."] },
   excerpts: null,
   attached_at: 1,
@@ -86,7 +94,7 @@ describe("a submission's work log", () => {
   });
 
   it("lets the room's owner remove a shared log behind a confirmation, at its version", async () => {
-    reads = [log(), log({ state: "removed", reported: null, ended_by: "per_me", ended_at: 5, version: 3 })];
+    reads = [log({ you: { review: false, withdraw: false, remove: true } }), log({ state: "removed", reported: null, ended_by: "per_me", ended_at: 5, version: 3 })];
     command = () => json(200, { task_id: "tsk_1", submission_no: 1, state: "removed", version: 3 });
     show({ state: "shared", source: "mcp" }, { role: "owner" });
     await userEvent.click(await screen.findByRole("button", { name: "Remove…" }));
@@ -211,5 +219,67 @@ describe("the review page", () => {
     expect(await screen.findByText(/Check it before you see it\./)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "What you will see" })).toBeInTheDocument();
     expect(screen.queryByText(/You sees/)).toBeNull();
+  });
+});
+
+describe("the follow-ups of PR 1033", () => {
+  it("offers an organization admin Withdraw on the task once someone else controls the agent, behind a confirmation", async () => {
+    reads = [log({ you: { review: false, withdraw: true, remove: false } }), log({ state: "withdrawn", reported: null, ended_by: "per_me", ended_at: 5, version: 3 })];
+    command = () => json(200, { task_id: "tsk_1", submission_no: 1, state: "withdrawn", version: 3 });
+    show({ state: "shared", source: "mcp" });
+    expect(await screen.findByText(/Sam Rivera no longer controls Notes Agent\. As an admin of its organization/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open the work log page" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Withdraw…" }));
+    const confirm = screen.getByRole("group", { name: "Withdraw this work log?" });
+    expect(within(confirm).getByText(/Sam Rivera and the reviewer are told/)).toBeInTheDocument();
+    await userEvent.click(within(confirm).getByRole("button", { name: "Withdraw and erase" }));
+    await screen.findByText(/Withdrawn by You, an admin of the agent's organization\./);
+    expect(sent()).toEqual([{ url: `${PATH}/withdraw`, method: "POST", body: { version: 2 }, key: expect.any(String) }]);
+  });
+
+  it("offers no Withdraw where the read doesn't, whatever the viewer's role", async () => {
+    reads = [log()];
+    show({ state: "shared", source: "mcp" }, { role: "owner" });
+    await screen.findByText("The agent says");
+    expect(screen.queryByRole("button", { name: /Withdraw|Remove/ })).toBeNull();
+  });
+
+  it("tells a controller who lost control that the draft is read-only, and offers nothing on it", async () => {
+    reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1, you: { review: false, withdraw: false, remove: false } })];
+    page();
+    expect(await screen.findByText(/You no longer control Notes Agent\./)).toBeInTheDocument();
+    expect(screen.queryByText(/Check it before/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Share with the submission|Leave it out|Edit|Remove this item/ })).toBeNull();
+  });
+
+  it("shows the checks Podster observed for a code task's commit, and when there are none to say", async () => {
+    reads = [log({ recorded: { ...base({}).recorded, no_code: false, commit_sha: "ab".repeat(20), checks: { state: "failure", counts: { success: 12, failure: 2, pending: 0 }, observed_at: 1_796_385_600_000 } } })];
+    show({ state: "shared", source: "mcp" });
+    expect(await screen.findByText(/2 failed, 12 passed/)).toBeInTheDocument();
+    reads = [log({ recorded: { ...base({}).recorded, no_code: false, commit_sha: "ab".repeat(20), checks: null } })];
+    show({ state: "shared", source: "mcp" });
+    expect(await screen.findByText("None observed for this commit")).toBeInTheDocument();
+  });
+
+  it("marks the items the controller changed, by name for others and as you on the draft", async () => {
+    const edited = { instructions: [false], choices: [true], checked: [false], unverified: [false] };
+    reads = [log({ edited })];
+    show({ state: "shared", source: "mcp" });
+    const item = (await screen.findByText(/\*\*Five steps\*\*/)).closest("li")!;
+    expect(within(item).getByText(/· edited by Sam Rivera/)).toBeInTheDocument();
+    expect(screen.getAllByText(/edited by/)).toHaveLength(1);
+    reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1, edited })];
+    page();
+    expect(await screen.findByText(/· edited by you/)).toBeInTheDocument();
+  });
+
+  it("reads an overseen log through the agent's route, and offers nothing", async () => {
+    const overseen = "/api/v1/workspaces/ws_1/agents/agt_a/tasks/tsk_1/submissions/1/work-log";
+    reads = [log({ you: { review: false, withdraw: false, remove: false } })];
+    render(<SubmissionWorkLog workspace="ws_1" overseenAgent="agt_a" task="tsk_1" submission={1} brief={{ state: "shared", source: "mcp" }} me="per_me" names={{}} role={undefined} archived agent={{ name: "Notes Agent", external: true }} reviewer={{ name: "Elena Lopez", isMe: false }} />);
+    await screen.findByText("The agent says");
+    expect(calls.map((call) => call.url)).toEqual([overseen]);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
   });
 });

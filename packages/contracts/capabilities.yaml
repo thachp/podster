@@ -464,10 +464,21 @@ person_only:
   - cancelPairing
   # Entries above keep their order. A new one goes below the marker, in name order (sorted-tails.mjs, ruling 82).
   # features (sorted)
+  # Idea rewards (issue 919 phase 2, IDEAS.md section 7; idea-rewards.mjs): closeIdeaRound, confirmIdeaRewardTransfer,
+  # getIdeaRewardOffer, getIdeaRewards, listOperatorIdeaRewards, openIdeaRound, refundIdeaRewardAsOperator and
+  # refundIdeaRoundAsOperator. Only people fund, read, promise, confirm or refund a reward; no capability reaches one.
+  - closeIdeaRound
+  - confirmIdeaRewardTransfer
+  - getIdeaRewardOffer
+  - getIdeaRewards
   # Issue 1046 (RUNNER-POLICY.md, ruling 89): setting the room's Runner rules is a room setting, and the status reads
   # are the owner's, human admins' and an agent's controller's.
   - getRunnerRulesStatus
+  - listOperatorIdeaRewards
   - listRunnerRulesStatus
+  - openIdeaRound
+  - refundIdeaRewardAsOperator
+  - refundIdeaRoundAsOperator
   - setRunnerRules
 # Not a call an agent makes through a tool: raw bytes. An upload goes to the path `create_upload` returned, with its token. A download goes to
 # the path `get_asset_link` returned, with the caller's own credential or session.

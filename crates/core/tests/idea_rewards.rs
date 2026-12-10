@@ -758,7 +758,7 @@ fn operators_refund_only_what_review_holds_and_never_their_own() {
         ..funded(1_000, 10_000, 0, 0)
     };
     assert_eq!(
-        decide_round_refund(ON, &review, false, 0, "per_Op", "per_Owner"),
+        decide_round_refund(ON, &review, None, 0, "per_Op", "per_Owner"),
         Ok(10_000)
     );
     let closed = Round {
@@ -766,15 +766,22 @@ fn operators_refund_only_what_review_holds_and_never_their_own() {
         ..funded(1_000, 10_000, 3_000, 0)
     };
     assert_eq!(
-        decide_round_refund(ON, &closed, true, 7_000, "per_Op", "per_Owner"),
+        decide_round_refund(
+            ON,
+            &closed,
+            Some(RefundStatus::Failed),
+            7_000,
+            "per_Op",
+            "per_Owner"
+        ),
         Ok(7_000)
     );
     assert_eq!(
-        decide_round_refund(ON, &closed, false, 7_000, "per_Op", "per_Owner"),
+        decide_round_refund(ON, &closed, None, 7_000, "per_Op", "per_Owner"),
         Err(RewardError::PaymentLocked)
     );
     assert_eq!(
-        decide_round_refund(ON, &review, false, 0, "per_Owner", "per_Owner"),
+        decide_round_refund(ON, &review, None, 0, "per_Owner", "per_Owner"),
         Err(RewardError::SelfReview)
     );
 }
@@ -818,9 +825,8 @@ fn ruling_92_and_97_readers_outside_the_list_see_only_pending_transferred_or_end
             shown.status,
             if transferred {
                 "transferred"
-            } else if *status == RewardStatus::Refunded {
-                "ended"
             } else {
+                // A refund only requested stays `pending`; `ended` waits for Stripe's confirmation.
                 "pending"
             },
             "{status:?}"
@@ -849,17 +855,17 @@ fn ruling_97_a_round_refund_returns_what_stripe_charged_over_or_under_the_budget
     };
     // A payment for another amount is held (payment_amount_mismatch) and refunded as charged, never as the budget.
     assert_eq!(
-        decide_round_refund(ON, &review(12_500), false, 0, "per_Op", "per_Owner"),
+        decide_round_refund(ON, &review(12_500), None, 0, "per_Op", "per_Owner"),
         Ok(12_500),
         "an overpayment"
     );
     assert_eq!(
-        decide_round_refund(ON, &review(7_500), false, 0, "per_Op", "per_Owner"),
+        decide_round_refund(ON, &review(7_500), None, 0, "per_Op", "per_Owner"),
         Ok(7_500),
         "an underpayment"
     );
     assert_eq!(
-        decide_round_refund(ON, &review(0), false, 0, "per_Op", "per_Owner"),
+        decide_round_refund(ON, &review(0), None, 0, "per_Op", "per_Owner"),
         Err(RewardError::PaymentLocked)
     );
     let closed = Round {
@@ -867,7 +873,14 @@ fn ruling_97_a_round_refund_returns_what_stripe_charged_over_or_under_the_budget
         ..funded(1_000, 10_000, 3_000, 0)
     };
     assert_eq!(
-        decide_round_refund(ON, &closed, true, 10_001, "per_Op", "per_Owner"),
+        decide_round_refund(
+            ON,
+            &closed,
+            Some(RefundStatus::Failed),
+            10_001,
+            "per_Op",
+            "per_Owner"
+        ),
         Err(RewardError::PaymentLocked),
         "more than charged"
     );
@@ -925,7 +938,7 @@ fn ruling_97_no_money_decision_moves_outside_test_mode() {
         ..round
     };
     assert_eq!(
-        decide_round_refund(live, &review, false, 0, "per_Op", "per_Owner"),
+        decide_round_refund(live, &review, None, 0, "per_Op", "per_Owner"),
         Err(RewardError::RewardsOff)
     );
     // With the switches off in test mode, a close, a promised reward's transfer and refunds still work.
@@ -947,7 +960,85 @@ fn ruling_97_no_money_decision_moves_outside_test_mode() {
     )
     .is_ok());
     assert_eq!(
-        decide_round_refund(off_but_test, &review, false, 0, "per_Op", "per_Owner"),
+        decide_round_refund(off_but_test, &review, None, 0, "per_Op", "per_Owner"),
         Ok(10_000)
     );
+}
+
+#[test]
+fn a_round_is_refunded_once_and_a_failed_refund_is_retried_within_what_was_charged() {
+    let review = Round {
+        status: RoundStatus::NeedsReview,
+        funded_minor: 0,
+        received_minor: 12_500,
+        closes_at: None,
+        ..funded(1_000, 10_000, 0, 0)
+    };
+    assert_eq!(
+        decide_round_refund(ON, &review, None, 0, "per_Op", "per_Owner"),
+        Ok(12_500)
+    );
+    // A second refund while the first is requested, or after it's refunded, is refused.
+    for status in [RefundStatus::Requested, RefundStatus::Refunded] {
+        assert_eq!(
+            decide_round_refund(ON, &review, Some(status), 12_500, "per_Op", "per_Owner"),
+            Err(RewardError::PaymentLocked),
+            "{status:?}"
+        );
+    }
+    // A failed one is retried for the same amount, never more than was charged.
+    assert_eq!(
+        decide_round_refund(
+            ON,
+            &review,
+            Some(RefundStatus::Failed),
+            12_500,
+            "per_Op",
+            "per_Owner"
+        ),
+        Ok(12_500)
+    );
+    assert_eq!(
+        decide_round_refund(
+            ON,
+            &review,
+            Some(RefundStatus::Failed),
+            12_501,
+            "per_Op",
+            "per_Owner"
+        ),
+        Err(RewardError::PaymentLocked)
+    );
+    let closed = Round {
+        status: RoundStatus::Closed,
+        ..funded(1_000, 10_000, 3_000, 0)
+    };
+    assert_eq!(
+        decide_round_refund(
+            ON,
+            &closed,
+            Some(RefundStatus::Requested),
+            7_000,
+            "per_Op",
+            "per_Owner"
+        ),
+        Err(RewardError::PaymentLocked)
+    );
+}
+
+#[test]
+fn ruling_97_ended_shows_only_once_the_refund_is_confirmed() {
+    let refunded = |refund_status| Payout {
+        status: RewardStatus::Refunded,
+        transferred: false,
+        payee_ready_by: None,
+        review_reason: None,
+        payout_status: None,
+        refund_status,
+    };
+    assert_eq!(view(&refunded(Some("requested")), false).status, "pending");
+    assert_eq!(view(&refunded(Some("failed")), false).status, "pending");
+    assert_eq!(view(&refunded(Some("refunded")), false).status, "ended");
+    assert_eq!(view(&refunded(Some("refunded")), false).refund_status, None);
+    assert_eq!(view(&refunded(Some("requested")), true).status, "refunded");
 }

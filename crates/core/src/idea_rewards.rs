@@ -163,6 +163,15 @@ named!(
 );
 
 named!(
+    /// A refund's state, on a round or a reward: `requested` until Podster reads from Stripe that it's `refunded`.
+    RefundStatus {
+        Requested => "requested",
+        Refunded => "refunded",
+        Failed => "failed",
+    }
+);
+
+named!(
     /// Why a round closed.
     CloseReason {
         Owner => "owner",
@@ -755,14 +764,15 @@ pub fn decide_reward_refund(
     Ok(())
 }
 
-/// Decides an operator's refund of a round's payment and answers the amount: for a round held in `needs_review` (never
-/// funded), what Stripe actually charged, over or under the budget, never the budget itself (ruling 97); or the same close
-/// refund again for a closed round whose refund failed, never more than was charged. Never by the funder, and never
-/// outside test mode (`rewards_off`).
+/// Decides an operator's refund of a round's payment and answers the amount. A round is refunded once: while its refund is
+/// `requested` or `refunded`, another is `payment_locked`. With no refund yet, a round held in `needs_review` (never
+/// funded) is refunded what Stripe actually charged, over or under the budget, never the budget itself (ruling 97). A
+/// refund that `failed`, on a `needs_review` or closed round, is retried for the same amount under the same key, never
+/// more than was charged in all. Never by the funder, and never outside test mode (`rewards_off`).
 pub fn decide_round_refund(
     switches: Switches,
     round: &Round,
-    refund_failed: bool,
+    refund_status: Option<RefundStatus>,
     refund_minor: i64,
     operator_id: &str,
     funder_id: &str,
@@ -771,11 +781,13 @@ pub fn decide_round_refund(
     if operator_id == funder_id {
         return Err(RewardError::SelfReview);
     }
-    match round.status {
-        RoundStatus::NeedsReview if round.received_minor > 0 => Ok(round.received_minor),
-        RoundStatus::Closed
-            if refund_failed && refund_minor > 0 && refund_minor <= round.received_minor =>
-        {
+    let retry = refund_minor > 0 && refund_minor <= round.received_minor;
+    match (round.status, refund_status) {
+        (_, Some(RefundStatus::Requested | RefundStatus::Refunded)) => {
+            Err(RewardError::PaymentLocked)
+        }
+        (RoundStatus::NeedsReview, None) if round.received_minor > 0 => Ok(round.received_minor),
+        (RoundStatus::NeedsReview | RoundStatus::Closed, Some(RefundStatus::Failed)) if retry => {
             Ok(refund_minor)
         }
         _ => Err(RewardError::PaymentLocked),
@@ -806,8 +818,8 @@ pub struct PayoutView<'a> {
 
 /// The payout as a reader sees it. `sees_payout` is `podster_policy::idea_rewards::sees_payout`: the payee, the room's owner,
 /// human admins and operators see it whole. Anyone else, Coordinators and other triagers included, sees only `pending` until
-/// a transfer was made, then `transferred`; or `ended` for a reward refunded to the funder without ever being transferred
-/// (ruling 97, amending 92); and no readiness, review, payout or refund detail, so a sender not yet set up for payouts is
+/// a transfer was made, then `transferred`; or `ended` for a reward refunded to the funder without ever being transferred,
+/// once Stripe confirmed the refund (`pending` while it's only requested; ruling 97, amending 92); and no readiness, review, payout or refund detail, so a sender not yet set up for payouts is
 /// never shown to them.
 pub fn view<'a>(payout: &Payout<'a>, sees_payout: bool) -> PayoutView<'a> {
     if sees_payout {
@@ -822,7 +834,9 @@ pub fn view<'a>(payout: &Payout<'a>, sees_payout: bool) -> PayoutView<'a> {
     PayoutView {
         status: if payout.transferred {
             "transferred"
-        } else if payout.status == RewardStatus::Refunded {
+        } else if payout.status == RewardStatus::Refunded
+            && payout.refund_status == Some(RefundStatus::Refunded.name())
+        {
             "ended"
         } else {
             "pending"

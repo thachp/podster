@@ -50,8 +50,17 @@
 //! preview form, with the access epoch, so the content Worker's gate covers it, and the long end frees the claim only
 //! once that applier has confirmed the entry gone.
 //!
+//! **A Demo's custom hostname (issue 979, slice G6; DESIGN-DEMO.md section 6, "Custom host")** goes this way too. Its room
+//! facts leave out the room's visibility and the organization's release switch, and fold a Demo label's suspension into
+//! the app's (`hostname::proof_room_for`). It is created at Cloudflare, and a new proof looked for, only while Design is
+//! on in the room and `DESIGN_DEMOS` is on (`Workspace::role_switched_on`), never on Ship or release. It loses what it
+//! maps to only by the Demo's whole takedown (`design::take_down_all`), which ends it in its own transaction. Its host is
+//! **the Demo's own `demo_custom_host` row**, never a `serve_state` row or the preview slot's: routing opens and closes it
+//! ([`Self::route_demo`]), the Demo applier writes the main Demo host's entry there in the Demo's custom form, with the
+//! same gate and access epoch, and the long end frees the claim only once that applier has confirmed the entry gone.
+//!
 //! Logs carry the room's and the request's IDs and codes, never a hostname, an ID of Cloudflare's or a token.
-use super::hostname::{checked, kind_for, proof_room, role_of, subject, HostnameEvent};
+use super::hostname::{checked, kind_for, proof_room_for, role_of, subject, HostnameEvent};
 use super::*;
 use crate::custom_hostnames::HostnameProvider;
 use podster_core::hostname_requests::{
@@ -158,7 +167,9 @@ fn provider(env: &Env, sql: &SqlStorage) -> Option<HostnameProvider> {
 pub(super) fn close_host(sql: &SqlStorage, hostname: &str, now: i64) -> R<bool> {
     let production = takedown::close_custom_host(sql, hostname, now)?;
     let preview = super::preview::close_custom_host(sql, hostname, now)?;
-    Ok(production || preview)
+    // The Demo's custom host (slice G6): a name is at most one of the three.
+    let demo = super::demo_hostname::close(sql, hostname, now)?;
+    Ok(production || preview || demo)
 }
 
 /// Sets a committed claim's request `ending`, by `code`, and clears and closes its host, in the caller's transaction.
@@ -251,7 +262,7 @@ impl Workspace {
             return end(ClaimEnd::Unpublished.code());
         }
         // The room's own facts, read again before any call.
-        match hostname_proof_for_role(role, &proof_room(sql)?) {
+        match hostname_proof_for_role(role, &proof_room_for(sql, role)?) {
             HostnameProofStep::Go => {}
             HostnameProofStep::Wait => {
                 console_error!("hostname: the custom hostname waits on what it couldn't read: room={} request={} code=standing_unknown", room, id);
@@ -346,8 +357,10 @@ impl Workspace {
         hostname: &str,
         now: i64,
     ) -> R<()> {
-        if role_of(sql, id)? == HostnameRole::Preview {
-            return self.route_preview(sql, room, id, hostname, now).await;
+        match role_of(sql, id)? {
+            HostnameRole::Preview => return self.route_preview(sql, room, id, hostname, now).await,
+            HostnameRole::Demo => return self.route_demo(sql, room, id, hostname, now).await,
+            HostnameRole::Production => {}
         }
         let open = custom_host_open(sql, hostname)?;
         let refused = custom_host_refused(sql, hostname)?;
@@ -479,6 +492,71 @@ impl Workspace {
         Ok(())
     }
 
+    /// **Routing a Demo's custom hostname** (slice G6): [`Self::route`]'s rule for the Demo's own custom host. Every local
+    /// check holding (`route_local_for`, with the Demo's room facts) and the hostname's object holding exactly this
+    /// request's claim, live, it opens the `demo_custom_host` row, and the Demo applier writes the main Demo host's entry
+    /// there in the custom form. A check read and failing closes it, so the applier takes the entry down. A check that
+    /// couldn't be read changes nothing, and with no Demo provider nothing is opened, so no row is left that the long end
+    /// would wait on for ever.
+    async fn route_demo(
+        &self,
+        sql: &SqlStorage,
+        room: &str,
+        id: &str,
+        hostname: &str,
+        now: i64,
+    ) -> R<()> {
+        let open = super::demo_hostname::is_open(sql, hostname)?;
+        let local = route_local_for(sql, hostname, self.hostname_claims_open())?.0;
+        let route = match local {
+            CustomRoute::Serve => route_at_object(&self.env, sql, hostname, room, id).await,
+            other => other,
+        };
+        let provider = super::demo_job::provider(&self.env, sql).is_some();
+        let cause: &'static str = match route {
+            CustomRoute::Serve if open != Some(true) && !provider => "demo_provider_missing",
+            CustomRoute::Serve if open != Some(true) => {
+                let claims_open = self.hostname_claims_open();
+                let (store, host, request) = (sql.clone(), hostname.to_owned(), id.to_owned());
+                let opened = Rc::new(RefCell::new(false));
+                let slot = opened.clone();
+                transaction_sync(&self.state, move || {
+                    let (again, held) = route_local_for(&store, &host, claims_open)?;
+                    if again != CustomRoute::Serve || held.as_deref() != Some(request.as_str()) {
+                        return Ok(());
+                    }
+                    *slot.borrow_mut() = super::demo_hostname::open(&store, &host, &request, now)?;
+                    Ok(())
+                })?;
+                if *opened.borrow() {
+                    "custom_host_routed"
+                } else {
+                    "custom_host_not_routed"
+                }
+            }
+            CustomRoute::Serve => "custom_host_routed",
+            CustomRoute::Wait(code) => code,
+            CustomRoute::Refuse(code) => {
+                if open == Some(true) {
+                    let (store, host) = (sql.clone(), hostname.to_owned());
+                    transaction_sync(&self.state, move || {
+                        super::demo_hostname::close(&store, &host, now).map(|_| ())
+                    })?;
+                }
+                code
+            }
+        };
+        if cause_changed(id, cause) {
+            console_log!(
+                "hostname: a custom Demo host's routing: room={} request={} code={}",
+                room,
+                id,
+                cause
+            );
+        }
+        Ok(())
+    }
+
     /// Counts a read of gone (`podster_core::hostname_requests::count_gone`): whether it is confirmed. Otherwise the first
     /// that counts is noted, and either way the try is recorded.
     fn gone_counted(&self, sql: &SqlStorage, id: &str, phase: &Phase, now: i64) -> R<bool> {
@@ -540,10 +618,18 @@ impl Workspace {
             console_error!("hostname: no custom hostname was created: room={} request={} code=custom_hostname_provider_missing", room, id);
             return self.tried(sql, id, now);
         };
-        let room_on = rows(sql, "SELECT enabled FROM release_config", vec![])?
-            .first()
-            .is_some_and(|row| int(&row["enabled"]) == 1);
-        if !room_on || !crate::releases::switched_on(&self.env).await {
+        // Release on for production's and a preview's; Design and `DESIGN_DEMOS` on for a Demo's, never release.
+        let role = role_of(sql, id)?;
+        let switched = match role {
+            HostnameRole::Demo => self.role_switched_on(sql, role).await?,
+            _ => {
+                rows(sql, "SELECT enabled FROM release_config", vec![])?
+                    .first()
+                    .is_some_and(|row| int(&row["enabled"]) == 1)
+                    && crate::releases::switched_on(&self.env).await
+            }
+        };
+        if !switched {
             return self.tried(sql, id, now);
         }
         // The hostname's object must hold exactly this request's claim, live: one ending, or anyone else's, isn't.
@@ -712,9 +798,10 @@ impl Workspace {
                 // own transaction; if it ever weren't, it is cleared now and the free waits its turn.
                 let serving = !rows(
                     sql,
-                    "SELECT 1 AS s FROM serve_state WHERE host = ? AND (script_name IS NOT NULL OR (kind = 'custom' AND closed = 0))
-                     UNION ALL SELECT 1 FROM preview_slot WHERE custom_host = ? AND (custom_release_id IS NOT NULL OR custom_closed = 0)",
-                    vec![hostname.as_str().into(), hostname.as_str().into()],
+                    "SELECT 1 AS s FROM serve_state WHERE host = ?1 AND (script_name IS NOT NULL OR (kind = 'custom' AND closed = 0))
+                     UNION ALL SELECT 1 FROM preview_slot WHERE custom_host = ?1 AND (custom_release_id IS NOT NULL OR custom_closed = 0)
+                     UNION ALL SELECT 1 FROM demo_custom_host WHERE host = ?1 AND open = 1",
+                    vec![hostname.as_str().into()],
                 )?
                 .is_empty();
                 if !may_free_claim(!serving, !phase.create_sent || phase.gone) {
@@ -731,6 +818,7 @@ impl Workspace {
                 // which is every room with no content provider, since routing makes no row without one.
                 if !takedown::entry_confirmed_absent(sql, &hostname)?
                     || !super::preview_apply::entry_confirmed_absent(sql, &hostname)?
+                    || !super::demo_hostname::entry_confirmed_absent(sql, &hostname)?
                 {
                     console_error!("hostname: the claim waits for its entry to be removed: room={} request={} code=entry_not_confirmed_gone", room, id);
                     return self.tried(sql, &id, now);
@@ -798,7 +886,7 @@ pub(super) fn route_local_for(
         .and_then(|row| row["role"].as_str())
         .and_then(HostnameRole::parse)
         .unwrap_or(HostnameRole::Production);
-    let room = match hostname_proof_for_role(role, &proof_room(sql)?) {
+    let room = match hostname_proof_for_role(role, &proof_room_for(sql, role)?) {
         HostnameProofStep::Go => RoomRead::Holds,
         HostnameProofStep::Wait => RoomRead::Unread,
         HostnameProofStep::End(denial) => RoomRead::Fails(denial.code()),
@@ -1022,5 +1110,8 @@ fn unpublished_for(sql: &SqlStorage, role: HostnameRole, request_epoch: Option<u
             takedown::release_epoch(sql).map(takedown::from_stored),
         ),
         HostnameRole::Preview => super::preview::current(sql)?.is_none(),
+        // A Demo's ends with the Demo's whole takedown, in that takedown's own transaction (`design::take_down_all`), and
+        // by the room's facts; nothing else a Demo does (a revision retired, Design off) takes its name away.
+        HostnameRole::Demo => false,
     })
 }

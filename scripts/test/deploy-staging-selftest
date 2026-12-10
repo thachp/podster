@@ -216,7 +216,7 @@ fresh() {
   printf 'const KEY: &str = "A2A_TOKEN_KEY";\nfn key(env: &Env) -> Option<String> { env.secret(KEY).ok().map(|s| s.to_string()) }\n' > "$tmp/seed/apps/api/src/sealed.rs"
   # And one that reads release settings with the API's own secret reader, beside a plain setting in the same file.
   printf 'const TOKEN: &str = "CONTENT_SCRIPTS_TOKEN";\nconst ZONE: &str = "CUSTOM_HOSTNAME_ZONE_ID";\nfn read(env: &Env) { well_formed(secret(env, TOKEN)); crate::secret(&self.env, ZONE); crate::setting(env, "PUBLIC_ROOMS"); }\n' > "$tmp/seed/apps/api/src/content_provider.rs"
-  mkdir -p "$tmp/seed/scripts/lib" && cp "$scripts/lib/rust-toolchain.sh" "$scripts/lib/content-drift.sh" "$tmp/seed/scripts/lib/"
+  mkdir -p "$tmp/seed/scripts/lib" && cp "$scripts/lib/rust-toolchain.sh" "$scripts/lib/content-drift.sh" "$scripts/lib/net-git.sh" "$tmp/seed/scripts/lib/"
   mkdir -p "$tmp/seed/apps/content/src" && echo 'export default {};' > "$tmp/seed/apps/content/src/index.ts"
   rm -f "$content_record"
   # The API's configuration as staging has it: the switch on, and the list of who may ask beside it.
@@ -525,6 +525,26 @@ refused "a changed file" 'changed or untracked'
 
 git -C "$work" remote set-url origin "$tmp/nowhere.git"
 refused "an origin that can't be fetched" 'could not fetch origin'
+
+# An SSH connection that never answers (as after a Mac's sleep) is ended at the deadline, 1 s here, and tried once more.
+stub ssh <<'EOF'
+#!/usr/bin/env bash
+echo "ssh $*" >> "$(dirname "$0")/../fix/calls"
+echo $$ >> "$(dirname "$0")/../fix/hung-pids"
+exec /bin/sleep 3608
+EOF
+git -C "$work" remote set-url origin "ssh://git@github.invalid/podster.git"
+began=$(date +%s)
+check "an origin whose SSH connection hangs is refused, exit 1" \
+  run 1 env PODSTER_GIT_DEADLINE=1 CLOUDFLARE_ACCOUNT_ID=$account "$work/scripts/deploy-staging"
+check "  within the bound" test "$(($(date +%s) - began))" -le 12
+check "  and says the fetch timed out twice" said "REFUSE .*could not fetch origin: git fetch timed out after 1 s, twice"
+check "  with SSH keepalives and a connect timeout" called "^ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20 "
+check "  after two tries" test "$(grep -c '^ssh ' "$fix/calls")" -eq 2
+check "  and no hung ssh is left running" bash -c '[ -s "$1" ] || exit 1; for p in $(cat "$1"); do ! kill -0 "$p" 2> /dev/null || exit 1; done' _ "$fix/hung-pids"
+check "  and nothing was applied or deployed" never_called "$changed_staging"
+rm -f "$bin/ssh"
+fresh
 
 # --- main's CI for the commit ---
 : > "$fix/main-ci"

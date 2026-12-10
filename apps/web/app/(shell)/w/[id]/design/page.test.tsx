@@ -1,0 +1,201 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { GatewayResult } from "@/lib/gateway/result";
+import { setUrl } from "@/test/next-navigation";
+
+/** Server components, called and their result rendered. The gateway is the only thing replaced; commands go through `fetch`. */
+const replies = new Map<string, GatewayResult<unknown>>();
+const asked: string[] = [];
+let room: Record<string, unknown>;
+let me = "per_Owner";
+
+vi.mock("@/lib/gateway/server", () => ({
+  gatewayQuery: async (path: string) => {
+    asked.push(path);
+    return replies.get(path) ?? { ok: false, status: 404, code: "not_found" };
+  },
+  getIdentity: async () => ({ ok: true, data: { id: me, orgs: ["org_a"], admin_orgs: [] } }),
+}));
+vi.mock("@/lib/workroom", () => ({ loadWorkroom: async () => room, isArchived: (r: { status: string }) => r.status === "archived" }));
+
+type Sent = { method: string; url: string; body: unknown };
+const sent: Sent[] = [];
+let reply: () => Response;
+
+const { default: Design } = await import("./page");
+const BASE = "/api/v1/workspaces/ws_1";
+const show = async (query: Record<string, string> = {}) => render(await Design({ params: Promise.resolve({ id: "ws_1" }), searchParams: Promise.resolve(query) }));
+
+const settings = (over: Record<string, unknown> = {}) => ({ ok: true as const, data: { enabled: true, locked: false, changed_by: "per_Owner", changed_at: 1, can: { switch: true }, ...over } });
+const hex = (c: string, n: number) => c.repeat(n);
+const rev = (id: string, over: Record<string, unknown> = {}) => ({ id: `drv_${hex(id, 32)}`, commit_sha: hex(id, 40), mockup_tree_sha: null, build_id: `bld_${hex(id, 32)}`, source: "draft", state: "served", task_id: "tsk_25", submission_no: 2, failure_code: null, requested_at: Date.UTC(2026, 11, 1), served_at: Date.UTC(2026, 11, 1), approved_at: null, expires_at: Date.UTC(2026, 11, 31), retired_at: null, host: null, ...over });
+const demo = (over: Record<string, unknown> = {}) => ({ ok: true as const, data: { enabled: true, locked: false, access: "room", version: 4, current_revision_id: null, host: null, revisions: [], next_before: null, ...over } });
+
+beforeEach(() => {
+  setUrl("/w/ws_1/design");
+  replies.clear();
+  asked.length = 0;
+  sent.length = 0;
+  me = "per_Owner";
+  room = { id: "ws_1", name: "Order tracker", owner: "per_Owner", owner_name: "Elena Lopez", status: "active", policy_version: 3, members: [{ principal_id: "per_Rosa", kind: "person", org_id: "org_b", role: "guest", name: "Rosa Kim" }, { principal_id: "agt_ux", kind: "agent", org_id: "org_a", role: "member", name: "Design Agent" }] };
+  reply = () => new Response(JSON.stringify({ revision_id: "x", state: "requested" }), { status: 200 });
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    sent.push({ method: init.method ?? "GET", url, body: init.body ? JSON.parse(String(init.body)) : null });
+    return reply();
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("Design (issue 979)", () => {
+  it("says so plainly, with no failure, where the deployment has no Design", async () => {
+    await show();
+    expect(screen.getByRole("heading", { level: 1, name: "Design" })).toBeInTheDocument();
+    expect(screen.getByText("Design isn't available here yet.")).toBeInTheDocument();
+  });
+
+  it("is off and locked in a room on an existing repository, with no controls", async () => {
+    replies.set(`${BASE}/design/settings`, settings({ enabled: false, locked: true, can: { switch: false } }));
+    replies.set(`${BASE}/demo`, demo({ enabled: false, locked: true }));
+    await show();
+    expect(screen.getByText("Design is off in workrooms on your own repository")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("before it was ever on, points the owner to Settings and says a Demo isn't the app", async () => {
+    replies.set(`${BASE}/design/settings`, settings({ enabled: false, changed_by: null }));
+    replies.set(`${BASE}/demo`, demo({ enabled: false }));
+    await show();
+    expect(screen.getByText(/Design is off in Order tracker/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/w/ws_1/settings");
+    expect(screen.getByRole("note")).toHaveTextContent("A Demo is a design, not the app.");
+  });
+
+  it("shows the owner the current Demo on its own host, opened in a new tab and never inline", async () => {
+    const current = rev("c", { source: "default_branch", task_id: null, submission_no: null, expires_at: null, host: "d-5h7c1v9x.podster.site" });
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ current_revision_id: current.id, host: "d-2m8x4kq7.podster.site", revisions: [current] }));
+    const { container } = await show();
+    const section = screen.getByRole("region", { name: "Current Demo" });
+    const open = within(section).getByRole("link", { name: "Open demo" });
+    expect(open).toHaveAttribute("href", "https://d-2m8x4kq7.podster.site/");
+    expect(open).toHaveAttribute("target", "_blank");
+    expect(open).toHaveAttribute("rel", "noopener noreferrer");
+    expect(section).toHaveTextContent("Room only");
+    expect(container.querySelector("iframe, object, embed")).toBeNull();
+  });
+
+  it("lists revisions with their states, offers Make current only where it's allowed, and hides retired and failed ones until Everything", async () => {
+    const draft = rev("a", { host: "d-7q2n5w8c.podster.site" });
+    const approved = rev("b", { state: "approved", approved_at: Date.UTC(2026, 11, 2), expires_at: null, host: "d-9w3m6t2r.podster.site" });
+    const failed = rev("d", { state: "failed", build_id: null, failure_code: "demo_path_outside", served_at: null, expires_at: null });
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ revisions: [draft, approved, failed] }));
+    await show();
+    const rows = within(screen.getByRole("list", { name: "Revisions" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("Draft · expires 2026-12-31");
+    expect(rows[0]).toHaveTextContent("A draft is always Room only");
+    expect(within(rows[0]).queryByRole("button", { name: "Make current" })).toBeNull();
+    expect(within(rows[1]).getByRole("button", { name: "Make current" })).toBeInTheDocument();
+    expect(within(rows[0]).getByRole("link", { name: "its design task" })).toHaveAttribute("href", "/w/ws_1/tasks?task=tsk_25");
+  });
+
+  it("shows failed revisions with their reason under Everything", async () => {
+    const failed = rev("d", { state: "failed", build_id: null, failure_code: "demo_path_outside", served_at: null, expires_at: null });
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ revisions: [failed] }));
+    await show({ show: "all" });
+    const row = within(screen.getByRole("list", { name: "Revisions" })).getByRole("listitem");
+    expect(row).toHaveTextContent("Failed");
+    expect(row).toHaveTextContent("outside mockup/");
+    expect(row).toHaveTextContent("demo_path_outside");
+  });
+
+  it("makes a revision current only after a confirmation that names its build, and sends no version", async () => {
+    const approved = rev("b", { state: "approved", expires_at: null, host: "d-9w3m6t2r.podster.site" });
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ revisions: [approved] }));
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Make current" }));
+    const confirm = screen.getByRole("group", { name: /Make drv_bbbbbbbb… current\?/ });
+    expect(confirm).toHaveTextContent("switches only if the build ID matches bld_bbbbbbbb…");
+    expect(sent).toEqual([]);
+    await userEvent.click(within(confirm).getByRole("button", { name: "Make current" }));
+    expect(sent).toEqual([{ method: "POST", url: `${BASE}/demo/revisions/${approved.id}/current`, body: {} }]);
+  });
+
+  it("asks before making the Demo public in a private room, then sends the Demo's version", async () => {
+    replies.set(`${BASE}/visibility`, { ok: true, data: { visibility: "private" } });
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Anyone with the link" }));
+    const confirm = screen.getByRole("group", { name: "Make the Demo public?" });
+    expect(confirm).toHaveTextContent("This workroom is private.");
+    expect(confirm).toHaveTextContent("Drafts stay Room only.");
+    await userEvent.click(within(confirm).getByRole("button", { name: "Make it public" }));
+    expect(sent).toEqual([{ method: "PUT", url: `${BASE}/demo/access`, body: { version: 4, access: "public" } }]);
+  });
+
+  it("in a public room, the owner's confirmation says only that anyone with the link can open it", async () => {
+    replies.set(`${BASE}/visibility`, { ok: true, data: { visibility: "public" } });
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Anyone with the link" }));
+    const confirm = screen.getByRole("group", { name: "Make the Demo public?" });
+    expect(confirm).not.toHaveTextContent("This workroom is private.");
+    expect(confirm).toHaveTextContent("Anyone with the link can open the current Demo without signing in.");
+  });
+
+  it("lets a human admin make it public only in a public room, from the room's visibility", async () => {
+    me = "per_Dana";
+    room = { ...room, members: [{ principal_id: "per_Dana", kind: "person", org_id: "org_a", role: "admin", name: "Dana Kim" }] };
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    replies.set(`${BASE}/visibility`, { ok: true, data: { visibility: "private" } });
+    await show();
+    expect(screen.getByRole("button", { name: "Anyone with the link" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Anyone with the link" })).toHaveAttribute("title", "In a private workroom only the owner can make the Demo public");
+    expect(asked).toContain(`${BASE}/visibility`);
+  });
+
+  it("publishes from main only with a whole commit", async () => {
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Publish from main" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Publish mockup/ from main" }), "abc1234");
+    await userEvent.click(screen.getByRole("button", { name: "Publish" }));
+    expect(screen.getByText(/Paste the whole commit/)).toBeInTheDocument();
+    expect(sent).toEqual([]);
+    await userEvent.clear(screen.getByRole("textbox", { name: "Publish mockup/ from main" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Publish mockup/ from main" }), hex("e", 40));
+    await userEvent.click(screen.getByRole("button", { name: "Publish" }));
+    expect(sent).toEqual([{ method: "POST", url: `${BASE}/demo/revisions`, body: { default_branch_commit: hex("e", 40) } }]);
+  });
+
+  it("while it's off: says nothing is taken down, offers no publishing, and still lets a grant be taken back", async () => {
+    replies.set(`${BASE}/design/settings`, settings({ enabled: false }));
+    replies.set(`${BASE}/demo`, demo({ enabled: false }));
+    await show();
+    expect(screen.getByText("Design is off in this workroom")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Publish from main" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Give a Demo grant" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Take back" }));
+    expect(sent).toEqual([{ method: "DELETE", url: `${BASE}/demo/grants/per_Rosa`, body: {} }]);
+  });
+
+  it("shows a guest the current Demo and who can open it, but no revisions, grants or controls", async () => {
+    me = "per_Rosa";
+    replies.set(`${BASE}/design/settings`, settings({ can: { switch: false } }));
+    replies.set(`${BASE}/demo`, demo({ revisions: [rev("a")] }));
+    await show();
+    expect(screen.getByRole("region", { name: "Current Demo" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Revisions" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Demo grants" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Anyone with the link" })).toBeDisabled();
+    expect(asked).not.toContain(`${BASE}/visibility`);
+  });
+});

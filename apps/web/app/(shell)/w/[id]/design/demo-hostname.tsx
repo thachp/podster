@@ -7,8 +7,9 @@ import { Input } from "@/components/ui/input";
 import { visibleText } from "@/lib/public/visible-text";
 import { ASKED, HostnameControls, type HostnameRole } from "../ship/custom-domain";
 import { HOSTNAME_SETUP_WORDS } from "../ship/preview-model";
+import { StateBadge } from "../settings/state-badge";
 import { OFF_WHY } from "./model";
-import { describeDemoCheck, describeDemoHostname, explainDemoHostnameRefusal, ONLY_OWNER_HOSTNAME, ONLY_OWNER_REMOVE, type DemoHostnameRead } from "./hostname-model";
+import { demoViewChips, describeDemoCheck, describeDemoHostname, explainDemoHostnameRefusal, ONLY_OWNER_HOSTNAME, ONLY_OWNER_REMOVE, type DemoHostnameRead } from "./hostname-model";
 
 /** The Demo's custom hostname, in the demo's words: Connect and Remove, with DNS and TLS apart. */
 const DEMO_ROLE: HostnameRole = {
@@ -55,8 +56,9 @@ function Greyed({ why }: { why: string }) {
   );
 }
 
-/** A name that serves, as `getDemo` gives it to whoever may see the main host: its name and where its setup stands. */
+/** A name that serves, as `getDemo` gives it to whoever may see the main host: its name and where its setup stands, with the demo's DNS and TLS chips worked out from that status alone. */
 function Serving({ view, owner }: { view: NonNullable<View>; owner: boolean }) {
+  const chips = demoViewChips(view.setup_status);
   return (
     <div className="flex flex-wrap items-center gap-2.5">
       <span className="min-w-[200px] flex-1">
@@ -64,6 +66,12 @@ function Serving({ view, owner }: { view: NonNullable<View>; owner: boolean }) {
         <br />
         <span className="text-[12.5px] text-faint">{view.setup_status === "active" ? "Serves the current Demo · HTTPS on" : HOSTNAME_SETUP_WORDS[view.setup_status]}</span>
       </span>
+      {chips ? (
+        <span className="flex flex-wrap items-center gap-2" aria-label="DNS and TLS">
+          <StateBadge label={chips.dns === "proved" ? "DNS proved" : "DNS waiting"} meaning={chips.dns === "proved" ? "done" : "building"} />
+          <StateBadge label={chips.tls === "active" ? "TLS active" : "TLS waiting"} meaning={chips.tls === "active" ? "done" : "building"} />
+        </span>
+      ) : null}
       {owner ? null : (
         <Button kind="ghost" size="sm" disabled aria-disabled title={ONLY_OWNER_REMOVE}>
           Remove
@@ -77,8 +85,8 @@ function Serving({ view, owner }: { view: NonNullable<View>; owner: boolean }) {
  * The Design page's custom hostname (issue 979, slice G6; the demo's "Custom hostname"). The room's owner, whom
  * `getDemoHostname` answers (`read`), gets the whole request: its state, DNS and TLS, the records to publish, Check now,
  * Remove and a field to ask for a name. Asking and checking need Design on (`design_off`); removing only takes down, so it
- * works with Design off. Anyone else is shown only a name that serves (`view`, from `getDemo`), with the controls greyed and
- * who can. Rust decides each command again.
+ * works with Design off. Anyone else is shown only a name that serves (`view`, from `getDemo`), with its DNS and TLS chips
+ * and the controls greyed, saying why: Design off first, as the demo's `hostWhy` does, else who can. Rust decides each command again.
  */
 export function DemoHostname({ roomId, owner, read, view, off, writable, requestedByName = null }: { roomId: string; owner: boolean; read: DemoHostnameRead | null; view: View; off: boolean; writable: boolean; requestedByName?: string | null }) {
   if (owner && read?.kind === "read") {
@@ -98,7 +106,7 @@ export function DemoHostname({ roomId, owner, read, view, off, writable, request
   return (
     <div className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-[18px] py-3">
       {asOwner && read?.kind === "failed" ? <ReadFailure /> : null}
-      {view ? <Serving view={view} owner={asOwner} /> : <Greyed why={asOwner ? (off ? OFF_WHY : "Refresh to read the Demo's hostname") : ONLY_OWNER_HOSTNAME} />}
+      {view ? <Serving view={view} owner={asOwner} /> : <Greyed why={off ? OFF_WHY : asOwner ? "Refresh to read the Demo's hostname" : ONLY_OWNER_HOSTNAME} />}
     </div>
   );
 }

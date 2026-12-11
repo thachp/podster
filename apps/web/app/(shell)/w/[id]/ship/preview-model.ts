@@ -302,7 +302,7 @@ export type PreviewHostnameRead = { kind: "unavailable" } | { kind: "off" } | { 
 
 const REQUEST_STATES: readonly unknown[] = ["pending", "claimed", "ending", "refused", "expired", "ended"];
 
-function isHostnameRequest(value: unknown): value is HostnameRequest {
+export function isHostnameRequest(value: unknown): value is HostnameRequest {
   if (!isObject(value)) return false;
   return (
     typeof value.id === "string" &&

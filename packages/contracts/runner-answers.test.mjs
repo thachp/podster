@@ -1,0 +1,61 @@
+// Runner's answer keys check, on mutated copies of the real contract and Runner's real source: each rule in
+// runner-answers.mjs finds what it must, so "no problems" in check.mjs means something.
+import { readFileSync } from "node:fs";
+import { parse } from "yaml";
+import { readRunnerSources, runnerAnswerProblems, runnerKeys } from "./runner-answers.mjs";
+
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed++; };
+
+const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8");
+const sources = readRunnerSources();
+/** Problems after `mutate` changes a fresh contract and fresh copies of Runner's sources. */
+const problemsAfter = (mutate = () => {}) => {
+  const input = { api: parse(text), sources: { ...sources } };
+  mutate(input);
+  return runnerAnswerProblems(input.api, runnerKeys(input.sources));
+};
+const finds = (prefix, mutate) => problemsAfter(mutate).some((p) => p.startsWith(prefix));
+const schema = (api, name) => api.components.schemas[name];
+const replace = (sources, file, from, to) => {
+  if (!sources[file].includes(from)) throw new Error(`${file} no longer holds ${from}`);
+  sources[file] = sources[file].replace(from, to);
+};
+
+{
+  const problems = problemsAfter();
+  check(problems.length === 0, `the contract and Runner as they are pass${problems.length ? `: ${problems.join("; ")}` : ""}`);
+}
+
+// Runner's lists, read from its source.
+const keys = runnerKeys(sources);
+check(keys.answer?.join() === "workspace_id,revision,schema,rules,policy_version,can", "ANSWER_KEYS is read from apps/runner");
+check(keys.roomRules?.join() === "require_attended,tools,network,outputs_review,max_run_minutes", "ROOM_RULES_KEYS is read from apps/runner");
+check(keys.input?.required.join() === "input,external,authors" && keys.input?.optional.join() === "event_id", "a provenance input's required and optional keys are read from apps/runner");
+check(keys.author?.required.join() === "id,org,external,active,written_at", "an author's keys are read from apps/runner");
+
+// getRunnerRules: a field an agent can receive that Runner doesn't know (PR 1099's `updated_at` before it said people only).
+const UPDATED_AT = { type: ["integer", "null"], description: "When the rules last changed, in milliseconds since the epoch." };
+check(finds("RunnerRulesAnswer: the keys an agent can receive must be exactly Runner's ANSWER_KEYS", ({ api }) => { schema(api, "RunnerRulesAnswer").properties.updated_at = UPDATED_AT; }), "a new answer field an agent gets, unknown to Runner, is found");
+check(problemsAfter(({ api }) => { schema(api, "RunnerRulesAnswer").properties.updated_at = { ...UPDATED_AT, description: "When the rules last changed. Display only, and only to people: an agent's answer never carries it." }; }).length === 0, "the same field, said to go only to people, passes (PR 1099's wording)");
+check(problemsAfter(({ api, sources: s }) => { schema(api, "RunnerRulesAnswer").properties.updated_at = UPDATED_AT; replace(s, "roomRules", `"policy_version", "can"]`, `"policy_version", "can", "updated_at"]`); }).length === 0, "the same field, added to Runner's ANSWER_KEYS too, passes");
+check(finds("RunnerRulesAnswer.updated_at: goes only to people, so it can't be required", ({ api }) => { const a = schema(api, "RunnerRulesAnswer"); a.properties.updated_at = { ...UPDATED_AT, description: "Only to people." }; a.required.push("updated_at"); }), "a required people-only field is found");
+check(finds("RunnerRulesAnswer: the keys an agent can receive must be exactly Runner's ANSWER_KEYS", ({ sources: s }) => { replace(s, "roomRules", `"policy_version", "can"]`, `"policy_version", "can", "expires_at"]`); }), "a Runner key the contract doesn't have is found");
+check(finds("RunnerRulesAnswer: the keys an agent can receive must be exactly Runner's ANSWER_KEYS", ({ sources: s }) => { replace(s, "roomRules", `, "can"]`, "]"); }), "a contract key Runner dropped is found");
+check(finds("RunnerRulesAnswer: the keys an agent can receive must be exactly Runner's ANSWER_KEYS", ({ api }) => { delete schema(api, "RunnerRulesAnswer").properties.can; }), "a removed contract key Runner still lists is found");
+check(finds("apps/runner/src/core/room-rules.ts: no ANSWER_KEYS list", ({ sources: s }) => { replace(s, "roomRules", "const ANSWER_KEYS =", "const KNOWN ="); }), "a renamed Runner list is found, never read as empty");
+
+// The rules inside the answer.
+check(finds("RunnerRules: its properties must be exactly Runner's ROOM_RULES_KEYS", ({ api }) => { const r = schema(api, "RunnerRules"); r.properties.max_spend = { type: "integer" }; r.required.push("max_spend"); }), "a new rules field unknown to Runner is found");
+check(finds("RunnerRules: every one of Runner's ROOM_RULES_KEYS must be required", ({ api }) => { const r = schema(api, "RunnerRules"); r.required = r.required.filter((k) => k !== "network"); }), "an optional rules field Runner requires is found");
+check(finds("apps/runner/src/core/policy.ts: no ROOM_RULES_KEYS list", ({ sources: s }) => { replace(s, "policy", "export const ROOM_RULES_KEYS =", "export const RULE_KEYS ="); }), "a renamed rules list is found");
+
+// get_task's provenance.
+check(finds("TaskProvenance.inputs[].authors[]: its properties must be exactly", ({ api }) => { const a = schema(api, "TaskProvenance").properties.inputs.items.properties.authors.items; a.properties.role = { type: "string" }; a.required.push("role"); }), "a new author field unknown to Runner is found");
+check(finds("TaskProvenance.requester: its properties must be exactly", ({ api }) => { schema(api, "TaskProvenance").properties.requester.properties.name = { type: "string" }; }), "a new optional requester field unknown to Runner is found");
+check(finds("TaskProvenance.inputs[]: its required keys must be exactly", ({ api }) => { schema(api, "TaskProvenance").properties.inputs.items.required.push("event_id"); }), "an input key the contract requires and Runner takes as optional is found");
+check(finds("TaskProvenance: its properties must be exactly", ({ sources: s }) => { replace(s, "policy", `keysAre(v, ["room_visibility", "requester", "inputs"])`, `keysAre(v, ["room_visibility", "requester"])`); }), "a provenance key Runner dropped is found");
+check(finds("apps/runner/src/core/policy.ts: no parseAuthor's keysAre", ({ sources: s }) => { replace(s, "policy", "function parseAuthor(", "function readAuthor("); }), "a renamed author reader is found");
+
+if (failed) { console.error(`${failed} Runner answer keys check(s) failed`); process.exit(1); }
+console.log("RUNNER-ANSWER-KEYS-OK");

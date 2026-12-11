@@ -4173,7 +4173,7 @@ components:
         rules: { $ref: "#/components/schemas/RunnerRules" }
         policy_version: { type: integer, description: "The room's policy version, for `setRunnerRules`; only to those who may change it." }
         can: { type: object, additionalProperties: false, required: [change], properties: { change: { type: boolean } }, description: "What the caller may do now. It authorizes nothing." }
-        updated_at: { type: [integer, "null"], description: "When the rules last changed, in milliseconds since the epoch; null for a room nobody set them in. Display only." }
+        updated_at: { type: [integer, "null"], description: "When the rules last changed, in milliseconds since the epoch; null for a room nobody set them in. Display only, and only to people: an agent's answer never carries it, because Runner refuses an answer with a key it does not know." }
     RunnerRulesEffective:
       type: object
       additionalProperties: false

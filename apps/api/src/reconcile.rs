@@ -8,7 +8,9 @@
 //!
 //! - **Every 5 minutes, serve entries against rooms** ([`entries`]). A default host finds its room by its label,
 //!   through the lookup table, which only routes the question. A custom hostname finds it through the hostname's own
-//!   claim object. The stop key is checked against the stop.
+//!   claim object. The stop key is checked against the stop. A custom Demo hostname's entry (issue 979, G6 decision 8)
+//!   is asked of its room as one, and the Demo applier's record answers it; one whose object holds no claim is also asked
+//!   of the room its Demo script's label names, which closes its host if it has one.
 //! - **Every hour, scripts in the namespace against rooms** ([`scripts`]), decided by
 //!   `podster_core::release::reconcile_script`.
 //! - **Both wake rooms.** Each pass also walks a slice of the lookup table and wakes those rooms, which arm their own
@@ -609,7 +611,29 @@ async fn entry(
                 return Ok(());
             }
         }
+        // **A custom Demo hostname's entry** (issue 979, G6 decision 8): a custom host's entry in the Demo form is asked of
+        // the room its object names as one, with the value as written, and the Demo applier's record answers it. Not known
+        // as one, production's own question below decides it, as for the preview form.
+        if value.starts_with(podster_core::demo::DEMO_MARK) && claim.is_some() {
+            let Some(answer) = ask_room(
+                env,
+                &room,
+                json!({ "kind": "entry", "demo": true, "host": host, "found_value": value, "claim": claim }),
+            )
+            .await
+            else {
+                return Err(Stopped::Unanswered);
+            };
+            if answer["known"] == true {
+                counts.take(sql, &answer, now_ms())?;
+                return Ok(());
+            }
+        }
     }
+    let found_value = match &raw {
+        Raw::Value(value) => Some(value.clone()),
+        _ => None,
+    };
     let found = match provider.entry_of(host, &raw) {
         // Gone since it was listed: nothing to ask about.
         Entry::Absent => return Ok(()),
@@ -640,6 +664,8 @@ async fn entry(
             "found": found.as_ref().map(|(script, _)| script),
             "found_kind": found.map(|(_, kind)| kind_name(kind)),
             "claim": claim,
+            // As read, for a custom Demo hostname holding another form than its own (G6 decision 8).
+            "found_value": claim.as_ref().and(found_value),
         }),
     )
     .await
@@ -784,10 +810,50 @@ async fn one_key(
                 )
                 .await
             }
-            Some(None) => Ok(counts.finding(sql, "custom_entry_without_claim", key, now_ms())?),
+            Some(None) => {
+                counts.finding(sql, "custom_entry_without_claim", key, now_ms())?;
+                demo_without_claim(sql, env, provider, key, counts).await
+            }
             None => Err(Stopped::Unanswered),
         },
     }
+}
+
+/// **A custom Demo hostname's entry whose object holds no claim** (issue 979, G6 decision 8): a stale claim. The entry
+/// names no room through its object, but a custom Demo entry for exactly this host names the Demo script it serves, whose
+/// label routes the question to that label's room through the lookup table, which only routes it. Only that room's own
+/// state decides: one with a `demo_custom_host` row for the name closes it, the object holding no claim, and its applier
+/// takes the entry down. The entry is still told to operators, above, and is never removed here. Any other value, or no
+/// room, is left as it was.
+async fn demo_without_claim(
+    sql: &SqlStorage,
+    env: &Env,
+    provider: &Provider,
+    host: &str,
+    counts: &mut Counts,
+) -> Step {
+    let Raw::Value(value) = provider.read_raw_entry(host).await else {
+        return Ok(());
+    };
+    let Some((label, _)) = podster_core::demo::demo_custom_entry_script(host, &value)
+        .and_then(|entry| podster_core::demo::demo_script_owner(entry.script))
+    else {
+        return Ok(());
+    };
+    let Some(room) = crate::releases::room_for_label(env, label).await? else {
+        return Ok(());
+    };
+    let Some(answer) = ask_room(
+        env,
+        &room,
+        json!({ "kind": "entry", "demo": true, "host": host, "found_value": value, "claim": Value::Null }),
+    )
+    .await
+    else {
+        return Err(Stopped::Unanswered);
+    };
+    counts.take(sql, &answer, now_ms())?;
+    Ok(())
 }
 
 /// What the hourly pass reads once for rule 3(b)'s ceiling: how many rooms have apps, or `None` when it couldn't be

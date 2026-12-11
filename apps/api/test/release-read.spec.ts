@@ -417,7 +417,9 @@ describe("the read's own boundaries", () => {
     // And the upstream App's configuration (issue 741, slice E5), for its App's names alone, to tell the two Apps apart.
     // And the Release branch's head read and compare (issue 835, slice R3), with the same App, token and budget.
     // And the Demo job (issue 979, slice G4b-2), which reads mockup/ alone with the same App, token and budget.
-    expect(callers).toEqual(["content_provider/upload.rs", "github/upstream.rs", "workspace/demo_job.rs", "workspace/release_branch_check.rs", "workspace/release_upload.rs"]);
+    // And the default branch's head for the Design page's Publish from main (issue 979), one budgeted ref read.
+    expect(callers).toEqual(["content_provider/upload.rs", "github/upstream.rs", "workspace/demo_job.rs", "workspace/demo_main_head.rs", "workspace/release_branch_check.rs", "workspace/release_upload.rs"]);
+    expect(sources["workspace/demo_main_head.rs"].match(/release_read::[\w{}, ]+/g)).toEqual(["release_read::{reserve, Attempt, ReleaseApp, ReleaseReader}"]);
     expect(sources["workspace/release_branch_check.rs"].match(/release_read::[\w{}, ]+/g)).toEqual(["release_read::{reserve, Attempt, ReleaseApp, ReleaseReader}"]);
     expect(sources["content_provider/upload.rs"].match(/release_read::\w+/g)).toEqual(["release_read::Attempt"]);
     expect(sources["github/upstream.rs"].match(/release_read::\w+/g)).toEqual(["release_read::RELEASE_APP_NAMES"]);

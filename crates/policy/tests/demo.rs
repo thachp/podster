@@ -420,3 +420,55 @@ fn a_demo_hostnames_room_facts_leave_out_visibility_and_the_release_switch() {
         );
     }
 }
+
+/// Who may list who holds a Demo grant (owed by the review of PR 1090): the room's own people, owner, human admins and
+/// members, not through a public claim; never a guest, an agent or a public-claim participant.
+#[test]
+fn the_rooms_own_people_list_demo_grants_and_nobody_else() {
+    for kind in [Person, Agent] {
+        for role in ROLES {
+            let expected =
+                kind == Person && matches!(role, Role::Owner | Role::Admin | Role::Member);
+            assert_eq!(
+                may_list_grants(&caller(kind, role), HOLDS).is_ok(),
+                expected,
+                "{kind:?} {role:?}"
+            );
+        }
+    }
+    let claimed = ViewStanding {
+        through_public_claim: true,
+        place_holds: true,
+    };
+    assert_eq!(
+        may_list_grants(&caller(Person, Role::Member), claimed),
+        Err(DemoDenial::NotAllowed)
+    );
+    assert_eq!(
+        may_list_grants(&caller(Person, Role::None), HOLDS),
+        Err(DemoDenial::NotParticipant)
+    );
+}
+
+/// Who may read the default branch's head: exactly who may publish from it, the owner or a human admin as people whose
+/// place holds.
+#[test]
+fn only_who_may_publish_from_main_reads_its_head() {
+    for kind in [Person, Agent] {
+        for role in ROLES {
+            for holds in [true, false] {
+                assert_eq!(
+                    authorize_main_head(&caller(kind, role), holds),
+                    authorize_publish(&caller(kind, role), PublishOf::DefaultBranch, holds),
+                    "{kind:?} {role:?} {holds}"
+                );
+            }
+            let expected = kind == Person && matches!(role, Role::Owner | Role::Admin);
+            assert_eq!(
+                authorize_main_head(&caller(kind, role), true).is_ok(),
+                expected,
+                "{kind:?} {role:?}"
+            );
+        }
+    }
+}

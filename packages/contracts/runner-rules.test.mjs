@@ -66,6 +66,7 @@ check(finds("ConfirmRunnerRules: takes exactly", ({ api }) => { schema(api, "Con
 
 // The rest of the surface.
 check(finds("Task.runner_rules_revision: must be an integer", ({ api }) => { delete schema(api, "Task").properties.runner_rules_revision; }), "a task read without the revision is found");
+check(finds("Task.runner_rules_revision: must be an integer or null", ({ api }) => { schema(api, "Task").properties.runner_rules_revision.type = "integer"; }), "a revision that can't say unknown is found");
 check(finds("Error.code: must list runner_rules_pending", ({ api }) => { const e = schema(api, "Error").properties.error.properties.code; e.enum = e.enum.filter((c) => c !== "runner_rules_pending"); }), "a missing accept-gate code is found");
 check(finds("setRunnerRules: its summary must say `runner_rules.changed`", ({ api }) => { op(api, "setRunnerRules").summary = op(api, "setRunnerRules").summary.replace("`runner_rules.changed`, IDs only", "an event"); }), "a write that doesn't name its ID-only event is found");
 check(finds("confirmRunnerRules: its summary must say never their names", ({ api }) => { op(api, "confirmRunnerRules").summary = op(api, "confirmRunnerRules").summary.replace("never their names", ""); }), "a confirmation that may name sites is found");

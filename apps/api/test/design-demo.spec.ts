@@ -216,7 +216,10 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
   }));
 
   it("makes a public Demo Room only while an operator holds the room down, and writes no serving entry (ruling 87 review)", () => switchedOn(async () => {
-    const entryPuts = async () => ((await (await fetch("https://content-fake.example.com/state")).json()) as { calls?: { op: string }[] }).calls?.filter((call) => call.op === "entry.put").length ?? 0;
+    // Only this file's hosts: every label here starts `dsg`. The default partition of the content stand-in is shared with
+    // the other spec files that run at the same time (design-demo-job.spec.ts writes Demo entries there), so a count of
+    // every `entry.put` there moved with their writes, not this room's, and failed this test under load.
+    const entryPuts = async () => ((await (await fetch("https://content-fake.example.com/state")).json()) as { calls?: { op: string; name: string }[] }).calls?.filter((call) => call.op === "entry.put" && call.name.startsWith("dsg")).length ?? 0;
     for (const hold of ["public surface", "Demo label"] as const) {
       const r = await room();
       await setDesign(r, true);

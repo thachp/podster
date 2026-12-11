@@ -150,6 +150,8 @@ export function askScreen(view: AskView, width = 80): { screen: string; cut: boo
     ...(view.specialist === undefined ? [] : [runsAs(view.specialist, view.delegates)]),
     // Runner's own labels for the deliverable's codes (issue 977); its words come with the task's, below.
     ...(view.deliverable_types === undefined || view.deliverable_types.length === 0 ? [] : [`  deliverable: ${deliverableLabels(view.deliverable_types)}; it changes nothing Runner allows`]),
+    // Issue 1046: the room's Runner rules, by revision, and what they took away here, in Runner's own words and counts.
+    ...(view.room_rules === undefined ? [] : [`  workroom rules r${view.room_rules.revision}: ${view.room_rules.narrowed.join("; ") || "nothing narrowed here"}`]),
     `  tools: ${view.tools.join(", ") || "none"}; network: ${view.network.join(", ") || "none"}`,
     // Issue 1029: Runner's fixed line, only where the run would have the read-only reference tools.
     ...(view.references === true ? ["  Reads linked references: yes"] : []),

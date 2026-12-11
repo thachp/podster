@@ -135,6 +135,8 @@ The hostname claim's role gains `demo`. D1, one forward-only migration: `app_lab
 | `POST /v1/workspaces/{ws}/demo/revisions` | `{ task_id, commit_sha }` or `{ default_branch_commit }`; section 5; `Idempotency-Key` |
 | `POST .../demo/revisions/{r}/current`, `.../retire` | Owner, human admins |
 | `PUT/DELETE /v1/workspaces/{ws}/demo/grants/{principal}` | Owner, human admins |
+| `GET /v1/workspaces/{ws}/demo/grants` | Who holds a grant, who gave it and when, IDs only: the owner, human admins and members, as people, not through a public claim; never guests or agents (owed by the review of PR 1090) |
+| `GET /v1/workspaces/{ws}/demo/main-head` | The default branch's head for Publish from main: who may publish from main; refused by Design off and operator holds before GitHub is read; one budgeted read, kept 30 seconds per room (owed by the review of PR 1090) |
 | `GET/PUT/DELETE /v1/workspaces/{ws}/demo-hostname`, `POST .../demo-hostname/check` | Owner alone, as a person (G6 decision 1) |
 | `PUT /v1/workspaces/{ws}/tasks/{t}/design-refs` | `update_task`'s who, with `version` |
 | `POST /v1/preview-access` | Unchanged; serves Demo hosts too, whose serve entry says `demo` |

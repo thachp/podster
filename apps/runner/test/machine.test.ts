@@ -435,13 +435,14 @@ describe("Runner's own source", () => {
     const connection = { agentId: id, hostId: "B".repeat(32), providerName: "podster", issuer: STAGING_ISSUER, mode: "delegated" as const, agentKeypair: await generateKeypair(), capabilityGrants: grants, createdAt: 1_800_000_000_000 };
     await storage.setAgentConnection(id, connection);
     const line = Buffer.byteLength(lines.at(-1) as string);
-    expect(RUNNER_CAPABILITIES).toHaveLength(28);
+    expect(RUNNER_CAPABILITIES).toHaveLength(30);
     // Measured 2026-11-21 for issue 522 in the slim form: 3,539 of 3,584 bytes, 45 left. Issue 527 stores the grants as
     // a bitset and only the private key: 875 bytes, 2,709 left. Each capability in `STORED_CAPABILITY_BITS` costs at
     // most a hex digit of the bitset, twice over. Issue 952's `submit_idea`, the 25th, took one: 877 bytes.
     // Issue 1029's two reference reads, the 26th and 27th, fit in the same digits: still 877 bytes.
-    // Issue 980's `attach_work_log`, the 28th, fits in them too: still 877 bytes.
-    expect(line).toBe(877);
+    // Issue 980's `attach_work_log`, the 28th, fits in them too: still 877 bytes. Issue 1046's two rules tools, the 29th
+    // and 30th, take one more digit: 879 bytes.
+    expect(line).toBe(879);
     expect(await storage.getAgentConnection(id)).toEqual(connection);
   });
 
@@ -460,8 +461,8 @@ describe("Runner's own source", () => {
     await storage.setAgentConnection(id, connection);
     const line = Buffer.byteLength(lines.at(-1) as string);
     // Measured 2026-11-21: 1,747 of 3,584 bytes, 1,837 left, about half the line. Issue 952's `submit_idea` adds one bit,
-    // a hex digit twice over: 1,749.
-    expect(line).toBe(1_749);
+    // a hex digit twice over: 1,749. Issue 1046's two rules tools add another digit: 1,751.
+    expect(line).toBe(1_751);
     expect(MAC_LINE_LIMIT - line).toBeGreaterThan(MAC_LINE_LIMIT / 2 - 100);
     expect(await storage.getAgentConnection(id)).toEqual(connection);
   });

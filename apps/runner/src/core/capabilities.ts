@@ -40,6 +40,12 @@
  * Runner never shares, edits or reads one. A pairing made before it was listed doesn't hold it; Runner then attaches
  * nothing and says to pair again. Only `src/core/lifecycle.ts` names it.
  *
+ * `get_runner_rules` and `confirm_runner_rules` (issue 1046, ruling 89) read the rules a room's owner set for Runners,
+ * which only ever narrow this machine's own policy, and report whether Runner applied a revision, for itself, with the
+ * effective summary ruling 89 (1) allows (counts and flags, never a host). A pairing made before they were listed holds
+ * neither; Runner then runs nothing in a room that has rules and says to pair again. Only `src/core/lifecycle.ts` names
+ * them; a test holds that.
+ *
  * Step 6 calls only the reads and the inbox. The lifecycle calls are named now so the registered agent is the one later
  * steps use: Runner registers once per pairing and never again by itself.
  */
@@ -72,6 +78,8 @@ export const RUNNER_CAPABILITIES = [
   "list_task_references",
   "read_task_reference",
   "attach_work_log",
+  "get_runner_rules",
+  "confirm_runner_rules",
 ] as const;
 
 /**
@@ -121,4 +129,6 @@ export const STORED_CAPABILITY_BITS: readonly string[] = Object.freeze([
   "list_task_references",
   "read_task_reference",
   "attach_work_log",
+  "get_runner_rules",
+  "confirm_runner_rules",
 ]);

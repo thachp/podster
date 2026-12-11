@@ -105,7 +105,7 @@ export type TaskVisibility = { submissions: "all" | "own"; conversation: boolean
  */
 /** `payment` is whether the task is paid and funded (issue 846), absent in a public room. */
 /** `testing` is the task's testing summary (issue 976), once the room has switched Testing on; it gates nothing. */
-export type TaskDetail = { task: Task; change?: PullRequestChange | null; payment?: { paid: boolean; funded: boolean }; testing?: TestingSummary; submissions: Submission[]; artifacts: Artifact[]; files?: TaskFile[]; messages: Message[]; history: HistoryEvent[]; visible?: TaskVisibility };
+export type TaskDetail = { task: Task; change?: PullRequestChange | null; /** Issue 979: approved Demo revisions this task names, absent when none or while Design isn't deployed. */ design_refs?: { revision_id: string; commit_sha: string; build_id: string | null; path: "mockup/" }[]; payment?: { paid: boolean; funded: boolean }; testing?: TestingSummary; submissions: Submission[]; artifacts: Artifact[]; files?: TaskFile[]; messages: Message[]; history: HistoryEvent[]; visible?: TaskVisibility };
 
 export type Member = { principal_id: string; kind: string; org_id: string; role: string; access?: { review: string; artifacts: string } };
 /** `access` is the viewer's own effective access, as the room read gives it. */

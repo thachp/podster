@@ -192,6 +192,22 @@ describe("setting and reading the rules (RP-08, RP-10)", () => {
     expect(task.runner_rules_revision).toBe(1);
     expect(task).not.toHaveProperty("rules");
   });
+
+  it("a corrupt row fails soft on getTask, never on every task read, while the rules read still refuses it (PR 1098 review)", async () => {
+    const id = await room();
+    const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "A task", instructions: "Words", assignee: RUNNER.id });
+    expect(made.status, made.text).toBe(200);
+    expect((await set(id, { tools: ["read", "edit"] })).status).toBe(200);
+    const task = `/v1/workspaces/${id}/tasks/${made.body.id}`;
+    // Tools out of core's order: the table's CHECKs take it, core never wrote it.
+    await inRoom(id, (sql) => sql.exec(`UPDATE runner_rules SET tools = 'edit,read'`));
+    expect((await api(OWNER, "GET", rulesPath(id))).status).toBe(500);
+    // The task read still answers, with the row's revision, so a Runner asks for the rules and waits on the refusal.
+    for (const who of [OWNER, RUNNER]) {
+      const read = await api(who, "GET", task);
+      expect([read.status, read.body?.task?.runner_rules_revision], read.text).toEqual([200, 1]);
+    }
+  });
 });
 
 describe("confirmations (RP-02; gate (1))", () => {

@@ -92,6 +92,7 @@ mod downloads;
 mod held;
 mod hostname;
 mod hostname_recheck;
+mod idea_rewards;
 mod ideas;
 mod label_retire;
 mod merge_when_approved;
@@ -5833,6 +5834,7 @@ impl Workspace {
                     &who,
                     &url,
                     crate::content_provider::content_domain(&self.env).as_deref(),
+                    now_ms(),
                 ),
                 // The custom Demo hostname (issue 979, slice G6): the owner's alone, as a person.
                 ["demo-hostname"] if design_route_on => hostname::read_demo(

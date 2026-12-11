@@ -10,7 +10,8 @@
 //   exactly its `FailCode`, read from its source. No field names an acknowledgment, a trust record or a repository, and
 //   every rules schema is closed, so Podster can't widen a machine.
 // - The room's status rows never carry `effective` (ruling 89 (1)); only the one-agent read may, for its controller.
-// - `getTask` carries `runner_rules_revision`, an integer, and `acceptTask` can answer `runner_rules_pending`.
+// - `getTask` carries `runner_rules_revision`, an integer or null for unknown (ruling 98), never only an integer that would
+//   make an unreadable record read as a revision, and `acceptTask` can answer `runner_rules_pending`.
 // runner-rules.test.mjs shows each rule finds what it must.
 import { readFileSync } from "node:fs";
 import { enumNames } from "./core-sets.mjs";
@@ -74,7 +75,7 @@ export function runnerRulesProblems(api, classes) {
   if (effective !== "allowed_sites,attended,outputs_held,run_limit_minutes,shell") problems.push("RunnerRulesEffective: holds exactly attended, shell, outputs_held, run_limit_minutes and allowed_sites (ruling 89 (1))");
   const sent = Object.keys(schemas.ConfirmRunnerRules?.properties ?? {}).sort().join();
   if (sent !== "allowed_sites,attended,code,outcome,outputs_held,revision,run_limit_minutes,shell") problems.push("ConfirmRunnerRules: takes exactly revision, outcome, code and the effective summary's five fields (ruling 89 (1))");
-  if (schemas.Task?.properties?.runner_rules_revision?.type !== "integer") problems.push("Task.runner_rules_revision: must be an integer");
+  if (!sameList(schemas.Task?.properties?.runner_rules_revision?.type, ["integer", "null"])) problems.push("Task.runner_rules_revision: must be an integer or null (unknown, ruling 98)");
   if (!(schemas.Error?.properties?.error?.properties?.code?.enum ?? []).includes("runner_rules_pending")) problems.push("Error.code: must list runner_rules_pending");
   const set = operations.get("setRunnerRules")?.op ?? {};
   for (const words of ["`runner_rules.changed`, IDs only", "`ManageRoom`", "`workspace_archived`", "`version_conflict`"]) if (!(set.summary ?? "").includes(words)) problems.push(`setRunnerRules: its summary must say ${words}`);

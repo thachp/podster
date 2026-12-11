@@ -61,7 +61,7 @@ export const ALLOWED = {
 };
 /** The states the demo (apps/demo, Idea rewards) shows, in IDEAS.md section 7.5's words. */
 const ROUND_STATES = "checkout_open,funded,closed,expired,needs_review";
-const REWARD_STATES = "committed,awaiting_payee,release_confirmed,transferred,paid_out,transfer_failed,needs_review,refunded,pending";
+const REWARD_STATES = "committed,awaiting_payee,release_confirmed,transferred,paid_out,transfer_failed,needs_review,refunded,pending,ended";
 const LINE_STATES = "set_aside,released,ended_with_round,ended_on_reopen,promised";
 const OFFER_STATES = "offered,paused,not_eligible,no_round,switched_off";
 /** Section 11.2's reward reasons, named only until a slice answers them. */
@@ -112,8 +112,9 @@ export function ideaRewardProblems(api, classes, text) {
   if (page.ended_rounds?.items?.$ref !== "#/components/schemas/IdeaRound" || "maxItems" in (page.ended_rounds ?? {}) || !(page.ended_rounds?.description ?? "").includes("An expired round never hides an earlier round's pending refund")) problems.push("IdeaRewards.ended_rounds: every ended round whose refund isn't settled, so an expired round never hides an earlier refund");
   // The payout is the payee's, the owner's, human admins' and operators' only, as for paid tasks.
   const reward = schemas.IdeaReward ?? {};
-  // Ruling 92: payee readiness and the payout too; anyone else sees only a neutral `pending`, then `transferred`.
-  if (!(reward.description ?? "").includes("to anyone else, a Coordinator or other triager included, `status` is only a neutral `pending` until the reward is transferred, then `transferred`, so `awaiting_payee`, `needs_review`, `transfer_failed` and `paid_out` never show, and `payee_ready_by`, `review_reason`, `payout_status` and `refund_status` are null")) problems.push("IdeaReward: must say a reader other than the payee, owner, human admins and operators sees only `pending`, then `transferred` (ruling 92)");
+  // Ruling 92: payee readiness and the payout too; anyone else sees only a neutral `pending`, then `transferred`, or
+  // `ended` for a reward refunded without a transfer (ruling 97).
+  if (!(reward.description ?? "").includes("to anyone else, a Coordinator or other triager included, `status` is only a neutral `pending` until the reward is transferred, then `transferred`, or `ended` for a reward refunded to the funder without ever being transferred (ruling 97), so `awaiting_payee`, `needs_review`, `transfer_failed`, `paid_out` and `refunded` never show, and `payee_ready_by`, `review_reason`, `payout_status` and `refund_status` are null")) problems.push("IdeaReward: must say a reader other than the payee, owner, human admins and operators sees only `pending`, then `transferred`, or `ended` if refunded without a transfer (rulings 92 and 97)");
   if (!(reward.properties?.payout_status?.description ?? "").includes("Only for the payee, the room's owner, human admins and operators")) problems.push("IdeaReward.payout_status: only for the payee, the owner, human admins and operators");
   const close = operations.get("closeIdeaRound")?.op.summary ?? "";
   for (const phrase of ["one partial refund", "The rewards promised are still paid", "Every reward set aside from this round and not promised ends, whatever the idea's state"]) if (!close.includes(phrase)) problems.push(`closeIdeaRound: its summary must say "${phrase}"`);

@@ -93,6 +93,7 @@ mod downloads;
 mod held;
 mod hostname;
 mod hostname_recheck;
+mod idea_rewards;
 mod ideas;
 mod label_retire;
 mod merge_when_approved;

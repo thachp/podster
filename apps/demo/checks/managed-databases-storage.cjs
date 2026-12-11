@@ -22,7 +22,7 @@ module.exports = () => {
   S.svc.list[0].use[1] = null; __t.render(); want('not read', 'Not read yet'); S.svc.list[0].use[1] = 3900000;
   // Full: the live site's writes are refused, whichever database; reads go on; the previews aren't touched
   S.trouble.svcFull = true; __t.render();
-  want('full', '<b>The live site\'s storage is full</b>', 'ORDERS has reached 500 MB, so the app\'s writes on orders.bakeryonelm.example are refused, whichever database they\'d change. Reads go on, and nothing is deleted. Writes stay refused while it\'s full, and the app\'s own deletes are writes too, so it can\'t make room itself. Ask Podster\'s operators: they can open a short cleanup window.',
+  want('full', '<b>The live site\'s storage is full</b>', 'ORDERS has reached 500 MB, so the app\'s writes on orders.bakeryonelm.example are refused, whichever database they\'d change. Reads go on, and nothing is deleted. Writes stay refused while it\'s full, and the app\'s own deletes are writes too, so it can\'t make room itself. Open a 30-minute cleanup window so the app can delete data.',
     'Full · 500 MB of 500 MB', 'style="border-color:var(--need-line)"><b>The live site');
   none('full', 'The previews\' storage is full', 'previews\'s');
   // The store is held to the same cap; a full preview database refuses the preview host's writes

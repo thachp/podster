@@ -92,6 +92,7 @@ const FEATURE_ERASED: &[&[&str]] = &[
     super::decisions::ERASED,
     super::deliverables::ERASED,
     super::design::ERASED,
+    super::idea_rewards::ERASED,
     super::ideas::ERASED,
     super::merge_when_approved::ERASED,
     super::no_code_switch::ERASED,

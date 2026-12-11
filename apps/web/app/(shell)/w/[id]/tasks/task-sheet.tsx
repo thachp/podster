@@ -29,6 +29,7 @@ import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
 import { NoCodeRow } from "./task-no-code";
 import { DeliverableRows, DeliverableSection, DeliverableView } from "./deliverable-field";
 import { SubmissionWorkLog } from "./task-work-log";
+import { TaskDemoSection, TaskDesignRefs, useRoomDemo } from "./task-demo";
 import { briefAuthor, flagText, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
@@ -162,6 +163,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   const can = viewerActions(held.current.task, me, role, archived);
   // Paid tasks (issue 846, P9): absent from a public room's read, so nothing about payment shows there.
   const payment = useTaskPayment(data.workspace, task, data.payment, mayBudget(task, me, role, archived));
+  // Design and the Demo (issue 979): the room's Demo, read once for this Sheet, for its Demo and Design reference sections.
+  const roomDemo = useRoomDemo(data.workspace);
   const [editing, setEditing] = useState(() => savedEdit.current !== null && can.edit);
   const showEdit = editing && can.edit;
   // One field edited in place (issue 735): the title in the header, or the instructions where they're shown.
@@ -372,6 +375,9 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       {/* Testing (issue 976, the demo's place under Done when): reports against the acceptance criteria, never an approval. */}
       <TaskTesting api={actionsApi} me={me} names={names} />
       <TaskAssets workspace={data.workspace} taskId={task.id} canManage={mayManageAssets(roleOf(data.room, me))} archived={isArchivedRoom(data.room)} />
+      {/* Issue 979, the demo's task Sheet: the Demo revision from this commit, then any approved design it references. */}
+      <TaskDemoSection key={`demo:${version}`} api={actionsApi} me={me} demoRead={roomDemo.read} onPublished={roomDemo.reload} />
+      <TaskDesignRefs key={`refs:${version}`} api={actionsApi} refs={held.current.design_refs ?? []} demoRead={roomDemo.read} mayEdit={can.edit && !showEdit} />
       {/* Fresh for each version, so a draft or key from before a change can't go out against what's on screen now. */}
       <TaskActions key={version} api={actionsApi} me={me} names={names} role={role} onNotice={setNotice} savedEdit={savedEdit} savedNote={savedNote} editing={showEdit} />
       <UnderlineTabs label="Task" items={[...TASK_TABS]} value={tab} onChange={setTab}>

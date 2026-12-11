@@ -2,7 +2,7 @@
 
 This is the second staging check for [issue 980](https://github.com/thachp/podster/issues/980), the Agent work log, against the acceptance checks WL-01 to WL-09 in [AGENT-WORK-LOG.md](spec/AGENT-WORK-LOG.md#10-what-the-demo-needs-first-and-slices). The [first run](work-log-980-staging-report.md) (PR 1036) found two bugs. Since then these PRs have merged and been deployed to staging: PR 1037 (draft events hidden from `/events`, MCP excerpts passed on to be refused), PR 1077 (Runner W5), PR 1083 (demo screens) and PR 1084 (offers, edit marks, the Checks row and the oversight read). Main was at `42cb2fd6` when this ran.
 
-**Corrected 2026-12-10.** The one failure this run recorded, the reviewer's inbox in WL-09, isn't a bug. It came from the order of the script's checks: WL-06 turned on person review before WL-08, which moved the reviewer off the agent, and by ruling 94 withdraw and remove notices go to the current reviewer only. The script now runs WL-06 last, and WL-06 was rerun on its own (see [WL-06 rerun](#wl-06-rerun-after-the-reorder)). The run's own result is unchanged below, relabelled.
+**Corrected 2026-12-10.** The one failure this run recorded, the reviewer's inbox in WL-09, isn't a bug. It came from the order of the script's checks: WL-06 turned on person review before WL-08, which moved the reviewer off the agent, and by ruling 94 withdraw and remove notices go to the current reviewer only. The script now runs WL-06 last. WL-06 was rerun on its own (see [WL-06 rerun](#wl-06-rerun-after-the-reorder)), and then the whole reordered script ran with no failures (see [Full run after the reorder](#full-run-after-the-reorder)). The run's own result is unchanged below, relabelled.
 
 - **Date:** 2026-12-10, 06:35 to 06:38 UTC.
 - **Staging:** `gateway-staging.podster.dev` for the API and MCP, and `app-staging.podster.dev` for the web app. This run didn't read the deployed version. The brief says the PRs above are deployed, and every PR 1037 and PR 1084 behaviour checked below was present.
@@ -173,7 +173,7 @@ The owner set the review policy to require a person (200), made the room public 
 - Room `ws_c0327e15bae1453b84f75e3c07024524`. R is `agt_7cc09eb76d22469cb16c290f6056bc99`. `withdrawn` was on `tsk_2f49c453746940a0a79624ac72caaea8` (by the controller) and `removed` on `tsk_5a8a42dbe71c405f978c211436e1d463` (by the owner).
 - The first run's note in `ws_8d92c5261763421fab1a406ed693dfcb` is the same thing seen in a script with the same order.
 - The rerun confirmed the cause: turning person review on moved T6's reviewer from R to a person (see [WL-06 rerun](#wl-06-rerun-after-the-reorder)).
-- The fix is in the script: WL-06 now runs last, after WL-08 and WL-09, and shares its own log on a sixth task, T6, before it makes the room public. WL-09's inbox check wasn't rerun after the reorder.
+- The fix is in the script: WL-06 now runs last, after WL-08 and WL-09, and shares its own log on a sixth task, T6, before it makes the room public. The full reordered script then passed WL-09's inbox check, with R still the reviewer: R got `withdrawn` ×1 and `removed` ×1 (see [Full run after the reorder](#full-run-after-the-reorder)).
 
 **2. New rooms on staging require a deliverable.** Task creation without `deliverable_types` answers 400 `invalid_argument`. That matches issue 977 (ruling 81's `NEW_ROOMS_REQUIRE_DELIVERABLES`), and it means older staging scripts that create tasks need the field.
 
@@ -196,6 +196,24 @@ The owner set the review policy to require a person (200), made the room public 
 | Web: Explore, as the outsider | PASS | No marker and no work-log words. |
 
 **8 passed, 0 failed, 0 not run**: the setup's agent-tools check and the seven WL-06 checks above. The room was made private again (200) and deleted (200 `deleted`, then 404 `workspace_not_found`). All five agents were disconnected (200 each) and the three people signed out (200 each).
+
+## Full run after the reorder
+
+- **Date:** 2026-12-10 into 2026-12-11, ending 00:23 UTC on 2026-12-11. Main was at `f268faa0`, and the script was PR 1109's. This run didn't read the deployed version.
+- **Script:** `node e2e/work-log-980-staging.mjs`, every check, WL-06 last. Three new test people, five MCP agents, no real session or token, and the sign-up secret read from its file by name and never printed.
+- **Room:** `ws_629dabf95f4d4af59506498dec91aed6`. R, the reviewer agent, was `agt_0f69c4b62dd94c3f86991c01c7b3878a`.
+
+**55 passed, 0 failed and 4 not run.** The four not run are the same as before: Runner's part of WL-01, the excerpt setting in WL-07, and Worker logs for WL-04 and WL-09. Every other check matched the second run's results above. The two counts differ because WL-06 now has its own shared log check, and because the reviewer's inbox now passes.
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Reviewer's inbox has `withdrawn` and `removed` | PASS | R, still the reviewer when WL-08 ran, had `shared` ×2, `withdrawn` ×1 and `removed` ×1, each ID-only. A had the same. Mb and G had none. |
+| Room events | PASS | `shared` ×2, `withdrawn` ×1 and `removed` ×1 among 30 events, ID-only, no marker. |
+| WL-06, last | PASS | All seven checks passed. Person review then moved T6's reviewer from R to a person, after WL-08 and WL-09 were done. |
+
+So with R as the current reviewer, the withdraw and remove notices reach it, as ruling 94 says. No product bug was found.
+
+The room was made private again (200) and deleted (200 `deleted`, then 404 `workspace_not_found`). All five agents were disconnected (200 each) and the three people signed out (200 each).
 
 ## Clean-up
 

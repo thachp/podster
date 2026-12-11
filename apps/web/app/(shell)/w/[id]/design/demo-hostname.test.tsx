@@ -107,6 +107,16 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
     expect(sent).toEqual([]);
   });
+
+  it("shows a refused owner read the refusal's words, never an invitation to refresh", () => {
+    const { unmount } = render(<DemoHostname roomId="ws_1" owner read={{ kind: "refused" }} view={null} off={false} writable />);
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveAttribute("title", "Only the owner can set the Demo's hostname");
+    expect(screen.queryByText(/Refresh|Try again/)).toBeNull();
+    unmount();
+    render(<DemoHostname roomId="ws_1" owner read={{ kind: "refused" }} view={{ hostname: "demo.example.com", setup_status: "active" }} off={false} writable />);
+    expect(screen.getByRole("button", { name: "Remove" })).toHaveAttribute("title", "Only the owner can remove the Demo's hostname");
+    expect(sent).toEqual([]);
+  });
 });
 
 describe("the Demo hostname's words", () => {

@@ -2,12 +2,19 @@ import { WS, type Capability } from "./base";
 
 /**
  * Runner rules (issue 1046, RUNNER-POLICY.md decisions 5, 6 and 10; the architect's ruling 89): a Runner reads its room's
- * rules and confirms a revision for itself. The contract has both now; the API's routes come with the server slice, and
- * until then they answer `not_found`. So `capabilitiesFor` leaves these names out of every listing, and no agent can call
- * them, until a later slice lists them to a Runner pairing that holds them while RUNNER_ROOM_RULES is on. Listing
- * authorizes nothing either way: the room decides every call. People set rules through the web, never a tool.
+ * rules and confirms a revision for itself. The API builds both routes since the server slice. `capabilitiesFor` leaves
+ * these names out of every listing, so MCP, A2A and every Agent Auth client that isn't a Runner pairing never sees or
+ * calls them. They're listed and run only for a Runner pairing that holds them, and only while this Worker's
+ * `RUNNER_ROOM_RULES` is exactly "true" ({@link runnerRulesSwitchedOn}; `pairing.ts`'s `agentAuthCapabilities`,
+ * `referencesHeldBy` and `executableFor`). It's unset everywhere until Runner's own slice and the security review. On a
+ * `confirm_runner_rules` call this Worker names the plugin agent and the capability (`runner_pairing`), and the API
+ * takes the confirmation only if the agent's own pairing, read in Rust now, links that plugin agent. Listing authorizes
+ * nothing either way: the room decides every call. People set rules through the web, never a tool.
  */
 export const RUNNER_RULES_CAPABILITIES = new Set(["confirm_runner_rules", "get_runner_rules"]);
+
+/** Whether this Worker lists the rules tools to Runner pairings at all: only when `RUNNER_ROOM_RULES` is exactly "true". */
+export const runnerRulesSwitchedOn = (env: { RUNNER_ROOM_RULES?: string }) => env.RUNNER_ROOM_RULES === "true";
 
 /** What both tools say: the rules only ever narrow what the machine's own policy allows, and Runner combines the two. */
 const RUNNER_RULES_NOTE = " The room's rules only ever narrow what your machine's own policy allows; Runner applies the stricter of the two and never rewrites policy.json.";

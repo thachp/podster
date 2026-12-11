@@ -66,7 +66,15 @@ case "$*" in
     n=$3; [ -d "$fix/pr/$n" ] || exit 1
     printf '%s\t%s\t%s\t%s\n' "$(p $n state)" "$(p $n base)" "$(p $n branch)" "$(p $n head)" ;;
   "pr view "*" --json headRefOid,statusCheckRollup "*) printf '%s\t0\t5\n' "$(p $3 head)" ;;
-  "pr update-branch "*) next "$fix/pr/$3/updates" > "$fix/pr/$3/head" ;;
+  # update-branch takes the next line of $fix/pr/<n>/update-plan when there is one: "fail" refuses it as GitHub did.
+  "pr update-branch "*)
+    if [ -f "$fix/pr/$3/update-plan" ] && [ "$(next "$fix/pr/$3/update-plan")" = fail ]; then
+      echo "GraphQL: merge conflict between base and head (updatePullRequestBranch)" >&2; exit 1
+    fi
+    next "$fix/pr/$3/updates" > "$fix/pr/$3/head" ;;
+  # The mergeable state: the next line of $fix/pr/<n>/mergeable, "MERGEABLE<tab>BEHIND" and the like, or "fail".
+  "pr view "*" --json mergeable,mergeStateStatus "*)
+    line=$(next "$fix/pr/$3/mergeable"); [ "$line" != fail ] || exit 1; printf '%s\n' "$line" ;;
   "pr edit "*" --base main") echo main > "$fix/pr/$3/base" ;;
   "pr list --state merged --base main --head "*) cat "$fix/merged-${8//\//-}" 2> /dev/null || true ;;
   "pr view "*" --json baseRefName,headRefOid,mergeCommit "*)
@@ -499,6 +507,59 @@ check "  it reports each item" said "dry run #701 at $(s a): gh pr update-branch
 check "  ..." said "dry run #702 at $(s c): rebase onto main from $old"
 check "  it changes nothing" never_called "update-branch|pr edit|rebase|push| worktree | checkout |^merge-gate|^deploy-staging"
 check "  and takes no lock" test ! -e "$lock"
+
+# update-branch refused for a moment: GitHub's mergeable state, read again 30 s later, decides. MERGEABLE or UNKNOWN
+# tries again, at most twice more; CONFLICTING stops at once. On 2026-12-08 to 12-10 PRs 1073, 1076, 1085 and 1088
+# stopped on a refusal like this and read MERGEABLE a moment later.
+updating_item() { # updating_item N: a plain item behind main whose update gives head b
+  pr "$1" "$(s a)"; echo "$(s b)" > "$fix/pr/$1/updates"
+  diff_of "$(s a)"; diff_of "$(s b)"; current "$main0" "$(s b)"
+}
+reset
+updating_item 251; pr 252 "$(s c)"; diff_of "$(s c)"; current "$main0" "$(s c)"; current "$(printf '%040d' 251)" "$(s c)"
+printf 'fail\nok\n' > "$fix/pr/251/update-plan"; printf 'MERGEABLE\tBEHIND\n' > "$fix/pr/251/mergeable"
+q "251 $(s a)" "252 $(s c)"
+check "update-branch failing once while GitHub reports MERGEABLE is tried again, and the queue goes on" run 0 "$queue" "$tmp/queue"
+check "  update-branch ran twice" test "$(grep -c '^gh pr update-branch 251$' "$fix/calls")" -eq 2
+check "  after one 30 s wait and a read of the mergeable state" called "^gh pr view 251 --json mergeable,mergeStateStatus "
+check "  it says so" said "#251 update: gh pr update-branch failed, but GitHub reports it MERGEABLE \(BEHIND\); trying again \(retry 1 of 2\)"
+check "  the new head is merged" called "^merge-gate 251 $(s b) --merge$"
+check "  and the next item too" called "^merge-gate 252 $(s c) --merge$"
+
+reset
+updating_item 253
+printf 'fail\nfail\nok\n' > "$fix/pr/253/update-plan"; printf 'UNKNOWN\tUNKNOWN\nMERGEABLE\tBEHIND\n' > "$fix/pr/253/mergeable"
+q "253 $(s a)"
+check "update-branch failing twice while GitHub reports UNKNOWN, then MERGEABLE, goes on" run 0 "$queue" "$tmp/queue"
+check "  update-branch ran three times" test "$(grep -c '^gh pr update-branch 253$' "$fix/calls")" -eq 3
+check "  ..." called "^merge-gate 253 $(s b) --merge$"
+
+reset
+updating_item 254; pr 255 "$(s c)"
+echo fail > "$fix/pr/254/update-plan"; printf 'CONFLICTING\tDIRTY\n' > "$fix/pr/254/mergeable"
+q "254 $(s a)" "255 $(s c)"
+check "update-branch failing while GitHub reports CONFLICTING stops at once" run 1 "$queue" "$tmp/queue"
+check "  without trying update-branch again" test "$(grep -c '^gh pr update-branch 254$' "$fix/calls")" -eq 1
+check "  and says a conflict needs its author" said "^STOP    #254 update: gh pr update-branch failed and GitHub reports it CONFLICTING \(DIRTY\): a conflict needs its author"
+check "  nothing is merged, the later item untouched" never_called "^merge-gate| 255( |$)"
+check "  it says how to resume" said "resume with: scripts/merge-queue $tmp/queue --from 254"
+
+reset
+updating_item 256
+echo fail > "$fix/pr/256/update-plan"; printf 'MERGEABLE\tBEHIND\n' > "$fix/pr/256/mergeable"
+q "256 $(s a)"
+check "update-branch failing three times while GitHub reports MERGEABLE stops" run 1 "$queue" "$tmp/queue"
+check "  after three tries" test "$(grep -c '^gh pr update-branch 256$' "$fix/calls")" -eq 3
+check "  and says the retries ran out" said "^STOP    #256 update: gh pr update-branch failed three times while GitHub reported it MERGEABLE \(BEHIND\): the retries ran out, and no conflict was reported"
+check "  nothing is merged" never_called "^merge-gate"
+
+reset
+updating_item 257
+echo fail > "$fix/pr/257/update-plan"; echo fail > "$fix/pr/257/mergeable"
+q "257 $(s a)"
+check "update-branch failing when the mergeable state can't be read stops" run 1 "$queue" "$tmp/queue"
+check "  after one try" test "$(grep -c '^gh pr update-branch 257$' "$fix/calls")" -eq 1
+check "  and says so" said "^STOP    #257 update: gh pr update-branch failed, and its mergeable state could not be read again"
 
 # A network git call that hangs (an SSH connection left dead by a Mac's sleep) is ended at the deadline, tried once
 # more, and then stops the queue with a line naming the step. PODSTER_GIT_DEADLINE is 1 s here, so each case is quick.

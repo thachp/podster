@@ -1,45 +1,272 @@
-import { describe, expect, it } from "vitest";
-import { CAPABILITIES, capabilitiesFor, toApiCall } from "../src/capabilities";
-import { RUNNER_RULES_CAPABILITIES } from "../src/capabilities/runner-rules";
-import { RUNNER_CAPABILITIES } from "../src/pairing";
+// Runner rules (issue 1046, RUNNER-POLICY.md; ruling 89), the server slice: the two tools are listed and run only for a
+// Runner pairing that holds them, only while RUNNER_ROOM_RULES is exactly "true", which is unset everywhere; never to MCP,
+// A2A or any other Agent Auth client. A confirmation carries the pairing's plugin agent and capability to the API, which
+// takes it only through the agent's own activated pairing (gate (1)). Driven through the gateway's own handler against the
+// real API.
+import { generateKeypair, signAgentJWT, signHostJWT } from "@auth/agent";
+import { env } from "cloudflare:test";
+import { decodeJwt } from "jose";
+import { beforeAll, describe, expect, it } from "vitest";
+import { pair, type PairingDeps } from "../../runner/src/core/pairing";
+import { MemoryStateStore } from "../../runner/src/core/state";
+import { MemorySecretStore, RunnerStorage } from "../../runner/src/core/storage";
 import { A2A_CAPABILITIES } from "../src/a2a/lifecycle";
+import { mintAssertion } from "../src/assertion";
+import { CAPABILITIES, capabilitiesFor, toApiCall } from "../src/capabilities";
+import { RUNNER_RULES_CAPABILITIES, runnerRulesSwitchedOn } from "../src/capabilities/runner-rules";
+import worker, { type Env } from "../src/index";
+import { agentAuthCapabilities, executableFor, RUNNER_CAPABILITIES } from "../src/pairing";
 
-// Runner rules (issue 1046, RUNNER-POLICY.md; ruling 89), slice 1: the contract names the two tools, so CAPABILITIES carries
-// them, but the API's routes come with the server slice. Until then no agent is offered them by capabilitiesFor, which MCP,
-// Agent Auth and A2A read, and Runner's pairing list doesn't hold them.
-
-const NAMES = ["confirm_runner_rules", "get_runner_rules"];
+const BASE = "https://gateway.test";
+const NAMES = ["get_runner_rules", "confirm_runner_rules"];
 const tool = (name: string) => CAPABILITIES.find((c) => c.name === name)!;
+const e = env as unknown as Env & { API_DB: D1Database; TEST_DIRECTORY_SCHEMA: string; TEST_AUTH_SCHEMA: string; TEST_API_SCHEMA: string; TEST_WRANGLER: string };
+const statements = (sql: string) => sql.split(";").map((s) => s.trim()).filter(Boolean);
+const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
+let counter = 0;
+const unique = (prefix: string) => `${prefix}-${++counter}-${crypto.randomUUID().slice(0, 8)}`;
 
-describe("Runner rules tools before the server slice", () => {
-  it("are in CAPABILITIES, on the room's own routes", () => {
-    expect([...RUNNER_RULES_CAPABILITIES].sort()).toEqual(NAMES);
+/** Its own client address, so the pairings here count against their own redeem limit, not the rest of the suite's. */
+const fromOwnAddress = (request: Request) => {
+  const own = new Request(request);
+  own.headers.set("cf-connecting-ip", "203.0.113.146");
+  return own;
+};
+
+/** The gateway with RUNNER_ROOM_RULES on or off (unset). */
+const gateway = (on: boolean) => {
+  const environment = { ...e, RUNNER_ROOM_RULES: on ? "true" : undefined } as Env;
+  const fetch = ((input: RequestInfo | URL, init?: RequestInit) => worker.fetch(fromOwnAddress(new Request(input instanceof Request ? input : String(input), init)), environment as never, ctx)) as typeof globalThis.fetch;
+  const call = (path: string, init: RequestInit = {}) => fetch(BASE + path, { redirect: "manual", ...init });
+  return { environment, fetch, call };
+};
+
+type Person = { cookie: string; id: string; org: string };
+async function signUp(g: ReturnType<typeof gateway>): Promise<Person> {
+  const res = await g.call("/api/auth/sign-up/email", { method: "POST", headers: { "content-type": "application/json", origin: BASE }, body: JSON.stringify({ email: `${unique("rrl")}@example.test`, password: "local-test-password-123", name: "Runner owner" }) });
+  expect(res.status).toBe(200);
+  const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0];
+  const me = await dash(g, { cookie } as Person, "GET", "/v1/me");
+  return { cookie, id: me.body.id, org: me.body.org_id };
+}
+async function dash(g: ReturnType<typeof gateway>, who: Person, method: string, path: string, body?: unknown) {
+  const key: Record<string, string> = (method === "POST" || method === "PUT") && path.startsWith("/v1/") ? { "idempotency-key": crypto.randomUUID() } : {};
+  const res = await g.call(`/api${path}`, { method, headers: { cookie: who.cookie, origin: BASE, "content-type": "application/json", ...key }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null, text };
+}
+
+/** A Runner pairing made from the machine through `g`, confirmed by its person. */
+async function runnerPairing(g: ReturnType<typeof gateway>, person: Person) {
+  const started = await dash(g, person, "POST", "/pairing", { name: "Laptop runner" });
+  expect(started.status, started.text).toBe(200);
+  const agent = started.body.agent_id as string;
+  const state = new MemoryStateStore();
+  const secrets = new MemorySecretStore();
+  let confirmed = false;
+  const deps: PairingDeps = {
+    origin: BASE,
+    fetch: g.fetch,
+    secrets,
+    state,
+    clock: {
+      now: () => Date.now(),
+      idle: async () => {
+        if (confirmed) return;
+        const session = await dash(g, person, "GET", `/pairing/${agent}`);
+        if (!session.body.runner_ready) return;
+        expect((await dash(g, person, "POST", `/pairing/${agent}/activate`, { key_thumbprint: session.body.key_thumbprint })).status).toBe(200);
+        confirmed = true;
+      },
+    },
+    log: () => undefined,
+    consent: async () => true,
+    notify: () => undefined,
+  };
+  expect((await pair(deps, { agentId: agent, code: started.body.code })).outcome).toBe("connected");
+  const record = await state.load();
+  const stored = (await new RunnerStorage(secrets).getAgentConnection(record.plugin_agent_id as string))!;
+  return { agent, plugin: record.plugin_agent_id as string, host: record.plugin_host_id as string, stored };
+}
+
+const grants = async (plugin: string) =>
+  (await e.DB.prepare(`SELECT capability FROM agentCapabilityGrant WHERE agentId = ? AND status = 'active'`).bind(plugin).all<{ capability: string }>()).results.map((r) => r.capability);
+/** Grants written here, active, as a Runner that asks for the tools will hold them; Runner's own slice asks for them. */
+async function grant(plugin: string, names: string[]) {
+  const now = new Date().toISOString();
+  for (const name of names) await e.DB.prepare(`INSERT INTO agentCapabilityGrant (id, agentId, capability, createdAt, updatedAt, status) VALUES (?, ?, ?, ?, ?, 'active')`).bind(crypto.randomUUID(), plugin, name, now, now).run();
+}
+
+/** An Agent Auth client of its own, not a Runner pairing: a dynamic host, claimed by its person. */
+async function otherClient(g: ReturnType<typeof gateway>, person: Person, capabilities: string[]) {
+  const host = await generateKeypair();
+  const keypair = await generateKeypair();
+  const jwt = await signHostJWT({ hostKeypair: host, audience: BASE, agentPublicKey: keypair.publicKey, hostName: unique("other") } as never);
+  const res = await g.call("/api/auth/agent/register", { method: "POST", headers: { "content-type": "application/json", origin: BASE, authorization: `Bearer ${jwt}` }, body: JSON.stringify({ name: "agent", mode: "delegated", capabilities, preferred_method: "device_authorization" }) });
+  const registered = await res.json<any>();
+  return { res, registered, keypair, plugin: registered.agent_id as string };
+}
+
+/** What `/capability/list` and `/capability/describe` show this plugin agent, and what `execute` answers it. */
+async function asAgent(g: ReturnType<typeof gateway>, keypair: any, plugin: string) {
+  const token = async (capabilities: string[] = ["get_identity"]) => signAgentJWT({ agentKeypair: keypair, agentId: plugin, audience: BASE, capabilities });
+  const listed = async () => {
+    const res = await g.call(`/api/auth/capability/list?limit=500`, { headers: { authorization: `Bearer ${await token()}` } });
+    expect(res.status).toBe(200);
+    return ((await res.json<any>()).capabilities as { name: string }[]).map((c) => c.name);
+  };
+  const described = async (name: string) => (await g.call(`/api/auth/capability/describe?name=${name}`, { headers: { authorization: `Bearer ${await token()}` } })).status;
+  const execute = async (capability: string, args: unknown) => {
+    const res = await g.call("/api/auth/capability/execute", { method: "POST", headers: { "content-type": "application/json", origin: BASE, authorization: `Bearer ${await token([capability])}` }, body: JSON.stringify({ capability, arguments: args }) });
+    const parsed = await res.json<any>().catch(() => null);
+    return { status: res.status, code: parsed?.code ?? parsed?.message, data: parsed?.data };
+  };
+  return { listed, described, execute };
+}
+
+/** A room with the agent taking part, and rules at revision 1. */
+async function roomWithRules(g: ReturnType<typeof gateway>, person: Person, agent: string) {
+  const room = (await dash(g, person, "POST", "/v1/workspaces", { name: "Rules room" })).body.id as string;
+  const version = (await dash(g, person, "GET", `/v1/workspaces/${room}`)).body.policy_version;
+  expect((await dash(g, person, "POST", `/v1/workspaces/${room}/members`, { principal_id: agent, kind: "agent", org_id: person.org, role: "member", policy_version: version })).status).toBe(200);
+  const now = (await dash(g, person, "GET", `/v1/workspaces/${room}`)).body.policy_version;
+  const set = await dash(g, person, "PUT", `/v1/workspaces/${room}/runner-rules`, { policy_version: now, require_attended: true });
+  expect([set.status, set.body?.revision], set.text).toEqual([200, 1]);
+  return room;
+}
+
+beforeAll(async () => {
+  for (const sql of statements(e.TEST_AUTH_SCHEMA)) await e.DB.prepare(sql).run();
+  for (const sql of statements(e.TEST_DIRECTORY_SCHEMA)) await e.DB.prepare(sql).run();
+  for (const sql of statements(e.TEST_API_SCHEMA)) await e.API_DB.prepare(sql).run();
+});
+
+describe("the Runner rules tools' listing", () => {
+  it("are in CAPABILITIES on the room's own routes, and never in capabilitiesFor, which MCP and A2A read", () => {
+    expect([...RUNNER_RULES_CAPABILITIES].sort()).toEqual([...NAMES].sort());
     expect(tool("get_runner_rules")).toMatchObject({ kind: "query", method: "GET", path: "/v1/workspaces/{workspace_id}/runner-rules" });
     expect(tool("confirm_runner_rules")).toMatchObject({ kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/runner-rules/confirmations" });
     for (const name of NAMES) expect(tool(name).description, name).toMatch(/only ever narrow/);
-  });
-
-  it("are listed to no agent, whatever the switches", () => {
-    for (const env of [{}, { MANAGED_REPOSITORIES: "true" }]) {
+    for (const environment of [{}, { MANAGED_REPOSITORIES: "true" }, { RUNNER_ROOM_RULES: "true" }, { RUNNER_REFERENCES: "true", RUNNER_ROOM_RULES: "true" }]) {
       for (const options of [{}, { releases: true, appEnv: true, appServices: true, design: true }]) {
-        const listed = capabilitiesFor(env, options).map((c) => c.name);
-        for (const name of NAMES) expect(listed, `${name} ${JSON.stringify([env, options])}`).not.toContain(name);
+        for (const name of NAMES) expect(capabilitiesFor(environment, options).map((c) => c.name)).not.toContain(name);
       }
     }
+    for (const name of NAMES) expect(A2A_CAPABILITIES as readonly string[], name).not.toContain(name);
   });
 
-  it("aren't in Runner's pairing list yet, nor reachable over A2A", () => {
-    for (const name of NAMES) {
-      expect(RUNNER_CAPABILITIES as readonly string[], name).not.toContain(name);
-      expect(A2A_CAPABILITIES as readonly string[], name).not.toContain(name);
+  it("are appended to Runner's pairing list, and the plugin's list names them only while the switch is exactly \"true\"", () => {
+    expect(RUNNER_CAPABILITIES.slice(-2)).toEqual(NAMES);
+    expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, NAMES).map((c) => c.name).slice(-2).sort()).toEqual([...NAMES].sort());
+    expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, ["get_runner_rules"]).map((c) => c.name).slice(-1)).toEqual(["get_runner_rules"]);
+    expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }).map((c) => c.name)).toEqual(capabilitiesFor({}).map((c) => c.name));
+    // RUNNER_REFERENCES doesn't switch these on, nor this switch the reference reads.
+    for (const name of NAMES) expect(agentAuthCapabilities({ RUNNER_REFERENCES: "true" }, {}, NAMES).map((c) => c.name)).not.toContain(name);
+    expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, ["read_task_reference"]).map((c) => c.name)).not.toContain("read_task_reference");
+    for (const value of [undefined, "", "1", "TRUE", "yes", " true"]) {
+      expect(runnerRulesSwitchedOn({ RUNNER_ROOM_RULES: value })).toBe(false);
+      for (const name of NAMES) expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: value }, {}, NAMES).map((c) => c.name)).not.toContain(name);
     }
+  });
+
+  it("is unset at the top level and in every environment, staging included", () => {
+    const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.vars?.RUNNER_ROOM_RULES).toBeUndefined();
+    expect(Object.keys(config.env ?? {})).toContain("staging");
+    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.RUNNER_ROOM_RULES, name).toBeUndefined();
+    expect(e.TEST_WRANGLER).not.toMatch(/"RUNNER_ROOM_RULES"\s*:/);
+    expect(e.RUNNER_ROOM_RULES).toBeUndefined();
   });
 
   it("send a confirmation's summary flat in the body, never a site's name", () => {
     const call = toApiCall(tool("confirm_runner_rules"), { workspace_id: "ws_1", idempotency_key: "k1", revision: 3, outcome: "applied", attended: true, shell: false, outputs_held: true, run_limit_minutes: 15, allowed_sites: 2, sites: ["github.com"] });
     expect(call).toMatchObject({ method: "POST", path: "/v1/workspaces/ws_1/runner-rules/confirmations", idempotencyKey: "k1" });
-    // Only the tool's own fields reach the body: an extra argument naming sites is dropped.
     expect(JSON.parse(call.body ?? "{}")).toEqual({ revision: 3, outcome: "applied", attended: true, shell: false, outputs_held: true, run_limit_minutes: 15, allowed_sites: 2 });
-    expect(Object.keys(tool("confirm_runner_rules").fields ?? {}).sort()).toEqual(["allowed_sites", "attended", "code", "outcome", "outputs_held", "revision", "run_limit_minutes", "shell", "workspace_id"]);
+  });
+
+  it("carry the pairing's plugin agent and capability in the API's assertion only when set, for an agent", async () => {
+    const jwk = e.ASSERTION_SIGNING_JWK;
+    const plain = decodeJwt(await mintAssertion({ kind: "agent", id: "agt_1", org: "org_1", generation: 1 }, jwk));
+    expect(plain).not.toHaveProperty("runner_pairing");
+    const paired = decodeJwt(await mintAssertion({ kind: "agent", id: "agt_1", org: "org_1", generation: 1, runnerPairing: { plugin_agent: "pa_1", capability: "confirm_runner_rules" } }, jwk));
+    expect(paired.runner_pairing).toEqual({ plugin_agent: "pa_1", capability: "confirm_runner_rules" });
+  });
+});
+
+describe("with RUNNER_ROOM_RULES off", () => {
+  it("nothing lists or runs them, a Runner pairing holding them included", async () => {
+    const off = gateway(false);
+    const person = await signUp(off);
+    const runner = await runnerPairing(off, person);
+    const host = await e.DB.prepare(`SELECT defaultCapabilities FROM agentHost WHERE id = ?`).bind(runner.host).first<{ defaultCapabilities: string }>();
+    for (const name of NAMES) expect(JSON.parse(host!.defaultCapabilities)).not.toContain(name);
+    await grant(runner.plugin, NAMES);
+    const as = await asAgent(off, runner.stored.agentKeypair, runner.plugin);
+    const listed = await as.listed();
+    expect(listed).toContain("get_task");
+    for (const name of NAMES) {
+      expect(listed).not.toContain(name);
+      expect(await as.described(name)).toBe(404);
+    }
+    const room = await roomWithRules(off, person, runner.agent);
+    for (const name of NAMES) {
+      const r = await as.execute(name, { workspace_id: room, revision: 1, outcome: "applied", idempotency_key: crypto.randomUUID() });
+      expect([name, r.status, r.data]).toEqual([name, 404, undefined]);
+    }
+    expect(await executableFor(off.environment, runner.plugin, "confirm_runner_rules", {}, NAMES)).toBeUndefined();
+  });
+});
+
+describe("with RUNNER_ROOM_RULES on", () => {
+  it("a Runner pairing that holds them reads the rules and confirms a revision for itself", async () => {
+    const on = gateway(true);
+    const person = await signUp(on);
+    const runner = await runnerPairing(on, person);
+    // The pairing's host has them as defaults while the switch is on.
+    const host = await e.DB.prepare(`SELECT defaultCapabilities FROM agentHost WHERE id = ?`).bind(runner.host).first<{ defaultCapabilities: string }>();
+    for (const name of NAMES) expect(JSON.parse(host!.defaultCapabilities)).toContain(name);
+    await grant(runner.plugin, NAMES);
+    for (const name of NAMES) expect(await grants(runner.plugin)).toContain(name);
+    const as = await asAgent(on, runner.stored.agentKeypair, runner.plugin);
+    const listed = await as.listed();
+    for (const name of NAMES) {
+      expect(listed).toContain(name);
+      expect(await as.described(name)).toBe(200);
+    }
+    const room = await roomWithRules(on, person, runner.agent);
+    const read = await as.execute("get_runner_rules", { workspace_id: room });
+    expect([read.status, read.data?.revision, read.data?.rules?.require_attended]).toEqual([200, 1, true]);
+    const confirmed = await as.execute("confirm_runner_rules", { workspace_id: room, revision: 1, outcome: "applied", idempotency_key: crypto.randomUUID() });
+    expect([confirmed.status, confirmed.data?.status, confirmed.data?.confirmed_revision]).toEqual([200, "applied", 1]);
+    const status = await dash(on, person, "GET", `/v1/workspaces/${room}/runner-rules/status`);
+    expect(status.body.agents).toEqual([expect.objectContaining({ agent_id: runner.agent, status: "applied" })]);
+  });
+
+  it("another Agent Auth client can't register the names, never sees them, and can't run them even holding a grant", async () => {
+    const on = gateway(true);
+    const person = await signUp(on);
+    const refused = await otherClient(on, person, ["get_identity", ...NAMES]);
+    expect(refused.res.status).toBe(400);
+    const other = await otherClient(on, person, ["get_identity", "get_task"]);
+    expect(other.res.status).toBe(200);
+    const claimed = await on.call("/claim", { method: "POST", headers: { "content-type": "application/json", origin: BASE, cookie: person.cookie }, body: JSON.stringify({ agent_id: other.plugin, user_code: other.registered.approval?.user_code, org_id: person.org }) });
+    const claimedText = await claimed.text();
+    expect(claimed.status, claimedText).toBe(200);
+    const agent = JSON.parse(claimedText).agent_id as string;
+    await grant(other.plugin, NAMES);
+    const as = await asAgent(on, other.keypair, other.plugin);
+    const listed = await as.listed();
+    expect(listed).toContain("get_task");
+    for (const name of NAMES) {
+      expect(listed).not.toContain(name);
+      expect(await as.described(name)).toBe(404);
+    }
+    const room = await roomWithRules(on, person, agent);
+    for (const name of NAMES) {
+      const r = await as.execute(name, { workspace_id: room, revision: 1, outcome: "applied", idempotency_key: crypto.randomUUID() });
+      expect([name, r.status, r.data]).toEqual([name, 404, undefined]);
+    }
+    // Were the list ever to name them for it, running one still needs a Runner pairing's host.
+    expect(await executableFor(on.environment, other.plugin, "confirm_runner_rules", {}, NAMES)).toBeUndefined();
   });
 });

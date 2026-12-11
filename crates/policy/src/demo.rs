@@ -7,6 +7,8 @@
 //! | Publish a draft from a task's commit ([`authorize_publish`]) | The owner or a human admin (people); a Demo grant holder, person or agent, only for a task they're the accepted assignee of; the task's reviewer, as a person, for the submission they review |
 //! | Publish from the default branch | The owner or a human admin, people only |
 //! | Make current, retire, give or take a grant ([`authorize_manage`]) | The owner or a human admin, people only |
+//! | List who holds a Demo grant ([`may_list_grants`]) | The room's own people, as the Revisions are shown: the owner, human admins and members, not through a public claim; never a guest or an agent |
+//! | Read the default branch's head, to publish from it ([`authorize_main_head`]) | Who may publish from the default branch: the owner or a human admin, people only |
 //! | Set access ([`authorize_access`]) | Back to Room only: the owner or a human admin. Public: in a public room the owner or a human admin, in a private room the owner alone; people only (Q3) |
 //! | Read, ask for, check or remove the custom Demo hostname ([`authorize_hostname`]) | The owner alone, as a person whose place holds (section 5's table; G6 decision 1) |
 //! | View a gated Demo ([`may_view`]) | The preview rule: a person with a role of their own, not through a public claim, whose place holds |
@@ -107,6 +109,33 @@ pub fn authorize_manage(caller: &Caller, authority_holds: bool) -> Result<(), De
     } else {
         Err(DemoDenial::NotAllowed)
     }
+}
+
+/// **Whether `caller` may list who holds a Demo grant** (owed by the review of PR 1090; the demo's "Demo grants" list): the
+/// room's own people, as the Revisions and the publishing counts are shown, so the owner, human admins and members, as
+/// people whose own role is in the room and not through a public claim. Guests and public-claim participants see no
+/// revisions and so no grants, and an agent reads `get_demo`, never this: whether it holds a grant is its owner's to see.
+/// The list names principals and who gave each grant, IDs only; it grants nothing.
+pub fn may_list_grants(caller: &Caller, standing: ViewStanding) -> Result<(), DemoDenial> {
+    if caller.role == Role::None {
+        return Err(DemoDenial::NotParticipant);
+    }
+    let insider = caller.kind == PrincipalKind::Person
+        && matches!(caller.role, Role::Owner | Role::Admin | Role::Member)
+        && !standing.through_public_claim;
+    if insider {
+        Ok(())
+    } else {
+        Err(DemoDenial::NotAllowed)
+    }
+}
+
+/// **Whether `caller` may read the default branch's head** for "Publish from main" (owed by the review of PR 1090): exactly
+/// who may publish from the default branch ([`authorize_publish`] with [`PublishOf::DefaultBranch`]), the owner or a human
+/// admin as people. The read spends the release App's shared GitHub budget, so nobody who couldn't use the answer is
+/// read for.
+pub fn authorize_main_head(caller: &Caller, authority_holds: bool) -> Result<(), DemoDenial> {
+    authorize_publish(caller, PublishOf::DefaultBranch, authority_holds)
 }
 
 /// Whether `caller` may set the Demo's access to `public` (Anyone with the link) or back to Room only, in a room that is

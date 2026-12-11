@@ -1,15 +1,17 @@
 // Runner rules (issue 1046, docs/spec/RUNNER-POLICY.md decisions 3, 6, 7 and 10; the architect's ruling 89): the contract
 // since slice 1 of this feature's build, with core and policy.
 //
-// - Five operations at their paths: two reads and a write of the rules, a confirmation and two status reads. Until the
-//   server slice builds them, each says it answers `not_found`.
+// - Five operations at their paths: two reads and a write of the rules, a confirmation and two status reads, each built
+//   by the server slice and saying so.
 // - The rules are read by anyone taking part, an agent through `get_runner_rules`; an agent confirms through
-//   `confirm_runner_rules`. Setting them and both status reads are person_only, and no capability reaches them.
+//   `confirm_runner_rules`, only through its own Runner pairing. Both tools are listed only to a Runner pairing that holds
+//   them, while the gateway's RUNNER_ROOM_RULES is on. Setting them and both status reads are person_only, and no capability reaches them.
 // - The rules' fields are exactly `crates/core`'s `FIELDS`, the tools exactly its `Tool`, and the confirmation codes
 //   exactly its `FailCode`, read from its source. No field names an acknowledgment, a trust record or a repository, and
 //   every rules schema is closed, so Podster can't widen a machine.
 // - The room's status rows never carry `effective` (ruling 89 (1)); only the one-agent read may, for its controller.
-// - `getTask` carries `runner_rules_revision`, an integer, and `acceptTask` can answer `runner_rules_pending`.
+// - `getTask` carries `runner_rules_revision`, an integer or null for unknown (ruling 98), never only an integer that would
+//   make an unreadable record read as a revision, and `acceptTask` can answer `runner_rules_pending`.
 // runner-rules.test.mjs shows each rule finds what it must.
 import { readFileSync } from "node:fs";
 import { enumNames } from "./core-sets.mjs";
@@ -44,7 +46,8 @@ export function runnerRulesProblems(api, classes) {
     if (!found) { problems.push(`${id}: the Runner rules operation is missing`); continue; }
     if (found.method !== method || found.path !== path) problems.push(`${id}: must be ${method.toUpperCase()} ${path}`);
     const summary = found.op.summary ?? "";
-    if (!summary.includes("**Not built (runner rules, slice 5).**") || !summary.includes("`not_found` (404), as a route that doesn't exist")) problems.push(`${id}: its summary must say slice 5 builds it, and that it answers \`not_found\` until then`);
+    if (!summary.includes("**Built (runner rules, slice 5).**") || summary.includes("Not built")) problems.push(`${id}: its summary must say slice 5 built it`);
+    if (capability && !summary.includes("listed only to a Runner pairing that holds it, while the gateway's `RUNNER_ROOM_RULES` is on")) problems.push(`${id}: its summary must say its capability is listed only to a Runner pairing that holds it, while RUNNER_ROOM_RULES is on`);
     const hasKey = (found.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"));
     if ((method !== "get") !== hasKey) problems.push(`${id}: ${hasKey ? "a query takes" : "a command lacks"} an idempotency key`);
     if (!(found.op.tags ?? []).includes(method === "get" ? "queries" : "commands")) problems.push(`${id}: must be a ${method === "get" ? "query" : "command"}`);
@@ -72,12 +75,12 @@ export function runnerRulesProblems(api, classes) {
   if (effective !== "allowed_sites,attended,outputs_held,run_limit_minutes,shell") problems.push("RunnerRulesEffective: holds exactly attended, shell, outputs_held, run_limit_minutes and allowed_sites (ruling 89 (1))");
   const sent = Object.keys(schemas.ConfirmRunnerRules?.properties ?? {}).sort().join();
   if (sent !== "allowed_sites,attended,code,outcome,outputs_held,revision,run_limit_minutes,shell") problems.push("ConfirmRunnerRules: takes exactly revision, outcome, code and the effective summary's five fields (ruling 89 (1))");
-  if (schemas.Task?.properties?.runner_rules_revision?.type !== "integer") problems.push("Task.runner_rules_revision: must be an integer");
+  if (!sameList(schemas.Task?.properties?.runner_rules_revision?.type, ["integer", "null"])) problems.push("Task.runner_rules_revision: must be an integer or null (unknown, ruling 98)");
   if (!(schemas.Error?.properties?.error?.properties?.code?.enum ?? []).includes("runner_rules_pending")) problems.push("Error.code: must list runner_rules_pending");
   const set = operations.get("setRunnerRules")?.op ?? {};
-  for (const words of ["`runner_rules.changed` `{ revision }`, IDs only", "`ManageRoom`", "`workspace_archived`", "`version_conflict`"]) if (!(set.summary ?? "").includes(words)) problems.push(`setRunnerRules: its summary must say ${words}`);
+  for (const words of ["`runner_rules.changed`, IDs only", "`ManageRoom`", "`workspace_archived`", "`version_conflict`"]) if (!(set.summary ?? "").includes(words)) problems.push(`setRunnerRules: its summary must say ${words}`);
   const confirm = operations.get("confirmRunnerRules")?.op ?? {};
-  for (const words of ["`runner_rules_pending`", "never their names", "not proof", "`rate_limited`"]) if (!(confirm.summary ?? "").includes(words)) problems.push(`confirmRunnerRules: its summary must say ${words}`);
+  for (const words of ["`runner_rules_pending`", "never their names", "not proof", "`rate_limited`", "through its own Runner pairing", "any other credential", "memory only"]) if (!(confirm.summary ?? "").includes(words)) problems.push(`confirmRunnerRules: its summary must say ${words}`);
   return problems;
 }
 

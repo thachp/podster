@@ -110,6 +110,11 @@ pub struct Caller {
     /// gateway just read with the person's token. It grants nothing; the room compares it with the link's body.
     #[serde(default)]
     pub upstream_link: Option<podster_assertion::UpstreamLink>,
+    /// For an agent only, and only on the gateway's run of a Runner rules tool by a Runner pairing (issue 1046): the plugin
+    /// agent the call came from and the capability the plugin found it holds. It grants nothing; the room asks the agent's
+    /// own Principal whether its pairing links that plugin agent now, and decides (`podster_policy::runner_rules`).
+    #[serde(default)]
+    pub runner_pairing: Option<podster_assertion::RunnerPairing>,
     #[serde(default)]
     pub workspace_id: String,
 }
@@ -526,6 +531,8 @@ async fn route(
         agent_link: identity.agent_link.filter(|_| !is_agent),
         // Only a person links a repository.
         upstream_link: identity.upstream_link.filter(|_| !is_agent),
+        // Only an agent's Runner pairing calls a Runner rules tool.
+        runner_pairing: identity.runner_pairing.filter(|_| is_agent),
         workspace_id: String::new(),
     };
 
@@ -705,6 +712,10 @@ async fn route(
         ["v1", "moderation", "organizations", org, "restore"] if method == Method::Post => {
             let key = req.headers().get("idempotency-key")?;
             return org_delete::restore(&env, &caller, org, key).await;
+        }
+        // The deleted rooms an operator may still restore (issue 892, ruling 93): operators only.
+        ["v1", "moderation", "deleted-workspaces"] if method == Method::Get => {
+            return moderation::list_deleted_rooms(&env, &caller).await;
         }
         // Restoring a deleted room within its 7 days (decision 276): operators only.
         ["v1", "moderation", "workspaces", workspace, "restore"] if method == Method::Post => {

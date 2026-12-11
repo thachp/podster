@@ -36,7 +36,9 @@ check(finds("setRunnerRules: the Runner rules operation is missing", ({ api }) =
 check(finds("getRunnerRules: must be GET", ({ api }) => { api.paths["/v1/workspaces/{ws}/rules"] = api.paths[RULES]; delete api.paths[RULES]; }), "a moved operation is found");
 check(finds("listRunnerRulesStatus: must be a query", ({ api }) => { op(api, "listRunnerRulesStatus").tags = ["commands"]; }), "a query tagged as a command is found");
 check(finds("confirmRunnerRules: a command lacks an idempotency key", ({ api }) => { op(api, "confirmRunnerRules").parameters = []; }), "a command without a key is found");
-check(finds("getRunnerRules: its summary must say slice 5", ({ api }) => { op(api, "getRunnerRules").summary = "The rules."; }), "a summary that hides it isn't built is found");
+check(finds("getRunnerRules: its summary must say slice 5 built it", ({ api }) => { op(api, "getRunnerRules").summary = "The rules."; }), "a summary that hides it's built is found");
+check(finds("confirmRunnerRules: its summary must say its capability is listed only to a Runner pairing", ({ api }) => { op(api, "confirmRunnerRules").summary = op(api, "confirmRunnerRules").summary.replaceAll("RUNNER_ROOM_RULES", "a switch"); }), "a tool listed beyond Runner pairings is found");
+check(finds("confirmRunnerRules: its summary must say through its own Runner pairing", ({ api }) => { op(api, "confirmRunnerRules").summary = op(api, "confirmRunnerRules").summary.replace("through its own Runner pairing", "with"); }), "a confirmation open to any credential is found");
 
 // Who reaches them.
 check(finds("setRunnerRules: can't be a capability", ({ classes }) => { classes.capabilities.set_runner_rules = { kind: "command", operation: "setRunnerRules" }; }), "an agent tool that sets rules is found");
@@ -64,8 +66,9 @@ check(finds("ConfirmRunnerRules: takes exactly", ({ api }) => { schema(api, "Con
 
 // The rest of the surface.
 check(finds("Task.runner_rules_revision: must be an integer", ({ api }) => { delete schema(api, "Task").properties.runner_rules_revision; }), "a task read without the revision is found");
+check(finds("Task.runner_rules_revision: must be an integer or null", ({ api }) => { schema(api, "Task").properties.runner_rules_revision.type = "integer"; }), "a revision that can't say unknown is found");
 check(finds("Error.code: must list runner_rules_pending", ({ api }) => { const e = schema(api, "Error").properties.error.properties.code; e.enum = e.enum.filter((c) => c !== "runner_rules_pending"); }), "a missing accept-gate code is found");
-check(finds("setRunnerRules: its summary must say `runner_rules.changed`", ({ api }) => { op(api, "setRunnerRules").summary = op(api, "setRunnerRules").summary.replace("`runner_rules.changed` `{ revision }`, IDs only", "an event"); }), "a write that doesn't name its ID-only event is found");
+check(finds("setRunnerRules: its summary must say `runner_rules.changed`", ({ api }) => { op(api, "setRunnerRules").summary = op(api, "setRunnerRules").summary.replace("`runner_rules.changed`, IDs only", "an event"); }), "a write that doesn't name its ID-only event is found");
 check(finds("confirmRunnerRules: its summary must say never their names", ({ api }) => { op(api, "confirmRunnerRules").summary = op(api, "confirmRunnerRules").summary.replace("never their names", ""); }), "a confirmation that may name sites is found");
 
 if (failed) { console.error(`${failed} runner rules check(s) failed`); process.exit(1); }

@@ -105,6 +105,11 @@ export type RunnerState = {
   role_checks?: Record<string, RoleCheck>;
   /** Answers to role invites, keyed `workspace/role`. Missing in a record from before issue 522. */
   role_answers?: Record<string, RoleAnswer>;
+  /**
+   * Rooms whose Runner rules changed (`runner_rules.changed`, issue 1046), to be read with `get_runner_rules`: the inbox
+   * sequence each was noticed at, by room. The event names only the room. Missing in a record from before.
+   */
+  rules_due?: Record<string, number>;
   /** The last time a call to the gateway was answered, in milliseconds. */
   last_contact_at: number | null;
   reconciled_at: number | null;

@@ -16,6 +16,7 @@ type R<T> = std::result::Result<T, ApiError>;
 
 mod a2a_endpoint;
 mod archive;
+pub(crate) mod deleted_rooms;
 pub mod host_tokens;
 pub(crate) mod idea_ledger;
 mod notices;
@@ -2228,6 +2229,17 @@ impl Principal {
                 idea_ledger::RESERVE => idea_ledger::reserve(&store, &body, switches, now),
                 idea_ledger::SETTLE => idea_ledger::settle(&store, &body, switches, now),
                 _ => idea_ledger::rooms(&store, now),
+            });
+        }
+        // The operators' list of deleted rooms awaiting restore (issue 892, ruling 93), in the one object named for it.
+        if deleted_rooms::handles(&path) {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            let (store, now) = (sql.clone(), now_ms());
+            return self.in_transaction(move || match path.as_str() {
+                deleted_rooms::NOTE => deleted_rooms::note(&store, &body, now),
+                deleted_rooms::FORGET => deleted_rooms::forget(&store, &body, now),
+                _ => deleted_rooms::list(&store, now),
             });
         }
         // The deployment's managed service databases (issue 892, decision 279), in the one object named for them.

@@ -1497,8 +1497,38 @@ pub async fn restore_room(
         Err(_) => "unknown".to_string(),
     };
     finish(env, seq, &outcome).await;
+    if outcome == "done" {
+        // Off the operators' list of deleted rooms (issue 892, ruling 93), with a tombstone so the room's alarm can't list it
+        // again from a note sent before this restore. A read model: a removal that is lost leaves the room listed until its
+        // 7 days end or its erasure, and a restore asked from it then answers `invalid_transition`.
+        if let Err(error) = principal::deleted_rooms::call(
+            env,
+            principal::deleted_rooms::FORGET,
+            &json!({ "workspace_id": workspace, "restored": true }),
+        )
+        .await
+        {
+            console_error!(
+                "{}",
+                json!({ "at": "deleted_rooms.forget_failed", "ws": workspace, "code": error.code() })
+            );
+        }
+    }
     let (status, answer) = restored?;
     Ok(Response::from_json(&answer)?.with_status(status))
+}
+
+/// `GET /v1/moderation/deleted-workspaces` (`listDeletedWorkspaces`; issue 892, the architect's ruling 93): the rooms their
+/// owners deleted that are still inside their 7 days, the most recently deleted first, at most 200, each by its ID, when
+/// it was deleted and until when it may be restored. Operators only, everyone else `not_allowed`. A read model that
+/// authorizes nothing: a restore asks the room itself. Never a name, an owner, an organization or anything the room held.
+pub async fn list_deleted_rooms(env: &Env, caller: &Caller) -> R<Response> {
+    require_operator(env, caller)?;
+    let listed =
+        principal::deleted_rooms::call(env, principal::deleted_rooms::LIST, &json!({})).await?;
+    Ok(Response::from_json(
+        &json!({ "workspaces": listed["workspaces"] }),
+    )?)
 }
 
 /// Test builds only: each call of a reconcile pass counted in `test_reconcile_calls`, if a test made it, so a test can

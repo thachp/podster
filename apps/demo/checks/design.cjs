@@ -110,7 +110,19 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // Custom hostname: one name, a TXT challenge, then active; it can't be the preview's name; removing works.
   input('demo-host', 'preview.bakeryonelm.example'); submit('demo-host'); if (S.design.host) fail('took the preview\'s name');
   input('demo-host', 'demo.bakeryonelm.example'); submit('demo-host'); c = content(); want('host waiting', c, 'demo.bakeryonelm.example', 'TXT', '_podster-challenge.demo.bakeryonelm.example', 'DNS waiting', 'data-act="demo-host-check"');
-  click({ act: 'demo-host-dns' }); want('host ok', content(), 'DNS proved', 'TLS active'); none('one per room', content(), 'data-form="demo-host"');
+  const NAME = '<span class="mono">demo.bakeryonelm.example</span>', CHIPS = 'role="group" aria-label="DNS and TLS"', RECS = ['_podster-challenge.', 'podster-verify=', 'data-act="demo-host-check"', 'data-act="demo-host-dns"', 'data-act="demo-host-tls"', 'data-act="demo-host-rm"'];
+  want('host chips group', c, CHIPS);
+  // G6 decisions 1 and 7: a pending request is the owner's alone; nobody else sees the name, its records or Check now.
+  for (const as of ['dana', 'marco', 'rosa']) { c = page(as); none('pending host as ' + as, c, NAME, 'DNS waiting', ...RECS); }
+  c = page('elena');
+  // Claimed, TLS pending: DNS proved, TLS waiting; it doesn't serve yet. Others see the name and chips only.
+  click({ act: 'demo-host-dns' }); c = content(); want('host tls', c, CHIPS, 'DNS proved', 'TLS waiting', 'data-act="demo-host-check"', 'data-act="demo-host-tls"', 'data-act="demo-host-rm"'); none('host tls', c, 'TLS active', '_podster-challenge.', '<br>demo.bakeryonelm.example');
+  for (const as of ['dana', 'marco']) { c = page(as); want('tls host as ' + as, c, NAME, CHIPS, 'DNS proved', 'TLS waiting'); none('tls host as ' + as, c, ...RECS); }
+  c = page('rosa'); none('tls host as a guest', c, ...RECS); // A guest's Design page has no hostname card; the Address shows the name once it serves.
+  c = page('elena');
+  click({ act: 'demo-host-tls' }); c = content(); want('host ok', c, CHIPS, 'DNS proved', 'TLS active'); none('one per room', c, 'data-form="demo-host"', 'TLS waiting');
+  for (const as of ['dana', 'marco']) { c = page(as); want('ok host as ' + as, c, NAME, 'DNS proved', 'TLS active'); none('ok host as ' + as, c, ...RECS); }
+  c = page('elena');
   // Grants: take back and give.
   click({ act: 'demo-grant-rm', p: 'Design Agent' }); if (S.design.grants.length) fail('take back');
   change('demo-grant-pick', 'Coding Agent'); click({ act: 'demo-grant-add' }); if (!S.design.grants.some((g) => g[0] === 'Coding Agent')) fail('give');

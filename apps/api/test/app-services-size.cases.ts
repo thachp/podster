@@ -383,6 +383,38 @@ export function appServicesSizeCases() {
       expect(off.status).toBe(404);
     });
 
+    it("counts the owner's day by environment, so a new preview slot's label doesn't reset it (amendment to ruling 99)", async () => {
+      const r = await room();
+      await make(r, "preview");
+      await size(await dbOf(r, "preview"), CAP);
+      await pass(r, T);
+      expect(await keysOf(r.preview)).toEqual({ [r.preview]: "full" });
+      const cleanup = () => switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-storage/preview/cleanup`, {}));
+      const opened = await cleanup();
+      expect(opened.status, opened.text).toBe(200);
+      await pass(r, T + 30 * 60_000);
+      expect(await keysOf(r.preview)).toEqual({ [r.preview]: "full" });
+      // The preview deleted and a new one asked for: a fresh label, its environment still full.
+      const fresh = freshLabel("zv");
+      await inRoom(r.id, (sql) => {
+        sql.exec("UPDATE preview_slot SET current = NULL, deleted_at = 2");
+        sql.exec("INSERT INTO preview_slot (id, label, current, created_at, updated_at) VALUES (?, ?, 1, 3, 3)", `pvw_${crypto.randomUUID().replace(/-/g, "")}`, fresh);
+      });
+      await pass(r, T + 30 * 60_000 + 1);
+      expect(await keysOf(fresh)).toEqual({ [fresh]: "full" });
+      // Refused as too soon: the day counts from the start on the earlier label.
+      const soon = await cleanup();
+      expect([soon.status, soon.code, soon.body.error.details]).toEqual([409, "storage_cleanup_too_soon", { retry_after: T + 24 * HOUR }]);
+      expect(await keysOf(fresh)).toEqual({ [fresh]: "full" });
+      // Production is its own environment, with its own day: not full here, so refused for that reason only.
+      expect((await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-storage/production/cleanup`, {}))).code).toBe("storage_not_full");
+      // A day after the first start, the new label may open one.
+      await inRoom(r.id, (sql) => void sql.exec("UPDATE test_release_clock SET now = ?", T + 24 * HOUR));
+      const next = await cleanup();
+      expect(next.status, next.text).toBe(200);
+      expect(next.body.cleanup.preview).toMatchObject({ started_at: T + 24 * HOUR, open: true });
+    });
+
     it("lets an operator open the same window as Podster, not counted against the owner's day (ruling 93)", async () => {
       const r = await room();
       await make(r, "production");

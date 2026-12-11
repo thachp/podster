@@ -4,7 +4,8 @@
 -- - `app_storage_cleanup`, one row for each label a window was opened on: the environment it was (`production` or
 --   `preview`), when the last window started and ends (fixed at its start, `podster_core::app_storage::CLEANUP_WINDOW_MS`
 --   later), who started it (a person's ID, or `podster` for an operator's, decision 158), when the last window a person
---   started began (NULL while only operators' were), which the daily rule counts, and when the room read the
+--   started on this label began (NULL while only operators' were), whose latest across the environment's labels the daily
+--   rule counts (an amendment to ruling 99: a new preview slot's label doesn't reset it), and when the room read the
 --   environment's sizes again once the window ended (NULL until it did). Kept until the daily rule no longer needs it,
 --   then deleted by the size job (`podster_core::app_storage::cleanup_forgotten`). It holds a person's ID, so the room's
 --   erasure empties it (`service_size::ERASED`).

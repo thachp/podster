@@ -8,7 +8,7 @@
 //! - **Who:** the room's owner or a human admin, as a person whose place still holds (`authorize_app_service_change`,
 //!   the people who add and delete services), never an agent: [`handle_start`]. An operator, through the operators' route,
 //!   as Podster (decision 158): [`Workspace::storage_cleanup_operator`], which the daily rule doesn't count.
-//! - **When:** only while the environment's current label is full; once a day per label for a person; refused while the
+//! - **When:** only while the environment's current label is full; once a day per environment for a person (an amendment to ruling 99: a new preview slot's label doesn't reset it); refused while the
 //!   app is suspended and in an archived room; allowed while Ship is off (it publishes nothing). Only while `APP_SERVICES`
 //!   is on, where the routes are answered at all.
 //! - **How it reaches the content Worker:** the window only changes what the room wants (`service_size::wanted` leaves out
@@ -69,6 +69,23 @@ fn kept(sql: &SqlStorage, label: &str) -> R<Option<(CleanupWindow, Option<i64>)>
             row["person_started_at"].as_i64(),
         )
     }))
+}
+
+/// When the last window a person started on `environment` began, whichever of its labels it was on (the security review of
+/// PR 1107, an amendment to ruling 99): deleting a preview and asking for a new one draws a fresh label, so the daily rule
+/// counts by environment, never by label. Rows of earlier labels are kept until a day after their last start
+/// ([`cleanup_forgotten`]), so the rule never forgets a start inside its day.
+fn last_person_start(sql: &SqlStorage, environment: Environment) -> R<Option<i64>> {
+    if !table(sql)? {
+        return Ok(None);
+    }
+    Ok(rows(
+        sql,
+        "SELECT max(person_started_at) AS at FROM app_storage_cleanup WHERE environment = ?",
+        vec![environment_name(environment).into()],
+    )?
+    .first()
+    .and_then(|row| row["at"].as_i64()))
 }
 
 /// Whether a window is open on `label` at `now`.
@@ -174,7 +191,7 @@ fn start(
     let decided = decide_cleanup(
         full(sql, label)?,
         last.map(|(window, _)| window),
-        last.and_then(|(_, person)| person),
+        last_person_start(sql, environment)?,
         by_operator,
         now,
     )
@@ -302,16 +319,17 @@ pub(super) fn handle_start(
 
 /// What people read of the room's cleanup windows, beside the sizes (`getAppServices`'s `cleanup`): for each environment
 /// whose current label has a kept window, when it started and ends, whether it is open, and when a person may start the
-/// next; `null` otherwise. Never a label or who started it. People only, as the sizes are.
+/// next on that environment; `null` otherwise. Never a label or who started it. People only, as the sizes are.
 pub(super) fn view(sql: &SqlStorage) -> R<Value> {
     let now = release_now(sql);
     let side = |environment: Environment| -> R<Value> {
         let Some(label) = super::service_size::current_label(sql, environment)? else {
             return Ok(Value::Null);
         };
+        let person = last_person_start(sql, environment)?;
         Ok(match kept(sql, &label)? {
             None => Value::Null,
-            Some((window, person)) => json!({
+            Some((window, _)) => json!({
                 "started_at": window.started_at,
                 "ends_at": window.ends_at,
                 "open": window.open_at(now),

@@ -2639,9 +2639,11 @@ function shipOffPage() {
       '<span class="faint" style="font-size:13px">Settings › General shows Ship as off. It can\'t be turned on in a workroom on your own repository.</span>' + (asked ? '<div style="margin-top:4px">' + asked + '</div>' : '') + askBtn + '</div>';
   }
   const going = sh.phase === 'running' || sh.phase === 'done';
+  // A full database still has its cleanup window with Ship off (ruling 99): the owner and admins get the note and the control here.
+  const full = svcAdmin() && !member() ? svcFullNote() : '';
   const rolling = sh.phase === 'rolling' ? '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>Going back to release ' + sh.rbTarget + '\u2026</b><div class="steps">' + ['Switch customers back', 'Health check'].map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div><span class="muted">It was already under way when Ship was turned off, so it finishes. No new rollback can start while Ship is off.</span></div>' : '';
   const steps = ['Build', 'Upload', 'Switch customers over', 'Health check'];
-  return head +
+  return head + full +
     '<div class="panel live"><span class="pulse" aria-hidden="true"></span><div style="flex:1;min-width:200px"><b>Release ' + sh.live + ' is live</b><div class="faint">orders.bakeryonelm.example · still serving while Ship is off</div></div><a class="btn" href="#" data-act="toast" data-msg="Opens the live site in a new tab.">Open live site</a></div>' +
     (sh.refused ? '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Not published</span><b style="font-weight:600">The release that was going live didn\'t go out</b><span class="muted">' + esc(NOT_PUB[sh.refused.reason](sh.refused.branch).replace('Not published: ', '')).replace(esc(sh.refused.branch), brName(sh.refused.branch)) + '. Podster stopped it, as it would with Ship on, and customers still get release ' + sh.live + '. Ship is off, so a new release waits until Ship is on again.</span></div>' : '') +
     (going ? '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>' + (sh.phase === 'done' ? 'Release ' + sh.live + ' is live' : 'Releasing…') + '</b><div class="steps">' + steps.map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step && sh.phase === 'running' ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div><span class="muted">It was already going live when Ship was turned off, so it finishes. Nothing new goes out after it.</span></div>' : '') + rolling +
@@ -4315,15 +4317,15 @@ function svcSize(b, i) {
 // The cleanup window: [the window's end, when the next may open], fixed demo times. SVC_SITE names each site in a sentence.
 const SVC_CLEAN_ENDS = '2:47 PM'; const SVC_CLEAN_NEXT = '9:15 AM tomorrow';
 const SVC_SITE = ['the live site', 'the previews'];
-// Why a window can't open now, or '' (the server's order: suspended, then too soon, then archived).
+// Why a window can't open now, or '' (the server's order: archived first, from the command's guard, then suspended, then too soon).
 function svcCleanBlock(i) {
+  if (S.archived) return 'A cleanup window can\'t open while the workroom is archived. <a href="#settings" data-act="set-tab" data-v="general">Unarchive in Settings</a> first.';
   if (S.trouble.svcSuspended) return 'A cleanup window can\'t open while Podster\'s operators have the app suspended. Ask them about the suspension.';
   if (S.trouble.svcCleanSoon && i === 0) return 'A cleanup window on ' + SVC_SITE[i] + ' was opened at 9:15 AM today, and one can open once a day for each site. You can open the next at ' + SVC_CLEAN_NEXT + '. If it can\'t wait, Podster\'s operators can open one.';
-  if (S.archived) return 'A cleanup window can\'t open while the workroom is archived. <a href="#settings" data-act="set-tab" data-v="general">Unarchive it in Settings</a> first.';
   return '';
 }
 function svcCleanAsk(i) {
-  return '<div class="confirm"><b>Open a 30-minute cleanup window on ' + SVC_SITE[i] + '?</b><span class="muted">The app\'s writes on ' + SVC_ENVS[i][1] + ' are served again for 30 minutes, so it can delete data. Then Podster reads its size again, and if it\'s still full, writes are refused again. You can do this once a day for each site. Changes reach the site within about a minute.</span>' +
+  return '<div class="confirm"><b>Open a 30-minute cleanup window on ' + SVC_SITE[i] + '?</b><span class="muted">The app\'s writes on ' + SVC_ENVS[i][1] + ' are served again for 30 minutes, so it can delete data. Then Podster reads the site\'s size again, and if it\'s still full, writes are refused again. You can do this once a day for each site. Changes reach the site within about a minute.</span>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="svc-clean-go" data-env="' + i + '">Open cleanup window</button><button class="btn ghost" data-act="svc-clean-cancel">Cancel</button></div></div>';
 }
 function svcFullNote() {
@@ -4332,10 +4334,10 @@ function svcFullNote() {
     const f = svcFullOn(i); if (!f.length) return '';
     const what = f.join(' and ') + (f.length === 1 ? ' has' : ' have') + ' reached ' + svcMB(SVC_CAP);
     if (C[i]) return '<div class="confirm" role="status"><b>Cleanup window open on ' + SVC_SITE[i] + ' until ' + C[i] + '</b><span class="muted">' + what + '. Until ' + C[i] + ' the app\'s writes on ' + e[1] + ' are served again, so it can delete data. Within about a minute of then, Podster reads its size again: if it\'s still full, writes are refused again.</span>' +
-      (adm ? '' : '<span class="faint" style="font-size:13px">Opened by the owner or an admin. Members and agents can\'t open one.</span>') + '</div>';
+      (adm ? '' : '<span class="faint" style="font-size:13px">Members and agents can\'t open one.</span>') + '</div>';
     const block = adm ? svcCleanBlock(i) : '';
     const tail = !adm ? 'The owner and admins can open a 30-minute cleanup window; members and agents can\'t.' : block ? '' : 'Open a 30-minute cleanup window so the app can delete data.';
-    return '<div class="confirm" role="status"' + (adm ? ' style="border-color:var(--need-line)"' : '') + '><b>The ' + e[0] + ' storage is full</b><span class="muted">' + what + ', so the app\'s writes on ' + e[1] + ' are refused, whichever database they\'d change. Reads go on, and nothing is deleted. Writes stay refused while it\'s full, and the app\'s own deletes are writes too, so it can\'t make room itself. ' + tail + '</span>' +
+    return '<div class="confirm" role="status"' + (adm ? ' style="border-color:var(--need-line)"' : '') + '><b>The ' + e[0] + ' storage is full</b><span class="muted">' + what + ', so the app\'s writes on ' + e[1] + ' are refused, whichever database they\'d change. ' + (S.trouble.svcSuspended ? 'Nothing is deleted.' : 'Reads go on, and nothing is deleted.') + ' Writes stay refused while it\'s full, and the app\'s own deletes are writes too, so it can\'t make room itself. ' + tail + '</span>' +
       (block ? '<span class="muted">' + block + '</span>' : '') +
       (adm && !block && S.svc.cleanAsk !== i ? '<div><button class="btn" data-act="svc-clean" data-env="' + i + '">Open a 30-minute cleanup window</button></div>' : '') + '</div>' +
       (adm && !block && S.svc.cleanAsk === i ? svcCleanAsk(i) : '');

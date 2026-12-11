@@ -18,15 +18,15 @@ module.exports = () => {
   none('full', 'data-env="1"', 'svc-clean-go');
   // The confirm says what happens, then the window runs with its end time; the note stops being orange
   click({ act: 'svc-clean', env: '0' });
-  want('confirm', '<b>Open a 30-minute cleanup window on the live site?</b>', 'The app\'s writes on orders.bakeryonelm.example are served again for 30 minutes, so it can delete data. Then Podster reads its size again, and if it\'s still full, writes are refused again. You can do this once a day for each site. Changes reach the site within about a minute.', 'data-act="svc-clean-go" data-env="0">Open cleanup window</button>');
+  want('confirm', '<b>Open a 30-minute cleanup window on the live site?</b>', 'The app\'s writes on orders.bakeryonelm.example are served again for 30 minutes, so it can delete data. Then Podster reads the site\'s size again, and if it\'s still full, writes are refused again. You can do this once a day for each site. Changes reach the site within about a minute.', 'data-act="svc-clean-go" data-env="0">Open cleanup window</button>');
   none('confirm', BTN);
   click({ act: 'svc-clean-cancel' }); want('cancel', BTN); if (S.svc.clean[0]) throw new Error('cleanup: cancel opened a window');
   click({ act: 'svc-clean', env: '0' }); click({ act: 'svc-clean-go', env: '0' });
   if (S.svc.clean[0] !== '2:47 PM' || S.toast !== 'Cleanup window open on the live site until 2:47 PM. The app\'s writes come back within about a minute.') throw new Error('cleanup: open ' + S.toast);
   want('open', '<div class="confirm" role="status"><b>Cleanup window open on the live site until 2:47 PM</b>', 'ORDERS has reached 500 MB. Until 2:47 PM the app\'s writes on orders.bakeryonelm.example are served again, so it can delete data. Within about a minute of then, Podster reads its size again: if it\'s still full, writes are refused again.', 'Full · 500 MB of 500 MB');
-  none('open', 'svc-clean"', 'storage is full', 'Members and agents can\'t open one.');
+  none('open', 'svc-clean"', 'storage is full', 'Members and agents can\'t open one.', 'Opened by');
   // Members see the open window and that they can't open one; with none open, the full note without a control
-  S.as = 'marco'; __t.render(); want('member open', 'Cleanup window open on the live site until 2:47 PM', 'Opened by the owner or an admin. Members and agents can\'t open one.'); none('member open', 'svc-clean');
+  S.as = 'marco'; __t.render(); want('member open', 'Cleanup window open on the live site until 2:47 PM', 'Members and agents can\'t open one.'); none('member open', 'svc-clean');
   S.svc.clean = [null, null]; __t.render();
   want('member full', '<div class="confirm" role="status"><b>The live site\'s storage is full</b>', 'The owner and admins can open a 30-minute cleanup window; members and agents can\'t.'); none('member full', 'svc-clean');
   click({ act: 'svc-clean', env: '0' }); click({ act: 'svc-clean-go', env: '0' }); if (S.svc.clean[0]) throw new Error('cleanup: a member opened a window');
@@ -39,12 +39,24 @@ module.exports = () => {
   S.trouble.svcCleanSoon = false;
   // Suspended: refused, whatever else
   S.trouble.svcSuspended = true; __t.render();
-  want('suspended', 'A cleanup window can\'t open while Podster\'s operators have the app suspended. Ask them about the suspension.'); none('suspended', BTN);
+  want('suspended', 'A cleanup window can\'t open while Podster\'s operators have the app suspended. Ask them about the suspension.', 'refused, whichever database they\'d change. Nothing is deleted.'); none('suspended', BTN, 'Reads go on');
+  // Archived comes first, as the server's guard does: archived and suspended together say archived
+  const ARCH = 'A cleanup window can\'t open while the workroom is archived. <a href="#settings" data-act="set-tab" data-v="general">Unarchive in Settings</a> first.';
+  S.archived = true; __t.render(); want('archived and suspended', ARCH); none('archived and suspended', 'have the app suspended', BTN);
   S.trouble.svcSuspended = false;
-  // Archived: refused, with the way back
-  S.trouble.svcFull = true; S.archived = true; __t.render();
-  want('archived', 'A cleanup window can\'t open while the workroom is archived. <a href="#settings" data-act="set-tab" data-v="general">Unarchive it in Settings</a> first.'); none('archived', BTN);
+  // Archived and too soon: archived; archived alone: refused, with the way back
+  S.trouble.svcCleanSoon = true; __t.render(); want('archived and too soon', ARCH); none('archived and too soon', 'once a day for each site. You can open', BTN); S.trouble.svcCleanSoon = false;
+  S.trouble.svcFull = true; __t.render(); want('archived', ARCH); none('archived', BTN);
   S.archived = false;
+  // Suspended and too soon: suspended
+  S.trouble.svcSuspended = true; S.trouble.svcCleanSoon = true; __t.render(); want('suspended and too soon', 'have the app suspended'); none('suspended and too soon', 'You can open the next'); S.trouble.svcSuspended = false; S.trouble.svcCleanSoon = false;
+  // Ship off doesn't stop it: the Ship-off page shows the full note and the control to the owner and admins, never to members
+  S.shipOn = false; __t.render();
+  if (html.indexOf('Ship is off in this workroom') < 0 || html.indexOf('<b>The live site\'s storage is full</b>') < 0 || html.indexOf(BTN) < 0) throw new Error('cleanup: Ship off hides the control');
+  click({ act: 'svc-clean', env: '0' }); if (html.indexOf('<b>Open a 30-minute cleanup window on the live site?</b>') < 0) throw new Error('cleanup: Ship off confirm');
+  click({ act: 'svc-clean-go', env: '0' }); if (S.svc.clean[0] !== '2:47 PM' || html.indexOf('Cleanup window open on the live site until 2:47 PM') < 0) throw new Error('cleanup: Ship off open');
+  S.as = 'marco'; __t.render(); if (html.indexOf('Ship is off in this workroom') < 0 || html.indexOf('cleanup window') >= 0 || html.indexOf('storage is full') >= 0) throw new Error('cleanup: Ship off shows a member the note');
+  S.as = 'elena'; S.shipOn = true; S.svc.clean = [null, null]; __t.render();
   // The previews have their own window and their own day
   S.svc.store = [38600000, 500000000]; S.trouble.svcCleanSoon = true; __t.render();
   want('previews', 'data-act="svc-clean" data-env="1">Open a 30-minute cleanup window</button>', '<b>The previews\' storage is full</b>');

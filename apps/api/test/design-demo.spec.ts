@@ -216,10 +216,13 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
   }));
 
   it("makes a public Demo Room only while an operator holds the room down, and writes no serving entry (ruling 87 review)", () => switchedOn(async () => {
-    // Only this file's hosts: every label here starts `dsg`. The default partition of the content stand-in is shared with
-    // the other spec files that run at the same time (design-demo-job.spec.ts writes Demo entries there), so a count of
-    // every `entry.put` there moved with their writes, not this room's, and failed this test under load.
-    const entryPuts = async () => ((await (await fetch("https://content-fake.example.com/state")).json()) as { calls?: { op: string; name: string }[] }).calls?.filter((call) => call.op === "entry.put" && call.name.startsWith("dsg")).length ?? 0;
+    // Only this room's hosts, matched exactly: the labels `revisions` writes, and the main label's. The default partition
+    // of the content stand-in is shared with the other spec files that run at the same time (design-demo-job.spec.ts
+    // writes Demo entries there), so a count of every `entry.put` there moved with their writes, not this room's, and
+    // failed this test under load. Their labels are random 26-character ones, so none can be one of these hosts, where a
+    // `dsg` prefix still matched about one in 32768 of them.
+    const hosts = new Set(["dsgdraft", "dsgapproved", "dsghidden", "dsgmain1", "dsgmain"].map((label) => `${label}.${DOMAIN}`));
+    const entryPuts = async () => ((await (await fetch("https://content-fake.example.com/state")).json()) as { calls?: { op: string; name: string }[] }).calls?.filter((call) => call.op === "entry.put" && hosts.has(call.name)).length ?? 0;
     for (const hold of ["public surface", "Demo label"] as const) {
       const r = await room();
       await setDesign(r, true);

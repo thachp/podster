@@ -144,8 +144,8 @@ export function CustomDomain({ roomId, request, controls, removable = controls, 
   return <HostnameControls role={APP_ROLE} base={`/api/v1/workspaces/${encodeURIComponent(roomId)}/app-hostname`} request={request} controls={controls} removable={removable} connectable requestedByName={requestedByName} />;
 }
 
-/** What a hostname's role says and asks: production's custom domain, or the preview's custom hostname. */
-type HostnameRole = {
+/** What a hostname's role says and asks: production's custom domain, the preview's or the Demo's custom hostname. */
+export type HostnameRole = {
   explain: (code: string, status?: number) => string;
   describe: typeof describeHostname;
   check: typeof describeCheck;
@@ -154,13 +154,15 @@ type HostnameRole = {
   hint: string;
   ask: { label: string; title: string; description: string; confirm: string; done: string };
   remove: { label: string; title: string; description: string; confirm: string; done: string };
-  /** The demo's DNS and TLS chips, and a link to open the name once Cloudflare reads it active: the preview's only. */
+  /** The demo's DNS and TLS chips, apart: the preview's and the Demo's. */
   chips: boolean;
+  /** A link to open the name once Cloudflare reads it active: the preview's only. */
+  opens: boolean;
   /** Whether the records to publish sit behind Show DNS records, closed at first (issue 786): the app's custom domain's only. */
   collapseRecords: boolean;
 };
 
-const ASKED = "Asked for the name. Publish the two records shown here; nothing is held until Podster reads the TXT record.";
+export const ASKED = "Asked for the name. Publish the two records shown here; nothing is held until Podster reads the TXT record.";
 
 const APP_ROLE: HostnameRole = {
   explain: explainReleaseRefusal,
@@ -184,6 +186,7 @@ const APP_ROLE: HostnameRole = {
     done: "This workroom has stopped using the name. Podster is removing it.",
   },
   chips: false,
+  opens: false,
   collapseRecords: true,
 };
 
@@ -210,6 +213,7 @@ const PREVIEW_ROLE: HostnameRole = {
     done: "The preview stops answering on that name. Podster is removing it.",
   },
   chips: true,
+  opens: true,
   collapseRecords: false,
 };
 
@@ -274,7 +278,7 @@ function DnsTlsChips({ request }: { request: HostnameRequest }) {
  * publish, Check now, removal and a field to ask for a name. `connectable` is false where asking would be refused for a
  * reason the page already read (no preview), so no field is offered; the API decides again either way.
  */
-function HostnameControls({ role, base, request, controls, removable, connectable, requestedByName }: { role: HostnameRole; base: string; request: HostnameRequest | null; controls: boolean; removable: boolean; connectable: boolean; requestedByName: string | null }) {
+export function HostnameControls({ role, base, request, controls, removable, connectable, requestedByName }: { role: HostnameRole; base: string; request: HostnameRequest | null; controls: boolean; removable: boolean; connectable: boolean; requestedByName: string | null }) {
   const commands = useCommands(null);
   const { send, clear, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
@@ -289,7 +293,7 @@ function HostnameControls({ role, base, request, controls, removable, connectabl
   const problem = hostnameProblem(name);
   const held = holdsName(request);
   const shown = request ? role.describe(request) : null;
-  const open = role.chips && request?.state === "claimed" && request.setup_status === "active" ? hostLink(request.hostname) : null;
+  const open = role.opens && request?.state === "claimed" && request.setup_status === "active" ? hostLink(request.hostname) : null;
 
   const ask = () =>
     send(base, { hostname: name.trim() }, role.ask.done, {

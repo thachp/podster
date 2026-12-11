@@ -187,12 +187,15 @@ struct Config {
     current: Option<String>,
     epoch: i64,
     version: i64,
+    /// Who last changed the access setting, and when; the first Make current's asker before anyone has.
+    set_by: Option<String>,
+    set_at: Option<i64>,
 }
 
 fn config(sql: &SqlStorage) -> R<Config> {
     Ok(match rows(
         sql,
-        "SELECT access, main_label, current_revision_id, access_epoch, version FROM demo_config",
+        "SELECT access, main_label, current_revision_id, access_epoch, version, set_by, set_at FROM demo_config",
         vec![],
     )?
     .first()
@@ -203,6 +206,8 @@ fn config(sql: &SqlStorage) -> R<Config> {
             current: text(&row["current_revision_id"]),
             epoch: int(&row["access_epoch"]),
             version: int(&row["version"]),
+            set_by: text(&row["set_by"]),
+            set_at: (!row["set_at"].is_null()).then(|| int(&row["set_at"])),
         },
         None => Config {
             public: false,
@@ -210,6 +215,8 @@ fn config(sql: &SqlStorage) -> R<Config> {
             current: None,
             epoch: 0,
             version: 0,
+            set_by: None,
+            set_at: None,
         },
     })
 }
@@ -230,6 +237,7 @@ pub(super) fn read(
     who: &Participant,
     url: &Url,
     domain: Option<&str>,
+    now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
     if caller.role == Role::None {
@@ -268,12 +276,18 @@ pub(super) fn read(
             .and_then(RevisionState::parse)
             .ok_or_else(|| ApiError::internal("demo_revision state"))?;
         let task = text(&row["task_id"]);
-        if let Some(task_id) = task.as_deref() {
-            match store::load_task(sql, task_id)? {
-                Some(task) if can_see_task(caller, &task) => {}
+        // The task a draft came from, by its title and board key, for the revision's "From" (a label only, agent content
+        // shown as data). Only a task the caller can see; otherwise the revision is left out.
+        let (task_title, task_key) = match task.as_deref() {
+            Some(task_id) => match store::load_task(sql, task_id)? {
+                Some(found) if can_see_task(caller, &found) => (
+                    json!(found.title),
+                    json!(crate::task_keys::of_task(sql, task_id)?),
+                ),
                 _ => continue,
-            }
-        }
+            },
+            None => (Value::Null, Value::Null),
+        };
         let draft = source == RevisionSource::Draft && state != RevisionState::Approved;
         let shown = state.serves() && host_shown(caller, standing, config.public, draft);
         revisions.push(json!({
@@ -284,6 +298,8 @@ pub(super) fn read(
             "source": source.as_str(),
             "state": state.as_str(),
             "task_id": task,
+            "task_title": task_title,
+            "task_key": task_key,
             "submission_no": row["submission_no"],
             "failure_code": row["failure_code"],
             "requested_at": row["requested_at"],
@@ -295,10 +311,30 @@ pub(super) fn read(
         }));
     }
     let main_shown = config.current.is_some() && host_shown(caller, standing, config.public, false);
+    // Who made the Demo public and when (follow-up of PR 1090's review), to people only, and only while it is public: the
+    // config's `set_by` is the last access change's, so it names who set it public.
+    let person = caller.kind == PrincipalKind::Person;
+    // Only the room's own people (owner, admins, members), never a guest, a public-claim participant or an agent (PR 1094's
+    // review).
+    let insider = person
+        && matches!(caller.role, Role::Owner | Role::Admin | Role::Member)
+        && !standing.through_public_claim;
+    let (access_set_by, access_set_at) = match (config.public, insider, &config.set_by) {
+        (true, true, Some(by)) => (json!(by), json!(config.set_at)),
+        _ => (Value::Null, Value::Null),
+    };
+    // The room's limits as they stand (section 4): publishes asked for this UTC day, and revisions kept (failed and retired
+    // left out, decision 78's count), the same counts publishing checks. People other than guests, who see no revisions.
+    let (published_today, kept) = if person && caller.role != Role::Guest {
+        let (today, kept) = counts(sql, now)?;
+        (json!(today), json!(kept))
+    } else {
+        (Value::Null, Value::Null)
+    };
     // The custom Demo hostname (slice G6): its name and setup status only, to whoever is shown the main host, since it
     // serves exactly what the main host serves. Its challenge and setup facts are the owner's, on `getDemoHostname`.
     let custom_host = if host_shown(caller, standing, config.public, false) {
-        super::hostname::demo_host_view(sql, now_ms())?
+        super::hostname::demo_host_view(sql, now)?
     } else {
         Value::Null
     };
@@ -312,7 +348,30 @@ pub(super) fn read(
         "custom_hostname": custom_host,
         "revisions": revisions,
         "next_before": if more { cursor.unwrap_or(Value::Null) } else { Value::Null },
+        "access_set_by": access_set_by,
+        "access_set_at": access_set_at,
+        "published_today": published_today,
+        "kept": kept,
     }))
+}
+
+/// Publishes asked for since the start of `now`'s UTC day, and revisions kept (requested, uploading, served or approved):
+/// what [`podster_core::demo::check_publish`] judges, and what `getDemo` shows.
+fn counts(sql: &SqlStorage, now: i64) -> R<(i64, i64)> {
+    let count = |query: &str, values: Vec<V>| -> R<i64> {
+        Ok(rows(sql, query, values)?
+            .first()
+            .map_or(0, |row| int(&row["n"])))
+    };
+    let today = count(
+        "SELECT count(*) AS n FROM demo_revision WHERE requested_at >= ?",
+        vec![day_start(now).into()],
+    )?;
+    let kept = count(
+        "SELECT count(*) AS n FROM demo_revision WHERE state IN ('requested', 'uploading', 'served', 'approved')",
+        vec![],
+    )?;
+    Ok((today, kept))
 }
 
 /// `PUT demo/access` (Q3, ruling 72): `room` or `public`, with the Demo's `version`. Going public in a private room is the
@@ -486,11 +545,14 @@ pub(super) fn handle_grant(
     Ok(json!({ "principal_id": principal, "granted": give }))
 }
 
-/// `PUT tasks/{t}/design-refs` (decision 10): the whole list of approved revisions a task names, at most 5, with the task's
-/// `version`. Whoever may edit the task (`TaskAction::Update`). It changes neither the task's version nor its status.
-/// Linking needs Design on (`design_off`); an empty list unlinks and doesn't. A revision that isn't approved is
-/// `invalid_argument`; one the room doesn't have `demo_not_found`. Records [`TASK_DESIGN_REFS_CHANGED`], IDs only, told to
-/// the owner and human admins but whoever linked.
+/// `PUT tasks/{t}/design-refs` (decision 10): the whole list of approved revisions a task names that the caller can see,
+/// at most 5 in all, with the task's `version`. Whoever may edit the task (`TaskAction::Update`). It never changes the
+/// task's status; a change raises its version, so two editors saving at once can't overwrite each other
+/// (`version_conflict` for the second; PR 1094's review). **Stored references the caller can't see are kept:** only the
+/// visible ones are replaced. Linking needs Design on (`design_off`); a list that only takes away from the visible ones is
+/// an unlink and doesn't (section 7, ruling 87). A revision that isn't approved is `invalid_argument`; one the room doesn't
+/// have `demo_not_found`. Records [`TASK_DESIGN_REFS_CHANGED`], IDs only, told to the owner and human admins but whoever
+/// linked.
 pub(super) fn handle_refs(
     sql: &SqlStorage,
     caller: &Caller,
@@ -513,9 +575,36 @@ pub(super) fn handle_refs(
         .iter()
         .map(|id| id.as_str().ok_or_else(ApiError::invalid_argument))
         .collect::<R<Vec<&str>>>()?;
+    // What the task names now, split by whether the caller can see the revision's source task. Those it can't are never
+    // shown to it, so a save keeps them as they are and replaces only the visible ones.
+    let mut visible = Vec::new();
+    let mut hidden = Vec::new();
+    for row in rows(
+        sql,
+        "SELECT d.revision_id, r.task_id FROM task_design_ref d JOIN demo_revision r ON r.id = d.revision_id
+          WHERE d.task_id = ? ORDER BY d.revision_id",
+        vec![task_id.into()],
+    )? {
+        let Some(id) = text(&row["revision_id"]) else {
+            continue;
+        };
+        let seen = match text(&row["task_id"]) {
+            Some(source) => {
+                matches!(store::load_task(sql, &source)?, Some(source) if can_see_task(caller, &source))
+            }
+            None => true,
+        };
+        if seen {
+            visible.push(id);
+        } else {
+            hidden.push(id);
+        }
+    }
+    // Taking away only, or saving what's there, is an unlink: a takedown, allowed while Design is off.
+    let unlink = ids.iter().all(|id| visible.iter().any(|seen| seen == id));
     check_write(
         state(sql)?,
-        if ids.is_empty() {
+        if unlink {
             DemoWrite::UnlinkReference
         } else {
             DemoWrite::LinkReference
@@ -563,40 +652,91 @@ pub(super) fn handle_refs(
         DemoError::NotFound => ApiError::api(404, "demo_not_found"),
         _ => ApiError::invalid_argument(),
     })?;
-    let before: Vec<String> = rows(
-        sql,
-        "SELECT revision_id FROM task_design_ref WHERE task_id = ? ORDER BY revision_id",
-        vec![task_id.into()],
-    )?
-    .iter()
-    .filter_map(|row| text(&row["revision_id"]))
-    .collect();
+    // The hidden ones count toward the task's 5 too.
+    if hidden.len() + ids.len() > podster_core::demo::MAX_DESIGN_REFS {
+        return Err(ApiError::invalid_argument());
+    }
     let mut after: Vec<String> = ids.iter().map(|id| (*id).to_string()).collect();
     after.sort();
-    if before != after {
+    let mut next = task.version as i64;
+    if visible != after {
+        for id in &visible {
+            if !after.contains(id) {
+                exec(
+                    sql,
+                    "DELETE FROM task_design_ref WHERE task_id = ? AND revision_id = ?",
+                    vec![task_id.into(), id.as_str().into()],
+                )?;
+            }
+        }
+        for id in &ids {
+            if !visible.iter().any(|seen| seen == id) {
+                exec(
+                    sql,
+                    "INSERT INTO task_design_ref (task_id, revision_id, linked_by, linked_at) VALUES (?, ?, ?, ?)",
+                    vec![task_id.into(), (*id).into(), caller.id.as_str().into(), now.into()],
+                )?;
+            }
+        }
+        next += 1;
         exec(
             sql,
-            "DELETE FROM task_design_ref WHERE task_id = ?",
-            vec![task_id.into()],
+            "UPDATE task SET version = ?, updated_at = ? WHERE id = ?",
+            vec![next.into(), now.into(), task_id.into()],
         )?;
-        for id in &ids {
-            exec(
-                sql,
-                "INSERT INTO task_design_ref (task_id, revision_id, linked_by, linked_at) VALUES (?, ?, ?, ?)",
-                vec![task_id.into(), (*id).into(), caller.id.as_str().into(), now.into()],
-            )?;
-        }
         record_event(
             sql,
             TASK_DESIGN_REFS_CHANGED,
             &caller.id,
             Some(task_id),
-            &Transition::NONE,
+            &Transition {
+                task_version: Some(next as u64),
+                ..Transition::NONE
+            },
             managers(sql, &caller.id)?,
             now,
         )?;
     }
-    Ok(json!({ "task_id": task_id, "revision_ids": ids }))
+    Ok(json!({ "task_id": task_id, "revision_ids": ids, "version": next }))
+}
+
+/// `GET demo/grants` (owed by the review of PR 1090; the demo's "Demo grants" list): who holds a Demo grant now, who gave
+/// it and when, IDs and times only, oldest first. The room's own people (`may_list_grants`): the owner, human admins and
+/// members, as people, not through a public claim. Only a holder who is still a participant is listed; a departure drops
+/// the row in its own transaction anyway (section 5). A read grants nothing, so nobody's `Principal` is asked. Design being
+/// off doesn't hide it: taking a grant back stays allowed then (ruling 95).
+pub(super) fn read_grants(sql: &SqlStorage, who: &Participant) -> R<Value> {
+    let standing = standing(sql, &who.caller)?;
+    podster_policy::demo::may_list_grants(&who.caller, standing).map_err(denied)?;
+    let mut grants = Vec::new();
+    for row in rows(
+        sql,
+        "SELECT principal_id, granted_by, granted_at FROM demo_grant ORDER BY granted_at, principal_id",
+        vec![],
+    )? {
+        let Some(principal) = text(&row["principal_id"]) else {
+            continue;
+        };
+        if store::participant(sql, &principal)?.is_none() {
+            continue;
+        }
+        grants.push(json!({
+            "principal_id": principal,
+            "granted_by": row["granted_by"],
+            "granted_at": row["granted_at"],
+        }));
+    }
+    Ok(json!({ "grants": grants }))
+}
+
+/// **Who and where for reading the default branch's head** (`GET demo/main-head`, owed by the review of PR 1090), by the
+/// room's rows, before anything is read from GitHub: who may publish from the default branch (`authorize_main_head`), then
+/// the Design switch (`design_off`, `design_locked`) and an operator's hold, each as publishing would be refused, so the
+/// release App's shared read budget is never spent for an answer nobody could use.
+pub(super) fn main_head_standing(sql: &SqlStorage, who: &Participant) -> R<()> {
+    podster_policy::demo::authorize_main_head(&who.caller, true).map_err(denied)?;
+    check_write(state(sql)?, DemoWrite::Publish).map_err(refused)?;
+    not_suspended(sql, DemoWrite::Publish)
 }
 
 /// Who may manage the Demo (access, grants), by the room's rows alone, before the caller's own record is read and again in
@@ -703,8 +843,12 @@ fn end_hostname(sql: &SqlStorage, code: &str, now: i64) -> R<()> {
 
 /// What a custom Demo host's entry should be now, as `podster_core::demo::demo_custom_host_entry` decides it from the
 /// room's own rows: the main host's gate, gate ID, epoch and current script, in the custom form for `host`, while routing
-/// holds it open and nothing holds the room down; otherwise `None`.
+/// holds it open, nothing holds the room down and its marker hasn't set it back; otherwise `None`.
 pub(super) fn custom_host_wanted(sql: &SqlStorage, host: &str, open: bool) -> R<Option<String>> {
+    // A name its marker set back serves nothing until its wait is over (G6 decision 8).
+    if super::demo_hostname::set_back(sql, host, super::release_recheck::release_now(sql))? {
+        return Ok(None);
+    }
     let config = config(sql)?;
     let gate_id = super::demo_job::gate_id(sql)?;
     let script = match (&config.main_label, &config.current) {
@@ -943,19 +1087,7 @@ pub(super) fn handle_publish(
     podster_policy::demo::authorize_publish(caller, of, holds).map_err(denied)?;
     check_write(state(sql)?, DemoWrite::Publish).map_err(refused)?;
     not_suspended(sql, DemoWrite::Publish)?;
-    let count = |query: &str, values: Vec<V>| -> R<i64> {
-        Ok(rows(sql, query, values)?
-            .first()
-            .map_or(0, |row| int(&row["n"])))
-    };
-    let today = count(
-        "SELECT count(*) AS n FROM demo_revision WHERE requested_at >= ?",
-        vec![day_start(now).into()],
-    )?;
-    let kept = count(
-        "SELECT count(*) AS n FROM demo_revision WHERE state IN ('requested', 'uploading', 'served', 'approved')",
-        vec![],
-    )?;
+    let (today, kept) = counts(sql, now)?;
     podster_core::demo::check_publish(
         &commit,
         podster_core::demo::PublishCounts {

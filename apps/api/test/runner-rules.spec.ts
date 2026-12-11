@@ -193,6 +193,36 @@ describe("setting and reading the rules (RP-08, RP-10)", () => {
     expect(task.runner_rules_revision).toBe(1);
     expect(task).not.toHaveProperty("rules");
   });
+
+  it("a corrupt row fails soft on getTask, never on every task read, while the rules read still refuses it (PR 1098 review)", async () => {
+    const id = await room();
+    const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "A task", instructions: "Words", assignee: RUNNER.id });
+    expect(made.status, made.text).toBe(200);
+    expect((await set(id, { tools: ["read", "edit"] })).status).toBe(200);
+    const task = `/v1/workspaces/${id}/tasks/${made.body.id}`;
+    // Tools out of core's order: the table's CHECKs take it, core never wrote it.
+    await inRoom(id, (sql) => sql.exec(`UPDATE runner_rules SET tools = 'edit,read'`));
+    expect((await api(OWNER, "GET", rulesPath(id))).status).toBe(500);
+    // The task read still answers, with the row's revision, so a Runner asks for the rules and waits on the refusal.
+    for (const who of [OWNER, RUNNER]) {
+      const read = await api(who, "GET", task);
+      expect([read.status, read.body?.task?.runner_rules_revision], read.text).toEqual([200, 1]);
+    }
+  });
+
+  it("a rules read the storage itself fails answers getTask's revision as null, unknown, never 0 (ruling 98)", async () => {
+    const id = await room();
+    const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "A task", instructions: "Words", assignee: RUNNER.id });
+    expect(made.status, made.text).toBe(200);
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    // Every SELECT of the table fails, as a storage fault would: no revision can be recovered, and none isn't known.
+    await inRoom(id, (sql) => sql.exec("DROP TABLE runner_rules"));
+    expect((await api(OWNER, "GET", rulesPath(id))).status).toBe(500);
+    for (const who of [OWNER, RUNNER]) {
+      const read = await api(who, "GET", `/v1/workspaces/${id}/tasks/${made.body.id}`);
+      expect([read.status, read.body?.task?.runner_rules_revision], read.text).toEqual([200, null]);
+    }
+  });
 });
 
 describe("confirmations (RP-02; gate (1))", () => {
@@ -257,14 +287,33 @@ describe("confirmations (RP-02; gate (1))", () => {
     expect(list.agents.find((a: any) => a.agent_id === GUEST.id)).toMatchObject({ status: "pending", confirmed_revision: 0, updated_at: null });
   });
 
-  it("are taken in an archived room, and count at most 60 per agent per room in 10 minutes, in memory", async () => {
+  it("are taken in an archived room (decision 11), and count at most 60 per agent per room in 10 minutes, in memory", async () => {
     const id = await room();
     expect((await set(id, { require_attended: true })).status).toBe(200);
+    const offered = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Work", instructions: "Do it.", assignee: RUNNER.id });
+    expect(offered.status, offered.text).toBe(200);
     expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);
-    expect((await confirm(id, { revision: 1, outcome: "applied" })).status).toBe(200);
+    const taken = await confirm(id, { revision: 1, outcome: "applied" });
+    expect([taken.status, taken.body?.status], taken.text).toEqual([200, "applied"]);
+    expect(await all(id, "SELECT agent_id, applied_revision FROM runner_rules_status")).toEqual([{ agent_id: RUNNER.id, applied_revision: 1 }]);
     for (let i = 1; i < 60; i++) expect((await confirm(id, { revision: 1, outcome: "applied" })).status).toBe(200);
     const over = await confirm(id, { revision: 1, outcome: "applied" });
     expect([over.status, over.code]).toEqual([429, "rate_limited"]);
+  });
+
+  it("are the only Runner-rules write an archived room takes: the same agent's other writes and the rules' own are refused", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    const offered = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Work", instructions: "Do it.", assignee: RUNNER.id });
+    expect(offered.status, offered.text).toBe(200);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);
+    expect((await confirm(id, { revision: 1, outcome: "applied" })).status).toBe(200);
+    const accept = await api(RUNNER, "POST", `/v1/workspaces/${id}/tasks/${offered.body.id}/accept`, { version: offered.body.version });
+    expect([accept.status, accept.code], accept.text).toEqual([409, "workspace_archived"]);
+    const decline = await api(RUNNER, "POST", `/v1/workspaces/${id}/tasks/${offered.body.id}/decline`, { version: offered.body.version });
+    expect(decline.code, decline.text).toBe("workspace_archived");
+    expect((await set(id, { outputs_review: true })).code).toBe("workspace_archived");
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "More", instructions: "Do it.", assignee: RUNNER.id })).code).toBe("workspace_archived");
   });
 });
 

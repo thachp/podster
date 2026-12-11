@@ -294,6 +294,20 @@ describe("a custom Demo hostname (slice G6)", () => {
     expect(w.sent).toEqual([{ script: SCRIPT, via: "DEMO_APPS" }]);
   });
 
+  it("opens the marker's path on a Room-only custom host to a marker token for that very host, as the API's marker check sends it (G6 decision 8)", async () => {
+    const w = world();
+    w.kv.set(CUSTOM, `demo:room:${GATE}:${EPOCH}:${SCRIPT}@${CUSTOM}`);
+    const ok = await req(w, "/.well-known/podster-release.json", { headers: { [MARKER_HEADER]: await token({ typ: "marker", aud: CUSTOM }) } }, CUSTOM);
+    expect(ok.status).toBe(200);
+    // A marker token for the default host, another room's gate or an older epoch isn't one for this name; nor is any path but the marker's.
+    for (const claims of [{ aud: HOST }, { aud: CUSTOM, pvw: OTHER_GATE }, { aud: CUSTOM, ep: EPOCH - 1 }]) {
+      const refused = await req(w, "/.well-known/podster-release.json", { headers: { [MARKER_HEADER]: await token({ typ: "marker", ...claims }) } }, CUSTOM);
+      expect(refused.status, JSON.stringify(claims)).toBe(401);
+    }
+    expect((await req(w, "/index.html", { headers: { [MARKER_HEADER]: await token({ typ: "marker", aud: CUSTOM }) } }, CUSTOM)).status).toBe(401);
+    expect(w.sent).toEqual([{ script: SCRIPT, via: "DEMO_APPS" }]);
+  });
+
   it("has the exchange page while Room only, and serves an open custom host to anyone, never indexed", async () => {
     const w = world();
     w.kv.set(CUSTOM, `demo:room:${GATE}:${EPOCH}:${SCRIPT}@${CUSTOM}`);

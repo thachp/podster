@@ -39,6 +39,7 @@ const KEPT: Record<string, string> = {
   custom_marker: "a custom hostname's marker, which the takedown removes",
   demo_config: "the Demo's configuration, naming the scripts the takedown removes (issue 979)",
   demo_custom_host: "the custom Demo hostname's host and applier, which the takedown still needs before the claim is freed (step 119)",
+  demo_custom_marker: "the custom Demo hostname's marker check, codes only, which the takedown's applier still reads (step 121)",
   demo_job: "the Demo's jobs, owed their takedown whether or not the room is deleted (step 113)",
   demo_orphan: "the Demo's orphaned scripts, each removed by its own job (step 115)",
   demo_revision: "the Demo's revisions: IDs, a commit and a label, for the takedown (issue 979)",
@@ -172,6 +173,10 @@ const SEEDS = [
   `INSERT INTO idea_status_change (idea_id, actor_id, old_status, new_status, created_at) VALUES ('idea_er_1', '${P}', 'new', 'accepted', 1)`,
   `INSERT INTO idea_agent_controller (idea_id, controller_id) VALUES ('idea_er_1', '${P}')`,
   `INSERT INTO task_from_idea (idea_id, task_id, linked_at) VALUES ('idea_er_1', '${T}', 1)`,
+  // A person's accepted idea, paid from a closed round: only final records are erased (issue 919, step idea_rewards).
+  `INSERT INTO idea (id, number, title, description, status, submitter_id, task_id, version, created_at, updated_at) VALUES ('idea_er_3', 3, 'SECRET paid', 'SECRET', 'accepted', 'per_er_sender', '${T}', 2, 1, 1)`,
+  `INSERT INTO idea_round (id, funder_id, base_minor, budget_minor, currency, payment_method, status, version, funded_minor, committed_minor, received_minor, checkout_session_id, payment_intent_id, charge_id, refund_id, refund_minor, refund_status, close_reason, opened_at, funded_at, closes_at, closed_at, updated_at) VALUES ('ird_${hex("3", 32)}', '${P}', 1000, 5000, 'usd', 'card', 'closed', 4, 5000, 1000, 5000, 'cs_er', 'pi_er', 'ch_er', 're_er', 4000, 'refunded', 'owner', 1, 2, 3, 4, 4)`,
+  `INSERT INTO idea_reward (id, idea_id, round_id, payee_person_id, line_state, shown_minor, final_minor, currency, status, version, committed_by, committed_at, release_confirmed_by, release_confirmed_at, payee_account_id, transfer_id, transferred_at, payout_status, created_at, updated_at) VALUES ('irw_${hex("4", 32)}', 'idea_er_3', 'ird_${hex("3", 32)}', 'per_er_sender', 'promised', 1000, 1000, 'usd', 'paid_out', 5, '${P}', 2, 'per_er_operator', 3, 'acct_er', 'tr_er', 3, 'paid', 1, 3)`,
   `INSERT INTO qa_report (id, task_id, task_version, criteria_text, criteria_sha256, reporter_id, reporter_kind, by_assignee, method, overall, target_kind, commit_sha, commit_match, notes, created_at) VALUES ('${QA}', '${T}', 3, '- SECRET criterion', '${hex("e", 64)}', '${A}', 'person', 1, 'manual', 'fail', 'commit', '${hex("c")}', 'merge', 'SECRET notes', 2)`,
   `INSERT INTO qa_report_item (report_id, item_no, item_sha256, result, note) VALUES ('${QA}', 1, '${hex("f", 64)}', 'failed', 'SECRET note')`,
   `INSERT INTO qa_report_evidence (report_id, seq, link) VALUES ('${QA}', 1, 'https://SECRET.example/run')`,

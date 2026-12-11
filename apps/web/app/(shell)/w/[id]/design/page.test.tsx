@@ -82,11 +82,24 @@ describe("Design (issue 979)", () => {
     expect(open).toHaveAttribute("target", "_blank");
     expect(open).toHaveAttribute("rel", "noopener noreferrer");
     expect(section).toHaveTextContent("Room only");
+    expect(section).not.toHaveTextContent("demo.example.com");
     expect(container.querySelector("iframe, object, embed")).toBeNull();
   });
 
+  it("names the custom Demo hostname beside the main address once it's active, and not before", async () => {
+    const current = rev("c", { source: "default_branch", task_id: null, submission_no: null, expires_at: null, host: "d-5h7c1v9x.podster.site" });
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ current_revision_id: current.id, host: "d-2m8x4kq7.podster.site", custom_hostname: { hostname: "demo.example.com", setup_status: "active" }, revisions: [current] }));
+    const first = await show();
+    expect(screen.getByRole("region", { name: "Current Demo" })).toHaveTextContent("demo.example.com");
+    first.unmount();
+    replies.set(`${BASE}/demo`, demo({ current_revision_id: current.id, host: "d-2m8x4kq7.podster.site", custom_hostname: { hostname: "demo.example.com", setup_status: "provider_pending" }, revisions: [current] }));
+    await show();
+    expect(screen.getByRole("region", { name: "Current Demo" })).not.toHaveTextContent("demo.example.com");
+  });
+
   it("lists revisions with their states, offers Make current only where it's allowed, and hides retired and failed ones until Everything", async () => {
-    const draft = rev("a", { host: "d-7q2n5w8c.podster.site" });
+    const draft = rev("a", { host: "d-7q2n5w8c.podster.site", task_title: "Mock up the checkout screen", task_key: "POD-25" });
     const approved = rev("b", { state: "approved", approved_at: Date.UTC(2026, 11, 2), expires_at: null, host: "d-9w3m6t2r.podster.site" });
     const failed = rev("d", { state: "failed", build_id: null, failure_code: "demo_path_outside", served_at: null, expires_at: null });
     replies.set(`${BASE}/design/settings`, settings());
@@ -98,7 +111,9 @@ describe("Design (issue 979)", () => {
     expect(rows[0]).toHaveTextContent("A draft is always Room only");
     expect(within(rows[0]).queryByRole("button", { name: "Make current" })).toBeNull();
     expect(within(rows[1]).getByRole("button", { name: "Make current" })).toBeInTheDocument();
-    expect(within(rows[0]).getByRole("link", { name: "its design task" })).toHaveAttribute("href", "/w/ws_1/tasks?task=tsk_25");
+    expect(within(rows[0]).getByRole("link", { name: "POD-25 Mock up the checkout screen · version 2" })).toHaveAttribute("href", "/w/ws_1/tasks?task=tsk_25");
+    // A draft whose task the read didn't name says only where it came from.
+    expect(rows[1]).toHaveTextContent("From a design task");
   });
 
   it("shows failed revisions with their reason under Everything", async () => {
@@ -176,15 +191,45 @@ describe("Design (issue 979)", () => {
     expect(sent).toEqual([{ method: "POST", url: `${BASE}/demo/revisions`, body: { default_branch_commit: hex("e", 40) } }]);
   });
 
-  it("while it's off: says nothing is taken down, offers no publishing, and still lets a grant be taken back", async () => {
-    replies.set(`${BASE}/design/settings`, settings({ enabled: false }));
+  it("while it's off: names who turned it off, says nothing is taken down, greys publishing, and still lets a grant be taken back (ruling 95)", async () => {
+    replies.set(`${BASE}/design/settings`, settings({ enabled: false, changed_by: "per_Dana" }));
     replies.set(`${BASE}/demo`, demo({ enabled: false }));
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Dana", kind: "person", org_id: "org_a", role: "admin", name: "Dana Kim" }] };
     await show();
     expect(screen.getByText("Design is off in this workroom")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Publish from main" })).toBeNull();
+    expect(screen.getByText(/Dana Kim turned it off\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Publish from main" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Publish from main" })).toHaveAttribute("title", "Design is off. Turn it on in Settings to change this.");
     expect(screen.getByRole("button", { name: "Give a Demo grant" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Take back" }));
     expect(sent).toEqual([{ method: "DELETE", url: `${BASE}/demo/grants/per_Rosa`, body: {} }]);
+  });
+
+  it("shows the current Demo's From, who made it public and when, and the limits as they stand", async () => {
+    const current = rev("b", { state: "approved", expires_at: null, task_title: "Mock up the checkout screen", task_key: "POD-25", host: "d-9w3m6t2r.podster.site" });
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Dana", kind: "person", org_id: "org_a", role: "admin", name: "Dana Kim" }] };
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ access: "public", access_set_by: "per_Dana", access_set_at: Date.UTC(2026, 11, 3), published_today: 3, kept: 7, current_revision_id: current.id, host: "d-2m8x4kq7.podster.site", revisions: [current] }));
+    await show();
+    const section = screen.getByRole("region", { name: "Current Demo" });
+    expect(within(section).getByRole("link", { name: "POD-25 Mock up the checkout screen · version 2" })).toHaveAttribute("href", "/w/ws_1/tasks?task=tsk_25");
+    expect(screen.getByRole("region", { name: "Who can open it" })).toHaveTextContent("Public since 2026-12-03, set by Dana Kim.");
+    expect(screen.getByRole("region", { name: "Revisions" })).toHaveTextContent("3 of 20 publishes today · 7 of 100 revisions kept.");
+  });
+
+  it("shows a member the owner's controls greyed, each saying who can, and sends nothing", async () => {
+    me = "per_Marco";
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Marco", kind: "person", org_id: "org_a", role: "member", name: "Marco Diaz" }] };
+    const approved = rev("b", { state: "approved", expires_at: null, host: "d-9w3m6t2r.podster.site" });
+    replies.set(`${BASE}/design/settings`, settings({ can: { switch: false } }));
+    replies.set(`${BASE}/demo`, demo({ revisions: [approved] }));
+    await show();
+    for (const name of ["Publish from main", "Make current", "Retire…", "Give a Demo grant", "Take back", "Room only"]) {
+      const button = screen.getByRole("button", { name });
+      expect(button, name).toBeDisabled();
+      expect(button, name).toHaveAttribute("title", "Only the owner or a human admin can do this");
+    }
+    expect(sent).toEqual([]);
   });
 
   it("shows a guest the current Demo and who can open it, but no revisions, grants or controls", async () => {
@@ -197,5 +242,47 @@ describe("Design (issue 979)", () => {
     expect(screen.queryByRole("region", { name: "Demo grants" })).toBeNull();
     expect(screen.getByRole("button", { name: "Anyone with the link" })).toBeDisabled();
     expect(asked).not.toContain(`${BASE}/visibility`);
+  });
+
+  it("asks for the custom Demo hostname's whole request for the owner alone, and shows a member only a name that serves, greyed", async () => {
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ custom_hostname: { hostname: "demo.example.com", setup_status: "active" } }));
+    replies.set(`${BASE}/demo-hostname`, { ok: true, data: { request: null } });
+    const first = await show();
+    expect(asked).toContain(`${BASE}/demo-hostname`);
+    expect(within(screen.getByRole("region", { name: "Custom hostname" })).getByRole("textbox", { name: "Custom Demo hostname" })).toBeEnabled();
+    first.unmount();
+    asked.length = 0;
+    me = "per_Marco";
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Marco", kind: "person", org_id: "org_a", role: "member", name: "Marco Diaz" }] };
+    replies.set(`${BASE}/design/settings`, settings({ can: { switch: false } }));
+    await show();
+    expect(asked).not.toContain(`${BASE}/demo-hostname`);
+    const section = screen.getByRole("region", { name: "Custom hostname" });
+    expect(section).toHaveTextContent("demo.example.com");
+    expect(section).toHaveTextContent("Serves the current Demo · HTTPS on");
+    expect(within(section).getByRole("button", { name: "Remove" })).toBeDisabled();
+    expect(within(section).getByRole("button", { name: "Remove" })).toHaveAttribute("title", "Only the owner can remove the Demo's hostname");
+  });
+
+  it("shows an admin, who may make the Demo Room only, the hostname field greyed: it's the owner's alone (G6 decision 1)", async () => {
+    me = "per_Dana";
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Dana", kind: "person", org_id: "org_a", role: "admin", name: "Dana Kim" }] };
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    await show();
+    expect(asked).not.toContain(`${BASE}/demo-hostname`);
+    const section = screen.getByRole("region", { name: "Custom hostname" });
+    expect(within(section).getByRole("textbox", { name: "Custom Demo hostname" })).toBeDisabled();
+    expect(within(section).getByRole("button", { name: "Connect" })).toHaveAttribute("title", "Only the owner can set the Demo's hostname");
+  });
+
+  it("hides the custom hostname from a guest", async () => {
+    me = "per_Rosa";
+    replies.set(`${BASE}/design/settings`, settings({ can: { switch: false } }));
+    replies.set(`${BASE}/demo`, demo({ custom_hostname: { hostname: "demo.example.com", setup_status: "active" } }));
+    await show();
+    expect(screen.queryByRole("region", { name: "Custom hostname" })).toBeNull();
+    expect(asked).not.toContain(`${BASE}/demo-hostname`);
   });
 });

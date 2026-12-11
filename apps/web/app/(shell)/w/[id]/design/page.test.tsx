@@ -243,4 +243,116 @@ describe("Design (issue 979)", () => {
     expect(screen.getByRole("button", { name: "Anyone with the link" })).toBeDisabled();
     expect(asked).not.toContain(`${BASE}/visibility`);
   });
+
+  it("lists who holds a Demo grant, who gave it and when, with Take back on each row, and offers the rest", async () => {
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Dana", kind: "person", org_id: "org_a", role: "admin", name: "Dana Kim" }] };
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    replies.set(`${BASE}/demo/grants`, { ok: true, data: { grants: [{ principal_id: "agt_ux", granted_by: "per_Dana", granted_at: Date.UTC(2026, 10, 20) }] } });
+    await show();
+    const list = screen.getByRole("list", { name: "Demo grant holders" });
+    expect(list).toHaveTextContent("agt_ux · agent · given by Dana Kim, 2026-11-20");
+    const picker = screen.getByRole("combobox", { name: "Give a Demo grant to" });
+    expect(within(picker).queryByRole("option", { name: /agt_ux/ })).toBeNull();
+    expect(within(picker).getByRole("option", { name: "Rosa Kim · guest" })).toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: "Take back agt_ux · agent's Demo grant" }));
+    expect(sent).toEqual([{ method: "DELETE", url: `${BASE}/demo/grants/agt_ux`, body: {} }]);
+  });
+
+  it("asks a member for the grant holders but never for main's head, and keeps Take back greyed", async () => {
+    me = "per_Marco";
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Marco", kind: "person", org_id: "org_a", role: "member", name: "Marco Diaz" }] };
+    replies.set(`${BASE}/design/settings`, settings({ can: { switch: false } }));
+    replies.set(`${BASE}/demo`, demo());
+    replies.set(`${BASE}/demo/grants`, { ok: true, data: { grants: [{ principal_id: "agt_ux", granted_by: "per_Owner", granted_at: Date.UTC(2026, 10, 20) }] } });
+    await show();
+    expect(asked).toContain(`${BASE}/demo/grants`);
+    expect(asked).not.toContain(`${BASE}/demo/main-head`);
+    const take = within(screen.getByRole("list", { name: "Demo grant holders" })).getByRole("button", { name: /Take back/ });
+    expect(take).toBeDisabled();
+    expect(take).toHaveAttribute("title", "Only the owner or a human admin can do this");
+  });
+
+  it("publishes main's head after the demo's confirmation, and can still take another commit", async () => {
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    replies.set(`${BASE}/demo/main-head`, { ok: true, data: { commit_sha: hex("f", 40), read_at: 1 } });
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Publish from main" }));
+    const confirm = screen.getByRole("group", { name: "Publish mockup/ from main at fffffff?" });
+    expect(confirm).toHaveTextContent("Podster reads only the mockup/ folder at this commit");
+    await userEvent.click(within(confirm).getByRole("button", { name: "Publish" }));
+    expect(sent).toEqual([{ method: "POST", url: `${BASE}/demo/revisions`, body: { default_branch_commit: hex("f", 40) } }]);
+  });
+
+  it("never asks for main's head while Design is off, and a head that isn't a commit is never sent", async () => {
+    replies.set(`${BASE}/design/settings`, settings({ enabled: false }));
+    replies.set(`${BASE}/demo`, demo({ enabled: false }));
+    const first = await show();
+    expect(asked).not.toContain(`${BASE}/demo/main-head`);
+    first.unmount();
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    replies.set(`${BASE}/demo/main-head`, { ok: true, data: { commit_sha: "javascript:alert(1)", read_at: 1 } });
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Publish from main" }));
+    expect(screen.getByRole("textbox", { name: "Publish mockup/ from main" })).toBeInTheDocument();
+  });
+
+  it("after publishing a pasted commit, the next Publish from main offers main's head again", async () => {
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    replies.set(`${BASE}/demo/main-head`, { ok: true, data: { commit_sha: hex("f", 40), read_at: 1 } });
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Publish from main" }));
+    await userEvent.click(screen.getByRole("button", { name: "Another commit…" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Publish mockup/ from main" }), hex("e", 40));
+    await userEvent.click(screen.getByRole("button", { name: "Publish" }));
+    expect(sent).toEqual([{ method: "POST", url: `${BASE}/demo/revisions`, body: { default_branch_commit: hex("e", 40) } }]);
+    await userEvent.click(await screen.findByRole("button", { name: "Publish from main" }));
+    expect(screen.getByRole("group", { name: "Publish mockup/ from main at fffffff?" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Publish mockup/ from main" })).toBeNull();
+  });
+
+  it("asks for the custom Demo hostname's whole request for the owner alone, and shows a member only a name that serves, greyed", async () => {
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ custom_hostname: { hostname: "demo.example.com", setup_status: "active" } }));
+    replies.set(`${BASE}/demo-hostname`, { ok: true, data: { request: null } });
+    const first = await show();
+    expect(asked).toContain(`${BASE}/demo-hostname`);
+    expect(within(screen.getByRole("region", { name: "Custom hostname" })).getByRole("textbox", { name: "Custom Demo hostname" })).toBeEnabled();
+    first.unmount();
+    asked.length = 0;
+    me = "per_Marco";
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Marco", kind: "person", org_id: "org_a", role: "member", name: "Marco Diaz" }] };
+    replies.set(`${BASE}/design/settings`, settings({ can: { switch: false } }));
+    await show();
+    expect(asked).not.toContain(`${BASE}/demo-hostname`);
+    const section = screen.getByRole("region", { name: "Custom hostname" });
+    expect(section).toHaveTextContent("demo.example.com");
+    expect(section).toHaveTextContent("Serves the current Demo · HTTPS on");
+    expect(within(section).getByRole("button", { name: "Remove" })).toBeDisabled();
+    expect(within(section).getByRole("button", { name: "Remove" })).toHaveAttribute("title", "Only the owner can remove the Demo's hostname");
+  });
+
+  it("shows an admin, who may make the Demo Room only, the hostname field greyed: it's the owner's alone (G6 decision 1)", async () => {
+    me = "per_Dana";
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Dana", kind: "person", org_id: "org_a", role: "admin", name: "Dana Kim" }] };
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    await show();
+    expect(asked).not.toContain(`${BASE}/demo-hostname`);
+    const section = screen.getByRole("region", { name: "Custom hostname" });
+    expect(within(section).getByRole("textbox", { name: "Custom Demo hostname" })).toBeDisabled();
+    expect(within(section).getByRole("button", { name: "Connect" })).toHaveAttribute("title", "Only the owner can set the Demo's hostname");
+  });
+
+  it("hides the custom hostname from a guest", async () => {
+    me = "per_Rosa";
+    replies.set(`${BASE}/design/settings`, settings({ can: { switch: false } }));
+    replies.set(`${BASE}/demo`, demo({ custom_hostname: { hostname: "demo.example.com", setup_status: "active" } }));
+    await show();
+    expect(screen.queryByRole("region", { name: "Custom hostname" })).toBeNull();
+    expect(asked).not.toContain(`${BASE}/demo-hostname`);
+  });
 });

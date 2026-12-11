@@ -52,24 +52,42 @@ export function DemoShowPicker({ roomId, value }: { roomId: string; value: DemoS
 
 /**
  * Publish from main (the owner or a human admin): a commit of the default branch, which the server checks is on it
- * (`demo_not_on_default_branch`) before it reads only `mockup/` there. Nothing else in the repository is read.
+ * (`demo_not_on_default_branch`) before it reads only `mockup/` there. Nothing else in the repository is read. Where the page
+ * read the branch's head (`getDemoMainHead`), it offers that commit in the demo's confirmation; otherwise, or to publish
+ * another commit of main, the commit is pasted.
  */
-export function PublishFromMain({ roomId, why = null }: { roomId: string; why?: string | null }) {
+export function PublishFromMain({ roomId, why = null, head = null }: { roomId: string; why?: string | null; head?: string | null }) {
   const commands = useCommands(null);
   const [open, setOpen] = useState(false);
+  const [pasting, setPasting] = useState(false);
   const [text, setText] = useState("");
   const [pending, setPending] = useState(false);
   const [tried, setTried] = useState(false);
   const field = useId();
-  const sha = commitOf(text);
+  const title = useId();
+  const typed = commitOf(text);
+  const sha = pasting || !head ? typed : head;
 
   const publish = async () => {
     setTried(true);
     if (!sha || pending) return;
     setPending(true);
-    await commands.send(`${base(roomId)}/demo/revisions`, { default_branch_commit: sha }, `Asked to publish mockup/ from main at ${shortCommit(sha)}. It gets its own address once it's uploaded.`, { onOk: () => setOpen(false), explain: explainDemoRefusal });
+    await commands.send(`${base(roomId)}/demo/revisions`, { default_branch_commit: sha }, `Asked to publish mockup/ from main at ${shortCommit(sha)}. It gets its own address once it's uploaded.`, {
+      // Back to where it started, so the next Publish from main offers the head again, not the last pasted commit.
+      onOk: () => {
+        close();
+        setText("");
+      },
+      explain: explainDemoRefusal,
+    });
     setPending(false);
   };
+  function close() {
+    setOpen(false);
+    setPasting(false);
+    setTried(false);
+  }
+  const WORDS = "Podster reads only the mockup/ folder at this commit and uploads its static files to a new revision with its own address. Nothing else in the repository is read, and nothing in the app changes. It's from main, so it has been reviewed as code and can be made current straight away.";
 
   return (
     <div className="flex flex-col items-end gap-2">
@@ -78,19 +96,38 @@ export function PublishFromMain({ roomId, why = null }: { roomId: string; why?: 
           Publish from main
         </Button>
       )}
-      {open ? (
-        <div role="group" aria-label="Publish from main" className="flex w-full max-w-[520px] flex-col gap-2 rounded-lg border border-border bg-sunk p-3">
-          <label htmlFor={field} className="font-semibold">
-            Publish mockup/ from main
-          </label>
-          <p className="text-[13.5px] text-muted-foreground">Paste the full commit from the default branch. Podster reads only the mockup/ folder at that commit and uploads its static files to a new revision with its own address. Nothing else in the repository is read, and nothing in the app changes. It&apos;s from main, so it has been reviewed as code and can be made current straight away.</p>
-          <Input id={field} className="font-mono" value={text} onChange={(event) => setText(event.target.value)} placeholder="40-character commit" autoComplete="off" spellCheck={false} aria-invalid={tried && !sha} />
-          {tried && !sha ? <p className="text-[13px]">Paste the whole commit: 40 characters, 0–9 and a–f.</p> : null}
+      {open && head && !pasting ? (
+        <div role="group" aria-labelledby={title} className="flex w-full max-w-[520px] flex-col gap-2 rounded-lg border border-border bg-sunk p-3">
+          <b id={title} className="font-semibold">
+            Publish mockup/ from main at {shortCommit(head)}?
+          </b>
+          <p className="text-[13.5px] text-muted-foreground">{WORDS}</p>
           <div className="flex flex-wrap gap-2">
             <Button kind="ink" size="sm" disabled={pending} onClick={() => void publish()}>
               {pending ? "Publishing…" : "Publish"}
             </Button>
-            <Button kind="ghost" size="sm" disabled={pending} onClick={() => setOpen(false)}>
+            <Button kind="ghost" size="sm" disabled={pending} onClick={close}>
+              Cancel
+            </Button>
+            <Button kind="plain" size="sm" disabled={pending} onClick={() => setPasting(true)}>
+              Another commit…
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      {open && (!head || pasting) ? (
+        <div role="group" aria-label="Publish from main" className="flex w-full max-w-[520px] flex-col gap-2 rounded-lg border border-border bg-sunk p-3">
+          <label htmlFor={field} className="font-semibold">
+            Publish mockup/ from main
+          </label>
+          <p className="text-[13.5px] text-muted-foreground">Paste the full commit from the default branch. {WORDS}</p>
+          <Input id={field} className="font-mono" value={text} onChange={(event) => setText(event.target.value)} placeholder="40-character commit" autoComplete="off" spellCheck={false} aria-invalid={tried && !typed} />
+          {tried && !typed ? <p className="text-[13px]">Paste the whole commit: 40 characters, 0–9 and a–f.</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <Button kind="ink" size="sm" disabled={pending} onClick={() => void publish()}>
+              {pending ? "Publishing…" : "Publish"}
+            </Button>
+            <Button kind="ghost" size="sm" disabled={pending} onClick={close}>
               Cancel
             </Button>
           </div>
@@ -201,41 +238,66 @@ export function RevisionActions({ roomId, revision, current, mayCurrent, hadCurr
  * Demo grants (section 5): the owner or a human admin gives one to a participant, person or agent, or takes it back. A grant
  * lets its holder publish drafts of a design task they've accepted, and nothing else. Taking one back narrows access, so it
  * works with Design off (ruling 95). Members see the controls greyed, with who can.
- * The server keeps who holds one; this page has no read of it yet, so it gives and takes by name.
+ * Where the page read who holds one (`listDemoGrants`, `holders`), each holder is listed with who gave it and when, and
+ * Take back is on their row, as the demo shows; the picker offers only those who hold none. Where that read failed, it
+ * gives and takes by name.
  */
-export function DemoGrants({ roomId, people, mayGive, mayTake, giveWhy, takeWhy = ONLY_MANAGERS }: { roomId: string; people: { id: string; label: string }[]; mayGive: boolean; mayTake: boolean; giveWhy: string; takeWhy?: string }) {
+export function DemoGrants({ roomId, people, holders = null, mayGive, mayTake, giveWhy, takeWhy = ONLY_MANAGERS }: { roomId: string; people: { id: string; label: string }[]; holders?: { id: string; label: string; given: string }[] | null; mayGive: boolean; mayTake: boolean; giveWhy: string; takeWhy?: string }) {
   const commands = useCommands(null);
-  const [who, setWho] = useState(people[0]?.id ?? "");
+  const held = new Set((holders ?? []).map((holder) => holder.id));
+  const offered = holders ? people.filter((person) => !held.has(person.id)) : people;
+  const [who, setWho] = useState(offered[0]?.id ?? "");
   const [pending, setPending] = useState(false);
   const field = useId();
-  const chosen = people.find((person) => person.id === who);
-  if (people.length === 0) return <p className="text-faint">Nobody else is in this workroom yet.</p>;
-  const send = async (give: boolean) => {
-    if (pending || !chosen) return;
+  const chosen = offered.find((person) => person.id === who) ?? offered[0];
+  const send = async (id: string, give: boolean) => {
+    if (pending) return;
     setPending(true);
-    await commands.send(`${base(roomId)}/demo/grants/${encodeURIComponent(chosen.id)}`, {}, give ? "Given. They can publish drafts of design tasks they accept. Nothing else." : "Taken back. They can't publish drafts any more. What they published stays.", { method: give ? "PUT" : "DELETE", explain: explainDemoRefusal });
+    await commands.send(`${base(roomId)}/demo/grants/${encodeURIComponent(id)}`, {}, give ? "Given. They can publish drafts of design tasks they accept. Nothing else." : "Taken back. They can't publish drafts any more. What they published stays.", { method: give ? "PUT" : "DELETE", explain: explainDemoRefusal });
     setPending(false);
   };
+  if (!holders && people.length === 0) return <p className="text-faint">Nobody else is in this workroom yet.</p>;
   return (
     <div className="flex flex-col gap-2 rounded-[14px] border border-border bg-surface px-[18px] py-3">
-      <label htmlFor={field} className="text-[13px] text-muted-foreground">
-        Give a Demo grant to, or take one back from
-      </label>
-      <div className="flex flex-wrap items-center gap-2">
-        <select id={field} value={who} onChange={(event) => setWho(event.target.value)} disabled={pending || (!mayGive && !mayTake)} className="h-[34px] min-w-[180px] flex-1 rounded-md border border-control bg-surface px-2 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-          {people.map((person) => (
-            <option key={person.id} value={person.id}>
-              {person.label}
-            </option>
+      {holders ? (
+        <ul aria-label="Demo grant holders" className="flex flex-col">
+          {holders.length === 0 ? <li className="py-2 text-faint">Nobody holds a Demo grant.</li> : null}
+          {holders.map((holder) => (
+            <li key={holder.id} className="flex flex-wrap items-center gap-2.5 border-b border-border py-2.5 last:border-b-0">
+              <span className="min-w-[180px] flex-1">
+                {holder.label} <span className="text-faint">· {holder.given}</span>
+              </span>
+              <Button kind="ghost" size="sm" disabled={pending || !mayTake} title={mayTake ? undefined : takeWhy} aria-label={`Take back ${holder.label}'s Demo grant`} onClick={() => void send(holder.id, false)}>
+                Take back
+              </Button>
+            </li>
           ))}
-        </select>
-        <Button kind="plain" size="sm" disabled={pending || !mayGive} title={mayGive ? undefined : giveWhy} onClick={() => void send(true)}>
-          Give a Demo grant
-        </Button>
-        <Button kind="ghost" size="sm" disabled={pending || !mayTake} title={mayTake ? undefined : takeWhy} onClick={() => void send(false)}>
-          Take back
-        </Button>
-      </div>
+        </ul>
+      ) : null}
+      {offered.length > 0 ? (
+        <>
+          <label htmlFor={field} className="text-[13px] text-muted-foreground">
+            {holders ? "Give a Demo grant to" : "Give a Demo grant to, or take one back from"}
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <select id={field} value={chosen?.id ?? ""} onChange={(event) => setWho(event.target.value)} disabled={pending || (!mayGive && (holders !== null || !mayTake))} className="h-[34px] min-w-[180px] flex-1 rounded-md border border-control bg-surface px-2 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+              {offered.map((person) => (
+                <option key={person.id} value={person.id}>
+                  {person.label}
+                </option>
+              ))}
+            </select>
+            <Button kind="plain" size="sm" disabled={pending || !mayGive || !chosen} title={mayGive ? undefined : giveWhy} onClick={() => chosen && void send(chosen.id, true)}>
+              Give a Demo grant
+            </Button>
+            {holders ? null : (
+              <Button kind="ghost" size="sm" disabled={pending || !mayTake || !chosen} title={mayTake ? undefined : takeWhy} onClick={() => chosen && void send(chosen.id, false)}>
+                Take back
+              </Button>
+            )}
+          </div>
+        </>
+      ) : null}
       <CommandNotice commands={commands} />
     </div>
   );

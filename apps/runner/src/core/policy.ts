@@ -73,6 +73,14 @@
  * it twice (L5 on #455's review). The decision says what it left out, and consume refuses anything but none or the
  * record's own `reserved_micro_usd`, so a caller can't leave out more (L5, bound 2026-11-18).
  *
+ * - **Room rules** (issue 1046, RUNNER-POLICY.md decisions 3, 4 and 9): what a room's owner set in Podster, from Runner's
+ *   own store (`room_rules`, never `policy.json`, a task or its words), only ever narrows the room's entry, before anything
+ *   else reads it (`effectiveRoom`): approval before each run, fewer tools (no shell takes the toolchains too), fewer
+ *   hosts, outputs held, a shorter run. It can't add a tool, a host, unattended runs, an acknowledgement or a repository.
+ *   Input that isn't a stored revision with schema 1's rules makes the room unusable (`runner_rules_unsupported`), never
+ *   unrestricted. The run's facts gain `room_rules: { revision }` only above revision 0, so every room without rules has
+ *   exactly the facts it had before.
+ *
  * Agent content is data: task text is never an input here, only provenance IDs and organizations. A decision carries
  * IDs, codes, paths and hostnames only, so it can be logged by ID.
  */
@@ -226,6 +234,11 @@ export type RefuseReason =
   | "requester_out_of_scope"
   | "author_out_of_scope"
   | "day_budget_exhausted"
+  // Issue 1046: the room's rules can't be applied here (an unknown schema or field, a malformed answer, or a pairing that
+  // can't read them), so nothing runs in the room. The lifecycle's too, for the same reasons.
+  | "runner_rules_unsupported"
+  // The lifecycle's: the room's newer rules couldn't be read yet, so the task waits rather than run on older ones.
+  | "rules_unavailable"
   // Not the policy's own: the lifecycle's, for a task that runs as a specialist this Runner can't run (`specialists.ts`).
   | "specialist_unavailable"
   | "specialist_revoked";
@@ -298,7 +311,85 @@ export type RunFacts = {
    * exactly as before.
    */
   work_log?: false;
+  /**
+   * Issue 1046: present only where the room has rules (revision above 0), naming the revision the decision applied, so
+   * every room without rules has exactly the facts it had before. The effective tools, hosts, toolchains, outputs and run
+   * cap are the other facts.
+   */
+  room_rules?: { revision: number };
 };
+
+/**
+ * A room's rules, schema 1 (issue 1046, RUNNER-POLICY.md decision 3): each field's default narrows nothing, and none can
+ * grant. `tools` in `TOOLS`' order, each once; `network` sorted exact host names, each once.
+ */
+export type RoomRules = {
+  require_attended: boolean;
+  tools: Tool[] | null;
+  network: string[] | null;
+  outputs_review: boolean;
+  max_run_minutes: number | null;
+};
+export const ROOM_RULES_KEYS = ["require_attended", "tools", "network", "outputs_review", "max_run_minutes"] as const;
+export const MAX_RULE_MINUTES = 1_440;
+
+/**
+ * Schema 1's rules, checked whole and strictly: exactly its five keys, tools in `TOOLS`' order and each once, at most
+ * `MAX_HOSTS` hosts sorted and each once and each a host `isHost` takes, minutes 1 to 1,440 or null. Null for anything
+ * else, which the caller treats as rules it can't apply, never as none.
+ */
+export function parseRoomRules(raw: unknown): RoomRules | null {
+  try {
+    const v = copy(raw);
+    if (!isObj(v) || !keysAre(v, ROOM_RULES_KEYS)) return null;
+    const { require_attended, tools, network, outputs_review, max_run_minutes } = v;
+    if (typeof require_attended !== "boolean" || typeof outputs_review !== "boolean") return null;
+    let ruleTools: Tool[] | null = null;
+    if (tools !== null) {
+      if (!Array.isArray(tools) || tools.length > TOOLS.length || !tools.every(isTool)) return null;
+      if (!tools.every((t, i) => i === 0 || TOOLS.indexOf(t) > TOOLS.indexOf(tools[i - 1]))) return null;
+      ruleTools = [...tools];
+    }
+    let hosts: string[] | null = null;
+    if (network !== null) {
+      if (!Array.isArray(network) || network.length > MAX_HOSTS || !network.every(isHost)) return null;
+      if (!network.every((h, i) => i === 0 || h > network[i - 1])) return null;
+      hosts = [...network];
+    }
+    if (max_run_minutes !== null && !inRange(max_run_minutes, 1, MAX_RULE_MINUTES)) return null;
+    return { require_attended, tools: ruleTools, network: hosts, outputs_review, max_run_minutes: max_run_minutes as number | null };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The room's entry and the run cap after the room's rules (RUNNER-POLICY.md decision 4): always the stricter of the two,
+ * so never wider than the local entry on any field. `mode` asks when the rules require approval; tools and hosts are the
+ * local ones also in the rules' lists; toolchains only while the shell is left; outputs held when the rules ask for
+ * review; the run cap the lower of the two. Everything else is the local value. No rules is the local entry as it is.
+ */
+export function effectiveRoom(local: RoomPolicy, runTimeMs: number, rules: RoomRules | null): { room: RoomPolicy; run_time_ms: number } {
+  if (rules === null) return { room: local, run_time_ms: runTimeMs };
+  const tools = rules.tools === null ? [...local.tools] : local.tools.filter((t) => (rules.tools as Tool[]).includes(t));
+  const network = rules.network === null ? [...local.network] : local.network.filter((h) => (rules.network as string[]).includes(h));
+  const room: RoomPolicy = {
+    ...local,
+    mode: rules.require_attended ? "ask" : local.mode,
+    tools,
+    network,
+    toolchains: tools.includes("shell") ? [...local.toolchains] : [],
+    outputs: rules.outputs_review ? "hold" : local.outputs,
+  };
+  return { room, run_time_ms: rules.max_run_minutes === null ? runTimeMs : Math.min(runTimeMs, rules.max_run_minutes * 60_000) };
+}
+
+/** `evaluate`'s `room_rules` input: absent is none; anything present must be a stored revision of at least 1 with rules. */
+function parseRulesInput(v: unknown): { revision: number; rules: RoomRules } | null {
+  if (!isObj(v) || !keysAre(v, ["revision", "rules"])) return null;
+  const rules = parseRoomRules(v.rules);
+  return inRange(v.revision, 1, Number.MAX_SAFE_INTEGER) && rules ? { revision: v.revision, rules } : null;
+}
 
 export type Decision =
   | { outcome: "refuse"; reason: RefuseReason; task_id?: string; workspace_id?: string; facts?: undefined }
@@ -339,6 +430,12 @@ export type EvaluateInput = {
    * record, never from the policy file or Podster's answers. Only `true` counts.
    */
   references_held?: unknown;
+  /**
+   * Issue 1046: the room's rules as Runner stored them, `{ revision, rules }`, from Runner's own record, never from the
+   * policy file, a task or its words. Absent is none. Anything present that isn't a revision of at least 1 with schema 1's
+   * rules refuses with `runner_rules_unsupported`, never runs unrestricted.
+   */
+  room_rules?: unknown;
   /**
    * Spend counted today and budget reserved by runs not yet settled, in micro-USD; at consume, also this decision's own
    * reservation as `own_reservation_micro_usd`, which is left out of the count.
@@ -750,8 +847,14 @@ function decide(input: EvaluateInput): Decision {
   const ownReservation = Object.hasOwn(b, "own_reservation_micro_usd") ? b.own_reservation_micro_usd : 0;
   if (!isCount(spent) || !isCount(reserved) || !isCount(ownReservation) || ownReservation > reserved) return { outcome: "refuse", reason: "budget_invalid", ...ids };
 
-  const room = config.rooms.find((r) => r.room_id === ids.workspace_id);
-  if (!room) return { outcome: "refuse", reason: "room_not_configured", ...ids };
+  const localRoom = config.rooms.find((r) => r.room_id === ids.workspace_id);
+  if (!localRoom) return { outcome: "refuse", reason: "room_not_configured", ...ids };
+  // Issue 1046: the room's rules narrow its entry before anything reads it. Malformed rules are never read as none.
+  const hasRules = Object.hasOwn(given, "room_rules") && given.room_rules !== undefined;
+  const rulesInput = hasRules ? parseRulesInput(given.room_rules) : null;
+  if (hasRules && rulesInput === null) return { outcome: "refuse", reason: "runner_rules_unsupported", ...ids };
+  const effective = effectiveRoom(localRoom, config.caps.run_time_ms, rulesInput?.rules ?? null);
+  const room = effective.room;
 
   const inScope = (a: Actor) => a.org === null || a.org === config.owner_org || room.allowed_orgs.includes(a.org);
   if (!inScope(prov.requester)) return { outcome: "refuse", reason: "requester_out_of_scope", ...ids };
@@ -779,7 +882,7 @@ function decide(input: EvaluateInput): Decision {
     result_tool: RESULT_TOOL,
     workspace_root: config.workspace_root,
     task_folder: `${config.workspace_root}/${ids.workspace_id}/${ids.task_id}`,
-    caps: { ...config.caps },
+    caps: { ...config.caps, run_time_ms: effective.run_time_ms },
     outputs: room.outputs === "share" && allInternal && (!isPublic || publicShare) ? "share" : "hold",
     policy_revision: config.revision,
     room_visibility: prov.room_visibility,
@@ -792,6 +895,7 @@ function decide(input: EvaluateInput): Decision {
     ...(prompt.deliverable === null ? {} : { deliverable_types: prompt.deliverable }),
     ...(room.references && own(given, "references_held") === true ? { references: true as const } : {}),
     ...(room.work_log ? {} : { work_log: false as const }),
+    ...(rulesInput === null ? {} : { room_rules: { revision: rulesInput.revision } }),
   };
   // The reservation left out of the day's count, so consume can hold it to the decision's own (L5, bound 2026-11-18).
   const excluded = { excluded_reservation_micro_usd: ownReservation };
@@ -832,6 +936,50 @@ export function factsKey(decision: Decision): string | null {
     return isDecision(d) ? canonical(d.facts) : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Whether a running run's decided facts still fit inside a fresh decision's (issue 1046, RUNNER-POLICY.md decision 8), for
+ * a check-in where either names room rules: its tools, hosts and toolchains each a subset of the fresh ones; its outputs
+ * `hold`, or `share` with the fresh `share`; its run cap no higher than the fresh one; and every other fact, the other
+ * caps included, equal. The rules' revision is left out. So a narrowing the run no longer fits stops it, and a widening
+ * leaves it on the facts it was decided on (ruling 49). Anything that doesn't read doesn't fit.
+ */
+export function factsFit(decidedKey: string, fresh: Decision): boolean {
+  try {
+    const d = copy(fresh);
+    if (!isDecision(d)) return false;
+    const was = copy(JSON.parse(decidedKey));
+    const now = d.facts as unknown as Obj;
+    if (!isObj(was) || !isObj(now) || !isObj(was.caps) || !isObj(now.caps)) return false;
+    const list = (o: Obj, k: string): unknown[] | null => (Array.isArray(o[k]) ? (o[k] as unknown[]) : null);
+    for (const k of ["tools", "network", "toolchains"]) {
+      const a = list(was, k);
+      const b = list(now, k);
+      if (!a || !b || !a.every((x) => b.includes(x))) return false;
+    }
+    if (was.shell === true && now.shell !== true) return false;
+    if (was.outputs !== "hold" && !(was.outputs === "share" && now.outputs === "share")) return false;
+    if (!isCount(was.caps.run_time_ms) || !isCount(now.caps.run_time_ms) || was.caps.run_time_ms > now.caps.run_time_ms) return false;
+    const rest = (o: Obj) => {
+      const { tools: _t, network: _n, toolchains: _c, shell: _s, outputs: _o, room_rules: _r, caps, ...others } = o;
+      const { run_time_ms: _m, ...otherCaps } = caps as Obj;
+      return canonical({ ...others, caps: otherCaps });
+    };
+    return rest(was) === rest(now);
+  } catch {
+    return false;
+  }
+}
+
+/** The room rules' revision a decision's facts were made on: 0 for none, or a key that doesn't read. */
+export function rulesRevisionOf(factsKeyText: string | null | undefined): number {
+  try {
+    const facts = copy(JSON.parse(factsKeyText ?? "null"));
+    return isObj(facts) && isObj(facts.room_rules) && isCount(facts.room_rules.revision) ? facts.room_rules.revision : 0;
+  } catch {
+    return 0;
   }
 }
 

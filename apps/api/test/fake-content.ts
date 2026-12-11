@@ -367,8 +367,9 @@ async function fakeAppHost(request: Request, url: URL, from: ContentPartition): 
   if (held.status !== undefined) return new Response(held.body ?? "", { status: held.status });
   if (held.body !== undefined) return new Response(held.body, { status: 200, headers: { "content-type": "application/json" } });
   // A Demo host serves the marker of the script its entry names, as the content Worker would, unless a test said
-  // otherwise above: `demo:<gate>:<gate ID>:<epoch>:<script>`.
-  const demoScript = entry?.startsWith("demo:") ? entry.split(":")[4] : undefined;
+  // otherwise above: `demo:<gate>:<gate ID>:<epoch>:<script>`, and on a custom Demo hostname (issue 979, slice G6) that,
+  // `@` and the host.
+  const demoScript = entry?.startsWith("demo:") ? entry.split(":")[4]?.split("@")[0] : undefined;
   const served = held.script ?? demoScript;
   const file = served ? uploads.get(served)?.written?.files[MARKER_FILE] : undefined;
   if (file) return new Response(Buffer.from(file.base64, "base64"), { status: 200, headers: { "content-type": file.type } });
@@ -386,6 +387,9 @@ export async function fakeContent(request: Request, from: ContentPartition = "de
   // A custom hostname a test said serves a marker (M6 step 8e): as the content Worker would for that host once its
   // entry names a script, which here a test says outright. Only a host a test named, so no other call is taken for one.
   if (url.pathname === MARKER_FILE && markerHosts.has(url.hostname) && !partitionNamed("control", url.hostname)) return fakeAppHost(request, url, from);
+  // A custom Demo hostname (issue 979, G6 decision 8) serves its marker once its entry, in the custom Demo form, names
+  // this very host, as the content Worker would.
+  if (url.pathname === MARKER_FILE && !partitionNamed("control", url.hostname) && stateOf(from).entries.get(url.hostname)?.startsWith("demo:") && stateOf(from).entries.get(url.hostname)?.endsWith(`@${url.hostname}`)) return fakeAppHost(request, url, from);
   // The marker and upload parts are kept by host and by script, not by partition, so any control host reaches them.
   const control = partitionNamed("control", url.hostname);
   if (control && url.pathname.startsWith("/marker-")) {

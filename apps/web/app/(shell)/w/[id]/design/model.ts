@@ -53,6 +53,23 @@ export type Demo = {
   kept?: number | null;
 };
 
+/** `listDemoGrants`: who holds a Demo grant now, who gave it and when. The room's own people only; IDs and times. */
+export type DemoGrant = { principal_id: string; granted_by: string; granted_at: number };
+export type DemoGrants = { grants: DemoGrant[] };
+
+/** `getDemoMainHead`: the default branch's head for Publish from main, or null when it couldn't be named. */
+export type DemoMainHead = { commit_sha: string | null; read_at: number | null };
+
+/** The head as a commit the contract takes, or null: anything else the read carried is never sent. */
+export const mainHeadOf = (read: DemoMainHead | null | undefined) => (read && typeof read.commit_sha === "string" && COMMIT.test(read.commit_sha) ? read.commit_sha : null);
+
+/** The grants as the read gave them, or null where the read failed or isn't there yet: the panel then gives and takes by name. */
+export const grantsOf = (read: unknown): DemoGrant[] | null => {
+  if (typeof read !== "object" || read === null || !Array.isArray((read as DemoGrants).grants)) return null;
+  const grants = (read as DemoGrants).grants;
+  return grants.every((grant) => typeof grant?.principal_id === "string" && typeof grant.granted_by === "string" && typeof grant.granted_at === "number") ? grants : null;
+};
+
 export const DEMO_NOT_APP = "A Demo is a design, not the app. It isn't a release, and Preview and Production are unaffected.";
 
 /** Limits the server holds (DESIGN-DEMO.md section 4), named here only to say them. */

@@ -22,6 +22,7 @@
 import { AgentAuthClient, generateKeypair, signHostJWT, type Keypair } from "@auth/agent";
 import { RUNNER_CAPABILITIES, SWITCHED } from "./capabilities.js";
 import { REFERENCE_CAPABILITIES } from "./references.js";
+import { ROOM_RULES_CAPABILITIES } from "./room-rules.js";
 import { Connection } from "./connection.js";
 import { errorFrom, GatewayError, meaningOf, readBounded } from "./errors.js";
 import { boundedBodies, gatewayFetch } from "./gateway.js";
@@ -271,19 +272,23 @@ async function register(deps: PairingDeps, storage: RunnerStorage): Promise<Regi
     // reference reads off doesn't list those (issue 1029): on `invalid_capabilities`, the same list without one set, then
     // the other, then both. Nothing else is ever dropped or added.
     // Each later list says what it leaves out, and the log names it once Podster takes one (review L4 of PR 1059).
+    // Issue 1046: one with Runner's room rules off doesn't list those either, so each list is tried with them, then without.
     const without = (drop: readonly string[]) => RUNNER_CAPABILITIES.filter((c) => !drop.includes(c));
-    const lists: [string[], string | null][] = [
-      [without([]), null],
-      [without(REFERENCE_CAPABILITIES), "reference_reads_not_offered"],
-      [without(SWITCHED), "managed_repositories_not_offered"],
-      [without([...SWITCHED, ...REFERENCE_CAPABILITIES]), "reference_reads_and_managed_repositories_not_offered"],
+    const bases: [readonly string[], string | null][] = [
+      [[], null],
+      [REFERENCE_CAPABILITIES, "reference_reads_not_offered"],
+      [SWITCHED, "managed_repositories_not_offered"],
+      [[...SWITCHED, ...REFERENCE_CAPABILITIES], "reference_reads_and_managed_repositories_not_offered"],
     ];
+    const lists: [string[], string[]][] = bases.flatMap(([drop, code]): [string[], string[]][] => [
+      [without(drop), code === null ? [] : [code]],
+      [without([...drop, ...ROOM_RULES_CAPABILITIES]), [...(code === null ? [] : [code]), "room_rules_not_offered"]],
+    ]);
     let connected;
     for (let i = 0; ; i++) {
       try {
         connected = await connect(lists[i][0]);
-        const dropped = lists[i][1];
-        if (dropped !== null) deps.log("pairing.register", "without_switched", { code: dropped });
+        for (const dropped of lists[i][1]) deps.log("pairing.register", "without_switched", { code: dropped });
         break;
       } catch (error) {
         if ((error as { code?: unknown })?.code !== "invalid_capabilities" || stop.signal.aborted || i === lists.length - 1) throw error;

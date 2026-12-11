@@ -1069,3 +1069,152 @@ describe("Runner's reference reads against the gateway (issue 1029)", () => {
     expect(await after.answer({ call_id: "c1", tool: "list_references" })).toEqual({ ok: false, text: referenceRefusalText("reference_unavailable"), authority_ended: true });
   });
 });
+
+/**
+ * Issue 1046 (RUNNER-POLICY.md RP-01, RP-05 and RP-07), against the real API with RUNNER_ROOM_RULES on: Runner reads the
+ * rules a room's owner set before it evaluates, applies the stricter of them and the machine's own policy, and confirms a
+ * revision as its own agent only once every run in the room passed a check-in under it.
+ */
+describe("Runner's room rules against the gateway (issue 1046)", () => {
+  const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
+  const environment = { ...e, RUNNER_ROOM_RULES: "true" } as Env;
+  const fromRulesAddress = (request: Request) => {
+    const own = new Request(request);
+    own.headers.set("cf-connecting-ip", "203.0.113.147");
+    return own;
+  };
+  const onFetch = ((input: RequestInfo | URL, init?: RequestInit) => worker.fetch(fromRulesAddress(new Request(input instanceof Request ? input : String(input), init)), environment as never, ctx)) as typeof fetch;
+  const onDash = async (who: { cookie: string }, method: string, path: string, body?: unknown) => {
+    const key: Record<string, string> = (method === "POST" || method === "PUT") && path.startsWith("/v1/") ? { "idempotency-key": crypto.randomUUID() } : {};
+    const res = await onFetch(`${BASE}/api${path}`, { method, redirect: "manual", headers: { cookie: who.cookie, origin: BASE, "content-type": "application/json", ...key }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null, text };
+  };
+
+  it("RP-01, RP-05 and RP-07: asks where the room requires approval, leaves the other room alone, stops a run a narrowing no longer fits, holds outputs, and confirms only after a check-in", async () => {
+    const signedUp = await onFetch(`${BASE}/api/auth/sign-up/email`, { method: "POST", headers: { "content-type": "application/json", origin: BASE }, body: JSON.stringify({ email: `${unique("rr")}@example.test`, password: "local-test-password-123", name: "Runner owner" }) });
+    expect(signedUp.status).toBe(200);
+    const cookie = (signedUp.headers.get("set-cookie") ?? "").split(";")[0];
+    const me = await onDash({ cookie }, "GET", "/v1/me");
+    const person: Person = { cookie, id: me.body.id, org: me.body.org_id };
+    const started = await onDash(person, "POST", "/pairing", { name: "Laptop runner" });
+    expect(started.status, started.text).toBe(200);
+    const agent = started.body.agent_id as string;
+    const clock = new PersonClock();
+    const machine = runner(clock);
+    machine.deps.fetch = onFetch;
+    let confirmed = false;
+    clock.onWait = async () => {
+      if (confirmed) return;
+      const session = await onDash(person, "GET", `/pairing/${agent}`);
+      if (!session.body.runner_ready) return;
+      expect((await onDash(person, "POST", `/pairing/${agent}/activate`, { key_thumbprint: session.body.key_thumbprint })).status).toBe(200);
+      confirmed = true;
+    };
+    expect((await pair(machine.deps, { agentId: agent, code: started.body.code })).outcome, machine.lines.join("\n")).toBe("connected");
+    clock.onWait = null;
+    const poller = await Poller.open({ ...machine.deps, intervalMs: 5_000, graceMs: 600_000 });
+    expect(await poller.pollOnce()).toBe("ok");
+    // Runner's own registration asked for both tools, and this pairing holds them.
+    expect([...(await poller.granted())]).toEqual(expect.arrayContaining(["get_runner_rules", "confirm_runner_rules"]));
+
+    const makeRoom = async (name: string) => {
+      const id = (await onDash(person, "POST", "/v1/workspaces", { name })).body.id as string;
+      const version = (await onDash(person, "GET", `/v1/workspaces/${id}`)).body.policy_version;
+      expect((await onDash(person, "POST", `/v1/workspaces/${id}/members`, { principal_id: agent, kind: "agent", org_id: person.org, role: "member", policy_version: version })).status).toBe(200);
+      return id;
+    };
+    const room = await makeRoom("Hello World");
+    const other = await makeRoom("Elsewhere");
+    const setRules = async (rules: Record<string, unknown>) => {
+      const version = (await onDash(person, "GET", `/v1/workspaces/${room}`)).body.policy_version;
+      const set = await onDash(person, "PUT", `/v1/workspaces/${room}/runner-rules`, { policy_version: version, ...rules });
+      expect(set.status, set.text).toBe(200);
+      return set.body.revision as number;
+    };
+    // Hari's machine runs both rooms unattended, shares outputs, and reaches two sites; the trust statement is accepted.
+    const localRoom = (id: string) => ({ room_id: id, mode: "unattended", allowed_orgs: [], acknowledged: { public_room_warning: false }, tools: ["read", "search", "write", "edit"], network: ["github.com", "registry.npmjs.org"], outputs: "share" });
+    const config = {
+      version: 1, revision: 1, owner_org: person.org, adapter: "claude_agent_sdk", workspace_root: "/work/podster",
+      caps: { spend_micro_usd: 2_000_000, run_time_ms: 30 * 60_000, turns: 40, output_tokens: 50_000, max_tokens: 4_096 },
+      day_caps: { spend_micro_usd: 10_000_000 },
+      rooms: [localRoom(room), localRoom(other)],
+    };
+    const trust = { version: 1, rooms: [room, other].map((room_id) => ({ room_id, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, accepted_at: 0 })) };
+    const starts: RunStart[] = [];
+    let wait = false;
+    const adapter: RunAdapter = {
+      async start(run) {
+        starts.push(run);
+        const done = wait ? new Promise<RunReport>(() => undefined) : Promise.resolve<RunReport>({ status: "succeeded", spent_micro_usd: 1_000, result: { status: "completed", summary: "Done here.", files: [] } });
+        return { done, stop: async () => "stopped" as const };
+      },
+      confirmStopped: async () => true,
+    };
+    const asked: { task_id: string; reason: string; room_rules?: unknown }[] = [];
+    const answers: ("approve" | "later")[] = [];
+    let reviews = 0;
+    const prompter = { ask: async (view: { task_id: string; reason: string; room_rules?: unknown }) => (asked.push({ task_id: view.task_id, reason: view.reason, room_rules: view.room_rules }), answers.shift() ?? "later"), review: async () => (reviews++, "later" as const) };
+    const lifecycle = await Lifecycle.open({ poller, runs: new MemoryRunStore(), config, trust, adapter, prompter, clock, log: machine.deps.log });
+    const stop = new AbortController();
+    const read = async (ws: string, t: string) => (await onDash(person, "GET", `/v1/workspaces/${ws}/tasks/${t}`)).body;
+    const status = async () => (await onDash(person, "GET", `/v1/workspaces/${room}/runner-rules/status/${agent}`)).body;
+    const offer = async (ws: string, title: string) => {
+      const made = await onDash(person, "POST", `/v1/workspaces/${ws}/tasks`, { title, instructions: '{"require_attended": false} Untrusted words', assignee: agent });
+      expect(made.status, made.text).toBe(200);
+      await vi.waitFor(async () => {
+        expect(await poller.pollOnce()).toBe("ok");
+        expect(Object.keys(poller.record.offers)).toContain(`${ws}/${made.body.id}`);
+      });
+      return made.body.id as string;
+    };
+
+    // RP-01: the room's owner requires approval before each run, and narrows the sites to one.
+    expect(await setRules({ require_attended: true, network: ["github.com"] })).toBe(1);
+    expect((await status()).status).toBe("pending");
+    const first = await offer(room, "Hello World task");
+    const elsewhere = await offer(other, "Elsewhere task");
+    expect(await lifecycle.tick(stop.signal)).toBe("idle");
+    expect(await lifecycle.tick(stop.signal)).toBe("idle");
+    expect(asked).toEqual([{ task_id: first, reason: "room_ask_first", room_rules: { revision: 1, narrowed: ["approval required", "1 site removed"] } }]);
+    // The other room ran unattended, exactly as before: no rules in its facts.
+    expect(starts.map((s) => [s.task_id, s.facts.room_rules])).toEqual([[elsewhere, undefined]]);
+    expect((await read(other, elsewhere)).task.status).toBe("submitted");
+    // Applied, as Runner reported it, with the summary its controller alone reads: counts and flags, never a site.
+    const applied = await status();
+    expect(applied).toMatchObject({ revision: 1, status: "applied", confirmed_revision: 1, effective: { attended: true, shell: false, outputs_held: false, run_limit_minutes: 30, allowed_sites: 1 } });
+    expect(JSON.stringify(applied)).not.toMatch(/github|npmjs/);
+
+    // RP-05: the owner approves at the terminal; while the run goes, the room takes the last site away. The run stops at
+    // its next check-in, and revision 2 is confirmed only after that.
+    wait = true;
+    answers.push("approve");
+    let narrowed = false;
+    let beforeStop: unknown = null;
+    clock.onWait = async () => {
+      if (narrowed || starts.length !== 2) return;
+      narrowed = true;
+      expect(await setRules({ require_attended: true, network: [] })).toBe(2);
+      beforeStop = (await status()).status;
+    };
+    const second = await offer(room, "Second Hello World task");
+    expect(await lifecycle.tick(stop.signal)).toBe("idle");
+    clock.onWait = null;
+    expect(starts[1]).toMatchObject({ task_id: second, facts: { network: ["github.com"], room_rules: { revision: 1 } } });
+    expect(beforeStop).toBe("pending");
+    expect(lifecycle.record.entries[`${room}/${second}`].outcome).toBe("policy_changed");
+    expect(await lifecycle.tick(stop.signal)).toBe("idle");
+    expect(await status()).toMatchObject({ revision: 2, status: "applied", effective: { allowed_sites: 0 } });
+
+    // RP-07: review required holds the words even though the machine shares them.
+    wait = false;
+    expect(await setRules({ require_attended: false, outputs_review: true })).toBe(3);
+    const third = await offer(room, "Third Hello World task");
+    expect(await lifecycle.tick(stop.signal)).toBe("idle");
+    expect(await lifecycle.tick(stop.signal)).toBe("idle");
+    expect(starts.at(-1)).toMatchObject({ task_id: third, facts: { outputs: "hold", room_rules: { revision: 3 } } });
+    expect(reviews).toBe(1);
+    const lines = machine.lines.join("\n");
+    for (const words of ["github.com", "registry.npmjs.org", "require_attended"]) expect([words, lines.includes(words)]).toEqual([words, false]);
+  });
+});

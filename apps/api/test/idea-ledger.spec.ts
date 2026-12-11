@@ -75,6 +75,31 @@ describe("idea-reward ledger", () => {
     expect((await counted(ledger))[0]).toMatchObject({ reserved_minor: 10_000, outstanding_minor: 10_000, seq: 3 });
   });
 
+  it("never replaces a round that still counts money: a re-reserve is refused until the round settles to 0", async () => {
+    const ledger = ownLedger();
+    const id = round();
+    expect((await call(ledger, "reserve", { round_id: id, workspace_id: "ws_re", budget_minor: 50_000, seq: 1 })).body).toEqual({ reserved: true });
+    // Settled up past the budget (Stripe charged more): a later reserve would drop money the round holds.
+    expect((await call(ledger, "settle", { round_id: id, workspace_id: "ws_re", outstanding_minor: 51_000, seq: 2 })).body).toEqual({ settled: true });
+    expect((await call(ledger, "reserve", { round_id: id, workspace_id: "ws_re", budget_minor: 50_000, seq: 3 })).body).toEqual({ reserved: false, reason: "round_still_counting" });
+    // Partly transferred: the same.
+    expect((await call(ledger, "settle", { round_id: id, workspace_id: "ws_re", outstanding_minor: 20_000, seq: 4 })).body).toEqual({ settled: true });
+    expect((await call(ledger, "reserve", { round_id: id, workspace_id: "ws_re", budget_minor: 2_500, seq: 5 })).body).toEqual({ reserved: false, reason: "round_still_counting" });
+    expect((await counted(ledger))[0]).toMatchObject({ reserved_minor: 50_000, outstanding_minor: 20_000, seq: 4 });
+    // Settled to 0, a fresh reserve is taken.
+    expect((await call(ledger, "settle", { round_id: id, workspace_id: "ws_re", outstanding_minor: 0, seq: 6 })).body).toEqual({ settled: true });
+    expect((await call(ledger, "reserve", { round_id: id, workspace_id: "ws_re", budget_minor: 10_000, seq: 7 })).body).toEqual({ reserved: true });
+    expect((await counted(ledger))[0]).toMatchObject({ reserved_minor: 10_000, outstanding_minor: 10_000, seq: 7 });
+  });
+
+  it("keeps the count of a settle that came first: a later reserve can't replace it", async () => {
+    const ledger = ownLedger();
+    const id = round();
+    expect((await call(ledger, "settle", { round_id: id, workspace_id: "ws_first", outstanding_minor: 5_000, seq: 2 })).body).toEqual({ settled: false, unknown: true });
+    expect((await call(ledger, "reserve", { round_id: id, workspace_id: "ws_first", budget_minor: 10_000, seq: 3 })).body).toEqual({ reserved: false, reason: "round_still_counting" });
+    expect(await counted(ledger)).toEqual([{ round_id: id, workspace_id: "ws_first", reserved_minor: 0, outstanding_minor: 5_000, seq: 2 }]);
+  });
+
   it("refuses another room's round and malformed calls, changing nothing", async () => {
     const ledger = ownLedger();
     const id = round();

@@ -19,7 +19,7 @@ const ON: Switches = Switches {
 
 #[test]
 fn a_reserve_needs_both_switches_and_a_test_key() {
-    assert_eq!(decide_reserve(ON, 0, 10_000), Ok(()));
+    assert_eq!(decide_reserve(ON, None, 0, 10_000), Ok(Reserve::Fresh));
     for off in [
         Switches {
             idea_rewards: false,
@@ -34,18 +34,23 @@ fn a_reserve_needs_both_switches_and_a_test_key() {
             ..ON
         },
     ] {
-        assert_eq!(decide_reserve(off, 0, 10_000), Err(RewardError::RewardsOff));
+        assert_eq!(
+            decide_reserve(off, None, 0, 10_000),
+            Err(ReserveRefusal::Reward(RewardError::RewardsOff))
+        );
     }
 }
 
 #[test]
 fn a_reserve_takes_a_budget_within_the_q6_figures_only() {
-    assert_eq!(decide_reserve(ON, 0, 2_500), Ok(()));
-    assert_eq!(decide_reserve(ON, 0, 50_000), Ok(()));
+    assert_eq!(decide_reserve(ON, None, 0, 2_500), Ok(Reserve::Fresh));
+    assert_eq!(decide_reserve(ON, None, 0, 50_000), Ok(Reserve::Fresh));
     for budget in [0, -1, 2_499, 50_001, i64::MAX] {
         assert_eq!(
-            decide_reserve(ON, 0, budget),
-            Err(RewardError::InvalidArgument("budget_minor"))
+            decide_reserve(ON, None, 0, budget),
+            Err(ReserveRefusal::Reward(RewardError::InvalidArgument(
+                "budget_minor"
+            )))
         );
     }
 }
@@ -53,21 +58,21 @@ fn a_reserve_takes_a_budget_within_the_q6_figures_only() {
 #[test]
 fn a_reserve_stays_within_the_pilot_limit_beside_every_other_round() {
     assert_eq!(
-        decide_reserve(ON, PILOT_OUTSTANDING_MAX_MINOR - 50_000, 50_000),
-        Ok(())
+        decide_reserve(ON, None, PILOT_OUTSTANDING_MAX_MINOR - 50_000, 50_000),
+        Ok(Reserve::Fresh)
     );
     assert_eq!(
-        decide_reserve(ON, PILOT_OUTSTANDING_MAX_MINOR - 49_999, 50_000),
-        Err(RewardError::RewardsLimit)
+        decide_reserve(ON, None, PILOT_OUTSTANDING_MAX_MINOR - 49_999, 50_000),
+        Err(ReserveRefusal::Reward(RewardError::RewardsLimit))
     );
     // A ledger already over the limit, as a settle that counted more can leave it, takes nothing new.
     assert_eq!(
-        decide_reserve(ON, PILOT_OUTSTANDING_MAX_MINOR + 1, 2_500),
-        Err(RewardError::RewardsLimit)
+        decide_reserve(ON, None, PILOT_OUTSTANDING_MAX_MINOR + 1, 2_500),
+        Err(ReserveRefusal::Reward(RewardError::RewardsLimit))
     );
     assert_eq!(
-        decide_reserve(ON, -1, 2_500),
-        Err(RewardError::RewardsLimit)
+        decide_reserve(ON, None, -1, 2_500),
+        Err(ReserveRefusal::Reward(RewardError::RewardsLimit))
     );
 }
 
@@ -117,4 +122,69 @@ fn calls_apply_in_the_rooms_order() {
     assert!(!applies(Some(3), 2));
     assert!(!applies(None, 0));
     assert!(!applies(None, -1));
+}
+
+#[test]
+fn a_round_that_counts_money_takes_only_the_same_reserve_again() {
+    let held = |reserved_minor, outstanding_minor| {
+        Some(Held {
+            reserved_minor,
+            outstanding_minor,
+        })
+    };
+    // The same reserve again, the pilot full or not, counted once.
+    assert_eq!(
+        decide_reserve(
+            ON,
+            held(10_000, 10_000),
+            PILOT_OUTSTANDING_MAX_MINOR,
+            10_000
+        ),
+        Ok(Reserve::Repeat)
+    );
+    // Partly settled, settled up past the budget, or a different budget: its count is never replaced.
+    for (reserved, outstanding, budget) in [
+        (10_000, 4_000, 10_000),
+        (10_000, 12_000, 10_000),
+        (10_000, 10_000, 20_000),
+        (0, 5_000, 10_000),
+    ] {
+        assert_eq!(
+            decide_reserve(ON, held(reserved, outstanding), 0, budget),
+            Err(ReserveRefusal::StillCounting)
+        );
+    }
+    assert_eq!(ReserveRefusal::StillCounting.code(), "round_still_counting");
+    // Settled to 0, or made by an early settle that counts nothing: a fresh reserve under the limit.
+    assert_eq!(
+        decide_reserve(ON, held(10_000, 0), 0, 20_000),
+        Ok(Reserve::Fresh)
+    );
+    assert_eq!(
+        decide_reserve(ON, held(0, 0), 0, 10_000),
+        Ok(Reserve::Fresh)
+    );
+}
+
+#[test]
+fn even_the_same_reserve_again_needs_both_switches_and_a_test_key() {
+    let held = Some(Held {
+        reserved_minor: 10_000,
+        outstanding_minor: 10_000,
+    });
+    for off in [
+        Switches {
+            idea_rewards: false,
+            ..ON
+        },
+        Switches {
+            test_key: false,
+            ..ON
+        },
+    ] {
+        assert_eq!(
+            decide_reserve(off, held, 0, 10_000),
+            Err(ReserveRefusal::Reward(RewardError::RewardsOff))
+        );
+    }
 }

@@ -4,13 +4,16 @@
 //! tasks' limits ([`payment_ledger::LEDGER`]), in a table of its own, so neither limit ever counts the other's money. The
 //! rule is `podster_core::idea_ledger`'s; this file reads the rows, asks it, and writes what it decided, in one transaction.
 //!
-//! - **Reserve** a round's whole budget before anything is sent to Stripe. The same round, room and budget asked again is
-//!   taken again without counting twice. Refused with a reason (`rewards_off`, `invalid_argument`, `idea_rewards_limit`)
-//!   rather than an error, so the room answers its own code.
+//! - **Reserve** a round's whole budget before anything is sent to Stripe. The same round, room and budget asked again,
+//!   while the round still counts all of it, is taken again without counting twice. A round that counts money is never
+//!   replaced (`round_still_counting`): the room settles it to 0 first. Refused with a reason (`rewards_off`,
+//!   `round_still_counting`, `invalid_argument`, `idea_rewards_limit`) rather than an error, so the room answers its own
+//!   code. The switches and key guard are checked on every reserve, a repeat included.
 //! - **Settle** a round to what the room's record says it still holds: 0 when its Checkout expired or its payment failed,
 //!   and later `received − transferred − refunded`. Counting less outside test mode waits; counting more always applies.
 //! - **Rooms**: the rooms holding a round that still counts, or that settled to 0 in the last 90 days, for the operators'
-//!   queue. Routing only: each room decides from its own record.
+//!   queue. Routing only: each room decides from its own record. It runs no test-key check: it answers room IDs only, moves
+//!   and promises nothing, and operators must still find rooms holding money after the key or switches change.
 //! - **In the order the room made them**: every call carries the round's next number, and a call overtaken by a later one
 //!   changes nothing. A settle that reaches the ledger before its own reserve leaves its number in a row of its own,
 //!   counting what it said, so the late reserve is refused.
@@ -24,7 +27,7 @@
 //! before it (the one live ledger holds staging's test money) and a mistake there would stop every paid-task call too.
 //! The first change to the **shape** of an existing ledger table must bring that mechanism first, in its own reviewed PR.
 use super::*;
-use podster_core::idea_ledger::{applies, decide_reserve, decide_settle, Settle};
+use podster_core::idea_ledger::{applies, decide_reserve, decide_settle, Held, Reserve, Settle};
 use podster_core::idea_rewards::{Switches, ROUND_ID_PREFIX};
 
 pub(crate) const RESERVE: &str = "/internal/idea-ledger-reserve";
@@ -130,16 +133,6 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, switches: Switches, now: i
         if !applies(row["seq"].as_i64(), seq) {
             return Ok(json!({ "reserved": false, "overtaken": true }));
         }
-        // The same reserve again, while the round still counts all of it: taken again, counted once.
-        let reserved = int(&row["reserved_minor"]);
-        if reserved > 0 && reserved == budget && int(&row["outstanding_minor"]) == budget {
-            exec(
-                sql,
-                "UPDATE idea_reward_ledger SET seq = ? WHERE round_id = ?",
-                vec![seq.into(), round.into()],
-            )?;
-            return Ok(json!({ "reserved": true }));
-        }
     }
     let others = rows(
         sql,
@@ -148,8 +141,24 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, switches: Switches, now: i
     )?
     .first()
     .map_or(0, |r| int(&r["n"]));
-    if let Err(refusal) = decide_reserve(switches, others, budget) {
-        return Ok(json!({ "reserved": false, "reason": refusal.code() }));
+    let held = row.as_ref().map(|row| Held {
+        reserved_minor: int(&row["reserved_minor"]),
+        outstanding_minor: int(&row["outstanding_minor"]),
+    });
+    // Core decides every reserve, the same one again included, so the switches and the key guard are never skipped, and a
+    // round that still counts money is never replaced (round_still_counting).
+    match decide_reserve(switches, held, others, budget) {
+        Err(refusal) => return Ok(json!({ "reserved": false, "reason": refusal.code() })),
+        Ok(Reserve::Repeat) => {
+            exec(
+                sql,
+                "UPDATE idea_reward_ledger SET seq = ? WHERE round_id = ?",
+                vec![seq.into(), round.into()],
+            )?;
+            return Ok(json!({ "reserved": true }));
+        }
+        // Only a row that counts nothing, or none, is replaced.
+        Ok(Reserve::Fresh) => {}
     }
     exec(
         sql,

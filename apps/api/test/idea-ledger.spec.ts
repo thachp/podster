@@ -92,6 +92,15 @@ describe("idea-reward ledger", () => {
     expect((await counted(ledger))[0]).toMatchObject({ reserved_minor: 10_000, outstanding_minor: 10_000, seq: 7 });
   });
 
+  it("takes a reserve again only under its own number: one after a settle back to exactly the budget is refused", async () => {
+    const ledger = ownLedger();
+    const id = round();
+    expect((await call(ledger, "reserve", { round_id: id, workspace_id: "ws_exact", budget_minor: 10_000, seq: 1 })).body).toEqual({ reserved: true });
+    expect((await call(ledger, "settle", { round_id: id, workspace_id: "ws_exact", outstanding_minor: 10_000, seq: 2 })).body).toEqual({ settled: true });
+    expect((await call(ledger, "reserve", { round_id: id, workspace_id: "ws_exact", budget_minor: 10_000, seq: 3 })).body).toEqual({ reserved: false, reason: "round_still_counting" });
+    expect(await counted(ledger)).toEqual([{ round_id: id, workspace_id: "ws_exact", reserved_minor: 10_000, outstanding_minor: 10_000, seq: 2 }]);
+  });
+
   it("keeps the count of a settle that came first: a later reserve can't replace it", async () => {
     const ledger = ownLedger();
     const id = round();

@@ -4,8 +4,8 @@
 //! tasks' limits ([`payment_ledger::LEDGER`]), in a table of its own, so neither limit ever counts the other's money. The
 //! rule is `podster_core::idea_ledger`'s; this file reads the rows, asks it, and writes what it decided, in one transaction.
 //!
-//! - **Reserve** a round's whole budget before anything is sent to Stripe. The same round, room and budget asked again,
-//!   while the round still counts all of it, is taken again without counting twice. A round that counts money is never
+//! - **Reserve** a round's whole budget before anything is sent to Stripe. The same reserve again (same round, room, budget
+//!   and call number, nothing applied since), is taken again without counting twice. A round that counts money is never
 //!   replaced (`round_still_counting`): the room settles it to 0 first. Refused with a reason (`rewards_off`,
 //!   `round_still_counting`, `invalid_argument`, `idea_rewards_limit`) rather than an error, so the room answers its own
 //!   code. The switches and key guard are checked on every reserve, a repeat included.
@@ -144,10 +144,11 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, switches: Switches, now: i
     let held = row.as_ref().map(|row| Held {
         reserved_minor: int(&row["reserved_minor"]),
         outstanding_minor: int(&row["outstanding_minor"]),
+        seq: int(&row["seq"]),
     });
     // Core decides every reserve, the same one again included, so the switches and the key guard are never skipped, and a
     // round that still counts money is never replaced (round_still_counting).
-    match decide_reserve(switches, held, others, budget) {
+    match decide_reserve(switches, seq, held, others, budget) {
         Err(refusal) => return Ok(json!({ "reserved": false, "reason": refusal.code() })),
         Ok(Reserve::Repeat) => {
             exec(

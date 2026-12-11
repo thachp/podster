@@ -39,12 +39,16 @@ pub struct Held {
     pub reserved_minor: i64,
     /// What it counts now.
     pub outstanding_minor: i64,
+    /// The number of the latest call applied to it. Every settle moves it, so a call carrying the same number is the same
+    /// reserve again, never one after a settle.
+    pub seq: i64,
 }
 
 /// What a reserve does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reserve {
-    /// The same reserve again while the round still counts all of it: taken again, counted once.
+    /// The same reserve again (the same call number, nothing applied since) while the round still counts all of it: taken
+    /// again, counted once.
     Repeat,
     /// A new reservation of the whole budget, which the ledger writes.
     Fresh,
@@ -71,13 +75,15 @@ impl ReserveRefusal {
     }
 }
 
-/// Decides reserving a round's budget under the pilot's limit, given the round's row if the ledger holds one and what every
-/// other round counts. Refusals in order: `rewards_off` (a key that isn't a test key, or either switch off), before even
+/// Decides reserving a round's budget under the pilot's limit, given the call's number, the round's row if the ledger holds
+/// one, and what every other round counts. Only a call with the row's own number, the reserve that made it, is the same
+/// reserve again: one after a settle, even a settle back to exactly the budget, carries a later number and is refused. Refusals in order: `rewards_off` (a key that isn't a test key, or either switch off), before even
 /// the same reserve again is taken, so no path skips them (ruling 97); `round_still_counting` for a row that counts money
 /// and isn't the same reserve again; `invalid_argument` (a budget outside the Q6 figures) and `idea_rewards_limit`. A row
 /// that counts nothing, settled to 0 or made by an early settle, takes a fresh reserve.
 pub fn decide_reserve(
     switches: Switches,
+    seq: i64,
     held: Option<Held>,
     others_outstanding_minor: i64,
     budget_minor: i64,
@@ -87,7 +93,8 @@ pub fn decide_reserve(
         return Err(ReserveRefusal::Reward(RewardError::RewardsOff));
     }
     if let Some(held) = held {
-        if held.reserved_minor > 0
+        if held.seq == seq
+            && held.reserved_minor > 0
             && held.reserved_minor == budget_minor
             && held.outstanding_minor == budget_minor
         {

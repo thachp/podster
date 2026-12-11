@@ -38,7 +38,7 @@ type Op = "create" | "read" | "delete" | "list";
  * - `notJson`: does the work and answers 200 with a body that isn't JSON.
  * - `huge`: does the work and answers with a body longer than any the client reads.
  * - `redirect`: does nothing and answers 302 to an answer that would count, if followed.
- * - `refused`: a create does nothing and answers 403 with code 10000, as a token without D1's permission is told.
+ * - `refused`: a create or a read does nothing and answers 403 with code 10000, as a token without D1's permission is told.
  * - `notFoundOtherCode`: a read answers 404 with code 7403.
  * - `notFoundTwoCodes`: a read answers 404 with codes 7404 and 1000.
  * - `notFoundSuccessMissing`: a read answers 404 with code 7404 and no `success`.
@@ -165,6 +165,7 @@ export async function fakeStores(request: Request): Promise<Response | undefined
   }
   const at = databases.findIndex((db) => db.uuid === rest.slice(1));
   if (op === "read") {
+    if (fault === "refused") return failure(403, [10000]);
     if (fault === "notFoundOtherCode") return failure(404, [7403]);
     if (fault === "notFoundTwoCodes") return failure(404, [7404, 1000]);
     if (fault === "codeText") return failure(404, ["7404"]);

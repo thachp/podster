@@ -31,7 +31,12 @@ const STATUS = /^[a-z_]{1,32}$/;
  * task's words.
  */
 /** `submission_no` is the task's latest submission, when Podster answered one (issue 980, for attaching a work log). */
-export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean; submission_no?: number } & TaskSpecialist;
+/**
+ * `runner_rules_revision` (issue 1046) is the room's Runner rules revision as this read answered it: 0 when the answer has
+ * none (a Podster before the rules, or a room without them), null when it's there but not a whole number, which Runner
+ * never reads as none.
+ */
+export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean; submission_no?: number; runner_rules_revision?: number | null } & TaskSpecialist;
 
 /** A role catalog ID or `auto`, as Podster writes one. */
 const SPECIALIST = /^[a-z][a-z0-9_]{1,47}$/;
@@ -131,6 +136,7 @@ export async function readTaskDetail(answer: unknown): Promise<TaskDetail | null
   const assignee = own(task, "assignee");
   if (!isId(id) || typeof status !== "string" || !STATUS.test(status) || typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) return null;
   const submissionNo = own(task, "submission_no");
+  const rulesRevision = own(task, "runner_rules_revision");
   const view: TaskView = {
     id,
     status,
@@ -139,6 +145,7 @@ export async function readTaskDetail(answer: unknown): Promise<TaskDetail | null
     no_code: own(task, "no_code") === true,
     ...(typeof submissionNo === "number" && Number.isSafeInteger(submissionNo) && submissionNo >= 1 ? { submission_no: submissionNo } : {}),
     ...specialistOf(task),
+    runner_rules_revision: rulesRevision === undefined ? 0 : typeof rulesRevision === "number" && Number.isSafeInteger(rulesRevision) && rulesRevision >= 0 ? rulesRevision : null,
   };
   const provenance = own(answer, "provenance");
   const names = listed(provenance);

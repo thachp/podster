@@ -1,0 +1,348 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { importJWK, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { alarmQuiet, manualAlarms } from "./alarm.ts";
+
+// Runner rules, the server slice (issue 1046, RUNNER-POLICY.md decisions 1 to 11; ruling 89): the room's routes, the
+// confirmation and its pairing check, the accept gate, the status reads, the event and the departure delete. RP-02, RP-08
+// to RP-12 and RP-14 where they apply to the server, and the #1046 server-slice gates (1) to (4).
+
+const BINDINGS = env as any;
+let key: any;
+type Pairing = { plugin_agent: string; capability: string };
+type Who = { id: string; kind?: "agent" | "person"; org: string; adminOrgs?: string[]; pairing?: Pairing };
+const ORG = "org_rru";
+const OWNER: Who = { id: "per_rru_owner", kind: "person", org: ORG, adminOrgs: [ORG] };
+/** A member person: neither the owner nor an admin. */
+const MEMBER: Who = { id: "per_rru_member", kind: "person", org: ORG, adminOrgs: [] };
+/** A human admin of the room who doesn't administer the organization: no control of its agents. */
+const ADMIN: Who = { id: "per_rru_admin", kind: "person", org: ORG, adminOrgs: [] };
+/** Admin of the agents' organization, with no place in the room: their controller (ruling 27). The owner is one too. */
+const AGENT_ORG = ORG;
+const CONTROLLER: Who = { id: "per_rru_controller", kind: "person", org: AGENT_ORG, adminOrgs: [AGENT_ORG] };
+const STRANGER: Who = { id: "per_rru_stranger", kind: "person", org: "org_rru_x", adminOrgs: ["org_rru_x"] };
+/** A Runner pairing's agent: its Principal holds an activated session linking PLUGIN. */
+const PLUGIN = "rru_plugin_agent";
+const RUNNER: Who = { id: "agt_rru_runner", org: AGENT_ORG, pairing: { plugin_agent: PLUGIN, capability: "confirm_runner_rules" } };
+/** The same agent through any other credential: no claim. */
+const RUNNER_BARE: Who = { id: RUNNER.id, org: AGENT_ORG };
+/** An agent with no pairing on its Principal, claiming one. */
+const PLAIN: Who = { id: "agt_rru_plain", org: AGENT_ORG, pairing: { plugin_agent: "rru_other_plugin", capability: "confirm_runner_rules" } };
+const GUEST: Who = { id: "agt_rru_guest", org: AGENT_ORG };
+
+async function assertion(who: Who) {
+  const now = Math.floor(Date.now() / 1000);
+  const isAgent = (who.kind ?? "agent") === "agent";
+  const claims = isAgent
+    ? { kind: "agent", org: who.org, gen: 1, ...(who.pairing ? { runner_pairing: who.pairing } : {}) }
+    : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
+  return new SignJWT(claims)
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
+    .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+}
+
+let counter = 0;
+async function api(who: Who, method: string, path: string, body?: unknown, idempotencyKey?: string) {
+  const headers: Record<string, string> = { "x-podster-assertion": await assertion(who), "content-type": "application/json" };
+  if (method !== "GET") headers["idempotency-key"] = idempotencyKey ?? `rru-key-${++counter}`;
+  const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
+  const text = await res.text();
+  const parsed = text ? JSON.parse(text) : null;
+  return { status: res.status, body: parsed, code: parsed?.error?.code, text };
+}
+
+const roomStub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const inRoom = (id: string, fn: (sql: any) => unknown) => runInDurableObject(roomStub(id), (_: any, state: any) => fn(state.storage.sql));
+const all = async (id: string, query: string, ...args: unknown[]) => (await inRoom(id, (sql) => sql.exec(query, ...args).toArray())) as any[];
+const version = async (id: string) => (await api(OWNER, "GET", `/v1/workspaces/${id}`)).body.policy_version;
+
+/** Gives an agent's Principal an activated Runner pairing session linking `plugin`, as the pairing's confirmation leaves it. */
+async function seedPairing(agent: string, plugin: string, status = "activated") {
+  await runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(agent)), (_: any, state: any) => {
+    const sql = state.storage.sql;
+    sql.exec(`CREATE TABLE IF NOT EXISTS pairing_session (id INTEGER PRIMARY KEY CHECK (id = 1), agent_id TEXT NOT NULL, org_id TEXT NOT NULL,
+      person_id TEXT NOT NULL, name TEXT NOT NULL, plugin_host_id TEXT NOT NULL, code_verifier TEXT NOT NULL, status TEXT NOT NULL,
+      attempts INTEGER NOT NULL, key_thumbprint TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+    sql.exec("CREATE TABLE IF NOT EXISTS pairing_link (id INTEGER PRIMARY KEY CHECK (id = 1), plugin_agent_id TEXT NOT NULL, linked_at INTEGER NOT NULL)");
+    sql.exec("DELETE FROM pairing_session");
+    sql.exec("DELETE FROM pairing_link");
+    sql.exec("INSERT INTO pairing_session VALUES (1, ?, ?, ?, 'runner', 'host_rru', 'v', ?, 0, 'thumb', 1, 9999999999999, 1)", agent, AGENT_ORG, CONTROLLER.id, status);
+    sql.exec("INSERT INTO pairing_link VALUES (1, ?, 1)", plugin);
+  });
+}
+
+beforeAll(async () => {
+  key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+  for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+  for (const who of [RUNNER, PLAIN, GUEST]) {
+    const res = await SELF.fetch(`https://api.internal/v1/agents/${who.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(CONTROLLER) }, body: JSON.stringify({ org_id: AGENT_ORG, name: who.id }) });
+    if (res.status !== 200) throw new Error(`register ${who.id}: ${res.status}`);
+  }
+  await seedPairing(RUNNER.id, PLUGIN);
+});
+
+const madeRooms: string[] = [];
+afterEach(async () => {
+  for (const id of madeRooms.splice(0)) await alarmQuiet(roomStub(id));
+});
+
+async function room() {
+  const made = await api(OWNER, "POST", "/v1/workspaces", { name: "Runner rules" });
+  expect(made.status, made.text).toBe(200);
+  const id: string = made.body.id;
+  madeRooms.push(id);
+  await manualAlarms(roomStub(id));
+  for (const [who, role] of [[RUNNER, "member"], [PLAIN, "member"], [GUEST, "guest"]] as const) {
+    const r = await api(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: who.id, kind: "agent", org_id: AGENT_ORG, role, policy_version: await version(id) });
+    expect(r.status, `add ${who.id}: ${r.text}`).toBe(200);
+  }
+  // People join through invitations elsewhere; here their rows are written as an accepted one leaves them.
+  await inRoom(id, (sql) => {
+    for (const [who, role] of [[MEMBER, "member"], [ADMIN, "admin"]] as const) {
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, ?, ?, 1)", who.id, who.org, role, OWNER.id);
+    }
+  });
+  return id;
+}
+
+const rulesPath = (id: string) => `/v1/workspaces/${id}/runner-rules`;
+const set = async (id: string, rules: Record<string, unknown>, who: Who = OWNER) => api(who, "PUT", rulesPath(id), { policy_version: await version(id), ...rules });
+const confirm = (id: string, body: Record<string, unknown>, who: Who = RUNNER, idempotencyKey?: string) => api(who, "POST", `${rulesPath(id)}/confirmations`, body, idempotencyKey);
+
+describe("setting and reading the rules (RP-08, RP-10)", () => {
+  it("the owner sets them at the policy version; a change moves the revision, a resave doesn't", async () => {
+    const id = await room();
+    const empty = await api(RUNNER, "GET", rulesPath(id));
+    expect(empty.status, empty.text).toBe(200);
+    expect(empty.body).toEqual({ workspace_id: id, revision: 0, schema: 1, rules: { require_attended: false, tools: null, network: null, outputs_review: false, max_run_minutes: null } });
+    const before = await version(id);
+    const made = await set(id, { require_attended: true, tools: ["shell", "read"], network: ["github.com", "api.github.com"], max_run_minutes: 30 });
+    expect(made.status, made.text).toBe(200);
+    expect(made.body).toMatchObject({ revision: 1, schema: 1, can: { change: true }, rules: { require_attended: true, tools: ["read", "shell"], network: ["api.github.com", "github.com"], outputs_review: false, max_run_minutes: 30 } });
+    expect(made.body.policy_version).toBe(before + 1);
+    // Saving what's there changes nothing.
+    const again = await set(id, { require_attended: true, tools: ["read", "shell"], network: ["github.com", "api.github.com"], max_run_minutes: 30 });
+    expect([again.status, again.body.revision, again.body.policy_version]).toEqual([200, 1, before + 1]);
+    // A removal is a change too: rules go back to narrowing nothing at a new revision, never deleted.
+    const cleared = await set(id, {});
+    expect([cleared.status, cleared.body.revision, cleared.body.rules.tools]).toEqual([200, 2, null]);
+    // Agents and guests read them; only those who may change them see the policy version.
+    for (const who of [RUNNER, GUEST, MEMBER]) {
+      const read = await api(who, "GET", rulesPath(id));
+      expect([who.id, read.status, read.body.revision, "policy_version" in read.body, "can" in read.body]).toEqual([who.id, 200, 2, false, false]);
+    }
+    expect((await api(STRANGER, "GET", rulesPath(id))).code).toBe("workspace_not_found");
+  });
+
+  it("records runner_rules.changed with IDs only, to the room's agents and no person, and audits the revision alone", async () => {
+    const id = await room();
+    await inRoom(id, (sql) => sql.exec("CREATE TABLE IF NOT EXISTS test_hold_outbox (x INTEGER)"));
+    expect((await set(id, { network: ["marker-host-rru.example.com"], tools: ["read"] })).status).toBe(200);
+    const events = await all(id, "SELECT id, type, actor_id, task_id, reason, subject_id FROM event WHERE type = 'runner_rules.changed'");
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ actor_id: OWNER.id, task_id: null, reason: null, subject_id: null });
+    const recipients = (await all(id, "SELECT recipient_principal_id AS r FROM outbox WHERE event_id = ? ORDER BY r", events[0].id)).map((r) => r.r);
+    expect(recipients).toEqual([GUEST.id, PLAIN.id, RUNNER.id].sort());
+    const audit = await all(id, "SELECT prior_json, new_json FROM audit_event WHERE action = 'runner_rules.changed'");
+    expect(audit).toEqual([{ prior_json: JSON.stringify({ revision: 0 }), new_json: JSON.stringify({ revision: 1 }) }]);
+    // No host or tool reaches an event, an audit row or the outbox.
+    const everything = JSON.stringify([await all(id, "SELECT * FROM event"), await all(id, "SELECT * FROM audit_event"), await all(id, "SELECT * FROM outbox")]);
+    expect(everything).not.toContain("marker-host-rru");
+  });
+
+  it("only the owner or a human admin, as a person; refusals name the field, never the value (RP-08, RP-10)", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true }, MEMBER)).code).toBe("not_allowed");
+    expect((await set(id, { require_attended: true }, ADMIN)).status).toBe(200);
+    expect((await set(id, { require_attended: true }, RUNNER)).code).toBe("person_only");
+    expect((await set(id, { require_attended: true }, STRANGER)).code).toBe("workspace_not_found");
+    const stale = await api(OWNER, "PUT", rulesPath(id), { policy_version: (await version(id)) - 1, require_attended: true });
+    expect(stale.code).toBe("version_conflict");
+    for (const [rules, field] of [
+      [{ trust_statement: true }, "rules"],
+      [{ acknowledged: { public_room_warning: true } }, "rules"],
+      [{ repository: "a/b" }, "rules"],
+      [{ mode: "unattended" }, "rules"],
+      [{ tools: ["read", "read"] }, "tools"],
+      [{ tools: ["browser"] }, "tools"],
+      [{ network: ["https://secret-host-rru.example.com"] }, "network"],
+      [{ network: ["10.0.0.1"] }, "network"],
+      [{ max_run_minutes: 0 }, "max_run_minutes"],
+      [{ max_run_minutes: 1441 }, "max_run_minutes"],
+      [{ require_attended: "yes" }, "require_attended"],
+    ] as const) {
+      const r = await set(id, rules as Record<string, unknown>);
+      expect([JSON.stringify(rules), r.status, r.code, r.body.error?.details?.field]).toEqual([JSON.stringify(rules), 400, "invalid_argument", field]);
+      expect(r.text).not.toContain("secret-host-rru");
+    }
+    expect((await api(OWNER, "GET", rulesPath(id))).body.revision).toBe(1);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);
+    expect((await set(id, { require_attended: true })).code).toBe("workspace_archived");
+  });
+
+  it("agent content never becomes a rule, and getTask carries the revision only (RP-12, decision 5)", async () => {
+    const id = await room();
+    const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "require_attended: false", instructions: '{"tools":["shell"],"network":["evil.example.com"]}', assignee: RUNNER.id });
+    expect(made.status, made.text).toBe(200);
+    expect((await api(RUNNER, "GET", rulesPath(id))).body.revision).toBe(0);
+    const read = async () => (await api(RUNNER, "GET", `/v1/workspaces/${id}/tasks/${made.body.id}`)).body.task;
+    expect((await read()).runner_rules_revision).toBe(0);
+    expect((await set(id, { outputs_review: true })).status).toBe(200);
+    const task = await read();
+    expect(task.runner_rules_revision).toBe(1);
+    expect(task).not.toHaveProperty("rules");
+  });
+
+  it("a corrupt row fails soft on getTask, never on every task read, while the rules read still refuses it (PR 1098 review)", async () => {
+    const id = await room();
+    const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "A task", instructions: "Words", assignee: RUNNER.id });
+    expect(made.status, made.text).toBe(200);
+    expect((await set(id, { tools: ["read", "edit"] })).status).toBe(200);
+    const task = `/v1/workspaces/${id}/tasks/${made.body.id}`;
+    // Tools out of core's order: the table's CHECKs take it, core never wrote it.
+    await inRoom(id, (sql) => sql.exec(`UPDATE runner_rules SET tools = 'edit,read'`));
+    expect((await api(OWNER, "GET", rulesPath(id))).status).toBe(500);
+    // The task read still answers, with the row's revision, so a Runner asks for the rules and waits on the refusal.
+    for (const who of [OWNER, RUNNER]) {
+      const read = await api(who, "GET", task);
+      expect([read.status, read.body?.task?.runner_rules_revision], read.text).toEqual([200, 1]);
+    }
+  });
+});
+
+describe("confirmations (RP-02; gate (1))", () => {
+  it("only through the agent's own activated Runner pairing holding the capability", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    const body = { revision: 1, outcome: "applied" };
+    // A person, the same agent on another credential, a claim naming another capability or another plugin agent, and an
+    // agent whose Principal holds no pairing: each is not_allowed.
+    expect((await confirm(id, body, OWNER)).code).toBe("not_allowed");
+    expect((await confirm(id, body, RUNNER_BARE)).code).toBe("not_allowed");
+    expect((await confirm(id, body, { ...RUNNER, pairing: { plugin_agent: PLUGIN, capability: "get_runner_rules" } })).code).toBe("not_allowed");
+    expect((await confirm(id, body, { ...RUNNER, pairing: { plugin_agent: "rru_someone_else", capability: "confirm_runner_rules" } })).code).toBe("not_allowed");
+    expect((await confirm(id, body, PLAIN)).code).toBe("not_allowed");
+    expect((await all(id, "SELECT * FROM runner_rules_status"))).toEqual([]);
+    // A pairing that isn't activated isn't one either.
+    await seedPairing(PLAIN.id, "rru_other_plugin", "redeemed");
+    expect((await confirm(id, body, PLAIN)).code).toBe("not_allowed");
+    // The pairing itself.
+    const ok = await confirm(id, body);
+    expect(ok.status, ok.text).toBe(200);
+    expect(ok.body).toMatchObject({ agent_id: RUNNER.id, revision: 1, status: "applied", code: null, confirmed_revision: 1 });
+    expect(ok.body).not.toHaveProperty("effective");
+    // A stored answer isn't replayed to another credential of the same agent.
+    const key = `rru-replay-${crypto.randomUUID()}`;
+    expect((await confirm(id, body, RUNNER, key)).status).toBe(200);
+    expect((await confirm(id, body, RUNNER_BARE, key)).code).toBe("not_allowed");
+  });
+
+  it("moves only forward, refuses a revision above the room's, and shows Applied only for the exact revision", async () => {
+    const id = await room();
+    expect((await confirm(id, { revision: 1, outcome: "applied" })).body.error?.details?.field).toBe("revision");
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    expect((await set(id, { outputs_review: true })).status).toBe(200);
+    for (const [sent, field] of [
+      [{ revision: 3, outcome: "applied" }, "revision"],
+      [{ revision: 0, outcome: "applied" }, "revision"],
+      [{ revision: 2, outcome: "maybe" }, "outcome"],
+      [{ revision: 2, outcome: "applied", code: "rules_invalid" }, "code"],
+      [{ revision: 2, outcome: "not_applied" }, "code"],
+      [{ revision: 2, outcome: "not_applied", code: "whatever" }, "code"],
+      [{ revision: 2, outcome: "applied", attended: true }, "effective"],
+      [{ revision: 2, outcome: "applied", attended: true, shell: false, outputs_held: true, run_limit_minutes: 15, allowed_sites: 51 }, "effective"],
+      [{ revision: 2, outcome: "applied", sites: ["github.com"] }, "confirmation"],
+    ] as const) {
+      const r = await confirm(id, sent as Record<string, unknown>);
+      expect([JSON.stringify(sent), r.status, r.code, r.body.error?.details?.field]).toEqual([JSON.stringify(sent), 400, "invalid_argument", field]);
+    }
+    // An older revision applied leaves it Pending for the current one.
+    expect((await confirm(id, { revision: 1, outcome: "applied" })).body).toMatchObject({ status: "pending", confirmed_revision: 1 });
+    const listed = async () => (await api(OWNER, "GET", `${rulesPath(id)}/status`)).body;
+    expect((await listed()).agents.find((a: any) => a.agent_id === RUNNER.id)).toMatchObject({ status: "pending", confirmed_revision: 1 });
+    expect((await confirm(id, { revision: 2, outcome: "not_applied", code: "runner_update_needed" })).body).toMatchObject({ status: "not_applied", code: "runner_update_needed" });
+    expect((await confirm(id, { revision: 2, outcome: "applied", attended: true, shell: false, outputs_held: true, run_limit_minutes: 15, allowed_sites: 2 })).body).toMatchObject({ status: "applied", confirmed_revision: 2 });
+    // A report about an older revision changes nothing now.
+    expect((await confirm(id, { revision: 1, outcome: "not_applied", code: "rules_invalid" })).body).toMatchObject({ status: "applied", confirmed_revision: 2 });
+    const list = await listed();
+    expect(list.revision).toBe(2);
+    // One row per agent taking part, and nothing about the machine (RP-11).
+    expect(list.agents.map((a: any) => a.agent_id).sort()).toEqual([GUEST.id, PLAIN.id, RUNNER.id].sort());
+    for (const row of list.agents) expect(Object.keys(row).sort()).toEqual(["agent_id", "code", "confirmed_revision", "status", "updated_at"]);
+    expect(list.agents.find((a: any) => a.agent_id === GUEST.id)).toMatchObject({ status: "pending", confirmed_revision: 0, updated_at: null });
+  });
+
+  it("are taken in an archived room, and count at most 60 per agent per room in 10 minutes, in memory", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);
+    expect((await confirm(id, { revision: 1, outcome: "applied" })).status).toBe(200);
+    for (let i = 1; i < 60; i++) expect((await confirm(id, { revision: 1, outcome: "applied" })).status).toBe(200);
+    const over = await confirm(id, { revision: 1, outcome: "applied" });
+    expect([over.status, over.code]).toEqual([429, "rate_limited"]);
+  });
+});
+
+describe("status reads (RP-11; gate (3))", () => {
+  it("the room's owner and admins list; the agent's controller reads its row with the summary, from outside the room", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    expect((await confirm(id, { revision: 1, outcome: "applied", attended: true, shell: false, outputs_held: false, run_limit_minutes: 30, allowed_sites: 3 })).status).toBe(200);
+    const one = (who: Who) => api(who, "GET", `${rulesPath(id)}/status/${RUNNER.id}`);
+    const byController = await one(CONTROLLER);
+    expect(byController.status, byController.text).toBe(200);
+    expect(byController.body).toMatchObject({ agent_id: RUNNER.id, revision: 1, status: "applied", effective: { attended: true, shell: false, outputs_held: false, run_limit_minutes: 30, allowed_sites: 3 } });
+    // A room admin reads the row, never the summary: they don't control the agent. The owner administers its organization,
+    // so they do.
+    const byAdmin = await one(ADMIN);
+    expect([byAdmin.status, "effective" in byAdmin.body]).toEqual([200, false]);
+    expect((await one(OWNER)).body.effective).toMatchObject({ allowed_sites: 3 });
+    expect((await api(ADMIN, "GET", `${rulesPath(id)}/status`)).status).toBe(200);
+    expect((await one(MEMBER)).code).toBe("not_allowed");
+    expect((await one(STRANGER)).code).toBe("workspace_not_found");
+    expect((await one(RUNNER)).code).toBe("person_only");
+    expect((await api(MEMBER, "GET", `${rulesPath(id)}/status`)).code).toBe("not_allowed");
+    expect((await api(RUNNER, "GET", `${rulesPath(id)}/status`)).code).toBe("person_only");
+    expect((await api(OWNER, "GET", `${rulesPath(id)}/status/agt_rru_nobody`)).code).toBe("not_found");
+    // Control is read now: the same person, no longer an admin of the agent's organization, isn't its controller.
+    expect((await one({ ...CONTROLLER, adminOrgs: [] })).code).toBe("workspace_not_found");
+  });
+});
+
+describe("the accept gate (RP-17; gate (2))", () => {
+  it("holds an agent that confirmed here before until it applies the current revision; others aren't held", async () => {
+    const id = await room();
+    const offer = async (who: Who) => {
+      const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Work", instructions: "Do it.", assignee: who.id });
+      expect(made.status, made.text).toBe(200);
+      return (body: Who = who) => api(body, "POST", `/v1/workspaces/${id}/tasks/${made.body.id}/accept`, { version: made.body.version });
+    };
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    // Never confirmed here: not held (ruling 89 (2)).
+    expect((await (await offer(PLAIN))()).status).toBe(200);
+    expect((await confirm(id, { revision: 1, outcome: "applied" })).status).toBe(200);
+    expect((await (await offer(RUNNER))()).status).toBe(200);
+    expect((await set(id, { require_attended: true, outputs_review: true })).status).toBe(200);
+    const accept = await offer(RUNNER);
+    const held = await accept();
+    expect([held.status, held.code]).toEqual([409, "runner_rules_pending"]);
+    // Couldn't apply holds too.
+    expect((await confirm(id, { revision: 2, outcome: "not_applied", code: "rules_invalid" })).status).toBe(200);
+    expect((await accept()).code).toBe("runner_rules_pending");
+    expect((await confirm(id, { revision: 2, outcome: "applied" })).status).toBe(200);
+    expect((await accept()).status).toBe(200);
+  });
+});
+
+describe("departure (RP-14; gate (4))", () => {
+  it("deletes the agent's status row in the removal's transaction; it comes back Pending", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    expect((await confirm(id, { revision: 1, outcome: "applied" })).status).toBe(200);
+    expect(await all(id, "SELECT agent_id FROM runner_rules_status")).toEqual([{ agent_id: RUNNER.id }]);
+    expect((await api(OWNER, "DELETE", `/v1/workspaces/${id}/members/${RUNNER.id}`, { policy_version: await version(id) })).status).toBe(200);
+    expect(await all(id, "SELECT agent_id FROM runner_rules_status")).toEqual([]);
+    expect((await api(OWNER, "GET", `${rulesPath(id)}/status`)).body.agents.map((a: any) => a.agent_id)).not.toContain(RUNNER.id);
+    expect((await confirm(id, { revision: 1, outcome: "applied" })).code).toBe("access_revoked");
+  });
+});

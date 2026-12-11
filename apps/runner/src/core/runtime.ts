@@ -64,6 +64,8 @@ export type LogFields = {
   sha256?: string;
   /** UTF-8 bytes a reference call gave the model. */
   bytes?: number;
+  /** A room's Runner rules revision (issue 1046): a number, never a rule. */
+  revision?: number;
 };
 export type Logger = (at: string, outcome: string, fields?: LogFields) => void;
 
@@ -77,7 +79,7 @@ const HOST_VALUE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-
 const STAGE_VALUE = /^[a-z]{1,16}$/;
 const TYPE_VALUE = /^(null|array|object|string|number|boolean|undefined|bigint|symbol|function)$/;
 const SHA_VALUE = /^[0-9a-f]{64}$/;
-const NUMBER_FIELDS = new Set(["seq", "count", "status", "length", "home_files", "tmp_files", "version", "bytes"]);
+const NUMBER_FIELDS = new Set(["seq", "count", "status", "length", "home_files", "tmp_files", "version", "bytes", "revision"]);
 const ID_FIELDS = new Set(["agent", "plugin_agent", "workspace", "task", "attempt_id", "run", "target"]);
 const CODE_FIELDS = new Set(["code", "tool", "kind"]);
 

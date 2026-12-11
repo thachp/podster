@@ -179,6 +179,8 @@ A complete, valid example, for one workroom. Replace the `org_…` and `ws_…` 
 
 Every ID is lower case. Unknown fields, missing fields, a field out of range, or a repeated room refuse the whole file.
 
+**Workroom rules.** A room's owner can set Runner rules in the room's Settings: require approval before each run, fewer tools (no shell also takes away the room's toolchains), fewer sites, review before anything is shared, and a shorter run. They only ever narrow this file, which Runner never rewrites: Runner applies the stricter of the two, and lifting a rule gives back only what this file allows. A pairing made before Runner read rules can't read them, so Runner runs nothing in a room that has rules and logs `pair_again_for_room_rules`. Rules this Runner can't apply (`runner_rules_unsupported`) mean an update is needed. The ask at your terminal names the rules' revision and what they took away; Podster learns only whether Runner applied a revision, and, for the agent's controller alone, a summary of counts and flags, never a site's name.
+
 **Where to find the IDs.** A workroom's `ws_…` ID is in its address in the web app: `/w/ws_…/…`. For your organization's `org_…` ID, open Settings, then Organization, and pick the organization: the `org=` in the address bar is its ID. If you can't find it, ask your Podster admin.
 
 ### The trust statement

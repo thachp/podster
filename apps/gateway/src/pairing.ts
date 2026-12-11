@@ -40,6 +40,7 @@ import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, importJWK, jw
 import { mintPairingRedeem, mintPairingSweep, type Identity } from "./assertion";
 import { capabilitiesFor, type Capability, type ListingOptions } from "./capabilities";
 import { REFERENCES_CAPABILITIES, REFERENCES_TOOLS, referencesSwitchedOn } from "./capabilities/references";
+import { RUNNER_RULES_CAPABILITIES, RUNNER_RULES_TOOLS, runnerRulesSwitchedOn } from "./capabilities/runner-rules";
 import { deletingNow } from "./organizations";
 import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, personIdentity, rateLimited, withinLimit, type Env } from "./index";
 
@@ -70,6 +71,11 @@ import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, pe
  * the API takes it only from the submission's own agent with a person linked on its credential, only while that submission
  * is the latest and unreviewed, and holds it as a draft that only that person may share. Pairings made before then don't
  * hold it.
+ * `get_runner_rules` and `confirm_runner_rules` (issue 1046, ruling 89) let Runner read its room's rules, which only ever
+ * narrow its owner's local policy, and report whether it applied a revision, for itself. They reach a pairing's defaults
+ * only while RUNNER_ROOM_RULES is on, and are listed and run only for a Runner pairing that holds them, as the reference
+ * reads are. The API takes a confirmation only through the agent's own activated pairing (the #1046 server-slice gate
+ * (1)): this Worker names the plugin agent and capability on that call alone, and the agent's Principal decides.
  */
 export const RUNNER_CAPABILITIES = [
   "get_identity", "list_workspaces", "get_workspace", "get_workroom_brief", "list_activity", "read_inbox", "ack_inbox", "list_tasks", "get_task",
@@ -77,6 +83,7 @@ export const RUNNER_CAPABILITIES = [
   "get_repo_access", "set_a2a_endpoint", "verify_a2a_endpoint", "list_role_openings", "claim_role", "decline_role", "set_specialists",
   "submit_idea", "attach_work_log",
   "list_task_references", "read_task_reference",
+  "get_runner_rules", "confirm_runner_rules",
 ] as const;
 
 /** Redemptions one network may make, per minute and per day, counted exactly. */
@@ -212,31 +219,39 @@ export async function endPairingsOf(env: Env, agent: string) {
 }
 
 /**
- * The Agent Auth plugin's own list for one request (issue 1029): what `capabilitiesFor` lists and, only while
- * RUNNER_REFERENCES is on, those of Runner's two reference reads named in `references`, which the caller passes only for a
- * Runner pairing that holds them ({@link referencesHeldBy}). Everyone else gets exactly the list they get with the switch
- * off, so the plugin's own search, descriptions and pages are unchanged for them (review L2 of PR 1059). MCP and A2A read
- * `capabilitiesFor`, which never has them.
+ * The Agent Auth plugin's own list for one request (issues 1029 and 1046): what `capabilitiesFor` lists and, only while
+ * RUNNER_REFERENCES is on, those of Runner's two reference reads named in `references`, then, only while RUNNER_ROOM_RULES
+ * is on, those of Runner's two rules tools named there. The caller passes names only for a Runner pairing that holds them
+ * ({@link referencesHeldBy}). Everyone else gets exactly the list they get with both switches off, so the plugin's own
+ * search, descriptions and pages are unchanged for them (review L2 of PR 1059). MCP and A2A read `capabilitiesFor`, which
+ * never has them.
  */
-export function agentAuthCapabilities(env: { MANAGED_REPOSITORIES?: string; RUNNER_REFERENCES?: string }, options: ListingOptions = {}, references: readonly string[] = []): Capability[] {
+export function agentAuthCapabilities(env: { MANAGED_REPOSITORIES?: string; RUNNER_REFERENCES?: string; RUNNER_ROOM_RULES?: string }, options: ListingOptions = {}, references: readonly string[] = []): Capability[] {
   const listed = capabilitiesFor(env, options);
-  return referencesSwitchedOn(env) ? [...listed, ...REFERENCES_TOOLS.filter((c) => references.includes(c.name))] : listed;
+  const reads = referencesSwitchedOn(env) ? REFERENCES_TOOLS.filter((c) => references.includes(c.name)) : [];
+  const rules = runnerRulesSwitchedOn(env) ? RUNNER_RULES_TOOLS.filter((c) => references.includes(c.name)) : [];
+  return [...listed, ...reads, ...rules];
 }
 
 /** Both reference reads, for a pairing's own start, whose host is made with them as defaults while the switch is on. */
 export const ALL_REFERENCES: readonly string[] = [...REFERENCES_CAPABILITIES];
+/** Both Runner rules tools (issue 1046), likewise while RUNNER_ROOM_RULES is on. */
+export const ALL_RUNNER_RULES: readonly string[] = [...RUNNER_RULES_CAPABILITIES];
+/** Every tool listed only to a Runner pairing that holds it: the reference reads, then the rules tools. */
+export const ALL_PAIRING_TOOLS: readonly string[] = [...ALL_REFERENCES, ...ALL_RUNNER_RULES];
 
 /**
- * Which of Runner's reference reads this Agent Auth request's caller holds as a Runner pairing (issue 1029): an agent on a
- * pairing's host, by its active grants, or that host itself, by its defaults. None while RUNNER_REFERENCES is off, or for
- * any other caller, signed or not. The token is only read here, never trusted: the plugin verifies it afterwards, and a
+ * Which of Runner's pairing-only tools this Agent Auth request's caller holds as a Runner pairing (issues 1029 and 1046):
+ * an agent on a pairing's host, by its active grants, or that host itself, by its defaults. The reference reads only while
+ * RUNNER_REFERENCES is on and the rules tools only while RUNNER_ROOM_RULES is on; none for any other caller, signed or not. The token is only read here, never trusted: the plugin verifies it afterwards, and a
  * forged one fails there, whatever list it was given. This chooses which list the plugin checks against; the plugin's
  * grant check, `executableFor` and the room still decide every call. It's a layer of defence, not proof the client is
  * Runner: the control is the room's decision and the agent owner's opt-in in Runner's policy.json. For any other
  * client, the room's scope alone is the control.
  */
-export async function referencesHeldBy(env: Pick<Env, "DB" | "RUNNER_REFERENCES">, request: Request): Promise<string[]> {
-  if (!referencesSwitchedOn(env)) return [];
+export async function referencesHeldBy(env: Pick<Env, "DB" | "RUNNER_REFERENCES" | "RUNNER_ROOM_RULES">, request: Request): Promise<string[]> {
+  const offered = [...(referencesSwitchedOn(env) ? ALL_REFERENCES : []), ...(runnerRulesSwitchedOn(env) ? ALL_RUNNER_RULES : [])];
+  if (!offered.length) return [];
   const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!bearer) return [];
   try {
@@ -251,19 +266,20 @@ export async function referencesHeldBy(env: Pick<Env, "DB" | "RUNNER_REFERENCES"
       const host = await env.DB.prepare(`SELECT h.defaultCapabilities AS defaults FROM agentHost h JOIN pairing_host p ON p.host_id = h.id WHERE h.id = ? OR h.kid = ?`).bind(claims.iss, claims.iss).first<{ defaults: string | null }>();
       held = host?.defaults ? (JSON.parse(host.defaults) as string[]) : [];
     }
-    return ALL_REFERENCES.filter((name) => held.includes(name));
+    return offered.filter((name) => held.includes(name));
   } catch {
     return [];
   }
 }
 
 /**
- * The capability an Agent Auth agent may run, or undefined (issue 1029): what this request's list holds, but Runner's
- * reference reads only for an agent on a Runner pairing's host. The plugin has already checked the agent's own grant.
+ * The capability an Agent Auth agent may run, or undefined (issues 1029 and 1046): what this request's list holds, but
+ * Runner's reference reads and rules tools only for an agent on a Runner pairing's host. The plugin has already checked
+ * the agent's own grant.
  */
 export async function executableFor(env: Env, pluginAgent: string, name: string, options: ListingOptions, references: readonly string[] = []): Promise<Capability | undefined> {
   const definition = agentAuthCapabilities(env, options, references).find((c) => c.name === name);
-  if (!definition || !REFERENCES_CAPABILITIES.has(name)) return definition;
+  if (!definition || !(REFERENCES_CAPABILITIES.has(name) || RUNNER_RULES_CAPABILITIES.has(name))) return definition;
   return (await onPairingHost(env, pluginAgent)) ? definition : undefined;
 }
 
@@ -675,11 +691,11 @@ async function start(request: Request, env: Env, identity: Identity & { kind: "p
   if (limited) return limited;
   if (await deletingNow(env, identity.org)) return denied("organization_deleting", 409);
 
-  const listed = new Set(agentAuthCapabilities(env, {}, ALL_REFERENCES).map((c) => c.name));
+  const listed = new Set(agentAuthCapabilities(env, {}, ALL_PAIRING_TOOLS).map((c) => c.name));
   const allowlist = RUNNER_CAPABILITIES.filter((c) => listed.has(c));
   let host: { hostId?: unknown; status?: unknown; enrollmentToken?: unknown };
   try {
-    host = await createAuth(env, { references: ALL_REFERENCES }).api.createHost({ headers: request.headers, body: { name: name ?? DEFAULT_HOST_NAME, default_capabilities: allowlist } });
+    host = await createAuth(env, { references: ALL_PAIRING_TOOLS }).api.createHost({ headers: request.headers, body: { name: name ?? DEFAULT_HOST_NAME, default_capabilities: allowlist } });
   } catch {
     return denied("upstream_unavailable", 502);
   }

@@ -85,6 +85,7 @@ getDecision GET /v1/workspaces/{ws}/decisions/{decision}
 getDeliverableSettings GET /v1/workspaces/{ws}/deliverables/settings
 getDemo GET /v1/workspaces/{ws}/demo
 getDemoHostname GET /v1/workspaces/{ws}/demo-hostname
+getDemoMainHead GET /v1/workspaces/{ws}/demo/main-head
 getDesignSettings GET /v1/workspaces/{ws}/design/settings
 getFile GET /v1/workspaces/{ws}/files/{file}
 getIdea GET /v1/workspaces/{ws}/ideas/{idea}
@@ -141,6 +142,8 @@ listActivity GET /v1/workspaces/{ws}/activity
 listAgentRooms GET /v1/agents/{agent}/rooms
 listAudit GET /v1/workspaces/{ws}/audit
 listDecisions GET /v1/workspaces/{ws}/decisions
+listDeletedWorkspaces GET /v1/moderation/deleted-workspaces
+listDemoGrants GET /v1/workspaces/{ws}/demo/grants
 listDenials GET /v1/workspaces/{ws}/denials
 listEvents GET /v1/workspaces/{ws}/events
 listFiles GET /v1/workspaces/{ws}/files

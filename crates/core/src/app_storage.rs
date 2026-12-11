@@ -50,14 +50,39 @@ pub enum SizeRead {
     Bytes(u64),
     /// D1's own not-found: the database is gone. The size isn't this read's to decide; the delete job's is.
     Gone,
+    /// D1 refused the credential: a `401` or a `403`, whatever the body says. The last size stands, as for
+    /// [`SizeRead::Unknown`], but it is told apart: a credential that can't read sizes means the cap never applies, so the
+    /// room tells operators ([`STORAGE_CAP_UNREAD`]).
+    Refused,
     /// Anything else. The last size read stands.
     Unknown,
+}
+
+/// The operators' finding that a room can't read its databases' sizes, so their storage cap doesn't apply (the review of
+/// PR 1079: a mis-scoped `CONTENT_STORE_TOKEN` was otherwise noticed by nothing). Its subject is the setting's name,
+/// [`STORAGE_CAP_SETTING`], so the deployment has one finding however many rooms see it; its detail is
+/// [`STORAGE_CAP_REFUSED`] or [`STORAGE_CAP_MISSING`].
+pub const STORAGE_CAP_UNREAD: &str = "storage_cap_unread";
+/// The finding's subject: the setting whose credential reads the sizes. A name, never the credential.
+pub const STORAGE_CAP_SETTING: &str = "CONTENT_STORE_TOKEN";
+/// The finding's detail when D1 refused the credential ([`SizeRead::Refused`]).
+pub const STORAGE_CAP_REFUSED: &str = "refused";
+/// The finding's detail when the room has no D1 credential it may use: unset, malformed, or the same as the scripts or
+/// routing credential.
+pub const STORAGE_CAP_MISSING: &str = "missing";
+/// A size read that hasn't answered is told to operators on its first try and then every this many tries: with the
+/// retry wait at its 5-minute most, about hourly, so a credential that stays wrong is told again without a call each pass.
+pub const STORAGE_CAP_TOLD_EVERY: i64 = 12;
+
+/// Whether a database's read, `attempts` tries since one last answered before this one, is one to tell operators about.
+pub fn storage_cap_told(attempts: i64) -> bool {
+    attempts <= 0 || attempts % STORAGE_CAP_TOLD_EVERY == 0
 }
 
 /// A size read of the database the room recorded by `id` and `name`, a service database's or the app's `STORE` (which
 /// counts as one of its databases, decision 279, question 1, and is held to the same cap): bytes only when the read
 /// describes exactly that database ([`read_service`]'s or [`read`]'s present) and `file_size` is a whole number; gone
-/// only on D1's own not-found. A name of neither form is never read.
+/// only on D1's own not-found; refused on a `401` or `403`. A name of neither form is never read.
 pub fn size_read(
     envelope: &Envelope,
     result: &Described<'_>,
@@ -72,6 +97,9 @@ pub fn size_read(
     } else {
         return SizeRead::Unknown;
     };
+    if matches!(envelope.status, 401 | 403) {
+        return SizeRead::Refused;
+    }
     match (described, file_size) {
         (StoreRead::Present, Some(bytes)) => SizeRead::Bytes(bytes),
         (StoreRead::Gone, _) => SizeRead::Gone,

@@ -11,7 +11,7 @@ import { releaseAvailability, type ReleaseConfig } from "./release-model";
 import { CompactRow } from "./compact-row";
 import { FeatureToasts } from "./feature-toasts";
 import { availability, type RoomRepository } from "./repository-model";
-import { PlanningSwitch } from "./planning-switch";
+import { DisabledSwitch, PlanningSwitch } from "./planning-switch";
 import { agentIdeasText, decisionsText, deliverablesText, designText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText, testingText } from "./planning-text";
 import type { DesignSettings } from "../design/model";
 import type { DeliverableSettings } from "../tasks/deliverable-model";
@@ -230,10 +230,9 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
           {design || designOutage ? (
             <CompactRow label="Design" description={designText(design?.enabled === true, design?.locked === true, design?.changed_by != null)}>
               {design?.locked ? (
-                <div className="flex flex-col gap-0.5 min-[560px]:items-end">
-                  <p>Off</p>
-                  <p className="text-[12.5px] text-faint">Locked</p>
-                </div>
+                <DisabledSwitch label="Design" on={false} why="Locked: off in workrooms on your own repository" />
+              ) : design && !(design.can.switch && manages && !archived) ? (
+                <DisabledSwitch label="Design" on={design.enabled} why={archived && design.can.switch ? "Bring this workroom back to change this." : "The owner and human admins can change this."} />
               ) : design ? (
                 <PlanningSwitch setting="design" roomId={id} on={design.enabled} policyVersion={room.policy_version} manages={design.can.switch && manages} archived={archived} />
               ) : (

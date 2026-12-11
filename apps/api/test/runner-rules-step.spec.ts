@@ -6,7 +6,7 @@ import { rewindTo, schemaVersionOf, step } from "./schema-steps.ts";
 
 // The room step `runner_rules` (issue 1046; RUNNER-POLICY.md decisions 2, 6 and 11; ruling 89): `runner_rules` holds at
 // most one row of the room's rules as core stores them, and `runner_rules_status` one row for each agent that has
-// confirmed, either way. No route writes them yet; these hold the tables' own checks, which the server slice relies on,
+// confirmed, either way. These hold the tables' own checks, looser than core's (gate (6); runner_rules.rs says why),
 // and that the step runs on a populated room and leaves every row it already held as it was. The room's erasure is held
 // by room-erase.spec.ts, which reads both tables from this step's file.
 

@@ -312,8 +312,9 @@ describe("Design and the Demo site, slice G4b-1 (issue 979)", () => {
     expect(guest.task.id).toBe("tsk_dsr_guest");
     expect(guest.design_refs).toBeUndefined();
     expect(JSON.stringify(owner)).not.toMatch(/dsr(approved|main)|apps-test/);
-    // A default-branch revision (served, already reviewed as code) has no source task, so the guest sees it (L3).
-    expect((await api(r.owner, "PUT", path(r, "/tasks/tsk_dsr_guest/design-refs"), { version: 1, revision_ids: [rev(2), rev(4)] })).status).toBe(200);
+    // A default-branch revision (served, already reviewed as code) has no source task, so the guest sees it (L3). The first
+    // link raised the task's version (PR 1094's review).
+    expect((await api(r.owner, "PUT", path(r, "/tasks/tsk_dsr_guest/design-refs"), { version: 2, revision_ids: [rev(2), rev(4)] })).status).toBe(200);
     expect((await api(r.guest, "GET", path(r, "/tasks/tsk_dsr_guest"))).body.design_refs).toEqual([{ revision_id: rev(4), commit_sha: SHA, build_id: BLD, path: "mockup/" }]);
   }));
 

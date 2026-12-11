@@ -150,6 +150,7 @@ fn view(sql: &SqlStorage, runs: bool) -> R<Value> {
     Ok(json!({
         "version": version(sql)?,
         "services": services,
+        "store": super::service_size::store_view(sql)?,
         "deletions": super::service_delete::deletions_view(sql, runs)?,
         "limits": {
             "databases_per_app": podster_core::app_services::MAX_DATABASES_PER_APP,

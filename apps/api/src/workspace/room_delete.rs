@@ -92,6 +92,7 @@ const FEATURE_ERASED: &[&[&str]] = &[
     super::decisions::ERASED,
     super::deliverables::ERASED,
     super::design::ERASED,
+    super::idea_rewards::ERASED,
     super::ideas::ERASED,
     super::merge_when_approved::ERASED,
     super::no_code_switch::ERASED,
@@ -276,6 +277,8 @@ fn end_places(sql: &SqlStorage, caller: &Caller, now: i64) -> R<()> {
         )?;
         repositories::end_grants_of_removed(sql, &caller.id, actor_kind, &principal, now)?;
         specialists::end_for(sql, &principal)?;
+        // An agent's Runner rules status ends with its place, as a removal's does (issue 1046, gate (4)).
+        super::runner_rules::on_departure(sql, &principal)?;
         objects::drop_uploads_of(sql, &caller.id, actor_kind, &principal, now)?;
         end_invitations_of(sql, &caller.id, actor_kind, &principal, REASON, now)?;
         audit_as(
@@ -422,6 +425,34 @@ pub(super) fn erase_if_due(sql: &SqlStorage, now: i64) -> R<bool> {
         vec![now.into()],
     )?;
     Ok(true)
+}
+
+/// Test builds only: whether a test made the deleted-rooms index unreachable for this room, by its
+/// `test_deleted_rooms_down` table. Always false in a deployed build.
+fn deleted_rooms_down(sql: &SqlStorage) -> bool {
+    #[cfg(feature = "failpoints")]
+    if rows(
+        sql,
+        "SELECT 1 AS t FROM sqlite_master WHERE type = 'table' AND name = 'test_deleted_rooms_down'",
+        vec![],
+    )
+    .is_ok_and(|found| !found.is_empty())
+    {
+        return true;
+    }
+    let _ = sql;
+    false
+}
+
+/// Whether the room's erasure is due now: deleted, not yet erased, and its 7 days passed on the erasure's own clock.
+fn erasure_due(sql: &SqlStorage) -> R<bool> {
+    Ok(rows(
+        sql,
+        "SELECT deleted_at FROM room_deletion WHERE erased_at IS NULL",
+        vec![],
+    )?
+    .first()
+    .is_some_and(|row| erase_due(int(&row["deleted_at"]), deletion_now(sql))))
 }
 
 /// The room's owner organization and ID, for the slot, while it's still owed.
@@ -618,6 +649,29 @@ impl Workspace {
         }
         // A slot that won't give back doesn't hold up the erasure; its failure is answered after.
         let released = self.give_slot_back(&sql).await;
+        // Off the operators' list before the erasure (issue 892, ruling 93; PR 1093's reviews), best effort: the erasure
+        // never waits on the index. A removal that fails is logged by the room's ID and a code, and the index's own 7-day
+        // pruning, which runs before every list, drops the row, so an operator never sees it.
+        if erasure_due(&sql)? {
+            let room = objects::room_id(&sql).unwrap_or_default();
+            let forgotten = if deleted_rooms_down(&sql) {
+                Err(ApiError::internal("deleted rooms index down (test)"))
+            } else {
+                principal::deleted_rooms::call(
+                    &self.env,
+                    principal::deleted_rooms::FORGET,
+                    &json!({ "workspace_id": room }),
+                )
+                .await
+                .map(|_| ())
+            };
+            if forgotten.is_err() {
+                console_error!(
+                    "{}",
+                    json!({ "at": "workspace.erase", "ws": room, "code": "deleted_rooms_forget_failed" })
+                );
+            }
+        }
         let erasing = sql.clone();
         let erased = Rc::new(RefCell::new(false));
         let slot = erased.clone();
@@ -632,13 +686,25 @@ impl Workspace {
         released
     }
 
-    /// Gives the organization's room slot back for a deleted room, once. The call to the organization's object is awaited,
+    /// Lists the deleted room for the operators (issue 892, ruling 93), then gives the organization's room slot back, once. The call to the organization's object is awaited,
     /// so an operator's restore can commit meanwhile: then the room is no longer deleted, and the slot its restore took is
     /// taken again here, since the release just gave it up.
     async fn give_slot_back(&self, sql: &SqlStorage) -> R<()> {
         let Some((org, room)) = slot_owed(sql)? else {
             return Ok(());
         };
+        // Listed for the operators first (issue 892, ruling 93), so a room is never marked given back unlisted: an index
+        // that doesn't answer fails the pass, which the upkeep's backoff tries again. IDs and the time only.
+        let deleted_at = rows(sql, "SELECT deleted_at FROM room_deletion", vec![])?
+            .first()
+            .map(|row| int(&row["deleted_at"]))
+            .unwrap_or_default();
+        principal::deleted_rooms::call(
+            &self.env,
+            principal::deleted_rooms::NOTE,
+            &json!({ "workspace_id": room, "deleted_at": deleted_at }),
+        )
+        .await?;
         let released = principal::release_org_room(&self.env, &org, &room).await?;
         // The organization's object keeps the slot of a room it can't see is deleted (issue 972). Still deleted, that's a
         // failed pass, retried with the upkeep's backoff, so the slot is never marked given back while it's held.

@@ -38,10 +38,14 @@ export const SCHEMA_KEYWORDS = new Set([
   "discriminator", "xml", "externalDocs",
 ]);
 
+/** The values `x-audience` may take. `people`: only people ever get this property, never an agent, so a strict agent
+ * reader (Runner) needn't know it (runner-answers.mjs). The prose beside it is for humans; checks read only this. */
+export const AUDIENCES = ["people"];
+
 /**
- * Every schema object in `doc` holding a key that isn't a schema keyword, by path. Schemas are found where OpenAPI puts
- * them (any `schema:` value, `components.schemas`, and `root` itself when `rootIsSchema`), then followed into every
- * subschema: `properties`, `items`, `additionalProperties`, `allOf`/`anyOf`/`oneOf`, `not` and the rest.
+ * Every schema object in `doc` holding a key that isn't a schema keyword, or an `x-audience` that isn't one of
+ * `AUDIENCES`, by path. Schemas are found where OpenAPI puts them (any `schema:` value, `components.schemas`, and `root`
+ * itself when `rootIsSchema`), then followed into every subschema: `properties`, `items`, `additionalProperties`, `allOf`/`anyOf`/`oneOf`, `not` and the rest.
  */
 export function unknownKeywordProblems(doc, rootIsSchema = false) {
   const problems = [];
@@ -50,6 +54,7 @@ export function unknownKeywordProblems(doc, rootIsSchema = false) {
     for (const key of Object.keys(node)) {
       if (!SCHEMA_KEYWORDS.has(key) && !key.startsWith("x-")) problems.push(`${at}/${key}: not a schema keyword, so a field sits in the wrong map`);
     }
+    if (Object.hasOwn(node, "x-audience") && !AUDIENCES.includes(node["x-audience"])) problems.push(`${at}/x-audience: must be one of ${AUDIENCES.join(", ")}`);
     for (const map of ["properties", "patternProperties", "$defs"]) {
       if (node[map] && typeof node[map] === "object") for (const [name, child] of Object.entries(node[map])) schema(child, `${at}/${map}/${name}`);
     }

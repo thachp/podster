@@ -313,4 +313,46 @@ describe("Design (issue 979)", () => {
     expect(screen.getByRole("group", { name: "Publish mockup/ from main at fffffff?" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Publish mockup/ from main" })).toBeNull();
   });
+
+  it("asks for the custom Demo hostname's whole request for the owner alone, and shows a member only a name that serves, greyed", async () => {
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo({ custom_hostname: { hostname: "demo.example.com", setup_status: "active" } }));
+    replies.set(`${BASE}/demo-hostname`, { ok: true, data: { request: null } });
+    const first = await show();
+    expect(asked).toContain(`${BASE}/demo-hostname`);
+    expect(within(screen.getByRole("region", { name: "Custom hostname" })).getByRole("textbox", { name: "Custom Demo hostname" })).toBeEnabled();
+    first.unmount();
+    asked.length = 0;
+    me = "per_Marco";
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Marco", kind: "person", org_id: "org_a", role: "member", name: "Marco Diaz" }] };
+    replies.set(`${BASE}/design/settings`, settings({ can: { switch: false } }));
+    await show();
+    expect(asked).not.toContain(`${BASE}/demo-hostname`);
+    const section = screen.getByRole("region", { name: "Custom hostname" });
+    expect(section).toHaveTextContent("demo.example.com");
+    expect(section).toHaveTextContent("Serves the current Demo · HTTPS on");
+    expect(within(section).getByRole("button", { name: "Remove" })).toBeDisabled();
+    expect(within(section).getByRole("button", { name: "Remove" })).toHaveAttribute("title", "Only the owner can remove the Demo's hostname");
+  });
+
+  it("shows an admin, who may make the Demo Room only, the hostname field greyed: it's the owner's alone (G6 decision 1)", async () => {
+    me = "per_Dana";
+    room = { ...room, members: [...(room.members as unknown[]), { principal_id: "per_Dana", kind: "person", org_id: "org_a", role: "admin", name: "Dana Kim" }] };
+    replies.set(`${BASE}/design/settings`, settings());
+    replies.set(`${BASE}/demo`, demo());
+    await show();
+    expect(asked).not.toContain(`${BASE}/demo-hostname`);
+    const section = screen.getByRole("region", { name: "Custom hostname" });
+    expect(within(section).getByRole("textbox", { name: "Custom Demo hostname" })).toBeDisabled();
+    expect(within(section).getByRole("button", { name: "Connect" })).toHaveAttribute("title", "Only the owner can set the Demo's hostname");
+  });
+
+  it("hides the custom hostname from a guest", async () => {
+    me = "per_Rosa";
+    replies.set(`${BASE}/design/settings`, settings({ can: { switch: false } }));
+    replies.set(`${BASE}/demo`, demo({ custom_hostname: { hostname: "demo.example.com", setup_status: "active" } }));
+    await show();
+    expect(screen.queryByRole("region", { name: "Custom hostname" })).toBeNull();
+    expect(asked).not.toContain(`${BASE}/demo-hostname`);
+  });
 });

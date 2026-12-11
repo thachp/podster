@@ -700,6 +700,45 @@ pub(super) fn handle_refs(
     Ok(json!({ "task_id": task_id, "revision_ids": ids, "version": next }))
 }
 
+/// `GET demo/grants` (owed by the review of PR 1090; the demo's "Demo grants" list): who holds a Demo grant now, who gave
+/// it and when, IDs and times only, oldest first. The room's own people (`may_list_grants`): the owner, human admins and
+/// members, as people, not through a public claim. Only a holder who is still a participant is listed; a departure drops
+/// the row in its own transaction anyway (section 5). A read grants nothing, so nobody's `Principal` is asked. Design being
+/// off doesn't hide it: taking a grant back stays allowed then (ruling 95).
+pub(super) fn read_grants(sql: &SqlStorage, who: &Participant) -> R<Value> {
+    let standing = standing(sql, &who.caller)?;
+    podster_policy::demo::may_list_grants(&who.caller, standing).map_err(denied)?;
+    let mut grants = Vec::new();
+    for row in rows(
+        sql,
+        "SELECT principal_id, granted_by, granted_at FROM demo_grant ORDER BY granted_at, principal_id",
+        vec![],
+    )? {
+        let Some(principal) = text(&row["principal_id"]) else {
+            continue;
+        };
+        if store::participant(sql, &principal)?.is_none() {
+            continue;
+        }
+        grants.push(json!({
+            "principal_id": principal,
+            "granted_by": row["granted_by"],
+            "granted_at": row["granted_at"],
+        }));
+    }
+    Ok(json!({ "grants": grants }))
+}
+
+/// **Who and where for reading the default branch's head** (`GET demo/main-head`, owed by the review of PR 1090), by the
+/// room's rows, before anything is read from GitHub: who may publish from the default branch (`authorize_main_head`), then
+/// the Design switch (`design_off`, `design_locked`) and an operator's hold, each as publishing would be refused, so the
+/// release App's shared read budget is never spent for an answer nobody could use.
+pub(super) fn main_head_standing(sql: &SqlStorage, who: &Participant) -> R<()> {
+    podster_policy::demo::authorize_main_head(&who.caller, true).map_err(denied)?;
+    check_write(state(sql)?, DemoWrite::Publish).map_err(refused)?;
+    not_suspended(sql, DemoWrite::Publish)
+}
+
 /// Who may manage the Demo (access, grants), by the room's rows alone, before the caller's own record is read and again in
 /// the transaction: the owner or a human admin, as people.
 pub(super) fn may_manage(who: &Participant) -> R<()> {

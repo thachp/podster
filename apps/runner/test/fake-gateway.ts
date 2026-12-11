@@ -31,7 +31,7 @@ export type Task = { id: string; status: string; version: number; assignee: stri
 /** A task as `get_task` answers it, for the lifecycle's tests. */
 export type Detail = {
   workspace_id: string;
-  task: { id: string; title: string; instructions: string; acceptance_criteria: string | null; requester: string; reviewer: string; assignee: string | null; status: string; version: number; no_code?: boolean; submission_no?: number; specialist?: unknown; granted_specialists?: unknown; deliverable_types?: unknown; deliverable_text?: unknown };
+  task: { id: string; title: string; instructions: string; acceptance_criteria: string | null; requester: string; reviewer: string; assignee: string | null; status: string; version: number; no_code?: boolean; submission_no?: number; specialist?: unknown; granted_specialists?: unknown; deliverable_types?: unknown; deliverable_text?: unknown; runner_rules_revision?: unknown };
   provenance: unknown;
   history: Record<string, unknown>[];
   /** Anything else the answer carries, which the prompt must never take. */
@@ -128,6 +128,14 @@ export class FakeGateway {
   workLogRefusal: { status: number; code: string } | null = null;
   /** How many releases carrying a specialists record to refuse as the API's `specialist_record_invalid` (slice 5). */
   refuseRecords = 0;
+  /**
+   * Issue 1046: each room's `get_runner_rules` answer, as given (a test may give a malformed one), or a refusal; a room
+   * with none answers revision 0. Confirmations the API took, by their arguments, and the refusal every one gets instead.
+   */
+  runnerRules: Record<string, unknown> = {};
+  runnerRulesRefusal: { status: number; code: string } | null = null;
+  rulesConfirmations: Record<string, unknown>[] = [];
+  rulesConfirmRefusal: { status: number; code: string } | null = null;
 
   readonly clock: Clock;
   constructor(clock: Clock) {
@@ -391,6 +399,20 @@ export class FakeGateway {
       this.workLogs.push(structuredClone(args));
       const answer = { task_id: args.task_id, submission_no: Number(args.submission_no), state: "draft", source: "mcp", version: 1 };
       this.stored.set(key, { body, answer: structuredClone(answer) });
+      return answer;
+    }
+    if (capability === "get_runner_rules") {
+      if (this.runnerRulesRefusal) throw new Refusal(this.runnerRulesRefusal.status, this.runnerRulesRefusal.code);
+      const ws = String(args.workspace_id);
+      return Object.hasOwn(this.runnerRules, ws) ? structuredClone(this.runnerRules[ws]) : { workspace_id: ws, revision: 0, schema: 1, rules: { require_attended: false, tools: null, network: null, outputs_review: false, max_run_minutes: null } };
+    }
+    if (capability === "confirm_runner_rules") {
+      const key = `confirm:${String(args.idempotency_key)}`;
+      if (this.stored.has(key)) return this.stored.get(key);
+      if (this.rulesConfirmRefusal) throw new Refusal(this.rulesConfirmRefusal.status, this.rulesConfirmRefusal.code);
+      this.rulesConfirmations.push(structuredClone(args));
+      const answer = { agent_id: this.identity, revision: args.revision, status: args.outcome, code: args.code ?? null, confirmed_revision: args.outcome === "applied" ? args.revision : 0, updated_at: this.clock.now() };
+      this.stored.set(key, answer);
       return answer;
     }
     if (capability === "list_messages") {

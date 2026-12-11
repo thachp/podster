@@ -705,7 +705,7 @@ if (!catalogFound.length) {
 // ruling 71): the switch, access, making current, retiring and grants are people's alone, so each
 // is person_only and no capability reaches it. An agent reaches only these three, and Runner's own list never names
 // `publish_demo_revision`: a Runner designer pushes and submits, and a person or the reviewer publishes the draft.
-const DESIGN_PERSON_ONLY = ["getDesignSettings", "setDesignSettings", "setDemoAccess", "makeDemoRevisionCurrent", "retireDemoRevision", "giveDemoGrant", "takeDemoGrant", "getDemoHostname", "requestDemoHostname", "removeDemoHostname", "checkDemoHostname"];
+const DESIGN_PERSON_ONLY = ["getDesignSettings", "setDesignSettings", "setDemoAccess", "makeDemoRevisionCurrent", "retireDemoRevision", "giveDemoGrant", "takeDemoGrant", "getDemoHostname", "requestDemoHostname", "removeDemoHostname", "checkDemoHostname", "listDemoGrants", "getDemoMainHead"];
 for (const id of DESIGN_PERSON_ONLY) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only (DESIGN-DEMO.md section 5)`);
 // The custom Demo hostname (slice G6): the owner's full request on getDemoHostname, and viewers of the Demo only its name and
 // setup status, as a custom preview hostname's (widening them is the owner's ruling). Never gated by Ship: no `ship_off`.

@@ -324,6 +324,49 @@ fn a_clock_set_back_never_opens_a_window_early() {
         Err(CleanupRefusal::TooSoon {
             retry_after: start + DAY
         })
+
+#[test]
+fn a_refused_credential_is_told_apart_from_a_read_that_decided_nothing() {
+    for status in [401, 403] {
+        let refused = Envelope {
+            status,
+            success: Some(false),
+            errors: Some(vec![10000]),
+        };
+        assert_eq!(
+            size_read(&refused, &Described::default(), None, ID, NAME),
+            SizeRead::Refused
+        );
+        // Even a body that looks like a description is not a size from a refusal.
+        let odd = Envelope {
+            status,
+            success: Some(true),
+            errors: Some(vec![]),
+        };
+        assert_eq!(
+            size_read(&odd, &described(ID, NAME), Some(1), ID, NAME),
+            SizeRead::Refused
+        );
+    }
+    // Any other failure still decides nothing.
+    let lost = Envelope {
+        status: 502,
+        success: None,
+        errors: None,
+    };
+    assert_eq!(
+        size_read(&lost, &Described::default(), None, ID, NAME),
+        SizeRead::Unknown
+    );
+    // A name of neither form is never read, refused or not.
+    let refused = Envelope {
+        status: 403,
+        success: Some(false),
+        errors: Some(vec![10000]),
+    };
+    assert_eq!(
+        size_read(&refused, &Described::default(), None, ID, "orders"),
+        SizeRead::Unknown
     );
 }
 
@@ -351,4 +394,17 @@ fn a_windows_row_goes_once_the_daily_rule_no_longer_needs_it() {
     assert!(cleanup_forgotten(operators, None, start + 60 * MIN + DAY));
     // A clock set back keeps it.
     assert!(!cleanup_forgotten(window, Some(start), start - 1));
+
+fn an_unread_cap_is_told_on_the_first_try_and_then_about_hourly() {
+    assert_eq!(STORAGE_CAP_UNREAD, "storage_cap_unread");
+    assert_eq!(STORAGE_CAP_SETTING, "CONTENT_STORE_TOKEN");
+    assert!(storage_cap_told(0));
+    for attempts in 1..STORAGE_CAP_TOLD_EVERY {
+        assert!(!storage_cap_told(attempts), "{attempts}");
+    }
+    assert!(storage_cap_told(STORAGE_CAP_TOLD_EVERY));
+    assert!(!storage_cap_told(STORAGE_CAP_TOLD_EVERY + 1));
+    assert!(storage_cap_told(2 * STORAGE_CAP_TOLD_EVERY));
+    // At the retry wait's most, 5 minutes, twelve tries are an hour.
+    assert_eq!(flag_wait_ms(50) * STORAGE_CAP_TOLD_EVERY, 60 * 60 * 1000);
 }

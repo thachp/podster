@@ -10,6 +10,8 @@ import { isArchived, loadWorkroom } from "@/lib/workroom";
 import { settingsHref } from "../settings/settings-model";
 import type { RoomVisibility } from "../settings/visibility-model";
 import { membersOf, nameOf, roomPeopleNamesOf } from "../team/model";
+import { DemoHostname } from "./demo-hostname";
+import { demoHostnameRead } from "./hostname-model";
 import { DemoAccess, DemoGrants, DemoShowPicker, PublishFromMain, RevisionActions, SeedDesignNav } from "./design-controls";
 import { day, DEMO_NOT_APP, demoShowOf, demoUrl, designHref, failureText, isDraft, limitsText, mayBeCurrent, OFF_WHY, ONLY_MANAGERS, revisionChips, revisionFrom, revisionWhen, serves, shortBuild, shortCommit, shortRevision, shownIn, type Demo, type DemoRevision, type DesignSettings } from "./model";
 
@@ -52,9 +54,9 @@ function OpenDemo({ host, primary = false }: { host: string | null; primary?: bo
 /**
  * Design (issue 979, DESIGN-DEMO.md; the demo's `designPage()`): the room's Demo, clickable mockups from the linked
  * repository's `mockup/` folder. The current Demo, who can open it, its revisions with Make current and Retire, publishing
- * from main, and Demo grants. People only: the routes are person-only for agents' sake, and the server names a host only to a
- * viewer who may open it. A Demo opens on its own host, in a new tab; the web never shows one inline. The custom Demo
- * hostname waits for slice G6. What to offer follows the server's answers; Rust decides every request again.
+ * from main, the custom Demo hostname (slice G6; the owner's alone) and Demo grants. People only: the routes are person-only
+ * for agents' sake, and the server names a host only to a viewer who may open it. A Demo opens on its own host, in a new
+ * tab; the web never shows one inline. What to offer follows the server's answers; Rust decides every request again.
  */
 export default async function Design({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<Search> }) {
   const { id } = await params;
@@ -142,6 +144,8 @@ export default async function Design({ params, searchParams }: { params: Promise
   const visibility = admin ? await gatewayQuery<RoomVisibility>(`${base}/visibility`) : null;
   const roomPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const mayPublic = isOwner || (admin && roomPublic !== false);
+  // The custom Demo hostname's whole request is the owner's alone (G6 decision 1), so only the owner's page asks for it.
+  const hostnameRead = isOwner ? demoHostnameRead(await gatewayQuery<unknown>(`${base}/demo-hostname`)) : null;
   const names = roomPeopleNamesOf(room);
   const kindOf = (principal: string) => members.find((member) => member.principal_id === principal)?.kind ?? (principal.startsWith("per_") ? "person" : undefined);
   const who = (principal: string) => (principal === me ? "You" : nameOf(principal, kindOf(principal), names));
@@ -267,8 +271,8 @@ export default async function Design({ params, searchParams }: { params: Promise
             Design is off in this workroom
           </p>
           <p className="text-muted-foreground">
-            {settings.changed_by ? `${who(settings.changed_by)} turned it off. ` : ""}Podster refuses new publishing, making a revision current, making the Demo public and giving grants, including when an agent asks. Turning Design off takes nothing down:{" "}
-            {demo.current_revision_id ? "the current Demo keeps serving until someone retires it." : "nothing is current, and approved revisions keep serving until someone retires them."} Retiring a revision, making the Demo Room only and taking back a grant still work.
+            {settings.changed_by ? `${who(settings.changed_by)} turned it off. ` : ""}Podster refuses new publishing, making a revision current, making the Demo public, giving grants and changes to the hostname, including when an agent asks. Turning Design off takes nothing down:{" "}
+            {demo.current_revision_id ? "the current Demo keeps serving until someone retires it." : "nothing is current, and approved revisions keep serving until someone retires them."} Retiring a revision, making the Demo Room only, taking back a grant and removing the hostname still work.
           </p>
           {admin ? (
             <div>
@@ -319,6 +323,11 @@ export default async function Design({ params, searchParams }: { params: Promise
             </Link>
           ) : null}
           <p className="text-[13px] text-faint">{limitsText(demo)}</p>
+        </Section>
+      )}
+      {guest ? null : (
+        <Section label="Custom hostname" note="One per workroom, separate from the live site's and the preview's. The owner proves they own it with a TXT record.">
+          <DemoHostname roomId={id} owner={isOwner} read={hostnameRead} view={demo.custom_hostname} off={off} writable={writable} requestedByName={hostnameRead?.kind === "read" && hostnameRead.request ? who(hostnameRead.request.requested_by) : null} />
         </Section>
       )}
       {guest ? null : (

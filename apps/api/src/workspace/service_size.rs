@@ -23,7 +23,9 @@ use super::*;
 use crate::app_stores::StoreProvider;
 use podster_core::app_services::environment_name;
 use podster_core::app_storage::{
-    environment_full, flag_step, flag_wait_ms, FlagStep, SizeRead, READ_INTERVAL_MS,
+    environment_full, flag_step, flag_wait_ms, storage_cap_told, FlagStep, SizeRead,
+    READ_INTERVAL_MS, STORAGE_CAP_MISSING, STORAGE_CAP_REFUSED, STORAGE_CAP_SETTING,
+    STORAGE_CAP_UNREAD,
 };
 use podster_core::preview::Environment;
 
@@ -113,7 +115,7 @@ fn record_read(sql: &SqlStorage, made: &Made, read: SizeRead, now: i64) -> R<()>
                 now.saturating_add(READ_INTERVAL_MS).into(),
             ],
         ),
-        SizeRead::Unknown => exec(
+        SizeRead::Unknown | SizeRead::Refused => exec(
             sql,
             "INSERT INTO app_service_size (resource_id, bytes, read_at, next_at, attempts) VALUES (?1, NULL, NULL, ?2, 1)
                ON CONFLICT (resource_id) DO UPDATE SET next_at = ?2, attempts = attempts + 1",
@@ -471,6 +473,30 @@ pub(super) fn store_view(sql: &SqlStorage) -> R<Value> {
 pub(super) const ERASED: &[&str] = &["app_service_size", "app_storage_cleanup"];
 
 impl Workspace {
+    /// Tells operators that the room's databases' sizes can't be read, so their storage cap doesn't apply (the review of
+    /// PR 1079): the finding [`STORAGE_CAP_UNREAD`] about the setting [`STORAGE_CAP_SETTING`], by its name, with why in
+    /// its detail. One finding for the deployment, however many rooms tell it; never a room's ID, a label, a database or
+    /// the credential. Best effort: a finding that isn't kept is logged, and the next try tells it again.
+    async fn tell_cap_unread(&self, sql: &SqlStorage, detail: &str) {
+        console_error!(
+            "service size: room={} code={STORAGE_CAP_UNREAD} detail={detail}",
+            release_driver::room_id(sql)
+        );
+        let finding =
+            json!({ "code": STORAGE_CAP_UNREAD, "subject": STORAGE_CAP_SETTING, "detail": detail });
+        let told = crate::moderation::call(
+            &self.env,
+            crate::reconcile::FINDING_PATH,
+            Method::Post,
+            Some(finding),
+        )
+        .await
+        .is_ok_and(|response| response.status_code() == 200);
+        if !told {
+            log(sql, "finding_not_kept");
+        }
+    }
+
     /// **One pass of the storage cap** (issue 892), from the room's alarm after the service deletion job: the sizes due,
     /// then which labels are full, then each key not yet as wanted. Behind `APP_SERVICES`; the sizes need the D1-only
     /// credential and the keys the content provider, each skipped, and logged, while missing.
@@ -490,9 +516,21 @@ impl Workspace {
             super::storage_cleanup::upkeep(&ending, release_now(&ending))
         })?;
         let reads = due_reads(&sql, now)?;
+        // Whether operators are told this pass that the cap can't be read, and why: once a pass at most.
+        let mut unread: Option<&str> = None;
         if !reads.is_empty() {
             match StoreProvider::from_env(&self.env) {
-                None => log(&sql, podster_core::app_store::STORE_PROVIDER_MISSING),
+                None => {
+                    log(&sql, podster_core::app_store::STORE_PROVIDER_MISSING);
+                    // Nothing is read, so each due database waits as a read that decided nothing does, and is told on the
+                    // same tries a refused one is.
+                    for made in &reads {
+                        record_read(&sql, made, SizeRead::Unknown, now)?;
+                        if storage_cap_told(made.attempts) {
+                            unread = Some(STORAGE_CAP_MISSING);
+                        }
+                    }
+                }
                 Some(provider) => {
                     for made in &reads {
                         let read = provider.size(&made.id, &made.name).await;
@@ -506,12 +544,22 @@ impl Workspace {
                         if still {
                             record_read(&sql, made, read, release_now(&sql))?;
                         }
-                        if read == SizeRead::Unknown {
-                            log(&sql, "size_unread");
+                        match read {
+                            SizeRead::Unknown => log(&sql, "size_unread"),
+                            SizeRead::Refused => {
+                                log(&sql, "size_read_refused");
+                                if storage_cap_told(made.attempts) {
+                                    unread = Some(STORAGE_CAP_REFUSED);
+                                }
+                            }
+                            SizeRead::Bytes(_) | SizeRead::Gone => {}
                         }
                     }
                 }
             }
+        }
+        if let Some(detail) = unread {
+            self.tell_cap_unread(&sql, detail).await;
         }
         // Sizes of databases no longer the room's are forgotten.
         exec(

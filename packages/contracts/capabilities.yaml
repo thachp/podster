@@ -471,6 +471,9 @@ person_only:
   - closeIdeaRound
   - confirmIdeaRewardTransfer
   - getDemoHostname
+  # Issue 979 (owed by PR 1090's review): the Demo grant holders and the default branch's head for Publish from main are
+  # people's reads, the room's own people and who may publish from main.
+  - getDemoMainHead
   - getIdeaRewardOffer
   - getIdeaRewards
   # Issue 1046 (RUNNER-POLICY.md, ruling 89): setting the room's Runner rules is a room setting, and the status reads
@@ -478,6 +481,7 @@ person_only:
   - getRunnerRulesStatus
   # Issue 892 (ruling 93): an operator lists the deleted rooms still restorable, by ID; operators are people.
   - listDeletedWorkspaces
+  - listDemoGrants
   - listOperatorIdeaRewards
   - listRunnerRulesStatus
   - openIdeaRound

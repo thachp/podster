@@ -514,6 +514,34 @@ export function appServicesSizeCases() {
       expect(await all(r.id, "SELECT * FROM app_service")).toEqual([]);
     });
 
+    it("tells operators when D1 refuses the size read's credential, so a cap that never applies is noticed (PR 1079's review)", async () => {
+      const r = await room();
+      await make(r, "production");
+      const db = await dbOf(r, "production");
+      await size(db, CAP);
+      const operator: Who = { id: "per_operator_one", org: "org_podster" };
+      const unread = async () =>
+        ((await switchedOn(() => api(operator, "GET", "/v1/moderation/takedown-findings"))).body.findings as any[])
+          .filter((finding) => finding.code === "storage_cap_unread");
+      // A mis-scoped token: D1 answers 403. Nothing is sized, so nothing is full, and operators are told by the setting's
+      // name, never the room, a label, a database or the token.
+      await stores("/fault", { op: "read", kind: "refused", times: 1 });
+      await pass(r, T);
+      expect(await sizes(r)).toEqual([{ resource_id: db, bytes: null, read_at: null, next_at: T + 5_000, attempts: 1 }]);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: null });
+      const told = await unread();
+      expect(told.map((finding) => [finding.subject, finding.detail])).toEqual([["CONTENT_STORE_TOKEN", "refused"]]);
+      expect(JSON.stringify(told)).not.toContain(r.id);
+      expect(JSON.stringify(told)).not.toContain(db);
+      expect(JSON.stringify(told)).not.toContain(r.label);
+      // The next try answers: the size is read, the cap applies, and nothing more is told.
+      const seen = told[0].seen;
+      await pass(r, T + 5_000);
+      expect((await sizes(r))[0]).toMatchObject({ bytes: CAP, attempts: 0 });
+      expect(await keysOf(r.label)).toEqual({ [r.label]: "full" });
+      expect((await unread())[0].seen).toBe(seen);
+    });
+
     it("answers the serve reconcile whether it holds a label's key, so an orphan key is told", async () => {
       const r = await room();
       await make(r, "production");

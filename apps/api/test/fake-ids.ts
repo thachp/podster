@@ -20,6 +20,7 @@ export const FAKE_ID_BLOCKS = {
   "app-store": { block: 13, tag: "as" },
   "demo-hostname": { block: 27, tag: "dh" },
   "design-demo-job": { block: 26, tag: "dj" },
+  "design-demo-reads": { block: 28, tag: "dr" },
   "existing-repo-link": { block: 16, tag: "el" },
   "existing-repo-sync": { block: 17, tag: "es" },
   "existing-repo-send": { block: 18, tag: "en" },

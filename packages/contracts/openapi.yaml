@@ -908,6 +908,20 @@ paths:
       summary: "Retire a Demo revision (issue 979, DESIGN-DEMO.md sections 4 and 9.5): its serve entry is cleared, its script deleted and its label retired, never used again. The owner or a human admin, as people; anyone else gets `not_allowed`, and no agent may. A takedown, so it stays allowed while Design is off. A revision a task references is refused `demo_revision_referenced` (409) until it is unlinked. Records `demo.revision_retired`, IDs only. 404 `demo_not_found` for a revision the room doesn't have. **Built behind `DESIGN_DEMOS`** (issue 979, slice G4b-1): whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true` (staging alone sets it), this is a path nobody defined (`not_found`, 404), whoever asks. **The command records the request and the job's work;** the Demo job reads GitHub and uploads to the Demo dispatch namespace, and while `CONTENT_DEMO_NAMESPACE` is unset the work waits."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/grants:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: listDemoGrants
+      tags: [queries]
+      summary: "Who holds a Demo grant now (issue 979, DESIGN-DEMO.md section 5; owed by the review of PR 1090, the demo's \"Demo grants\" list): each holder's principal ID, who gave the grant and when, IDs and times only, oldest first. Only a holder who is still a participant is listed. **The room's own people** (`podster_policy::demo::may_list_grants`): the owner, human admins and members, as people, not through a public claim. A guest or a public-claim participant, who sees no revisions, gets `not_allowed`, as does every agent, and no capability reaches this: an agent learns nothing of other holders. Listed while Design is off too, since taking a grant back stays allowed then (ruling 95). It grants nothing. **Built behind `DESIGN_DEMOS`**: whenever the deployment has it off, the route answers `not_found`."
+      responses: { "200": { description: "The room's Demo grants", content: { application/json: { schema: { $ref: "#/components/schemas/DemoGrants" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/main-head:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getDemoMainHead
+      tags: [queries]
+      summary: "The commit at the head of the linked repository's default branch, for \"Publish from main\" (issue 979, DESIGN-DEMO.md section 4; owed by the review of PR 1090, the demo's \"Publish mockup/ from main at {commit}?\"). A convenience only: `publishDemoRevision` checks a default-branch commit against the branch again (`demo_not_on_default_branch`), so a stale answer grants nothing. **Who may publish from the default branch** (`podster_policy::demo::authorize_main_head`): the owner or a human admin, as people; anyone else in the room gets `not_allowed`, and no agent may. Then, as publishing is refused and before GitHub is asked, `design_off` or `design_locked` (409) by the Design switch, and `public_surface_suspended` or `app_suspended` (409) while an operator holds the room. With no ready repository link, `commit_sha` is null and nothing is read. Otherwise one read, `git/ref/heads/{default branch}` with the release App's read-only token, reserved first from the deployment's read budget and charged to the room's owner's share; the answer is kept per room for 30 seconds (15 when GitHub didn't answer), so page views can't drain the budget. `commit_sha` is null when GitHub didn't answer, the budget had no room, or the branch isn't there. No branch name or commit is logged. **Built behind `DESIGN_DEMOS`**: whenever the deployment has it off, the route answers `not_found`."
+      responses: { "200": { description: "The default branch's head, or null", content: { application/json: { schema: { $ref: "#/components/schemas/DemoMainHead" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/demo/grants/{principal}:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: principal, in: path, required: true, schema: { type: string } }]
     put:
@@ -3844,6 +3858,30 @@ components:
       properties:
         hostname: { type: string, description: "Normalized, as `AppHostnameRequest.hostname`." }
         setup_status: { type: string, enum: [proof_pending, provider_pending, active, ended, failed], description: "As `AppHostnameRequest.setup_status`, core's fixed words. Display only." }
+    DemoGrants:
+      type: object
+      description: "Who holds a Demo grant now (`listDemoGrants`), IDs and times only."
+      additionalProperties: false
+      required: [grants]
+      properties:
+        grants:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [principal_id, granted_by, granted_at]
+            properties:
+              principal_id: { type: string, description: "The holder, a current participant, person or agent." }
+              granted_by: { type: string, description: "The person who gave it: the owner or a human admin." }
+              granted_at: { type: integer, description: "When, in milliseconds since the epoch." }
+    DemoMainHead:
+      type: object
+      description: "The default branch's head for Publish from main (`getDemoMainHead`): the commit, and when GitHub named it."
+      additionalProperties: false
+      required: [commit_sha, read_at]
+      properties:
+        commit_sha: { type: [string, "null"], pattern: "^[0-9a-f]{40}$", description: "The full commit at the head of the default branch, or null when the room has no ready repository, GitHub didn't answer, the read budget had no room, or the branch isn't there." }
+        read_at: { type: [integer, "null"], description: "When GitHub named it, in milliseconds since the epoch; null with a null commit. Up to 30 seconds old." }
     PreviewHostnameView:
       type: object
       description: "What a viewer of a preview is shown of its custom hostname (M8): the name and where its setup stands, nothing more."

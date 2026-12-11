@@ -18,6 +18,13 @@ const STARTS = new Set(["task.offered", "task.changes_requested"]);
  * the cursor, as before.
  */
 export const ROLE_NOTICES = new Set(["role.invited"]);
+/**
+ * Issue 1046: a room's Runner rules changed. The event names only the room, which is recorded to be read with
+ * `get_runner_rules` (`rules_due`), in the same save as the cursor, so it's never acknowledged unrecorded.
+ */
+export const RULES_NOTICE = "runner_rules.changed";
+/** Most rooms kept to read for rules. Past this, the oldest notices go first; a task read still names the revision. */
+export const RULES_DUE_KEPT = 500;
 /** Most rooms kept to read for role invites. Past this, those least recently changed are dropped first. */
 export const ROLE_CHECKS_KEPT = 500;
 /** Task statuses the listing reports for a task Runner may have to act on. */
@@ -61,6 +68,7 @@ function bounded(offers: Record<string, Offer>): Record<string, Offer> {
 export function applyEvents(state: RunnerState, events: InboxEvent[], now: number): RunnerState {
   const offers = { ...state.offers };
   let checks = state.role_checks ?? {};
+  let rulesDue = state.rules_due;
   let cursor = state.inbox_cursor;
   for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
     if (event.seq <= cursor) continue;
@@ -68,13 +76,23 @@ export function applyEvents(state: RunnerState, events: InboxEvent[], now: numbe
     // A role invite has no task: it's recorded by its room, in the same save as the cursor, so it's never acknowledged
     // unrecorded (issue 522).
     if (!event.task_id && event.workspace_id && ROLE_NOTICES.has(event.type)) checks = markRoleCheck(checks, event.workspace_id, event.seq, now);
+    if (!event.task_id && event.workspace_id && event.type === RULES_NOTICE) rulesDue = markRulesDue(rulesDue ?? {}, event.workspace_id, event.seq);
     if (!event.task_id || !event.workspace_id) continue;
     const id = key(event.workspace_id, event.task_id);
     const known = offers[id];
     if (known) offers[id] = { ...known, last: event.type, seq: event.seq, updated_at: now };
     else if (STARTS.has(event.type)) offers[id] = { workspace_id: event.workspace_id, task_id: event.task_id, source: "inbox", seq: event.seq, last: event.type, version: null, recorded_at: now, updated_at: now };
   }
-  return { ...state, inbox_cursor: cursor, offers: bounded(offers), ...(checks === state.role_checks ? {} : { role_checks: checks }) };
+  return { ...state, inbox_cursor: cursor, offers: bounded(offers), ...(checks === state.role_checks ? {} : { role_checks: checks }), ...(rulesDue === state.rules_due ? {} : { rules_due: rulesDue }) };
+}
+
+/** The rooms whose rules are to be read, with this one due at `seq`. Bounded: the oldest notices go first. */
+export function markRulesDue(due: Record<string, number>, workspaceId: string, seq: number): Record<string, number> {
+  const next = { ...due, [workspaceId]: Math.max(seq, due[workspaceId] ?? 0) };
+  const entries = Object.entries(next);
+  if (entries.length <= RULES_DUE_KEPT) return next;
+  entries.sort(([, a], [, b]) => b - a);
+  return Object.fromEntries(entries.slice(0, RULES_DUE_KEPT));
 }
 
 /** The rooms to read for role invites, with this one due. Bounded: those least recently changed go first. */

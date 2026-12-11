@@ -32,8 +32,8 @@
 //! core couldn't have written is corrupt: every rules read refuses it (`internal_error`), never reading it as "no rules".
 //! `getTask` alone fails soft ([`with_task`]), so one bad row can't fail every task read in the room.
 //!
-//! Nothing here logs. Rules, hosts and tools are never in an event, an audit row or an inbox event: the audit row holds the
-//! revision only.
+//! Only [`with_task`] logs, one fixed line naming the room's ID when its row can't be read; nothing else here does. Rules,
+//! hosts and tools are never in a log line, an event, an audit row or an inbox event: the audit row holds the revision only.
 use super::*;
 use podster_core::runner_rules::{
     accept_gate, check_keys, check_rules, decide_confirm, decide_set, over_confirm_limit, status,
@@ -169,17 +169,18 @@ pub(super) fn current(sql: &SqlStorage) -> R<Current> {
 }
 
 /// `getTask`'s `runner_rules_revision`: the room's revision now, 0 for none, from the same read as the task (decision 5).
-/// An integer from room state, never the rules.
+/// An integer from room state, never the rules, or null when the room's rules can't be read: unknown, never none.
 ///
-/// **A corrupt row fails soft here** (PR 1098's review): it never fails the task read, which every participant and every
-/// Runner makes. The row's own revision is answered when that column alone still reads as a whole revision, so a Runner
-/// sees a revision above what it holds, asks `getRunnerRules`, which refuses the row (`internal_error`), and its task
-/// waits rather than run without the rules; otherwise 0, as for no rules (a Runner keeps any revision it already took).
-/// The room's ID is logged, nothing of the row.
+/// **A failed read fails soft here** (PR 1098's review; the architect's ruling 98): it never fails the task read, which every
+/// participant and every Runner makes. The row's own revision is answered when that column alone still reads as a whole
+/// revision, so a Runner sees a revision above what it holds, asks `getRunnerRules`, which refuses the row
+/// (`internal_error`), and its task waits rather than run without the rules. Otherwise, a corrupt revision or a read the
+/// storage itself failed, the answer is null, never 0: Runner reads a null revision as unavailable and runs nothing on it
+/// (RUNNER-POLICY.md, "A revision Runner can't read waits"). The room's ID is logged, nothing of the row.
 pub(super) fn with_task(sql: &SqlStorage, mut read: Value) -> R<Value> {
     if read["task"].is_object() {
         let revision = match current(sql) {
-            Ok(now) => now.revision,
+            Ok(now) => Some(now.revision),
             Err(_) => {
                 let room = super::objects::room_id(sql).unwrap_or_default();
                 console_log!(
@@ -194,14 +195,14 @@ pub(super) fn with_task(sql: &SqlStorage, mut read: Value) -> R<Value> {
     Ok(read)
 }
 
-/// The revision column of a row that `current` refused, when it alone reads as a revision of at least 1; 0 otherwise.
-fn stored_revision(sql: &SqlStorage) -> u64 {
+/// The revision column of a row that `current` refused, when it alone reads as a revision of at least 1. `None` for
+/// anything else, a failed read or no row included: `current` failed, so "none" isn't known and is never answered.
+fn stored_revision(sql: &SqlStorage) -> Option<u64> {
     rows(sql, "SELECT revision FROM runner_rules", vec![])
         .ok()
         .and_then(|found| found.first().and_then(|row| row["revision"].as_i64()))
         .and_then(|r| u64::try_from(r).ok())
         .filter(|r| *r >= 1)
-        .unwrap_or(0)
 }
 
 fn rules_json(rules: &RunnerRules) -> Value {

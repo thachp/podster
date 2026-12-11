@@ -103,7 +103,7 @@ The run's facts gain `room_rules: { revision }`, present only when the room's re
 
 **Architect.** *Recommended:*
 
-1. **A revision on every task read.** `get_task` gains `runner_rules_revision` (an integer, 0 for none) from the same Durable Object read as the task. Every evaluation, every check-in and the reads before publication and submission already fetch the task afresh. So each knows, from one consistent snapshot, which revision is current.
+1. **A revision on every task read.** `get_task` gains `runner_rules_revision` (an integer, 0 for none, or null when the server can't read its own record of the room's rules: unknown, never none, per the architect's ruling 98) from the same Durable Object read as the task. Every evaluation, every check-in and the reads before publication and submission already fetch the task afresh. So each knows, from one consistent snapshot, which revision is current.
 2. **A dedicated read.** `GET /v1/workspaces/{ws}/runner-rules` (`getRunnerRules`) answers `{ workspace_id, revision, schema, rules }`. For an agent it needs the new capability `get_runner_rules`.
 3. **A nudge.** The inbox event `runner_rules.changed` makes Runner read and confirm even when no task is offered, so an idle online machine reaches **Applied** within one poll. Runner records the event before acknowledging it, as for `role.invited`. Inbox events are durable, so an offline machine finds the event when it comes back. No start-up sweep is needed.
 4. **Runner's store.** Runner keeps, per room, the highest revision it has stored, with the rules and their hash, in its state file beside the run records. It updates the store whole or not at all, and never in `policy.json`.

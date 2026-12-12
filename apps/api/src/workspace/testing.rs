@@ -27,8 +27,9 @@ use podster_core::testing::{
 use podster_core::CoreError;
 use podster_policy::testing::{
     authorize_report, authorize_set_testers, by_assignee, may_be_tester, may_erase, may_link,
-    may_name_preview, may_read_reports, may_switch_testing, TASK_TESTERS_CHANGED,
-    TESTING_SETTINGS_CHANGED, TEST_REPORT_ERASED, TEST_REPORT_LINKED, TEST_REPORT_SUBMITTED,
+    may_name_preview, may_read_reports, may_see_report_notice, may_switch_testing,
+    TASK_TESTERS_CHANGED, TESTING_SETTINGS_CHANGED, TEST_REPORT_ERASED, TEST_REPORT_LINKED,
+    TEST_REPORT_SUBMITTED,
 };
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence and link names a
@@ -1009,7 +1010,10 @@ pub(super) fn handle_submit(
             recipients.push(party);
         }
     }
-    store::record_event_about(
+    // The requester's delivery is also their `test_report` notification (TESTING.md section 9.4), unless they filed it.
+    // `mark_notice` marks only a person the event already goes to, so this tells nobody new.
+    let requester_told = recipients.contains(&task.requester);
+    let event_id = store::record_event_with_id(
         sql,
         TEST_REPORT_SUBMITTED,
         &caller.id,
@@ -1019,7 +1023,20 @@ pub(super) fn handle_submit(
         recipients,
         now,
     )?;
+    if requester_told {
+        store::mark_notice(sql, &event_id, &task.requester, store::NOTICE_TEST_REPORT)?;
+    }
     report_json(sql, who, &task, &report_row(sql, task_id, &id)?)
+}
+
+/// Whether a `test_report` notification still shows to this caller, each time they read their list
+/// (`notices::check`): the task's requester now, a person, who may read its reports now (`may_see_report_notice`).
+pub(super) fn notice_visible(sql: &SqlStorage, caller: &Caller, task: Option<&Task>) -> R<bool> {
+    let Some(task) = task else {
+        return Ok(false);
+    };
+    let named = is_named_tester(sql, caller, &task.id)?;
+    Ok(may_see_report_notice(caller, task, named))
 }
 
 /// Whether the caller may view the room's previews (the preview plan's 5.7, `podster_policy::preview::may_view`): a person

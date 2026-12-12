@@ -541,6 +541,19 @@ if (capabilities.list_app_env?.operation !== "getAppEnv") problems.push("list_ap
 // Issue 892, slice 4 (decision 279): agents read the room's managed services and change none of them.
 if (capabilities.list_app_services?.operation !== "getAppServices") problems.push("list_app_services: must reach getAppServices");
 for (const id of ["addAppService", "disconnectAppService", "reconnectAppService", "renameAppService", "deleteAppService", "startStorageCleanup", "startStorageCleanupAsOperator"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+// The review of PR 1018, L1: getAppServices answers people the whole set and agents names, kinds and states only
+// (ruling 79's amendment); the contract pins both shapes, and the agents' one carries no ID, person, time or size.
+{
+  const schemas = api.components.schemas;
+  const shapes = api.paths["/v1/workspaces/{ws}/app-services"]?.get?.responses?.["200"]?.content?.["application/json"]?.schema?.oneOf?.map((x) => x.$ref).join();
+  if (shapes !== "#/components/schemas/AppServices,#/components/schemas/AppServicesNames") problems.push("getAppServices: must answer oneOf AppServices (people) and AppServicesNames (agents)");
+  for (const [name, keys] of [["AppServicesNames", "limits,services,version"], ["AppServiceName", "binding,kind,preview,production,state"], ["AppServiceDatabaseState", "failure,state"]]) {
+    const found = schemas[name];
+    if (found?.additionalProperties !== false || Object.keys(found?.properties ?? {}).sort().join() !== keys || [...(found?.required ?? [])].sort().join() !== keys) problems.push(`${name}: must be closed and require exactly ${keys}`);
+  }
+  if (schemas.AppServicesNames?.properties?.services?.items?.$ref !== "#/components/schemas/AppServiceName") problems.push("AppServicesNames.services: must be AppServiceName items");
+  for (const env of ["preview", "production"]) if (schemas.AppServiceName?.properties?.[env]?.$ref !== "#/components/schemas/AppServiceDatabaseState") problems.push(`AppServiceName.${env}: must be AppServiceDatabaseState`);
+}
 for (const [name, capability] of Object.entries(capabilities)) if (name !== "list_app_services" && capability?.operation && /AppService/.test(capability.operation)) problems.push(`${name}: only list_app_services may reach a managed-services operation`);
 for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvVar"]) if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 {

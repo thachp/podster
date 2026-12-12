@@ -472,13 +472,22 @@ describe("Runner rules status chip (issue 1046, the demo's rpAgentChip)", () => 
   });
 
   it("shows the owner the room's revision and what the agent's Runner reported, beside its access", async () => {
-    connections[STATUS] = status({ status: "pending", confirmed_revision: 3 });
+    // As the API answers a controller: Applied, with what its Runner reported of its machine.
+    connections[STATUS] = status({ effective: { attended: false, shell: true, outputs_held: true, run_limit_minutes: 45, allowed_sites: 2 } });
     show(owner);
     const chip = await screen.findByText("Runner rules, revision 4");
     expect(chip.closest("[data-slot='runner-rules-chip']")).toHaveAttribute("title", "Reported by its Runner. Podster can't check it.");
-    expect(screen.getByText("Pending")).toBeInTheDocument();
-    // Nothing about the machine: `effective` is the controller's, on their agent sheet.
+    expect(screen.getByText("Applied")).toBeInTheDocument();
+    // Nothing about the machine, even when the answer carries it: `effective` is the controller's, on their agent sheet.
     expect(screen.queryByText(/On its machine/)).toBeNull();
+    for (const part of [/runs without asking/, /commands on/, /held for its owner's check/, /45 minutes/, /2 sites/]) expect(screen.queryByText(part)).toBeNull();
+  });
+
+  it("says Pending while its Runner hasn't applied the current revision", async () => {
+    connections[STATUS] = status({ status: "pending", confirmed_revision: 3 });
+    show(owner);
+    await screen.findByText("Runner rules, revision 4");
+    expect(screen.getByText("Pending")).toBeInTheDocument();
   });
 
   it("says Couldn't apply with its reason", async () => {
@@ -493,6 +502,20 @@ describe("Runner rules status chip (issue 1046, the demo's rpAgentChip)", () => 
     await screen.findByRole("heading", { name: "Workroom access" });
     await waitFor(() => expect(asked()).toContain(STATUS));
     expect(screen.queryByText(/Runner rules, revision/)).toBeNull();
+  });
+
+  it.each([
+    ["switched off (404)", refusal(404, "not_found")],
+    ["refused (403)", refusal(403, "forbidden")],
+  ])("shows no chip and no error when the read is %s", async (_case, reply) => {
+    connections[STATUS] = reply;
+    show(owner);
+    await screen.findByRole("heading", { name: "Workroom access" });
+    await waitFor(() => expect(asked()).toContain(STATUS));
+    await act(async () => {});
+    expect(screen.queryByText(/Runner rules, revision/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/Couldn't/)).toBeNull();
   });
 
   it("isn't asked for by someone who doesn't manage the room", async () => {

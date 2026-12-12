@@ -1015,8 +1015,7 @@ function needsCreator() {
   if (S.plan.state === 'proposed') out.push('plan');
   payNeeds().forEach((n) => out.push(n));
   if (S.ideas.ever && ideaNew().length) out.push('ideas');
-  tstNeeds().forEach((n) => out.push(n));
-  if (member()) return out.filter((n) => n === 'review' || n === 'question' || n.indexOf('tstn-') === 0);
+  if (member()) return out.filter((n) => n === 'review' || n === 'question');
   if (!shipOff() && S.tasks.some((t) => t.ship === 'ready') && !S.ship.phase) out.push('release');
   return out;
 }
@@ -1336,7 +1335,6 @@ function home() {
   const cards = needs.map((n) => {
     if (n.indexOf('pay-') === 0) return payCard(n);
     if (n === 'ideas') return ideaCard();
-    if (n.indexOf('tstn-') === 0) return tstNoticeCard(n);
     if (n === 'review') { const t = T(18); const r2 = S.rv.round > 1; return '<div class="decision"><div class="thumb">' + orderTracker(false) + '</div><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + (r2 ? 'Back for round ' + S.rv.round : 'Ready for you to check') + '</span><h3>' + esc(t.title) + '</h3><p class="muted">' + (r2 ? 'Coding Agent made the ' + S.rv.asked.length + ' change' + (S.rv.asked.length > 1 ? 's' : '') + ' you asked for. Your ticks carried over except one part that changed.' : 'Coding Agent finished it 30 minutes ago. Try it, tick the 4 things you asked for, then approve.') + '</p></div><div class="acts"><a class="btn need lg" href="#review">Review</a></div></div>'; }
     if (n === 'question') return '<div class="decision small" style="grid-template-columns:minmax(0,1fr)"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent has a question \u00b7 \u201cShow order totals per day\u201d</span><h3 style="font-size:16px;font-weight:500;line-height:1.45">' + Q_TEXT + '</h3><p class="faint" style="font-size:13px">It paused this task until you answer.</p></div><div class="chips">' + Q_OPTS.map((o, i) => '<button class="btn" data-act="answer" data-i="' + i + '">' + o + '</button>').join('') + '<button class="btn ghost" data-act="open" data-id="19">Write an answer\u2026</button></div></div>';
     if (n === 'plan') { const on = S.plan.items.filter((x) => x.on).length; return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Planner proposes a plan</span><h3>The next ' + S.plan.items.length + ' tasks</h3><p class="muted">' + S.plan.items.slice(0, 3).map((x) => esc(x.title)).join(', ') + ', and one it can\'t staff yet. Nothing starts until you approve.</p></div><div class="acts"><button class="btn primary" data-act="plan-open">Review plan</button></div></div>'; }
@@ -1354,7 +1352,7 @@ function home() {
   const grouped = all ? '<span class="label">Customer order tracker</span>' + (cards || '<div class="allclear">Nothing here.</div>') + '<span class="label" style="margin-top:10px">Bakery preorders</span>' + bpCard : cards;
   return (S.archived ? '<div class="confirm"><b>Customer order tracker is archived.</b><span class="muted">Everything stays readable and the live site keeps running. Agents can\'t take or submit work.</span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button></div>' : '') +
     '<div class="head"><div><p class="faint" style="margin:0 0 4px">Tuesday afternoon</p><h1>' + words[Math.min(total, 6)] + '</h1></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" role="group" aria-label="Which workrooms">' + [['room', 'This workroom'], ['all', 'All workrooms']].map((x) => '<button type="button" data-act="scope" data-s="' + x[0] + '" aria-pressed="' + ((all ? 'all' : 'room') === x[0]) + '">' + x[1] + '</button>').join('') + '</div></div></div>' +
-    ('<div class="grid2"><section class="decisions">' + (grouped || '<div class="allclear">You\'re all caught up. Agents keep working; we\'ll put anything that needs you here.</div>') + '</section>' +
+    ('<div class="grid2"><section class="decisions">' + (grouped || '<div class="allclear">You\'re all caught up. Agents keep working; we\'ll put anything that needs you here.</div>') + tstNeeds().map(tstNoticeCard).join('') + '</section>' +
     '<section style="display:flex;flex-direction:column;gap:22px">' +
     '<div><span class="label">Moving without you</span><div class="quiet">' +
     moving.map((t) => t.offline
@@ -5132,7 +5130,8 @@ function tstSeed() {
 /* A test report notification (issue 976, TESTING.md section 9.4, PR 1147's test_report kind): a new report on a task goes to the
    task's requester only, and never when the requester filed it. It names the task, not the report, with the reporter as the actor:
    IDs only, so the card shows no result. It shows on each read only while that person is still the task's requester and may read
-   the task's reports. In the demo Elena asked for every task, unless "What can go wrong" hands #18 to Marco. Done hides it and
+   the task's reports. It asks for nothing, so it's a neutral card under the ones that need you and never counts in "N things need
+   you". In the demo Elena asked for every task, unless "What can go wrong" hands #18 to Marco. Done hides it and
    changes nothing about the task. */
 const tstRequester = (t) => S.trouble.tstReqMoved && t.id === 18 ? 'marco' : 'elena';
 function tstNotify(t, by) {
@@ -5146,8 +5145,8 @@ function tstNeeds() {
 }
 function tstNoticeCard(k) {
   const n = S.testing.notices.find((x) => 'tstn-' + x.id === k); const t = n && T(n.task); if (!t) return '';
-  return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + esc(TST_PEOPLE[n.by][1]) + ' filed a test report</span><h3>' + esc(t.title) + '</h3><p class="muted">#' + t.id + ' · You asked for this task. A test report doesn\'t approve it or move it.</p></div>' +
-    '<div class="acts"><button class="btn ghost" data-act="tst-note-done" data-v="' + n.id + '">Done</button><button class="btn primary" data-act="tst-note-open" data-v="' + n.id + '">Open task</button></div></div>';
+  return '<div class="decision small notice" style="border-color:var(--line);box-shadow:none"><div class="what"><span class="kind" style="color:var(--muted)"><span class="dot" style="background:var(--planned)"></span>' + esc(TST_PEOPLE[n.by][1]) + ' filed a test report</span><h3>' + esc(t.title) + '</h3><p class="muted">#' + t.id + ' · You asked for this task. A test report doesn\'t approve it or move it.</p></div>' +
+    '<div class="acts"><button class="btn ghost" data-act="tst-note-done" data-v="' + n.id + '">Done</button><button class="btn" data-act="tst-note-open" data-v="' + n.id + '">Open task</button></div></div>';
 }
 function tstNavOn() { return !isK() && S.testing.ever && S.testing.on; }
 function testingSettingRow() {
@@ -5306,7 +5305,7 @@ function tstAct(a, el) {
       const id = 'trp_' + (X.reports.length + 1);
       X.reports.unshift({ id, task: f.tid, by: w, method: f.method, tool: f.method === 'automated' ? f.tool.trim().slice(0, 64) : '', run: f.method === 'automated' && /^https:\/\//.test(f.run.trim()) ? f.run.trim() : '', overall: f.overall, ver: { k: x.k, v: x.v, label: x.label }, crit: f.crit.slice(), items: f.items.map((y) => ({ r: y.r, note: y.note.slice(0, 1024) })), notes: f.notes.slice(0, 4096), files: f.files.map((y) => y[0]), links: f.links.slice(), at: 'just now', bugs: [], follow: [], erased: null });
       tstNotify(t, w); X.form = null; X.open = id;
-      toast('Report filed on ' + x.v + '. ' + (t.who !== 'Nobody yet' ? 'Elena and ' + t.who + ' are told in their inboxes.' : 'Elena is told in her inbox.') + ' Nothing about #' + t.id + ' moved.');
+      const rq = tstRequester(t); toast('Report filed on ' + x.v + '. ' + (t.who !== 'Nobody yet' ? 'Elena and ' + t.who + ' are told in their inboxes.' : 'Elena is told in her inbox.') + (rq === w ? '' : ' ' + TST_PEOPLE[rq][1] + ', who asked for #' + t.id + ', gets a notification.') + ' Nothing about #' + t.id + ' moved.');
       break;
     }
     case 'tst-tester-pick': X.pick = X.pick === (t && t.id) ? null : t && t.id; break;

@@ -124,7 +124,8 @@ describe("loadAttention", () => {
     const events = workspaces.map((room, i) => event({ seq: i + 1, event_id: `e${i}`, workspace_id: room.workspace_id }));
     const { query, asked } = stub({ "/api/v1/inbox": ok({ ...emptyInbox, events, unread: events.length }), "/api/v1/workspaces/": page([]), "/api/v1/workspaces": ok({ workspaces }) });
     await loadAttention(query, "per_me");
-    expect(asked).toHaveLength(3 + MAX_ROOMS + MAX_TITLE_READS);
+    // Inbox, unread notifications, listing and Runner rules (issue 1046), then each room and title read.
+    expect(asked).toHaveLength(4 + MAX_ROOMS + MAX_TITLE_READS);
   });
 
   it("stops at its limit and says how many it didn't ask", async () => {
@@ -501,8 +502,8 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
     const unscoped = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
     expect((await loadAttention(unscoped.query, "per_me")).roomTasksRead).toBeNull();
     expect(unscoped.asked.some((path) => path.includes("order=newest"))).toBe(false);
-    // Inbox, unread notifications, listing, the room's submissions, its newest tasks, its release approvals and its release configuration.
-    expect(asked).toHaveLength(7);
+    // Inbox, unread notifications, listing, Runner rules, the room's submissions, its newest tasks, its release approvals and its release configuration.
+    expect(asked).toHaveLength(8);
   });
 });
 

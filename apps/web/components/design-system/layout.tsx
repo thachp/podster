@@ -6,9 +6,9 @@ import { cn } from "cn";
  * passes the server's answer for this viewer as `needsYou` (the room's owner or an admin, who can act on it); words alone never
  * make it so. `label` names it, and `role="status"` announces it where its state changes.
  */
-export function Callout({ label, needsYou = false, role, children }: { label: string; needsYou?: boolean; role?: "status"; children: React.ReactNode }) {
+export function ConfirmNote({ label, needsYou = false, role, children }: { label: string; needsYou?: boolean; role?: "status"; children: React.ReactNode }) {
   return (
-    <section aria-label={label} role={role} data-slot="callout" data-needs-you={needsYou} className={cn("flex flex-col gap-2 rounded-[11px] border bg-surface px-4 py-3 text-sm", needsYou ? "border-need-line" : "border-border")}>
+    <section aria-label={label} role={role} data-slot="confirm" data-needs-you={needsYou} className={cn("flex flex-col gap-2 rounded-[11px] border bg-surface px-4 py-3 text-sm", needsYou ? "border-need-line" : "border-border")}>
       {children}
     </section>
   );

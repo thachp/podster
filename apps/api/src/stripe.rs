@@ -23,7 +23,10 @@
 //! that isn't a test key answers `payments_off`. A person's object, their connected account, goes to that person's own
 //! object instead (slice P4, `crate::payouts`). A dispute's nudge (slice P8) names a dispute Podster never made, so no row
 //! routes it: Podster reads the dispute from Stripe with its own key and routes the nudge by the charge or PaymentIntent
-//! that read names, each only through its own row. Logs carry the event's ID, the room's ID and a fixed code.
+//! that read names, each only through its own row. A round of idea rewards' object (issue 919, slice R6) is indexed under
+//! [`ROUND_KIND`], the round's ID in the row's task column, and goes to its room as the round's, never as a task's: the
+//! room marks the round due its read only if the object is one the round holds. Logs carry the event's ID, the room's ID
+//! and a fixed code.
 use crate::error::ApiError;
 use futures_util::future::{select, Either};
 use podster_assertion::{verify_provider_delivery, KeySet};
@@ -42,6 +45,9 @@ type R<T> = std::result::Result<T, ApiError>;
 pub const NUDGE_PATH: &str = "/v1/stripe/nudges";
 /// The room's side of a nudge, reached only from here.
 pub const INTERNAL_STRIPE_NUDGE: &str = "/internal/stripe-nudge";
+/// The `stripe_object_index` kind of a round of idea rewards' own objects (issue 919, slice R6): its Checkout Session,
+/// PaymentIntent, charge and refund. The row's `task_id` holds the round's ID.
+pub const ROUND_KIND: &str = "idea_round";
 /// A nudge is a few IDs. Anything longer isn't one.
 const MAX_BODY_BYTES: usize = 1024;
 /// The gateway waits five seconds for this, and Stripe longer for the gateway.
@@ -545,12 +551,18 @@ pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
         .durable_object("WORKSPACE")?
         .id_from_name(room)?
         .get_stub()?;
-    // The room is told the object and the task the index names, and checks the object against its own record.
+    // The room is told the object and the task, or the round, the index names, and checks the object against its own
+    // record.
+    let record = if row.as_ref().and_then(|r| r["kind"].as_str()) == Some(ROUND_KIND) {
+        "round_id"
+    } else {
+        "task_id"
+    };
     let message = json!({
         "event_id": nudge.event_id,
         "event_type": nudge.event_type,
         "object_id": object,
-        "task_id": task,
+        record: task,
     });
     let call = Box::pin(crate::forward(
         stub,

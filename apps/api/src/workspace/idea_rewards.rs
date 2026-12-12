@@ -21,7 +21,7 @@
 //!   switches are on (`decide_funding`); an ACH debit `processing` waits; an expired session or a failed debit expires
 //!   the round (`idea_round.expired`) and its ledger count goes to 0; a payment for another amount, or one that lands
 //!   while rewards are off, is held for operators (`needs_review`, `idea_round.needs_review`), counted as charged
-//!   (ruling 97). A round waiting is read every five minutes on its first day, then hourly; no nudge reaches it yet. A
+//!   (ruling 97). A round waiting is read every five minutes on its first day, then hourly, and at once on a Stripe nudge for one of its objects. A
 //!   pass that errors, or leaves its round still due, backs off the same way, never running again at once.
 //! - **Close**, by the owner or 30 days after funding (`decide_close`): every line not promised ends with the round and
 //!   `funded − committed` is asked back as one partial refund of the round's PaymentIntent, keyed by the round's ID
@@ -34,7 +34,14 @@
 //!   from going public or being deleted (`payments_open`, via `payments::require_none_open`).
 //!
 //! **Each idea's reward line** (slice R6, second half) is `idea_reward_lines`'s, moved in the idea commands' own
-//! transactions. Routing Stripe nudges to rounds is not built yet.
+//! transactions.
+//!
+//! **Stripe's nudges** (slice R6, item 3) reach a round as they reach a task's payment: each of the round's own Stripe
+//! objects, its Checkout Session, PaymentIntent, charge and refund, is written to `stripe_object_index` under the kind
+//! [`crate::stripe::ROUND_KIND`], the round's ID in the index's task column, before the round keeps it, so a nudge for it
+//! can always find the room. The index authorizes nothing: the room takes a nudge only for an object the named round
+//! holds, and then only brings the round's next read forward (`round_due_after_nudge`). The event's body never moves
+//! anything; the upkeep's own read of Stripe does, as before.
 //!
 //! Logs carry the round's ID and fixed codes. Never an amount, a URL, a key or anything Stripe answered. Events are ID-only.
 use super::*;
@@ -42,10 +49,11 @@ use crate::principal::{idea_ledger, payment_ledger};
 use crate::stripe::{Failure, Stripe};
 use podster_core::idea_rewards::{
     decide_close, decide_funding, decide_open, holds_room, next_read_after_failure, next_read_at,
-    offer, outstanding, payment_read, refund_read, CloseReason, FundingMove, Offer, OpenFacts,
-    RefundStatus, RewardError, RewardStatus, Round, RoundStatus, Sender, Switches, CURRENCY,
-    ROUND_ID_PREFIX,
+    offer, outstanding, payment_read, refund_read, round_due_after_nudge, CloseReason, FundingMove,
+    Offer, OpenFacts, RefundStatus, RewardError, RewardStatus, Round, RoundStatus, Sender,
+    Switches, CURRENCY, ROUND_ID_PREFIX,
 };
+use podster_core::stripe_nudges::{acts_on, Outcome};
 use podster_core::CoreError;
 use podster_egress::stripe::{self as policy, Answer, ReadKind};
 use podster_policy::idea_rewards::{
@@ -338,6 +346,60 @@ pub(super) fn require_none_open(sql: &SqlStorage) -> R<()> {
     } else {
         Ok(())
     }
+}
+
+/// A Stripe nudge the API routed to a round here, by `stripe_object_index` (slice R6, item 3), in the caller's transaction.
+/// It's taken only for an object the named round holds as its own, and then only brings the round's next read forward
+/// (`round_due_after_nudge`); the upkeep's own read of Stripe moves anything. Answers what it did, for the log.
+pub(super) fn mark_round_due(
+    sql: &SqlStorage,
+    body: &Value,
+    switches: Switches,
+    now: i64,
+) -> R<Outcome> {
+    let (Some(event_type), Some(object), Some(round)) = (
+        body["event_type"].as_str(),
+        body["object_id"].as_str(),
+        body["round_id"].as_str(),
+    ) else {
+        return Err(ApiError::invalid_argument());
+    };
+    if !acts_on(event_type) {
+        return Ok(Outcome::EventNotUsed);
+    }
+    let Some(row) = rows(
+        sql,
+        "SELECT r.status, r.refund_status, u.due_read_at, u.read_failures FROM idea_round r
+           JOIN idea_round_upkeep u ON u.round_id = r.id WHERE r.id = ?
+           AND (r.checkout_session_id = ? OR r.payment_intent_id = ? OR r.charge_id = ? OR r.refund_id = ?)",
+        vec![
+            round.into(),
+            object.into(),
+            object.into(),
+            object.into(),
+            object.into(),
+        ],
+    )?
+    .into_iter()
+    .next() else {
+        return Ok(Outcome::NoRecord);
+    };
+    let Some(due) = round_due_after_nudge(
+        status_of(&row)?,
+        refund_status_of(&row),
+        row["due_read_at"].as_i64(),
+        int(&row["read_failures"]) > 0,
+        switches,
+        now,
+    ) else {
+        return Ok(Outcome::NothingToRead);
+    };
+    exec(
+        sql,
+        "UPDATE idea_round_upkeep SET due_read_at = ? WHERE round_id = ?",
+        vec![due.into(), round.into()],
+    )?;
+    Ok(Outcome::MarkedDue)
 }
 
 /// When the room next has round work due: a read, a 30-day close or a refund, an owed ledger settle, or a round ID whose
@@ -932,6 +994,8 @@ impl Workspace {
             }
             None => {
                 let (session, url, at) = self.make_round_session(&stripe, &row).await?;
+                // Indexed before the round holds it, so its nudges can always find the room.
+                self.index_round(&session, round).await?;
                 let (store, id, made) = (sql.clone(), round.to_string(), session.clone());
                 let kept = Rc::new(RefCell::new(false));
                 let slot = kept.clone();
@@ -1167,6 +1231,7 @@ impl Workspace {
                         Ok(made) => made,
                         Err(error) => return Err(error),
                     };
+                    self.index_round(&made, round).await?;
                     let (store, id) = (sql.clone(), round.to_string());
                     transaction_sync(&self.state, move || {
                         record_session(&store, &id, &made, now()).map(|_| ())
@@ -1180,6 +1245,21 @@ impl Workspace {
                         return Ok(failure.code());
                     }
                 };
+                // What the read learned is indexed before the round keeps it, so a nudge for it can always find the room.
+                for (learned, held) in [
+                    (&seen.intent, text(&row["payment_intent_id"])),
+                    (&seen.charge, text(&row["charge_id"])),
+                ] {
+                    let Some(learned) =
+                        learned.as_deref().filter(|id| held.as_deref() != Some(*id))
+                    else {
+                        continue;
+                    };
+                    if self.index_round(learned, round).await.is_err() {
+                        transaction_sync(&self.state, fail_later(sql.clone(), round.to_string()))?;
+                        return Ok("index_unavailable");
+                    }
+                }
                 let (store, id, version) = (sql.clone(), round.to_string(), int(&row["version"]));
                 let moved = Rc::new(RefCell::new("moved"));
                 let slot = moved.clone();
@@ -1266,6 +1346,18 @@ impl Workspace {
                 match answer {
                     Ok(answer) if payment_refunds::refund_answer_ok(&answer, amount, &intent) => {
                         let refund = text(&answer["id"]);
+                        // A refund that was made is indexed so its nudges find the room. The round keeps it whatever the
+                        // index says: its charge routes too, and the round is read on its own schedule.
+                        if let Some(made) = refund.as_deref() {
+                            if text(&row["refund_id"]).is_none()
+                                && self.index_round(made, round).await.is_err()
+                            {
+                                console_error!(
+                                    "{}",
+                                    json!({ "at": "idea_rounds.refund_index_failed", "round": round })
+                                );
+                            }
+                        }
                         let outcome = refund_read(answer["status"].as_str());
                         transaction_sync(&self.state, move || {
                             settle_refund(&store, &id, refund.as_deref(), outcome, now())
@@ -1293,6 +1385,13 @@ impl Workspace {
                 Ok("nothing_due")
             }
         }
+    }
+
+    /// One row of `stripe_object_index` routing a nudge for `object`, one of the round's own Stripe objects, to this room's
+    /// round. It authorizes nothing: the room still checks the object against the round's own (`mark_round_due`).
+    async fn index_round(&self, object: &str, round: &str) -> R<()> {
+        let room = room_id(&self.state.storage().sql())?;
+        payments::index(&self.env, object, crate::stripe::ROUND_KIND, &room, round).await
     }
 
     /// Reads a waiting round's session, then the PaymentIntent it names (or the one the round holds).

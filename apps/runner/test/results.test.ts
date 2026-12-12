@@ -1,7 +1,7 @@
 // M7 step 11, results: what Runner makes of a run's structured result before anything of it is shown or submitted.
 // Pure: hidden characters made visible, secrets redacted, and the note built from Runner's fixed words around the agent's.
 import { describe, expect, it } from "vitest";
-import { cleanIdea, cleanResult, cleanWorkLog, ideaFitsReview, MAX_IDEA_REVIEW_LINES, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, redactSecrets } from "../src/core/results.js";
+import { cleanIdea, cleanResult, cleanWorkLog, ideaFitsReview, MAX_IDEA_REVIEW_LINES, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, redactMachinePaths, redactSecrets } from "../src/core/results.js";
 import { pullRequestUrl } from "../src/core/repository.js";
 import { checkRuns, emptyRuns, newEntry, owedReport, owedSubmission } from "../src/core/runs.js";
 import { publicationScreen, reviewScreen, SHOWN_CHARS, TerminalPrompter, visible } from "../src/node/prompter.js";
@@ -124,6 +124,25 @@ describe("secrets are redacted", () => {
   it("leaves ordinary words, commit IDs and paths alone", () => {
     const words = "Fixed src/build.ts at 0123456789abcdef0123456789abcdef01234567; the token budget is fine.";
     expect(redactSecrets(words)).toEqual({ text: words, count: 0 });
+  });
+});
+
+describe("machine paths are written as ~ (review L2 on PR 1077)", () => {
+  it("writes a home folder's path, name and all, as ~ and keeps the rest", () => {
+    expect(redactMachinePaths("Edited /Users/alice/proj/a.ts and /home/bob/b.py, then C:\\Users\\Carol\\c.txt and c:/users/dan/d")).toEqual({ text: "Edited ~/proj/a.ts and ~/b.py, then ~\\c.txt and ~/d", count: 4 });
+    expect(redactMachinePaths("(/Users/eve)").text).toBe("(~)");
+  });
+
+  it("leaves the container's paths, relative paths and URLs alone", () => {
+    const words = "Fixed /work/src/home/a.ts and src/home/x, see https://example.com/home/alice and /Users/";
+    expect(redactMachinePaths(words)).toEqual({ text: words, count: 0 });
+  });
+
+  it("applies to every piece of the agent's words, and isn't counted as a secret", () => {
+    const empty = { instructions: [], choices: [], checked: [], unverified: [] };
+    expect(cleanResult({ status: "completed", summary: "Ran it in /Users/alice/podster-work/x", files: ["/home/alice/a.ts"] })).toEqual({ ok: true, summary: "Ran it in ~/podster-work/x", files: ["~/a.ts"], redactions: 0 });
+    expect(cleanWorkLog({ ...empty, checked: ["Read /Users/alice/.ssh/config"] })).toEqual({ ok: true, log: { ...empty, checked: ["Read ~/.ssh/config"] }, redactions: 0 });
+    expect(cleanIdea({ title: "Move /home/bob/cache", description: "From /home/bob/cache to /work/.cache" })).toEqual({ ok: true, idea: { title: "Move ~/cache", description: "From ~/cache to /work/.cache" }, redactions: 0 });
   });
 });
 

@@ -14,6 +14,9 @@
  *   whole, as are words that still show one, once redacted, when folded (`foldForSecrets`); otherwise every secret of a
  *   fixed shape is redacted, before the words are marked. Redaction is a backstop, not
  *   a control: the output policy is.
+ * - **Machine paths.** A home folder's path (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`) is written as `~`, so
+ *   the agent's words never carry a machine's user name or its folders to Podster (review L2 on PR 1077). A run sees only
+ *   `/work` in its container, so such a path can come only from what it read; this is a backstop too.
  * - **The note is Runner's, in Markdown.** It states the outcome, the pull request (linked from fixed parts), branch and
  *   commit from Runner's own records, and tests as not run by Runner, in fixed words. The agent's words appear only when
  *   sharing is allowed, under Runner's own heading, the summary in a fenced code block whose fence no run of backticks in
@@ -88,6 +91,26 @@ export function redactSecrets(text: string): { text: string; count: number } {
   return { text: out, count };
 }
 
+/**
+ * Home folders by their shapes: macOS and Linux (`/Users/<name>`, `/home/<name>`) and Windows (`C:\Users\<name>`, either
+ * slash, any case). Not inside a word or a URL's path (`example.com/home/x`), since a letter, digit or `.` before it can't
+ * start one. Each is replaced, name and all, by `~`, and the rest of the path is kept.
+ */
+const MACHINE_PATHS: RegExp[] = [/(?<![A-Za-z0-9_.~-])\/(?:Users|home)\/[^/\\\s"'`<>()[\]{},;:|]+/g, /(?<![A-Za-z0-9_])[A-Za-z]:[\\/]Users[\\/][^/\\\s"'`<>()[\]{},;:|]+/gi];
+
+/** The text with every home folder's path written as `~`, and how many were. */
+export function redactMachinePaths(text: string): { text: string; count: number } {
+  let count = 0;
+  let out = text;
+  for (const pattern of MACHINE_PATHS) {
+    out = out.replace(pattern, () => {
+      count++;
+      return "~";
+    });
+  }
+  return { text: out, count };
+}
+
 /** Whether the text, as it is, holds a secret of a fixed shape. */
 export const holdsSecret = (text: string) => SECRETS.some(({ pattern }) => text.search(pattern) >= 0);
 
@@ -136,11 +159,12 @@ export function cleanResult(result: RunResult): CleanResult {
  */
 function cleanWords(raw: string): { text: string; count: number } | null {
   if (hasHidden(raw) && holdsSecret(stripHidden(raw))) return null;
-  const redacted = redactSecrets(raw);
+  const secrets = redactSecrets(raw);
   // A secret only a folded reading shows (a spacing mark inside it, fullwidth letters, a look-alike letter in its name)
   // can't be redacted in place, so the words are withheld whole, as for hidden characters.
-  if (findsSecret(stripHidden(redacted.text))) return null;
-  return { text: markHidden(redacted.text), count: redacted.count };
+  if (findsSecret(stripHidden(secrets.text))) return null;
+  // A home folder's path is written as `~`. It isn't counted: the count is of secrets, which the note and review name.
+  return { text: markHidden(redactMachinePaths(secrets.text).text), count: secrets.count };
 }
 
 /**

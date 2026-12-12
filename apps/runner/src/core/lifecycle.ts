@@ -434,6 +434,12 @@ export class Lifecycle {
   private readonly ideasShown = new Map<string, string>();
   /** Issue 980: the runs whose work log the owner was shown on a held review, so a yes covers it, by run. Memory only. */
   private readonly workLogsShown = new Map<string, string>();
+  /**
+   * Each run's last `submit_task` request, by task, so a lost answer can be asked for again under its key (review L1 on PR
+   * 1077): the submission number the work log goes to is then Podster's answer to this run's own send, never a later
+   * read's. It carries the note, so it's memory only and forgotten with the words.
+   */
+  private readonly submitsSent = new Map<string, { run_ref: string; args: Record<string, unknown> }>();
   /** Issue 1029: rooms already told `pair_again_for_references`, so it's logged once until the room or pairing changes. */
   private readonly pairAgainForReferences = new Set<string>();
   /** Issue 1046: rooms already told `pair_again_for_room_rules`, so it's logged once. */
@@ -1806,6 +1812,7 @@ export class Lifecycle {
     this.titles.delete(key);
     this.ideasShown.delete(key);
     this.workLogsShown.delete(key);
+    this.submitsSent.delete(key);
   }
 
   /** The entry as it stands in the record, which a step of the submission may have just saved. */
@@ -1848,8 +1855,15 @@ export class Lifecycle {
     if (signal.aborted) return;
     const task = detail?.task;
     if (task && entry.submission?.key && task.status === "submitted" && task.assignee === agent && entry.expected_version !== null && task.version > entry.expected_version) {
-      // An earlier send went through and its answer was lost: only this agent can have submitted it.
-      return this.submitted(entry, signal, task.submission_no);
+      // An earlier send went through and its answer was lost: only this agent can have submitted it. The submission number
+      // comes from Podster's answer to that send, asked for again under its key, never from this read (review L1 on PR 1077).
+      const replayed = await this.lostSubmissionNo(entry, signal);
+      if (signal.aborted) return;
+      if (replayed === "unknown") {
+        this.log("lifecycle.submit", "unknown", entry);
+        return;
+      }
+      return this.submitted(entry, signal, replayed);
     }
     if (!detail || !task) return notSubmitted("not_readable");
     if (task.assignee !== agent || task.status !== "accepted") return notSubmitted(`task_${task.status}`);
@@ -1918,6 +1932,7 @@ export class Lifecycle {
     const ran = recordOf(this.current(entry));
     if (ran) args.specialists = ran;
     if (pr) Object.assign(args, { commit_sha: pr.commit, pr_number: pr.number, artifacts: [{ uri: pullRequestUrl(pr.full_name, pr.number), label: "Pull request" }] });
+    if (entry.run_ref) this.submitsSent.set(key, { run_ref: entry.run_ref, args });
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
       try {
         const answer = (await this.deps.poller.request("submit_task", args)) as Record<string, unknown> | null;
@@ -2096,6 +2111,31 @@ export class Lifecycle {
     return "unknown";
   }
 
+  /**
+   * The submission number of a send whose answer was lost, from Podster's own answer to it: the same request under the same
+   * key, which Podster answers as it answered the first (its idempotency record), once. Only asked when a work log waits on
+   * the number. `undefined` when it can't be known (Runner restarted, so the request and the log are gone; Podster no
+   * longer holds the key, or refused it): the log is then not attached, and the submission stands. `unknown` when Podster
+   * couldn't be reached: the next pass asks again.
+   */
+  private async lostSubmissionNo(entry: RunEntry, signal: AbortSignal): Promise<number | undefined | "unknown"> {
+    const key = keyOf(entry.workspace_id, entry.task_id);
+    const kept = this.results.get(key);
+    if (!entry.run_ref || !kept || kept.run_ref !== entry.run_ref || !kept.result.work_log) return undefined;
+    const sent = this.submitsSent.get(key);
+    if (!sent || sent.run_ref !== entry.run_ref || sent.args.idempotency_key !== entry.submission?.key) return undefined;
+    if (signal.aborted) return "unknown";
+    try {
+      const answer = (await this.deps.poller.request("submit_task", sent.args)) as Record<string, unknown> | null;
+      return answer?.status === "submitted" ? submissionNumber(answer.submission_no) : undefined;
+    } catch (error) {
+      if (!(error instanceof GatewayError)) throw error;
+      if (meaningOf(error) === "transient") return "unknown";
+      this.log("lifecycle.submit", "replay_refused", entry, { status: error.status, code: error.code });
+      return undefined;
+    }
+  }
+
   private async submitted(entry: RunEntry, signal?: AbortSignal, submissionNo?: number) {
     const key = keyOf(entry.workspace_id, entry.task_id);
     // Issue 952: the run's idea and whether the owner was shown it, taken before the words are forgotten.
@@ -2138,7 +2178,9 @@ export class Lifecycle {
   private async attachWorkLog(entry: RunEntry, log: RunWorkLog, shown: boolean, submissionNo: number | undefined, signal: AbortSignal | undefined): Promise<void> {
     const notAttached = (code: string) => this.log("lifecycle.work_log", "not_attached", entry, { code });
     const consumed = entry.consumed;
-    if (!consumed || !entry.run_ref || submissionNo === undefined) return notAttached("work_log_record_invalid");
+    if (!consumed || !entry.run_ref) return notAttached("work_log_record_invalid");
+    // Podster's answer to this run's own send didn't name its submission, or was lost and can't be asked for again.
+    if (submissionNo === undefined) return notAttached("work_log_submission_unknown");
     if (!(await this.workLogAllowed(entry.workspace_id, consumed))) return notAttached("work_log_policy_off");
     const sharing = (entry.submission as Submission | null)?.sharing;
     if (!(sharing === "share" || (sharing === "approved" && shown))) return notAttached("work_log_words_withheld");

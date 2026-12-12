@@ -3295,6 +3295,8 @@ pub struct Workspace {
     sweep_failures: std::cell::Cell<u32>,
     /// Deleted-room upkeeps that failed in a row (decision 276), for its backoff.
     room_delete_failures: std::cell::Cell<u32>,
+    /// Sweeps of expired work-log drafts that failed in a row (issue 980), for its backoff. A restart forgets it.
+    work_log_sweep_failures: std::cell::Cell<u32>,
     /// Scan sends that failed in a row, and when the room may send again. A restart forgets both.
     scan_send_failures: std::cell::Cell<u32>,
     scan_send_retry_at: std::cell::Cell<i64>,
@@ -4533,6 +4535,15 @@ impl Workspace {
         // A person invitation's address is erased once it ends or expires.
         if let Some(next) = migrated
             .then(|| person_invitations::next_erasure(&sql))
+            .transpose()?
+            .flatten()
+        {
+            let next = next.max(now + 10);
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
+        // A work-log draft is erased at the end of its week (issue 980), after any backoff a failed sweep left.
+        if let Some(next) = migrated
+            .then(|| work_log::next_sweep(&sql, now, self.work_log_sweep_failures.get()))
             .transpose()?
             .flatten()
         {
@@ -8086,6 +8097,7 @@ impl DurableObject for Workspace {
             denial_alarm_set: std::cell::Cell::new(false),
             sweep_failures: std::cell::Cell::new(0),
             room_delete_failures: std::cell::Cell::new(0),
+            work_log_sweep_failures: std::cell::Cell::new(0),
             scan_send_failures: std::cell::Cell::new(0),
             scan_send_retry_at: std::cell::Cell::new(0),
             provision_not_before: std::cell::Cell::new(0),
@@ -8355,6 +8367,21 @@ impl DurableObject for Workspace {
                     "couldn't erase ended invitation addresses: {:?}",
                     error.code()
                 );
+            }
+            // Work-log drafts past their week, or whose submission moved on, are erased (issue 980). A failure backs off;
+            // the log line carries a count or a code, never a task's text.
+            match work_log::sweep_expired_drafts(&sql, Date::now().as_millis() as i64) {
+                Ok(erased) => {
+                    self.work_log_sweep_failures.set(0);
+                    if erased > 0 {
+                        console_log!("work_log.drafts_expired erased={}", erased);
+                    }
+                }
+                Err(error) => {
+                    console_error!("work_log.sweep_failed code={:?}", error.code());
+                    self.work_log_sweep_failures
+                        .set(self.work_log_sweep_failures.get().saturating_add(1));
+                }
             }
         }
         // A stuck scan fails closed here, and this failing holds up nothing else.

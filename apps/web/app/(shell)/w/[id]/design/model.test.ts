@@ -61,6 +61,7 @@ describe("Design's model (issue 979)", () => {
     expect(explainDemoRefusal("design_off", 409)).toContain("Design is off");
     expect(explainDemoRefusal("demo_revision_referenced", 409)).toContain("Unlink it");
     expect(explainDemoRefusal("demo_limit", 429)).toContain("20 Demos today");
+    expect(explainDemoRefusal("design_refs_full", 409)).toContain("counting ones you can't see");
     expect(explainDemoRefusal("workspace_archived", 409)).toContain("archived");
   });
 

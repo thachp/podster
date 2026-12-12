@@ -1,7 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, expectNoAlarmSooner, manualAlarms, nextAlarm } from "./alarm";
 
 // A submission's Agent work log (issue 980; AGENT-WORK-LOG.md): the submitting agent attaches a draft through
 // `attachWorkLog`; only it and the person linked on its credential read the draft; the log's fields are closed; text
@@ -634,5 +634,58 @@ describe("the web follow-ups of PR 1033: offers, edit marks and checks on the re
       sql.exec("INSERT INTO task_no_code (task_id) VALUES (?)", r.task);
     });
     expect((await read(r, r.owner)).body.recorded.checks).toBeNull();
+  });
+});
+
+describe("the room's sweep of expired drafts (issue 980 follow-up)", () => {
+  const WEEK = 7 * 24 * 60 * 60 * 1000;
+  it("wakes the room at a draft's week's end, erases it then with no trace, and erases it once however often it runs", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    const [{ attached_at: attachedAt }] = await stored(r);
+    // The room's alarm is set no later than the draft's week's end, so it goes even if nothing else happens in the room.
+    await alarmPass(stub(r.id));
+    const due = await nextAlarm(stub(r.id));
+    expect(due).not.toBeNull();
+    expect(due!).toBeLessThanOrEqual(attachedAt + WEEK);
+    // Inside its week a pass keeps it.
+    expect((await stored(r)).map((row: any) => row.state)).toEqual(["draft"]);
+    expect(await shownState(r, r.controller)).toEqual({ state: "draft", source: "mcp" });
+    // Its week ends: the pass erases the whole row, records no event, and the controller's notification goes.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE submission_work_log SET attached_at = ?", Date.now() - WEEK - 1000));
+    const eventsBefore = await all(r.id, "SELECT id FROM event");
+    await alarmPass(stub(r.id));
+    expect(await stored(r)).toEqual([]);
+    expect(await all(r.id, "SELECT id FROM event")).toEqual(eventsBefore);
+    expect(await shownState(r, r.controller)).toEqual({ state: "none", source: null });
+    expect(await shownState(r, AGENT)).toEqual({ state: "none", source: null });
+    expect(await reviewNotices(r, r.controller)).toEqual([]);
+    expect(refused(await read(r, r.controller))).toEqual([404, "work_log_not_found"]);
+    // Running again erases nothing more and fails nothing, and with no draft left the sweep sets no wake of its own.
+    await alarmPass(stub(r.id));
+    expect(await stored(r)).toEqual([]);
+    await expectNoAlarmSooner(stub(r.id), 60_000);
+  });
+
+  it("erases only what is due: a shared log and another room's fresh draft stay, and a draft left behind by a moved task goes", async () => {
+    const r = await room();
+    expect((await attach(r)).status).toBe(200);
+    expect((await move(r, r.controller, "share", 1)).status).toBe(200);
+    // A shared log is never a draft, however old.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE submission_work_log SET attached_at = ?", Date.now() - 2 * WEEK));
+    await alarmPass(stub(r.id));
+    expect((await stored(r)).map((row: any) => row.state)).toEqual(["shared"]);
+
+    const s = await room();
+    expect((await attach(s)).status).toBe(200);
+    // A draft whose task moved on by a write that skipped `save_task`'s erase (here a direct one) goes too, inside its
+    // week; the fresh draft of a task still waiting stays.
+    const t = await room();
+    expect((await attach(t)).status).toBe(200);
+    await inRoom(t.id, (sql) => sql.exec("UPDATE task SET status = 'completed' WHERE id = ?", t.task));
+    await alarmPass(stub(s.id));
+    await alarmPass(stub(t.id));
+    expect((await stored(s)).map((row: any) => row.state)).toEqual(["draft"]);
+    expect(await stored(t)).toEqual([]);
   });
 });

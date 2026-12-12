@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/design-system/button";
-import { Callout } from "@/components/design-system/layout";
+import { ConfirmNote } from "@/components/design-system/layout";
 import { CommandNotice, useCommands } from "../team/commands";
 import { settingsHref } from "../settings/settings-model";
 import { type AppServices, type Environment, type StorageCleanup as CleanupWindow, appServicesOf } from "./services-model";
@@ -146,11 +146,11 @@ function Side({ roomId, environment, side, cap, where, manages, suspended, askin
     const until = clock(side.endsAt, timeZone);
     const title = W.openTitle(environment, until);
     return (
-      <Callout role="status" label={title}>
+      <ConfirmNote role="status" label={title}>
         <b className="font-semibold">{title}</b>
         <p className="text-muted-foreground">{W.openBody(what, where, until)}</p>
         {manages ? null : <p className="text-[13px] text-faint">{W.openMember}</p>}
-      </Callout>
+      </ConfirmNote>
     );
   }
   const title = W.fullTitle(environment);
@@ -158,7 +158,7 @@ function Side({ roomId, environment, side, cap, where, manages, suspended, askin
   const tail = W.fullTail(manages, block !== null);
   return (
     <>
-      <Callout role="status" label={title} needsYou={manages}>
+      <ConfirmNote role="status" label={title} needsYou={manages}>
         <b className="font-semibold">{title}</b>
         <p className="text-muted-foreground">
           {W.fullBody(what ?? "", where, suspended)}
@@ -182,9 +182,9 @@ function Side({ roomId, environment, side, cap, where, manages, suspended, askin
             </Button>
           </div>
         ) : null}
-      </Callout>
+      </ConfirmNote>
       {manages && block === null && asking ? (
-        <Callout label={W.askTitle(environment)}>
+        <ConfirmNote label={W.askTitle(environment)}>
           <b className="font-semibold">{W.askTitle(environment)}</b>
           <p className="text-muted-foreground">{W.askBody(where)}</p>
           <div className="flex flex-wrap gap-2">
@@ -195,7 +195,7 @@ function Side({ roomId, environment, side, cap, where, manages, suspended, askin
               Cancel
             </Button>
           </div>
-        </Callout>
+        </ConfirmNote>
       ) : null}
     </>
   );

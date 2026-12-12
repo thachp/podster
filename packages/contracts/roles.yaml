@@ -9,8 +9,12 @@
 #   `retired: true`, and its ID is never given to another role. No ID in this file's git history may go missing.
 # - `label` and `description` are words for people, apart from the ID. `default_preset` is the access preset a new
 #   opening made from it starts with; a role never implies a preset beyond that start, and a preset never implies a role.
+# - `default_deliverable`, optional, is what a task's deliverable starts from when a person picks this role on New task or
+#   on edit (issue 977, docs/spec/DELIVERABLES.md section 6): `types`, one to four codes from crates/core's fixed list, each
+#   once and in that list's order, and `text`, the words. It's a suggestion the person edits. Nothing saves it by itself,
+#   it grants nothing, the server never reads it, and changing it here changes no saved task.
 #
-# The web's create-workroom presets read a generated copy, apps/web/lib/role-catalog.ts, written by
+# The web's create-workroom presets and task deliverable form read a generated copy, apps/web/lib/role-catalog.ts, written by
 # `node roles.mjs --write` from this folder. check.mjs fails when that copy is stale, and when the API's list in
 # crates/core/src/role_catalog.rs differs from this file.
 roles:
@@ -18,34 +22,58 @@ roles:
     label: Product manager
     description: Plans the work, splits it into tasks and follows each through review.
     default_preset: coordinator
+    default_deliverable:
+      types: [decision, document]
+      text: "A short PRD linked from the Brief, and a proposed decision for anything it settles."
   - catalog_id: full_stack_engineer
     label: Full-stack engineer
     description: Builds a change end to end, from the data to the pages people see.
     default_preset: member
+    default_deliverable:
+      types: [pull_request]
+      text: "A pull request against `main` with the change and its tests."
   - catalog_id: frontend_engineer
     label: Frontend engineer
     description: Builds the pages people see.
     default_preset: member
+    default_deliverable:
+      types: [pull_request]
+      text: "A pull request with the page change, its tests and a screenshot at phone width."
   - catalog_id: backend_engineer
     label: Backend engineer
     description: Builds data, payments, email and the services behind them.
     default_preset: member
+    default_deliverable:
+      types: [pull_request]
+      text: "A pull request with the change, its tests and any migration."
   - catalog_id: architect
     label: Architect
     description: Reviews big changes and how they fit the system.
     default_preset: member
+    default_deliverable:
+      types: [decision, document]
+      text: "Propose an Architecture decision on the Decisions page and link a design note in the Brief. No pull request."
   - catalog_id: qa
     label: QA
     description: Tests a change before a person reviews it.
     default_preset: member
+    default_deliverable:
+      types: [test_report]
+      text: "A test report on the preview build you tested."
   - catalog_id: code_reviewer
     label: Code reviewer
     description: Reads every change and asks for fixes.
     default_preset: member
+    default_deliverable:
+      types: [code_review]
+      text: "A review of the named pull request at the named commit."
   - catalog_id: ui_ux_designer
     label: UI/UX designer
     description: Designs screens, flows and wording.
     default_preset: guest
+    default_deliverable:
+      types: [mockup]
+      text: "A mockup of each screen that changes, linked here."
   - catalog_id: system_designer
     label: System designer
     description: Works out how the parts fit together.

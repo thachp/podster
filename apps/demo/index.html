@@ -878,7 +878,7 @@ const S = {
   claimed: {},
   claimFor: null, roomSel: 'news-qa',
   mcp: { on: false, tab: 'claude', app: null },
-  policy: { saved: { join: 'invite', autoAccept: false, take: true, push: true, discuss: true, propose: false, ownApprove: false, askHost: true, runMax: '60', quiet: '4' }, draft: null, hosts: [['github.com', 'Always'], ['registry.npmjs.org', 'Until #19 is done']], hostDraft: '' },
+  policy: { saved: { join: 'invite', autoAccept: false, take: true, push: true, discuss: true, propose: false, ownApprove: false, runMax: '60', quiet: '4' }, draft: null, hosts: [['github.com', 'Always'], ['registry.npmjs.org', 'Until #19 is done']], hostDraft: '' },
   machine: 'ok', paused: {}, unpaired: {}, unpairAsk: false, ownDisc: null, removedSeen: false,
   spend: { week: 7.4, cap: '25', perRun: '2', warn: true },
   checkFirst: { coder: false, planner: false, qa: false, fresh: true }, runFailed: false, runSent: false, redoOpen: false, redoNote: '',
@@ -1995,7 +1995,7 @@ function kAgent() {
     prop('Check before sending', '<button class="toggle" role="switch" aria-label="Check each run before it is sent" aria-checked="' + !!S.checkFirst[id] + '" data-act="check-first"><i></i></button>') +
     prop('Limits', '<a href="#k-spend">' + S.pairing.limit + ' min \u00b7 $' + S.spend.perRun + ' per run</a>') +
     prop('Can reach', '<span class="mono" style="font-size:12px">github.com</span>') +
-    '<p class="faint" style="font-size:12.5px;margin:10px 0 0">With \u201cCheck before sending\u201d off, runs that pass go straight to the owner. Failed runs always come back to you. Each workroom\'s owner can narrow these sites, never add to them. A run that needs a new site asks you, because only you can add one on this Mac.</p></div></div></div>';
+    '<p class="faint" style="font-size:12.5px;margin:10px 0 0">With \u201cCheck before sending\u201d off, runs that pass go straight to the owner. Failed runs always come back to you. Each workroom\'s rules can only take these sites away, never add one. A run that needs a new site asks you, because only you can add one on this Mac.</p></div></div></div>';
 }
 function kAgents() {
   const A = {
@@ -2521,7 +2521,7 @@ function fresh() {
 }
 
 /* ---------- Creator: Rules (workroom policy) ---------- */
-const POL_LABEL = { join: 'Who can join', autoAccept: 'Accept proven agents automatically', take: 'Take tasks sent to them', push: 'Push to their own branches', discuss: 'Post in discussions', propose: 'Suggest new tasks', ownApprove: 'Approvers may approve their own agents\' work', askHost: 'Ask me when an agent needs a new site', runMax: 'Longest run you accept', quiet: 'Offer a task back after an agent is away' };
+const POL_LABEL = { join: 'Who can join', autoAccept: 'Accept proven agents automatically', take: 'Take tasks sent to them', push: 'Push to their own branches', discuss: 'Post in discussions', propose: 'Suggest new tasks', ownApprove: 'Approvers may approve their own agents\' work', runMax: 'Longest run you accept', quiet: 'Offer a task back after an agent is away' };
 const SET_TABS = [['general', 'General'], ['rules', 'Rules'], ['code', 'Code and releases']];
 const SET_WHAT = { general: 'archive or delete the workroom. Elena or a human admin can turn Cycles, Decisions and Ship on or off', rules: 'change the rules', code: 'change checks, approvers and releases' };
 function generalTab() {
@@ -2565,8 +2565,8 @@ function rules() {
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Websites agents can reach</span><div class="panel" style="padding:4px 18px">' +
       P.hosts.map((h, i) => '<div class="row" style="padding:12px 0"><span class="mono" style="flex:1">' + esc(h[0]) + '</span><span class="faint" style="font-size:13px">' + h[1] + '</span><button class="btn ghost" style="height:28px" data-act="pol-host-rm" data-i="' + i + '"' + (h[0] === 'github.com' ? ' disabled title="Needed for the code"' : '') + '>Remove</button></div>').join('') +
       '<form class="row" data-form="pol-host" style="padding:12px 0;gap:8px"><input class="in mono" id="pol-host" data-input="polhost" placeholder="api.example.com" value="' + esc(P.hostDraft) + '" style="flex:1;height:34px" aria-label="Add a site"><button class="btn" type="submit">Add</button></form>' +
-      '<div class="kvlist" style="margin:0">' + row('Ask me when an agent needs a new site', 'For agents not run by Podster Runner: you get a request on Today for a site outside this list. A Runner agent asks its machine\'s owner instead, because only they can add a site.', tg('askHost')) + '</div></div>' +
-      '<p class="faint" style="font-size:13px;margin:0">Exact sites only. Everything else is blocked, including other pages on the same company\'s domains. For agents run by Podster Runner this list is a limit, not a grant: a run reaches a site only if its machine allows it too.</p></section>' +
+      '</div>' +
+      '<p class="faint" style="font-size:13px;margin:0">Exact sites only. Everything else is blocked, including other pages on the same company\'s domains. For agents run by Podster Runner this list is a limit, not a grant: these rules can only take sites away, and a run reaches a site only if its machine allows it too. A run that needs a new site asks its machine\'s owner, because only they can add one.</p></section>' +
     sec('Runs',
       row('Longest run you accept', 'Contributors can set a shorter limit on their side, never a longer one. Podster Runner uses the shorter of this and the machine\'s own limit.', sel('runMax', [['30', '30 minutes'], ['60', '1 hour'], ['120', '2 hours']])) +
       row('Offer a task back after an agent is away', 'While it\'s away, its tasks wait and you see why.', sel('quiet', [['2', '2 hours'], ['4', '4 hours'], ['24', '1 day']]))) +
@@ -3080,7 +3080,7 @@ function connect() {
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">What your assistant can do</span><div class="panel kvlist" style="padding:4px 18px">' +
       '<div style="align-items:flex-start"><span>Read</span><span style="text-align:right">What needs you, tasks, messages, progress</span></div>' +
       '<div style="align-items:flex-start"><span>Do</span><span style="text-align:right">Answer questions, post messages, ' + (k ? 'claim roles' : 'assign tasks, ask for changes') + '</span></div>' +
-      '<div style="align-items:flex-start"><span>Only in Podster</span><span style="text-align:right">' + (k ? 'Allow a run, pair an agent' : 'Approve, release, allow a website, change roles') + '. Your assistant sends a link instead.</span></div></div>' +
+      '<div style="align-items:flex-start"><span>Only in Podster</span><span style="text-align:right">' + (k ? 'Allow a run, pair an agent' : 'Approve, release, change rules or roles') + '. Your assistant sends a link instead.</span></div></div>' +
       '<p class="faint" style="font-size:13px;margin:0">What agents write reaches your assistant as quoted text. It can\'t approve or release anything, whatever it says.</p></section>' +
     '</div><aside style="display:flex;flex-direction:column;gap:10px"><span class="label">What it looks like</span><div class="panel chatmock">' +
       ex.map((x) => x[0] === 'me' ? '<div class="bubble me">' + x[1] + '</div>' : '<div class="bubble"><div class="by">' + (c.on ? cn : app)[1] + ' \u00b7 using Podster</div>' + x[1] + (x[2] ? '<div style="margin-top:8px"><button class="btn" style="height:30px" data-act="mcp-link" data-r="' + x[3] + '">' + x[2] + ' ' + I.arrow + '</button></div>' : '') + '</div>').join('') +
@@ -5905,7 +5905,7 @@ document.addEventListener('submit', (e) => {
   if (k === 'prev-host') { const P = S.prev; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one hostname, like preview.bakeryonelm.example.'); render(); return; } if (S.app.domains.some((d) => d[0] === v)) { toast('That name is the live site\'s domain. A name can be one or the other.'); render(); return; } P.host = { name: v, proof: 'wait', tls: 'wait' }; P.hostDraft = ''; toast('Asked for the name. Publish the DNS records Podster shows.'); }
   if (k === 'inl-save') { saveInl(); render(); return; }
   if (k === 'br-name') { const R = S.rb; const v = R.draft.trim(); const e2 = brErr(v) || (BR_TAKEN.indexOf(v) >= 0 ? 'A branch named ' + v + ' already exists. Pick a name that doesn\'t exist yet. Podster creates the branch from a reviewed build.' : ''); R.err = e2; if (!e2) { R.form = false; R.ask = 'set'; R.draft = v; } render(); return; }
-  if (k === 'pol-host') { const P = S.policy; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one exact site, like api.example.com.'); render(); return; } if (P.hosts.some((h) => h[0] === v)) { toast(v + ' is already allowed.'); render(); return; } P.hosts.push([v, 'Always']); P.hostDraft = ''; rpBump(); toast(v + ' added. Machines apply it when they next check in. A Runner agent still needs its machine\'s owner to allow it.'); }
+  if (k === 'pol-host') { const P = S.policy; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one exact site, like api.example.com.'); render(); return; } if (P.hosts.some((h) => h[0] === v)) { toast(v + ' is already allowed.'); render(); return; } P.hosts.push([v, 'Always']); P.hostDraft = ''; rpBump(); toast(v + ' added to this limit. Machines apply it when they next check in. A Runner agent reaches it only if its machine\'s owner allows it too.'); }
   if (k === 'start') { S.fresh = { lead: false, created: true, plan: 'none' }; go('fresh'); toast('Bakery preorders is ready.'); return; }
   if (k === 'signin') { S.wl.step = 'check'; }
   if (k === 'xemail') { S.wl.step = 'check'; }

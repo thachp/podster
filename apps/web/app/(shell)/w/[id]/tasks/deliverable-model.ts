@@ -35,12 +35,19 @@ export const deliverableLabel = (code: string) => DELIVERABLE_TYPES.find((type) 
 export const sortTypes = (codes: readonly string[]): DeliverableType[] => DELIVERABLE_TYPES.map((type) => type.code).filter((code) => codes.includes(code));
 
 /**
- * Role suggestions (DELIVERABLES.md section 6): each offered catalog role's `default_deliverable`, from the generated copy of
- * `packages/contracts/roles.yaml`, in the catalog's order. A starting value the person edits, never saved by itself.
+ * The "Start from a role" menu's order, the demo's (`DLV_ROLES`). Presentation only: each entry's data comes from the
+ * generated catalog. A test fails when an ID here has no catalog default, or a catalog role with one is missing here.
  */
-export const DELIVERABLE_ROLES: readonly { id: CatalogId; label: string; types: readonly DeliverableType[]; text: string }[] = ROLE_CATALOG.flatMap((role) =>
-  role.retired || !role.default_deliverable ? [] : [{ id: role.catalog_id, label: role.label, types: sortTypes(role.default_deliverable.types), text: role.default_deliverable.text }],
-);
+export const DELIVERABLE_ROLE_ORDER: readonly CatalogId[] = ["frontend_engineer", "backend_engineer", "full_stack_engineer", "architect", "product_manager", "ui_ux_designer", "qa", "code_reviewer"];
+
+/**
+ * Role suggestions (DELIVERABLES.md section 6): each listed catalog role's `default_deliverable`, from the generated copy of
+ * `packages/contracts/roles.yaml`, in the menu's order. A starting value the person edits, never saved by itself.
+ */
+export const DELIVERABLE_ROLES: readonly { id: CatalogId; label: string; types: readonly DeliverableType[]; text: string }[] = DELIVERABLE_ROLE_ORDER.flatMap((id) => {
+  const role = ROLE_CATALOG.find((entry) => entry.catalog_id === id);
+  return !role || role.retired || !role.default_deliverable ? [] : [{ id: role.catalog_id, label: role.label, types: sortTypes(role.default_deliverable.types), text: role.default_deliverable.text }];
+});
 
 export const roleSuggestion = (id: string) => DELIVERABLE_ROLES.find((role) => role.id === id) ?? null;
 

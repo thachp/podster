@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { setUrl } from "@/test/next-navigation";
 import { forgetRoomRepositories } from "../settings/repository-read";
-import { createFields, DELIVERABLE_ROLES, deliverableChanged, deliverableProblem, draftFromRole, mismatchHint, pickRole, sortTypes, toggleType, updateFields } from "./deliverable-model";
+import { ROLE_CATALOG } from "@/lib/role-catalog";
+import { createFields, DELIVERABLE_ROLE_ORDER, DELIVERABLE_ROLES, deliverableChanged, deliverableProblem, draftFromRole, mismatchHint, pickRole, sortTypes, toggleType, updateFields } from "./deliverable-model";
 import type { Room, Task, TaskDetail } from "./task-model";
 import { TaskSheet } from "./task-sheet";
 
@@ -74,20 +75,29 @@ describe("the model", () => {
     expect(full.types).toEqual(["pull_request", "mockup", "decision", "document"]);
   });
 
-  it("takes role suggestions from the generated role catalog, with the demo's values", () => {
-    // roles.yaml's default_deliverable, in the catalog's order; each value is the demo's DLV_ROLES entry for that role.
+  it("takes role suggestions from the generated role catalog, in the demo's order and with its values", () => {
+    // Data from roles.yaml's default_deliverable; the order is the demo's DLV_ROLES, kept in the web.
     expect(DELIVERABLE_ROLES.map((role) => [role.id, role.label, role.types, role.text])).toEqual([
-      ["product_manager", "Product manager", ["decision", "document"], "A short PRD linked from the Brief, and a proposed decision for anything it settles."],
-      ["full_stack_engineer", "Full-stack engineer", ["pull_request"], "A pull request against `main` with the change and its tests."],
       ["frontend_engineer", "Frontend engineer", ["pull_request"], "A pull request with the page change, its tests and a screenshot at phone width."],
       ["backend_engineer", "Backend engineer", ["pull_request"], "A pull request with the change, its tests and any migration."],
+      ["full_stack_engineer", "Full-stack engineer", ["pull_request"], "A pull request against `main` with the change and its tests."],
       ["architect", "Architect", ["decision", "document"], "Propose an Architecture decision on the Decisions page and link a design note in the Brief. No pull request."],
+      ["product_manager", "Product manager", ["decision", "document"], "A short PRD linked from the Brief, and a proposed decision for anything it settles."],
+      ["ui_ux_designer", "UI/UX designer", ["mockup"], "A mockup of each screen that changes, linked here."],
       ["qa", "QA", ["test_report"], "A test report on the preview build you tested."],
       ["code_reviewer", "Code reviewer", ["code_review"], "A review of the named pull request at the named commit."],
-      ["ui_ux_designer", "UI/UX designer", ["mockup"], "A mockup of each screen that changes, linked here."],
     ]);
     // A catalog role with no default deliverable offers none.
     expect(draftFromRole("technical_writer")).toEqual({ role: "", types: [], text: "", touched: false });
+  });
+
+  it("lists exactly the catalog roles that have a default deliverable in the menu's order", () => {
+    const withDefault = ROLE_CATALOG.filter((role) => !role.retired && role.default_deliverable).map((role) => role.catalog_id);
+    // Every ID in the order has a catalog default, once.
+    expect(DELIVERABLE_ROLE_ORDER.filter((id) => !withDefault.includes(id))).toEqual([]);
+    expect(new Set(DELIVERABLE_ROLE_ORDER).size).toBe(DELIVERABLE_ROLE_ORDER.length);
+    // Every catalog role with a default is in the order.
+    expect(withDefault.filter((id) => !DELIVERABLE_ROLE_ORDER.includes(id))).toEqual([]);
   });
 
   it("refuses what the server would, and sends nothing for Not specified on create", () => {

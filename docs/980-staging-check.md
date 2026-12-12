@@ -2,7 +2,7 @@
 
 This is the second staging check for [issue 980](https://github.com/thachp/podster/issues/980), the Agent work log, against the acceptance checks WL-01 to WL-09 in [AGENT-WORK-LOG.md](spec/AGENT-WORK-LOG.md#10-what-the-demo-needs-first-and-slices). The [first run](work-log-980-staging-report.md) (PR 1036) found two bugs. Since then these PRs have merged and been deployed to staging: PR 1037 (draft events hidden from `/events`, MCP excerpts passed on to be refused), PR 1077 (Runner W5), PR 1083 (demo screens) and PR 1084 (offers, edit marks, the Checks row and the oversight read). Main was at `42cb2fd6` when this ran.
 
-**Corrected 2026-12-10.** The one failure this run recorded, the reviewer's inbox in WL-09, isn't a bug. It came from the order of the script's checks: WL-06 turned on person review before WL-08, which moved the reviewer off the agent, and by ruling 94 withdraw and remove notices go to the current reviewer only. The script now runs WL-06 last. WL-06 was rerun on its own (see [WL-06 rerun](#wl-06-rerun-after-the-reorder)), and then the whole reordered script ran with no failures (see [Full run after the reorder](#full-run-after-the-reorder)). The run's own result is unchanged below, relabelled.
+**Corrected 2026-12-10.** The one failure this run recorded, the reviewer's inbox in WL-09, isn't a bug. It came from the order of the script's checks: WL-06 turned on person review before WL-08, which moved the reviewer off the agent, and by [ruling 94](spec/RULINGS.md#ruling-94) withdraw and remove notices go to the current reviewer only. The script now runs WL-06 last. WL-06 was rerun on its own (see [WL-06 rerun](#wl-06-rerun-after-the-reorder)), and then the whole reordered script ran with no failures (see [Full run after the reorder](#full-run-after-the-reorder)). The run's own result is unchanged below, relabelled.
 
 - **Date:** 2026-12-10, 06:35 to 06:38 UTC.
 - **Staging:** `gateway-staging.podster.dev` for the API and MCP, and `app-staging.podster.dev` for the web app. This run didn't read the deployed version. The brief says the PRs above are deployed, and every PR 1037 and PR 1084 behaviour checked below was present.
@@ -14,7 +14,7 @@ The room was set up as in the first run ([How the room was set up](work-log-980-
 
 ## What wasn't run
 
-- **A Runner-paired agent (WL-01's Runner part).** It needs a real Runner paired on a machine. W5 (PR 1077) is merged, but this run used no Runner. WL-01 was run with an MCP agent on a commit instead, as before. The observed part is still refused until an assertion claim exists (ruling 75), and `observed` read null.
+- **A Runner-paired agent (WL-01's Runner part).** It needs a real Runner paired on a machine. W5 (PR 1077) is merged, but this run used no Runner. WL-01 was run with an MCP agent on a commit instead, as before. The observed part is still refused until an assertion claim exists ([ruling 75](spec/RULINGS.md#ruling-75)), and `observed` read null.
 - **The agent's work-log settings (WL-07's second half).** Prompt excerpts and share without review still have no route, and the contract still says `excerpts` is always null. Only "excerpts with the setting off" could be checked.
 - **Worker logs (WL-04, WL-09).** Reading staging's Worker logs needs Cloudflare access, which this run doesn't use.
 
@@ -162,20 +162,20 @@ The owner set the review policy to require a person (200), made the room public 
 | --- | --- | --- |
 | Room events | PASS | The owner's history held `shared` ×2, `withdrawn` ×1 and `removed` ×1, each with only `id`, `seq`, `type`, `actor_id`, `actor_org`, `task_id`, `task_version`, `created_at`, `prior_status`, `new_status` and `reason`. None of the 35 events held a marker. |
 | Inboxes | PASS | A had `shared` ×2, `withdrawn` ×1 and `removed` ×1, and R had `shared` ×2. Mb and G had none, and nobody had `drafted` or `omitted`. No inbox held a marker. |
-| Reviewer's inbox has `withdrawn` and `removed` | **FAIL (test order, not a bug)** | Read 30 seconds after the last move: R had neither. R was no longer the reviewer by then (WL-06 had moved review to a person), and these notices go to the current reviewer only (ruling 94). See Findings. |
+| Reviewer's inbox has `withdrawn` and `removed` | **FAIL (test order, not a bug)** | Read 30 seconds after the last move: R had neither. R was no longer the reviewer by then (WL-06 had moved review to a person), and these notices go to the current reviewer only ([ruling 94](spec/RULINGS.md#ruling-94)). See Findings. |
 | Notifications | PASS | Neither the controller's nor the owner's notifications held a marker, and the owner had no `work_log_review`. The controller's unread list was empty when read, because no draft was left by then. So this run didn't see the controller's `work_log_review` notification itself. The first run did. |
 | Worker logs | NOT RUN | Needs Cloudflare access. |
 
 ## Findings
 
-**1. The reviewer's inbox lacked `withdrawn` and `removed`: a test-ordering problem, not a bug.** R, the reviewer agent, got both `shared` notices but neither `withdrawn` nor `removed`, while A, the agent, got all of its own. The cause is the script's order. WL-06 ran before WL-08 and set the room's review policy to require a person so the room could go public. That hands every open task reviewed by an agent back to a person, so when WL-08 withdrew T2's log and removed T1's, R was no longer either task's reviewer. `withdrawWorkLog` and `removeWorkLog` send their notices "to the reviewer", meaning the current one, and by ruling 94 a former reviewer isn't told. It can still read the ID-only row while it reads the submission. So the notices went where they should, and no product code needs to change.
+**1. The reviewer's inbox lacked `withdrawn` and `removed`: a test-ordering problem, not a bug.** R, the reviewer agent, got both `shared` notices but neither `withdrawn` nor `removed`, while A, the agent, got all of its own. The cause is the script's order. WL-06 ran before WL-08 and set the room's review policy to require a person so the room could go public. That hands every open task reviewed by an agent back to a person, so when WL-08 withdrew T2's log and removed T1's, R was no longer either task's reviewer. `withdrawWorkLog` and `removeWorkLog` send their notices "to the reviewer", meaning the current one, and by [ruling 94](spec/RULINGS.md#ruling-94) a former reviewer isn't told. It can still read the ID-only row while it reads the submission. So the notices went where they should, and no product code needs to change.
 
 - Room `ws_c0327e15bae1453b84f75e3c07024524`. R is `agt_7cc09eb76d22469cb16c290f6056bc99`. `withdrawn` was on `tsk_2f49c453746940a0a79624ac72caaea8` (by the controller) and `removed` on `tsk_5a8a42dbe71c405f978c211436e1d463` (by the owner).
 - The first run's note in `ws_8d92c5261763421fab1a406ed693dfcb` is the same thing seen in a script with the same order.
 - The rerun confirmed the cause: turning person review on moved T6's reviewer from R to a person (see [WL-06 rerun](#wl-06-rerun-after-the-reorder)).
 - The fix is in the script: WL-06 now runs last, after WL-08 and WL-09, and shares its own log on a sixth task, T6, before it makes the room public. The full reordered script then passed WL-09's inbox check, with R still the reviewer: R got `withdrawn` ×1 and `removed` ×1 (see [Full run after the reorder](#full-run-after-the-reorder)).
 
-**2. New rooms on staging require a deliverable.** Task creation without `deliverable_types` answers 400 `invalid_argument`. That matches issue 977 (ruling 81's `NEW_ROOMS_REQUIRE_DELIVERABLES`), and it means older staging scripts that create tasks need the field.
+**2. New rooms on staging require a deliverable.** Task creation without `deliverable_types` answers 400 `invalid_argument`. That matches issue 977 ([ruling 81](spec/RULINGS.md#ruling-81)'s `NEW_ROOMS_REQUIRE_DELIVERABLES`), and it means older staging scripts that create tasks need the field.
 
 ## WL-06 rerun after the reorder
 
@@ -211,7 +211,7 @@ The owner set the review policy to require a person (200), made the room public 
 | Room events | PASS | `shared` ×2, `withdrawn` ×1 and `removed` ×1 among 30 events, ID-only, no marker. |
 | WL-06, last | PASS | All seven checks passed. Person review then moved T6's reviewer from R to a person, after WL-08 and WL-09 were done. |
 
-So with R as the current reviewer, the withdraw and remove notices reach it, as ruling 94 says. No product bug was found.
+So with R as the current reviewer, the withdraw and remove notices reach it, as [ruling 94](spec/RULINGS.md#ruling-94) says. No product bug was found.
 
 The room was made private again (200) and deleted (200 `deleted`, then 404 `workspace_not_found`). All five agents were disconnected (200 each) and the three people signed out (200 each).
 
@@ -227,7 +227,7 @@ The room was made private again (200) and deleted (200 `deleted`, then 404 `work
 - A Runner-paired agent's log and Runner's observed part (WL-01), which needs a real Runner on a machine. The agent's work-log settings (WL-07), which aren't built.
 - Staging's Worker logs (WL-04, WL-09).
 - PR 1084's other parts:
-  - an organization admin's withdraw after control moves to another person (ruling 75's addendum, ruling 91);
+  - an organization admin's withdraw after control moves to another person ([ruling 75](spec/RULINGS.md#ruling-75)'s addendum, [ruling 91](spec/RULINGS.md#ruling-91));
   - the "You no longer control…" state;
   - a non-null Checks row, which needs a code task in a room with a linked repository;
   - the oversight sheet in the web (oversight was read through the API only).

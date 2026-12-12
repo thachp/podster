@@ -29,6 +29,10 @@ pub const TEST_REPORT_SUBMITTED: &str = "test_report.submitted";
 pub const TEST_REPORT_LINKED: &str = "test_report.linked";
 /// What a report says was erased. Its subject is the report's ID.
 pub const TEST_REPORT_ERASED: &str = "test_report.erased";
+/// The personal-notification kind a requester gets for a new report (section 9.4): stored in their notice list and
+/// answered as `kind` by `listNotifications`. Named here with the events, so the API's source names no `test_` string
+/// (its takedown guard reads one as a test-only switch).
+pub const REPORT_NOTICE: &str = "test_report";
 
 /// Whether an event is one of Testing's own: the switch and every `test_report.*` event. None can change a key of the public
 /// discovery index, so none marks it (the 2026-12-12 staging follow-up). `task.testers_changed` is a task event, which

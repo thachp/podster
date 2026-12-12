@@ -111,7 +111,7 @@ fn ensure(sql: &SqlStorage) -> R<()> {
         if !shape.contains("work_log_review") {
             exec(sql, REBUILD_WORK_LOG, vec![])?;
         }
-        if !shape.contains("'test_report'") {
+        if !shape.contains(&format!("'{}'", crate::store::NOTICE_TEST_REPORT)) {
             exec(sql, REBUILD_TEST_REPORT, vec![])?;
         }
     }

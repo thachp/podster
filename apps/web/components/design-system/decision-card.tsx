@@ -35,3 +35,19 @@ export function DecisionCard({ kind, title, detail, actions, aside, needsYou, sm
     </article>
   );
 }
+
+/**
+ * The demo's `.callout`: a problem on the viewer's own agents that only they can fix, such as Runner needing an update. Always
+ * orange, so the caller renders it only when the server's answer makes it the viewer's. `kind` is text only.
+ */
+export function Callout({ kind, children }: { kind: string; children: React.ReactNode }) {
+  return (
+    <section aria-label={kind} data-slot="callout" data-needs-you="true" className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-need-line bg-need-soft px-4 py-3.5">
+      <p className="flex items-center gap-[7px] text-[12.5px] font-semibold text-need">
+        <span aria-hidden className="inline-block size-2 rounded-full bg-need" />
+        {kind}
+      </p>
+      {children}
+    </section>
+  );
+}

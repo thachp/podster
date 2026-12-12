@@ -4,6 +4,7 @@ import type { Task } from "../w/[id]/tasks/task-model";
 import type { NotificationItem, NotificationPage } from "../notifications/notifications-model";
 import { isRecord } from "../w/[id]/tasks/payment-model";
 import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, movingOf, paymentNoticesOf, updatesOf, UPDATES_PATH, workLogNoticesOf, type PaymentCard, type RoomTask, type Updates } from "./today-model";
+import { RULES_ATTENTION_PATH, rulesAttentionOf, type RulesAttention } from "./runner-rules-today";
 import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
 
 type Query = <T>(path: string) => Promise<GatewayResult<T>>;
@@ -31,6 +32,9 @@ type Query = <T>(path: string) => Promise<GatewayResult<T>>;
  * A paid task's notices (issue 846, slice P9b) come on the notifications read Today already makes. Only when there are some,
  * each of at most `MAX_PAYMENT_READS` adds 1 read of its payment record, for the amount and who's paid, and 1 of its task
  * when no read above had it, for its title and assignee: at most 6, so at most 70 a render at these limits.
+ *
+ * Runner rules (issue 1046) add 1 read, `listRunnerRulesAttention`, which answers across rooms for the person's own agents
+ * that rooms' rules hold: at most 71 a render.
  */
 export const MAX_ROOMS = 20;
 
@@ -84,6 +88,8 @@ export type Attention = {
   payments?: PaymentCard[];
   /** Work logs waiting for the person who controls their agent to check them (issue 980), from the same read. */
   workLogs?: { item: NotificationItem; workspaceName: string; title: string | null; reviewer: string | null }[];
+  /** The person's own agents that rooms' Runner rules hold (issue 1046), for the demo's `rpCard` and `rpHoldCard`. */
+  runnerRules?: RulesAttention;
 };
 
 /**
@@ -105,7 +111,13 @@ export type AttentionOptions = { room?: string | null; managed?: { id: string; c
 const isGone = (result: { status: number }) => result.status === 403 || result.status === 404;
 
 export async function loadAttention(query: Query, me: string, { room = null, managed = null }: AttentionOptions = {}): Promise<Attention> {
-  const [inboxResult, updatesResult, roomsResult] = await Promise.all([query<Inbox>("/api/v1/inbox?limit=50"), query<NotificationPage>(UPDATES_PATH), query<{ workspaces: RoomEntry[] }>("/api/v1/workspaces")]);
+  const [inboxResult, updatesResult, roomsResult, rulesResult] = await Promise.all([
+    query<Inbox>("/api/v1/inbox?limit=50"),
+    query<NotificationPage>(UPDATES_PATH),
+    query<{ workspaces: RoomEntry[] }>("/api/v1/workspaces"),
+    // One read across rooms; switched off (404), refused or failed, it adds no card.
+    query<unknown>(RULES_ATTENTION_PATH).catch(() => null),
+  ]);
   const inbox = inboxResult.ok ? inboxResult.data : null;
   const updates = updatesResult.ok ? updatesOf(updatesResult.data) : null;
   const roomNames: Record<string, string> = {};
@@ -198,6 +210,7 @@ export async function loadAttention(query: Query, me: string, { room = null, man
     roomTasksRead,
     shipOff,
     payments,
+    runnerRules: rulesAttentionOf(rulesResult),
     // Names only from what Today already read: a card without its title still opens the review page.
     workLogs: updatesResult.ok
       ? workLogNoticesOf(updatesResult.data).map((item) => ({

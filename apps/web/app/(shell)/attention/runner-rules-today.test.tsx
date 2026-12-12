@@ -1,0 +1,137 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+import { routerCalls, setUrl } from "@/test/next-navigation";
+import type { GatewayResult } from "@/lib/gateway/result";
+import { AttentionScreen } from "./attention-screen";
+import { loadAttention, type Attention } from "./load-attention";
+import { RULES_ATTENTION_PATH, rulesAttentionOf, rulesCardsOf, type RulesAttention, type RulesAttentionRow } from "./runner-rules-today";
+
+const row = (over: Partial<RulesAttentionRow> = {}): RulesAttentionRow => ({ workspace_id: "ws_1", workspace_name: "Order tracker", agent_id: "agt_c", revision: 4, status: "pending", code: null, ...over });
+const answer = (rows: RulesAttentionRow[], over: { truncated?: boolean; incomplete?: boolean } = {}) => ({ ok: true as const, data: { agents: rows, truncated: false, incomplete: false, ...over } });
+
+const attention = (runnerRules: RulesAttention | undefined): Attention => ({
+  inbox: { events: [], acked_seq: 0, unread: 0, dropped: 0 },
+  updates: { items: [], more: false, maybeMore: false, incomplete: false },
+  reviews: [],
+  failedRooms: 0,
+  fullRooms: 0,
+  uncheckedRooms: 0,
+  roomNames: { ws_1: "Order tracker" },
+  taskTitles: {},
+  approvals: { state: "unavailable" },
+  roomRoles: {},
+  flagged: [],
+  moving: [],
+  live: { state: "skipped" },
+  roomTasksRead: null,
+  runnerRules,
+});
+const names = { agt_c: "Coding Agent", agt_p: "Planner" };
+const show = (rules: RulesAttention | undefined) => render(<AttentionScreen attention={attention(rules)} me="per_me" names={names} room={null} />);
+const decisions = () => screen.getByRole("region", { name: "Decisions waiting on you" });
+const CAUGHT_UP = /You're all caught up/;
+
+beforeEach(() => setUrl("/attention"));
+
+describe("Today's Runner rules cards (issue 1046)", () => {
+  it("shows the demo's hold card for held agents, neutral, naming them and linking each agent's sheet and the room", () => {
+    const { container } = show(rulesAttentionOf(answer([row(), row({ agent_id: "agt_p" })])));
+    const card = within(decisions()).getByRole("article");
+    expect(card).toHaveTextContent("Coding Agent and Planner can't accept tasks in Order tracker yet");
+    expect(card).toHaveTextContent("The Runner rules changed · revision 4");
+    expect(card).toHaveTextContent("Podster refuses new tasks there (runner_rules_pending) until your Runner confirms this revision. It does that at its next check-in while Runner is running. Work already accepted waits for the new rules.");
+    expect(within(card).getByRole("link", { name: "Coding Agent" })).toHaveAttribute("href", "/agents?agent=agt_c");
+    expect(within(card).getByRole("link", { name: "Planner" })).toHaveAttribute("href", "/agents?agent=agt_p");
+    expect(within(card).getByRole("link", { name: "Open Order tracker" })).toHaveAttribute("href", "/w/ws_1");
+    // Its Runner confirms on its own: nothing for the viewer to do, so not orange and not counted.
+    expect(card).toHaveAttribute("data-needs-you", "false");
+    expect(container.querySelectorAll('[data-needs-you="true"]')).toHaveLength(0);
+    expect(screen.queryByText(CAUGHT_UP)).toBeNull();
+  });
+
+  it("shows the demo's Couldn't apply card, orange, with the update command, and I updated reads Today again", async () => {
+    show(rulesAttentionOf(answer([row({ status: "not_applied", code: "runner_update_needed" })])));
+    const card = screen.getByRole("region", { name: "Your agents can't run in Order tracker" });
+    expect(card).toHaveAttribute("data-needs-you", "true");
+    expect(card).toHaveTextContent("Runner needs an update");
+    expect(card).toHaveTextContent("Runner rules, revision 4, use something its Runner doesn't know. Nothing runs there on its machine until you update. Your other workrooms carry on.");
+    expect(card).toHaveTextContent("npx podster@latest runner start");
+    expect(within(card).getByRole("link", { name: "Coding Agent" })).toHaveAttribute("href", "/agents?agent=agt_c");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("One thing needs you");
+    const before = routerCalls.refresh;
+    await userEvent.click(within(card).getByRole("button", { name: "I updated" }));
+    expect(routerCalls.refresh).toBe(before + 1);
+  });
+
+  it("says invalid rules plainly, with no update command", () => {
+    show(rulesAttentionOf(answer([row({ status: "not_applied", code: "rules_invalid" })])));
+    const card = screen.getByRole("region", { name: "Your agents can't run in Order tracker" });
+    expect(card).toHaveTextContent("Runner found the rules invalid");
+    expect(within(card).queryByRole("button", { name: "I updated" })).toBeNull();
+  });
+
+  it("shows nothing at all while the switch is off (404) or the read is refused", () => {
+    for (const result of [{ ok: false as const, status: 404, code: "not_found" }, { ok: false as const, status: 403, code: "person_only" }]) {
+      const { unmount, container } = show(rulesAttentionOf(result));
+      expect(container.querySelector('[data-slot="callout"]')).toBeNull();
+      expect(screen.queryByText(/Runner rules/)).toBeNull();
+      expect(screen.getByText(CAUGHT_UP)).toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("shows no cards when the read fails, and one quiet line instead of all caught up", () => {
+    for (const result of [{ ok: false as const, status: 503, code: "unavailable" }, null, { ok: true as const, data: { agents: "x" } }]) {
+      const { unmount } = show(rulesAttentionOf(result as GatewayResult<unknown> | null));
+      expect(within(decisions()).queryByRole("article")).toBeNull();
+      expect(screen.getByText("Couldn't check whether Runner rules are holding any of your agents.")).toBeInTheDocument();
+      expect(screen.queryByText(CAUGHT_UP)).toBeNull();
+      unmount();
+    }
+  });
+
+  it("says when rooms didn't answer or weren't asked, and never claims all caught up", () => {
+    show(rulesAttentionOf(answer([], { incomplete: true, truncated: true })));
+    expect(screen.getByText("Some workrooms didn't answer, so Runner rules holding your agents there may be missing.")).toBeInTheDocument();
+    expect(screen.getByText("Checked Runner rules in your first workrooms only, so some agents they hold may be missing.")).toBeInTheDocument();
+    expect(screen.queryByText(CAUGHT_UP)).toBeNull();
+  });
+
+  it("groups rows into one card per room and kind, Couldn't apply first", () => {
+    const cards = rulesCardsOf([row(), row({ agent_id: "agt_p", status: "not_applied", code: "runner_update_needed" }), row({ workspace_id: "ws_2", workspace_name: "Other" })]);
+    expect(cards.map((card) => [card.workspace, card.kind, card.agents])).toEqual([
+      ["ws_1", "failed", ["agt_p"]],
+      ["ws_1", "held", ["agt_c"]],
+      ["ws_2", "held", ["agt_c"]],
+    ]);
+  });
+});
+
+describe("loadAttention's Runner rules read", () => {
+  const stub = (rules: GatewayResult<unknown> | Error) => {
+    const asked: string[] = [];
+    const query = async <T,>(path: string) => {
+      asked.push(path);
+      if (path === RULES_ATTENTION_PATH) {
+        if (rules instanceof Error) throw rules;
+        return rules as GatewayResult<T>;
+      }
+      if (path === "/api/v1/workspaces") return { ok: true, data: { workspaces: [] } } as GatewayResult<T>;
+      return { ok: false, status: 404, code: "not_found" } as GatewayResult<T>;
+    };
+    return { query, asked };
+  };
+
+  it("reads once across rooms and keeps the API's rows", async () => {
+    const { query, asked } = stub(answer([row()]));
+    const result = await loadAttention(query, "per_me");
+    expect(asked.filter((path) => path === RULES_ATTENTION_PATH)).toHaveLength(1);
+    expect(result.runnerRules).toEqual({ state: "read", rows: [row()], truncated: false, incomplete: false });
+  });
+
+  it("is off on a 404, and failed when the read throws", async () => {
+    expect((await loadAttention(stub({ ok: false, status: 404, code: "not_found" }).query, "per_me")).runnerRules).toEqual({ state: "off" });
+    expect((await loadAttention(stub(new Error("down")).query, "per_me")).runnerRules).toEqual({ state: "failed" });
+  });
+});

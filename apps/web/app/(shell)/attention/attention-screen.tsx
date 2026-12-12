@@ -22,6 +22,8 @@ import { flaggedNeedsYou, headingFor, paymentCardText, UPDATES_SHOWN } from "./t
 import { PAYMENT_HEADLINE } from "../notifications/notifications-model";
 import { TestModeTag } from "../w/[id]/tasks/task-payment";
 import { reviewHref } from "../w/[id]/tasks/task-work-log";
+import { RunnerRulesCards, RunnerRulesNotes } from "./runner-rules-cards";
+import { rulesCardsOf } from "./runner-rules-today";
 
 /** Today (DEMO-TO-WEB.md slice 4, following `apps/demo` at efda2c06). The route stays `/attention` (decision 261). */
 
@@ -224,6 +226,10 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
   }
   // Newest first where the time is known. `toSorted` is stable, so the rest keep their order.
   const ordered = cards.toSorted((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity));
+  // Runner rules holding the viewer's own agents (issue 1046): first, as the demo puts `rpCard` and `rpHoldCard` above the rest.
+  const rules = attention.runnerRules;
+  const rulesCards = rules?.state === "read" ? rulesCardsOf(rules.rows).filter((card) => shown(card.workspace)) : [];
+  const rulesNeedYou = rulesCards.filter((card) => card.kind === "failed").length;
 
   const complete =
     reviews !== null &&
@@ -234,25 +240,30 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
     // Approved tasks past `MAX_LIVE_CHECKS` aren't a gap: Today checks only the most recently created, says so below, and those cards are
     // never counted in the heading. The inbox orders review cards and finds no card of its own.
     (live.state === "skipped" || (live.failed === 0 && live.failedRooms === 0 && live.uncheckedRooms === 0)) &&
-    attention.roomTasksRead !== false;
+    attention.roomTasksRead !== false &&
+    // A rules read that failed, or says rooms are missing, keeps Today from saying it's all caught up. Switched off, it says nothing.
+    rules?.state !== "failed" &&
+    !(rules?.state === "read" && (rules.incomplete || rules.truncated));
   const roomName = room ? plainName(room.name) : null;
 
   return (
     <div className="flex flex-col gap-7">
       <PageHeader
         eyebrow={complete ? "Today" : undefined}
-        title={complete ? headingFor(ordered.filter((card) => card.needsYou).length) : "Today"}
+        title={complete ? headingFor(ordered.filter((card) => card.needsYou).length + rulesNeedYou) : "Today"}
         description={scope === "room" && roomName ? `Decisions waiting on you in ${roomName}, and what's moving without you.` : "Decisions waiting on you across your workrooms, and what's moving without you."}
         view={room ? <ButtonGroup label="Which workrooms" items={SCOPES} value={scope} onChange={(next) => moveUrl(hrefWithChanges(pathname, new URLSearchParams(search.toString()), { show: next === "all" ? "all" : null }))} size="lg" /> : undefined}
       />
       <div className="grid items-start gap-7 min-[761px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <section aria-label="Decisions waiting on you" className="flex min-w-0 flex-col gap-3">
           <Partial attention={attention} />
+          <RunnerRulesNotes rules={rules} />
+          <RunnerRulesCards cards={rulesCards} me={me} names={names} roomNames={attention.roomNames} />
           {ordered.map((card) => (
             <div key={card.key}>{card.node}</div>
           ))}
           {/* With approved tasks left unchecked, "all caught up" would claim more than Today read. */}
-          {ordered.length === 0 && complete ? (
+          {ordered.length === 0 && rulesCards.length === 0 && complete ? (
             live.state === "read" && live.unchecked > 0 ? (
               <EmptyState>Nothing here needs you. Some approved tasks weren&apos;t checked, so Ship shows whether they&apos;re live.</EmptyState>
             ) : (

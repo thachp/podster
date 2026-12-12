@@ -327,6 +327,26 @@ describe("operators' idea-reward routes", () => {
     const keys = (await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter((c) => (c.idempotencyKey ?? "").startsWith(`podster:${r.round}:`)).map((c) => c.idempotencyKey);
     expect(keys).toEqual([`podster:${r.round}:refund`, `podster:${r.round}:refund_2`]);
     expect(refused(await api(OP, "POST", `/v1/operator/idea-rounds/${r.round}/refund`, { version: retried.body.version }))).toEqual([409, "payment_locked"]);
+    // The retry closed nothing new: one `idea_round.closed`, the owner's.
+    const closes = await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM event WHERE type = 'idea_round.closed'").one().n);
+    expect(closes).toBe(1);
+  });
+
+  it("reads the charge again just before a refund's first create, so a Dashboard refund made meanwhile is never refunded twice", async () => {
+    const r = await room();
+    // The owner's close asks for 25 USD back, but the charge can't be read then, so nothing is created yet.
+    await script("fault", { id: r.charge, times: 1, kind: "status" });
+    const version = (await roundRow(r, r.round)).version;
+    expect((await api(r.owner, "POST", at(r, `/ideas/rounds/${r.round}/close`), { version })).status).toBe(200);
+    expect((await roundRow(r, r.round)).refund_status).toBe("requested");
+    const refunds = async () => (await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter((c) => (c.idempotencyKey ?? "").startsWith(`podster:${r.round}:`));
+    expect(await refunds()).toHaveLength(0);
+    // Meanwhile the funder is refunded the same amount in Stripe's Dashboard. The alarm's create reads the charge first.
+    await script("charge", { id: r.charge, amount_refunded: 2_500 });
+    await pass(r);
+    expect(await refunds()).toHaveLength(0);
+    expect((await roundRow(r, r.round)).refund_status).toBe("failed");
+    expect((await listed(r.round))?.hold).toBe("refunded_outside_podster");
   });
 
   it("re-indexes a requested refund on its next read when its index write was lost", async () => {

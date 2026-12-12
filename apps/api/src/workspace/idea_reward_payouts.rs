@@ -149,6 +149,28 @@ fn podster_refunded(sql: &SqlStorage, round: &Value) -> R<i64> {
     Ok(own.saturating_add(rewards))
 }
 
+/// What Podster has actually had Stripe make from a round's charge: the round's own refund and its rewards' refunds, each
+/// once Stripe made it (a refund ID kept) or confirmed it. A refund only requested, not yet created, isn't counted, so a
+/// refund made in Stripe's Dashboard for the same amount meanwhile isn't mistaken for it.
+fn podster_made_refunds(sql: &SqlStorage, round: &Value) -> R<i64> {
+    let own = match refund_status_of(round) {
+        Some(RefundStatus::Refunded) => int(&round["refund_minor"]),
+        Some(RefundStatus::Requested) if round["refund_id"].is_string() => {
+            int(&round["refund_minor"])
+        }
+        _ => 0,
+    };
+    let rewards = rows(
+        sql,
+        "SELECT COALESCE(SUM(final_minor), 0) AS n FROM idea_reward WHERE round_id = ?
+           AND (refund_status = 'refunded' OR (refund_status = 'requested' AND refund_id IS NOT NULL))",
+        vec![round["id"].as_str().unwrap_or_default().into()],
+    )?
+    .first()
+    .map_or(0, |r| int(&r["n"]));
+    Ok(own.saturating_add(rewards))
+}
+
 /// Records what a read of a round's charge saw, and that no read is owed now.
 fn record_hold(sql: &SqlStorage, round: &str, hold: Option<RoundHold>, now: i64) -> R<()> {
     exec(
@@ -558,8 +580,11 @@ fn commit_round_refund(sql: &SqlStorage, act: &Act, now: i64) -> R<Value> {
         vec![id.into()],
     )?;
     set_due(sql, id, Some(now), 0)?;
-    let funder = text(&row["funder_id"]).unwrap_or_default();
-    round_event(sql, CLOSED, &act.operator, &funder, now)?;
+    // `idea_round.closed` only when this closes the round; a retry of a closed round's refund records no second close.
+    if status_of(&row)? == RoundStatus::NeedsReview {
+        let funder = text(&row["funder_id"]).unwrap_or_default();
+        round_event(sql, CLOSED, &act.operator, &funder, now)?;
+    }
     let row = round_row(sql, id)?.ok_or_else(|| ApiError::internal("a round not kept"))?;
     let answer = round_json(&row)?;
     store_answer(sql, &act.operator, &act.key, &act.hash, &answer, now)?;
@@ -1003,6 +1028,34 @@ impl Workspace {
         Ok(hold.is_none() && refund_clear(refunded, accounted))
     }
 
+    /// Just before a refund's first create, from the alarm or a command (the security review of PR 1145): a fresh read of
+    /// the round's charge, held to what Podster has actually had Stripe make (`podster_made_refunds`), not what it only
+    /// requested. Stripe must show no dispute and no more refunded than that; otherwise what it shows is recorded as the
+    /// round's hold and nothing is created. A round with no charge kept fails closed. A read that fails is an error, and
+    /// the create waits.
+    pub(super) async fn first_refund_clear(&self, stripe: &Stripe, round: &Value) -> R<bool> {
+        let sql = self.state.storage().sql();
+        let Some(charge) = text(&round["charge_id"]) else {
+            return Ok(false);
+        };
+        let (dispute, refunded) = read_charge(stripe, &charge)
+            .await
+            .map_err(payments::unavailable)?;
+        let made = podster_made_refunds(&sql, round)?;
+        let hold = charge_hold(dispute, refunded, made);
+        let id = text(&round["id"]).unwrap_or_default();
+        let (store, rid) = (sql.clone(), id.clone());
+        transaction_sync(&self.state, move || record_hold(&store, &rid, hold, now()))?;
+        if hold.is_some() {
+            log(
+                "refund_check",
+                &id,
+                hold.map_or("nothing_held", RoundHold::name),
+            );
+        }
+        Ok(hold.is_none() && refund_clear(refunded, made))
+    }
+
     /// `refundIdeaRewardAsOperator`: the rows, a fresh read of the round's charge, the commit, then the refund asked for at
     /// once (the alarm asks again if Stripe didn't answer).
     async fn refund_reward(&self, act: Rc<Act>) -> R<Value> {
@@ -1079,7 +1132,7 @@ impl Workspace {
         let found = rows(
             &sql,
             "SELECT w.status, w.refund_status, w.refund_id, w.round_id, f.amount_minor, f.attempt, f.due_read_at,
-               r.payment_intent_id FROM idea_reward w JOIN idea_reward_refund f ON f.reward_id = w.id
+               f.first_called_at, r.payment_intent_id FROM idea_reward w JOIN idea_reward_refund f ON f.reward_id = w.id
                JOIN idea_round r ON r.id = w.round_id WHERE w.id = ?",
             vec![reward.into()],
         )?;
@@ -1118,6 +1171,24 @@ impl Workspace {
             return Ok("no_intent");
         };
         let held = text(&row["refund_id"]);
+        // Before the first create, the charge is read again, as for a round's refund.
+        if held.is_none() && row["first_called_at"].is_null() {
+            let round_now = round_row(&sql, &round)?.ok_or_else(ApiError::not_found)?;
+            if !self.first_refund_clear(stripe, &round_now).await? {
+                let store = sql.clone();
+                transaction_sync(&self.state, move || {
+                    settle_reward_refund(
+                        &store,
+                        &id,
+                        due_seen,
+                        None,
+                        Some(RefundStatus::Failed),
+                        now(),
+                    )
+                })?;
+                return Ok("refund_unclear");
+            }
+        }
         if held.is_none() {
             let (store, rid, at) = (sql.clone(), id.clone(), now());
             let allowed = payment_release::in_transaction(&self.state, move || {

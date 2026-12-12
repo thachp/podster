@@ -15,8 +15,10 @@
 -- - `idea_round_hold`, one row a round whose charge Podster read after a Stripe nudge about a dispute or a refund, or at a
 --   confirm: why it's held for operators (`dispute`, `refunded_outside_podster`), or nothing, and whether a read is owed.
 --
--- Reward and round IDs, attempt numbers, amounts in cents, fixed codes and times only: never a person, a Stripe object, a
--- URL or an idea's text. The checks are looser than core's decisions: only core decides a move. No room had a promised
+-- Reward and round IDs, attempt numbers, amounts in cents, fixed codes and times only, and one person's ID:
+-- `idea_reward_refund.requested_by`, the operator who asked for the refund, kept as `idea_reward.release_confirmed_by` is,
+-- as the record of an operator's money command: not removed by a person's erasure, and erased with the room. Never a
+-- Stripe object, a URL or an idea's text. The checks are looser than core's decisions: only core decides a move. No room had a promised
 -- reward confirmed before this step (`IDEA_REWARDS` is off everywhere), so nothing needs a backfill. A room holding a
 -- reward not yet final, a refund under way or failed, or a held charge can't be deleted (`payments_open`), so the room's
 -- erasure (`workspace::idea_rewards::ERASED`), which empties these first, only ever drops final records. New tables and

@@ -358,6 +358,17 @@ fn keep_owed_charge_read(sql: &SqlStorage, round: &str) -> R<()> {
     )
 }
 
+/// Whether the round's refund create was never sent under its current key: only then is the charge read again first.
+fn refund_never_called(sql: &SqlStorage, round: &str) -> R<bool> {
+    Ok(rows(
+        sql,
+        "SELECT refund_first_called_at FROM idea_round_upkeep WHERE round_id = ?",
+        vec![round.into()],
+    )?
+    .first()
+    .is_none_or(|r| r["refund_first_called_at"].is_null()))
+}
+
 /// Whether the round's refund create may be sent (again) under its key now: the time of the first call is kept, in the
 /// same transaction, before the first is sent, and none is sent past `REFUND_REPLAY_MS` from it.
 pub(super) fn refund_call_allowed(sql: &SqlStorage, round: &str, at: i64) -> R<bool> {
@@ -1454,6 +1465,26 @@ impl Workspace {
                 // an outcome never learned goes to operators as `failed`, never asked again, so a lost answer can't make a
                 // second refund.
                 if text(&row["refund_id"]).is_none() {
+                    // Before the first create, a fresh read of the charge (the security review of PR 1145): a refund made
+                    // outside Podster, or a dispute, since the operator's command fails the refund and holds the round,
+                    // and nothing is created. A replay under the same key isn't checked: Stripe answers it with what
+                    // the first call made.
+                    if refund_never_called(&sql, round)?
+                        && !self.first_refund_clear(stripe, &row).await?
+                    {
+                        let (store, id) = (sql.clone(), round.to_string());
+                        transaction_sync(&self.state, move || {
+                            settle_refund(
+                                &store,
+                                &id,
+                                due_seen,
+                                None,
+                                Some(RefundStatus::Failed),
+                                now(),
+                            )
+                        })?;
+                        return Ok("refund_unclear");
+                    }
                     let (store, id, at) = (sql.clone(), round.to_string(), now());
                     let replay = Rc::new(RefCell::new(true));
                     let slot = replay.clone();

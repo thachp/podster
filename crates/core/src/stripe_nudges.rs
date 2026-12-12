@@ -115,6 +115,9 @@ pub enum Outcome {
     NoRecord,
     /// A type the room doesn't act on.
     EventNotUsed,
+    /// The object is a round's own, but the round's upkeep reads nothing from Stripe now (issue 919, slice R6), or the
+    /// key isn't a test key: nothing was marked.
+    NothingToRead,
 }
 
 impl Outcome {
@@ -124,6 +127,7 @@ impl Outcome {
             Outcome::MarkedDue => "marked_due",
             Outcome::NoRecord => "no_record",
             Outcome::EventNotUsed => "event_not_used",
+            Outcome::NothingToRead => "nothing_to_read",
         }
     }
 }
@@ -277,6 +281,7 @@ mod tests {
             (Outcome::MarkedDue, "marked_due"),
             (Outcome::NoRecord, "no_record"),
             (Outcome::EventNotUsed, "event_not_used"),
+            (Outcome::NothingToRead, "nothing_to_read"),
         ] {
             assert_eq!(o.code(), c);
         }

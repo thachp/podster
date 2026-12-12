@@ -1202,8 +1202,14 @@ impl Workspace {
         let out: Rc<RefCell<Option<Outcome>>> = Rc::new(RefCell::new(None));
         let slot = out.clone();
         let store = sql.clone();
+        // A round's object (issue 919, slice R6) names the round, not a task.
+        let switches = crate::principal::idea_ledger::switches(&self.env);
         transaction_sync(&self.state, move || {
-            *slot.borrow_mut() = Some(mark_due(&store, &body, now())?);
+            *slot.borrow_mut() = Some(if body.get("round_id").is_some() {
+                super::idea_rewards::mark_round_due(&store, &body, switches, now())?
+            } else {
+                mark_due(&store, &body, now())?
+            });
             Ok(())
         })?;
         let outcome = out

@@ -409,7 +409,7 @@ pub const OPEN_READ_FAST_MS: i64 = 5 * 60 * 1000;
 /// How often a round is read again after its first day, or after a refund was asked for.
 pub const OPEN_READ_SLOW_MS: i64 = 60 * 60 * 1000;
 /// A round whose read keeps failing is read again in five minutes, and hourly once this many failed in a row. It's never
-/// given up on, since no nudge reaches a round yet. Nothing moves meanwhile, which fails closed: the ledger keeps counting.
+/// given up on, since a nudge may never come. Nothing moves meanwhile, which fails closed: the ledger keeps counting.
 pub const MAX_READ_FAILURES: i64 = 12;
 
 /// When a round whose read failed, `failures` times in a row now, is read next.
@@ -469,6 +469,39 @@ pub fn refund_read(status: Option<&str>) -> Option<RefundStatus> {
 pub fn refund_replay_allowed(first_called_at: Option<i64>, now: i64) -> bool {
     first_called_at
         .is_none_or(|at| now.saturating_sub(at) < crate::payment_refunds::REFUND_REPLAY_MS)
+}
+
+/// When a round is due its upkeep read after a Stripe nudge for one of its own objects at `now` (slice R6, item 3), or
+/// `None` to leave it alone. A nudge says only that something may have changed: it brings the round's next read forward
+/// to `now`, never later than it was already due, and only Podster's own read of Stripe moves anything. Only a round whose
+/// upkeep reads Stripe is touched, one waiting on its Checkout (`checkout_open`) or on its refund (`requested`); a round
+/// backing off after failed reads (`backing_off`) keeps its due time, so a nudge never has Stripe asked sooner than the
+/// back-off allows. Nothing without a test key. The kill switches don't stop it: off keeps reads and nudges working
+/// (IDEAS.md section 7.6, owner decision 2026-12-04), and the read itself decides by the switches as it always does.
+pub fn round_due_after_nudge(
+    status: RoundStatus,
+    refund_status: Option<RefundStatus>,
+    due: Option<i64>,
+    backing_off: bool,
+    switches: Switches,
+    now: i64,
+) -> Option<i64> {
+    if !switches.test_key {
+        return None;
+    }
+    let reads_stripe = match status {
+        RoundStatus::CheckoutOpen => true,
+        RoundStatus::Closed => refund_status == Some(RefundStatus::Requested),
+        RoundStatus::Funded | RoundStatus::Expired | RoundStatus::NeedsReview => false,
+    };
+    if !reads_stripe {
+        return None;
+    }
+    Some(match due {
+        Some(at) if backing_off => at,
+        Some(at) => at.min(now),
+        None => now,
+    })
 }
 
 /// What a round still counts in the pilot's ledger, by the room's own record (slice R4's `settle`; ruling 97): its whole

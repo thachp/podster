@@ -9,7 +9,9 @@ import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 // check, then the pilot ledger's reserve, before anything goes to Stripe; funded only on Podster's read of a succeeded
 // payment for exactly the budget; an expired Checkout and a mismatched amount; one open round a room; the owner's close
 // with one partial refund `requested` until Stripe says `refunded`, and the ledger settled in the room's order; the Send
-// form's offer; and `payments_open` while a round holds the room. The rules themselves are crates/core/tests/idea_rewards.rs.
+// form's offer; `payments_open` while a round holds the room; and Stripe's nudges for a round's own objects, routed by
+// `stripe_object_index` to the room, which only brings the round's read forward. The rules themselves are
+// crates/core/tests/idea_rewards.rs.
 
 const BINDINGS = env as any;
 let key: any;
@@ -46,6 +48,19 @@ const inPrincipal = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(p
 const stripeCalls = async (query: string) => (await (await fetch(`https://stripe-fake.example.com/calls?${query}`)).json()) as any[];
 const script = (what: "session" | "intent" | "refund", state: object) => fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
 const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
+const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Sends what the gateway would for a verified Stripe event: its ID, type and object, and nothing else. */
+async function nudge(object: string, type: string, eventId = `evt_${unique()}`) {
+  const event = { event_id: eventId, event_type: type, object_id: object, account_id: null };
+  const text = JSON.stringify(event);
+  const now = Math.floor(Date.now() / 1000);
+  const signed = await new SignJWT({ kind: "provider_delivery", provider: "stripe", delivery: event.event_id, body_sha256: await sha256(text) })
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setAudience("podster-api").setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+  const res = await SELF.fetch("https://api.internal/v1/stripe/nudges", { method: "POST", headers: { "x-podster-assertion": signed, "content-type": "application/json" }, body: text });
+  expect(res.status).toBe(202);
+}
+const indexed = async (object: string) => (await BINDINGS.DB.prepare("SELECT kind, workspace_id, task_id, person_id FROM stripe_object_index WHERE object_id = ?").bind(object).first()) as any;
 
 const madeRooms: string[] = [];
 const touched: string[] = [];
@@ -370,3 +385,118 @@ describe("rounds of idea rewards", () => {
     await inRoom(r.id, (sql) => sql.exec("ALTER TABLE idea_reward_gone RENAME TO idea_reward"));
   });
 });
+
+describe("Stripe nudges for a round's own objects (slice R6, item 3)", () => {
+  /** Puts the round's next read an hour off, as the room's own schedule would after a read. */
+  const later = (r: Room) => inRoom(r.id, (sql) => sql.exec("UPDATE idea_round_upkeep SET due_read_at = ?, read_failures = 0 WHERE due_read_at IS NOT NULL", Date.now() + 60 * 60 * 1000));
+  const due = async (r: Room) => (await upkeep(r))[0].due_read_at as number | null;
+
+  it("routes a nudge for the round's Checkout to its room, which reads Stripe and funds it; the payment, charge and refund route too", async () => {
+    const r = await room();
+    const opened = await open(r);
+    const round = opened.body.round.id as string;
+    const session = (await roundRow(r, round)).checkout_session_id as string;
+    // Indexed by the room before it kept the session: the round's ID in the index's task column, under its own kind.
+    expect(await indexed(session)).toEqual({ kind: "idea_round", workspace_id: r.id, task_id: round, person_id: null });
+    const intent = `pi_IrNudge${unique()}`;
+    const charge = `ch_IrNudge${unique()}`;
+    await script("intent", { id: intent, status: "succeeded", amount: 10_000, amount_received: 10_000, currency: "usd", latest_charge: charge });
+    await script("session", { id: session, status: "complete", payment_intent: intent });
+    await later(r);
+    // The alarm alone, without the nudge, reads nothing yet.
+    await alarmPass(stub(r.id));
+    expect((await roundRow(r, round)).status).toBe("checkout_open");
+    const before = Date.now();
+    await nudge(session, "checkout.session.completed");
+    const marked = await due(r);
+    expect(marked).toBeGreaterThanOrEqual(before - 1);
+    expect(marked).toBeLessThanOrEqual(Date.now());
+    await alarmPass(stub(r.id));
+    expect(await roundRow(r, round)).toMatchObject({ status: "funded", funded_minor: 10_000, payment_intent_id: intent, charge_id: charge });
+    expect(await indexed(intent)).toEqual({ kind: "idea_round", workspace_id: r.id, task_id: round, person_id: null });
+    expect(await indexed(charge)).toEqual({ kind: "idea_round", workspace_id: r.id, task_id: round, person_id: null });
+    // A funded round reads nothing from Stripe until its close: a nudge for its payment leaves it alone.
+    const scheduled = await due(r);
+    await nudge(intent, "payment_intent.succeeded");
+    expect(await due(r)).toBe(scheduled);
+
+    // Closed with its refund's outcome unknown: a nudge for the round's charge has the refund read now.
+    const refundKey = `podster:${round}:refund`;
+    await fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id: refundKey, times: 1, kind: "status" }) });
+    const closed = await api(r.owner, "POST", at(r, `/ideas/rounds/${round}/close`), { version: 2 });
+    expect(closed.body).toMatchObject({ status: "closed", refund_status: "requested" });
+    await later(r);
+    await nudge(charge, "charge.refunded");
+    expect(await due(r)).toBeLessThanOrEqual(Date.now());
+    await alarmPass(stub(r.id));
+    const refunded = await roundRow(r, round);
+    expect(refunded.refund_status).toBe("refunded");
+    expect(await indexed(refunded.refund_id)).toEqual({ kind: "idea_round", workspace_id: r.id, task_id: round, person_id: null });
+    expect(await counted(r)).toEqual([{ round_id: round, outstanding_minor: 0, seq: 2 }]);
+  });
+
+  it("does nothing twice for a delivery that comes again", async () => {
+    const r = await room();
+    const opened = await open(r);
+    const round = opened.body.round.id as string;
+    const session = (await roundRow(r, round)).checkout_session_id as string;
+    const intent = `pi_IrTwice${unique()}`;
+    await script("intent", { id: intent, status: "succeeded", amount: 10_000, amount_received: 10_000, currency: "usd", latest_charge: `ch_IrTwice${unique()}` });
+    await script("session", { id: session, status: "complete", payment_intent: intent });
+    await later(r);
+    const event = `evt_IrTwice${unique()}`;
+    await nudge(session, "checkout.session.completed", event);
+    const first = await due(r);
+    // The same delivery again before the read: the due time stands.
+    await nudge(session, "checkout.session.completed", event);
+    expect(await due(r)).toBe(first);
+    await alarmPass(stub(r.id));
+    expect((await roundRow(r, round)).status).toBe("funded");
+    const after = { row: await roundRow(r, round), upkeep: await upkeep(r), ledger: await counted(r) };
+    // And again once it's funded: nothing moves, no second event, the ledger untouched.
+    await nudge(session, "checkout.session.completed", event);
+    await alarmPass(stub(r.id));
+    expect({ row: await roundRow(r, round), upkeep: await upkeep(r), ledger: await counted(r) }).toEqual(after);
+    const events = await inRoom(r.id, (sql) => sql.exec("SELECT type FROM event WHERE type LIKE 'idea_round.%' ORDER BY seq").toArray().map((e: any) => e.type));
+    expect(events).toEqual(["idea_round.opened", "idea_round.funded"]);
+  });
+
+  it("leaves rounds alone for an object that isn't the round's own, another room's, or indexed under another kind", async () => {
+    const a = await room();
+    const b = await room();
+    const roundA = (await open(a)).body.round.id as string;
+    const roundB = (await open(b)).body.round.id as string;
+    const sessionA = (await roundRow(a, roundA)).checkout_session_id as string;
+    await later(a);
+    await later(b);
+    const [dueA, dueB] = [await due(a), await due(b)];
+    // An object never indexed is dropped.
+    await nudge(`cs_test_IrNobody${unique()}`, "checkout.session.completed");
+    // A row naming the room and its round, for an object the round doesn't hold: the room checks and drops it.
+    const stray = `cs_test_IrStray${unique()}`;
+    await BINDINGS.DB.prepare("INSERT INTO stripe_object_index (object_id, kind, workspace_id, task_id, created_at) VALUES (?, 'idea_round', ?, ?, 1)").bind(stray, a.id, roundA).run();
+    await nudge(stray, "checkout.session.completed");
+    // A's own session, indexed to another room's round: that room holds no such object.
+    await BINDINGS.DB.prepare("UPDATE stripe_object_index SET workspace_id = ?, task_id = ? WHERE object_id = ?").bind(b.id, roundB, sessionA).run();
+    await nudge(sessionA, "checkout.session.completed");
+    // And under a task's kind, naming A's round as if it were a task: a task's record is looked for, and none is there.
+    await BINDINGS.DB.prepare("UPDATE stripe_object_index SET kind = 'checkout_session', workspace_id = ?, task_id = ? WHERE object_id = ?").bind(a.id, roundA, sessionA).run();
+    await nudge(sessionA, "checkout.session.completed");
+    // An event type no room acts on.
+    await BINDINGS.DB.prepare("UPDATE stripe_object_index SET kind = 'idea_round' WHERE object_id = ?").bind(sessionA).run();
+    await nudge(sessionA, "customer.created");
+    expect([await due(a), await due(b)]).toEqual([dueA, dueB]);
+    expect([(await roundRow(a, roundA)).status, (await roundRow(b, roundB)).status]).toEqual(["checkout_open", "checkout_open"]);
+  });
+
+  it("keeps a round backing off after failed reads on its back-off", async () => {
+    const r = await room();
+    const round = (await open(r)).body.round.id as string;
+    const session = (await roundRow(r, round)).checkout_session_id as string;
+    const backOff = Date.now() + 5 * 60 * 1000;
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_round_upkeep SET due_read_at = ?, read_failures = 3", backOff));
+    await nudge(session, "checkout.session.completed");
+    expect(await due(r)).toBe(backOff);
+  });
+});
+

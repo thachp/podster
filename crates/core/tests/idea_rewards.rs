@@ -1287,3 +1287,80 @@ fn a_promise_starts_committed_for_a_ready_payee_and_waits_60_days_otherwise() {
         (RewardStatus::AwaitingPayee, Some(5 + PAYEE_READY_MS))
     );
 }
+
+#[test]
+fn a_stripe_nudge_brings_a_waiting_rounds_read_forward_and_nothing_else() {
+    let now = 1_000_000;
+    let later = now + OPEN_READ_SLOW_MS;
+    // A round waiting on Checkout or on its refund is read now.
+    for (status, refund) in [
+        (RoundStatus::CheckoutOpen, None),
+        (RoundStatus::Closed, Some(RefundStatus::Requested)),
+    ] {
+        assert_eq!(
+            round_due_after_nudge(status, refund, Some(later), false, ON, now),
+            Some(now)
+        );
+        // Never later than it was already due, and a round with no read scheduled is read now.
+        assert_eq!(
+            round_due_after_nudge(status, refund, Some(now - 5), false, ON, now),
+            Some(now - 5)
+        );
+        assert_eq!(
+            round_due_after_nudge(status, refund, None, false, ON, now),
+            Some(now)
+        );
+        // One backing off after failed reads keeps its back-off: a nudge never makes Stripe asked sooner.
+        assert_eq!(
+            round_due_after_nudge(status, refund, Some(later), true, ON, now),
+            Some(later)
+        );
+    }
+    // A round whose upkeep reads nothing from Stripe isn't touched.
+    for (status, refund) in [
+        (RoundStatus::Funded, None),
+        (RoundStatus::Expired, None),
+        (RoundStatus::NeedsReview, None),
+        (RoundStatus::Closed, Some(RefundStatus::Refunded)),
+        (RoundStatus::Closed, Some(RefundStatus::Failed)),
+    ] {
+        assert_eq!(
+            round_due_after_nudge(status, refund, Some(later), false, ON, now),
+            None,
+            "{status:?} {refund:?}"
+        );
+    }
+    // Without a test key nothing is touched. The kill switches don't stop a nudge: off keeps reads and nudges working
+    // (IDEAS.md section 7.6, owner decision 2026-12-04), and a nudge only brings a read forward.
+    let live = Switches {
+        test_key: false,
+        ..ON
+    };
+    assert_eq!(
+        round_due_after_nudge(
+            RoundStatus::CheckoutOpen,
+            None,
+            Some(later),
+            false,
+            live,
+            now
+        ),
+        None
+    );
+    let off = Switches {
+        idea_rewards: false,
+        paid_tasks: false,
+        test_key: true,
+    };
+    assert_eq!(
+        round_due_after_nudge(
+            RoundStatus::CheckoutOpen,
+            None,
+            Some(later),
+            false,
+            off,
+            now
+        ),
+        Some(now)
+    );
+}

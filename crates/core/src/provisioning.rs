@@ -396,14 +396,15 @@ pub struct Ruleset {
     pub bypass: Option<Vec<Bypass>>,
 }
 
-/// One rule parameter's value as read back, in the few shapes Podster's rules use. Anything else (text, an object, a list
-/// of anything but text, a number that isn't a whole one) is [`RuleParameter::Other`], which never matches what Podster
-/// set.
+/// One rule parameter's value as read back, in the few shapes Podster's rules use. Anything else (text, a list of anything
+/// but text, a number that isn't a whole one) is [`RuleParameter::Other`], which never matches what Podster set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleParameter {
     Bool(bool),
     Int(i64),
     Texts(Vec<String>),
+    /// An object's fields, sorted by name, as `pull_request.dismissal_restriction` reads back.
+    Fields(Vec<(String, RuleParameter)>),
     Other,
 }
 
@@ -424,7 +425,7 @@ const ALL_MERGE_METHODS: [&str; 3] = ["merge", "rebase", "squash"];
 /// "only when exactly these hold"), or `None` for a parameter Podster never sets and GitHub doesn't default, which
 /// therefore differs. The values are the ones `ruleset_body_for` and `pr_ruleset_body` in `apps/api/src/github.rs` send.
 fn wanted(rule_type: &str, name: &str) -> Option<Wanted> {
-    use RuleParameter::{Bool, Int, Texts};
+    use RuleParameter::{Bool, Fields, Int, Texts};
     Some(match (rule_type, name) {
         ("pull_request", "required_approving_review_count") => Wanted::Sent(Int(0)),
         (
@@ -439,6 +440,16 @@ fn wanted(rule_type: &str, name: &str) -> Option<Wanted> {
         )),
         ("pull_request", "automatic_copilot_code_review_enabled") => Wanted::Default(Bool(false)),
         ("pull_request", "required_reviewers") => Wanted::Default(Texts(vec![])),
+        // Both seen on podsterdev/hello-world's `podster-review` (ruleset 27664140), read back from GitHub on 2026-12-12,
+        // though setup never sent them: GitHub's own defaults. Off, nobody is restricted from dismissing a review, which
+        // no Podster rule relies on; on, unattributed changes need an extra approval, which only adds a requirement.
+        ("pull_request", "dismissal_restriction") => Wanted::Default(Fields(vec![
+            ("allowed_actors".to_string(), Texts(vec![])),
+            ("enabled".to_string(), Bool(false)),
+        ])),
+        ("pull_request", "require_extra_approval_for_unattributed_changes") => {
+            Wanted::Default(Bool(true))
+        }
         ("required_status_checks", "strict_required_status_checks_policy") => {
             Wanted::Sent(Bool(false))
         }
@@ -2447,6 +2458,108 @@ mod tests {
         ));
     }
 
+    /// The parameters GitHub added, beside the ones setup sent, to podsterdev/hello-world's `podster-review` (ruleset
+    /// 27664140) as read back on 2026-12-12.
+    fn hello_world_defaults() -> Vec<(String, String, RuleParameter)> {
+        use RuleParameter::{Bool, Fields, Texts};
+        vec![
+            param("pull_request", "required_reviewers", Texts(vec![])),
+            param(
+                "pull_request",
+                "allowed_merge_methods",
+                Texts(vec!["merge".into(), "squash".into(), "rebase".into()]),
+            ),
+            param(
+                "pull_request",
+                "dismissal_restriction",
+                Fields(vec![
+                    ("allowed_actors".into(), Texts(vec![])),
+                    ("enabled".into(), Bool(false)),
+                ]),
+            ),
+            param(
+                "pull_request",
+                "require_extra_approval_for_unattributed_changes",
+                Bool(true),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_review_ruleset_as_github_reads_it_back_is_ready_and_its_defaults_changed_are_not() {
+        use RuleParameter::{Bool, Fields, Other, Texts};
+        let with = |extra: Vec<(String, String, RuleParameter)>| {
+            let mut parameters = review_parameters();
+            parameters.extend(extra);
+            Observed {
+                rulesets: vec![
+                    Ruleset {
+                        rule_parameters: parameters,
+                        ..review()
+                    },
+                    update(),
+                ],
+                ..ready()
+            }
+        };
+        assert_eq!(
+            verify_ready(&EXPECTED, &with(hello_world_defaults())),
+            Ok(())
+        );
+        let changed = |name: &str, value: RuleParameter| {
+            hello_world_defaults()
+                .into_iter()
+                .map(|p| {
+                    if p.1 == name {
+                        (p.0, p.1, value.clone())
+                    } else {
+                        p
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let restriction = |enabled: bool, actors: Vec<String>| {
+            Fields(vec![
+                ("allowed_actors".into(), Texts(actors)),
+                ("enabled".into(), Bool(enabled)),
+            ])
+        };
+        for (i, extra) in [
+            changed("dismissal_restriction", restriction(true, vec![])),
+            changed(
+                "dismissal_restriction",
+                restriction(false, vec!["someone".into()]),
+            ),
+            changed(
+                "dismissal_restriction",
+                Fields(vec![("enabled".into(), Bool(false))]),
+            ),
+            changed(
+                "dismissal_restriction",
+                Fields(vec![
+                    ("allowed_actors".into(), Texts(vec![])),
+                    ("enabled".into(), Bool(false)),
+                    ("extra".into(), Bool(false)),
+                ]),
+            ),
+            changed("dismissal_restriction", Other),
+            changed(
+                "require_extra_approval_for_unattributed_changes",
+                Bool(false),
+            ),
+            changed("require_extra_approval_for_unattributed_changes", Other),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                verify_ready(&EXPECTED, &with(extra)),
+                Err(NotReady::RulesetDiffers),
+                "case {i}"
+            );
+        }
+    }
+
     #[test]
     fn every_parameter_setup_sends_must_read_back_as_sent() {
         for (rule_type, name) in SENT {
@@ -2652,6 +2765,9 @@ mod tests {
             copy_review_repair(&COPY, &legacy(review_parameters())),
             Some(31)
         );
+        let mut as_github = review_parameters();
+        as_github.extend(hello_world_defaults());
+        assert_eq!(copy_review_repair(&COPY, &legacy(as_github)), Some(31));
         let mut loosened = review_parameters();
         loosened.push(param(
             "required_status_checks",

@@ -560,6 +560,15 @@ fn rule_parameter(value: &Value) -> RuleParameter {
             .map(|item| item.as_str().map(str::to_string))
             .collect::<Option<Vec<_>>>()
             .map_or(RuleParameter::Other, RuleParameter::Texts),
+        // Sorted by name, so the order GitHub writes them in doesn't matter. serde_json's map keeps one value per name.
+        Value::Object(fields) => {
+            let mut fields: Vec<(String, RuleParameter)> = fields
+                .iter()
+                .map(|(name, value)| (name.clone(), rule_parameter(value)))
+                .collect();
+            fields.sort_by(|a, b| a.0.cmp(&b.0));
+            RuleParameter::Fields(fields)
+        }
         _ => RuleParameter::Other,
     }
 }

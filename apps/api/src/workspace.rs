@@ -94,6 +94,7 @@ mod held;
 mod hostname;
 mod hostname_recheck;
 mod idea_reward_lines;
+mod idea_reward_payouts;
 mod idea_rewards;
 mod ideas;
 mod label_retire;
@@ -5214,6 +5215,9 @@ impl Workspace {
         if req.path() == crate::operator_payments::INTERNAL_PAYMENT_OPERATOR {
             return self.payment_operator(req).await;
         }
+        if req.path() == crate::operator_idea_rewards::INTERNAL_IDEA_REWARD_OPERATOR {
+            return self.idea_reward_operator(req).await;
+        }
         if req.path() == repositories::INTERNAL_LINK_HOLDS {
             return self.answer_link_holds(req).await;
         }
@@ -5485,9 +5489,16 @@ impl Workspace {
                         }),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     // A shared log as the agent reads it (issue 980); never a draft under oversight.
-                    [task, "submissions", number, "work-log"] => {
-                        work_log::read(&sql, &view, task, number, now_ms(), true, &[])
-                    }
+                    [task, "submissions", number, "work-log"] => work_log::read(
+                        &sql,
+                        &view,
+                        task,
+                        number,
+                        now_ms(),
+                        true,
+                        &[],
+                        provisioning::enabled(&self.env, &sql)?,
+                    ),
                     _ => Err(ApiError::not_found()),
                 };
             }
@@ -5799,6 +5810,7 @@ impl Workspace {
                     now_ms(),
                     false,
                     &identity.admin_orgs,
+                    provisioning::enabled(&self.env, &sql)?,
                 ),
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
                 // the read answers below as any route that doesn't exist.

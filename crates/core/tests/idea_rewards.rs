@@ -629,54 +629,92 @@ fn a_payee_not_ready_waits_60_days_then_goes_to_operators() {
 fn confirm(status: RewardStatus) -> ConfirmFacts<'static> {
     ConfirmFacts {
         status,
-        transfer_unknown: false,
+        version: 3,
+        expected_version: 3,
+        transfer: TransferStage::None,
         payee_id: "per_Sender",
         operator_id: "per_Op",
         funder_id: "per_Owner",
-        charge_succeeded: true,
-        payee_ready: true,
+        round_held: false,
         switches: ON,
+        now: 10 * DAY_MS,
     }
 }
 
+const FIRST: ConfirmMove = ConfirmMove::Transfer {
+    attempt: 1,
+    repeat: false,
+};
+
 #[test]
-fn nothing_is_transferred_before_the_charge_succeeded_and_only_to_a_person_by_another_operator() {
+fn an_operator_confirms_only_a_reward_waiting_for_it_by_another_operator_to_a_person() {
+    assert_eq!(decide_confirm(&confirm(RewardStatus::Committed)), Ok(FIRST));
+    // Awaiting its payee: the confirm reads readiness again, so it may go once the payee is ready.
     assert_eq!(
-        decide_confirm(&confirm(RewardStatus::Committed)),
-        Ok(ConfirmMove::Transfer)
+        decide_confirm(&confirm(RewardStatus::AwaitingPayee)),
+        Ok(FIRST)
+    );
+    // A refused attempt is followed by a new one, under a new key.
+    for status in [
+        RewardStatus::TransferFailed,
+        RewardStatus::AwaitingPayee,
+        RewardStatus::Committed,
+    ] {
+        assert_eq!(
+            decide_confirm(&ConfirmFacts {
+                transfer: TransferStage::Failed { attempt: 2 },
+                ..confirm(status)
+            }),
+            Ok(ConfirmMove::Transfer {
+                attempt: 3,
+                repeat: false
+            }),
+            "{status:?}"
+        );
+    }
+    // An unknown attempt is repeated under its own key while Stripe keeps it, and given up on after.
+    let unknown = |first_called_at| ConfirmFacts {
+        transfer: TransferStage::Unknown {
+            attempt: 2,
+            first_called_at,
+        },
+        ..confirm(RewardStatus::ReleaseConfirmed)
+    };
+    assert_eq!(
+        decide_confirm(&unknown(10 * DAY_MS - TRANSFER_REPLAY_MS + 1)),
+        Ok(ConfirmMove::Transfer {
+            attempt: 2,
+            repeat: true
+        })
     );
     assert_eq!(
-        decide_confirm(&confirm(RewardStatus::TransferFailed)),
-        Ok(ConfirmMove::Transfer)
+        decide_confirm(&unknown(10 * DAY_MS - TRANSFER_REPLAY_MS)),
+        Ok(ConfirmMove::GiveUp)
+    );
+    // Giving up is allowed from a held round; a new attempt isn't.
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            round_held: true,
+            ..unknown(0)
+        }),
+        Ok(ConfirmMove::GiveUp)
     );
     assert_eq!(
         decide_confirm(&ConfirmFacts {
-            charge_succeeded: false,
+            round_held: true,
             ..confirm(RewardStatus::Committed)
         }),
-        Err(RewardError::NotFunded)
+        Err(RewardError::PaymentLocked)
     );
-    assert_eq!(
-        decide_confirm(&ConfirmFacts {
-            payee_ready: false,
-            ..confirm(RewardStatus::Committed)
-        }),
-        Ok(ConfirmMove::AwaitPayee)
-    );
-    assert_eq!(
-        decide_confirm(&ConfirmFacts {
-            operator_id: "per_Owner",
-            ..confirm(RewardStatus::Committed)
-        }),
-        Err(RewardError::SelfReview)
-    );
-    assert_eq!(
-        decide_confirm(&ConfirmFacts {
-            operator_id: "per_Sender",
-            ..confirm(RewardStatus::Committed)
-        }),
-        Err(RewardError::SelfReview)
-    );
+    for operator in ["per_Owner", "per_Sender"] {
+        assert_eq!(
+            decide_confirm(&ConfirmFacts {
+                operator_id: operator,
+                ..confirm(RewardStatus::Committed)
+            }),
+            Err(RewardError::SelfReview)
+        );
+    }
     assert_eq!(
         decide_confirm(&ConfirmFacts {
             payee_id: "agt_Bot",
@@ -685,22 +723,22 @@ fn nothing_is_transferred_before_the_charge_succeeded_and_only_to_a_person_by_an
         Err(RewardError::NotEligible)
     );
     assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            expected_version: 2,
+            ..confirm(RewardStatus::Committed)
+        }),
+        Err(RewardError::VersionConflict)
+    );
+    // A released transfer with no unknown attempt, and every final or reviewed state, is locked.
+    assert_eq!(
         decide_confirm(&confirm(RewardStatus::ReleaseConfirmed)),
         Err(RewardError::PaymentLocked)
-    );
-    assert_eq!(
-        decide_confirm(&ConfirmFacts {
-            transfer_unknown: true,
-            ..confirm(RewardStatus::ReleaseConfirmed)
-        }),
-        Ok(ConfirmMove::Transfer)
     );
     for status in [
         RewardStatus::Transferred,
         RewardStatus::PaidOut,
         RewardStatus::NeedsReview,
         RewardStatus::Refunded,
-        RewardStatus::AwaitingPayee,
     ] {
         assert_eq!(
             decide_confirm(&confirm(status)),
@@ -708,6 +746,148 @@ fn nothing_is_transferred_before_the_charge_succeeded_and_only_to_a_person_by_an
             "{status:?}"
         );
     }
+    assert_eq!(
+        decide_confirm(&ConfirmFacts {
+            transfer: TransferStage::Created,
+            ..confirm(RewardStatus::Committed)
+        }),
+        Err(RewardError::PaymentLocked)
+    );
+}
+
+fn ready() -> BeforeTransfer {
+    BeforeTransfer {
+        intent_succeeded: true,
+        amount_matches: true,
+        charge_matches: true,
+        charge_held: false,
+        payee_ready: true,
+        same_account: true,
+        repeat: false,
+    }
+}
+
+#[test]
+fn nothing_is_transferred_before_the_charge_succeeded_or_to_a_payee_not_ready_now() {
+    assert_eq!(gate_transfer(&ready()), TransferGate::Go);
+    for unfunded in [
+        BeforeTransfer {
+            intent_succeeded: false,
+            ..ready()
+        },
+        BeforeTransfer {
+            amount_matches: false,
+            ..ready()
+        },
+        BeforeTransfer {
+            charge_matches: false,
+            ..ready()
+        },
+    ] {
+        assert_eq!(gate_transfer(&unfunded), TransferGate::NotFunded);
+    }
+    assert_eq!(
+        gate_transfer(&BeforeTransfer {
+            charge_held: true,
+            ..ready()
+        }),
+        TransferGate::Locked
+    );
+    // Readiness read at this confirm decides, never the one at acceptance.
+    assert_eq!(
+        gate_transfer(&BeforeTransfer {
+            payee_ready: false,
+            ..ready()
+        }),
+        TransferGate::AwaitPayee
+    );
+    // A repeat goes only to the account its first attempt named; otherwise the transfer may exist: review.
+    let repeat = BeforeTransfer {
+        repeat: true,
+        ..ready()
+    };
+    assert_eq!(gate_transfer(&repeat), TransferGate::Go);
+    for other in [
+        BeforeTransfer {
+            same_account: false,
+            ..repeat
+        },
+        BeforeTransfer {
+            payee_ready: false,
+            ..repeat
+        },
+    ] {
+        assert_eq!(
+            gate_transfer(&other),
+            TransferGate::Review(REVIEW_TRANSFER_UNKNOWN)
+        );
+    }
+}
+
+#[test]
+fn a_rounds_charge_is_held_for_a_dispute_or_a_refund_made_outside_podster() {
+    use podster_core::payment_operator::DisputeSeen;
+    assert_eq!(charge_hold(None, 0, 0), None);
+    assert_eq!(charge_hold(None, 7_000, 7_000), None);
+    assert_eq!(
+        charge_hold(None, 7_001, 7_000),
+        Some(RoundHold::RefundedOutsidePodster)
+    );
+    for seen in [DisputeSeen::Open, DisputeSeen::Lost] {
+        assert_eq!(charge_hold(Some(seen), 0, 0), Some(RoundHold::Dispute));
+    }
+    // Won: Stripe keeps the charge disputed, but nothing is held for it.
+    assert_eq!(charge_hold(Some(DisputeSeen::Won), 0, 0), None);
+    assert_eq!(RoundHold::from_name("dispute"), Some(RoundHold::Dispute));
+    // Only events about the charge, for a round that took money, owe a read of it.
+    for status in [
+        RoundStatus::Funded,
+        RoundStatus::Closed,
+        RoundStatus::NeedsReview,
+    ] {
+        assert!(charge_read_after_nudge(
+            status,
+            true,
+            "charge.dispute.created",
+            ON
+        ));
+        assert!(charge_read_after_nudge(status, true, "charge.refunded", ON));
+        assert!(!charge_read_after_nudge(
+            status,
+            false,
+            "charge.refunded",
+            ON
+        ));
+        assert!(!charge_read_after_nudge(
+            status,
+            true,
+            "payment_intent.succeeded",
+            ON
+        ));
+    }
+    for status in [RoundStatus::CheckoutOpen, RoundStatus::Expired] {
+        assert!(!charge_read_after_nudge(
+            status,
+            true,
+            "charge.refunded",
+            ON
+        ));
+    }
+    let live = Switches {
+        test_key: false,
+        ..ON
+    };
+    assert!(!charge_read_after_nudge(
+        RoundStatus::Funded,
+        true,
+        "charge.refunded",
+        live
+    ));
+    // An operator's refund goes to Stripe only while Stripe shows no more refunded than Podster accounts for.
+    assert!(refund_clear(0, 0));
+    assert!(refund_clear(7_000, 7_000));
+    assert!(!refund_clear(7_001, 7_000));
+    assert!(!refund_clear(-1, 0));
 }
 
 #[test]
@@ -952,7 +1132,7 @@ fn ruling_97_no_money_decision_moves_outside_test_mode() {
             switches: off_but_test,
             ..confirm(RewardStatus::Committed)
         }),
-        Ok(ConfirmMove::Transfer)
+        Ok(FIRST)
     );
     assert!(decide_reward_refund(
         off_but_test,
@@ -1298,21 +1478,26 @@ fn a_stripe_nudge_brings_a_waiting_rounds_read_forward_and_nothing_else() {
         (RoundStatus::Closed, Some(RefundStatus::Requested)),
     ] {
         assert_eq!(
-            round_due_after_nudge(status, refund, Some(later), false, ON, now),
+            round_due_after_nudge(status, refund, Some(later), false, false, ON, now),
             Some(now)
         );
-        // Never later than it was already due, and a round with no read scheduled is read now.
+        // A round already due, whose read may be under way, is moved so that read doesn't settle it (slice R7): to now,
+        // or a millisecond on when it was due this very millisecond. A round with no read scheduled is read now.
         assert_eq!(
-            round_due_after_nudge(status, refund, Some(now - 5), false, ON, now),
-            Some(now - 5)
+            round_due_after_nudge(status, refund, Some(now - 5), false, false, ON, now),
+            Some(now)
         );
         assert_eq!(
-            round_due_after_nudge(status, refund, None, false, ON, now),
+            round_due_after_nudge(status, refund, Some(now), false, false, ON, now),
+            Some(now + 1)
+        );
+        assert_eq!(
+            round_due_after_nudge(status, refund, None, false, false, ON, now),
             Some(now)
         );
         // One backing off after failed reads keeps its back-off: a nudge never makes Stripe asked sooner.
         assert_eq!(
-            round_due_after_nudge(status, refund, Some(later), true, ON, now),
+            round_due_after_nudge(status, refund, Some(later), true, false, ON, now),
             Some(later)
         );
     }
@@ -1325,9 +1510,21 @@ fn a_stripe_nudge_brings_a_waiting_rounds_read_forward_and_nothing_else() {
         (RoundStatus::Closed, Some(RefundStatus::Failed)),
     ] {
         assert_eq!(
-            round_due_after_nudge(status, refund, Some(later), false, ON, now),
+            round_due_after_nudge(status, refund, Some(later), false, false, ON, now),
             None,
             "{status:?} {refund:?}"
+        );
+    }
+    // A round owed a read of its charge (slice R7) is read, whatever else its upkeep waits on.
+    for status in [
+        RoundStatus::Funded,
+        RoundStatus::NeedsReview,
+        RoundStatus::Closed,
+    ] {
+        assert_eq!(
+            round_due_after_nudge(status, None, Some(later), false, true, ON, now),
+            Some(now),
+            "{status:?}"
         );
     }
     // Without a test key nothing is touched. The kill switches don't stop a nudge: off keeps reads and nudges working
@@ -1341,6 +1538,7 @@ fn a_stripe_nudge_brings_a_waiting_rounds_read_forward_and_nothing_else() {
             RoundStatus::CheckoutOpen,
             None,
             Some(later),
+            false,
             false,
             live,
             now
@@ -1358,9 +1556,49 @@ fn a_stripe_nudge_brings_a_waiting_rounds_read_forward_and_nothing_else() {
             None,
             Some(later),
             false,
+            false,
             off,
             now
         ),
         Some(now)
     );
+}
+
+#[test]
+fn the_operators_queue_pages_by_time_then_id_and_takes_only_its_own_cursor() {
+    let reward = format!("irw_{}", "ab".repeat(16));
+    let round = format!("ird_{}", "0".repeat(32));
+    assert!(is_record_id(&reward, REWARD_ID_PREFIX));
+    assert!(is_record_id(&round, ROUND_ID_PREFIX));
+    assert!(!is_record_id(&reward, ROUND_ID_PREFIX));
+    assert!(!is_record_id(&format!("pay_{}", "0".repeat(32)), "pay_"));
+    assert!(!is_record_id(
+        &format!("irw_{}", "AB".repeat(16)),
+        REWARD_ID_PREFIX
+    ));
+    let cursor = cursor_of(12, &reward);
+    assert_eq!(parse_cursor(&cursor), Some((12, reward.clone())));
+    assert_eq!(
+        parse_cursor(&cursor_of(3, &round)),
+        Some((3, round.clone()))
+    );
+    for bad in [
+        "x".to_string(),
+        format!("-1.{reward}"),
+        format!("1.pay_{}", "0".repeat(32)),
+        format!("{}.{reward}", "9".repeat(17)),
+        "1.irw_x".to_string(),
+    ] {
+        assert_eq!(parse_cursor(&bad), None, "{bad}");
+    }
+    let at = (12, reward.clone());
+    assert!(!after_cursor(12, &reward, Some(&at)));
+    assert!(after_cursor(13, &round, Some(&at)));
+    assert!(after_cursor(
+        12,
+        &format!("irw_{}", "ff".repeat(16)),
+        Some(&at)
+    ));
+    assert!(!after_cursor(12, &round, Some(&at)));
+    assert_eq!(QUEUE_PAGE, 50);
 }

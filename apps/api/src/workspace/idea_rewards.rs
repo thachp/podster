@@ -179,7 +179,9 @@ fn round_json(row: &Value) -> R<Value> {
     }))
 }
 
-/// A promised reward as the contract's `IdeaReward`, as this reader sees it (ruling 92, amended by 97).
+/// A promised reward as the contract's `IdeaReward`, as this reader sees it (ruling 92, amended by 97). A reader outside
+/// ruling 92's list learns nothing that moves with the payout: no `version` and no release time, and the transfer's time
+/// only once they're shown `transferred`, so neither a payee's readiness nor an operator's confirm reaches them.
 pub(super) fn reward_json(row: &Value, sees: bool) -> Value {
     let status = row["status"]
         .as_str()
@@ -201,15 +203,15 @@ pub(super) fn reward_json(row: &Value, sees: bool) -> Value {
         "round_id": row["round_id"],
         "payee_id": row["payee_person_id"],
         "status": view.status,
-        "version": int(&row["version"]),
+        "version": if sees { json!(int(&row["version"])) } else { Value::Null },
         "shown_minor": row["shown_minor"],
         "final_minor": row["final_minor"],
         "currency": CURRENCY,
         "committed_by": row["committed_by"],
         "committed_at": row["committed_at"],
         "payee_ready_by": view.payee_ready_by,
-        "release_confirmed_at": row["release_confirmed_at"],
-        "transferred_at": row["transferred_at"],
+        "release_confirmed_at": if sees { row["release_confirmed_at"].clone() } else { Value::Null },
+        "transferred_at": if sees || view.status == "transferred" { row["transferred_at"].clone() } else { Value::Null },
         "payout_status": view.payout_status,
         "review_reason": view.review_reason,
         "refund_status": view.refund_status,

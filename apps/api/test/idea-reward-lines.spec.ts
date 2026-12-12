@@ -252,6 +252,17 @@ describe("idea reward lines", () => {
     const coordinatorView = (await api(r.coordinator, "GET", at(r, `/ideas/${a.id}`))).body.reward.reward;
     expect(coordinatorView).toMatchObject({ status: "pending", payee_ready_by: null, payout_status: null, review_reason: null, refund_status: null });
     expect(accepted.body.reward.reward.status).toBe("pending");
+    // Nothing that moves with the payout reaches them: as if an operator had confirmed it (slice R7 writes these), the
+    // payee sees the confirm and the reward's version, the Coordinator neither.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_reward SET release_confirmed_by = ?, release_confirmed_at = 7, version = 5 WHERE idea_id = ?", OP, a.id));
+    const payeeView = (await api(r.member, "GET", at(r, `/ideas/${a.id}`))).body.reward.reward;
+    expect(payeeView).toMatchObject({ status: "awaiting_payee", version: 5, release_confirmed_at: 7 });
+    const hidden = (await api(r.coordinator, "GET", at(r, `/ideas/${a.id}`))).body.reward.reward;
+    expect(hidden).toMatchObject({ status: "pending", version: null, release_confirmed_at: null, transferred_at: null, payee_ready_by: null });
+    // Once transferred, the Coordinator sees that and when, and still not the version or the confirm.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_reward SET status = 'transferred', payee_ready_by = NULL, transfer_id = 'tr_IrlFake', transferred_at = 9 WHERE idea_id = ?", a.id));
+    const sent = (await api(r.coordinator, "GET", at(r, `/ideas/${a.id}`))).body.reward.reward;
+    expect(sent).toMatchObject({ status: "transferred", transferred_at: 9, version: null, release_confirmed_at: null });
     // Another member who can't read the idea learns nothing.
     expect(refused(await api(r.other, "GET", at(r, `/ideas/${a.id}`)))).toEqual([404, "idea_not_found"]);
   });

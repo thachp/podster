@@ -103,18 +103,32 @@ fn line_of(row: &Value, open: Option<&Value>) -> R<Line> {
 /// The idea's sender as the room holds them now. Anyone whose ID isn't a person's counts as an agent, never paid. `funders`
 /// are the rounds that could pay them: their funder is never paid from them.
 fn sender_now(sql: &SqlStorage, submitter: &str, funders: &[Option<&Value>]) -> R<Sender> {
-    let place = participant(sql, submitter)?;
-    let role = place.as_ref().map(|(_, role)| role.as_str());
-    let person = place.as_ref().is_some_and(|(kind, _)| kind == "person");
-    Ok(Sender {
-        is_agent: !payee_is_person(submitter),
-        is_owner: role == Some("owner"),
-        is_human_admin: person && matches!(role, Some("owner" | "admin")),
+    let place =
+        participant(sql, submitter)?.map(|(kind, role)| (parse_kind(&kind), parse_role(&role)));
+    Ok(sender_of(submitter, place, funders))
+}
+
+/// The one rule for who a sender is, for every line move: an ID that isn't a person's counts as an agent; the room's
+/// owner and human admins control the money (`podster_policy::idea_rewards::controls_budget`); and the funder of any of
+/// `funders` is never paid from them. `place` is how the room holds them now (`None`: no place here).
+fn sender_of(id: &str, place: Option<(PrincipalKind, Role)>, funders: &[Option<&Value>]) -> Sender {
+    let controls = place.is_some_and(|(kind, role)| {
+        controls_budget(&Caller {
+            id: id.to_string(),
+            kind,
+            role,
+            scopes: Scopes::PUBLIC_PARTICIPANT,
+        })
+    });
+    Sender {
+        is_agent: !payee_is_person(id),
+        is_owner: controls && place.is_some_and(|(_, role)| role == Role::Owner),
+        is_human_admin: controls,
         is_funder: funders
             .iter()
             .flatten()
-            .any(|round| round["funder_id"].as_str() == Some(submitter)),
-    })
+            .any(|round| round["funder_id"].as_str() == Some(id)),
+    }
 }
 
 /// Moves a round's set-aside and promised money by core's rule, in the caller's transaction. Its `version` stays.
@@ -180,13 +194,11 @@ pub(super) fn on_submit(
     let Some(round) = open_round(sql)? else {
         return Ok(());
     };
-    let controls = controls_budget(caller);
-    let sender = Sender {
-        is_agent: !payee_is_person(&caller.id),
-        is_owner: controls && caller.role == Role::Owner,
-        is_human_admin: controls,
-        is_funder: round["funder_id"].as_str() == Some(caller.id.as_str()),
-    };
+    let sender = sender_of(
+        &caller.id,
+        Some((caller.kind, caller.role)),
+        &[Some(&round)],
+    );
     let Some(amount) = submit_reward(switches.on(), Some(&round_of(&round)?), sender) else {
         return Ok(());
     };
@@ -373,8 +385,33 @@ impl Workspace {
     /// accept that may promise them a reward. Only asked when the idea has a line or the triager named a reward; a sender
     /// who isn't a person, or a read that fails, is not ready, so the promise waits for its payee (`awaiting_payee`) and
     /// nothing is ever sent on a guess. It picks only the payout's first state; operators' confirm reads readiness again.
-    pub(super) async fn idea_payee_ready(&self, idea: &str, body: &Value) -> bool {
+    pub(super) async fn idea_payee_ready(
+        &self,
+        identity: &Identity,
+        key: Option<&str>,
+        hash: &str,
+        idea: &str,
+        body: &Value,
+    ) -> bool {
         let sql = self.state.storage().sql();
+        // Only a triager's first attempt reads it: a person who may not accept, or a retry the room answers from what it
+        // kept, never makes the sender's object be asked.
+        let triages = resolve_caller(&sql, identity).is_ok_and(|who| may_promise(&who.caller));
+        let replay = key.is_some_and(|key| {
+            !matches!(
+                stored_answer(
+                    &sql,
+                    &identity.id,
+                    key,
+                    hash,
+                    Date::now().as_millis() as i64
+                ),
+                Ok(None)
+            )
+        });
+        if !triages || replay {
+            return false;
+        }
         let Ok(found) = rows(
             &sql,
             "SELECT i.submitter_id, (SELECT count(*) FROM idea_reward w WHERE w.idea_id = i.id) AS lines

@@ -6739,7 +6739,10 @@ impl Workspace {
                 let idea = (*idea).to_string();
                 // Idea rewards (slice R6): the sender's payout readiness, read before an accept that may promise.
                 let rewards = ideas::Rewards {
-                    payee_ready: *verb == "accept" && self.idea_payee_ready(&idea, &body).await,
+                    payee_ready: *verb == "accept"
+                        && self
+                            .idea_payee_ready(&identity, key.as_deref(), &hash, &idea, &body)
+                            .await,
                     ..rewards
                 };
                 let step = match *verb {

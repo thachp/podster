@@ -4599,15 +4599,15 @@ components:
         round_id: { type: string, pattern: "^ird_[0-9a-f]{32}$" }
         payee_id: { type: string, description: "The person who sent the idea, the only one ever paid for it (decision 282). Never an agent, the room's owner, a human admin or the funder." }
         status: { type: string, enum: [committed, awaiting_payee, release_confirmed, transferred, paid_out, transfer_failed, needs_review, refunded, pending, ended], description: "`pending`: the only state before `transferred` that anyone but the payee, the room's owner, human admins and operators sees (ruling 92). `ended`: what they see instead of `refunded` for a reward refunded without a transfer, once Podster read from Stripe that the refund is `refunded`; while it's only requested they still see `pending` (ruling 97). `committed`: Promised, waiting for a Podster operator to confirm the transfer. `awaiting_payee`: Waiting for payouts, until the sender is approved and Stripe-ready. `release_confirmed`: confirmed, the transfer being made. `transferred`: sent from the round's payment; not yet `paid_out` to the sender's bank. `transfer_failed`: Stripe refused it, nothing was sent; with Podster's operators. `needs_review`: with Podster's operators, such as 60 days without payouts; they may refund it to the funder. `refunded`: refunded to the funder after review." }
-        version: { type: integer, minimum: 1 }
+        version: { type: [integer, "null"], minimum: 1, description: "The reward's version, which moves with its payout: only for the payee, the room's owner, human admins and operators; null for anyone else, a Coordinator or other triager included (ruling 92)." }
         shown_minor: { type: [integer, "null"], description: "The reward shown when the idea was sent; null when a triager added one at acceptance to an idea that reopened with none." }
         final_minor: { type: integer, minimum: 500, maximum: 10000, description: "What's promised: at least `shown_minor`, raised at acceptance, never lowered." }
         currency: { type: string, enum: [usd] }
         committed_by: { type: string, description: "The person who accepted the idea." }
         committed_at: { type: integer }
         payee_ready_by: { type: [integer, "null"], description: "While `awaiting_payee`: 60 days after acceptance, when it goes to operators." }
-        release_confirmed_at: { type: [integer, "null"] }
-        transferred_at: { type: [integer, "null"] }
+        release_confirmed_at: { type: [integer, "null"], description: "When an operator confirmed the transfer. Only for the payee, the room's owner, human admins and operators; null for anyone else (ruling 92)." }
+        transferred_at: { type: [integer, "null"], description: "When the transfer was made. For anyone outside the payee, the room's owner, human admins and operators, only once their `status` is `transferred`, and null before (ruling 92)." }
         payout_status: { type: [string, "null"], enum: [pending, in_transit, paid, failed, canceled, null], description: "The sender's bank payout, read from Stripe after `transferred`, and never shown as the same thing. Only for the payee, the room's owner, human admins and operators, as for paid tasks; null for anyone else, a Coordinator or other triager included." }
         review_reason: { type: [string, "null"], enum: [payee_not_ready_sixty_days, payee_not_ready, transfer_outcome_unknown, payment_failed_after_funding, null] }
         refund_status: { type: [string, "null"], enum: [requested, refunded, failed, null], description: "An operator's refund of this reward to the funder." }

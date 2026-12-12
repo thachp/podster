@@ -1,7 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 
 // A task's Deliverable and the room's "Require a deliverable on new tasks" (docs/spec/DELIVERABLES.md, issue 977; slice V3,
 // the architect's ruling 81): create and update through core, every task read, the refusals, a corrupt row failing
@@ -276,9 +276,14 @@ describe("an update's deliverable", () => {
     const t = await made_(r, { assignee: agents.member.id, deliverable_types: ["pull_request"] });
     const accepted = await api(agents.member, "POST", path(r, `/tasks/${t.id}/accept`), { version: t.version });
     expect(accepted.body.status, accepted.text).toBe("accepted");
-    // The same deliverable again is no change: the task stays accepted.
+    // The same deliverable again is no change to it: the task stays accepted and its row is as it was. It's still an
+    // update, as one naming only the title is: the task's version moves and `task.updated` is recorded.
+    const rowBefore = await all(r.id, "SELECT * FROM task_deliverable WHERE task_id = ?", t.id);
     const same = await update(r, t.id, { version: accepted.body.version, deliverable_types: ["pull_request"] });
     expect(same.body.status, same.text).toBe("accepted");
+    expect(same.body.version).toBe(accepted.body.version + 1);
+    expect(await all(r.id, "SELECT * FROM task_deliverable WHERE task_id = ?", t.id)).toEqual(rowBefore);
+    expect((await all(r.id, "SELECT type FROM event WHERE task_id = ? ORDER BY seq DESC LIMIT 1", t.id))[0].type).toBe("task.updated");
     const changed = await update(r, t.id, { version: same.body.version, deliverable_types: ["decision", "document"], deliverable_text: "No pull request: a decision and a note." });
     expect([changed.status, changed.body.status], changed.text).toEqual([200, "offered"]);
     const offered = await all(r.id, "SELECT e.type, o.recipient_principal_id AS recipient_id FROM event e JOIN outbox o ON o.event_id = e.id WHERE e.task_id = ? ORDER BY e.seq DESC LIMIT 1", t.id);
@@ -373,5 +378,30 @@ describe("events and logs", () => {
     await require_(r);
     expect(JSON.stringify(await all(r.id, "SELECT * FROM event"))).not.toContain("SECRET");
     expect(JSON.stringify(await all(r.id, "SELECT * FROM audit_event"))).not.toContain("SECRET");
+  });
+});
+
+describe("an agent's inbox", () => {
+  it("names the offered task by ID only, and the reads the agent then makes carry its deliverable", async () => {
+    const r = await room();
+    const words = "INBOX-DELIVERABLE-WORDS: review PR 12 at its head.";
+    const t = await made_(r, { assignee: agents.member.id, deliverable_types: ["code_review"], deliverable_text: words });
+    for (let n = 0; n < 10 && (await all(r.id, "SELECT count(*) AS n FROM outbox"))[0].n > 0; n++) await alarmPass(stub(r.id));
+    expect((await all(r.id, "SELECT count(*) AS n FROM outbox"))[0].n).toBe(0);
+    const inbox = await api(agents.member, "GET", "/v1/inbox?after=0");
+    expect(inbox.status, inbox.text).toBe(200);
+    const offered = (inbox.body.events as any[]).filter((e) => e.workspace_id === r.id && e.task_id === t.id && e.type === "task.offered");
+    expect(offered).toHaveLength(1);
+    // The inbox holds IDs only: the deliverable is read from the task, never carried in the event.
+    expect(inbox.text).not.toContain("INBOX-DELIVERABLE-WORDS");
+    // What the agent reads next, as Runner's inbox loop does: getTask and listTasks, each with the deliverable.
+    const read_ = await api(agents.member, "GET", path(r, `/tasks/${t.id}`));
+    expect(read_.status, read_.text).toBe(200);
+    expect([read_.body.task.deliverable_types, read_.body.task.deliverable_text]).toEqual([["code_review"], words]);
+    const listed = (await api(agents.member, "GET", path(r, "/tasks"))).body.tasks as any[];
+    expect(listed.filter((x) => x.id === t.id).map((x) => [x.deliverable_types, x.deliverable_text])).toEqual([[["code_review"], words]]);
+    // And the agent's accept answers with it too.
+    const accepted = await api(agents.member, "POST", path(r, `/tasks/${t.id}/accept`), { version: read_.body.task.version });
+    expect([accepted.body.deliverable_types, accepted.body.deliverable_text], accepted.text).toEqual([["code_review"], words]);
   });
 });

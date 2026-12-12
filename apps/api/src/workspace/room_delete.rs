@@ -80,6 +80,22 @@ fn awaiting_erasure(sql: &SqlStorage) -> R<bool> {
     .is_empty())
 }
 
+/// Whether an erased room still owes its app's deletions, read so it holds at any schema a deleted room can be at (the
+/// 2026-12-12 ruling; PR 1154's review): its store and database records outlive the erasure, and the deletion jobs skip an
+/// unmigrated room, so its alarm must migrate it or a store's deletion, which needs no `APP_SERVICES`, stalls after a deploy.
+fn erased_owing(sql: &SqlStorage) -> R<bool> {
+    if rows(
+        sql,
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_deletion'",
+        vec![],
+    )?
+    .is_empty()
+    {
+        return Ok(false);
+    }
+    Ok(is_erased(sql)? && owed_deletions(sql)?.0 > 0)
+}
+
 /// Whether a deleted room's content was erased, 7 days on, so it can no longer be restored.
 pub(super) fn is_erased(sql: &SqlStorage) -> R<bool> {
     Ok(!rows(
@@ -701,9 +717,10 @@ impl Workspace {
         }
         // A deleted room awaiting its erasure gets no request, every one answering 404, so nothing else would ever migrate
         // it: its alarm does, as a request would, and then erases. A room whose erasure aborted under step 54's trigger
-        // (fixed by step 111) is one. Any other room keeps the rule that scheduling doesn't migrate.
+        // (fixed by step 111) is one. So is an erased room still owing its app's deletions ([`erased_owing`]): its next
+        // alarm then arms the deletion jobs. Any other room keeps the rule that scheduling doesn't migrate.
         if store::needs_migration(&sql)? {
-            if !awaiting_erasure(&sql)? {
+            if !awaiting_erasure(&sql)? && !erased_owing(&sql)? {
                 return Ok(());
             }
             self.migrate_and_replay()?;
@@ -743,6 +760,7 @@ impl Workspace {
                 }
             }
         }
+        // Owing nothing: the forget also clears an owing row an earlier pass noted before an erasure that didn't commit.
         if erasure_due(&sql)? && owed_deletions(&sql)?.0 == 0 {
             let room = objects::room_id(&sql).unwrap_or_default();
             let forgotten = if deleted_rooms_down(&sql) {

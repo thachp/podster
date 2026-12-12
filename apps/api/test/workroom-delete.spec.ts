@@ -723,10 +723,13 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect(await stub(`ws_never_${crypto.randomUUID().replace(/-/g, "")}`).fetch("https://workspace/internal/room-deletion-owing", { method: "POST", body: "{}" }).then((res: Response) => res.json())).toEqual({ owed: 0, oldest_owed_at: null });
   });
 
-  it("erases a deleted room owing nothing without an owing note, as before (ruling of 2026-12-12)", async () => {
+  it("erases a deleted room owing nothing without an owing note, and clears one an earlier uncommitted erasure left (ruling of 2026-12-12; PR 1154's review)", async () => {
     const DAY = 24 * 60 * 60 * 1000;
     const id = await deleted();
     const [{ deleted_at }] = await all(id, "SELECT deleted_at FROM room_deletion");
+    // As an earlier pass leaves it when it noted owing and its erasure then didn't commit, and the room has since come to
+    // owe nothing.
+    expect(await indexCall("owing", { workspace_id: id, deleted_at, owed: 1, oldest_owed_at: 5 })).toEqual({ owing: true });
     await inRoom(id, (sql) => {
       sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
       sql.exec("DELETE FROM test_deletion_now");

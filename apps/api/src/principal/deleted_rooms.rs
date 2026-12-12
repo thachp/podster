@@ -131,13 +131,20 @@ pub(super) fn note(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
 }
 
 /// Takes a room off the list: after its restore (`restored: true`), leaving a tombstone at `now` so a late note of the
-/// delete it undid is refused; and before its erasure, with none. Forgetting one not listed changes nothing.
+/// delete it undid is refused; and before its erasure, with none. Forgetting one not listed changes nothing. An owing row
+/// goes too (PR 1154's review): a room is forgotten only when it owes nothing, so this clears one left by an erasure that
+/// noted owing and then didn't commit, without waiting for a wake.
 pub(super) fn forget(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     exec(sql, SCHEMA, vec![])?;
     let room = room(body)?;
     exec(
         sql,
         "DELETE FROM deleted_room WHERE workspace_id = ?",
+        vec![room.into()],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM owing_room WHERE workspace_id = ?",
         vec![room.into()],
     )?;
     if body["restored"] == Value::Bool(true) {

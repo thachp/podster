@@ -4,6 +4,7 @@ import ApiWorker from "../build/index.js";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, nextAlarm } from "./alarm";
+import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 // Issue 892, slice 3 (decision 279; docs/spec/MANAGED-SERVICES-BUILD.md, section 6; docs/security/lifecycle-checklist.md):
 // deleting a managed service and its databases, against D1's stand-in (`fake-stores.ts`). What these show:
@@ -468,6 +469,44 @@ export function appServicesDeleteCases() {
         const sent = (await calls()).length;
         await switchedOn(() => hourly());
         expect(await calls()).toHaveLength(sent);
+      });
+
+      it("is migrated by its own alarm after a deploy while it owes a store, so the store's deletion goes on with APP_SERVICES off (PR 1154's review)", async () => {
+        const r = await room();
+        const store = { uuid: crypto.randomUUID(), name: `podster-store-${crypto.randomUUID().replace(/-/g, "")}` };
+        await stores("/seed", { entries: [store] });
+        const retired = `${r.label}r`;
+        await inRoom(r.id, (sql) => {
+          sql.exec("CREATE TABLE test_app_store_provider_off (x INTEGER)");
+          sql.exec("INSERT INTO app_label (label, kind, current, created_at, retired_at) VALUES (?, 'production', NULL, 1, 2)", retired);
+          sql.exec("INSERT INTO app_store (label, kind, store_name, store_id, recorded_at, create_sent_at, made_at, delete_owed_at, delete_cause, delete_next_at, updated_at) VALUES (?, 'd1', ?, ?, 1, 1, 2, ?, 'label_retired', ?, 1)", retired, store.name, store.uuid, T - 1000, T);
+        });
+        const [{ name, policy_version }] = await all(r.id, "SELECT name, policy_version FROM workspace");
+        expect((await api(r.owner, "POST", `/v1/workspaces/${r.id}/delete`, { confirm_name: name, policy_version })).status).toBe(200);
+        await pass(r, T, { services: false });
+        const [{ deleted_at }] = await all(r.id, "SELECT deleted_at FROM room_deletion");
+        await inRoom(r.id, (sql) => {
+          sql.exec("CREATE TABLE test_deletion_now (at INTEGER)");
+          sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", deleted_at + 7 * DAY + 1);
+        });
+        await pass(r, T, { services: false });
+        expect((await all(r.id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(1);
+        expect((await owingRow(r.id)).map((row) => row.owed)).toEqual([1]);
+        // A deploy adds a step the erased room hasn't run, and the store provider is configured.
+        const newest = await inRoom(r.id, schemaVersionOf);
+        await inRoom(r.id, (sql) => {
+          rewindTo(sql, 111);
+          sql.exec("DROP TABLE test_app_store_provider_off");
+        });
+        // Its own alarm migrates it, with APP_SERVICES off and no wake.
+        await pass(r, T, { services: false });
+        expect(await inRoom(r.id, schemaVersionOf)).toBe(newest);
+        // Then the store's deletion runs, and its confirmed delete takes the room off the owing list.
+        await pass(r, T, { services: false });
+        expect((await calls()).filter(([, key]) => key === store.uuid)).toEqual([["delete", store.uuid], ["read", store.uuid]]);
+        await pass(r, T + SPAN, { services: false });
+        expect(await all(r.id, "SELECT gone_at FROM app_store WHERE label = ?", retired)).toEqual([{ gone_at: T + SPAN }]);
+        expect(await owingRow(r.id)).toEqual([]);
       });
 
       it("takes a room off the owing list when its wake answers it owes nothing, a room never made included (ruling of 2026-12-12)", async () => {

@@ -723,6 +723,19 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect(await stub(`ws_never_${crypto.randomUUID().replace(/-/g, "")}`).fetch("https://workspace/internal/room-deletion-owing", { method: "POST", body: "{}" }).then((res: Response) => res.json())).toEqual({ owed: 0, oldest_owed_at: null });
   });
 
+  it("migrates a restored room still owed its slot from its alarm after a deploy, and takes the slot again (PR 1154's merge with 1153)", async () => {
+    const id = await deleted();
+    expect((await restore(id, OPERATOR)).status).toBe(200);
+    // The alarm gave the slot up before the restore, so the restored room owes taking it again.
+    expect(await all(id, "SELECT id FROM room_slot_owed")).toEqual([{ id: 1 }]);
+    const newest = await inRoom(id, schemaVersionOf);
+    await inRoom(id, (sql) => rewindTo(sql, 111));
+    await alarmPass(stub(id));
+    expect(await inRoom(id, schemaVersionOf)).toBe(newest);
+    expect(await all(id, "SELECT id FROM room_slot_owed")).toEqual([]);
+    expect(await slots()).toContain(id);
+  });
+
   it("erases a deleted room owing nothing without an owing note, and clears one an earlier uncommitted erasure left (ruling of 2026-12-12; PR 1154's review)", async () => {
     const DAY = 24 * 60 * 60 * 1000;
     const id = await deleted();
@@ -953,5 +966,94 @@ describe("restoring a deleted workroom (decision 276)", () => {
       });
     }
     expect((await restore(id, OPERATOR)).status).toBe(200);
+  });
+});
+
+describe("a deleted room whose slot won't give back (the 2026-12-12 audit's Rooms row)", () => {
+  // The erasure keeps its 7 days whatever the slot does; the deletion's own row, which the erasure keeps, goes on owing the
+  // slot, so the alarm keeps asking, with its backoff, until the organization's object confirms, and then never again.
+  const DAY = 24 * 60 * 60 * 1000;
+  const STEP = 111;
+  const principal = () => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(ORG));
+  const holds = (id: string) => runInDurableObject(principal(), (_: any, state: any) =>
+    state.storage.sql.exec("SELECT 1 AS held FROM org_room WHERE workspace_id = ?", id).toArray().length === 1) as Promise<boolean>;
+  const released = async (id: string) => (await all(id, "SELECT slot_released_at FROM room_deletion"))[0].slot_released_at as number | null;
+  const listed = (id: string) => runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName("deleted_rooms_index")), (_: any, state: any) =>
+    state.storage.sql.exec("SELECT 1 AS listed FROM deleted_room WHERE workspace_id = ?", id).toArray().length === 1) as Promise<boolean>;
+
+  /** A deleted room whose slot release fails on every pass, erased 7 days on, its organization still holding its slot. */
+  async function erasedStillHeld() {
+    const id = await room();
+    expect(await holds(id)).toBe(true);
+    expect((await del(id, OWNER)).status).toBe(200);
+    await inRoom(id, (sql) => sql.exec("CREATE TABLE test_slot_release_down (x INTEGER)"));
+    await drain(id);
+    expect(await holds(id)).toBe(true);
+    expect(await released(id)).toBeNull();
+    const [{ deleted_at }] = await all(id, "SELECT deleted_at FROM room_deletion");
+    await inRoom(id, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
+      sql.exec("DELETE FROM test_deletion_now");
+      sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", (deleted_at as number) + 7 * DAY + 1);
+    });
+    await alarmPass(stub(id));
+    // Erased on time: the slot doesn't hold the erasure up.
+    expect((await all(id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(1);
+    expect(await all(id, "SELECT name FROM workspace")).toEqual([{ name: "" }]);
+    expect(await holds(id)).toBe(true);
+    expect(await released(id)).toBeNull();
+    return id;
+  }
+
+  it("keeps trying after the erasure, then gives the slot back once and never again", async () => {
+    const id = await erasedStillHeld();
+    // Still failing: the alarm keeps coming back, and the slot stays owed.
+    for (let n = 0; n < 3; n++) {
+      expect(await nextAlarm(stub(id))).not.toBeNull();
+      await alarmPass(stub(id));
+      expect(await holds(id)).toBe(true);
+      expect(await released(id)).toBeNull();
+    }
+    // The organization's object answers: the slot is given back and the release recorded.
+    await inRoom(id, (sql) => sql.exec("DROP TABLE test_slot_release_down"));
+    await alarmPass(stub(id));
+    expect(await holds(id)).toBe(false);
+    const at = await released(id);
+    expect(at).not.toBeNull();
+    // An erased room is never listed for the operators again by a later pass.
+    expect(await listed(id)).toBe(false);
+    // Never given back twice: with the organization holding this ID again, later passes leave it, and the record stands.
+    await runInDurableObject(principal(), (_: any, state: any) => void state.storage.sql.exec("INSERT INTO org_room (workspace_id) VALUES (?)", id));
+    await drain(id);
+    expect(await holds(id)).toBe(true);
+    expect(await released(id)).toBe(at);
+    await runInDurableObject(principal(), (_: any, state: any) => void state.storage.sql.exec("DELETE FROM org_room WHERE workspace_id = ?", id));
+  });
+
+  it("is migrated by its alarm after a deploy while it still owes the slot, and gives it back", async () => {
+    const id = await erasedStillHeld();
+    const newest = await inRoom(id, schemaVersionOf);
+    await inRoom(id, (sql) => {
+      rewindTo(sql, STEP);
+      sql.exec("DROP TABLE test_slot_release_down");
+    });
+    await alarmPass(stub(id));
+    expect(await inRoom(id, schemaVersionOf)).toBe(newest);
+    expect(await holds(id)).toBe(false);
+    expect(await released(id)).not.toBeNull();
+  });
+
+  it("gives the slot back once when nothing fails, and later passes never ask again", async () => {
+    const id = await room();
+    expect((await del(id, OWNER)).status).toBe(200);
+    await drain(id);
+    expect(await holds(id)).toBe(false);
+    const at = await released(id);
+    expect(at).not.toBeNull();
+    await runInDurableObject(principal(), (_: any, state: any) => void state.storage.sql.exec("INSERT INTO org_room (workspace_id) VALUES (?)", id));
+    await drain(id);
+    expect(await holds(id)).toBe(true);
+    expect(await released(id)).toBe(at);
+    await runInDurableObject(principal(), (_: any, state: any) => void state.storage.sql.exec("DELETE FROM org_room WHERE workspace_id = ?", id));
   });
 });

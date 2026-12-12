@@ -12,9 +12,9 @@
 //! or stored replay answer carries it. Every answer of the attach is IDs, a state and a version.
 use super::*;
 use podster_core::work_log::{
-    check, decide_attach, decide_move, draft_expired, edit_marks, recorded_commit, AttachFacts,
-    EditMarks, LogBody, MoveFacts, Reported, WorkLogError, WorkLogMove, WorkLogSource,
-    WorkLogState,
+    check, decide_attach, decide_move, draft_expired, edit_marks, recorded_commit, sweep_due,
+    AttachFacts, EditMarks, LogBody, MoveFacts, Reported, WorkLogError, WorkLogMove, WorkLogSource,
+    WorkLogState, DRAFT_TTL_MS,
 };
 use podster_policy::work_log::{
     may_attach, may_remove, may_review, may_withdraw, reads_log, LogFacts, WORK_LOG_DRAFTED,
@@ -544,6 +544,51 @@ pub(super) fn erase_ended_drafts(sql: &SqlStorage, task: &Task, now: i64) -> R<(
     Ok(())
 }
 
+/// The room alarm's sweep (AGENT-WORK-LOG.md section 5): erases every draft that may no longer be shared, as
+/// [`erase_ended_drafts`] does for one task, so a draft nobody reviewed goes at the end of its week even when nothing
+/// else happens in the room. A task's move already erases its drafts in `save_task`; the sweep takes those too, should any
+/// remain. The row goes whole, with no event, as for an attach: a draft nobody shared leaves no trace. One statement, so a
+/// run that fails part way erases nothing, and running it again erases only what is still due. Answers how many went.
+pub(super) fn sweep_expired_drafts(sql: &SqlStorage, now: i64) -> R<usize> {
+    let due = rows(
+        sql,
+        "SELECT l.task_id, l.submission_no, l.attached_at, t.status, t.submission_no AS latest
+         FROM submission_work_log l LEFT JOIN task t ON t.id = l.task_id WHERE l.state = 'draft'",
+        vec![],
+    )?
+    .into_iter()
+    .filter(|row| {
+        row["status"].as_str() != Some(TaskStatus::Submitted.name())
+            || int(&row["latest"]) != int(&row["submission_no"])
+            || draft_expired(int(&row["attached_at"]), now)
+    })
+    .count();
+    if due == 0 {
+        return Ok(0);
+    }
+    exec(
+        sql,
+        "DELETE FROM submission_work_log WHERE state = 'draft' AND (attached_at <= ?1
+           OR NOT EXISTS (SELECT 1 FROM task t WHERE t.id = submission_work_log.task_id AND t.status = 'submitted'
+                          AND t.submission_no = submission_work_log.submission_no))",
+        vec![now.saturating_sub(DRAFT_TTL_MS).into()],
+    )?;
+    Ok(due)
+}
+
+/// When the room's alarm should next sweep drafts: the oldest draft's week's end, after any backoff `failures` leaves
+/// (core's [`sweep_due`]), or never while no draft is held.
+pub(super) fn next_sweep(sql: &SqlStorage, now: i64, failures: u32) -> R<Option<i64>> {
+    let oldest = rows(
+        sql,
+        "SELECT min(attached_at) AS oldest FROM submission_work_log WHERE state = 'draft'",
+        vec![],
+    )?
+    .first()
+    .and_then(|row| row["oldest"].as_i64());
+    Ok(sweep_due(oldest, now, failures))
+}
+
 /// `GET …/tasks/{t}/submissions/{n}/work-log`: the log as the caller may read it, or `work_log_not_found`. The Recorded by
 /// Podster part is the submission's own row, read now, never anything a client sent. A draft past its week, or whose
 /// submission was reviewed, reads as none: a read writes nothing, and the next write erases it.
@@ -553,9 +598,13 @@ pub(super) fn erase_ended_drafts(sql: &SqlStorage, task: &Task, now: i64) -> R<(
 /// for `you.withdraw`.
 ///
 /// `you` says which moves policy would allow the caller now, from the same functions the commands ask: an offer for the
-/// web to draw, which authorizes nothing (each command decides again). `edited` marks the agent's items its controller
-/// changed. `recorded.checks` is the submission's commit's checks as Podster last observed them, only for a code task and
-/// a caller shown the task's change, and only when Podster's last observation was of that commit.
+/// web to draw, which authorizes nothing (each command decides again). `review` also asks core's lifecycle, as the
+/// edit, share and omit commands do, so it's false once the submission is no longer open or the draft has expired.
+/// `edited` marks the agent's items its controller changed. `recorded.checks` is the submission's commit's checks as
+/// Podster last observed them, only while managed repositories are on (`managed_repositories`, as
+/// `provisioning::enabled` decides; off, `getReleaseStatus` doesn't exist either), for a code task and a caller shown the
+/// task's change, and only when Podster's last observation was of that commit.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read(
     sql: &SqlStorage,
     who: &Participant,
@@ -564,6 +613,7 @@ pub(super) fn read(
     now: i64,
     oversight: bool,
     admin_orgs: &[String],
+    managed_repositories: bool,
 ) -> R<Value> {
     let number = submission_no(number)?;
     let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
@@ -639,13 +689,34 @@ pub(super) fn read(
         let current = current.first().and_then(|r| r["person_id"].as_str());
         let org = row["submitted_org"].as_str().unwrap_or_default();
         let shared = state == WorkLogState::Shared.name();
+        // The same lifecycle facts the edit, share and omit commands give core: a draft the caller couldn't move now (its
+        // submission no longer the latest waiting for review, or past its week) offers no review, whatever reached here.
+        let version = int(&row["version"]);
+        let reviewable = WorkLogState::from_name(state).is_some_and(|state| {
+            decide_move(
+                WorkLogMove::Share,
+                MoveFacts {
+                    state,
+                    version,
+                    asked_version: version,
+                    open: task.status == TaskStatus::Submitted
+                        && i64::from(task.submission_no) == number,
+                    expired: draft_expired(int(&row["attached_at"]), now),
+                },
+            )
+            .is_ok()
+        });
         json!({
-            "review": state == WorkLogState::Draft.name() && may_review(&who.caller, controller, current),
+            "review": reviewable && may_review(&who.caller, controller, current),
             "withdraw": shared && may_withdraw(&who.caller, controller, current, admin_orgs.iter().any(|o| o == org)),
             "remove": shared && may_remove(&who.caller),
         })
     };
-    let checks = recorded_checks(sql, &who.caller, &task, row["submission_commit"].as_str())?;
+    let checks = if managed_repositories {
+        recorded_checks(sql, &who.caller, &task, row["submission_commit"].as_str())?
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "task_id": task_id,
         "submission_no": number,
@@ -679,7 +750,7 @@ pub(super) fn read(
 
 /// The submission's commit's checks as Podster last observed them (AGENT-WORK-LOG.md section 2), or null: a no-code task,
 /// a caller not shown the task's change (as `getReleaseStatus` decides), nothing observed, or an observation of another
-/// commit. Read from the room's own row; nothing is asked of GitHub.
+/// commit. Read from the room's own row; nothing is asked of GitHub. [`read`] asks only while managed repositories are on.
 fn recorded_checks(
     sql: &SqlStorage,
     caller: &Caller,

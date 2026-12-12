@@ -19,6 +19,25 @@ describe("badgeOf (issue 888, ruling 18)", () => {
     expect(badgeOf(ok({ items: Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}` })), incomplete: false, next_before: 9 }))).toEqual({ count: 50, more: true });
   });
 
+  // Architect ruling 2026-12-12: the count is a lower bound. An unread page holds only unread items, but idea_* notices are
+  // left out here, and the API can answer a short page with a cursor after it.
+  const idea = (index: number) => item({ id: `ntf_idea_${index}`, kind: "idea_submitted" as NotificationItem["kind"], task_id: null });
+
+  it("stays a lower bound when hidden idea notices fill the rest of a page with more after it", () => {
+    const page = [item({ id: "ntf_1" }), item({ id: "ntf_2" }), item({ id: "ntf_3" }), ...Array.from({ length: 47 }, (_, index) => idea(index))];
+    expect(badgeOf(ok({ items: page, incomplete: false, next_before: 9 }))).toEqual({ count: 3, more: true });
+    // A short page with a cursor after it is a lower bound too.
+    expect(badgeOf(ok({ items: [item(), idea(1)], incomplete: false, next_before: 9 }))).toEqual({ count: 1, more: true });
+    // Without a later page the count is exact.
+    expect(badgeOf(ok({ items: [item(), idea(1)], incomplete: false }))).toEqual({ count: 1, more: false });
+  });
+
+  it("is zero, which hides, when only hidden idea notices are on the page, even with a later page", () => {
+    const page = Array.from({ length: 50 }, (_, index) => idea(index));
+    expect(badgeOf(ok({ items: page, incomplete: false, next_before: 9 }))).toEqual({ count: 0, more: true });
+    expect(badgeOf(ok({ items: page, incomplete: false }))).toEqual({ count: 0, more: false });
+  });
+
   it("is unknown when the read failed, answered nothing usable, or a room didn't answer and nothing is visible", () => {
     expect(badgeOf({ ok: false, status: 503, code: "unavailable" })).toBeNull();
     expect(badgeOf({ ok: true, data: null as unknown as NotificationPage })).toBeNull();

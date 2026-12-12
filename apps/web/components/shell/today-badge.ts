@@ -29,6 +29,12 @@ export type TodayBadge = { count: number; more: boolean };
  * The count from one page, or null when it's unknown. Only the items Notifications would show count. A failed read, or a page
  * a room was too slow or refused to answer for (`incomplete`) with nothing visible, is unknown, so no count shows rather than a
  * stale or false one. Zero is a count, which the Sidebar hides.
+ *
+ * The count is a lower bound (architect ruling 2026-12-12). The unread view holds only unread items, but this screen leaves
+ * out kinds Notifications doesn't show (the `idea_*` notices), and the API can answer a short page with a cursor after it. So
+ * whenever a later page exists, `more` holds and the Sidebar shows "N+", even for a count under 50. Zero visible with a later
+ * page still hides: the hidden kinds are never shown or marked read here, so a mark for them could stay up for their 90 days
+ * as a false "needs you". An exact count waits on a kinds filter on the notifications read.
  */
 export function badgeOf(result: GatewayResult<NotificationPage>): TodayBadge | null {
   if (!result.ok || !result.data || !Array.isArray(result.data.items)) return null;

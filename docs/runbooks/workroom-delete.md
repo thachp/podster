@@ -98,3 +98,13 @@ Written on 2026-12-05 with room step 111 (issue 977, PR 1021). Nobody has follow
 - `restoreWorkspace` for such a room answers 409 `restore_window_closed`. That only says the 7 days have passed, not that the erasure ran.
 
 **What to do.** Nothing, on a deployment with step 111: the next alarm migrates the room and erases it. If one still doesn't erase, the cause is new: record the code from `room delete upkeep failed` and raise it. Don't reach into the room's storage by hand, and don't restore it to get it moving. A restore past 7 days is refused anyway, and a manual delete of its rows would skip the file purge and the audit scrub the erasure does in one transaction.
+
+## A slot not given back
+
+Written on 2026-12-12 from the follow-ups audit's Rooms row. Nobody has followed it yet.
+
+**What happens.** The room's alarm gives its organization's room slot back soon after the delete. If the organization's object doesn't confirm, the erasure still runs on time, 7 days on: the slot never holds it up. The slot stays owed on the deletion's own row (`room_deletion.slot_released_at` empty), which the erasure keeps, so the alarm keeps asking after the erasure, backing off from 1 second up to 5 minutes, until the organization's object confirms. Then it records the release and never asks again. A release can't free a second slot, because the organization's object holds its rooms by ID. An erased room is never listed for the operators again, so a list that doesn't answer can't hold the slot up. After a deploy that adds a room step, the alarm migrates such a room first, as it does a room awaiting its erasure.
+
+**How to see one.** Each failed pass logs `{"at":"workspace.slot_release_failed","ws":…,"org":…,"code":…}`, IDs and a code only, about every 5 minutes. The release, when it comes, logs `workspace.slot_released` for the same `ws`. Meanwhile the organization counts the room toward its limit.
+
+**What to do.** Nothing while the passes go on: the next answer from the organization's object frees the slot. If they go on for hours, the cause is the organization's object, or the room's liveness answer it asks for (issue 972): record the code and raise it. Don't delete the organization's `org_room` row by hand while the room's row still owes the slot, and don't set `slot_released_at` by hand: the room would stop asking, and a row deleted by hand isn't checked against the room's liveness.

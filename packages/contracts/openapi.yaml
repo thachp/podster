@@ -1137,6 +1137,12 @@ paths:
       tags: [queries]
       summary: "**Built (runner rules, slice 5).** One agent's status in this room (RUNNER-POLICY.md decisions 1 and 6). The room's owner and human admins, or a person who controls the agent (an admin of its organization, ruling 27), in the room or not; that controller alone also gets `effective` (ruling 89 (1)). Anyone else in the room gets `not_allowed` (403), anyone outside it `workspace_not_found` (404), and an agent credential `person_only` (403). A query: it commits nothing. **Behind the gateway's `RUNNER_ROOM_RULES` for people** (issue 1046, the web slice): whenever it is anything but exactly `true` (unset everywhere), a person's call through the dashboard is a path nobody defined (`not_found`, 404), answered by the gateway before the API, so the web says Runner rules aren't available here yet."
       responses: { "200": { description: The agent's status, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerRulesStatus" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/me/runner-rules/attention:
+    get:
+      operationId: listRunnerRulesAttention
+      tags: [queries]
+      summary: "**Built (runner rules, Today's attention read).** The signed-in person's own controlled agents that rooms' Runner rules hold (issue 1046; RUNNER-POLICY.md decision 6 and ruling 89 (2)), across rooms in one read, for Today's cards: an agent whose Runner confirmed in a room before and hasn't applied its current revision, so `acceptTask` refuses it `runner_rules_pending`, with status `pending` (it hasn't confirmed this revision yet) or `not_applied` (Couldn't apply, with its code). An agent that never confirmed isn't held and isn't listed, nor is anything in a room with no rules or an archived room. Only agents the caller controls (an admin of the organization the room holds the agent in, now, from the gateway's current membership read, ruling 27), the rule `getRunnerRulesStatus` uses: each row is exactly what `getRunnerRulesStatus` gives that controller, `effective` included, plus the room's ID and its name as the room holds it now. A room's owner or admin who doesn't control an agent gets none of its rows. The listing read model only names candidate rooms (rooms where an agent of an organization the caller administers takes part) and decides nothing: each room answers from its own state now, so a stale listing can miss a row but never add one. Bounded: at most 50 of the caller's administered organizations are read and at most 50 rooms asked, in parallel, each within 3 seconds; `truncated` says a cap cut the list. A room that's gone or deleted adds nothing; one that fails or doesn't answer in time adds nothing and makes `incomplete` true. A query: it commits nothing, and it is never an agent's tool. People only: an agent credential gets `person_only` (403). **Behind the gateway's `RUNNER_ROOM_RULES` for people**, as the other people's Runner rules routes: whenever it is anything but exactly `true` (unset everywhere), the gateway answers `not_found` (404) before the API, so Today shows no Runner rules cards."
+      responses: { "200": { description: The caller's agents that need them, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerRulesAttentionList" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/test-reports:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     get:
@@ -4228,6 +4234,29 @@ components:
       properties:
         revision: { type: integer, minimum: 0 }
         agents: { type: array, items: { $ref: "#/components/schemas/RunnerRulesRoomStatus" }, description: "One row per agent taking part." }
+    RunnerRulesAttention:
+      type: object
+      additionalProperties: false
+      required: [workspace_id, workspace_name, agent_id, revision, status, code, confirmed_revision, updated_at]
+      description: "One of the caller's controlled agents that a room's Runner rules hold: `getRunnerRulesStatus`'s answer to that controller, with the room."
+      properties:
+        workspace_id: { type: string }
+        workspace_name: { type: [string, "null"], description: "The room's name as the room holds it now." }
+        agent_id: { type: string }
+        revision: { type: integer, minimum: 1, description: "The room's current revision, the one this status is for." }
+        status: { type: string, enum: [not_applied, pending], description: "`pending`: its Runner confirmed here before and hasn't confirmed `revision`; `not_applied`: it couldn't apply `revision`. Either way `acceptTask` refuses it `runner_rules_pending`. The Runner's report, never proof." }
+        code: { type: [string, "null"], enum: [runner_update_needed, rules_invalid, null] }
+        confirmed_revision: { type: integer, minimum: 0, description: "The highest revision it said it applied; 0 for none." }
+        updated_at: { type: [integer, "null"], description: "When it last reported, in milliseconds since the epoch." }
+        effective: { $ref: "#/components/schemas/RunnerRulesEffective", description: "As on `getRunnerRulesStatus` to its controller: only once its Runner reported it with an Applied confirmation." }
+    RunnerRulesAttentionList:
+      type: object
+      additionalProperties: false
+      required: [agents, truncated, incomplete]
+      properties:
+        agents: { type: array, items: { $ref: "#/components/schemas/RunnerRulesAttention" }, description: "Grouped by room, in room ID order, then agent ID order." }
+        truncated: { type: boolean, description: "More than 50 administered organizations, or more than 50 candidate rooms: some rooms weren't asked." }
+        incomplete: { type: boolean, description: "A room failed or didn't answer in 3 seconds: its rows, if any, are missing." }
     TestingSettings:
       type: object
       additionalProperties: false

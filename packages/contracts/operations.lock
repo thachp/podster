@@ -168,6 +168,7 @@ listReleases GET /v1/workspaces/{ws}/releases
 listReports GET /v1/moderation/reports
 listRepositoryGrants GET /v1/workspaces/{ws}/repository/grants
 listRoles GET /v1/workspaces/{ws}/roles
+listRunnerRulesAttention GET /v1/me/runner-rules/attention
 listRunnerRulesStatus GET /v1/workspaces/{ws}/runner-rules/status
 listTakedownFindings GET /v1/moderation/takedown-findings
 listTaskReferences GET /v1/workspaces/{ws}/tasks/{t}/references

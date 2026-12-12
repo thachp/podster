@@ -171,6 +171,8 @@ export function explainDemoRefusal(code: string, status: number) {
       return "A task links this revision as its design reference. Unlink it on that task first. Nothing changed.";
     case "demo_revisions_full":
       return `This workroom keeps ${REVISIONS_KEPT} revisions. Retire one first. Nothing changed.`;
+    case "design_refs_full":
+      return "This task already names 5 designs, counting ones you can't see. Unlink one first. Nothing changed.";
     case "demo_limit":
       return `This workroom has published ${PUBLISHES_A_DAY} Demos today. Try again tomorrow. Nothing changed.`;
     case "demo_not_found":

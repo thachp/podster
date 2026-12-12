@@ -778,7 +778,7 @@ impl Workspace {
     }
 
     /// The payee's standing, with their account read from Stripe first. Not ready when their object can't say.
-    async fn payee_fresh(&self, person: &str) -> R<Standing> {
+    pub(super) async fn payee_fresh(&self, person: &str) -> R<Standing> {
         let unknown = Standing {
             ready: false,
             approved: false,
@@ -867,13 +867,13 @@ impl Workspace {
     }
 }
 
-/// The payee as their object said just before a transfer.
-struct Standing {
-    ready: bool,
-    approved: bool,
+/// The payee as their object said just before a transfer (also an idea reward's, slice R7).
+pub(super) struct Standing {
+    pub(super) ready: bool,
+    pub(super) approved: bool,
     /// Whether their account was read from Stripe for this transfer.
-    fresh: bool,
-    account: Option<String>,
+    pub(super) fresh: bool,
+    pub(super) account: Option<String>,
 }
 
 fn log(payment: &str, outcome: &str) {

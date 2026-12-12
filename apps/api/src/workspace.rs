@@ -94,6 +94,7 @@ mod held;
 mod hostname;
 mod hostname_recheck;
 mod idea_reward_lines;
+mod idea_reward_payouts;
 mod idea_rewards;
 mod ideas;
 mod label_retire;
@@ -5219,6 +5220,9 @@ impl Workspace {
         }
         if req.path() == crate::operator_payments::INTERNAL_PAYMENT_OPERATOR {
             return self.payment_operator(req).await;
+        }
+        if req.path() == crate::operator_idea_rewards::INTERNAL_IDEA_REWARD_OPERATOR {
+            return self.idea_reward_operator(req).await;
         }
         if req.path() == repositories::INTERNAL_LINK_HOLDS {
             return self.answer_link_holds(req).await;

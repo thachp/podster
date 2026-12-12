@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { setUrl } from "@/test/next-navigation";
 import { forgetRoomRepositories } from "../settings/repository-read";
-import { createFields, deliverableChanged, deliverableProblem, draftFromRole, mismatchHint, pickRole, sortTypes, toggleType, updateFields } from "./deliverable-model";
+import { createFields, DELIVERABLE_ROLES, deliverableChanged, deliverableProblem, draftFromRole, mismatchHint, pickRole, sortTypes, toggleType, updateFields } from "./deliverable-model";
 import type { Room, Task, TaskDetail } from "./task-model";
 import { TaskSheet } from "./task-sheet";
 
@@ -72,6 +72,22 @@ describe("the model", () => {
     let full = draftFromRole("");
     for (const code of ["pull_request", "mockup", "decision", "document", "note"] as const) full = toggleType(full, code);
     expect(full.types).toEqual(["pull_request", "mockup", "decision", "document"]);
+  });
+
+  it("takes role suggestions from the generated role catalog, with the demo's values", () => {
+    // roles.yaml's default_deliverable, in the catalog's order; each value is the demo's DLV_ROLES entry for that role.
+    expect(DELIVERABLE_ROLES.map((role) => [role.id, role.label, role.types, role.text])).toEqual([
+      ["product_manager", "Product manager", ["decision", "document"], "A short PRD linked from the Brief, and a proposed decision for anything it settles."],
+      ["full_stack_engineer", "Full-stack engineer", ["pull_request"], "A pull request against `main` with the change and its tests."],
+      ["frontend_engineer", "Frontend engineer", ["pull_request"], "A pull request with the page change, its tests and a screenshot at phone width."],
+      ["backend_engineer", "Backend engineer", ["pull_request"], "A pull request with the change, its tests and any migration."],
+      ["architect", "Architect", ["decision", "document"], "Propose an Architecture decision on the Decisions page and link a design note in the Brief. No pull request."],
+      ["qa", "QA", ["test_report"], "A test report on the preview build you tested."],
+      ["code_reviewer", "Code reviewer", ["code_review"], "A review of the named pull request at the named commit."],
+      ["ui_ux_designer", "UI/UX designer", ["mockup"], "A mockup of each screen that changes, linked here."],
+    ]);
+    // A catalog role with no default deliverable offers none.
+    expect(draftFromRole("technical_writer")).toEqual({ role: "", types: [], text: "", touched: false });
   });
 
   it("refuses what the server would, and sends nothing for Not specified on create", () => {

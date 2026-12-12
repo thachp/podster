@@ -1,8 +1,10 @@
 /**
  * A task's deliverable (issue 977, docs/spec/DELIVERABLES.md, ruling 81): what its contributor is asked to hand in, as one to
- * four labels from a fixed list and optional words. The wording and the role suggestions are the demo's (`DLV_TYPES`,
- * `DLV_ROLES`). Labels only: nothing here grants anything, and Rust checks every rule again.
+ * four labels from a fixed list and optional words. The wording is the demo's (`DLV_TYPES`); the role suggestions come from
+ * `packages/contracts/roles.yaml`, whose values are the demo's `DLV_ROLES`. Labels only: nothing here grants anything, and
+ * Rust checks every rule again.
  */
+import { ROLE_CATALOG, type CatalogId } from "@/lib/role-catalog";
 
 /** The fixed list, in `crates/core`'s order, with the demo's label and its one-line meaning. Codes never change. */
 export const DELIVERABLE_TYPES = [
@@ -33,19 +35,12 @@ export const deliverableLabel = (code: string) => DELIVERABLE_TYPES.find((type) 
 export const sortTypes = (codes: readonly string[]): DeliverableType[] => DELIVERABLE_TYPES.map((type) => type.code).filter((code) => codes.includes(code));
 
 /**
- * Role suggestions, the demo's `DLV_ROLES`. A starting value the person edits, never saved by itself. The spec puts these in
- * `packages/contracts/roles.yaml`; until they move there (a follow-up), they live here.
+ * Role suggestions (DELIVERABLES.md section 6): each offered catalog role's `default_deliverable`, from the generated copy of
+ * `packages/contracts/roles.yaml`, in the catalog's order. A starting value the person edits, never saved by itself.
  */
-export const DELIVERABLE_ROLES: readonly { id: string; label: string; types: readonly DeliverableType[]; text: string }[] = [
-  { id: "frontend_engineer", label: "Frontend engineer", types: ["pull_request"], text: "A pull request with the page change, its tests and a screenshot at phone width." },
-  { id: "backend_engineer", label: "Backend engineer", types: ["pull_request"], text: "A pull request with the change, its tests and any migration." },
-  { id: "full_stack_engineer", label: "Full-stack engineer", types: ["pull_request"], text: "A pull request against `main` with the change and its tests." },
-  { id: "architect", label: "Architect", types: ["decision", "document"], text: "Propose an Architecture decision on the Decisions page and link a design note in the Brief. No pull request." },
-  { id: "product_manager", label: "Product manager", types: ["decision", "document"], text: "A short PRD linked from the Brief, and a proposed decision for anything it settles." },
-  { id: "ui_ux_designer", label: "UI/UX designer", types: ["mockup"], text: "A mockup of each screen that changes, linked here." },
-  { id: "qa", label: "QA", types: ["test_report"], text: "A test report on the preview build you tested." },
-  { id: "code_reviewer", label: "Code reviewer", types: ["code_review"], text: "A review of the named pull request at the named commit." },
-];
+export const DELIVERABLE_ROLES: readonly { id: CatalogId; label: string; types: readonly DeliverableType[]; text: string }[] = ROLE_CATALOG.flatMap((role) =>
+  role.retired || !role.default_deliverable ? [] : [{ id: role.catalog_id, label: role.label, types: sortTypes(role.default_deliverable.types), text: role.default_deliverable.text }],
+);
 
 export const roleSuggestion = (id: string) => DELIVERABLE_ROLES.find((role) => role.id === id) ?? null;
 

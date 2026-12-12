@@ -8,8 +8,9 @@
 //! that. A person's idea sent while the round's money left covers the base reward **sets it aside** ([`submit_reward`]); a
 //! triager **promises** it at acceptance, at that amount or raised, never lowered, within 5 to 100 USD and what's left
 //! ([`decide_accept`]); reject, duplicate and withdraw **give it back** ([`decide_give_back`]); a reopen takes it back only
-//! while the same round is funded and covers it ([`decide_reopen`]); closing the round ends every reward not promised and
-//! refunds `funded − committed` once ([`decide_close`]).
+//! while rewards are on and the same round is funded and covers it ([`decide_reopen`]); each move keeps the round within
+//! what it was funded ([`moved_counts`]); closing the round ends every reward not promised and refunds `funded − committed`
+//! once ([`decide_close`]).
 //!
 //! **Only people are paid** (decision 282). An idea an agent sent never has a reward, set aside, added or raised, and its
 //! sender is never a payee ([`eligible`], [`payee_is_person`]). Nor is the room's owner, a human admin or the round's funder,
@@ -734,10 +735,12 @@ pub fn decide_give_back(line: Option<Line>) -> Option<LineMove> {
     }
 }
 
-/// A reopen: a reward given back, or ended with its round, is set aside again only while the same round is funded, covers
-/// it, and the sender may still be paid; otherwise it reopens with none (`ended_on_reopen`), and a triager may add one
-/// when accepting. `line_round` is the line's own round.
+/// A reopen: a reward given back, or ended with its round, is set aside again only while rewards are on (`switched_on`:
+/// both switches and a test key, as a new idea's), the same round is funded and covers it, and the sender may still be
+/// paid; otherwise it reopens with none (`ended_on_reopen`), and a triager may add one when accepting. `line_round` is the
+/// line's own round.
 pub fn decide_reopen(
+    switched_on: bool,
     line: Option<Line>,
     line_round: Option<&Round>,
     sender: Sender,
@@ -749,7 +752,7 @@ pub fn decide_reopen(
     let shown = line.shown_minor?;
     let covered = line.round_is_open
         && line_round.is_some_and(|r| r.status == RoundStatus::Funded && r.available() >= shown);
-    Some(if covered && eligible(sender) {
+    Some(if switched_on && covered && eligible(sender) {
         LineMove {
             to: LineState::SetAside,
             unreserve_minor: 0,
@@ -762,6 +765,30 @@ pub fn decide_reopen(
             reserve_minor: 0,
         }
     })
+}
+
+/// A round's set-aside and promised money after a line's move: `unreserve` taken off what's set aside, `reserve` added to
+/// it, `commit` added to what's promised, answered as `(reserved, committed)`. Nothing is set aside or promised from a
+/// round that isn't funded (`payment_locked`), and never past what it was funded (`reward_budget_short`); giving back more
+/// than is set aside, or a negative amount, means the room's rows disagree, so nothing moves (`payment_locked`).
+pub fn moved_counts(
+    round: &Round,
+    unreserve: i64,
+    reserve: i64,
+    commit: i64,
+) -> Result<(i64, i64), RewardError> {
+    if unreserve < 0 || reserve < 0 || commit < 0 || unreserve > round.reserved_minor {
+        return Err(RewardError::PaymentLocked);
+    }
+    if (reserve > 0 || commit > 0) && round.status != RoundStatus::Funded {
+        return Err(RewardError::PaymentLocked);
+    }
+    let reserved = round.reserved_minor - unreserve + reserve;
+    let committed = round.committed_minor.saturating_add(commit);
+    if reserved.saturating_add(committed) > round.funded_minor {
+        return Err(RewardError::BudgetShort);
+    }
+    Ok((reserved, committed))
 }
 
 /// A round's close: what comes back to the funder as one partial refund of the round's charge, `funded − committed`.

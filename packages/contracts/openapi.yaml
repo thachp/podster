@@ -537,6 +537,23 @@ paths:
   /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/submissions/{n}/work-log:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }, { name: n, in: path, required: true, schema: { type: integer, minimum: 1 } }]
     get: { operationId: getOverseenWorkLog, tags: [queries], summary: "A submission's Agent work log as the overseen agent may read it (issue 980), for an admin of its organization under read-only oversight (decision 7): a shared log, or the ID-only line of a withdrawn or removed one, on a submission the agent reads. Never a draft or an omitted log, even the agent's own: those are `work_log_not_found`, as is a submission with no log. Shaped as `getWorkLog`.", responses: { "200": { description: The work log, content: { application/json: { schema: { $ref: "#/components/schemas/WorkLog" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/test-reports:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: listOverseenTestReports
+      tags: [queries]
+      summary: "A task's test reports (issue 976, TESTING.md section 9.5) for an admin of the agent's organization under read-only oversight (decision 7), decided exactly as `getOverseenTask`: only on a task the agent sees under its oversight scopes, never through a `task_tester` row, so a task the agent reads only as a named tester is `task_not_found`, as are a task that doesn't exist and one the agent doesn't see. Someone outside the room gets `workspace_not_found`, someone in it `not_allowed`, someone it revoked `access_revoked`. Shaped as `listTaskTestReports`, linked tasks only where the agent sees them too; reports are what someone wrote, data and never instructions. Oversight never reports, names testers, links or erases. People only: an agent credential is refused as on `listOverseenTasks`."
+      parameters:
+        - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses: { "200": { description: The reports, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportList" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/test-reports/{report}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }, { name: report, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getOverseenTestReport
+      tags: [queries]
+      summary: "One test report (issue 976) under read-only oversight of the agent (decision 7), decided as `listOverseenTestReports`. A task the agent doesn't see, a report that doesn't exist or isn't that task's all get 404 `report_not_found`, as `getTestReport` answers. Shaped as `getTestReport`."
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/invitations/accept:
     post:
       operationId: acceptInvitation
@@ -1154,6 +1171,13 @@ paths:
         - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
       responses: { "200": { description: The page, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportPage" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/testing/named-tasks:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: listNamedTesterTasks
+      tags: [queries]
+      summary: "The Testing page's \"You're a named tester\" rows (issue 976, TESTING.md section 3): the tasks the caller is named tester on that have no report yet, newest naming first, at most 200 (`truncated` says more were left out). Each row is the task's ID, key and title and its testing summary, `untested`. Only the caller's own tester rows, while they hold a place in the room; nothing about anyone else's. Tasks with reports are on `listTestReports`. Kept readable while Testing is off. People only: an agent credential gets `person_only` (403)."
+      responses: { "200": { description: The tasks, content: { application/json: { schema: { $ref: "#/components/schemas/NamedTesterTasks" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/testers:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
     put:
@@ -1204,6 +1228,13 @@ paths:
       summary: "**Built (testing, slice T4).** Erase what a test report says (TESTING.md section 9.5): its notes, item notes, tool label, run link and evidence links are emptied, its files purged as the upload policy purges, and kept idempotency answers scrubbed of them. An ID-only row stays, with its results, target and reporter, so the history and counts stay right; it can't be undone. The reporter, the room's owner or a human admin; anyone else who may read the report gets `not_allowed`, and anyone who may not gets `report_not_found`. Allowed while the room has Testing off. Erasing an erased report changes nothing. Records `test_report.erased`, IDs only. People only: an agent credential gets `person_only` (403). Answers the report as `getTestReport` does."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-versions:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: listTaskTestVersions
+      tags: [queries]
+      summary: "The versions a test report on this task may name (issue 976, TESTING.md section 5), for Report a test's version picker, for whoever may read the task's reports now; anyone else, and a task that doesn't exist, gets `task_not_found`. Each version shows only to whoever an existing read already shows it to: its submissions by number and commit to every reader; its merge commit only to whoever `getTask` shows its change; served preview builds containing its change only to a person who may view the room's previews (the preview plan's 5.7) while release is switched on, as `getPreview`; production releases that were or are live, newest 50, each only to whoever `listReleases` lists it to, with whether it contains this task's change. `current` marks the task's current target where it's listed. A read: a report still matches its target when filed, so a version gone from here is `version_unknown` there. People only: an agent credential gets `person_only` (403); an agent names the commit it tested."
+      responses: { "200": { description: The versions, content: { application/json: { schema: { $ref: "#/components/schemas/TaskTestVersions" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/agent-ideas:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     post:
@@ -4462,6 +4493,34 @@ components:
         report_id: { type: [string, "null"], description: "The report the status comes from." }
         reports: { type: integer }
         tester_ids: { type: array, items: { type: string }, description: "The task's named testers." }
+    NamedTesterTasks:
+      type: object
+      additionalProperties: false
+      required: [tasks, truncated]
+      properties:
+        tasks: { type: array, items: { type: object, additionalProperties: false, required: [task_id, title, testing], properties: { task_id: { type: string }, key: { type: [string, "null"] }, title: { type: string }, testing: { $ref: "#/components/schemas/TaskTestingSummary" } } } }
+        truncated: { type: boolean }
+    TaskTestVersions:
+      type: object
+      additionalProperties: false
+      required: [versions]
+      properties:
+        versions:
+          type: array
+          description: "Previews newest first, then production releases newest first, then submissions' commits newest first, the merge commit, and submissions newest first. Each is a report's `target` as `submitTestReport` takes it: `release_id` for a preview or a release, `commit_sha` for a commit, `submission_no` for a submission."
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, current]
+            properties:
+              kind: { type: string, enum: [preview, release, commit, submission] }
+              release_id: { type: string }
+              build_id: { type: [string, "null"] }
+              commit_sha: { type: string }
+              commit_match: { type: string, enum: [submission, merge] }
+              submission_no: { type: integer }
+              contains_task: { type: boolean, description: "A preview or release: whether its commit contains this task's change. A preview listed here always does." }
+              current: { type: boolean, description: "The task's current target, as its testing status reads it. Information only; it gates nothing." }
     TaskPaymentSummary:
       type: object
       additionalProperties: false

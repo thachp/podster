@@ -110,7 +110,32 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // Custom hostname: one name, a TXT challenge, then active; it can't be the preview's name; removing works.
   input('demo-host', 'preview.bakeryonelm.example'); submit('demo-host'); if (S.design.host) fail('took the preview\'s name');
   input('demo-host', 'demo.bakeryonelm.example'); submit('demo-host'); c = content(); want('host waiting', c, 'demo.bakeryonelm.example', 'TXT', '_podster-challenge.demo.bakeryonelm.example', 'DNS waiting', 'data-act="demo-host-check"');
-  click({ act: 'demo-host-dns' }); want('host ok', content(), 'DNS proved', 'TLS active'); none('one per room', content(), 'data-form="demo-host"');
+  const NAME = '<span class="mono">demo.bakeryonelm.example</span>', CHIPS = 'role="group" aria-label="DNS and TLS"', RECS = ['_podster-challenge.', 'podster-verify=', 'data-act="demo-host-check"', 'data-act="demo-host-dns"', 'data-act="demo-host-tls"', 'data-act="demo-host-rm"'];
+  const KEEP = 'Keep these records published. Podster checks the TXT record again every day';
+  const OTHERS = ['dana', 'marco'];
+  want('host chips group', c, CHIPS);
+  // G6 decisions 1 and 7: only the owner sees a request, its records and its controls. Others get getDemo's custom_hostname,
+  // which shows a name only once it's claimed and routed, and routing opens only once Cloudflare reads it active.
+  const hidden = (st) => {
+    for (const as of OTHERS.concat('rosa')) { c = page(as); none(st + ' host as ' + as, c, NAME, CHIPS, 'DNS waiting', 'TLS waiting', ...RECS); }
+    for (const as of OTHERS) { c = page(as); want(st + ' host as ' + as, c, '<input class="in mono" style="flex:1;min-width:180px" disabled placeholder="demo.bakeryonelm.example" aria-label="Custom Demo hostname"><button class="btn" disabled aria-disabled="true" title="Only Elena can set the Demo&#39;s hostname">Connect</button>'.replace('&#39;', "'")); }
+  };
+  // Nobody else can move or remove it, whatever they click.
+  const inert = (st) => { for (const as of OTHERS) { page(as); for (const act of ['demo-host-check', 'demo-host-dns', 'demo-host-tls', 'demo-host-rm', 'demo-host-rm-go']) { click({ act }); if (!S.design.host || S.design.host.st !== st || S.design.hostAsk) fail(as + ' changed the hostname with ' + act); } } };
+  hidden('pending'); inert('wait'); c = page('elena');
+  // Claimed, TLS pending: DNS proved, TLS waiting; it doesn't serve yet. The owner keeps the records, told to keep them published.
+  click({ act: 'demo-host-dns' }); c = content(); want('host tls', c, CHIPS, 'DNS proved', 'TLS waiting', KEEP, '_podster-challenge.demo.bakeryonelm.example', 'podster-verify=', 'data-act="demo-host-check"', 'data-act="demo-host-tls"', 'data-act="demo-host-rm"'); none('host tls', c, 'TLS active', '<br>demo.bakeryonelm.example');
+  hidden('tls'); inert('tls'); c = page('elena');
+  // Removing a claimed name asks first; Keep it leaves it.
+  click({ act: 'demo-host-rm' }); c = content(); if (!S.design.host) fail('tls removed without asking'); want('tls remove ask', c, 'Remove demo.bakeryonelm.example?', 'data-act="demo-host-rm-go"');
+  click({ act: 'demo-host-rm-cancel' }); if (!S.design.host || S.design.hostAsk) fail('keep it');
+  click({ act: 'demo-host-rm' }); click({ act: 'demo-host-rm-go' }); if (S.design.host || toastNow() !== 'Removed. Podster is removing the name.') fail('tls remove ' + toastNow());
+  // A pending request drops at once.
+  input('demo-host', 'demo.bakeryonelm.example'); submit('demo-host'); click({ act: 'demo-host-rm' }); if (S.design.host || toastNow() !== 'The request is dropped.') fail('drop pending ' + toastNow());
+  input('demo-host', 'demo.bakeryonelm.example'); submit('demo-host'); click({ act: 'demo-host-dns' });
+  click({ act: 'demo-host-tls' }); c = content(); want('host ok', c, CHIPS, 'DNS proved', 'TLS active', KEEP, '_podster-challenge.demo.bakeryonelm.example', 'data-act="demo-host-rm"'); none('one per room', c, 'data-form="demo-host"', 'TLS waiting', 'data-act="demo-host-check"');
+  for (const as of OTHERS) { c = page(as); want('ok host as ' + as, c, NAME, CHIPS, 'DNS proved', 'TLS active'); none('ok host as ' + as, c, ...RECS); }
+  inert('ok'); c = page('elena');
   // Grants: take back and give.
   click({ act: 'demo-grant-rm', p: 'Design Agent' }); if (S.design.grants.length) fail('take back');
   change('demo-grant-pick', 'Coding Agent'); click({ act: 'demo-grant-add' }); if (!S.design.grants.some((g) => g[0] === 'Coding Agent')) fail('give');
@@ -156,7 +181,7 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // Back to Room only is a takedown (ruling 87): it works with Design off.
   S.design.access = 'public'; c = page(); none('off room only', c, 'data-act="demo-access" data-v="room" disabled');
   click({ act: 'demo-access', v: 'room' }); if (S.design.access !== 'room') fail('off: back to Room only refused');
-  click({ act: 'demo-host-rm' }); if (S.design.host) fail('off hostname removal');
+  click({ act: 'demo-host-rm' }); if (!S.design.host) fail('off: removed a claimed name without asking'); click({ act: 'demo-host-rm-go' }); if (S.design.host || toastNow() !== 'Removed. The name stops serving the Demo.') fail('off hostname removal');
   // Ruling 95: taking a grant back narrows access, so it works with Design off; giving one doesn't.
   S.design.grants = [['Design Agent', 'agent', 'Elena Lopez', 'today']]; c = page(); want('off take back', c, 'data-act="demo-grant-rm"'); none('off take back', c, 'data-act="demo-grant-rm" disabled');
   click({ act: 'demo-grant-rm', p: 'Design Agent' }); if (S.design.grants.length) fail('off: taking back a grant refused');

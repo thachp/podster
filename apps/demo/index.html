@@ -3449,13 +3449,24 @@ function designPage() {
     '<span class="faint" style="font-size:13px">' + D.today + ' of 20 publishes today · ' + D.revs.filter((r) => r.st !== 'expired').length + ' of 100 revisions kept. Drafts expire 30 days after they\'re served unless approved. Only an approved revision, or one from main, can be current.</span></div>';
   // Custom hostname (owner Q4): one per room, owner-verified, through the existing claim flow with a TXT challenge.
   const H = D.host;
+  const own = w === 'elena';
   const hostWhy = off ? OFFW : 'Only Elena can set the Demo\'s hostname';
-  const host = H
-    ? '<div class="panel" style="padding:4px 18px"><div class="row" style="padding:12px 0;flex-wrap:wrap"><span style="flex:1;min-width:200px"><span class="mono">' + esc(H.name) + '</span><br><span class="faint" style="font-size:12.5px">' + (H.st === 'ok' ? 'Serves the current Demo · HTTPS on' : 'Waiting for DNS · Podster checks every few minutes') + '</span></span>' +
-      (H.st === 'ok' ? '<span class="stage"><span class="dot" style="background:var(--done)"></span>DNS proved</span><span class="stage"><span class="dot" style="background:var(--done)"></span>TLS active</span>' : '<span class="stage"><span class="dot" style="background:var(--build)"></span>DNS waiting</span>') +
-      demoBtn('btn ghost', 'demo-host-rm', 'Remove', w === 'elena', 'Only Elena can remove the Demo\'s hostname') +
-      (H.st === 'ok' ? '' : '<div style="flex-basis:100%;display:flex;flex-direction:column;gap:8px;padding-top:6px"><span class="muted" style="font-size:13.5px">At the company where you bought the domain, add these records. The TXT record proves the name is yours.</span><div class="kvlist mono" style="margin:0;font-size:12.5px"><div><span>Type</span><span>TXT</span></div><div><span>Name</span><span>_podster-challenge.' + esc(H.name) + '</span></div><div><span>Value</span><span style="overflow-wrap:anywhere">podster-verify=9k3q7m2x8c4v1b6n</span></div></div><div class="kvlist mono" style="margin:0;font-size:12.5px"><div><span>Type</span><span>CNAME</span></div><div><span>Name</span><span>' + esc(H.name.split('.')[0]) + '</span></div><div><span>Points to</span><span>' + DEMO_MAIN + '</span></div></div><div style="display:flex;gap:8px;flex-wrap:wrap">' + demoBtn('btn', 'demo-host-check', 'Check now', w === 'elena' && !off, hostWhy) + '<button class="demo-note" data-act="demo-host-dns">Demo · pretend DNS is set</button></div></div>') + '</div></div>'
-    : (w === 'elena' && !off ? '<form class="row" data-form="demo-host" style="padding:0;border:0;gap:8px;flex-wrap:wrap"><input class="in mono" style="flex:1;min-width:180px" data-input="demo-host" placeholder="demo.bakeryonelm.example" value="' + esc(D.hostDraft) + '" aria-label="Custom Demo hostname"><button class="btn" type="submit">Connect</button></form>'
+  // G6 decisions 1 and 7: the request, its records, Check now and Remove are the owner's alone. Anyone else is shown only a
+  // claimed, routed name (getDemo's custom_hostname), and routing opens only once Cloudflare reads it active: never a pending
+  // request, and never one claimed while TLS is still waiting.
+  const hostSeen = H && (own || H.st === 'ok');
+  const chip = (done, label) => '<span class="stage"><span class="dot" style="background:var(--' + (done ? 'done' : 'build') + ')"></span>' + label + '</span>';
+  const hostChips = !H ? '' : '<span role="group" aria-label="DNS and TLS" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      (H.st === 'wait' ? chip(false, 'DNS waiting') : chip(true, 'DNS proved') + (H.st === 'ok' ? chip(true, 'TLS active') : chip(false, 'TLS waiting'))) + '</span>';
+  const hostLine = !H ? '' : H.st === 'ok' ? 'Serves the current Demo · HTTPS on' : H.st === 'tls' ? 'DNS proved · waiting for HTTPS, so it doesn\'t serve the Demo yet' : 'Waiting for DNS · Podster checks every few minutes';
+  const hostRecs = !H ? '' : '<span class="muted" style="font-size:13.5px">' + (H.st === 'wait' ? 'At the company where you bought the domain, add these records. The TXT record proves the name is yours.' : 'Keep these records published. Podster checks the TXT record again every day, and the name stops serving if it\'s gone.') + '</span><div class="kvlist mono" style="margin:0;font-size:12.5px"><div><span>Type</span><span>TXT</span></div><div><span>Name</span><span>_podster-challenge.' + esc(H.name) + '</span></div><div><span>Value</span><span style="overflow-wrap:anywhere">podster-verify=9k3q7m2x8c4v1b6n</span></div></div><div class="kvlist mono" style="margin:0;font-size:12.5px"><div><span>Type</span><span>CNAME</span></div><div><span>Name</span><span>' + esc(H.name.split('.')[0]) + '</span></div><div><span>Points to</span><span>' + DEMO_MAIN + '</span></div></div>';
+  const hostActs = !H || H.st === 'ok' ? '' : '<div style="display:flex;gap:8px;flex-wrap:wrap">' + demoBtn('btn', 'demo-host-check', 'Check now', !off, hostWhy) + (H.st === 'wait' ? '<button class="demo-note" data-act="demo-host-dns">Demo · pretend DNS is set</button>' : '<button class="demo-note" data-act="demo-host-tls">Demo · pretend HTTPS is ready</button>') + '</div>';
+  const hostAsk = H && own && D.hostAsk && H.st !== 'wait' ? '<div class="confirm" style="flex-basis:100%"><b>Remove ' + esc(H.name) + '?</b><span class="muted">' + (H.st === 'ok' ? 'It stops serving the Demo first. ' : 'It doesn\'t serve the Demo yet. ') + 'Podster then removes the name and gives up its claim. Asking for it again starts over with a new TXT record.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="demo-host-rm-go">Remove</button><button class="btn ghost" data-act="demo-host-rm-cancel">Keep it</button></div></div>' : '';
+  const hostOwner = !H || !own ? '' : hostAsk + '<div style="flex-basis:100%;display:flex;flex-direction:column;gap:8px;padding-top:6px">' + hostRecs + hostActs + '</div>';
+  const host = hostSeen
+    ? '<div class="panel" style="padding:4px 18px"><div class="row" style="padding:12px 0;flex-wrap:wrap"><span style="flex:1;min-width:200px"><span class="mono">' + esc(H.name) + '</span><br><span class="faint" style="font-size:12.5px">' + hostLine + '</span></span>' +
+      hostChips + (own ? demoBtn('btn ghost', 'demo-host-rm', 'Remove', true, '') : '') + hostOwner + '</div></div>'
+    : (own && !off ? '<form class="row" data-form="demo-host" style="padding:0;border:0;gap:8px;flex-wrap:wrap"><input class="in mono" style="flex:1;min-width:180px" data-input="demo-host" placeholder="demo.bakeryonelm.example" value="' + esc(D.hostDraft) + '" aria-label="Custom Demo hostname"><button class="btn" type="submit">Connect</button></form>'
       : '<div class="row" style="padding:0;border:0;gap:8px"><input class="in mono" style="flex:1;min-width:180px" disabled placeholder="demo.bakeryonelm.example" aria-label="Custom Demo hostname"><button class="btn" disabled aria-disabled="true" title="' + esc(hostWhy) + '">Connect</button></div>');
   // Grants
   const CANDS = DEMO_CANDS.filter((c) => !D.grants.some((g) => g[0] === c[0]));
@@ -3583,7 +3594,7 @@ function designAct(a, el) {
       else if (D.on) toast('Design turned on. Everything is as it was.');
       else { D.offBy = me().name; toast('Design turned off. The current Demo keeps serving until someone retires it.'); }
       break;
-    case 'demo-as': S.as = v === 'marco' ? 'marco' : 'elena'; D.as = v; D.ask = null; D.accessAsk = null; D.pubAsk = false; break;
+    case 'demo-as': S.as = v === 'marco' ? 'marco' : 'elena'; D.as = v; D.ask = null; D.accessAsk = null; D.pubAsk = false; D.hostAsk = false; break;
     case 'demo-access':
       if (!demoAdmin(w)) break;
       if (v === 'public') { if (refuseOff() || D.access === 'public') break; if (!demoMayPublic(w)) { toast('Refused: in a private workroom only Elena can make the Demo public.'); break; } D.accessAsk = 'public'; break; }
@@ -3604,9 +3615,12 @@ function designAct(a, el) {
       toast('Retired. Its address stops serving and won\'t be used again.'); break;
     }
     case 'demo-ask-cancel': D.ask = null; break;
-    case 'demo-host-rm': if (w !== 'elena') break; D.host = null; toast('Removed. The name stops serving the Demo.'); break;
-    case 'demo-host-check': if (refuseOff() || w !== 'elena') break; toast('Not yet. Podster can\'t see the TXT record. DNS changes can take a while.'); break;
-    case 'demo-host-dns': if (refuseOff() || !D.host) break; D.host.st = 'ok'; toast('Proved. ' + D.host.name + ' serves the current Demo over HTTPS.'); break;
+    case 'demo-host-rm': if (w !== 'elena' || !D.host) break; if (D.host.st === 'wait') { D.host = null; D.hostAsk = false; toast('The request is dropped.'); } else D.hostAsk = true; break;
+    case 'demo-host-rm-go': if (w !== 'elena' || !D.host) break; toast(D.host.st === 'ok' ? 'Removed. The name stops serving the Demo.' : 'Removed. Podster is removing the name.'); D.host = null; D.hostAsk = false; break;
+    case 'demo-host-rm-cancel': D.hostAsk = false; break;
+    case 'demo-host-check': if (refuseOff() || w !== 'elena' || !D.host) break; toast(D.host.st === 'tls' ? 'Not yet. DNS is proved, and the HTTPS certificate isn\'t ready. The name serves once it is.' : 'Not yet. Podster can\'t see the TXT record. DNS changes can take a while.'); break;
+    case 'demo-host-dns': if (refuseOff() || w !== 'elena' || !D.host) break; D.host.st = 'tls'; toast('Proved. The name is yours. It serves the Demo once its HTTPS certificate is ready.'); break;
+    case 'demo-host-tls': if (refuseOff() || w !== 'elena' || !D.host) break; D.host.st = 'ok'; toast('HTTPS is ready. ' + D.host.name + ' serves the current Demo.'); break;
     case 'demo-grant-add': { if (refuseOff() || !demoAdmin(w)) break; const p = D.grantPick || ''; const c = (DEMO_CANDS.find((x) => x[0] === p) || [])[1]; if (!c || D.grants.some((g) => g[0] === p)) break; D.grants.push([p, c, DEMO_PEOPLE[w][1], 'just now']); D.grantPick = null; toast(p + ' can publish drafts of design tasks they accept. Nothing else.'); break; }
     case 'demo-grant-rm': if (!demoAdmin(w)) break; /* Ruling 95: taking a grant back narrows access, so it works with Design off. */ D.grants = D.grants.filter((g) => g[0] !== el.dataset.p); toast('Taken back. ' + el.dataset.p + ' can\'t publish drafts any more.'); break;
     case 'demo-draft': {
@@ -3655,7 +3669,7 @@ function demoSeedRoom() {
 register({
   state: {
     // Design and the Demo site (issue 979, DESIGN-DEMO.md): off by default; as = whom the Design page is shown as (demo only).
-    design: { on: false, ever: false, as: 'elena', access: 'room', accessBy: '', accessAt: '', accessAsk: null, privAlso: false, revs: [], current: null, refs: {}, grants: [], grantPick: null, host: null, hostDraft: '', ask: null, pubAsk: false, mainCommit: '5549cbf95a2a9eca821bd00636fe68f87f05857b', today: 0, tc: { commit: '' }, revF: 'live', refOpen: false, refPick: null, offBy: 'Elena Lopez', seq: 0 }
+    design: { on: false, ever: false, as: 'elena', access: 'room', accessBy: '', accessAt: '', accessAsk: null, privAlso: false, revs: [], current: null, refs: {}, grants: [], grantPick: null, host: null, hostAsk: false, hostDraft: '', ask: null, pubAsk: false, mainCommit: '5549cbf95a2a9eca821bd00636fe68f87f05857b', today: 0, tc: { commit: '' }, revF: 'live', refOpen: false, refPick: null, offBy: 'Elena Lopez', seq: 0 }
   },
   views: {
     design: [designPage, 'Customer order tracker / <b>Design</b>']

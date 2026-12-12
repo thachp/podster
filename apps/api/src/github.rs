@@ -18,9 +18,10 @@ use futures_util::StreamExt;
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use podster_core::provisioning::{
     classify_creation, default_ignore_file, gone, installation_read, repository_gone,
-    token_answer_matches, Bypass, Creation, InstallationRead, Observed, RepoSettings, Ruleset,
-    SetupStep, WorkflowPermissions, DEFAULT_BRANCH_REF, DEFAULT_IGNORE_MESSAGE,
-    DEFAULT_IGNORE_PATH, PRESENCE_PERMISSIONS, PROVISIONING_PERMISSIONS, STATUS_CONTEXT,
+    token_answer_matches, Bypass, Creation, InstallationRead, Observed, RepoSettings,
+    RuleParameter, Ruleset, SetupStep, WorkflowPermissions, DEFAULT_BRANCH_REF,
+    DEFAULT_IGNORE_MESSAGE, DEFAULT_IGNORE_PATH, PRESENCE_PERMISSIONS, PROVISIONING_PERMISSIONS,
+    STATUS_CONTEXT,
 };
 use podster_core::rate_limit::{
     has_secondary_marker, primary_403, rate_limit_wait_ms, LimitSignals,
@@ -549,6 +550,39 @@ fn strings(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// One rule parameter's value, in the shapes `podster_core` judges. Anything else reads as `Other`, which never matches.
+fn rule_parameter(value: &Value) -> RuleParameter {
+    match value {
+        Value::Bool(b) => RuleParameter::Bool(*b),
+        Value::Number(n) => n.as_i64().map_or(RuleParameter::Other, RuleParameter::Int),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .map_or(RuleParameter::Other, RuleParameter::Texts),
+        _ => RuleParameter::Other,
+    }
+}
+
+/// Every parameter of every rule, as (rule type, name, value). Parameters that aren't an object read as one parameter
+/// named `?`, which `podster_core` never wants, so they fail closed; none at all, or `null`, read as none.
+fn rule_parameters(rules: &[Value]) -> Vec<(String, String, RuleParameter)> {
+    let mut out = vec![];
+    for rule in rules {
+        let rule_type = rule["type"].as_str().unwrap_or("?").to_string();
+        match &rule["parameters"] {
+            Value::Null => {}
+            Value::Object(parameters) => out.extend(
+                parameters
+                    .iter()
+                    .map(|(name, value)| (rule_type.clone(), name.clone(), rule_parameter(value))),
+            ),
+            _ => out.push((rule_type, "?".to_string(), RuleParameter::Other)),
+        }
+    }
+    out
+}
+
 /// One ruleset as GitHub describes it, in the terms `podster_core` judges.
 fn ruleset(detail: &Value) -> Ruleset {
     let rules = detail["rules"].as_array().cloned().unwrap_or_default();
@@ -579,6 +613,7 @@ fn ruleset(detail: &Value) -> Ruleset {
             .iter()
             .map(|rule| rule["type"].as_str().unwrap_or("?").to_string())
             .collect(),
+        rule_parameters: rule_parameters(&rules),
         required_statuses,
         // A token that can't see the bypass list gets an answer without one. That reads as unseen, never as empty.
         bypass: detail["bypass_actors"].as_array().map(|actors| {

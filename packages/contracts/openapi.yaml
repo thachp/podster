@@ -4171,9 +4171,9 @@ components:
         revision: { type: integer, minimum: 0, description: "Goes up by one on every change; 0 for a room with no rules." }
         schema: { type: integer, enum: [1], description: "A Runner that doesn't know this schema applies nothing here and reports `runner_update_needed`." }
         rules: { $ref: "#/components/schemas/RunnerRules" }
-        policy_version: { type: integer, description: "The room's policy version, for `setRunnerRules`; only to those who may change it." }
-        can: { type: object, additionalProperties: false, required: [change], properties: { change: { type: boolean } }, description: "What the caller may do now. It authorizes nothing." }
-        updated_at: { type: [integer, "null"], description: "When the rules last changed, in milliseconds since the epoch; null for a room nobody set them in. Display only, and only to people: an agent's answer never carries it, because Runner refuses an answer with a key it does not know." }
+        policy_version: { type: integer, x-audience: people, description: "The room's policy version, for `setRunnerRules`; only to people who may change it (`ManageRoom`, people only), never to an agent." }
+        can: { type: object, x-audience: people, additionalProperties: false, required: [change], properties: { change: { type: boolean } }, description: "What the caller may do now, only to people who may change the rules, never to an agent. It authorizes nothing." }
+        updated_at: { type: [integer, "null"], x-audience: people, description: "When the rules last changed, in milliseconds since the epoch; null for a room nobody set them in. Display only, and only to people: an agent's answer never carries it, because Runner refuses an answer with a key it does not know." }
     RunnerRulesEffective:
       type: object
       additionalProperties: false

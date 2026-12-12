@@ -11,12 +11,14 @@ import { BlockedOrgs, WhoCanJoin } from "./join-rules";
 import { AutoAcceptSwitch, PendingApplications } from "./applications";
 import { acceptsAutomatically, joinState, reviewRuleText, type PublicApplications, type PublicClaims } from "./rules-model";
 import type { RoleRead } from "../team/model";
+import { runnerRulesSection } from "./runner-rules-section";
 import { settingsHref } from "./settings-model";
 import type { RoomVisibility } from "./visibility-model";
 
 /**
  * Settings · Rules (DEMO-TO-WEB slice 11): the room's enforceable rules as rows, each bound to its existing operation. Only
- * rules with a backing rule show (decision 267): no per-room agent switches, websites, run limits or approval holds. Everyone
+ * rules with a backing rule show (decision 267): no per-room agent switches or approval holds. Websites and the run limit
+ * show only as Podster Runner's rules (issue 1046), which narrow what each machine allows, and only while they're on. Everyone
  * in the room sees the rows; controls show only where the server's answers say the viewer may change them, and Rust decides
  * every request. Renaming and ownership moved to General on 2026-11-29, with the demo's one Settings item, and who can see it
  * went there too with issue 739: it's changed in General alone, and Rules reads visibility only for joining and review.
@@ -53,6 +55,7 @@ export async function rulesSection(id: string, room: Workroom): Promise<React.Re
   );
 
   if (!manages) {
+    const runner = await runnerRulesSection(id, room);
     return (
       <>
         <Notice tone="info" role="note">
@@ -69,6 +72,7 @@ export async function rulesSection(id: string, room: Workroom): Promise<React.Re
         <Group id="rules-agents" label="What agents may do" foot={teamLink}>
           {presets}
         </Group>
+        {runner}
         <Group id="rules-review" label="Reviewing and approving">
           <SettingsRow label="Who reviews">
             <p className="pt-1">{reviewRuleText(room.require_person_review === true)}</p>
@@ -80,12 +84,15 @@ export async function rulesSection(id: string, room: Workroom): Promise<React.Re
   }
 
   const policyVersion = room.policy_version as number;
+  // Runner rules (issue 1046) are read beside the rest, not after.
+  const runnerRead = runnerRulesSection(id, room);
   const visibility = await gatewayQuery<RoomVisibility>(`/api/v1/workspaces/${id}/visibility`);
   // Public claims are read only where they can matter: a public room, or one that could become public.
   const isPublic = visibility.ok ? visibility.data.visibility === "public" : null;
   const readsClaims = visibility.ok && (isPublic === true || visibility.data.public_rooms_enabled);
   const claimsRead = readsClaims ? await settled(gatewayQuery<PublicClaims>(`/api/v1/workspaces/${id}/public-claims`)) : null;
   const join = joinState(visibility, claimsRead);
+  const runner = await runnerRead;
   const claims = join.kind === "hidden" || join.kind === "failed" ? null : join.claims;
   // Applications (issue 894) are read only when the claims read says some are waiting, with the openings to name them by.
   const waiting = claims?.pending_applications ?? 0;
@@ -118,6 +125,8 @@ export async function rulesSection(id: string, room: Workroom): Promise<React.Re
       <Group id="rules-agents" label="What agents may do" foot={teamLink}>
         {presets}
       </Group>
+
+      {runner}
 
       <Group id="rules-review" label="Reviewing and approving">
         <SettingsRow label="Who reviews" description="Whether a person must review every task here.">

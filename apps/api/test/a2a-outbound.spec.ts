@@ -153,6 +153,8 @@ describe("sending", () => {
     expect(message.parts[0].text).not.toContain("Two paragraphs");
     expect(message.parts[0].text).toContain("Mentions the dates.");
     expect(message.parts[0].text).toContain(`/w/${room}/tasks`);
+    // A task with no deliverable (Not specified) adds no Deliverable section.
+    expect(message.parts[0].text).not.toContain("## Deliverable");
     expect(request.authorization).toBe(`Bearer ${TOKEN}`);
     expect(request.a2aVersion).toBe("1.0");
     expect(await verifies(secret, request.signature, request.body)).toBe(true);
@@ -161,6 +163,33 @@ describe("sending", () => {
     // Redelivered: nothing more goes out.
     expect((await consume(room, attempt)).body.outcome).toBe("ack");
     expect(await sentTo(url)).toHaveLength(1);
+  });
+
+  it("carries the task's deliverable after the criteria, read now: its labels and its text (issue 977)", async () => {
+    const room = await newRoom();
+    const { agent, url } = await target(room);
+    const task = await offer(room, agent.id, { deliverable_types: ["document", "decision"], deliverable_text: "A design note in the Brief." });
+    // Edited after the offer and before the send: the send carries the deliverable the task has now.
+    await must(LEAD, "POST", `/v1/workspaces/${room}/tasks/${task.id}/update`, { version: task.version, deliverable_text: "Propose the decision, then link the note." });
+    const [attempt] = await attempts(room, task.id);
+    expect((await consume(room, attempt)).body.outcome).toBe("ack");
+    const [request] = await sentTo(url);
+    const text = JSON.parse(request.body).params.message.parts[0].text as string;
+    expect(text).toContain("## Acceptance criteria\n\nMentions the dates.\n\n## Deliverable\n\nProposed decision, Document\n\nPropose the decision, then link the note.");
+    expect(text).not.toContain("A design note in the Brief.");
+    // Labels only: the codes never go out, only the labels.
+    expect(text).not.toContain("document,");
+  });
+
+  it("sends nothing while the task's deliverable row is corrupt, and retries rather than send it as Not specified", async () => {
+    const room = await newRoom();
+    const { agent, url } = await target(room);
+    const task = await offer(room, agent.id, { deliverable_types: ["note"] });
+    await roomSql(room, "UPDATE task_deliverable SET types = 'not_a_type' WHERE task_id = ?", task.id);
+    const [attempt] = await attempts(room, task.id);
+    expect((await consume(room, attempt)).status).toBe(500);
+    expect(await sentTo(url)).toEqual([]);
+    expect((await attempts(room, task.id))[0]).toMatchObject({ state: "queued", tries: 0 });
   });
 
   it("counts a message with no task as sent, with no remote task to read", async () => {

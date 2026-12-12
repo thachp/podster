@@ -216,7 +216,7 @@ fn rules_json(rules: &RunnerRules) -> Value {
 }
 
 /// `getRunnerRules`: the rules, for anyone taking part, person or agent, guests included. `policy_version` and `can` only to
-/// whoever may change them.
+/// whoever may change them, and `updated_at` only to people.
 pub(super) fn read(sql: &SqlStorage, caller: &Caller) -> R<Value> {
     if !may_read_rules(caller) {
         return Err(ApiError::workspace_not_found());
@@ -228,6 +228,13 @@ pub(super) fn read(sql: &SqlStorage, caller: &Caller) -> R<Value> {
         "schema": SCHEMA,
         "rules": rules_json(&now.rules),
     });
+    // When the rules were last changed, for the web's "saved" time; null for a room nobody set them in. People only: Runner
+    // refuses an answer with a key it doesn't know (`runner_update_needed`), so an agent's answer keeps the shape it reads.
+    if caller.kind == PrincipalKind::Person {
+        answer["updated_at"] = json!(rows(sql, "SELECT updated_at FROM runner_rules", vec![])?
+            .first()
+            .and_then(|row| row["updated_at"].as_i64()));
+    }
     if may_set_rules(caller) {
         answer["policy_version"] =
             json!(rows(sql, "SELECT policy_version FROM workspace", vec![])?

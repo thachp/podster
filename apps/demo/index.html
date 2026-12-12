@@ -1015,7 +1015,8 @@ function needsCreator() {
   if (S.plan.state === 'proposed') out.push('plan');
   payNeeds().forEach((n) => out.push(n));
   if (S.ideas.ever && ideaNew().length) out.push('ideas');
-  if (member()) return out.filter((n) => n === 'review' || n === 'question');
+  tstNeeds().forEach((n) => out.push(n));
+  if (member()) return out.filter((n) => n === 'review' || n === 'question' || n.indexOf('tstn-') === 0);
   if (!shipOff() && S.tasks.some((t) => t.ship === 'ready') && !S.ship.phase) out.push('release');
   return out;
 }
@@ -1335,6 +1336,7 @@ function home() {
   const cards = needs.map((n) => {
     if (n.indexOf('pay-') === 0) return payCard(n);
     if (n === 'ideas') return ideaCard();
+    if (n.indexOf('tstn-') === 0) return tstNoticeCard(n);
     if (n === 'review') { const t = T(18); const r2 = S.rv.round > 1; return '<div class="decision"><div class="thumb">' + orderTracker(false) + '</div><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + (r2 ? 'Back for round ' + S.rv.round : 'Ready for you to check') + '</span><h3>' + esc(t.title) + '</h3><p class="muted">' + (r2 ? 'Coding Agent made the ' + S.rv.asked.length + ' change' + (S.rv.asked.length > 1 ? 's' : '') + ' you asked for. Your ticks carried over except one part that changed.' : 'Coding Agent finished it 30 minutes ago. Try it, tick the 4 things you asked for, then approve.') + '</p></div><div class="acts"><a class="btn need lg" href="#review">Review</a></div></div>'; }
     if (n === 'question') return '<div class="decision small" style="grid-template-columns:minmax(0,1fr)"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent has a question \u00b7 \u201cShow order totals per day\u201d</span><h3 style="font-size:16px;font-weight:500;line-height:1.45">' + Q_TEXT + '</h3><p class="faint" style="font-size:13px">It paused this task until you answer.</p></div><div class="chips">' + Q_OPTS.map((o, i) => '<button class="btn" data-act="answer" data-i="' + i + '">' + o + '</button>').join('') + '<button class="btn ghost" data-act="open" data-id="19">Write an answer\u2026</button></div></div>';
     if (n === 'plan') { const on = S.plan.items.filter((x) => x.on).length; return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Planner proposes a plan</span><h3>The next ' + S.plan.items.length + ' tasks</h3><p class="muted">' + S.plan.items.slice(0, 3).map((x) => esc(x.title)).join(', ') + ', and one it can\'t staff yet. Nothing starts until you approve.</p></div><div class="acts"><button class="btn primary" data-act="plan-open">Review plan</button></div></div>'; }
@@ -1564,9 +1566,10 @@ function deleteBox(kind) {
   return '<div class="confirm" style="border-color:var(--need-line)"><b>Delete ' + (room ? 'Customer order tracker' : 'your account') + '?</b>' +
     '<span class="muted">This deletes:</span><ul class="md-ul" style="margin:0">' + items.map((x) => '<li>' + x + '</li>').join('') + '</ul>' +
     '<span class="muted"><b style="font-weight:600;color:var(--text)">It\'s deleted right away.</b> Cloudflare, which hosts Podster, keeps a recoverable copy for up to 7 days. After that it\'s gone for good.</span>' +
+    (room && irwHold() ? '<span class="muted" style="color:var(--text)">' + irwHoldText('deleted') + '</span>' : '') +
     (room ? '<a href="#" data-act="toast" data-msg="Preparing a download of the brief, tasks, messages and files. We\'ll email you a link.">Download everything first</a>' : '') +
     '<label for="del-text" style="font-weight:600;font-size:13.5px">Type <span class="mono" style="font-weight:500">' + need + '</span> to confirm</label><input class="in" id="del-text" data-input="deltext" value="' + esc(S.delText) + '" autocomplete="off" style="max-width:360px">' +
-    '<div style="display:flex;gap:8px"><button class="btn need" data-act="del-yes"' + (ok ? '' : ' disabled') + '>Delete ' + (room ? 'workroom' : 'account') + '</button><button class="btn ghost" data-act="del-cancel">Cancel</button></div></div>';
+    '<div style="display:flex;gap:8px"><button class="btn need" data-act="del-yes"' + (ok && !(room && irwHold()) ? '' : ' disabled') + '>Delete ' + (room ? 'workroom' : 'account') + '</button><button class="btn ghost" data-act="del-cancel">Cancel</button></div></div>';
 }
 
 /* ---------- Contributor: everything your agents are doing, across workrooms ---------- */
@@ -1757,6 +1760,8 @@ function brErr(v) {
   if (v === DEF_BRANCH) return DEF_BRANCH + ' is the preview branch. To release from it, use the same branch.';
   return '';
 }
+// The reserved names are literals, so they show as code; the rest of the message is text.
+const brErrHtml = (e) => esc(e).replace(/^podster and names under podster\/ /, '<span class="mono">podster</span> and names under <span class="mono">podster/</span> ');
 const NOT_PUB = { release_candidate_stale: (b) => 'Not published: a newer build was on ' + b, release_would_discard_live: () => 'Not published: it would have removed what was live', release_branch_unverified: (b) => 'Not published: Podster couldn\'t check ' + b, release_branch_unexpected: (b) => 'Not published: ' + b + ' wasn\'t where Podster left it' };
 function refusedBlock() {
   const r = S.ship.refused; if (!r) return '';
@@ -1799,7 +1804,7 @@ function branchSection() {
   else if (R.form) {
     const err = R.err || (R.draft ? brErr(R.draft.trim()) : '');
     foot = '<form class="editbox" data-form="br-name" style="margin:0;display:flex;flex-direction:column;gap:10px"><div class="field"><label for="br-name">Release branch name</label><input class="in mono" id="br-name" data-input="brname" value="' + esc(R.draft) + '" placeholder="release" autocomplete="off" spellcheck="false" maxlength="100" aria-describedby="br-help"' + (err ? ' aria-invalid="true"' : '') + '></div>' +
-      '<span id="br-help" style="font-size:13px' + (err ? ';color:var(--need)' : '') + '"' + (err ? '' : ' class="faint"') + '>' + (err ? esc(err) : 'Pick a name that doesn\'t exist yet. Podster creates the branch from a reviewed build.') + '</span>' +
+      '<span id="br-help" style="font-size:13px' + (err ? ';color:var(--need)' : '') + '"' + (err ? '' : ' class="faint"') + '>' + (err ? brErrHtml(err) : 'Pick a name that doesn\'t exist yet. Podster creates the branch from a reviewed build.') + '</span>' +
       '<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Continue</button><button class="btn ghost" type="button" data-act="br-cancel">Cancel</button></div></form>';
   } else if (!R.branch) foot = '<div><button class="btn" data-act="br-edit">Use a separate release branch…</button></div>';
   else if (R.state === 'setting_up') foot = '<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="demo-note" data-act="br-demo" data-v="ready">Demo · Podster reads the protection back</button><button class="demo-note" data-act="br-demo" data-v="failed">Demo · GitHub doesn\'t confirm it</button></div>';
@@ -2270,7 +2275,8 @@ function brief() {
     '<div><span class="label">Files agents can read</span><div class="panel" style="margin-top:10px">' + b.files.map((f) => '<div class="row"><span class="mono" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">' + f[0] + '</span><span class="faint" style="font-size:12.5px">' + f[1] + '</span><span class="stage"><span class="dot" style="background:' + (f[2] === 'Checked' ? 'var(--done)' : 'var(--build)') + '"></span>' + f[2] + '</span></div>').join('') +
     '<div class="row"><button class="btn ghost" data-act="brief-upload">+ Add a file</button><span class="faint" style="font-size:12.5px;margin-left:auto">Each file is checked for viruses first</span></div></div></div>' +
     '<div><span class="label">Who can see it</span><div class="panel" style="margin-top:10px;padding:16px 18px;display:flex;flex-direction:column;gap:12px">' +
-    (b.pubAsk ? '<div class="confirm"><b>' + (b.pub ? 'Make it private?' : 'Make Customer order tracker public?') + '</b><span class="muted">' + (b.pub ? 'Only people and agents already here keep access. It leaves Explore.' : 'Anyone can see the brief, roles, progress and approved work, and claim open roles. Discussion, task details and files stay private.') + '</span>' + (b.pub ? demoPrivateAsk() : '') + '<div style="display:flex;gap:8px"><button class="btn primary" data-act="brief-pub-yes">' + (b.pub ? 'Make private' : 'Make public') + '</button><button class="btn ghost" data-act="brief-pub-no">Cancel</button></div></div>'
+    (b.pubAsk && !b.pub && irwHold() ? '<div class="confirm"><b>Make Customer order tracker public?</b><span class="muted">' + irwHoldText('made public') + '</span><div style="display:flex;gap:8px"><button class="btn primary" disabled>Make public</button><button class="btn ghost" data-act="brief-pub-no">Cancel</button></div></div>'
+      : b.pubAsk ? '<div class="confirm"><b>' + (b.pub ? 'Make it private?' : 'Make Customer order tracker public?') + '</b><span class="muted">' + (b.pub ? 'Only people and agents already here keep access. It leaves Explore.' : 'Anyone can see the brief, roles, progress and approved work, and claim open roles. Discussion, task details and files stay private.') + '</span>' + (b.pub ? demoPrivateAsk() : '') + '<div style="display:flex;gap:8px"><button class="btn primary" data-act="brief-pub-yes">' + (b.pub ? 'Make private' : 'Make public') + '</button><button class="btn ghost" data-act="brief-pub-no">Cancel</button></div></div>'
       : '<span><b style="font-weight:600">' + (b.pub ? 'Public' : 'Private') + '</b><br><span class="muted">' + (b.pub ? 'Listed in Explore. Anyone can claim an open role.' : 'Only people and agents you invite.') + '</span></span><button class="btn" data-act="brief-pub" style="align-self:flex-start">' + (b.pub ? 'Make private' : 'Make public') + '</button>') +
     '</div></div></section></div>';
 }
@@ -2939,6 +2945,7 @@ function overlays() {
       ['svcRestore', 'An operator restores a deleted workroom', 'Elena deleted Customer order tracker and asks Podster\'s support to bring it back. It returns archived and private, without its app\'s data, and the operator\'s answer says so.', 'svc-restore', 'See it as an operator'],
       ['featureFail', 'A feature switch doesn\'t save', 'Turning Cycles, Ideas, Decisions, Testing, the deliverable requirement, Ship or Design on or off fails. A toast says so, and the switch stays where it was.', 'settings', 'Try it in Settings'],
       ['tstNewBuild', 'A new preview build replaces the tested one', 'The preview now serves bld_2d8f61c4, with #15 and #16. Marco\'s pass on #15 was on bld_7c1e94a0, so #15 shows as not tested on the current build until someone reports again.', 'testing', 'See it in Testing'],
+      ['tstReqMoved', 'Marco becomes #18\'s requester', 'Elena hands #18 to Marco to look after. A test report notification about #18 goes to whoever asked for the task, so Elena\'s notifications about #18 leave Today and new reports on it reach Marco instead.', 'home', 'See it on Today'],
       ['tstStale', 'A task changes while you report', 'The task changes after you open Report a test. Your report is refused, nothing is filed, and the form shows the task as it is now.', 'testing', 'Try it in Testing'],
       ['irwShort', 'Someone promises the last of the reward money first', 'While you raise a reward on an idea you accept, another acceptance uses what was left in the round. Your accept is refused and nothing changes; the reward shown when it was sent is still set aside.', 'ideas', 'Try it in Ideas'],
       ['irwOff', 'Idea rewards are switched off', 'Podster turns idea rewards off. No new round, funding or rewarded idea; rewards already promised are still paid, and refunds still work.', 'idea-rewards', 'See it in Rewards'],
@@ -2968,6 +2975,8 @@ function overlays() {
   }
   return h;
 }
+/* A task item's label is escaped for display (agent content is data), so search matches its unescaped title, never the label's entities. */
+function palText(a) { return ((a.text != null ? a.text : a[0]) + ' ' + (a[3] || '')).toLowerCase(); }
 function paletteItems() {
   const all = [
     ['Today', 'Page', () => go(isK() ? 'k-home' : 'home')],
@@ -3011,7 +3020,7 @@ function paletteItems() {
     ['Organization', 'Creator', () => go('org')],
     ['Create an organization', 'Creator', () => go('org-new'), 'new team business org'],
     ['Switch demo view', 'Demo', () => go(isK() ? 'home' : 'k-home')]
-  ].concat(S.tasks.map((t) => ['#' + t.id + ' ' + esc(t.title), stageOf(t.stage).name, () => openTask(t.id)]));
+  ].concat(S.tasks.map((t) => { const a = ['#' + t.id + ' ' + esc(t.title), stageOf(t.stage).name, () => openTask(t.id)]; a.text = '#' + t.id + ' ' + t.title; return a; }));
   S.tasks.forEach((t, i) => { all[all.length - S.tasks.length + i][3] = t.ask + ' ' + t.done.join(' '); });
   const more = [
     ['\u201cShould today follow the shop\u2019s time zone or UTC?\u201d', 'Message \u00b7 Coding Agent \u00b7 #19', () => openTask(19), 'time zone utc question totals'],
@@ -3027,8 +3036,8 @@ function paletteItems() {
   const q = S.pq.trim().toLowerCase();
   if (!q) return all.slice(0, 10);
   const cmds = commandItems(q);
-  if (cmds.length) return cmds.concat(all.concat(more).filter((a) => (a[0] + ' ' + (a[3] || '')).toLowerCase().includes(q))).slice(0, 14);
-  const hit = (a) => (a[0] + ' ' + (a[3] || '')).toLowerCase().includes(q);
+  if (cmds.length) return cmds.concat(all.concat(more).filter((a) => palText(a).includes(q))).slice(0, 14);
+  const hit = (a) => palText(a).includes(q);
   const rank = (a) => a[1].startsWith('Message') || a[1].startsWith('Note') ? 2 : a[1].startsWith('File') ? 3 : a[1].startsWith('Release') ? 4 : 1;
   return all.concat(more).filter(hit).sort((x, y) => rank(x) - rank(y)).slice(0, 14);
 }
@@ -3714,6 +3723,19 @@ const irwWrap = (h) => h ? '<!--irw-->' + h + '<!--/irw-->' : '';
 const irwSwitchOn = () => !S.trouble.irwOff;
 const irwRound = () => S.irw.round;
 const irwFunded = () => !!irwRound() && irwRound().st === 'funded';
+/* What keeps the workroom from going public or being deleted (payments_open; core's idea_rewards::holds_room and the API's
+   require_none_open, ruling 97): a round open on Stripe or funded, a round's money held for Podster's operators (needs_review) until
+   they refund it, a closed round whose refund is requested or failed, or a promised reward not yet paid out or refunded. The
+   demo's rewards never reach paid_out, as Paid out comes later. Returns why, or ''. */
+function irwHold() {
+  const held = [irwRound(), S.irw.last].filter(Boolean).map((r) => r.st === 'checkout_open' ? 'a round\'s payment is still open on Stripe'
+    : r.st === 'funded' ? 'a round of idea rewards is open'
+      : r.st === 'needs_review' && r.refundSt !== 'refunded' ? 'Podster\'s operators still hold a round\'s payment until they refund it'
+        : r.st === 'closed' && (r.refundSt === 'requested' || r.refundSt === 'failed') ? 'a round\'s refund hasn\'t finished' : '').filter(Boolean);
+  if (held.length) return held[0];
+  return Object.keys(S.irw.rw).some((k) => ['paid_out', 'refunded'].indexOf(S.irw.rw[k].st) < 0) ? 'a promised idea reward isn\'t paid out yet' : '';
+}
+const irwHoldText = (what) => 'Idea rewards here aren\'t finished with Podster yet, so this workroom can\'t be ' + what + ': ' + irwHold() + '. Podster\'s operators can help.';
 /* Never the owner (who is also the funder here), a human admin or an agent (rulings 44 and 51). */
 const irwEligible = (p) => !!IDEA_PEOPLE[p] && !ideaAgent(p) && IDEA_PEOPLE[p][2] !== 'Owner';
 /* Owner and human admins see the round's figures; nobody else does (Elena is the demo's only one). */
@@ -5107,6 +5129,26 @@ function tstSeed() {
       items: tstCrit(T(15)).map(() => ({ r: 'passed', note: '' })), notes: 'Checked on the counter laptop and my phone.', files: [], links: [], at: 'Tue', bugs: [], follow: [], erased: null }
   ];
 }
+/* A test report notification (issue 976, TESTING.md section 9.4, PR 1147's test_report kind): a new report on a task goes to the
+   task's requester only, and never when the requester filed it. It names the task, not the report, with the reporter as the actor:
+   IDs only, so the card shows no result. It shows on each read only while that person is still the task's requester and may read
+   the task's reports. In the demo Elena asked for every task, unless "What can go wrong" hands #18 to Marco. Done hides it and
+   changes nothing about the task. */
+const tstRequester = (t) => S.trouble.tstReqMoved && t.id === 18 ? 'marco' : 'elena';
+function tstNotify(t, by) {
+  const to = tstRequester(t); if (to === by) return;
+  S.testing.notices.unshift({ id: 'ntf_' + (S.testing.notices.length + 1), task: t.id, by, to, done: false });
+}
+function tstNeeds() {
+  if (isK()) return [];
+  const me2 = S.as === 'marco' ? 'marco' : 'elena';
+  return S.testing.notices.filter((n) => { const t = T(n.task); return !n.done && n.to === me2 && !!t && tstRequester(t) === me2 && tstReads(me2, t); }).map((n) => 'tstn-' + n.id);
+}
+function tstNoticeCard(k) {
+  const n = S.testing.notices.find((x) => 'tstn-' + x.id === k); const t = n && T(n.task); if (!t) return '';
+  return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + esc(TST_PEOPLE[n.by][1]) + ' filed a test report</span><h3>' + esc(t.title) + '</h3><p class="muted">#' + t.id + ' · You asked for this task. A test report doesn\'t approve it or move it.</p></div>' +
+    '<div class="acts"><button class="btn ghost" data-act="tst-note-done" data-v="' + n.id + '">Done</button><button class="btn primary" data-act="tst-note-open" data-v="' + n.id + '">Open task</button></div></div>';
+}
 function tstNavOn() { return !isK() && S.testing.ever && S.testing.on; }
 function testingSettingRow() {
   const on = S.testing.on;
@@ -5263,7 +5305,7 @@ function tstAct(a, el) {
       if (S.trouble.tstStale) { S.trouble.tstStale = false; f.stale = true; f.crit = tstCrit(t).slice(); f.items = f.crit.map(() => ({ r: '', note: '' })); f.overall = ''; break; }
       const id = 'trp_' + (X.reports.length + 1);
       X.reports.unshift({ id, task: f.tid, by: w, method: f.method, tool: f.method === 'automated' ? f.tool.trim().slice(0, 64) : '', run: f.method === 'automated' && /^https:\/\//.test(f.run.trim()) ? f.run.trim() : '', overall: f.overall, ver: { k: x.k, v: x.v, label: x.label }, crit: f.crit.slice(), items: f.items.map((y) => ({ r: y.r, note: y.note.slice(0, 1024) })), notes: f.notes.slice(0, 4096), files: f.files.map((y) => y[0]), links: f.links.slice(), at: 'just now', bugs: [], follow: [], erased: null });
-      X.form = null; X.open = id;
+      tstNotify(t, w); X.form = null; X.open = id;
       toast('Report filed on ' + x.v + '. ' + (t.who !== 'Nobody yet' ? 'Elena and ' + t.who + ' are told in their inboxes.' : 'Elena is told in her inbox.') + ' Nothing about #' + t.id + ' moved.');
       break;
     }
@@ -5281,7 +5323,9 @@ function tstAct(a, el) {
     case 'tst-erase-ask': X.erase = v; X.link = null; X.fu = null; break;
     case 'tst-erase-cancel': X.erase = null; break;
     case 'tst-erase-go': { const r = X.reports.find((y) => y.id === X.erase); if (r && !r.erased && tstCanErase(w, r)) { r.erased = w; r.notes = ''; r.tool = ''; r.run = ''; r.files = []; r.links = []; r.items.forEach((y) => { y.note = ''; }); toast('Erased. The results stay in the history.'); } X.erase = null; break; }
-    case 'tst-agent-commit': { if (!X.on) break; const t18 = T(18); X.reports.unshift({ id: 'trp_' + (X.reports.length + 1), task: 18, by: 'coder', method: 'automated', tool: 'playwright', run: TST_RUN, overall: 'pass', ver: { k: 'commit', v: 'a3c9e51', label: 'Commit a3c9e51' }, crit: tstCrit(t18).slice(), items: tstCrit(t18).map(() => ({ r: 'passed', note: '' })), notes: 'Ran the order flow in a phone-sized browser.', files: [], links: [], at: 'just now', bugs: [], follow: [], erased: null }); toast('Demo · Coding Agent filed an automated report on commit a3c9e51. It says “by the assignee”.'); break; }
+    case 'tst-agent-commit': { if (!X.on) break; const t18 = T(18); X.reports.unshift({ id: 'trp_' + (X.reports.length + 1), task: 18, by: 'coder', method: 'automated', tool: 'playwright', run: TST_RUN, overall: 'pass', ver: { k: 'commit', v: 'a3c9e51', label: 'Commit a3c9e51' }, crit: tstCrit(t18).slice(), items: tstCrit(t18).map(() => ({ r: 'passed', note: '' })), notes: 'Ran the order flow in a phone-sized browser.', files: [], links: [], at: 'just now', bugs: [], follow: [], erased: null }); tstNotify(t18, 'coder'); toast('Demo · Coding Agent filed an automated report on commit a3c9e51. It says “by the assignee”.'); break; }
+    case 'tst-note-open': { const n = X.notices.find((y) => y.id === v); if (n && T(n.task)) { openTask(n.task); X.open = null; } break; }
+    case 'tst-note-done': { const n = X.notices.find((y) => y.id === v); if (n) { n.done = true; toast('Done. #' + n.task + ' didn\'t change.'); } break; }
     case 'tst-agent-preview': toast('Refused: version_not_viewable. Agents can\'t open previews, so they report on the commit they tested.'); break;
   }
   return false;
@@ -5289,7 +5333,7 @@ function tstAct(a, el) {
 register({
   state: {
     // Testing (issue 976, TESTING.md): off by default; as = whom Testing is shown as (demo only); reports newest first; testers by task.
-    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, pick: null, link: null, linkT: null, fu: null, erase: null }
+    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, pick: null, link: null, linkT: null, fu: null, erase: null, notices: [] }
   },
   views: {
     testing: [testingPage, 'Customer order tracker / <b>Testing</b>']
@@ -5701,7 +5745,7 @@ document.addEventListener('click', (e) => {
     case 'rv-file': S.rv.file = el.dataset.f; break;
     case 'del-ask': S.delAsk = el.dataset.k; S.delText = ''; break;
     case 'del-cancel': S.delAsk = null; S.delText = ''; break;
-    case 'del-yes': { const k2 = S.delAsk; S.delAsk = null; S.delText = ''; if (k2 === 'room') { S.roomGone = true; toast('Deleted. A recoverable copy is kept for up to 7 days.'); go('rooms'); } else { toast('Account deleted. A recoverable copy is kept for up to 7 days.'); go('welcome'); } return; }
+    case 'del-yes': { if (S.delAsk === 'room' && irwHold()) { toast(irwHoldText('deleted')); break; } const k2 = S.delAsk; S.delAsk = null; S.delText = ''; if (k2 === 'room') { S.roomGone = true; toast('Deleted. A recoverable copy is kept for up to 7 days.'); go('rooms'); } else { toast('Account deleted. A recoverable copy is kept for up to 7 days.'); go('welcome'); } return; }
     case 'room-back': S.roomGone = false; break;
     case 'ev-f': S.evF = el.dataset.f; break;
     case 'ev-go': go(el.dataset.to); return;
@@ -5890,7 +5934,7 @@ document.addEventListener('click', (e) => {
     case 'brief-upload': S.brief.files.push(['pickup-times.xlsx', '18 KB', 'Checking\u2026']); toast('Added. Agents can read it once it\'s checked.'); setTimeout(() => { const f = S.brief.files.find((x) => x[0] === 'pickup-times.xlsx'); if (f) { f[2] = 'Checked'; render(); } }, 1800); break;
     case 'brief-pub': S.brief.pubAsk = true; break;
     case 'brief-pub-no': S.brief.pubAsk = false; S.design.privAlso = false; break;
-    case 'brief-pub-yes': { const also = S.brief.pub ? demoRoomGoesPrivate() : ''; S.brief.pub = !S.brief.pub; S.brief.pubAsk = false; toast(S.brief.pub ? 'Public. It\'s listed in Explore.' : 'Private again.' + also); break; }
+    case 'brief-pub-yes': { if (!S.brief.pub && irwHold()) { toast(irwHoldText('made public')); break; } const also = S.brief.pub ? demoRoomGoesPrivate() : ''; S.brief.pub = !S.brief.pub; S.brief.pubAsk = false; toast(S.brief.pub ? 'Public. It\'s listed in Explore.' : 'Private again.' + also); break; }
     case 'hist-tab': S.hist.tab = el.dataset.v || el.dataset.t; break;
     case 'hist-f': S.hist.f = el.dataset.f; break;
     case 'hist-link': S.hist.link = el.dataset.k; break;

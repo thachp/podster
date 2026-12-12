@@ -9,8 +9,8 @@
 //   behind the test-key guard, and how the room's visibility bears on it (a new round only in a private room).
 // - The schemas are closed and hold exactly the fields listed here: an allow-list, so a new field fails until it's added on
 //   purpose. USD only, no Podster fee, and the Q6 figures as bounds.
-// - The new reasons are named only: each joins `Error.code` with the PR that first answers it, which check.mjs's scan
-//   enforces (a code nothing answers can't be listed).
+// - The new reasons joined `Error.code` with slice R6, which answers them; check.mjs's scan holds the enum to what the
+//   code answers.
 // idea-rewards.test.mjs shows each rule finds what it must.
 import { MONEY_WORDS, operationsOf, reachableSchemas } from "./paid-tasks.mjs";
 
@@ -27,7 +27,7 @@ export const REWARDS = {
 /** What an unbuilt route answers when the room already reads its path as something else: `GET .../ideas/{idea}`. */
 const UNBUILT = { getIdeaRewards: "a person gets `idea_not_found` (404), as for an idea that doesn't exist" };
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = [];
+const BUILT = ["getIdeaRewards", "getIdeaRewardOffer", "openIdeaRound", "closeIdeaRound"];
 /** The kill switches (section 7.6): only a new round refuses while either is off. */
 const OFF_REFUSES = ["openIdeaRound"];
 const OFF = "while `IDEA_REWARDS` or `PAID_TASKS` isn't `\"true\"` it answers `rewards_off` (404)";
@@ -159,6 +159,8 @@ export function ideaRewardProblems(api, classes, text) {
   // Section 11.2's reasons, named only: each joins `Error.code` with the PR that first answers it.
   const codes = schemas.Error?.properties?.error?.properties?.code?.enum ?? [];
   for (const reason of REASONS) if (!text.includes(`\`${reason}\``)) problems.push(`${reason}: an idea-reward reason isn't named in the contract`);
-  for (const reason of NEW_REASONS) if (codes.includes(reason) && !BUILT.length) problems.push(`${reason}: joins Error.code only with the slice that answers it`);
+  // Slice R6 answers them (`podster_core::idea_rewards::RewardError`), so each is in `Error.code`; check.mjs's scan holds
+  // the enum to what the code answers.
+  for (const reason of NEW_REASONS) if (!codes.includes(reason)) problems.push(`${reason}: an answered idea-reward reason must be in Error.code`);
   return problems;
 }

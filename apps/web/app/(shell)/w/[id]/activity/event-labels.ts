@@ -190,6 +190,14 @@ export const EVENT_LABELS = {
   "idea.blocked": "blocked someone from sending ideas",
   "idea.unblocked": "let someone send ideas again",
 
+  // Rounds of idea rewards (IDEAS.md section 7, issue 919 slice R6). IDs only, no amounts; the room shows these to its owner,
+  // human admins and the round's funder only.
+  "idea_round.opened": "opened a round of idea rewards",
+  "idea_round.funded": "recorded a round of idea rewards as funded",
+  "idea_round.expired": "recorded a round of idea rewards as expired",
+  "idea_round.needs_review": "sent a round of idea rewards to review",
+  "idea_round.closed": "closed a round of idea rewards",
+
   // A task's pull request, and merging it.
   "task_change.linked": "linked a pull request to a task",
   "task_change.repository_linked": "linked a task to this workroom's repository",

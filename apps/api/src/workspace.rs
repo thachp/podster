@@ -5614,6 +5614,8 @@ impl Workspace {
                 | (Method::Post, ["tasks", _, "payment", "refund"])
                 // A sender erasing their idea's text only takes away (IDEAS.md, section 10).
                 | (Method::Post, ["ideas", _, "erase"])
+                // Closing a round of idea rewards only refunds (IDEAS.md section 7.4).
+                | (Method::Post, ["ideas", "rounds", _, "close"])
                 // Erasing what a test report says only takes away (TESTING.md section 9.5).
                 | (Method::Post, ["tasks", _, "test-reports", _, "erase"])
                 // A Runner's confirmation is state about its machine, taken in an archived room too (issue 1046).
@@ -5753,6 +5755,17 @@ impl Workspace {
                 ["ideas"] => ideas::read_list(&sql, &who.caller, &url),
                 ["ideas", "settings"] => ideas::read_settings(&sql, &who.caller, now_ms()),
                 ["ideas", "recognition"] => ideas::read_recognition(&sql, &who.caller, &url),
+                // Idea rewards (issue 919, slice R6): the owner's page and the Send form's reward line, people only.
+                ["ideas", "rewards"] => idea_rewards::read_rewards(
+                    &sql,
+                    &who.caller,
+                    principal::idea_ledger::switches(&self.env),
+                ),
+                ["ideas", "rewards", "offer"] => idea_rewards::read_offer(
+                    &sql,
+                    &who.caller,
+                    principal::idea_ledger::switches(&self.env),
+                ),
                 ["ideas", idea] => ideas::read_one(&sql, &who.caller, idea),
                 ["tasks", id, "messages"] => queries::list_messages(&sql, &who, id, &url),
                 // Runner reference reads (issue 1029): what the running task references, for its accepted assignee agent.
@@ -6506,6 +6519,32 @@ impl Workspace {
             }
             // The room's Ideas (IDEAS.md, issue 919): people only. The switch is the owner's; a triager's moves are rechecked
             // before a stored answer is replayed, as a decision's are.
+            // Rounds of idea rewards (issue 919, slice R6): the owner's, people only; Stripe after the commit.
+            (Method::Post, ["ideas", "rounds"]) => {
+                self.open_idea_round(
+                    &identity,
+                    &who,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
+            (Method::Post, ["ideas", "rounds", round, "close"]) => {
+                self.close_idea_round(
+                    &identity,
+                    &who,
+                    round,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
             (Method::Put, ["ideas", "settings"]) => self.command(
                 &identity,
                 key,

@@ -46,6 +46,13 @@ check(finds("setRunnerRules: must be person_only", ({ classes }) => { classes.pe
 check(finds("getRunnerRulesStatus: must be person_only", ({ classes }) => { classes.person_only = classes.person_only.filter((id) => id !== "getRunnerRulesStatus"); }), "a status read open to agents is found");
 check(finds("confirmRunnerRules: its one capability must be confirm_runner_rules", ({ classes }) => { delete classes.capabilities.confirm_runner_rules; }), "a missing confirm capability is found");
 check(finds("getRunnerRules: can't be person_only", ({ classes }) => { classes.person_only.push("getRunnerRules"); }), "a rules read closed to agents is found");
+check(finds("listRunnerRulesAttention: must be person_only", ({ classes }) => { classes.person_only = classes.person_only.filter((id) => id !== "listRunnerRulesAttention"); }), "an attention read open to agents is found");
+check(finds("listRunnerRulesAttention: its summary must say Today's attention read built it", ({ api }) => { op(api, "listRunnerRulesAttention").summary = "Rows."; }), "an attention read that hides it's built is found");
+
+// Today's attention read is getRunnerRulesStatus's answer per row, plus the room, and nothing wider.
+check(finds("RunnerRulesAttention: holds exactly", ({ api }) => { schema(api, "RunnerRulesAttention").properties.machine_name = { type: "string" }; }), "an attention row with a field the controller's read lacks is found");
+check(finds("RunnerRulesAttention: must be closed", ({ api }) => { schema(api, "RunnerRulesAttention").additionalProperties = true; }), "an open attention row is found");
+check(finds("RunnerRulesAttentionList.agents: must be RunnerRulesAttention rows", ({ api }) => { schema(api, "RunnerRulesAttentionList").properties.agents.items = { $ref: "#/components/schemas/RunnerRulesStatus" }; }), "attention rows of another shape are found");
 
 // Rules only narrow.
 for (const field of ["trust_statement", "public_room_warning", "repository", "mode", "share_outputs"]) {

@@ -227,6 +227,7 @@ describe("with RUNNER_ROOM_RULES off", () => {
       ["PUT", `/v1/workspaces/${room}/runner-rules`, { policy_version: version, require_attended: true }],
       ["GET", `/v1/workspaces/${room}/runner-rules/status`, undefined],
       ["GET", `/v1/workspaces/${room}/runner-rules/status/agt_none`, undefined],
+      ["GET", "/v1/me/runner-rules/attention", undefined],
     ] as const;
     for (const [method, path, body] of asked) {
       const r = await dash(off, person, method, path, body);
@@ -235,6 +236,9 @@ describe("with RUNNER_ROOM_RULES off", () => {
     // Nothing was set: the same read through a gateway with the switch on answers revision 0.
     const on = await dash(gateway(true), person, "GET", `/v1/workspaces/${room}/runner-rules`);
     expect([on.status, on.body?.revision]).toEqual([200, 0]);
+    // Today's read across rooms reaches the API with the switch on, and lists nothing for a room without rules.
+    const attention = await dash(gateway(true), person, "GET", "/v1/me/runner-rules/attention");
+    expect([attention.status, attention.body?.agents, attention.body?.incomplete]).toEqual([200, [], false]);
   });
 });
 

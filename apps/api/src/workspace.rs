@@ -5397,6 +5397,10 @@ impl Workspace {
                 .map_err(|_| ApiError::invalid_argument())?;
             return payment_reads::paid_work_check(&sql, &identity, &body);
         }
+        // A person's controlled agents that this room's Runner rules hold (issue 1046), decided from this room's state.
+        if path == crate::runner_rules_attention::INTERNAL_ATTENTION && method == Method::Get {
+            return runner_rules::attention(&sql, &identity);
+        }
         if path == crate::INTERNAL_DOWNLOAD {
             let body: Value = serde_json::from_str(&req.text().await?)
                 .map_err(|_| ApiError::invalid_argument())?;

@@ -483,6 +483,8 @@ person_only:
   - listDeletedWorkspaces
   - listDemoGrants
   - listOperatorIdeaRewards
+  # Issue 1046 (Today's cards): a person's own controlled agents that rooms' Runner rules hold, across rooms.
+  - listRunnerRulesAttention
   - listRunnerRulesStatus
   - openIdeaRound
   - refundIdeaRewardAsOperator

@@ -37,7 +37,7 @@ use crate::stripe::{key_is_test, paid_tasks_on, payments_off, Failure, Stripe};
 use podster_core::payments::{
     attempt_moves_on, checkout_step, create_refused, decide_budget, decide_checkout, decide_remove,
     decide_standing, due_after_nudge, method_for, observe, summary_funded, task_move_allowed_with,
-    waits_on_stripe, BudgetMove, CheckoutFacts, CheckoutMove, Found, Observed as Seen,
+    waits_on_stripe, AsideFacts, BudgetMove, CheckoutFacts, CheckoutMove, Found, Observed as Seen,
     PaymentRefusal, ReadMove, RemoveMove, Standing, Status, TaskMove, FAILURE_PAYMENT_FAILED,
     MAX_BUDGET_MINOR, OPEN_RECHECK_MS, REVIEW_AMOUNT_MISMATCH, REVIEW_PAYMENT_FAILED,
 };
@@ -146,8 +146,7 @@ fn found_of(row: &Value) -> R<Found<'_>> {
             && int(&row["call_attempt"]) == int(&row["checkout_attempt"])
             && int(&row["call_sent"]) == 0,
         // Only a removal decides on these, and reads them itself (`remove_budget`).
-        accepted: false,
-        refund_watched: false,
+        aside: AsideFacts::default(),
     })
 }
 
@@ -165,6 +164,7 @@ pub(super) fn record_json(row: &Value) -> Value {
         "transferred_at": row["transferred_at"], "payout_status": row["payout_status"],
         "refund_status": row["refund_status"], "dispute_status": row["dispute_status"],
         "review_reason": row["review_reason"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+        "retired_at": row["retired_at"],
     })
 }
 
@@ -472,6 +472,24 @@ fn set_budget(
     Ok(record_json(&row))
 }
 
+/// What decides whether a `refunded` record may be set aside from its task (`podster_core::payments::AsideFacts`), from the
+/// room's own rows at `now`.
+fn aside_facts(sql: &SqlStorage, row: &Value, now: i64) -> R<AsideFacts> {
+    let id = row["id"].as_str().unwrap_or_default();
+    let has = |query: &str| -> R<bool> { Ok(!rows(sql, query, vec![id.into()])?.is_empty()) };
+    let refund_made = has("SELECT 1 FROM task_payment_refund WHERE payment_id = ? AND outcome = 'created' AND refund_id IS NOT NULL")?;
+    Ok(AsideFacts {
+        accepted: super::payment_refunds::ever_accepted(sql, id)?,
+        refund_settled: row["refund_status"].as_str() == Some("succeeded")
+            && refund_made
+            && super::payment_operator::refund_watch_over(sql, id, now)?,
+        transfer: !row["transfer_id"].is_null()
+            || has("SELECT 1 FROM task_payment_transfer WHERE payment_id = ?")?,
+        disputed: !row["dispute_status"].is_null(),
+        closed: has("SELECT 1 FROM task_payment_close WHERE payment_id = ?")?,
+    })
+}
+
 /// `removeTaskBudget`, in the command's transaction. A record nobody paid is deleted and its ledger place released; one
 /// refunded before acceptance, its refund settled, is set aside from the task (step 125), keeping every row that names it.
 fn remove_budget(
@@ -496,8 +514,7 @@ fn remove_budget(
         Some(row) => {
             let id = row["id"].as_str().unwrap_or_default();
             Some(Found {
-                accepted: super::payment_refunds::ever_accepted(sql, id)?,
-                refund_watched: super::payment_operator::refund_watched(sql, id, now)?,
+                aside: aside_facts(sql, row, now)?,
                 ..found_of(row)?
             })
         }

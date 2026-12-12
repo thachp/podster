@@ -22,8 +22,7 @@ fn found(status: Status, version: i64) -> Found<'static> {
         has_session: false,
         failed: false,
         nothing_sent: false,
-        accepted: false,
-        refund_watched: false,
+        aside: AsideFacts::default(),
     }
 }
 
@@ -181,7 +180,14 @@ fn only_an_unpaid_budget_is_removed() {
 #[test]
 fn a_record_refunded_before_acceptance_is_set_aside_once_its_refund_is_settled() {
     // P7 decision 7's follow-up: the task carries on unpaid, or takes a new budget as a new record.
-    let refunded = found(Status::Refunded, 4);
+    let settled = AsideFacts {
+        refund_settled: true,
+        ..AsideFacts::default()
+    };
+    let refunded = Found {
+        aside: settled,
+        ..found(Status::Refunded, 4)
+    };
     for task in [TaskStatus::Open, TaskStatus::Offered] {
         assert_eq!(
             decide_remove(Some(refunded), 4, task),
@@ -192,24 +198,64 @@ fn a_record_refunded_before_acceptance_is_set_aside_once_its_refund_is_settled()
         decide_remove(Some(refunded), 3, TaskStatus::Offered),
         Err(PaymentRefusal::VersionConflict)
     );
-    // Its refund still watched: a refund that fails after it succeeded brings the money back to this record.
-    let watched = Found {
-        refund_watched: true,
-        ..refunded
-    };
-    assert_eq!(
-        decide_remove(Some(watched), 4, TaskStatus::Offered),
-        Err(PaymentRefusal::Locked)
-    );
-    // Accepted under that funding at any time, or a task past acceptance: the refund rules after acceptance hold.
-    let accepted = Found {
-        accepted: true,
-        ..refunded
-    };
-    assert_eq!(
-        decide_remove(Some(accepted), 4, TaskStatus::Offered),
-        Err(PaymentRefusal::Locked)
-    );
+    // Each fact that keeps it the task's: its refund still watched or never Podster's (a close or a lost dispute reaches
+    // `refunded` with no refund of Podster's), accepted under that funding, a transfer, a dispute, an operator's close.
+    let kept = [
+        ("refund not settled", AsideFacts::default()),
+        (
+            "accepted",
+            AsideFacts {
+                accepted: true,
+                ..settled
+            },
+        ),
+        (
+            "transfer",
+            AsideFacts {
+                transfer: true,
+                ..settled
+            },
+        ),
+        (
+            "disputed",
+            AsideFacts {
+                disputed: true,
+                ..settled
+            },
+        ),
+        (
+            "closed",
+            AsideFacts {
+                closed: true,
+                ..settled
+            },
+        ),
+        (
+            "closed, no refund",
+            AsideFacts {
+                closed: true,
+                ..AsideFacts::default()
+            },
+        ),
+        (
+            "lost dispute, no refund",
+            AsideFacts {
+                disputed: true,
+                ..AsideFacts::default()
+            },
+        ),
+    ];
+    for (why, aside) in kept {
+        let record = Found {
+            aside,
+            ..found(Status::Refunded, 4)
+        };
+        assert_eq!(
+            decide_remove(Some(record), 4, TaskStatus::Offered),
+            Err(PaymentRefusal::Locked),
+            "{why}"
+        );
+    }
     for task in [
         TaskStatus::Accepted,
         TaskStatus::Submitted,
@@ -222,9 +268,13 @@ fn a_record_refunded_before_acceptance_is_set_aside_once_its_refund_is_settled()
             "{task:?}"
         );
     }
-    // Paid out is the other final state, and is never set aside.
+    // Paid out is the other final state, and is never set aside, whatever the facts say.
+    let paid_out = Found {
+        aside: settled,
+        ..found(Status::PaidOut, 4)
+    };
     assert_eq!(
-        decide_remove(Some(found(Status::PaidOut, 4)), 4, TaskStatus::Offered),
+        decide_remove(Some(paid_out), 4, TaskStatus::Offered),
         Err(PaymentRefusal::Locked)
     );
     // A refunded record the task still carries keeps refusing a new budget: it's set aside first.

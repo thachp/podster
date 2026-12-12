@@ -299,11 +299,34 @@ pub struct Found<'a> {
     /// Whether the record's Checkout attempt moved on after Stripe refused every create sent under the one before, and
     /// nothing has been sent under it since: no session is being made, and none was.
     pub nothing_sent: bool,
-    /// Whether the room recorded the task accepted under this record's funding, at any time (`task_payment_acceptance`).
+    /// What decides whether a `refunded` record may be set aside from its task ([`decide_remove`]). All false by default.
+    pub aside: AsideFacts,
+}
+
+/// The facts [`decide_remove`] sets a `refunded` record aside on, all read from the room's own rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AsideFacts {
+    /// The room recorded the task accepted under this record's funding, at any time (`task_payment_acceptance`).
     pub accepted: bool,
-    /// Whether the record's refund, read as succeeded, is still being watched: a refund can fail after it succeeded and
-    /// bring the money back, which sends the record to `needs_review` (`crate::payment_operator::REFUND_WATCH_MS`).
-    pub refund_watched: bool,
+    /// A refund Podster made read as succeeded (`refund_status` `succeeded`, its refund `created`), and that refund's watch
+    /// row exists and is over (`crate::payment_operator::REFUND_WATCH_MS`): a refund can fail after it succeeded and bring
+    /// the money back. A record that reached `refunded` any other way (an operator's close, a lost dispute) has no such
+    /// refund, so this is false for it.
+    pub refund_settled: bool,
+    /// A transfer was made, or an attempt at one recorded (`transfer_id`, `task_payment_transfer`).
+    pub transfer: bool,
+    /// The charge was ever disputed (`dispute_status` set, open, won or lost).
+    pub disputed: bool,
+    /// An operator closed the record (`task_payment_close`).
+    pub closed: bool,
+}
+
+impl AsideFacts {
+    /// Whether these let a `refunded` record be set aside: only one refunded by Podster before acceptance, its refund
+    /// settled, never transferred, disputed or closed.
+    pub fn allow(self) -> bool {
+        !self.accepted && self.refund_settled && !self.transfer && !self.disputed && !self.closed
+    }
 }
 
 /// Whether a task in this state can still take a budget or a funding: open or offered, never accepted or later.
@@ -384,9 +407,10 @@ pub enum RemoveMove {
 /// after Stripe refused every create of its last attempt and nothing was sent since, is deleted. Any other `checkout_open`
 /// record with no session is one whose session is being made, or may have been: removing it would leave a payable session
 /// with no record (PR 955's review, M1). A `refunded` record is set aside instead ([`RemoveMove::Retire`]) only while the
-/// task is still open or offered, it was never accepted under that funding, and its refund's watch is over, so nothing can
-/// bring that money back to a record the task no longer carries; until then it's `payment_locked`. Every other record is
-/// `payment_locked`: it ends in a release or a refund.
+/// task is still open or offered and [`AsideFacts::allow`] holds: Podster refunded it before acceptance, that refund's
+/// watch is over (so nothing can bring the money back to a record the task no longer carries), and it was never
+/// transferred, disputed or closed by an operator. A record that reached `refunded` by a close or a lost dispute is never
+/// set aside. Otherwise it's `payment_locked`. Every other record is `payment_locked`: it ends in a release or a refund.
 pub fn decide_remove(
     found: Option<Found<'_>>,
     expected_version: i64,
@@ -398,8 +422,7 @@ pub fn decide_remove(
             && !found.has_session
             && (found.failed || found.nothing_sent));
     let retired = found.status == Status::Refunded
-        && !found.accepted
-        && !found.refund_watched
+        && found.aside.allow()
         && task_before_acceptance(task_status);
     let made = if unpaid {
         RemoveMove::Delete

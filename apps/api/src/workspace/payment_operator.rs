@@ -37,6 +37,7 @@ use podster_egress::stripe::{self as policy, ListKind, ReadKind};
 
 const PODSTER: &str = "podster";
 const NEEDS_REVIEW: &str = "payment.needs_review";
+const NEEDS_REVIEW_SET_ASIDE: &str = "payment.set_aside_needs_review";
 const TRANSFERRED: &str = "payment.transferred";
 const TRANSFER_FAILED: &str = "payment.transfer_failed";
 const REFUNDED: &str = "payment.refunded";
@@ -98,7 +99,15 @@ pub(super) fn to_review(
     )?;
     let payer = text(&row["payer_person_id"]).unwrap_or_default();
     let task = text(&row["task_id"]).unwrap_or_default();
-    event(sql, NEEDS_REVIEW, actor, &payer, &task, Some(&payer), now)
+    event(
+        sql,
+        needs_review_event(row),
+        actor,
+        &payer,
+        &task,
+        Some(&payer),
+        now,
+    )
 }
 
 /// Owes the ledger a reopening of the record's reservation, in the caller's transaction, dropping any close still owed.
@@ -337,15 +346,26 @@ pub(super) fn watch_refund(sql: &SqlStorage, payment: &str, now: i64) -> R<()> {
     )
 }
 
-/// Whether a record's refund is still watched at `now`: until then a refund that fails after it succeeded can send the record
-/// back to review, so it isn't set aside from its task (`podster_core::payments::decide_remove`).
-pub(super) fn refund_watched(sql: &SqlStorage, payment: &str, now: i64) -> R<bool> {
+/// Whether a record's refund was watched and the watch is over at `now`: until then a refund that fails after it succeeded can
+/// send the record back to review, so it isn't set aside from its task (`podster_core::payments::decide_remove`). A record
+/// with no watch row (one Podster never refunded) answers false.
+pub(super) fn refund_watch_over(sql: &SqlStorage, payment: &str, now: i64) -> R<bool> {
     Ok(!rows(
         sql,
-        "SELECT 1 FROM task_payment_refund_watch WHERE payment_id = ? AND watch_until > ?",
+        "SELECT 1 FROM task_payment_refund_watch WHERE payment_id = ? AND watch_until <= ?",
         vec![payment.into(), now.into()],
     )?
     .is_empty())
+}
+
+/// The event a record's move to review records: for a record set aside from its task (step 125), its own type, so the
+/// room's history and the payer's inbox tell it from the record the task carries now. IDs only either way.
+pub(super) fn needs_review_event(row: &Value) -> &'static str {
+    if row["retired_at"].is_null() {
+        NEEDS_REVIEW
+    } else {
+        NEEDS_REVIEW_SET_ASIDE
+    }
 }
 
 /// When a refunded record is read again: every six hours while its watch lasts, then never.

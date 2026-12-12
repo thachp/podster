@@ -286,12 +286,14 @@ describe("a task refunded before acceptance (P7 decision 7's follow-up, PAID-TAS
     api(who, "DELETE", at(r, `/tasks/${t}/payment`), { version }, idempotencyKey);
   const endWatch = (r: Room, pay: string) => inRoom(r.id, (sql) => sql.exec("UPDATE task_payment_refund_watch SET watch_until = 1 WHERE payment_id = ?", pay));
   const removedEvents = (r: Room) => inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM event WHERE type = 'payment.budget_removed'").one().n as number);
-  async function refundedBeforeAcceptance(r: Room): Promise<Funded> {
+  async function refundedBeforeAcceptance(r: Room): Promise<Funded & { refundKey: string; refundVersion: number }> {
     const f = await funded(r);
-    expect((await refund(r, f.task, (await byId(r, f.pay)).version)).status).toBe(200);
+    const refundKey = `rf-refund-${unique()}`;
+    const refundVersion = (await byId(r, f.pay)).version as number;
+    expect((await refund(r, f.task, refundVersion, r.owner, refundKey)).status).toBe(200);
     await alarmPass(stub(r.id));
     expect((await byId(r, f.pay)).status).toBe("refunded");
-    return f;
+    return { ...f, refundKey, refundVersion };
   }
 
   it("stays paid-marked while its refund is watched, then is set aside, keeping everything it names, and the task carries on unpaid", async () => {
@@ -378,8 +380,41 @@ describe("a task refunded before acceptance (P7 decision 7's follow-up, PAID-TAS
     expect((await byId(r, pay)).status).toBe("funded");
     expect(await refundCalls(f.pay)).toHaveLength(1);
     expect(await refundCalls(pay)).toEqual([]);
+    // The first refund's retry is about the record it refunded, by its ID, never the record the task carries now.
+    const replay = await refund(r, f.task, f.refundVersion, r.owner, f.refundKey);
+    expect(replay.status, replay.text).toBe(200);
+    expect(replay.body).toMatchObject({ id: f.pay, status: "refunded" });
+    expect(replay.body.retired_at).toBeGreaterThan(0);
+    expect(await refundCalls(pay)).toEqual([]);
+    expect((await byId(r, pay)).status).toBe("funded");
     const took = await api(r.payee, "POST", at(r, `/tasks/${f.task}/accept`), { version: (await task(r, f.task)).version });
     expect(took.status, took.text).toBe(200);
+  });
+
+  it("is never set aside without Podster's own settled refund, or after a transfer, a dispute or an operator's close", async () => {
+    const r = await room();
+    const f = await refundedBeforeAcceptance(r);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment_refund_watch SET watch_until = 1 WHERE payment_id = ?", f.pay));
+    const v = (await byId(r, f.pay)).version as number;
+    // Each change is made, refused, and undone, so the next starts from a record that may be set aside.
+    const cases: [string, string, string][] = [
+      ["no watch row (a refund Podster never watched)", "DELETE FROM task_payment_refund_watch WHERE payment_id = ?1", "INSERT INTO task_payment_refund_watch (payment_id, refunded_at, watch_until) VALUES (?1, 1, 1)"],
+      ["its refund not read as succeeded", "UPDATE task_payment SET refund_status = 'pending' WHERE id = ?1", "UPDATE task_payment SET refund_status = 'succeeded' WHERE id = ?1"],
+      ["no refund of Podster's made", "UPDATE task_payment_refund SET outcome = 'failed' WHERE payment_id = ?1", "UPDATE task_payment_refund SET outcome = 'created' WHERE payment_id = ?1"],
+      ["a lost dispute", "UPDATE task_payment SET dispute_status = 'lost' WHERE id = ?1", "UPDATE task_payment SET dispute_status = NULL WHERE id = ?1"],
+      ["a dispute open", "UPDATE task_payment SET dispute_status = 'open' WHERE id = ?1", "UPDATE task_payment SET dispute_status = NULL WHERE id = ?1"],
+      ["a transfer", "UPDATE task_payment SET transfer_id = 'tr_rf_made' WHERE id = ?1", "UPDATE task_payment SET transfer_id = NULL WHERE id = ?1"],
+      ["an operator's close", "INSERT INTO task_payment_close (payment_id, operator_id, reason, ended_review, finding, transfer, closed_at) VALUES (?1, 'per_operator_one', 'reviewed', 'refunded_outside_podster', 'charge_refunded', 'none', 1)", "DELETE FROM task_payment_close WHERE payment_id = ?1"],
+    ];
+    for (const [why, change, undo] of cases) {
+      await inRoom(r.id, (sql) => sql.exec(change, f.pay));
+      expect(refused(await remove(r, f.task, v)), why).toEqual([409, "payment_locked"]);
+      expect((await byId(r, f.pay)).retired_at, why).toBeNull();
+      await inRoom(r.id, (sql) => sql.exec(undo, f.pay));
+    }
+    // Undone, it may be set aside.
+    expect((await remove(r, f.task, v)).status).toBe(200);
+    expect((await byId(r, f.pay)).retired_at).toBeGreaterThan(0);
   });
 
   it("isn't set aside once the task was accepted under that funding, or moved past offered", async () => {

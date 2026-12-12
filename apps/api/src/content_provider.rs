@@ -770,6 +770,19 @@ impl Provider {
             .is_some_and(|answer| answer.status == 200 && answer.json()["success"] == true)
     }
 
+    /// Whether the storage-cap key of `label` is there now: `Some(false)` only when the provider said, in so many words, that
+    /// it has no such key; `None` for no answer that says either. The serve reconcile reads it again before it tells an
+    /// orphan, so a key the room removed after the list was read is never told (issue 892).
+    pub(crate) async fn storage_full_present(&self, label: &str) -> Option<bool> {
+        let url = self.storage_full_url(label)?;
+        let answer = call(Method::Get, url, &self.routing_token, None).await?;
+        match answer.status {
+            200 => Some(true),
+            404 if answer.first_code() == Some(KV_KEY_NOT_FOUND) => Some(false),
+            _ => None,
+        }
+    }
+
     /// One page of the serve entries' keys. `None` when there was no answer, or one that isn't exactly a page.
     pub(crate) async fn list_entries(&self, cursor: Option<&str>) -> Option<KeyPage> {
         let mut url = format!(

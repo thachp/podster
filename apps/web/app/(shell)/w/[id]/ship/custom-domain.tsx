@@ -61,8 +61,12 @@ function CopyText({ value, what, copied, setCopied }: { value: string; what: str
  * name at the content domain's fallback origin, the target the server names from its own configuration, never this
  * page's.
  */
-/** Once a name is claimed, its records stay to keep, not to add: the TXT record is read again every day. The Demo's card says so here, since it has no state text of its own in the demo; the app's and the preview's say it in their state text. */
-const KEEP_RECORDS = "Keep these records published. Podster checks the TXT record again every day, and the name stops serving if it's gone.";
+/**
+ * Once a name is claimed, its records stay to keep, not to add: the TXT record is read again every day. The Demo's card says
+ * so here, since it has no state text of its own in the demo; the app's and the preview's say it in their state text. While
+ * TLS waits the name doesn't serve yet, so it "won't start serving" without them, as demo PR 1138 words it.
+ */
+const keepRecords = (request: HostnameRequest) => `Keep these records published. Podster checks the TXT record again every day, and the name ${request.setup_status === "active" ? "stops serving" : "won't start serving"} if it's gone.`;
 
 function DnsRecords({ request, keep = false }: { request: HostnameRequest; keep?: boolean }) {
   const [copied, setCopied] = useState<Copied>(null);
@@ -70,7 +74,7 @@ function DnsRecords({ request, keep = false }: { request: HostnameRequest; keep?
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">
-        {keep && request.state === "claimed" ? KEEP_RECORDS : <>At the company that runs DNS for {visibleText(request.hostname)}, add these two records:</>}
+        {keep && request.state === "claimed" ? keepRecords(request) : <>At the company that runs DNS for {visibleText(request.hostname)}, add these two records:</>}
       </p>
       <div className="divide-y rounded-md border">
         <section aria-label="TXT record" className="space-y-2 p-3">

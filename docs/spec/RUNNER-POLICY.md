@@ -259,8 +259,8 @@ The demo's Today cards for a controller (`rpHoldCard`, `rpCard`) need, across ro
 - **Rows:** an agent whose Runner confirmed in the room before and hasn't applied its current revision, the exact case core's `accept_gate` refuses (`pending` or `not_applied`). An agent that never confirmed isn't held, so it isn't listed, nor is anything in a room with no rules or an archived room.
 - **Who sees a row:** only the agent's controller, by the rule `getRunnerRulesStatus` uses (gate (3)), and the row is that read's answer to them plus the room's ID and current name. A room's owner or admin who doesn't control the agent gets nothing here.
 - **Where it comes from:** the listing read model (`membership_index`) only names candidate rooms, those where an agent of an organization the caller administers takes part. Each room then decides from its own state now, so a stale listing can miss a row but never add one.
-- **Bounds:** at most 50 administered organizations and 50 rooms per read, asked in parallel, 3 seconds each; `truncated` and `incomplete` say what's missing.
-- **Not built yet:** the web's Today cards.
+- **Bounds:** at most 50 administered organizations and 50 rooms per read, asked in parallel, 3 seconds each; `truncated` and `incomplete` say what's missing. Only well-formed organization IDs count toward the 50, so a malformed one, which is skipped, never makes the answer `truncated`. A room that fails or doesn't answer in time is logged by its room ID and how it failed (an HTTP status, an error code, `timeout` or `bad_answer`), never its answer.
+- **Web (Today):** `apps/web/app/(shell)/attention/runner-rules-cards.tsx` draws one card per room: `rpCard` (orange) for `not_applied`, `rpHoldCard` (neutral) for `pending`, from this one read. A 404 or 403 shows nothing; a failure, `incomplete` or `truncated` shows a quiet line and Today doesn't say it's all caught up. The row carries no room owner name or Runner version, so the cards say "Runner rules" and "its Runner" where the demo names Elena and Runner 0.9.2.
 
 ### The Runner slice as built (issue 1046, slice 6)
 

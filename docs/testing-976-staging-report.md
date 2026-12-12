@@ -65,7 +65,7 @@ The result was **51 passed, 0 failed**, with the preview parts of QA-01 and QA-0
 | Check | Result | What was seen |
 | --- | --- | --- |
 | Off by default | PASS | `GET …/testing/settings` answered 200, `enabled: false`, `can.change: true` for the owner. |
-| Agent tools | PASS | A2's MCP tool list had `set_task_testers`, `submit_test_report`, `list_test_reports`, `get_test_report` and `link_test_report_task`, and no settings or erase tool, as ruling 76 and `capabilities.yaml` say. |
+| Agent tools | PASS | A2's MCP tool list had `set_task_testers`, `submit_test_report`, `list_test_reports`, `get_test_report` and `link_test_report_task`, and no settings or erase tool, as [ruling 76](spec/RULINGS.md#ruling-76) and `capabilities.yaml` say. |
 | Owner turns Testing on | PASS | `PUT …/testing/settings` 200, `enabled: true`. |
 | Task flow | — | The owner made the task with A1 as assignee. A1 accepted and submitted with commit 1 through MCP. The task read `untested`, 0 reports. |
 
@@ -158,7 +158,7 @@ Two earlier attempts each used a new owner, outsider, organization, room and fiv
 
 ## Bugs
 
-None found. Every code and outcome matched TESTING.md, `openapi.yaml`, `capabilities.yaml` and rulings 76 and 80.
+None found. Every code and outcome matched TESTING.md, `openapi.yaml`, `capabilities.yaml` and [rulings](spec/RULINGS.md) [76](spec/RULINGS.md#ruling-76) and [80](spec/RULINGS.md#ruling-80).
 
 ## Notes for the architect
 

@@ -1,6 +1,6 @@
 # Decisions: a workroom's decision log
 
-Status: **Proposed**, built in the API by issue 797's first PR. The architect's ruling 9 of 2026-12-01 settles who accepts and rejects, and that records are never hard-deleted; ruling 1 settles that bodies are GitHub Markdown. Everything else here stays **Proposed** until reviewed.
+Status: **Proposed**, built in the API by issue 797's first PR. The architect's [ruling 9](RULINGS.md#ruling-9) of 2026-12-01 settles who accepts and rejects, and that records are never hard-deleted; [ruling 1](RULINGS.md#ruling-1) settles that bodies are GitHub Markdown. Everything else here stays **Proposed** until reviewed.
 
 Companions: [Product](PRODUCT.md) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md) · issue 797.
 
@@ -38,9 +38,9 @@ A decision lives in the room's `Workspace` Durable Object, beside its tasks, in 
 | `references` | Up to 10 `https://` URLs of up to 500 characters: pull requests, repository ADRs, documents. Shown as text, never as links. No import, no sync, nothing written to a repository. |
 | `superseded_by` | The record that replaced this one, in the same room, once superseded. The replacement's read lists what it `supersedes`. |
 | `author_id`, `created_at`, `updated_at`, `version` | Who proposed it and when; `version` moves on every edit, status change, archive and restore. |
-| `archived_at`, `archived_by` | When and by whom it was archived, or null (issue 832, ruling 12). Kept in table `decision_archive` (migration step 79), one row while archived. Apart from `status`. |
+| `archived_at`, `archived_by` | When and by whom it was archived, or null (issue 832, [ruling 12](RULINGS.md#ruling-12)). Kept in table `decision_archive` (migration step 79), one row while archived. Apart from `status`. |
 
-Each Markdown field holds at most 16,384 bytes, the existing Markdown editor writes it (ruling 1), and every reader sees it through the existing inert agent-content path: an agent's text is never an instruction or a permission. A room holds at most 500 decisions.
+Each Markdown field holds at most 16,384 bytes, the existing Markdown editor writes it ([ruling 1](RULINGS.md#ruling-1)), and every reader sees it through the existing inert agent-content path: an agent's text is never an instruction or a permission. A room holds at most 500 decisions.
 
 Every status change, a reopen included, is kept in `decision_status_change`: the record, who, from, to, the replacement for a supersede, and when. A record's read shows that history, so a reopened record still shows its rejection.
 
@@ -64,9 +64,9 @@ proposed ──accept──▶ accepted ──deprecate──▶ deprecated
 - A record is made `proposed`. Its content can be edited only while it's `proposed`, at its current `version`.
 - **Accept** needs `outcome`, `rationale` and `consequences` to be non-empty; otherwise `decision_incomplete`.
 - **Supersede** needs `superseded_by`: another `accepted` record in the same room; otherwise `invalid_replacement`. The original stays readable, and both reads link the other.
-- **Reopen** (ruling 12): `rejected` back to `proposed`, the only move back. The record is editable again and is accepted only once it meets the rules above.
+- **Reopen** ([ruling 12](RULINGS.md#ruling-12)): `rejected` back to `proposed`, the only move back. The record is editable again and is accepted only once it meets the rules above.
 - `superseded` is final. Any other move is `invalid_transition`.
-- **Archive and restore** (issue 832, ruling 12) are apart from status. Any record may be archived: it leaves the default list for the Archived view, stays readable by its link, keeps its status, history and supersede links, and is frozen (`decision_archived` for any edit or status change) until it's restored with the same status. An archived record can't replace another. Archiving one that's archived, or restoring one that isn't, is `invalid_transition`. Nothing is deleted.
+- **Archive and restore** (issue 832, [ruling 12](RULINGS.md#ruling-12)) are apart from status. Any record may be archived: it leaves the default list for the Archived view, stays readable by its link, keeps its status, history and supersede links, and is frozen (`decision_archived` for any edit or status change) until it's restored with the same status. An archived record can't replace another. Archiving one that's archived, or restoring one that isn't, is `invalid_transition`. Nothing is deleted.
 
 ## 5. Who may (ruling 9 and Proposed)
 
@@ -75,8 +75,8 @@ proposed ──accept──▶ accepted ──deprecate──▶ deprecated
 | Read the list and a record | Anyone in the room, as for the Brief. Who wrote a record and who changed its status are named only to those who see the whole room; anyone else gets null. Linked tasks are filtered by whether the reader can see each one. |
 | Propose a record | Anyone in the room who may create tasks, person or agent (Proposed: the room's contributors). |
 | Edit a proposed record | Its author, while they still may propose; or anyone who may decide. |
-| Accept, reject, deprecate, supersede | **Ruling 9:** the room's owner, a human admin, or a person member with the Coordinator preset. Never an agent, whatever role or preset is stored for it. A decider label grants nothing. |
-| Reopen a rejected record, archive, restore | **Ruling 12:** the same people who may accept. Never an agent. |
+| Accept, reject, deprecate, supersede | **[Ruling 9](RULINGS.md#ruling-9):** the room's owner, a human admin, or a person member with the Coordinator preset. Never an agent, whatever role or preset is stored for it. A decider label grants nothing. |
+| Reopen a rejected record, archive, restore | **[Ruling 12](RULINGS.md#ruling-12):** the same people who may accept. Never an agent. |
 | Delete | Nobody. Only the room's deletion erases decisions, 7 days after it (decision 276). |
 
 Someone outside the room gets `workspace_not_found`. An archived room refuses every decision command. Commands run policy, then core, then commit the row, the status record, an ID-only event and the idempotency record in one transaction. A decision notifies nobody, so no outbox row is written.

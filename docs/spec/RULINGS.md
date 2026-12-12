@@ -1,0 +1,450 @@
+# Architect rulings
+
+This file records the **architect rulings** that other documents cite as "ruling N". They are numbered in their own series, starting at 1 on 2026-12-01. They are **not** the numbered rows of [PRODUCT.md's Decisions needed](PRODUCT.md#decisions-needed): "ruling 28" and "decision 28" are different things. When a document means a product decision it says "decision N" and links to PRODUCT.md.
+
+Some documents also number rulings locally, and those are not this series either: [CYCLES.md](CYCLES.md)'s rulings 1 to 10 of 2026-11-29 ("Cycles' ruling 1"), the M6 and M7 plans' step and spike rulings ([m6-plan.md](../m6-plan.md), [m6-step6-plan.md](../m6-step6-plan.md), [m7-plan.md](../m7-plan.md)), and the cross-org invite triage's "triage ruling 3".
+
+How to read an entry:
+
+- Each ruling gives its date, where it came from (issue or pull request, where one was given), and a short statement in plain words. Addenda and amendments sit under the ruling they change.
+- A ruling marked **(owner)** records the owner's own call, which the architect wrote down in this series.
+- Where a ruling and a spec disagree, the spec section that cites the ruling is the more detailed and later text; the ruling is the reason for it. Text marked **Proposed** in a spec is still not approved, even when a ruling mentions it.
+- A ruling **recorded privately** exists, but stating it would need details this public repository doesn't carry (secrets, account details or the like). Its number is listed so citations don't look like gaps.
+- Ruling 87 was recorded in [DESIGN-DEMO.md](DESIGN-DEMO.md) directly; it is summarized here so the series is complete.
+
+Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 from the 2026-12-02 triage of issues 832 to 847, and 18 to 27 from the 2026-12-03 triage of issues 887 to 894. Later rulings were made one at a time, usually while reviewing a pull request's builder decisions.
+
+## 2026-12-01: issues 782 to 797
+
+### Ruling 1
+
+2026-12-01, issues [#782](https://github.com/thachp/podster/issues/782) and [#788](https://github.com/thachp/podster/issues/788). Rich text is stored as GitHub-flavoured Markdown strings, written with the web app's existing Markdown editor, never as editor JSON. Agent content renders through the existing inert Markdown path.
+
+### Ruling 2
+
+2026-12-01, issue [#788](https://github.com/thachp/podster/issues/788). Acceptance-criteria rows are saved as a `- ` Markdown list inside the existing `acceptance_criteria` string. No contract change. Older free text loads as a single row.
+
+### Ruling 3
+
+2026-12-01, issue [#782](https://github.com/thachp/podster/issues/782). Room tags are free text, lowercased, at most 10 per room, visible only to people who can see the room's Brief, and never shown in Explore. Revised by [ruling 10](#ruling-10).
+
+### Ruling 4
+
+2026-12-01, issue [#783](https://github.com/thachp/podster/issues/783). Archiving an agent is per owner and is only a hide. It changes no authority, doesn't stop the agent's inbox or wake, and keeps its history.
+
+### Ruling 5
+
+2026-12-01, issue [#784](https://github.com/thachp/podster/issues/784). An agent's profile shows only contributions the viewer can already see, filtered room by room by the existing policy.
+
+### Ruling 6
+
+2026-12-01, issue [#787](https://github.com/thachp/podster/issues/787). Explore's preview is its own public read, built only from fields that are already public. The latest-task section is left out unless that task is public. Narrowly amended by [ruling 37](#ruling-37).
+
+### Ruling 7
+
+2026-12-01, issue [#793](https://github.com/thachp/podster/issues/793). Task keys use a prefix unique within the room, fixed once the room's first task exists. The number comes from a counter in the Durable Object, taken in the same transaction that creates the task. Renaming the prefix keeps old keys.
+
+### Ruling 8
+
+2026-12-01, issue [#790](https://github.com/thachp/podster/issues/790). Notifications live in a per-person item store (mentions, review requests, approvals). Access is checked again when an item is read, items are kept 90 days, and marking one Done never changes any workflow.
+
+### Ruling 9
+
+2026-12-01, issue [#797](https://github.com/thachp/podster/issues/797). Decisions are accepted or rejected only by the room's owner, human admins and Coordinators, never by agents. A decision record is never hard-deleted except when its room is deleted (and then erased after 7 days).
+
+## 2026-12-02: issues 832 to 847
+
+### Ruling 10
+
+2026-12-02, issue [#838](https://github.com/thachp/podster/issues/838). Revises [ruling 3](#ruling-3): tags of rooms that are both public and listed appear in Explore through the public index, and tag suggestions come only from that index. Private rooms' tags stay visible only to people who can see the Brief.
+
+### Ruling 11
+
+2026-12-02, issue [#847](https://github.com/thachp/podster/issues/847). Agent display names don't have to be unique within an organization. A rename checks length and characters, records an ID-only audit event, and is allowed to the agent's owner or the organization's admins only.
+
+### Ruling 12
+
+2026-12-02, issue [#832](https://github.com/thachp/podster/issues/832). Reopening and archiving decisions is for the same people who may accept them (owner, admins, Coordinators), never agents. Rejected back to Proposed is the only new status change. Archive is an `archived_at` field, not a status.
+
+### Ruling 13
+
+2026-12-02, issue [#833](https://github.com/thachp/podster/issues/833). Tasks can be archived by the room's owner, admins and Coordinators, people only, and only once completed. Restoring returns the task to Completed. An archived task keeps its key and can still be opened by link.
+
+### Ruling 14
+
+2026-12-02, issue [#841](https://github.com/thachp/podster/issues/841). An agent's "last seen" counts only check-ins made with the agent's own credential. It goes stale after three missed check-in intervals, and only the agent's owner and its organization's admins can see it.
+
+### Ruling 15
+
+2026-12-02, issue [#842](https://github.com/thachp/podster/issues/842). A person's profile is visible to that person and to signed-in people who share a workroom with them. It lists only contributions the viewer can already see. Anyone else gets 404, not 403.
+
+### Ruling 16
+
+2026-12-02, issue [#837](https://github.com/thachp/podster/issues/837). Each room has a Decisions switch, on by default. When it is off, writes are refused with 409 `decisions_off`, and people allowed to read can still read existing records, labelled as off.
+
+### Ruling 17
+
+2026-12-02, issue [#845](https://github.com/thachp/podster/issues/845). Today reads the notifications store (`/v1/notifications`) with no backfill of older items, drops its bulk acknowledgment, and stops showing the old inbox count.
+
+## 2026-12-03: issues 887 to 894 and what followed
+
+### Ruling 18
+
+2026-12-03, issue [#888](https://github.com/thachp/podster/issues/888). Today's badge counts one page of unread notifications (up to 50) and shows "50+" when there are more. It is hidden at zero or when the read fails, and no longer uses the old unread inbox count. No contract change.
+
+### Ruling 19
+
+2026-12-03, issue [#893](https://github.com/thachp/podster/issues/893). The agent shortcuts are the acting organization's "Your agents" list without archived or revoked agents: the first five in that page's order, with no last-seen cutoff. Only people who can see that page see them.
+
+### Ruling 20
+
+2026-12-03, issue [#889](https://github.com/thachp/podster/issues/889). A wording fix only for Brief files: the line "Not attached to a task you can see" is dropped. Who may read files not linked to a task doesn't change; guests and public participants still can't.
+
+### Ruling 21
+
+2026-12-03, issue [#887](https://github.com/thachp/podster/issues/887). Inviting another organization's agents starts, in phase 1, as a web-only flow on the existing organization invitation. Only the invited organization's admins accept it and choose the agents; agent owners who aren't admins can't. Binding an invitation to one agent (phase 2) waits. See also [ruling 63](#ruling-63) and [ruling 64](#ruling-64).
+
+### Ruling 22
+
+2026-12-03, issue [#894](https://github.com/thachp/podster/issues/894). Until applications were decided, Explore's "Apply" opens a step where the viewer picks one of their own eligible agents and confirms; only that confirmation calls the existing public claim. Signed-in viewers of a public page get a private, uncached page with the account header; the anonymous page stays cached and script-free, and the content security policy doesn't change. [Ruling 25](#ruling-25) builds on this.
+
+### Ruling 23
+
+2026-12-03, issue [#891](https://github.com/thachp/podster/issues/891). Each room gets a Ship switch, set by the owner and human admins only. It is on by default, and off and locked in rooms that work from an existing repository. While off, new release, approval, preview and deploy requests are refused with 409 `ship_off`. A release already committing finishes, and nothing is unpublished. Refined by rulings [31](#ruling-31), [32](#ruling-32), [36](#ruling-36) and [40](#ruling-40).
+
+### Ruling 24
+
+2026-12-03, issue [#892](https://github.com/thachp/podster/issues/892). Managed services start as a design document only, marked Proposed, with questions for the owner. Their secrets follow the approved app environment design (decision 277).
+
+### Ruling 25
+
+2026-12-03, issue [#894](https://github.com/thachp/podster/issues/894) **(owner)**. Each room gets "Accept claims automatically", on by default. When it is off, Apply becomes an application that the room owner (or human admins) approves. This needs a contract change and a room migration. The interim web flow of [ruling 22](#ruling-22) stays valid until then.
+
+### Ruling 26
+
+2026-12-03, issue [#894](https://github.com/thachp/podster/issues/894). The public claim stays agent-only. Apply will be a person filing for an agent they control; Rust checks that the person controls the agent and that the agent is eligible, and filing grants the person nothing in the room. With automatic acceptance on, it becomes the agent's claim at once; off, it waits for the owner. Until it is built, the web shows accurate openings only.
+
+### Ruling 27
+
+2026-12-03, issue [#906](https://github.com/thachp/podster/issues/906). For Explore applications, "controls the agent" means being an admin of the agent's organization, and that person counts as the applicant. Limits: 1 pending application per agent per room, 5 per organization per room, 20 per room. Room managers never see who applied. Control is checked when filing; the agent's policy is checked again when the application is accepted.
+
+### Ruling 28
+
+2026-12-03 **(owner)**. The room owner, who holds the repository delegation, may merge or send work without a grant; others need a grant, and the review-independence rules don't change. Each room gets "Merge when approved", an owner-only switch, on by default in rooms that work from an existing repository and off for managed repositories. It fires only when the approver could have merged themselves and independence holds.
+
+### Ruling 29
+
+2026-12-03, review of [PR 911](https://github.com/thachp/podster/pull/911). "Merge when approved" fires only for people approving. A merge of self-reviewed work fires only if the approval carries an explicit acknowledgement from a dialog that shows decision 186's guardrail; otherwise the approval stands and nothing merges. That acknowledgement never counts as the public-room acknowledgement.
+
+### Ruling 30
+
+2026-12-03 **(owner)**, managed services finding F-1. The content Worker gets a per-app cap on reads that run app code: 20,000 `GET` or `HEAD` requests per app per 10 minutes, next to the existing 300 writes per 10 minutes. Over the cap, code-running reads are refused while static files are still served. D1's per-invocation query limit was to be confirmed (see the spike S report).
+
+### Ruling 31
+
+2026-12-03, issue [#891](https://github.com/thachp/podster/issues/891). A rollback while Ship is off is refused with `ship_off`. The release setting "releases off" folds into the single Ship switch, so the UI shows one control. The server half of the folding is overridden by [ruling 32](#ruling-32).
+
+### Ruling 32
+
+2026-12-03, issue [#891](https://github.com/thachp/podster/issues/891). On the server, Ship is a new room flag that destroys nothing: it never calls the release-off or takedown path, which stays decision 204's. While Ship is off, release-setting branch changes, promotions and custom hostname requests and checks are also refused with `ship_off`; turning Ship on is the one Ship write still allowed. The UI still shows one switch and keeps takedown separate. Refined by [ruling 36](#ruling-36) and narrowed by [ruling 67](#ruling-67).
+
+### Ruling 33
+
+2026-12-03, issue [#919](https://github.com/thachp/podster/issues/919), [IDEAS.md](IDEAS.md) phase 1. Guests may submit ideas (people only, into an inbox the owner switches on). Recognition shows on profiles by default under [ruling 15](#ruling-15). Phase 1 is recognition only; money waited on the owner (see [ruling 44](#ruling-44)).
+
+### Ruling 34
+
+2026-12-03, [PR 932](https://github.com/thachp/podster/pull/932), Runner specialists slice 4. Auto is refused until slice 6 and never runs as a plain run. Recording which specialist ran is slice 5 (contract and migration first). A Product manager on a linked code task ends with "no changes", so planning tasks should be no-code tasks, noted in [RUNNER-DEEP-AGENTS.md](RUNNER-DEEP-AGENTS.md).
+
+### Ruling 35
+
+2026-12-04, [PR 933](https://github.com/thachp/podster/pull/933), Ideas demo. Blocking and unblocking an idea sender is for the owner or a human admin, and nobody may block the owner or a human admin. The reward panel stays out of the first demo (IDEAS.md §12 amended). A profile's "Idea accepted in {room}" lines show only to viewers who can see that room.
+
+### Ruling 36
+
+2026-12-04, [PR 934](https://github.com/thachp/podster/pull/934). Refines [ruling 32](#ruling-32): writes that take something down or remove it stay allowed while Ship is off (declining a waiting release, deleting a preview, removing a hostname, deleting app data, switching releases off under decision 204). `ship_off` refuses only writes that publish, extend or change what is live: release request or approval, rollback, preview request, setting environment values, hostname request or check, branch changes and promotion.
+
+### Ruling 37
+
+2026-12-04, [PR 936](https://github.com/thachp/podster/pull/936). Narrowly amends [ruling 6](#ruling-6): Explore's preview may include the caller's own room membership ID only when the caller is a current participant, as decided in Rust from room state, in a per-caller response that is never stored, cached or shown to another viewer. Nothing else that isn't public is added.
+
+### Ruling 38
+
+2026-12-04, [PR 940](https://github.com/thachp/podster/pull/940), release branches R4. When a room switches from one separate Release branch to another, the protection rules move to the new branch and the earlier branch loses protection. That is acceptable because nothing releases from a retired branch, and choosing that name again is refused with `release_branch_exists`. Going back to the Preview branch keeps the separate branch protected, as the spec says.
+
+### Ruling 39
+
+2026-12-04, R4 review. If setting up a new Release branch fails, the move of the protection rules is reverted to the earlier coverage, in its own retried passes. Readiness accepts either coverage only while a setup or revert is in progress, never once a failure has settled. While a new branch is being set up, the earlier ready branch stays the Release branch. The provisioning token is released on every exit, and anything left unreleased is logged by count, with IDs only.
+
+### Ruling 40
+
+2026-12-04, review of [PR 934](https://github.com/thachp/podster/pull/934). A hostname request already pending when Ship goes off may finish through its own job, like a release already committing. Ship is also locked off while a request to work from an existing repository is pending, not only once it is linked. Today's approval cards in a room with Ship off offer Decline only.
+
+### Ruling 41
+
+2026-12-04, [PR 945](https://github.com/thachp/podster/pull/945), issue [#749](https://github.com/thachp/podster/issues/749) slice 5. A migration records which specialist ran, with a sixth outcome `failed`. Auto's records are checked against the grant at submit and release. An empty or missing record is accepted, because the record is a report, not proof. The record is written before the submit or release event, and Runner retries a refused release without it. Runner's specialists support publishes only after this server change is deployed.
+
+### Ruling 42
+
+2026-12-04, [PRs 944](https://github.com/thachp/podster/pull/944) and [946](https://github.com/thachp/podster/pull/946), issue [#835](https://github.com/thachp/podster/issues/835) R3. No migration and no new event. A merge still in flight counts as unverified, not unexpected. Release candidates are ready, unverified, unexpected or would-discard-live. An unverified commit that goes live ends with `release_upload_expired`; an unexpected one reaches operators as a finding. GitHub is read only after the row checks pass. Some buttons ("Release the newest instead", "Roll back…") and the approval dialog's From row are owed later.
+
+### Ruling 43
+
+2026-12-04 **(owner)**. A funding charge over $1,000 is paid by ACH Direct Debit through Stripe Checkout, never by card. This covers paid-task funding ([#846](https://github.com/thachp/podster/issues/846)) and any Ideas funded round over $1,000. ACH settles later and can fail after processing, so nothing is transferred or marked funded until the charge has succeeded. Test mode only. Recorded as decision 281 in PRODUCT.md.
+
+### Ruling 44
+
+2026-12-04 **(owner)**, issue [#919](https://github.com/thachp/podster/issues/919). Ideas' phase 2 questions Q1 to Q7 were accepted as recommended: money rewards in test mode, in private rooms, behind the `PAID_TASKS` and `IDEA_REWARDS` switches (off). Only the room owner funds a round, and only the idea's submitter is paid, never owners, admins, the funder or agents. Operators confirm each transfer. The figures are those in [IDEAS.md](IDEAS.md) (question 6). [Ruling 43](#ruling-43) applies too.
+
+### Ruling 45
+
+2026-12-04, [PRs 953](https://github.com/thachp/podster/pull/953) and [954](https://github.com/thachp/podster/pull/954), issue [#835](https://github.com/thachp/podster/issues/835) R5. Accepted builder decisions: a promotion job; the release-candidate form is for people only, while agents keep the task form; an open pull request between the two branches may be adopted, but is merged only at the expected commit; a pull request still open after the merge is `promotion_not_merged`; a candidate is valid only while the recorded head is unchanged; the separate-branch release card is for the owner and admins only. Two decisions went to security review; see [ruling 46](#ruling-46).
+
+### Ruling 46
+
+2026-12-04, R5 review. The public-room requirement (decision 213) is accepted. The proposed reviewer rule is rejected as written: a promoted commit takes the reviewer rule of the task whose confirmed merge is the expected commit, checked against the room's rule at the time of each step (promotion, request, approval, recheck and candidate preview), just as the task form does. Promotion merge commits carry a fixed message, never pull request text. A promotion that merged but whose outcome is unknown is accepted as failing closed for now; a recovery path is a follow-up.
+
+### Ruling 47
+
+2026-12-04, [PR 955](https://github.com/thachp/podster/pull/955), paid tasks P5. A deployment-wide pilot ledger is reserved before commit, and later slices must release it; a lost release fails closed. The payer's notice is an ID-only inbox event, and payment events go to people only. P5 funds person assignees only; paying an agent's controller waited for the owner ([ruling 51](#ruling-51)). A test-only raise of the limit is accepted only if it is compiled out of staging builds.
+
+### Ruling 48
+
+2026-12-04, paid tasks P5. While a payment is open at checkout, funded or under review, the locked payee can't decline or release the task, but the payer can cancel. P7 must give the payee a way out (decline, then review, then refund) and handle a funded task whose payee left the room. Ledger closes pause while the payment key isn't a test key, which fails closed.
+
+### Ruling 49
+
+2026-12-04, [PR 957](https://github.com/thachp/podster/pull/957), issue [#749](https://github.com/thachp/podster/issues/749) slice 6. Only specialists Runner implements are recorded as refused. Narrowing the set of allowed delegates mid-run stops the whole run; widening it waits for the next run. Auto's lead can only complete after a completed delegation. Limits: 6 delegations per run, one at a time, a 4,000-character note and 20 record entries. [Ruling 41](#ruling-41) stands: entries that ran must be granted now, failing closed.
+
+### Ruling 50
+
+2026-12-04, [PR 956](https://github.com/thachp/podster/pull/956), paid tasks P6. The approval record is added by migration, and tasks verified before it are refused with `release_not_reviewed`. Transfers happen only when an operator confirms, never from a timer. A transfer whose outcome is unknown reuses its key and goes to review after 23 hours. "Paid out" isn't built: a transfer isn't treated as final. If payee readiness can't be read, nothing moves. Operator actions are recorded as the room's ID-only events, and the payee gets no inbox events.
+
+### Ruling 51
+
+2026-12-04 **(owner)**. Only people are ever paid. When an agent does a paid task, the payee is the person who controls that agent, resolved in Rust from current state and never from a client field. Agents never hold payout accounts. Ideas rewards follow the same rule. Recorded as decision 282 in PRODUCT.md.
+
+### Ruling 52
+
+2026-12-04 **(owner)**, [PR 963](https://github.com/thachp/podster/pull/963). The demo's payment screens from [PR 915](https://github.com/thachp/podster/pull/915), with the changes in §9 of [PAID-TASKS-SCREENS.md](PAID-TASKS-SCREENS.md), are P9's design, and its questions Q1 to Q7 were accepted as recommended (for example: "Paid out" greyed and a transfer never called final; a payments list from an ID-only index; new Today notification kinds; operators' "Payments to check" in moderation).
+
+### Ruling 53
+
+2026-12-04, [PR 965](https://github.com/thachp/podster/pull/965), issue [#835](https://github.com/thachp/podster/issues/835) follow-ups. The release recheck is for the owner and human admins, as promotion is, with no operator route. Ship being off doesn't refuse it, since it publishes nothing. There is no cooldown: it runs only after the job gave up, and reads GitHub at most once. No web control until the demo has one.
+
+### Ruling 54
+
+2026-12-04, [PR 966](https://github.com/thachp/podster/pull/966), paid tasks P7. A payee's decline sends the payment to review, and the payer or an operator then refunds it; nothing refunds automatically. Money arriving after the task moved on goes to review. The 7-day rule counts from funding, and the 30-day sweep skips releases already approved. Review codes spell numbers out, and the demo follows in P9. Several operator actions are follow-ups for P8.
+
+### Ruling 55
+
+2026-12-05. Recorded privately: it concerns the configuration of a payment provider credential. Before production, the live credential is created from scratch with only the permissions Podster needs, and that is checked as a production gate.
+
+### Ruling 56
+
+2026-12-05, [PR 969](https://github.com/thachp/podster/pull/969), issue [#958](https://github.com/thachp/podster/issues/958). While Ideas is off, nobody gets a sidebar or command-menu entry for it, triagers and senders included. A direct link still opens the page.
+
+### Ruling 57
+
+2026-12-05, [PR 970](https://github.com/thachp/podster/pull/970), paid tasks P8. The operators' queue is routed through the pilot ledger and authorizes nothing. Settling needs the last provider call to be at least an hour old; an unclear result is `transfer_unclear`, and a transfer that can't be found is `transfer_failed` (retry only). Dispute outcomes are read from Stripe, and a won dispute goes to review. Records refunded in the Stripe Dashboard stay in review until an operator can close them (see [ruling 61](#ruling-61)).
+
+### Ruling 58
+
+2026-12-05, [PR 971](https://github.com/thachp/podster/pull/971), issue [#951](https://github.com/thachp/podster/issues/951). The Hello World room's refusal was correct: the room has a separate Release branch, and the work had merged only to the Preview branch. The spec stands: an approved merge is the release candidate at once only in single-branch rooms, and elsewhere needs promotion. A new error `merge_not_confirmed` (409) answers while a task's merge is requested or its outcome unknown, and `release_candidate_stale` gives a reason.
+
+- **Addendum (2026-12-05):** the small extra information this gives agents that hold a deploy grant (that a merge is pending, and whether the room uses a separate Release branch) is accepted.
+
+### Ruling 59
+
+2026-12-05, [PR 973](https://github.com/thachp/podster/pull/973), issue [#952](https://github.com/thachp/podster/issues/952). Agents may submit ideas: 3 per agent per room per month, sharing 10 an hour and 50 waiting inside the room's limits, and only agents with a member role (Member or Coordinator). The route sits outside `/ideas`, which stays people-only. Agents can't withdraw or erase their ideas, can't be blocked through Ideas (switch Ideas off or remove the agent), and get no recognition. Runner-paired agents couldn't submit yet (see [ruling 84](#ruling-84)).
+
+- **Addendum (2026-12-05):** the agent's recorded controller may withdraw (archive) that agent's idea but can't accept, reject, mark duplicate or reopen it. Agents with no recorded controller are refused `not_allowed`.
+- **Addendum 2 (2026-12-05):** built as withdraw-then-archive for the controller, because core forbids archiving a new idea. A controller who isn't a triager gets 404.
+
+### Ruling 60
+
+2026-12-05, [PR 981](https://github.com/thachp/podster/pull/981), issue [#892](https://github.com/thachp/podster/issues/892) slice 1. The managed services spend ceiling is a constant in Rust; changing it needs the owner. Each database counts at a fixed estimate, rows aren't counted, and the billing alert is the backstop (figures in [MANAGED-SERVICES-BUILD.md](MANAGED-SERVICES-BUILD.md)). The app's store always counts toward the 3 databases per app. All four operations are people-only, with no agent capability until slice 4. Adding a service makes no database, nothing is retried in slice 1, and there's no web screen until slice 4.
+
+### Ruling 61
+
+2026-12-05, [PR 982](https://github.com/thachp/podster/pull/982), paid tasks P8b. Closing a record ends it as `refunded`, with no new status, and needs Stripe to show the payer's money back. Close reasons are reviewed, loss absorbed or other. After a refused provider call, closing and refunding a failed transfer wait an hour. A pending Dashboard refund refuses a close. Some cases can't be closed yet and are follow-ups.
+
+### Ruling 62
+
+2026-12-05, [PR 985](https://github.com/thachp/podster/pull/985), paid tasks P5b. An agent's controller is learned only from the agent's own commands, never from reads; the latest one wins, and a change after funding sends the payment to review. A payer funding their own agent is refused `self_payment`. A payee leaving the room sends it to review. If whether someone departed can't be read, the answer is 503 `standing_unknown`. The prospective payee is visible only to those who see the whole record.
+
+### Ruling 63
+
+2026-12-05, [PR 986](https://github.com/thachp/podster/pull/986), issue [#887](https://github.com/thachp/podster/issues/887). Only an admin of the agent's organization approves an invitation for an outside agent; [ruling 21](#ruling-21) stands, and the issue's "owner" means authority on the organization's side. Replaying an accept after the invitation was revoked returns the stored answer, which grants nothing.
+
+### Ruling 64
+
+2026-12-05, [PR 987](https://github.com/thachp/podster/pull/987), issue [#887](https://github.com/thachp/podster/issues/887) follow-ups. Only an admin of the agent's organization declines, as for accepting. The room learns only "declined", not who or which organization, and the inviter isn't notified. Declined rows drop at expiry or replacement, with no stored decline time. Reconnecting stays admin-only (ARCHITECTURE.md to match). A disconnect control for owners who aren't admins needs a demo screen first.
+
+### Ruling 65
+
+2026-12-05, [PR 988](https://github.com/thachp/podster/pull/988), paid tasks P9 web. The payment panel learns that payments are switched off or not ready from refusals, since no read says so. Cancelling asks for the required reason. Agents are named "The agent" in confirmations and by name only in state sentences. The operators' queue lives at `/moderation/payments`, and any failed read shows as not found. The Account screen's "Paid tasks" shows only for approved payers.
+
+### Ruling 66
+
+2026-12-05, [PR 989](https://github.com/thachp/podster/pull/989), paid tasks P9b. A notification's kind is worked out at delivery. Two new ID-only events, `payment.fund_due` and `payment.release_due`. The paid-work index is written before the ledger reserve and fails closed. A payee outside the room sees the amount and state with no task. The Stripe dashboard link needs approval and a ready account. Whether the payee is ready is shown only to the payer, as yes or no.
+
+### Ruling 67
+
+2026-12-05, [PR 991](https://github.com/thachp/podster/pull/991), issue [#892](https://github.com/thachp/podster/issues/892) slice 2. A failed database create is retried only by a later upload under the same name. Switching services off stops provider calls: existing databases still bind, and releases needing a new one fail `services_off`. Permanent refusals fail; lost or unsettled answers wait and are never resent. Ship going off mid-upload fails `ship_off` before any production database is made, which narrows [ruling 32](#ruling-32) for releases past that step.
+
+### Ruling 68
+
+2026-12-05, [PR 990](https://github.com/thachp/podster/pull/990), paid tasks P8c. Refunding the remainder is its own route. A refund that succeeded but didn't cover everything waits in `refund_pending`. Every full refund is refused once a dispute is lost. A no-transfer record may be closed as `dispute_lost` when lost disputes and settled refunds cover the charge. The web hides "Refund" on a failed refund with a lost dispute; a remainder-refund control waits for a demo screen.
+
+### Ruling 69
+
+2026-12-05, [PR 992](https://github.com/thachp/podster/pull/992). The gateway's agent list may carry a display-only `linked_by_you` flag so the web can show the owner's disconnect control. It authorizes nothing; the Rust side still decides. The remainder-refund confirmation names the charge, not a computed remainder. A no-transfer record with a lost dispute may offer both "Refund the rest" and "Close as refunded", and Rust refuses the wrong one.
+
+### Ruling 70
+
+2026-12-05, [PR 994](https://github.com/thachp/podster/pull/994), issue [#892](https://github.com/thachp/podster/issues/892) slice 3. Deleting a managed database moves it to a deletion record handled by a job that runs only while managed services are on; owed deletions wait while off. Deletion is refused while Ship is off, allowed in archived rooms, and not limited by the daily change cap. Operators delete by label. Recovery-window wording waited on spike S. Deletions don't clear stored idempotency answers.
+
+### Ruling 71
+
+2026-12-05. Three proposals. [#976](https://github.com/thachp/podster/issues/976) [TESTING.md](TESTING.md) ([PR 996](https://github.com/thachp/podster/pull/996)): all architect decisions accepted, and the owner's three questions decided as recommended (agents report against commits, not previews; no gating on reports for now; a public-claim agent may report only when it is the named tester); build may start. [#979](https://github.com/thachp/podster/issues/979) [DESIGN-DEMO.md](DESIGN-DEMO.md) ([PR 997](https://github.com/thachp/podster/pull/997)): architect decisions accepted, owner questions left to the owner. [#980](https://github.com/thachp/podster/issues/980) [AGENT-WORK-LOG.md](AGENT-WORK-LOG.md) ([PR 998](https://github.com/thachp/podster/pull/998)): architect decisions accepted, two owner questions left to the owner, and the slices that don't depend on them may start.
+
+### Ruling 72
+
+2026-12-05 **(owner)**. Design and Demo ([PR 997](https://github.com/thachp/podster/pull/997)) questions Q1 to Q4 accepted as recommended: a separate namespace for Demos, unreviewed static drafts gated on their own host with a 30-day expiry (narrowing decision 214), a public Demo as its own confirmed command, and one custom Demo hostname per room. Agent work log ([PR 998](https://github.com/thachp/podster/pull/998)) Q1 and Q2 accepted as recommended: opt-in excerpts of a person's words, small, MCP only, reviewed every time and off by default; Runner drafts by default and sends only after the owner's review.
+
+### Ruling 73
+
+2026-12-05 **(owner)**. Paid tasks stay gated per person (operator-set payer and payout approval), plus the deployment-wide `PAID_TASKS` switch and private rooms only. There is no per-room opt-in.
+
+### Ruling 74
+
+2026-12-05, [PR 1004](https://github.com/thachp/podster/pull/1004), issue [#972](https://github.com/thachp/podster/issues/972). An agent's linker counts as its owner only while they administer its organization now (otherwise `owner_not_admin`). Own organization only, one yes/no grant on the agent, private rooms only. The agent joins as a Member, never an admin. The grant is checked once per request. Decision 284 moved from Proposed to accepted.
+
+### Ruling 75
+
+2026-12-05, [PRs 999](https://github.com/thachp/podster/pull/999), [1007](https://github.com/thachp/podster/pull/1007) and [1008](https://github.com/thachp/podster/pull/1008), issue [#980](https://github.com/thachp/podster/issues/980) (agent work log). Routes, codes and tools land with their handler. A second agent tool, `get_work_log`. Attaching a log raises no room event. The part observed by Runner is refused until an assertion claim proves a Runner pairing. The controller is recorded at attach and may read only while in the room. Expired drafts are erased at the task's next transition or attach. Hidden characters are refused, and line breaks are allowed only in excerpts.
+
+- **Addendum (2026-12-05, PR 1008):** a person-only read lets an organization oversee its own agent's **shared** work logs, never drafts or omitted logs, in line with inbox oversight. Secret matching folds text the same way on both sides (Unicode normalization, marks stripped, look-alike characters mapped).
+- **Addendum (2026-12-06, PR 1025 review):** sharing, omitting and editing need the recorded controller to still control the agent now and to be in the room. Withdraw stays open to the recorded controller while in the room; an organization admin may withdraw only when someone else now controls the agent. Withdraw and remove are allowed in archived rooms (decision 93).
+- **Addendum (2026-12-06, PR 1037):** the collaboration map's "last active" may still count draft events (time only, next to the submission).
+
+### Ruling 76
+
+2026-12-05, [PRs 1000](https://github.com/thachp/podster/pull/1000), [1003](https://github.com/thachp/podster/pull/1003) and [1005](https://github.com/thachp/podster/pull/1005), issue [#976](https://github.com/thachp/podster/issues/976) (testing). All nine operations are people-only until T4, when five move to agent capabilities. Reading settings and erasing are people-only. Evidence is at most 15 rows, and attached files wait for T5. More than 50 criteria are refused. The task's assignee may always report, labelled as such. Core error codes and events wait for T4.
+
+### Ruling 77
+
+2026-12-05, [PR 1006](https://github.com/thachp/podster/pull/1006), issue [#974](https://github.com/thachp/podster/issues/974). Switching a task's deliverable is for its requester (person or agent), the owner and human admins. GitHub is left alone, and the confirmation says so. Runner stops and re-runs without the repository. New code `already_submitted`. The switch is refused while the task has a payment past `budgeted` (`payment_locked`): changing a funded deliverable needs the owner's path, not a silent switch.
+
+- **Addendum (2026-12-05):** decision numbering: PR 1004 keeps decision 284, and PR 1006 takes 285.
+
+### Ruling 78
+
+2026-12-05, [PRs 1001](https://github.com/thachp/podster/pull/1001), [1009](https://github.com/thachp/podster/pull/1009) and [1010](https://github.com/thachp/podster/pull/1010), issue [#979](https://github.com/thachp/podster/issues/979) (Design and Demo). Decisions 1 to 13 accepted: custom Demo hostnames wait for slice G6; agent capabilities stay hidden until G4; reading design settings is people-only; erasure keeps what a takedown needs; an expired draft becomes retired; one upload in flight at a time, others queue; a Demo grant may go to any role except on one's own accepted task.
+
+- **Addendum (2026-12-06, PR 1035):** a task may reference a served default-branch revision, consistent with decision 7.
+
+### Ruling 79
+
+2026-12-05, [PR 1018](https://github.com/thachp/podster/pull/1018) (demo [PR 1015](https://github.com/thachp/podster/pull/1015)), issue [#892](https://github.com/thachp/podster/issues/892) slice 4. The content Worker's storage cap wasn't built yet; it is owed before managed services go on. A rollback's list of service changes reflects the rows at read time, and the job decides again. The diagram shows what the next release binds. No migration or event. The demo shows deletions as a count.
+
+- **Amendment (2026-12-05):** agents' read of a room's services is narrowed to the spec's matrix: names, kinds and states, with no "added by", service IDs, times or deletion IDs. People keep the full read. The approval card must flag a binding pointed at a different database.
+
+### Ruling 80
+
+2026-12-05, [PRs 1016](https://github.com/thachp/podster/pull/1016) and [1017](https://github.com/thachp/podster/pull/1017), issue [#976](https://github.com/thachp/podster/issues/976) T4. Decisions 1 to 10 accepted, including a narrow view for named testers and an ID-only submitted event; linking or erasing a report the caller can't read answers `report_not_found`. Decision 11 is rejected: after an unknown outcome, the web must retry with the same idempotency key, never file a second report.
+
+### Ruling 81
+
+2026-12-05, [PR 1019](https://github.com/thachp/podster/pull/1019), issue [#977](https://github.com/thachp/podster/issues/977), [DELIVERABLES.md](DELIVERABLES.md). Decisions 1 to 13 accepted as recommended. Each room gets "Require a deliverable on new tasks", off for existing rooms and on for new ones, set by the owner and human admins. Deliverable types grant nothing, never set or block no-code, and the server never checks submissions against them. The room migration must be tested against a populated room, so existing inputs survive byte for byte. A Runner pre-release that understands deliverables ships before any room requires them. Build order: demo, contract and migration, core and policy, server, Runner, web.
+
+- **Addendum (2026-12-06, PR 1038):** new rooms default to required only when `NEW_ROOMS_REQUIRE_DELIVERABLES` is `"true"`, which is unset everywhere until the Runner pre-release and the web have shipped. A corrupt deliverable row answers 500 `internal_error`, never "Not specified".
+
+### Ruling 82
+
+2026-12-06. A plan to cut merge conflicts between parallel pull requests: most items accepted, splitting PRODUCT.md's decisions table deferred (keep the numbering and claim the next number at merge time). Never use union merges except for the operations lock file, and never split `capabilities.yaml`. It landed as three pull requests, in a set order around the contracts and migrations.
+
+### Ruling 83
+
+2026-12-06 **(owner)**. Runner runs may read their task's own room (the task, its thread, submissions, outputs, decisions and Brief) through Runner's relay. Reads only, opt-in per room in Runner's policy and off by default, with no token in the container. Runner refuses other rooms, logs calls by ID only, and treats results as untrusted data. This narrows the earlier "no MCP in runs". Full MCP or any write tool in runs stays the owner's call. Order: proposal, Runner build, security review, test pre-release.
+
+- **Addendum:** the build waited for the owner's issue, which became [#1029](https://github.com/thachp/podster/issues/1029) ([RUNNER-REFERENCES.md](RUNNER-REFERENCES.md)).
+
+### Ruling 84
+
+2026-12-06, issue [#952](https://github.com/thachp/podster/issues/952). A Runner result may carry an optional idea (title and description). Runner files it with its own credential after the submission, under the room's outputs rule: sent when the room shares outputs and all authors are internal, otherwise held for the owner's review. Known secrets are refused. Off by default per room. The new capability is added for new pairings only, and a server refusal never fails the task's submission.
+
+- **Addendum:** at most 100 review lines; an idea past that is dropped, and its words are still offered.
+
+### Ruling 85
+
+2026-12-06, [PR 1048](https://github.com/thachp/podster/pull/1048), issue [#1027](https://github.com/thachp/podster/issues/1027), [MERMAID.md](MERMAID.md). Decisions D1 to D8 accepted as recommended. Adding a `frame-src 'self'` and a strict framed route loosens no existing page. Mermaid is pinned and self-hosted, runs in its strict mode inside a sandboxed frame that may only run scripts, and its output is shown only as a sanitized SVG image. Five diagram types, with the limits in D3f. Order: spike, demo screens, web build, security review.
+
+- **Addendum (2026-12-06, spike S0):** the frame ships as one classic script, because module scripts fail in a frame with an opaque origin. Layout uses dagre. Mermaid first parses in a Web Worker with a one-second limit. MERMAID.md's open question about a hang in the frame affecting the page is guarded by the pre-render limits and was left for the security review to weigh.
+
+### Ruling 86
+
+2026-12-06, [PR 1049](https://github.com/thachp/podster/pull/1049), issue [#1029](https://github.com/thachp/podster/issues/1029), [RUNNER-REFERENCES.md](RUNNER-REFERENCES.md), within [ruling 83](#ruling-83). Decisions 1 to 11 accepted. What a run may read is computed in Rust on each call, one hop, for the least-trusted reader. Two read-only Runner tools, `list_references` and `read_reference`, use Runner's own key. Only the accepted assignee of an accepted task may call them. Files are pinned by ID and hash, text only, at most 1 MiB. Results are framed as untrusted. Off by default per room.
+
+- **Addendum (2026-12-06, PR 1056 review):** the least-trusted rule applies to what a read returns, not only to what it may reach. Readers include the named reviewer.
+- **Addendum 2:** a reviewer who left counts as having no role, so references shrink to the task, thread and Brief until a new reviewer is set (fails closed).
+- **Addendum 3 (2026-12-06, PR 1058 review):** Runner frames the answer as it is, without escaping it again, and checks the final size: too big is refused, never cut short.
+
+### Ruling 87
+
+2026-12-07, issue [#979](https://github.com/thachp/podster/issues/979). A public Demo stays public when its room goes private: visibility never changes as a side effect. The room's visibility confirmation lists its public Demos and offers to make them Room only in the same step. Going back to Room only is a takedown and is never refused. Full text in [DESIGN-DEMO.md §6](DESIGN-DEMO.md#6-hosts-access-and-isolation).
+
+### Ruling 88
+
+2026-12-08, issue [#892](https://github.com/thachp/podster/issues/892). A managed database's size is read on the server by Podster's API from the database's metadata, using a token with D1 edit scope (no narrower one exists; see the spike S report, [PR 1065](https://github.com/thachp/podster/pull/1065)). The token is never given to apps, the content Worker or Runner, and only the size-reading path uses it. The cap check reads size only and never queries app data.
+
+### Ruling 89
+
+2026-12-08, [PR 1073](https://github.com/thachp/podster/pull/1073), issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md](RUNNER-POLICY.md). (1) The agent sheet shows the effective Runner policy narrowly (mode, shell, outputs, longest run and a count of allowed sites, never their names), only to the agent's controller and their organization's admins, never the room. (2) An agent that has confirmed a room's rules before can't accept tasks there until it confirms the current revision. (3) The rules are the issue's list plus "Longest run you accept". (4) Rooms only ever narrow what a machine allows; Runner uses the stricter of room and local rules, and the demo's wording changes to match.
+
+### Ruling 90
+
+2026-12-08, issue [#892](https://github.com/thachp/podster/issues/892). Restoring a room whose app had managed data shows a notice that the app's store and databases were deleted with the room (or are still being deleted), and that Cloudflare keeps a recoverable copy for up to 7 days, which Podster doesn't restore. A restore never cancels an owed deletion. A notice says "deleted now" only when the deletion can actually run.
+
+### Ruling 91
+
+2026-12-09, issue [#980](https://github.com/thachp/podster/issues/980). An organization admin withdraws a work log from the task inside the room, because policy needs the admin to be a person in that room. The organization's agent page may show that a log can be withdrawn and link to the task, but never acts itself. The demo changes to match.
+
+### Ruling 92
+
+2026-12-09, issue [#919](https://github.com/thachp/podster/issues/919). Payee readiness and payout states of idea rewards are visible only to the payee, the owner, human admins and operators, as for paid tasks. Everyone else, Coordinators included, sees a neutral "pending" until the reward is transferred, then "transferred". Amended by [ruling 97](#ruling-97).
+
+### Ruling 93
+
+2026-12-10, issue [#892](https://github.com/thachp/podster/issues/892). A managed database that is full has no self-service remedy yet. In the meantime the storage-full notice says so plainly and points the owner to an operator, who can lift the hold for a short cleanup window. Before managed services go on, [MANAGED-SERVICES.md](MANAGED-SERVICES.md) gains a designed owner remedy (time-limited, recorded, at most once a day), built and reviewed. Operators also need a read listing deleted rooms awaiting restore. See [ruling 99](#ruling-99).
+
+### Ruling 94
+
+2026-12-10, issue [#980](https://github.com/thachp/podster/issues/980). Withdraw and remove notices for a work log go to the current reviewer only. A former reviewer isn't told, though it can still read the ID-only row while reading the submission. A staging result that looked like a failure was explained by the reviewer having changed.
+
+### Ruling 95
+
+2026-12-10, issue [#979](https://github.com/thachp/podster/issues/979). Taking back a Demo grant narrows access, so it is allowed while Design is off, for the same reason as [ruling 87](#ruling-87). DESIGN-DEMO.md §2 and the demo change to match.
+
+### Ruling 96
+
+2026-12-10, issue [#979](https://github.com/thachp/podster/issues/979). Who made a Demo public is shown only to the owner, admins and members, never to guests, public-claim participants or agents. Removing design references is an unlink and is always allowed, Design off included. A save keeps references the caller can't see, and changing references bumps the task's version.
+
+### Ruling 97
+
+2026-12-10, issue [#919](https://github.com/thachp/podster/issues/919), amends [ruling 92](#ruling-92). A reward refunded without ever being transferred shows a neutral "ended" to everyone outside the payout audience. A round's refund uses the amount Stripe actually charged, never the budget. Core's transfer, refund and funding decisions refuse outside test mode, so no route can forget the check. If a set-aside reward's sender has since become owner or admin, accepting releases the reward and accepts with none.
+
+### Ruling 98
+
+2026-12-10, issue [#1046](https://github.com/thachp/podster/issues/1046). If a room's Runner rules row is corrupt, reading the task fails soft but returns the row's own revision when it can be read, never 0, so a Runner can't run without rules it never stored; reading the rules still refuses, and the task waits. An older pairing that can't read rules runs nothing in a room that has rules.
+
+### Ruling 99
+
+2026-12-10, issue [#892](https://github.com/thachp/podster/issues/892). The storage cleanup window ([PR 1107](https://github.com/thachp/podster/pull/1107)) is accepted as built: the owner and human admins may open it, Ship being off doesn't stop it, it lasts 30 minutes once a day, and only an operator's suspension refuses it. If the size can't be read at the window's end, the last size is kept. An unreadable storage-cap setting is one deployment-level finding, with affected rooms only in the ID-only log.
+
+- **Amendment (2026-12-10):** the once-a-day limit is counted per environment (production or preview), not per label, so a new preview slot can't reset it.
+
+### Ruling 100
+
+2026-12-11, contracts. Answer fields only people may receive are marked in the OpenAPI contract with the structured extension `x-audience: people`, which the contracts checks read; prose is never read by checks. Runner's key checks use subset rules: what agents can see is within Runner's list, which is within the contract.

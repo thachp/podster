@@ -27,6 +27,7 @@
 //!
 //! **Proposed** details, as in the ADR: the 256-byte limit on a remote task ID, and how a held response is shown.
 
+use crate::deliverables::Deliverable;
 use crate::{Task, TaskStatus};
 
 /// The longest remote task ID Podster stores or logs (ADR 0007, proposed).
@@ -570,10 +571,42 @@ pub fn offer_text_with_files(
     files_host: Option<&str>,
     link: Option<&str>,
 ) -> String {
+    task_offer_text(
+        title,
+        instructions,
+        criteria,
+        &Deliverable::default(),
+        files,
+        files_host,
+        link,
+    )
+}
+
+/// [`offer_text_with_files`] with the task's deliverable (issue 977, DELIVERABLES.md section 10): a **Deliverable** section
+/// after the criteria, with the labels in the fixed list's order and the requester's text, which is task text like the
+/// instructions and criteria, and is cut with them. A task with no deliverable (Not specified) adds nothing.
+pub fn task_offer_text(
+    title: &str,
+    instructions: &str,
+    criteria: Option<&str>,
+    deliverable: &Deliverable,
+    files: &[InputFile<'_>],
+    files_host: Option<&str>,
+    link: Option<&str>,
+) -> String {
     let mut body = format!("# {title}\n\n{instructions}");
     if let Some(criteria) = criteria.filter(|c| !c.trim().is_empty()) {
         body.push_str("\n\n## Acceptance criteria\n\n");
         body.push_str(criteria);
+    }
+    if deliverable.is_specified() {
+        let labels: Vec<&str> = deliverable.types.iter().map(|t| t.label()).collect();
+        body.push_str("\n\n## Deliverable\n\n");
+        body.push_str(&labels.join(", "));
+        if let Some(text) = deliverable.text.as_deref().filter(|t| !t.trim().is_empty()) {
+            body.push_str("\n\n");
+            body.push_str(text);
+        }
     }
     let tail = files_section(files, files_host)
         + &link

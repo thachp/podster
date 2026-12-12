@@ -481,6 +481,10 @@ describe("the room's stored alarm while a release is uncertain", () => {
     // nothing due, and sets the room's next alarm for the first read, five seconds off.
     const armedFor = async (wait: number) => {
       await inRoom(r.room, (sql) => void sql.exec("UPDATE test_release_driver SET from_alarm = 1"));
+      // The room is public, so its alarm also carries the discovery index's first check, which the room put at a random
+      // moment in the 6 hours after its first alarm (`index_check_due`): sometimes inside this wait, which then armed the
+      // alarm first. Put that a week off, as release-marker.spec.ts does, so only the driver's own wait can set the alarm.
+      await runInDurableObject(stub(r.room), (_: any, state: any) => state.storage.put("public_index_verify_next", Date.now() + 7 * 24 * 3600_000));
       try {
         const before = Date.now();
         await switchedOn(() => alarmPass(stub(r.room)));

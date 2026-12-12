@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm.ts";
 import { fakeIds } from "./fake-ids.ts";
+import { reachedGate, releaseGate } from "./fake-github-gate.ts";
 
 // M5 step 6: `get_repo_access`, an agent's short-lived token for the room's repository, against the fake GitHub. Links
 // and a task's link to the repository are written straight into the room, as step 5b's tests do: no command marks a
@@ -64,17 +65,10 @@ const access = (who: Who, id: string, task: string, body?: unknown, options: { f
 const minted = async () => (await (await fetch(`https://github-fake.example.com/agent-tokens?repo=${REPO_ID}`)).json()) as { token: string; live: boolean; repo: unknown; permissions: object; asked: any }[];
 /** How the fake answers for this test's repository: `mode` for a mint, `revoke` for a revocation's status. */
 const script = (body: { mode?: string; revoke?: number }) => fetch("https://github-fake.example.com/agent-repo", { method: "POST", body: JSON.stringify({ id: REPO_ID, ...body }) });
-/** Resolves once a mint for this test's repository is waiting at the fake's gate (`mode: "gate"`). */
-const minting = async () => {
-  for (const deadline = Date.now() + 5_000; Date.now() < deadline; ) {
-    const { waiting } = (await (await fetch(`https://github-fake.example.com/agent-gate?repo=${REPO_ID}`)).json()) as { waiting: number };
-    if (waiting > 0) return;
-    await new Promise((x) => setTimeout(x, 2));
-  }
-  throw new Error("no mint reached the gate");
-};
+/** Resolves once a mint for this test's repository is waiting at the fake's gate (`mode: "gate"`). No timer. */
+const minting = () => reachedGate(REPO_ID);
 /** Lets the mint waiting at the gate answer. */
-const release = () => fetch("https://github-fake.example.com/agent-release", { method: "POST", body: JSON.stringify({ id: REPO_ID }) });
+const release = () => releaseGate(REPO_ID);
 /** This test's repository as provisioning left it, or changed, for the read-back before a mint: `rulesets`, and a `script` for its reads. */
 const ready = (patch: object = {}) => fetch("https://github-fake.example.com/ready-repo", { method: "POST", body: JSON.stringify({ id: REPO_ID, ...patch }) });
 /** The provisioning App's reads of this test's repository, and how many of its tokens on it are live. */
@@ -616,8 +610,8 @@ describe("the read-back's time and cost", () => {
   const OPERATOR: Who = { id: "per_operator_one", kind: "person", org: "org_operators" };
   const rulesetReads = async () => (await readBack()).reads.filter((read) => read.path === `/repositories/${REPO_ID}/rulesets/1`).length;
   /** Waits until the read-back of this test's repository is held at its gate. No timer. */
-  const readHeld = () => fetch(`https://github-fake.example.com/gate-reached?repo=${REPO_ID}`);
-  const letReadGo = () => fetch("https://github-fake.example.com/agent-release", { method: "POST", body: JSON.stringify({ id: REPO_ID }) });
+  const readHeld = () => reachedGate(REPO_ID);
+  const letReadGo = () => releaseGate(REPO_ID);
   const unknownLeases = (id: string) => inRoom(id, (sql) => sql.exec("SELECT count(*) AS n FROM repo_token WHERE state = 'mint_unknown'").one().n as number);
 
   it("gives up a read that outlasts its deadline while the lease is still held: no second token, no unknown mint", async () => {

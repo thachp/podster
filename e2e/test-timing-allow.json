@@ -89,20 +89,6 @@
    "reason": "A poll for the state itself: the loop re-reads it, stops as soon as it is there, and throws or is followed by an expect when the bound runs out. The timer only paces the re-reads, and the bound only detects a failure."
   },
   {
-   "file": "apps/api/test/merge-task.spec.ts",
-   "rule": "sleep",
-   "where": "function minting",
-   "category": "A",
-   "owed": false,
-   "calls_allowed": true,
-   "listed_at": "86db135",
-   "lines_when_listed": [
-    1012
-   ],
-   "code": "await new Promise((x) => setTimeout(x, 2));",
-   "reason": "A poll for the state itself: the loop re-reads it, stops as soon as it is there, and throws or is followed by an expect when the bound runs out. The timer only paces the re-reads, and the bound only detects a failure."
-  },
-  {
    "file": "apps/api/test/provider-deliveries.spec.ts",
    "rule": "sleep",
    "where": "function indexed",
@@ -227,20 +213,6 @@
   {
    "file": "apps/api/test/repo-access.spec.ts",
    "rule": "sleep",
-   "where": "function minting",
-   "category": "A",
-   "owed": false,
-   "calls_allowed": true,
-   "listed_at": "86db135",
-   "lines_when_listed": [
-    70
-   ],
-   "code": "await new Promise((x) => setTimeout(x, 2));",
-   "reason": "A poll for the state itself: the loop re-reads it, stops as soon as it is there, and throws or is followed by an expect when the bound runs out. The timer only paces the re-reads, and the bound only detects a failure."
-  },
-  {
-   "file": "apps/api/test/repo-access.spec.ts",
-   "rule": "sleep",
    "where": "function eventually",
    "category": "A",
    "owed": false,
@@ -250,20 +222,6 @@
     110
    ],
    "code": "await new Promise((x) => setTimeout(x, 100));",
-   "reason": "A poll for the state itself: the loop re-reads it, stops as soon as it is there, and throws or is followed by an expect when the bound runs out. The timer only paces the re-reads, and the bound only detects a failure."
-  },
-  {
-   "file": "apps/api/test/task-change.spec.ts",
-   "rule": "sleep",
-   "where": "function minting",
-   "category": "A",
-   "owed": false,
-   "calls_allowed": true,
-   "listed_at": "86db135",
-   "lines_when_listed": [
-    68
-   ],
-   "code": "await new Promise((x) => setTimeout(x, 2));",
    "reason": "A poll for the state itself: the loop re-reads it, stops as soon as it is there, and throws or is followed by an expect when the bound runs out. The timer only paces the re-reads, and the bound only detects a failure."
   },
   {

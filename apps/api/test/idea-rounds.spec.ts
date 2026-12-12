@@ -265,6 +265,10 @@ describe("rounds of idea rewards", () => {
     await inRoom(r.id, (sql) => sql.exec("UPDATE idea_round SET closes_at = 1 WHERE id = ?", round));
     await pass(r);
     expect(await roundRow(r, round)).toMatchObject({ status: "closed", close_reason: "thirty_days" });
+    // Its refund is due at once, not backed off as if the pass had failed.
+    const [row] = await upkeep(r);
+    expect(row.read_failures).toBe(0);
+    expect(row.due_read_at).toBeLessThanOrEqual(Date.now());
     const events = await inRoom(r.id, (sql) => sql.exec("SELECT actor_id FROM event WHERE type = 'idea_round.closed'").toArray().map((e: any) => e.actor_id));
     expect(events).toEqual(["podster"]);
   });

@@ -1,4 +1,4 @@
--- Step 122 (issue 919 phase 2, slice R6; docs/spec/IDEAS.md sections 7.3, 7.4, 7.6 and 11.6; ruling 97): what the room
+-- Step 123 (issue 919 phase 2, slice R6; docs/spec/IDEAS.md sections 7.3, 7.4, 7.6 and 11.6; ruling 97): what the room
 -- keeps to carry each round of idea rewards through Stripe and the pilot's ledger, beside `idea_round` (step 120), which
 -- holds the round's own facts.
 --

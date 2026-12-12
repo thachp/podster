@@ -1,7 +1,7 @@
 //! A room's idea rewards (issue 919 phase 2; docs/spec/IDEAS.md sections 7.3 to 7.6; the owner's Q1 to Q7 of 2026-12-04):
 //! funded rounds and each idea's reward, behind `IDEA_REWARDS` and `PAID_TASKS`, in Stripe's test mode only. Only people
 //! are paid (decision 282), and an agent's idea is never rewarded. The room steps `idea_rewards` (120, slice R3) and
-//! `idea_round_upkeep` (122, slice R6) make the tables; `crates/core` and `crates/policy` decide each move.
+//! `idea_round_upkeep` (123, slice R6) make the tables; `crates/core` and `crates/policy` decide each move.
 //!
 //! **Built here (slice R6, first half): rounds.** `openIdeaRound`, `closeIdeaRound`, `getIdeaRewards` and
 //! `getIdeaRewardOffer`, people only by kind first (`person_only`), then the test-key guard (`rewards_off`), then who
@@ -573,7 +573,9 @@ fn commit_close(
            WHERE round_id = ? AND line_state IN ('set_aside', 'released')",
         vec![now.into(), round.into()],
     )?;
-    set_due(sql, round, (refund > 0).then_some(now), 0)?;
+    // Due just after this moment, so an alarm pass that closed the round (its 30-day close) never takes its own refund
+    // for a pass still due and backs it off.
+    set_due(sql, round, (refund > 0).then_some(now + 1), 0)?;
     let funder = text(&row["funder_id"]).unwrap_or_default();
     event(sql, CLOSED, actor, &funder, now)?;
     let row = round_row(sql, round)?.ok_or_else(|| ApiError::internal("a round not kept"))?;
@@ -1063,8 +1065,19 @@ impl Workspace {
                 )
             },
         )?;
-        if let Err(error) = self.idea_round_upkeep().await {
-            console_error!("idea round upkeep failed: {:?}", error.code());
+        // The refund is asked for at once, for this round alone; one Stripe didn't answer is the alarm's, backed off.
+        if let Some(stripe) = self.stripe() {
+            let started = now();
+            if let Err(error) = self.round_pass(&stripe, round, switches).await {
+                console_error!("idea round refund failed: {:?}", error.code());
+            }
+            let (store, id) = (sql.clone(), round.to_string());
+            transaction_sync(&self.state, move || {
+                back_off_if_still_due(&store, &id, started)
+            })?;
+        }
+        if let Err(error) = self.settle_owed_rounds().await {
+            console_error!("idea round settle failed: {:?}", error.code());
         }
         self.arm(false, false).await?;
         let row = round_row(&sql, round)?.ok_or_else(ApiError::not_found)?;

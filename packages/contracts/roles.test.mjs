@@ -1,6 +1,6 @@
 // The role catalog's checks (roles.mjs), on catalogs of their own: each must refuse what A1 forbids, so a duplicate, a bad
 // ID, a removed ID or a reused retired one can't pass as a clean catalog.
-import { catalogProblems, historyProblems, runnerProblems, rustIds, rustProblems, webCopy } from "./roles.mjs";
+import { catalogProblems, defaultDeliverableProblems, historyProblems, runnerProblems, rustIds, rustProblems, webCopy } from "./roles.mjs";
 
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed++; };
@@ -24,6 +24,22 @@ check(has(catalogProblems({ roles: [role("qa", { description: " x" })] }), "desc
 check(has(catalogProblems({ roles: [role("qa", { default_preset: "admin" })] }), "default_preset must be"), "a preset outside the API's is refused");
 check(has(catalogProblems({ roles: [role("qa", { retired: false })] }), "retired is either true"), "retired: false is refused");
 check(has(catalogProblems({ roles: [role("qa", { specialist: true })] }), "unknown field specialist"), "an unknown field is refused");
+
+// default_deliverable (issue 977, DELIVERABLES.md section 6): checked against the fixed list, as core's limits.
+const dlv = (value) => catalogProblems({ roles: [role("qa", { default_deliverable: value })] });
+check(dlv({ types: ["test_report"], text: "A test report." }).length === 0, "a role with a default deliverable passes");
+check(dlv({ types: ["decision", "document"], text: "A decision and a note." }).length === 0, "two types in the list's order pass");
+check(has(dlv(["test_report"]), "must be a mapping"), "a default deliverable that isn't a mapping is refused");
+check(has(dlv({ types: ["test_report"], text: "x", reviewer: "qa" }), "unknown field reviewer"), "an unknown field in a default deliverable is refused");
+check(has(dlv({ types: [], text: "x" }), "1 to 4 types"), "a default deliverable with no type is refused");
+check(has(dlv({ types: ["mockup", "decision", "document", "note", "other"], text: "x" }), "1 to 4 types"), "five types are refused");
+check(has(dlv({ types: ["merge_rights"], text: "x" }), "isn't one of"), "a code outside the fixed list is refused");
+check(has(dlv({ types: ["note", "note"], text: "x" }), "a type twice"), "a type listed twice is refused");
+check(has(dlv({ types: ["document", "decision"], text: "x" }), "fixed list's order"), "types out of the list's order are refused");
+check(has(dlv({ types: ["note"] }), ".text must be"), "a default deliverable with no text is refused");
+check(has(dlv({ types: ["note"], text: " padded" }), ".text must be"), "padded text is refused");
+check(has(dlv({ types: ["note"], text: "é".repeat(2049) }), "at most 4096 bytes"), "text over 4 KB of UTF-8 is refused");
+check(defaultDeliverableProblems({ types: ["note"], text: "é".repeat(2048) }, "x").length === 0, "text of exactly 4 KB of UTF-8 passes");
 
 check(historyProblems([clean], clean).length === 0, "history with every ID kept passes");
 check(has(historyProblems([clean], { roles: clean.roles.filter((r) => r.catalog_id !== "qa") }), "qa was removed"), "a removed ID is refused");
@@ -50,7 +66,8 @@ check(runnerProblems(clean, runner([["product_manager", "Label product_manager",
 check(has(runnerProblems(clean, runner([["qa", "Label qa", "Does qa."], ["product_manager", "Label product_manager", "Does product_manager."]])), "in roles.yaml's order"), "Runner's specialists in another order are refused");
 
 const copy = webCopy(clean);
-check(copy.includes(`{ catalog_id: "old_role", label: "Label old_role", description: "Does old_role.", default_preset: "member", retired: true },`), "the web copy carries every role, retired ones marked");
+check(copy.includes(`{ catalog_id: "old_role", label: "Label old_role", description: "Does old_role.", default_preset: "member", default_deliverable: null, retired: true },`), "the web copy carries every role, retired ones marked");
+check(webCopy({ roles: [role("qa", { default_deliverable: { types: ["test_report"], text: "A `report`." } })] }).includes('default_deliverable: { types: ["test_report"], text: "A `report`." }, retired: false },'), "the web copy carries a role's default deliverable");
 check(copy.includes("] as const;"), "the web copy is a const list");
 
 if (failed) { console.error(`${failed} role catalog checks failed`); process.exit(1); }

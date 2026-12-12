@@ -460,3 +460,71 @@ describe("one agent Sheet from Team and Your agents (issues 737 and 784)", () =>
     await waitFor(async () => expect(await more()).toHaveFocus());
   });
 });
+
+describe("Runner rules status chip (issue 1046, the demo's rpAgentChip)", () => {
+  const STATUS = `/api/v1/workspaces/${ROOM}/runner-rules/status/${AGENT}`;
+  const status = (over: object) => json(200, { agent_id: AGENT, revision: 4, status: "applied", code: null, confirmed_revision: 4, updated_at: 1_700_000_000_000, ...over });
+  const asked = () => vi.mocked(fetch).mock.calls.map((call) => String(call[0]));
+
+  beforeEach(() => {
+    const stubbed = fetch;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => stubbed(url, init)));
+  });
+
+  it("shows the owner the room's revision and what the agent's Runner reported, beside its access", async () => {
+    // As the API answers a controller: Applied, with what its Runner reported of its machine.
+    connections[STATUS] = status({ effective: { attended: false, shell: true, outputs_held: true, run_limit_minutes: 45, allowed_sites: 2 } });
+    show(owner);
+    const chip = await screen.findByText("Runner rules, revision 4");
+    expect(chip.closest("[data-slot='runner-rules-chip']")).toHaveAttribute("title", "Reported by its Runner. Podster can't check it.");
+    expect(screen.getByText("Applied")).toBeInTheDocument();
+    // Nothing about the machine, even when the answer carries it: `effective` is the controller's, on their agent sheet.
+    expect(screen.queryByText(/On its machine/)).toBeNull();
+    for (const part of [/runs without asking/, /commands on/, /held for its owner's check/, /45 minutes/, /2 sites/]) expect(screen.queryByText(part)).toBeNull();
+  });
+
+  it("says Pending while its Runner hasn't applied the current revision", async () => {
+    connections[STATUS] = status({ status: "pending", confirmed_revision: 3 });
+    show(owner);
+    await screen.findByText("Runner rules, revision 4");
+    expect(screen.getByText("Pending")).toBeInTheDocument();
+  });
+
+  it("says Couldn't apply with its reason", async () => {
+    connections[STATUS] = status({ status: "not_applied", code: "runner_update_needed", confirmed_revision: 3 });
+    show(owner);
+    expect(await screen.findByText("Couldn't apply · Runner needs an update")).toBeInTheDocument();
+  });
+
+  it("shows nothing in a room with no rules, or while the rules are switched off", async () => {
+    connections[STATUS] = status({ status: "no_rules", revision: 0, confirmed_revision: 0, updated_at: null });
+    show(owner);
+    await screen.findByRole("heading", { name: "Workroom access" });
+    await waitFor(() => expect(asked()).toContain(STATUS));
+    expect(screen.queryByText(/Runner rules, revision/)).toBeNull();
+  });
+
+  it.each([
+    ["switched off (404)", refusal(404, "not_found")],
+    ["refused (403)", refusal(403, "forbidden")],
+  ])("shows no chip and no error when the read is %s", async (_case, reply) => {
+    connections[STATUS] = reply;
+    show(owner);
+    await screen.findByRole("heading", { name: "Workroom access" });
+    await waitFor(() => expect(asked()).toContain(STATUS));
+    await act(async () => {});
+    expect(screen.queryByText(/Runner rules, revision/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/Couldn't/)).toBeNull();
+  });
+
+  it("isn't asked for by someone who doesn't manage the room", async () => {
+    room = json(200, { ...(room.body as object), policy_version: null, members: [agentRow(AGENT, "org_b", "member")] });
+    connections[AGENT] = connected("active", 1);
+    connections[STATUS] = status({});
+    show(agentOwner);
+    await screen.findByRole("heading", { name: "Workroom access" });
+    expect(asked()).not.toContain(STATUS);
+    expect(screen.queryByText(/Runner rules, revision/)).toBeNull();
+  });
+});

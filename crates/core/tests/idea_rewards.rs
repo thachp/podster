@@ -1042,3 +1042,169 @@ fn ruling_97_ended_shows_only_once_the_refund_is_confirmed() {
     assert_eq!(view(&refunded(Some("refunded")), false).refund_status, None);
     assert_eq!(view(&refunded(Some("requested")), true).status, "refunded");
 }
+
+// Slice R6: how a round's reads are scheduled and mapped, what it counts in the pilot's ledger, and what holds its room.
+
+#[test]
+fn a_round_waiting_on_stripe_is_read_every_five_minutes_on_its_first_day_then_hourly() {
+    assert_eq!(next_read_at(0, 1_000), 1_000 + OPEN_READ_FAST_MS);
+    assert_eq!(next_read_at(0, DAY_MS - 1), DAY_MS - 1 + OPEN_READ_FAST_MS);
+    assert_eq!(next_read_at(0, DAY_MS), DAY_MS + OPEN_READ_SLOW_MS);
+}
+
+#[test]
+fn only_a_succeeded_payment_with_an_amount_funds_and_a_browser_return_proves_nothing() {
+    use PaymentRead::*;
+    assert_eq!(
+        payment_read(Some("complete"), Some("succeeded"), Some(10_000)),
+        Some(Succeeded {
+            amount_minor: 10_000
+        })
+    );
+    // Succeeded with no amount read moves nothing.
+    assert_eq!(
+        payment_read(Some("complete"), Some("succeeded"), None),
+        None
+    );
+    // An ACH debit still processing waits, whatever the session says.
+    assert_eq!(
+        payment_read(Some("complete"), Some("processing"), Some(10_000)),
+        Some(Processing)
+    );
+    assert_eq!(
+        payment_read(Some("expired"), Some("processing"), None),
+        Some(Processing)
+    );
+    // Coming back from Checkout (a complete session) with no payment yet is still waiting.
+    assert_eq!(payment_read(Some("complete"), None, None), Some(Processing));
+    assert_eq!(payment_read(Some("open"), None, None), Some(Processing));
+    assert_eq!(
+        payment_read(
+            Some("complete"),
+            Some("requires_payment_method"),
+            Some(10_000)
+        ),
+        Some(Failed)
+    );
+    assert_eq!(
+        payment_read(Some("complete"), Some("canceled"), None),
+        Some(Failed)
+    );
+    assert_eq!(
+        payment_read(Some("expired"), None, None),
+        Some(CheckoutExpired)
+    );
+    assert_eq!(
+        payment_read(Some("expired"), Some("requires_payment_method"), None),
+        Some(CheckoutExpired)
+    );
+    assert_eq!(payment_read(None, None, None), None);
+    assert_eq!(payment_read(Some("weird"), Some("weird"), None), None);
+}
+
+#[test]
+fn a_refund_is_refunded_only_once_stripe_says_succeeded() {
+    assert_eq!(refund_read(Some("succeeded")), Some(RefundStatus::Refunded));
+    assert_eq!(refund_read(Some("failed")), Some(RefundStatus::Failed));
+    assert_eq!(refund_read(Some("canceled")), Some(RefundStatus::Failed));
+    assert_eq!(refund_read(Some("pending")), None);
+    assert_eq!(refund_read(None), None);
+}
+
+#[test]
+fn a_round_counts_its_budget_while_open_and_what_it_holds_after_until_a_refund_is_confirmed() {
+    let mut round = funded(1_000, 10_000, 0, 0);
+    round.status = RoundStatus::CheckoutOpen;
+    round.funded_minor = 0;
+    round.received_minor = 0;
+    assert_eq!(outstanding(&round, None, 0, 0), 10_000);
+    round.status = RoundStatus::Expired;
+    assert_eq!(outstanding(&round, None, 0, 0), 0);
+    let mut round = funded(1_000, 10_000, 3_000, 0);
+    assert_eq!(outstanding(&round, None, 0, 0), 10_000);
+    round.status = RoundStatus::Closed;
+    // Requested or failed still counts; refunded counts no more.
+    assert_eq!(
+        outstanding(&round, Some(RefundStatus::Requested), 7_000, 0),
+        10_000
+    );
+    assert_eq!(
+        outstanding(&round, Some(RefundStatus::Failed), 7_000, 0),
+        10_000
+    );
+    assert_eq!(
+        outstanding(&round, Some(RefundStatus::Refunded), 7_000, 0),
+        3_000
+    );
+    assert_eq!(
+        outstanding(&round, Some(RefundStatus::Refunded), 7_000, 3_000),
+        0
+    );
+    // A payment held for review counts what Stripe charged, over the budget included (ruling 97).
+    let mut held = funded(1_000, 10_000, 0, 0);
+    held.status = RoundStatus::NeedsReview;
+    held.funded_minor = 0;
+    held.received_minor = 12_000;
+    assert_eq!(outstanding(&held, None, 0, 0), 12_000);
+    assert_eq!(
+        outstanding(&held, Some(RefundStatus::Refunded), 12_000, 0),
+        0
+    );
+}
+
+#[test]
+fn a_round_holds_its_room_while_open_holding_money_or_refunding() {
+    use RoundStatus::*;
+    assert!(holds_room(CheckoutOpen, None));
+    assert!(holds_room(Funded, None));
+    assert!(holds_room(NeedsReview, None));
+    assert!(holds_room(NeedsReview, Some(RefundStatus::Failed)));
+    assert!(!holds_room(NeedsReview, Some(RefundStatus::Refunded)));
+    assert!(holds_room(Closed, Some(RefundStatus::Requested)));
+    assert!(holds_room(Closed, Some(RefundStatus::Failed)));
+    assert!(!holds_room(Closed, Some(RefundStatus::Refunded)));
+    assert!(!holds_room(Closed, None));
+    assert!(!holds_room(Expired, None));
+}
+
+#[test]
+fn every_refusal_has_its_status() {
+    for (error, status) in [
+        (RewardError::InvalidArgument("x"), 400),
+        (RewardError::RewardsOff, 404),
+        (RewardError::PayerNotApproved, 403),
+        (RewardError::NotEligible, 403),
+        (RewardError::SelfReview, 403),
+        (RewardError::IdeasOff, 409),
+        (RewardError::WorkspaceArchived, 409),
+        (RewardError::PaymentLocked, 409),
+        (RewardError::BudgetShort, 409),
+        (RewardError::NotFunded, 409),
+        (RewardError::RewardsLimit, 429),
+    ] {
+        assert_eq!(error.status(), status, "{}", error.code());
+    }
+}
+
+#[test]
+fn a_failing_read_is_retried_in_five_minutes_then_hourly_and_never_given_up() {
+    assert_eq!(next_read_after_failure(1, 0), OPEN_READ_FAST_MS);
+    assert_eq!(
+        next_read_after_failure(MAX_READ_FAILURES - 1, 0),
+        OPEN_READ_FAST_MS
+    );
+    assert_eq!(
+        next_read_after_failure(MAX_READ_FAILURES, 0),
+        OPEN_READ_SLOW_MS
+    );
+    assert_eq!(next_read_after_failure(1_000, 0), OPEN_READ_SLOW_MS);
+}
+
+#[test]
+fn a_refund_create_is_replayed_under_its_key_only_while_stripe_keeps_it() {
+    use podster_core::payment_refunds::REFUND_REPLAY_MS;
+    assert!(refund_replay_allowed(None, 0));
+    assert!(refund_replay_allowed(Some(0), REFUND_REPLAY_MS - 1));
+    assert!(!refund_replay_allowed(Some(0), REFUND_REPLAY_MS));
+    assert!(!refund_replay_allowed(Some(0), REFUND_REPLAY_MS * 2));
+}

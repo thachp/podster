@@ -12,6 +12,7 @@ import { AgentActionsMenu } from "../../../agents/agent-actions-menu";
 import type { AgentConnection } from "../../../agents/model";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { ConfirmDialog } from "./confirm-action";
+import { RunnerRulesChip } from "./runner-rules-chip";
 import { SpecialistsPanel } from "./specialists-panel";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { accessLabel, isExternal, matchingPreset, memberScopes, membersOf, PRESET_LABELS, PRESET_ROLES, PRESET_SCOPES, PRESET_SUMMARIES, presetOptions, roleLabel, SCOPE_CHOICES, widensAccess, type Member, type RoleRead, type Scopes, type Viewer } from "./model";
@@ -196,9 +197,13 @@ export function AccessBody({ api, data, roomId, roomName, viewer, label, orgName
 
       {data.ended ? null : (
         <section aria-labelledby="access-local" className="space-y-3">
-          <h3 id="access-local" className="font-medium">
-            Workroom access
-          </h3>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <h3 id="access-local" className="font-medium">
+              Workroom access
+            </h3>
+            {/* Issue 1046: what its Runner reported for the room's Runner rules, for the owner and human admins. */}
+            <RunnerRulesChip roomId={roomId} agentId={member.principal_id} manages={canManage} />
+          </div>
           {canEdit ? (
             <fieldset disabled={saving} className="space-y-3">
               <label className="block space-y-1 text-sm">

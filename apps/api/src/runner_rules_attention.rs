@@ -13,15 +13,17 @@
 //!
 //! **Bounds.** At most `MAX_ORGS` of the person's administered organizations are read, in one listing query, and at most
 //! `MAX_ROOMS` distinct rooms are asked, in parallel, each within `ROOM_TIMEOUT_MS`; `truncated` says either cap cut the
-//! list. A room that refuses (gone, deleted, not initialized) adds nothing; one that fails or doesn't answer in time adds
-//! nothing and makes `incomplete` true. Nothing is logged.
+//! list. Only well-formed organization IDs count toward `MAX_ORGS`, so ones that would be skipped anyway never make the
+//! answer `truncated`. A room that refuses (gone, deleted, not initialized) adds nothing; one that fails or doesn't answer
+//! in time adds nothing and makes `incomplete` true, and is logged by its room ID and how it failed (an HTTP status, an
+//! error code, `timeout` or `bad_answer`), never its body.
 use crate::error::ApiError;
 use crate::{caller_header, forward, valid_id, Caller};
 use futures_util::future::{join_all, select, Either};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::time::Duration;
-use worker::{Delay, Env, Method, Response};
+use worker::{console_error, Delay, Env, Method, Response};
 
 type R<T> = std::result::Result<T, ApiError>;
 
@@ -38,13 +40,14 @@ pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
     if caller.kind != "person" {
         return Err(ApiError::api(403, "person_only"));
     }
-    let orgs: Vec<&String> = caller
+    let mut orgs: Vec<&String> = caller
         .admin_orgs
         .iter()
         .filter(|org| valid_id(org))
-        .take(MAX_ORGS)
         .collect();
-    let mut truncated = caller.admin_orgs.len() > MAX_ORGS;
+    // Counted after the filter: an ID that would be skipped anyway doesn't make the answer look cut short.
+    let mut truncated = orgs.len() > MAX_ORGS;
+    orgs.truncate(MAX_ORGS);
     let mut rooms = BTreeSet::new();
     if !orgs.is_empty() {
         let marks = vec!["?"; orgs.len()].join(", ");
@@ -85,7 +88,14 @@ pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
                 }
             }
             RoomAnswer::Refused => {}
-            RoomAnswer::Unanswered => incomplete = true,
+            RoomAnswer::Unanswered(why) => {
+                // IDs and the failure's kind only: never the room's answer.
+                console_error!(
+                    "{}",
+                    json!({ "event": "runner_rules_attention.room_unanswered", "workspace_id": room, "status": why })
+                );
+                incomplete = true;
+            }
         }
     }
     Ok(Response::from_json(&json!({
@@ -97,7 +107,9 @@ enum RoomAnswer {
     Rows(Value, Vec<Value>),
     /// The room is gone, deleted or never made: it adds nothing.
     Refused,
-    Unanswered,
+    /// The room failed or didn't answer in time: how, for the log (an HTTP status, an error code, `timeout` or
+    /// `bad_answer`).
+    Unanswered(Value),
 }
 
 async fn ask_room(env: &Env, caller: &Caller, room: &str) -> RoomAnswer {
@@ -128,9 +140,13 @@ async fn ask_room(env: &Env, caller: &Caller, room: &str) -> RoomAnswer {
     match select(Box::pin(ask), timeout).await {
         Either::Left((Ok((200, Some(answer))), _)) => match answer["agents"].as_array() {
             Some(rows) => RoomAnswer::Rows(answer["workspace_name"].clone(), rows.clone()),
-            None => RoomAnswer::Unanswered,
+            None => RoomAnswer::Unanswered(json!("bad_answer")),
         },
         Either::Left((Ok((403 | 404, _)), _)) => RoomAnswer::Refused,
-        _ => RoomAnswer::Unanswered,
+        Either::Left((Ok((status, _)), _)) => RoomAnswer::Unanswered(json!(status)),
+        Either::Left((Err(error), _)) => {
+            RoomAnswer::Unanswered(json!(error.code().unwrap_or("internal_error")))
+        }
+        Either::Right(_) => RoomAnswer::Unanswered(json!("timeout")),
     }
 }

@@ -162,6 +162,19 @@ describe("listRunnerRulesAttention", () => {
     expect(read.body.agents.some((r: any) => r.workspace_id === "ws_rra_never_made")).toBe(false);
   });
 
+  it("counts only well-formed organization IDs toward the 50-organization cap, so malformed ones don't make it truncated", async () => {
+    const id = await room(2);
+    // 50 organizations it can read, the agents' among them, plus one ID that's skipped as malformed: nothing is cut.
+    const others = Array.from({ length: 49 }, (_, n) => `org_rra_more_${n}`);
+    const atCap: Who = { ...CONTROLLER, adminOrgs: [ORG, ...others, "org rra bad!"] };
+    const read = await api(atCap, "GET", ATTENTION);
+    expect([read.status, read.body.truncated, read.body.incomplete], read.text).toEqual([200, false, false]);
+    expect(read.body.agents.filter((r: any) => r.workspace_id === id).map((r: any) => r.agent_id)).toEqual([FAILED.id, HELD.id]);
+    // One more well-formed organization is over the cap, and says so.
+    const overCap: Who = { ...CONTROLLER, adminOrgs: [ORG, ...others, "org_rra_more_49"] };
+    expect((await api(overCap, "GET", ATTENTION)).body.truncated).toBe(true);
+  });
+
   it("is people only: an agent credential gets person_only", async () => {
     const read = await api(HELD, "GET", ATTENTION);
     expect([read.status, read.code]).toEqual([403, "person_only"]);

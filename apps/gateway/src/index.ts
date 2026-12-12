@@ -7,7 +7,7 @@ import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { APIError } from "better-auth/api";
 import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
-import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
+import { deletingNow, handleOrgPeople, recordInvitationDecline, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
 import { handleRepositoryRecheck } from "./repository-recheck";
 import { mintAssertion, mintHostTokenSpend, type AgentLink, type Identity } from "./assertion";
@@ -1613,6 +1613,8 @@ const appHandler = {
     if (publicRead) return publicRead;
     const named = await withInviterName(env, request.method, path, response);
     if (named) return named;
+    const declined = await recordInvitationDecline(env, request.method, path, text, identity.id, response);
+    if (declined) return declined;
     // People's display names on the room's members read, only on rows the API already sent (issue 784).
     const roomRead = await roomReadWithNames(env.DB, request.method, path, response);
     if (roomRead) return roomRead;

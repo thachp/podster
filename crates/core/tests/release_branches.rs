@@ -66,6 +66,9 @@ fn refuses_runners_task_branches_and_their_parent() {
         "podster/tsk_1",
         "Podster/release",
         "PODSTER",
+        "Podster",
+        "pODSTER/x",
+        "PODSTER/tsk_1",
     ] {
         assert_eq!(
             validate_branch_name(name),
@@ -76,6 +79,10 @@ fn refuses_runners_task_branches_and_their_parent() {
     // Only the whole first part: a name that merely starts with the word is a branch like any other.
     assert_eq!(validate_branch_name("podster-release"), Ok(()));
     assert_eq!(validate_branch_name("team/podster"), Ok(()));
+    assert_eq!(validate_branch_name("podsterx"), Ok(()));
+    assert_eq!(validate_branch_name("podster-site"), Ok(()));
+    assert_eq!(validate_branch_name("Podster.next"), Ok(()));
+    assert_eq!(validate_branch_name("team/Podster/x"), Ok(()));
 }
 
 #[test]

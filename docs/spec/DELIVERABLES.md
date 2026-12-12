@@ -162,7 +162,7 @@ The provenance tables pin their `input` names in a `CHECK`, which SQLite can't a
 - **Runner's behaviour doesn't change by type.** Whether it checks out, commits or opens a pull request is still `no_code` and the room's repository. Runs have no MCP, so Runner can't propose a decision or link a Brief file: it submits its result as today's note, which then says, in Runner's fixed words, which deliverable types were asked.
 - **Older Runners fail closed.** Today's Runner refuses a provenance listing an input it doesn't know, so it won't run a task that has a deliverable; it runs tasks without one as before. **Architect:** accepted. The Runner slice publishes a pre-release first, and the explanation for that refusal tells the owner to update Runner.
 
-**A2A offers** (`apps/api/src/a2a_out.rs` `offer_text_with_files`) gain a **Deliverable** section after the criteria, with the labels and the text, under the same untrusted framing.
+**A2A offers** (`apps/api/src/a2a_out.rs`, through `crates/core` `task_offer_text`, which `offer_text_with_files` now calls) gain a **Deliverable** section after the criteria, with the labels and the text, under the same untrusted framing.
 
 ## 11. Web and the demo
 
@@ -211,7 +211,7 @@ The exact wording is the demo's; the specs still rule authority and data.
 - **Provenance.** The deliverable is one input: its codes and text hashed together. It's listed while the task has one, after `acceptance_criteria`. A changed deliverable records its writer; sent again unchanged, it stays with whoever wrote it; cleared, it isn't listed.
 - **The switch's routes** are person-only, through `may_read_settings` and `may_switch_deliverables`, and record `deliverables.settings_changed`, IDs only, with its History label.
 - **Paid tasks.** A changed deliverable on an accepted paid task sends the task back to `offered`, which PAID-TASKS rule 8 already sends to operator review.
-- **Not in V3:** the A2A offer's Deliverable section (section 10) is left for a later slice; an A2A agent reads the deliverable with `get_task` meanwhile.
+- **Not in V3:** the A2A offer's Deliverable section (section 10) was left for a later slice. **Built since (issue 977's A2A slice):** the room's A2A begin reads the deliverable as the agent's `get_task` does, for the task the agent can see, and a corrupt row fails the begin, which is retried, never sent as Not specified. `crates/core` `task_offer_text` puts `## Deliverable` after the criteria: the labels in the list's order, never the codes, then the text, cut with the task's other text. Not specified adds nothing, so an offer without one is byte-for-byte what it was.
 
 **Built in V5** (Runner, on the server of V3):
 

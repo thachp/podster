@@ -21,9 +21,10 @@ use futures_util::{
     StreamExt,
 };
 use podster_core::a2a::{
-    change_request_text, offer_text_with_files, valid_remote_task_id, AttemptKind, InputFile,
+    change_request_text, task_offer_text, valid_remote_task_id, AttemptKind, InputFile,
     RemoteState, MAX_REMOTE_ARTIFACTS, MAX_REMOTE_PARTS, MAX_REMOTE_TEXT_BYTES,
 };
+use podster_core::deliverables::{Deliverable, DeliverableType};
 use serde_json::{json, Value};
 use std::time::Duration;
 use worker::*;
@@ -256,10 +257,25 @@ fn request_body(
     let host = gateway
         .and_then(|g| g.split("://").nth(1))
         .map(|rest| rest.split('/').next().unwrap_or(rest));
-    let text = offer_text_with_files(
+    // The deliverable the room read (issue 977): its labels by code, and its text. The room only answers codes from the fixed
+    // list; anything else is left out rather than guessed at.
+    let deliverable = Deliverable {
+        types: task["deliverable_types"]
+            .as_array()
+            .map(|codes| {
+                codes
+                    .iter()
+                    .filter_map(|c| c.as_str().and_then(DeliverableType::from_name))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        text: task["deliverable_text"].as_str().map(str::to_string),
+    };
+    let text = task_offer_text(
         task["title"].as_str().unwrap_or_default(),
         task["instructions"].as_str().unwrap_or_default(),
         task["acceptance_criteria"].as_str(),
+        &deliverable,
         &files,
         host,
         link,

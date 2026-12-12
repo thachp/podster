@@ -16,9 +16,11 @@ const linkClass = "rounded-sm text-sm text-foreground underline underline-offset
 
 /**
  * The agents a card names, each opening its sheet in Your agents, where its rules in that room show; and the room. The demo's
- * cards have no links; these only open what the viewer can already open.
+ * cards have no links; these only open what the viewer can already open. A controller can be outside the room its agent
+ * works in (an admin of the agent's organization, in another organization's room), so the room is a link only when the
+ * viewer's own listing has it, and plain text otherwise.
  */
-function CardLinks({ card, agentNames, roomName }: { card: RulesCard; agentNames: string[]; roomName: string }) {
+function CardLinks({ card, agentNames, roomName, inRoom }: { card: RulesCard; agentNames: string[]; roomName: string; inRoom: boolean }) {
   return (
     <p className="flex flex-wrap gap-x-3 gap-y-1">
       {card.agents.map((agent, index) => (
@@ -26,9 +28,13 @@ function CardLinks({ card, agentNames, roomName }: { card: RulesCard; agentNames
           {agentNames[index]}
         </Link>
       ))}
-      <Link href={roomHref(card.workspace)} prefetch={false} className={linkClass} aria-label={`Open ${roomName}`}>
-        {roomName}
-      </Link>
+      {inRoom ? (
+        <Link href={roomHref(card.workspace)} prefetch={false} className={linkClass} aria-label={`Open ${roomName}`}>
+          {roomName}
+        </Link>
+      ) : (
+        <span className="text-sm">{roomName}</span>
+      )}
     </p>
   );
 }
@@ -43,14 +49,16 @@ export function RunnerRulesCards({ cards, me, names, roomNames }: { cards: Rules
       {cards.map((card) => {
         const roomName = plainName(card.workspaceName ?? roomNames[card.workspace] ?? "") || "A workroom";
         const agentNames = card.agents.map((agent) => textNameOf(agent, me, names));
-        return card.kind === "failed" ? <CouldntApply key={`rules:${card.workspace}:failed`} card={card} roomName={roomName} agentNames={agentNames} /> : <Held key={`rules:${card.workspace}:held`} card={card} roomName={roomName} agentNames={agentNames} />;
+        // The viewer's own listing (or a room read that answered) names only rooms they're in.
+        const inRoom = Object.hasOwn(roomNames, card.workspace);
+        return card.kind === "failed" ? <CouldntApply key={`rules:${card.workspace}:failed`} card={card} roomName={roomName} agentNames={agentNames} inRoom={inRoom} /> : <Held key={`rules:${card.workspace}:held`} card={card} roomName={roomName} agentNames={agentNames} inRoom={inRoom} />;
       })}
     </>
   );
 }
 
 /** The demo's `rpCard`: it needs the person, so it's orange. "I updated" reads Today again; Runner confirms on its own. */
-function CouldntApply({ card, roomName, agentNames }: { card: RulesCard; roomName: string; agentNames: string[] }) {
+function CouldntApply({ card, roomName, agentNames, inRoom }: { card: RulesCard; roomName: string; agentNames: string[]; inRoom: boolean }) {
   const router = useRouter();
   const invalid = card.code === "rules_invalid";
   return (
@@ -61,7 +69,7 @@ function CouldntApply({ card, roomName, agentNames }: { card: RulesCard; roomNam
           ? `${rulesTitle(null, card.revision)}, couldn't be applied: its Runner found them invalid. Nothing runs there on its machine until that's fixed. Your other workrooms carry on.`
           : `${rulesTitle(null, card.revision)}, use something its Runner doesn't know. Nothing runs there on its machine until you update. Your other workrooms carry on.`}
       </span>
-      <CardLinks card={card} agentNames={agentNames} roomName={roomName} />
+      <CardLinks card={card} agentNames={agentNames} roomName={roomName} inRoom={inRoom} />
       {invalid ? null : (
         <>
           <CommandLine command={RUNNER_UPDATE_COMMAND} label="the command to update Runner" />
@@ -76,11 +84,12 @@ function CouldntApply({ card, roomName, agentNames }: { card: RulesCard; roomNam
   );
 }
 
-/** The demo's `rpHoldCard`: neutral, since its Runner confirms on its own at its next check-in. */
-function Held({ card, roomName, agentNames }: { card: RulesCard; roomName: string; agentNames: string[] }) {
+/** The demo's `rpHoldCard`: quiet (no shadow, the planned dot), since its Runner confirms on its own at its next check-in. */
+function Held({ card, roomName, agentNames, inRoom }: { card: RulesCard; roomName: string; agentNames: string[]; inRoom: boolean }) {
   return (
     <DecisionCard
       small
+      quiet
       needsYou={false}
       kind={`${joinNames(agentNames)} can't accept tasks in ${roomName} yet`}
       title={`The Runner rules changed · revision ${card.revision}`}
@@ -89,7 +98,7 @@ function Held({ card, roomName, agentNames }: { card: RulesCard; roomName: strin
           <p className="break-words">
             Podster refuses new tasks there (<span className="font-mono">runner_rules_pending</span>) until your Runner confirms this revision. It does that at its next check-in while Runner is running. Work already accepted waits for the new rules.
           </p>
-          <CardLinks card={card} agentNames={agentNames} roomName={roomName} />
+          <CardLinks card={card} agentNames={agentNames} roomName={roomName} inRoom={inRoom} />
         </div>
       }
     />

@@ -229,7 +229,8 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
   // Runner rules holding the viewer's own agents (issue 1046): first, as the demo puts `rpCard` and `rpHoldCard` above the rest.
   const rules = attention.runnerRules;
   const rulesCards = rules?.state === "read" ? rulesCardsOf(rules.rows).filter((card) => shown(card.workspace)) : [];
-  const rulesNeedYou = rulesCards.filter((card) => card.kind === "failed").length;
+  // The demo counts both its Runner rules cards in Today's heading (`nAll`), the hold card included.
+  const rulesNeedYou = rulesCards.length;
 
   const complete =
     reviews !== null &&

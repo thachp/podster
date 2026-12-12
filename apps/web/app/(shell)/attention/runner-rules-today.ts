@@ -37,10 +37,15 @@ export function rulesAttentionOf(result: GatewayResult<unknown> | null): RulesAt
   if (!result.ok) return result.status === 404 || result.status === 403 ? { state: "off" } : { state: "failed" };
   const data = result.data as Record<string, unknown> | null;
   if (typeof data !== "object" || data === null || !Array.isArray(data.agents) || typeof data.truncated !== "boolean" || typeof data.incomplete !== "boolean") return { state: "failed" };
-  return { state: "read", rows: data.agents.filter(isRow), truncated: data.truncated, incomplete: data.incomplete };
+  // One row that isn't the contract's shape makes the whole answer unreadable: dropping it could let Today say all caught up.
+  if (!data.agents.every(isRow)) return { state: "failed" };
+  return { state: "read", rows: data.agents, truncated: data.truncated, incomplete: data.incomplete };
 }
 
-/** One card per room and kind, Couldn't apply first in each room as the demo has `rpCard` before `rpHoldCard`, rooms in the API's order. */
+/**
+ * One card per room and kind, rooms in the API's order. A room with a Couldn't apply card shows no hold card, as the demo
+ * hides `rpHoldCard` while `rpCard` shows: updating Runner is what the person has to do there.
+ */
 export function rulesCardsOf(rows: RulesAttentionRow[]): RulesCard[] {
   const cards = new Map<string, RulesCard>();
   for (const kind of ["failed", "held"] as const) {
@@ -54,6 +59,7 @@ export function rulesCardsOf(rows: RulesAttentionRow[]): RulesCard[] {
       cards.set(key, card);
     }
   }
+  for (const card of [...cards.values()]) if (card.kind === "held" && cards.has(`${card.workspace}:failed`)) cards.delete(`${card.workspace}:held`);
   const order = [...new Set(rows.map((row) => row.workspace_id))];
   return [...cards.values()].toSorted((a, b) => order.indexOf(a.workspace) - order.indexOf(b.workspace) || (a.kind === "failed" ? -1 : 1));
 }

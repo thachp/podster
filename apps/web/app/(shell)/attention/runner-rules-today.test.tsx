@@ -35,7 +35,7 @@ const CAUGHT_UP = /You're all caught up/;
 beforeEach(() => setUrl("/attention"));
 
 describe("Today's Runner rules cards (issue 1046)", () => {
-  it("shows the demo's hold card for held agents, neutral, naming them and linking each agent's sheet and the room", () => {
+  it("shows the demo's hold card for held agents, quiet and counted as the demo counts it, naming them and linking each agent's sheet and the room", () => {
     const { container } = show(rulesAttentionOf(answer([row(), row({ agent_id: "agt_p" })])));
     const card = within(decisions()).getByRole("article");
     expect(card).toHaveTextContent("Coding Agent and Planner can't accept tasks in Order tracker yet");
@@ -44,10 +44,30 @@ describe("Today's Runner rules cards (issue 1046)", () => {
     expect(within(card).getByRole("link", { name: "Coding Agent" })).toHaveAttribute("href", "/agents?agent=agt_c");
     expect(within(card).getByRole("link", { name: "Planner" })).toHaveAttribute("href", "/agents?agent=agt_p");
     expect(within(card).getByRole("link", { name: "Open Order tracker" })).toHaveAttribute("href", "/w/ws_1");
-    // Its Runner confirms on its own: nothing for the viewer to do, so not orange and not counted.
+    // Its Runner confirms on its own, so never orange; the demo still counts it in Today's heading, and draws it without a
+    // shadow and with the planned dot.
     expect(card).toHaveAttribute("data-needs-you", "false");
     expect(container.querySelectorAll('[data-needs-you="true"]')).toHaveLength(0);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("One thing needs you");
+    expect(card).toHaveClass("shadow-none");
+    expect(card.querySelector(".bg-planned")).not.toBeNull();
     expect(screen.queryByText(CAUGHT_UP)).toBeNull();
+  });
+
+  it("names a room the viewer isn't in as plain text, never a link they couldn't open", () => {
+    render(<AttentionScreen attention={{ ...attention(rulesAttentionOf(answer([row({ workspace_id: "ws_x", workspace_name: "Their room" }), row({ workspace_id: "ws_y", workspace_name: "Their other room", status: "not_applied", code: "runner_update_needed" })]))), roomNames: {} }} me="per_me" names={names} room={null} />);
+    expect(screen.getByText("Their room")).not.toHaveAttribute("href");
+    expect(screen.getByText("Their other room")).not.toHaveAttribute("href");
+    expect(screen.queryByRole("link", { name: /Open Their/ })).toBeNull();
+    // The agents' sheets are the controller's own, so those stay links.
+    expect(screen.getAllByRole("link", { name: "Coding Agent" })).toHaveLength(2);
+  });
+
+  it("shows only the Couldn't apply card in a room that has both, as the demo hides its hold card then", () => {
+    const { container } = show(rulesAttentionOf(answer([row({ agent_id: "agt_p", status: "not_applied", code: "runner_update_needed" }), row()])));
+    expect(screen.getByRole("region", { name: "Your agents can't run in Order tracker" })).toBeInTheDocument();
+    expect(container.querySelector('[data-slot="decision-card"]')).toBeNull();
+    expect(screen.queryByText(/can't accept tasks in/)).toBeNull();
   });
 
   it("shows the demo's Couldn't apply card, orange, with the update command, and I updated reads Today again", async () => {
@@ -82,7 +102,8 @@ describe("Today's Runner rules cards (issue 1046)", () => {
   });
 
   it("shows no cards when the read fails, and one quiet line instead of all caught up", () => {
-    for (const result of [{ ok: false as const, status: 503, code: "unavailable" }, null, { ok: true as const, data: { agents: "x" } }]) {
+    // A malformed row inside a valid answer counts as a failed read: dropping it could claim all caught up.
+    for (const result of [{ ok: false as const, status: 503, code: "unavailable" }, null, { ok: true as const, data: { agents: "x" } }, answer([row(), { ...row(), status: "applied" } as never])]) {
       const { unmount } = show(rulesAttentionOf(result as GatewayResult<unknown> | null));
       expect(within(decisions()).queryByRole("article")).toBeNull();
       expect(screen.getByText("Couldn't check whether Runner rules are holding any of your agents.")).toBeInTheDocument();
@@ -98,12 +119,11 @@ describe("Today's Runner rules cards (issue 1046)", () => {
     expect(screen.queryByText(CAUGHT_UP)).toBeNull();
   });
 
-  it("groups rows into one card per room and kind, Couldn't apply first", () => {
-    const cards = rulesCardsOf([row(), row({ agent_id: "agt_p", status: "not_applied", code: "runner_update_needed" }), row({ workspace_id: "ws_2", workspace_name: "Other" })]);
+  it("groups rows into one card per room and kind, Couldn't apply replacing a room's hold card", () => {
+    const cards = rulesCardsOf([row(), row({ agent_id: "agt_p", status: "not_applied", code: "runner_update_needed" }), row({ workspace_id: "ws_2", workspace_name: "Other" }), row({ workspace_id: "ws_2", workspace_name: "Other", agent_id: "agt_p" })]);
     expect(cards.map((card) => [card.workspace, card.kind, card.agents])).toEqual([
       ["ws_1", "failed", ["agt_p"]],
-      ["ws_1", "held", ["agt_c"]],
-      ["ws_2", "held", ["agt_c"]],
+      ["ws_2", "held", ["agt_c", "agt_p"]],
     ]);
   });
 });

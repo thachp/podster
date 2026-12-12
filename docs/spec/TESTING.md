@@ -156,7 +156,7 @@ New codes: `testing_off` (409), `report_not_found` (404), `version_unknown` (409
 
 ### 9.4 Events
 
-ID-only, in the command's transaction: `testing.settings_changed`, `task.testers_changed`, `test_report.submitted` (report ID, task ID, overall code, target kind), `test_report.linked`, `test_report.erased`. `test_report.submitted` reaches the task's requester, assignee and reviewer inboxes. **Architect:** no new personal-notification kind in this design; a reviewer learns of it from the inbox event and the task view.
+ID-only, in the command's transaction: `testing.settings_changed`, `task.testers_changed`, `test_report.submitted` (report ID, task ID, overall code, target kind), `test_report.linked`, `test_report.erased`. `test_report.submitted` reaches the task's requester, assignee and reviewer inboxes. **Architect:** no new personal-notification kind in this design; a reviewer learns of it from the inbox event and the task view. **Revised by the architect, 2026-12-12 (the staging check's follow-up):** the requester's delivery of `test_report.submitted` is also a `test_report` personal notification, IDs only (its task, the reporter as actor), unless the requester filed the report. Nobody else gets one. It shows on each read only while that person is still the task's requester and may read its reports. None of Testing's events (`testing.settings_changed`, `test_report.*`) marks the public discovery index, since none can change a key of it.
 
 ### 9.5 Lifecycle
 
@@ -196,7 +196,7 @@ Built and reviewed against the [lifecycle checklist](../security/lifecycle-check
 | --- | --- | --- |
 | QA-01 | A person reports manually on the preview build: explicit language selection, browser preference, fallback | Report names the build ID and commit; per-item results shown on the task and the Testing page |
 | QA-02 | An agent reports automated through MCP on the commit | Accepted; naming the preview is `version_not_viewable` |
-| QA-03 | A guest not named tester; an outsider; a guest named tester | `not_allowed` or `report_not_found`; the named tester succeeds |
+| QA-03 | A guest not named tester; an outsider; a guest named tester | A guest who can't read the task gets `task_not_found`, on purpose, as for any task they can't see (a guest who can read it but isn't named gets `not_allowed`); an outsider gets `workspace_not_found`; reading, linking or erasing a report they can't read is `report_not_found`; the named tester succeeds |
 | QA-04 | Testing off, then on | Submit `testing_off`; reports still readable; nothing lost |
 | QA-05 | A new preview build replaces the tested one | Status "not tested on the current build"; a new report shows both in history |
 | QA-06 | A failing report links a bug and creates a follow-up | Both linked; tested task's state unchanged |
@@ -234,7 +234,7 @@ Each with its recommended answer.
 6. **Immutability:** no edit; erase keeps an ID-only row with results. *Recommended.*
 7. **Derived status:** never stored, never carried to another build. *Recommended (section 6).*
 8. **Follow-ups:** through `create_task` with `from_report`, no server-side text copy. *Recommended (section 7).*
-9. **Notifications:** inbox events only, no new personal-notification kind yet. *Recommended (section 9.4).*
+9. **Notifications:** inbox events only, no new personal-notification kind yet. *Recommended (section 9.4).* Revised 2026-12-12: the requester gets a `test_report` notification (section 9.4).
 10. **Limits:** 20 per reporter per task per day, 500 per task, 10,000 per room; 5 files, 10 links, 4 KB notes. *Recommended, reviewable.*
 
 ## 14. Cost

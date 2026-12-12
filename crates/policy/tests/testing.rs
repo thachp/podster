@@ -265,3 +265,52 @@ fn only_the_reporter_links_and_the_reporter_or_a_human_admin_erases_as_people() 
     // An agent never erases, its own report included: erasure is a person's.
     assert!(!may_erase(&agent, "a_member"));
 }
+
+#[test]
+fn only_testing_events_are_left_out_of_the_public_index() {
+    for kind in [
+        TESTING_SETTINGS_CHANGED,
+        TEST_REPORT_SUBMITTED,
+        TEST_REPORT_LINKED,
+        TEST_REPORT_ERASED,
+    ] {
+        assert!(is_testing_event(kind), "{kind}");
+    }
+    for kind in [
+        "room.renamed",
+        "testing",
+        "test_reports.x",
+        "decision.proposed",
+    ] {
+        assert!(!is_testing_event(kind), "{kind}");
+    }
+}
+
+#[test]
+fn a_report_notice_shows_to_the_requester_alone_while_they_may_read() {
+    let t = task();
+    let requester = plain("p_owner", Person, Role::Owner);
+    assert!(may_see_report_notice(&requester, &t, false));
+    // Someone else, the assignee and reviewer included, never: the notice is the requester's.
+    let mut other = t.clone();
+    other.requester = "p_member".into();
+    assert!(!may_see_report_notice(&requester, &other, false));
+    assert!(!may_see_report_notice(
+        &plain("a_assignee", Agent, Role::Member),
+        &t,
+        false
+    ));
+    // A requester who has left the room, or is an agent, doesn't see it.
+    assert!(!may_see_report_notice(
+        &plain("p_owner", Person, Role::None),
+        &t,
+        false
+    ));
+    let mut by_agent = t.clone();
+    by_agent.requester = "a_assignee".into();
+    assert!(!may_see_report_notice(
+        &plain("a_assignee", Agent, Role::Member),
+        &by_agent,
+        false
+    ));
+}

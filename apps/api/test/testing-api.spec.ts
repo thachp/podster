@@ -1,7 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 
 // The room's Testing (docs/spec/TESTING.md, issue 976; slice T4, the architect's rulings 71 and 76): the switch, a task's
 // named testers, test reports, links and follow-ups from a report, erasure and the derived status. A report moves no task
@@ -396,5 +396,95 @@ describe("links, follow-ups and erasure", () => {
     const events = await all(r.id, "SELECT type, subject_id FROM event WHERE type LIKE 'test_report.%' ORDER BY seq");
     expect(events.map((e) => e.type)).toEqual(["test_report.submitted", "test_report.linked", "test_report.linked", "test_report.erased"]);
     expect(JSON.stringify(await all(r.id, "SELECT * FROM event"))).not.toMatch(/Lost after reload|Steps: reload twice/);
+  });
+});
+
+describe("the requester's notice and the public index (the 2026-12-12 staging follow-ups)", () => {
+  /** `who`'s `test_report` notifications from this room, once the room's outbox has been delivered. */
+  const reportNotices = async (r: Room, who: Who) => {
+    await alarmPass(stub(r.id));
+    const answer = await api(who, "GET", "/v1/notifications");
+    expect(answer.status, answer.text).toBe(200);
+    return (answer.body.items as any[]).filter((n) => n.kind === "test_report" && n.workspace_id === r.id);
+  };
+
+  it("tells the task's requester alone, IDs only, and only while they are its requester and may read it", async () => {
+    const r = await room();
+    expect((await switchTesting(r, true)).status).toBe(200);
+    const t = await task(r);
+    await submitted(r, t.id);
+    const filed = await report(r, t.id, passing(t.version, { notes: "Steps: open the list twice" }));
+    expect(filed.status, filed.text).toBe(200);
+    const told = await reportNotices(r, r.owner);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatchObject({ kind: "test_report", task_id: t.id, actor_id: r.member.id, release_id: null });
+    expect(JSON.stringify(told)).not.toContain("open the list twice");
+    // The reporter is told nothing, and nor is anyone else in the room.
+    expect(await reportNotices(r, r.member)).toEqual([]);
+    expect(await reportNotices(r, r.admin)).toEqual([]);
+    // A report the requester files tells nobody, them included.
+    expect((await report(r, t.id, passing(t.version), r.owner)).status).toBe(200);
+    expect(await reportNotices(r, r.owner)).toHaveLength(1);
+    // Once someone else is the requester, the old one's notice no longer shows.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET requester_id = ? WHERE id = ?", r.admin.id, t.id));
+    expect(await reportNotices(r, r.owner)).toEqual([]);
+  });
+
+  it("never marks the public index for Testing's own events, as a room's other events do", async () => {
+    const r = await room();
+    await inRoom(r.id, (sql) => sql.exec("UPDATE workspace SET visibility = 'public'"));
+    const due = () => all(r.id, "SELECT seq, pending FROM public_index_outbox");
+    expect(await due()).toEqual([]);
+    expect((await switchTesting(r, true)).status).toBe(200);
+    const t = await task(r);
+    await submitted(r, t.id);
+    const filed = await report(r, t.id, passing(t.version));
+    expect(filed.status, filed.text).toBe(200);
+    const bug = await task(r, null);
+    expect((await api(r.member, "POST", path(r, `/tasks/${t.id}/test-reports/${filed.body.id}/tasks`), { task_id: bug.id })).status).toBe(200);
+    expect((await api(r.owner, "POST", path(r, `/tasks/${t.id}/test-reports/${filed.body.id}/erase`), {})).status).toBe(200);
+    const kinds = (await all(r.id, "SELECT type FROM event WHERE type LIKE 'test_report.%' OR type = 'testing.settings_changed' ORDER BY seq")).map((e) => e.type);
+    expect(kinds).toEqual(["testing.settings_changed", "test_report.submitted", "test_report.linked", "test_report.erased"]);
+    expect(await due()).toEqual([]);
+    // A room event that can change a key still marks it.
+    expect((await api(r.owner, "PUT", path(r, "/topic"), { topic: "research" })).status).toBe(200);
+    expect((await due()).length).toBe(1);
+  });
+});
+
+describe("a person's notification store takes the test-report kind", () => {
+  const PRINCIPAL = (id: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(id));
+  const inPrincipal = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(PRINCIPAL(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+  const WORK_LOG_SHAPE = `CREATE TABLE notice (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
+    workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
+    'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened', 'payment_fund', 'payment_release',
+    'payment_failed', 'work_log_review')), task_id TEXT,
+    release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT)`;
+
+  it("after a read rebuilds the work-log shape, keeping every row, its seq and its marks", async () => {
+    const who: Who = { id: `per_TstStore${++rooms}`, org: "org_tst_store" };
+    const now = Date.now();
+    await inPrincipal(who.id, (sql) => {
+      sql.exec(WORK_LOG_SHAPE);
+      sql.exec("CREATE TABLE notice_idempotency (key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, response_json TEXT NOT NULL, expires_at INTEGER NOT NULL)");
+      sql.exec("INSERT INTO notice (seq, id, event_id, workspace_id, kind, task_id, actor_id, created_at, read_at, done_at) VALUES (7, 'ntf_w', 'evt_w', 'ws_tst', 'work_log_review', 'tsk_a', 'agt_x', ?, 5, NULL)", now);
+      sql.exec("INSERT INTO notice (seq, id, event_id, workspace_id, kind, task_id, actor_id, created_at, read_at, done_at, idea_id) VALUES (9, 'ntf_i', 'evt_i', 'ws_tst', 'idea_submitted', NULL, 'per_y', ?, NULL, 6, 'idea_1')", now);
+    });
+    const snapshot = (sql: any) => sql.exec("SELECT seq, id, kind, task_id, read_at, done_at, idea_id FROM notice ORDER BY seq").toArray().map((r: any) => ({ ...r }));
+    const before = await inPrincipal(who.id, snapshot);
+    expect((await api(who, "GET", "/v1/notifications")).status).toBe(200);
+    const after = await inPrincipal(who.id, (sql) => ({
+      shape: sql.exec("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notice'").one().sql as string,
+      rows: snapshot(sql),
+      leftover: sql.exec("SELECT name FROM sqlite_master WHERE name = 'notice_next'").toArray().length,
+    }));
+    expect(after.shape).toContain("'test_report'");
+    expect(after.shape).toContain("'work_log_review'");
+    expect(after.rows).toEqual(before);
+    expect(after.leftover).toBe(0);
+    await inPrincipal(who.id, (sql) => sql.exec("INSERT INTO notice (id, event_id, workspace_id, kind, task_id, actor_id, created_at) VALUES ('ntf_t', 'evt_t', 'ws_tst', 'test_report', 'tsk_b', 'per_z', ?)", now));
+    // A second read changes nothing: the store is at the newest shape.
+    expect((await api(who, "GET", "/v1/notifications")).status).toBe(200);
+    expect(await inPrincipal(who.id, (sql) => sql.exec("SELECT count(*) AS n FROM notice").one().n)).toBe(3);
   });
 });

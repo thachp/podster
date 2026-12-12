@@ -460,3 +460,48 @@ describe("one agent Sheet from Team and Your agents (issues 737 and 784)", () =>
     await waitFor(async () => expect(await more()).toHaveFocus());
   });
 });
+
+describe("Runner rules status chip (issue 1046, the demo's rpAgentChip)", () => {
+  const STATUS = `/api/v1/workspaces/${ROOM}/runner-rules/status/${AGENT}`;
+  const status = (over: object) => json(200, { agent_id: AGENT, revision: 4, status: "applied", code: null, confirmed_revision: 4, updated_at: 1_700_000_000_000, ...over });
+  const asked = () => vi.mocked(fetch).mock.calls.map((call) => String(call[0]));
+
+  beforeEach(() => {
+    const stubbed = fetch;
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => stubbed(url, init)));
+  });
+
+  it("shows the owner the room's revision and what the agent's Runner reported, beside its access", async () => {
+    connections[STATUS] = status({ status: "pending", confirmed_revision: 3 });
+    show(owner);
+    const chip = await screen.findByText("Runner rules, revision 4");
+    expect(chip.closest("[data-slot='runner-rules-chip']")).toHaveAttribute("title", "Reported by its Runner. Podster can't check it.");
+    expect(screen.getByText("Pending")).toBeInTheDocument();
+    // Nothing about the machine: `effective` is the controller's, on their agent sheet.
+    expect(screen.queryByText(/On its machine/)).toBeNull();
+  });
+
+  it("says Couldn't apply with its reason", async () => {
+    connections[STATUS] = status({ status: "not_applied", code: "runner_update_needed", confirmed_revision: 3 });
+    show(owner);
+    expect(await screen.findByText("Couldn't apply · Runner needs an update")).toBeInTheDocument();
+  });
+
+  it("shows nothing in a room with no rules, or while the rules are switched off", async () => {
+    connections[STATUS] = status({ status: "no_rules", revision: 0, confirmed_revision: 0, updated_at: null });
+    show(owner);
+    await screen.findByRole("heading", { name: "Workroom access" });
+    await waitFor(() => expect(asked()).toContain(STATUS));
+    expect(screen.queryByText(/Runner rules, revision/)).toBeNull();
+  });
+
+  it("isn't asked for by someone who doesn't manage the room", async () => {
+    room = json(200, { ...(room.body as object), policy_version: null, members: [agentRow(AGENT, "org_b", "member")] });
+    connections[AGENT] = connected("active", 1);
+    connections[STATUS] = status({});
+    show(agentOwner);
+    await screen.findByRole("heading", { name: "Workroom access" });
+    expect(asked()).not.toContain(STATUS);
+    expect(screen.queryByText(/Runner rules, revision/)).toBeNull();
+  });
+});

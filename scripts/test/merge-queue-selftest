@@ -638,4 +638,48 @@ check "  and releases the lock" test ! -e "$lock"
 check "  and removes its worktrees" bash -c "! ls -d '$TMPDIR'/podster-merge-queue/run-*/rebase-807 2> /dev/null | grep -q ."
 check "  nothing is merged" never_called "^merge-gate"
 
+# net_git_end's KILL pass, on its own: a tree that ignores TERM is KILLed a second later, but only a process that is
+# still the one read before the TERM (same start time and command). A PID the system gave to another process in that
+# second is left alone; a stand-in `ps` whose answer changes on every call plays that other process.
+end_tree() { # end_tree [PS-FOLDER]: starts a child and grandchild that ignore TERM, ends them, and writes their pids
+  PATH="${1:+$1:}$PATH" bash -c '
+    set -euo pipefail
+    . "$0"
+    ( trap "" TERM; ( trap "" TERM; exec /bin/sleep 30 ) & /bin/sleep 30 ) &
+    root=$!
+    /bin/sleep 0.5
+    net_git_tree "$root" > "$1"
+    net_git_end "$root"
+  ' "$scripts/lib/net-git.sh" "$tmp/end-pids"
+}
+end_pids_gone() { # waits up to 3 s for every pid in end-pids to be gone
+  local pid _
+  for _ in $(seq 1 30); do
+    for pid in $(cat "$tmp/end-pids"); do kill -0 "$pid" 2> /dev/null && continue 2; done
+    return 0
+  done
+  return 1
+}
+end_pids_left() { # every pid in end-pids is still running; then ends them, so nothing is left behind
+  local pid all=0
+  for pid in $(cat "$tmp/end-pids"); do kill -0 "$pid" 2> /dev/null || all=1; done
+  for pid in $(cat "$tmp/end-pids"); do kill -KILL "$pid" 2> /dev/null || true; done
+  return "$all"
+}
+end_tree
+check "net_git_end KILLs a tree that ignores TERM" end_pids_gone
+check "  which had a child and a grandchild" test "$(wc -l < "$tmp/end-pids" | tr -d ' ')" -ge 2
+mkdir -p "$tmp/other-ps"
+cat > "$tmp/other-ps/ps" <<'EOF'
+#!/usr/bin/env bash
+n=$(cat "$(dirname "$0")/n" 2> /dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$(dirname "$0")/n"
+echo "Sat Dec 12 00:00:$n 2026 another process"
+EOF
+chmod +x "$tmp/other-ps/ps"
+end_tree "$tmp/other-ps"
+check "net_git_end leaves a PID that reads as another process after the TERM" end_pids_left
+check "  having asked ps about it" test -s "$tmp/other-ps/n"
+
 finish merge-queue

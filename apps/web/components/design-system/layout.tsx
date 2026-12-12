@@ -1,6 +1,19 @@
 import { useId } from "react";
 import { cn } from "cn";
 
+/**
+ * The demo's `.confirm` box: a small note on the surface, with a bold first line. Its border is orange only when the caller
+ * passes the server's answer for this viewer as `needsYou` (the room's owner or an admin, who can act on it); words alone never
+ * make it so. `label` names it, and `role="status"` announces it where its state changes.
+ */
+export function Callout({ label, needsYou = false, role, children }: { label: string; needsYou?: boolean; role?: "status"; children: React.ReactNode }) {
+  return (
+    <section aria-label={label} role={role} data-slot="callout" data-needs-you={needsYou} className={cn("flex flex-col gap-2 rounded-[11px] border bg-surface px-4 py-3 text-sm", needsYou ? "border-need-line" : "border-border")}>
+      {children}
+    </section>
+  );
+}
+
 /** A raised group on the surface colour. Its rows divide themselves, and the last has no divider. */
 export function Panel({ label, className, children }: { label?: string; className?: string; children: React.ReactNode }) {
   return (

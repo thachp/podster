@@ -511,13 +511,10 @@ fn remove_budget(
         }
     }
     let found = match &row {
-        Some(row) => {
-            let id = row["id"].as_str().unwrap_or_default();
-            Some(Found {
-                aside: aside_facts(sql, row, now)?,
-                ..found_of(row)?
-            })
-        }
+        Some(row) => Some(Found {
+            aside: aside_facts(sql, row, now)?,
+            ..found_of(row)?
+        }),
         None => None,
     };
     let made = decide_remove(found, version, task.status).map_err(refused)?;

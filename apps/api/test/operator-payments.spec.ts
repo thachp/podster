@@ -162,8 +162,8 @@ const sweepAt = (r: Room, ms: number) => inRoom(r.id, (sql) => {
 });
 
 type Funded = { task: string; pay: string; intent: string; charge: string };
-/** A no-code task offered to the payee, funded by a card payment Podster read as succeeded, then accepted. */
-async function funded(r: Room, amount = 2500): Promise<Funded> {
+/** A no-code task offered to the payee, funded by a card payment Podster read as succeeded, then accepted (unless `accept` is false). */
+async function funded(r: Room, amount = 2500, accept = true): Promise<Funded> {
   const made = await api(r.owner, "POST", at(r, "/tasks"), { title: "Write the order page copy", instructions: "Write it.", assignee: r.payee.id, reviewer: r.admin.id });
   expect([made.status, made.body?.status], made.text).toEqual([200, "offered"]);
   const task = made.body.id as string;
@@ -179,8 +179,10 @@ async function funded(r: Room, amount = 2500): Promise<Funded> {
   await nudge(session, "checkout.session.completed");
   await alarmPass(stub(r.id));
   expect((await row(r, task)).status).toBe("funded");
-  const accepted = await api(r.payee, "POST", at(r, `/tasks/${task}/accept`), { version: made.body.version });
-  expect(accepted.status, accepted.text).toBe(200);
+  if (accept) {
+    const accepted = await api(r.payee, "POST", at(r, `/tasks/${task}/accept`), { version: made.body.version });
+    expect(accepted.status, accepted.text).toBe(200);
+  }
   return { task, pay: set.body.id as string, intent, charge };
 }
 
@@ -435,7 +437,8 @@ describe("back to funded", () => {
 
   it("is refused for a record set aside from its task, whose refund then failed: in review under its own event, set aside in the queue (PAID-TASKS.md section 3.6)", async () => {
     const r = await room();
-    const f = await funded(r);
+    // Refunded before acceptance: only such a record is ever set aside.
+    const f = await funded(r, 2500, false);
     await operatorRefund(r, f);
     const refund = (await inRoom(r.id, (sql) => sql.exec("SELECT refund_id FROM task_payment_refund WHERE payment_id = ?", f.pay).one())).refund_id as string;
     await alarmPass(stub(r.id));

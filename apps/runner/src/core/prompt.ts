@@ -33,8 +33,9 @@ const STATUS = /^[a-z_]{1,32}$/;
 /** `submission_no` is the task's latest submission, when Podster answered one (issue 980, for attaching a work log). */
 /**
  * `runner_rules_revision` (issue 1046) is the room's Runner rules revision as this read answered it: 0 when the answer has
- * none (a Podster before the rules, or a room without them), null when it's there but not a whole number, which Runner
- * never reads as none.
+ * none (a Podster before the rules, or a room without them), and null when it's there but not a whole number. The server
+ * also sends null on purpose when it can't read its own record of the room's rules (unknown, never none: the architect's
+ * ruling 98). Runner never reads null as none: the task waits (`rules_unavailable`).
  */
 export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean; submission_no?: number; runner_rules_revision?: number | null } & TaskSpecialist;
 

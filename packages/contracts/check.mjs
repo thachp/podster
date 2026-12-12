@@ -755,8 +755,13 @@ for (const [name, cap] of Object.entries(capabilities)) {
     const accepted = [...literals(loop(fnBody("accepts_ordinary_branch_names"))), "r".repeat(max)];
     const reservedBody = fnBody("refuses_runners_task_branches_and_their_parent");
     accepted.push(...[...reservedBody.matchAll(/validate_branch_name\("((?:[^"\\]|\\.)*)"\), Ok\(\(\)\)/g)].map((m) => unescape(m[1])));
-    const refused = [...literals(loop(fnBody("refuses_what_git_or_podster_wont_take"))), "r".repeat(max + 1), ...literals(loop(reservedBody))];
-    if (!Number.isInteger(max) || accepted.length < 10 || refused.length < 20) problems.push("crates/core/tests/release_branches.rs: couldn't read core's branch-name cases");
+    const notNames = literals(loop(fnBody("refuses_what_git_or_podster_wont_take")));
+    const reserved = literals(loop(reservedBody));
+    const refused = [...notNames, "r".repeat(max + 1), ...reserved];
+    // Each list on its own, so losing one of them fails here instead of passing on the others.
+    for (const [list, found, least] of [["max length", Number.isInteger(max) ? 1 : 0, 1], ["accepted", accepted.length, 10], ["refused", notNames.length, 20], ["reserved", reserved.length, 5]]) {
+      if (found < least) problems.push(`crates/core/tests/release_branches.rs: read ${found} ${list} branch-name case(s), fewer than ${least}`);
+    }
     for (const name of accepted) if (!named.test(name)) problems.push(`release_branch pattern: refuses ${JSON.stringify(name)}, which core accepts`);
     for (const name of refused) if (named.test(name)) problems.push(`release_branch pattern: accepts ${JSON.stringify(name)}, which core refuses`);
   }

@@ -299,6 +299,11 @@ describe("declining an organization's invitation", () => {
     const open = (await api(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { policy_version: await version(id) })).body;
     expect((await decline(ADMIN_C, open.token, C)).status).toBe(200);
     expect((await listedInvitations(id)).find((row) => row.id === open.id)).toMatchObject({ status: "declined", invitee_kind: "organization" });
+    // A retry is answered only for the organization that declined it (step 126): another organization's admin, who could
+    // have declined it while it was pending, is told it has ended, so their organization never reads it as theirs.
+    expect((await decline(ADMIN_B, open.token, B)).code).toBe("invitation_not_found");
+    expect((await decline(ADMIN_C, open.token, C)).body).toEqual({ status: "declined" });
+    expect(await inRoom(id, (sql) => sql.exec("SELECT org_id FROM invitation_decline WHERE invitation_id = ?", open.id).toArray())).toEqual([{ org_id: C }]);
     const person = (await api(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { policy_version: await version(id), invitee: { kind: "person", email: "someone@example.com" } })).body;
     expect((await decline(ADMIN_B, person.token, B)).code).toBe("invitation_not_found");
   });

@@ -1546,6 +1546,17 @@ fn declined_invitation(sql: &SqlStorage, id: &str, secret: &str, now: i64) -> R<
     .find(|row| row["token_hash"].as_str() == Some(invitation_hash(secret).as_str())))
 }
 
+/// The organization that declined an invitation (step 126), or none: one declined before that step has no row.
+fn declined_by(sql: &SqlStorage, id: &str) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT org_id FROM invitation_decline WHERE invitation_id = ?",
+        vec![id.into()],
+    )?
+    .first()
+    .and_then(|row| row["org_id"].as_str().map(str::to_string)))
+}
+
 /// Changes an active member's role. Any change to or from admin is the owner's alone.
 fn handle_change_role(
     sql: &SqlStorage,
@@ -3794,8 +3805,9 @@ impl Workspace {
     /// owner or an admin can send a fresh one. Only those who may accept it may decline it, a person who administers the
     /// organization (the architect's ruling 63), for the one the link names, and for a link bound to one agent, that agent's
     /// own organization as its Principal says. Every refusal answers as accept's does, so neither says which agent or
-    /// organization a link is for. A person invitation isn't declined here. A retry by someone allowed gets the same answer.
-    /// The room's audit names no one for it (ruling 64).
+    /// organization a link is for. A person invitation isn't declined here. A retry by someone allowed gets the same answer,
+    /// but only for the organization that declined it (step 126); any other gets `invitation_not_found`, so the gateway's
+    /// record in that organization's own audit log is true by construction. The room's audit names no one for it (ruling 64).
     async fn decline_invitation(&self, identity: &Identity, body: &Value) -> R<Value> {
         let sql = self.state.storage().sql();
         if identity.kind != "person" {
@@ -3812,8 +3824,15 @@ impl Workspace {
         let invitation = match find_invitation(&sql, &id, &secret, now)? {
             Some(row) if row["status"].as_str() == Some("pending") => row,
             Some(_) => return Err(ApiError::invitation_not_found()),
-            None => declined_invitation(&sql, &id, &secret, now)?
-                .ok_or_else(ApiError::invitation_not_found)?,
+            // A retry: only for the organization that declined it. Any other is told it has ended, as it has.
+            None => {
+                let row = declined_invitation(&sql, &id, &secret, now)?
+                    .ok_or_else(ApiError::invitation_not_found)?;
+                if declined_by(&sql, &id)?.as_deref() != Some(org.as_str()) {
+                    return Err(ApiError::invitation_not_found());
+                }
+                row
+            }
         };
         if person_invitations::invitee(&sql, &id)?.is_some() {
             return Err(ApiError::invitation_not_found());
@@ -3838,9 +3857,13 @@ impl Workspace {
         }
         transaction_sync(&self.state, move || {
             let now = now_ms();
-            // Again here: an accept or a withdrawal may have committed since the check above.
+            // Again here: an accept, a withdrawal or another organization's decline may have committed since the check above.
             if declined_invitation(&sql, &id, &secret, now)?.is_some() {
-                return Ok(());
+                return if declined_by(&sql, &id)?.as_deref() == Some(org.as_str()) {
+                    Ok(())
+                } else {
+                    Err(ApiError::invitation_not_found())
+                };
             }
             find_invitation(&sql, &id, &secret, now)?
                 .filter(|row| row["status"].as_str() == Some("pending"))
@@ -3849,6 +3872,12 @@ impl Workspace {
                 &sql,
                 "UPDATE invitation SET status = 'declined' WHERE id = ?",
                 vec![id.as_str().into()],
+            )?;
+            // Which organization said no (step 126), so a retry is answered only to it. Never shown to the room.
+            exec(
+                &sql,
+                "INSERT INTO invitation_decline (invitation_id, org_id) VALUES (?, ?)",
+                vec![id.as_str().into(), org.as_str().into()],
             )?;
             // Neither the person nor their organization: the room learns only that it was declined (ruling 64), and its
             // owner and admins read this audit. A neutral actor, the invitation's ID, and nothing else.

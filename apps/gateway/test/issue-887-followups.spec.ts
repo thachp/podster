@@ -183,4 +183,19 @@ describe("an organization's invitation, through the gateway", () => {
     // The room's own audit still names no one (ruling 64), and the room owner's organization records nothing.
     expect((await dash(roomOwner, "GET", `/orgs/${roomOwner.personal}/audit`)).body.entries.filter((entry: { action: string }) => entry.action === "workroom_invitation.declined")).toEqual([]);
   });
+
+  it("records a link for any organization as declined only by the organization that declined it", async () => {
+    const roomOwner = await signUp("Room owner");
+    const adminB = await signUp("B admin");
+    const orgB = await newOrg(adminB, "Org B");
+    const adminC = await signUp("C admin");
+    const orgC = await newOrg(adminC, "Org C");
+    const open = await invited(roomOwner, {});
+    const declines = async (who: Person, org: string) => (await dash(who, "GET", `/orgs/${org}/audit`)).body.entries.filter((entry: { action: string }) => entry.action === "workroom_invitation.declined");
+    expect((await dash(adminB, "POST", "/v1/invitations/decline", { token: open.token, org_id: orgB })).body).toEqual({ status: "declined" });
+    // Another organization's admin, who could have declined it while it was pending, gets no 200 and no row.
+    expect((await dash(adminC, "POST", "/v1/invitations/decline", { token: open.token, org_id: orgC })).code).toBe("invitation_not_found");
+    expect(await declines(adminC, orgC)).toEqual([]);
+    expect(await declines(adminB, orgB)).toEqual([expect.objectContaining({ actor_id: adminB.id, target_id: open.id })]);
+  });
 });

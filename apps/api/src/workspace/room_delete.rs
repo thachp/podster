@@ -138,6 +138,8 @@ const ERASED: &[&str] = &[
     "invitation_invitee",
     // An invitation bound to one agent (issue 887, step 90): an agent ID, naming the invitation, so it goes first.
     "invitation_agent",
+    // Which organization declined an invitation (step 126): names the invitation, so it goes first.
+    "invitation_decline",
     "invitation",
     "idempotency",
     "denial",

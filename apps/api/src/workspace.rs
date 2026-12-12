@@ -4270,11 +4270,16 @@ impl Workspace {
             // A payment event to the payer it names is their notification (issue 846, slice P9b), with no table of its own.
             let notice = match &row["notice"] {
                 Value::Null => {
-                    payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
+                    match payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
                         .or_else(|| {
                             work_log::notice_of(kind, row["subject_id"].as_str(), &recipient)
-                        })
-                        .map_or(Value::Null, Value::from)
+                        }) {
+                        Some(notice) => Some(notice),
+                        None => {
+                            testing::notice_of(&sql, kind, row["task_id"].as_str(), &recipient)?
+                        }
+                    }
+                    .map_or(Value::Null, Value::from)
                 }
                 kept => kept.clone(),
             };

@@ -499,6 +499,9 @@ pub enum DemoError {
     RevisionsFull,
     /// `demo_limit`: the room asked for [`MAX_PUBLISHES_PER_DAY`] today already.
     Limit,
+    /// `design_refs_full`: with the references the task keeps that the caller can't see, the list would name more than
+    /// [`MAX_DESIGN_REFS`] (PR 1094's review).
+    RefsFull,
 }
 
 impl DemoError {
@@ -511,6 +514,7 @@ impl DemoError {
             DemoError::Referenced => "demo_revision_referenced",
             DemoError::RevisionsFull => "demo_revisions_full",
             DemoError::Limit => "demo_limit",
+            DemoError::RefsFull => "design_refs_full",
         }
     }
 }
@@ -682,6 +686,17 @@ pub fn check_design_refs(
                 return Err(DemoError::InvalidArgument)
             }
         }
+    }
+    Ok(())
+}
+
+/// Whether `sent` references the caller can see fit beside the `kept` ones the task names that the caller can't see,
+/// which a save keeps as they are (ruling 96): together at most [`MAX_DESIGN_REFS`], or `design_refs_full`. The kept
+/// ones are never named to the caller, so the refusal says only that the task has no room, not which or how many.
+/// Taking away or saving what's there never trips it, since what's stored already fits.
+pub fn check_design_ref_room(kept: usize, sent: usize) -> Result<(), DemoError> {
+    if kept.saturating_add(sent) > MAX_DESIGN_REFS {
+        return Err(DemoError::RefsFull);
     }
     Ok(())
 }

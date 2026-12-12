@@ -25,6 +25,12 @@
 //!
 //! **Until then a Podster operator may restore it** ([`restore`], `restoreWorkspace`): archived and private, with its
 //! content and its owner's place, and nothing the delete ended outside its own rows (`docs/runbooks/workroom-delete.md`).
+//! **Past the erasure, while its app's deletions are still owed** (issue 892, the architect's ruling of 2026-12-12): the
+//! erasure keeps the store and database records the deletion jobs need, and before it the room records itself as owing
+//! in the deleted-rooms index (`principal::deleted_rooms::OWING`), waiting for that note; each later alarm that changes
+//! what it owes notes it again, and the last confirmed delete removes it. The index's hourly wake asks such a room what
+//! it owes ([`INTERNAL_ROOM_DELETION_OWING`]) only while `APP_SERVICES` is on, which arms its alarm.
+//!
 //! Logs carry the room's and the operator's IDs and codes only.
 use super::*;
 use podster_core::room_delete::{
@@ -35,6 +41,9 @@ use podster_core::room_delete::{
 pub(crate) const INTERNAL_ROOM_RESTORE_CHECK: &str = "/internal/operator-room-restore-check";
 /// The Worker's call for an operator's restore, once the organization's slot is held again.
 pub(crate) const INTERNAL_ROOM_RESTORE: &str = "/internal/operator-room-restore";
+/// The deleted-rooms index's wake (ruling of 2026-12-12): what the room still owes, `{ owed, oldest_owed_at }`. A POST,
+/// so the room arms its alarm after it, and the deletion jobs run when they can.
+pub(crate) const INTERNAL_ROOM_DELETION_OWING: &str = "/internal/room-deletion-owing";
 /// What an operator's restore is kept under, beside the operator's key.
 const RESTORE_HASH: &[u8] = b"POST workspace restore";
 
@@ -455,6 +464,61 @@ fn erasure_due(sql: &SqlStorage) -> R<bool> {
     .is_some_and(|row| erase_due(int(&row["deleted_at"]), deletion_now(sql))))
 }
 
+/// What the room still owes its app's deletion jobs: how many records, and the oldest owed time. A managed database's
+/// record counts until the deployment's ledger has its place back (the job's last step), a store's until it is gone.
+/// A room at a schema from before either table counts none of it.
+pub(super) fn owed_deletions(sql: &SqlStorage) -> R<(i64, Option<i64>)> {
+    let mut owed = 0;
+    let mut oldest: Option<i64> = None;
+    for (table, query) in [
+        (
+            "app_service_deletion",
+            "SELECT count(*) AS n, min(owed_at) AS at FROM app_service_deletion WHERE place_released_at IS NULL",
+        ),
+        (
+            "app_store",
+            "SELECT count(*) AS n, min(delete_owed_at) AS at FROM app_store WHERE delete_owed_at IS NOT NULL AND gone_at IS NULL",
+        ),
+    ] {
+        if rows(
+            sql,
+            "SELECT 1 AS t FROM sqlite_master WHERE type = 'table' AND name = ?",
+            vec![table.into()],
+        )?
+        .is_empty()
+        {
+            continue;
+        }
+        if let Some(row) = rows(sql, query, vec![])?.first() {
+            owed += int(&row["n"]);
+            if let Some(at) = row["at"].as_i64() {
+                oldest = Some(oldest.map_or(at, |o| o.min(at)));
+            }
+        }
+    }
+    Ok((owed, oldest.filter(|_| owed > 0)))
+}
+
+/// What an erased room owes, read before its deletion jobs run in an alarm; `None` for any other room, or on a failed read.
+pub(super) fn owing_if_erased(sql: &SqlStorage) -> Option<(i64, Option<i64>)> {
+    if !store::is_initialized(sql).ok()? || store::needs_migration(sql).ok()? {
+        return None;
+    }
+    if !is_deleted(sql).ok()? || !is_erased(sql).ok()? {
+        return None;
+    }
+    owed_deletions(sql).ok()
+}
+
+/// The room's ID and when it was deleted, for the index.
+fn deletion_ids(sql: &SqlStorage) -> R<(String, i64)> {
+    let deleted_at = rows(sql, "SELECT deleted_at FROM room_deletion", vec![])?
+        .first()
+        .map(|row| int(&row["deleted_at"]))
+        .unwrap_or_default();
+    Ok((objects::room_id(sql).unwrap_or_default(), deleted_at))
+}
+
 /// The room's owner organization and ID, for the slot, while it's still owed.
 fn slot_owed(sql: &SqlStorage) -> R<Option<(String, String)>> {
     let owed = !rows(
@@ -654,6 +718,33 @@ impl Workspace {
         // pruning, which runs before every list, drops the row, so an operator never sees it.
         if erasure_due(&sql)? {
             let room = objects::room_id(&sql).unwrap_or_default();
+            // Still owing its app's deletions (ruling of 2026-12-12): listed as owing, past its 7 days, and the erasure
+            // waits for that note, retried with the upkeep's backoff, so what is owed is never only a log line.
+            let (owed, oldest) = owed_deletions(&sql)?;
+            if owed > 0 {
+                let (_, deleted_at) = deletion_ids(&sql)?;
+                let noted = if deleted_rooms_down(&sql) {
+                    Err(ApiError::internal("deleted rooms index down (test)"))
+                } else {
+                    principal::deleted_rooms::call(
+                        &self.env,
+                        principal::deleted_rooms::OWING,
+                        &json!({ "workspace_id": room, "deleted_at": deleted_at, "owed": owed, "oldest_owed_at": oldest }),
+                    )
+                    .await
+                    .map(|_| ())
+                };
+                if let Err(error) = noted {
+                    console_error!(
+                        "{}",
+                        json!({ "at": "workspace.erase", "ws": room, "code": "deleted_rooms_owing_failed" })
+                    );
+                    return Err(error);
+                }
+            }
+        }
+        if erasure_due(&sql)? && owed_deletions(&sql)?.0 == 0 {
+            let room = objects::room_id(&sql).unwrap_or_default();
             let forgotten = if deleted_rooms_down(&sql) {
                 Err(ApiError::internal("deleted rooms index down (test)"))
             } else {
@@ -684,6 +775,55 @@ impl Workspace {
             console_log!("{}", json!({ "at": "workspace.erased", "ws": room }));
         }
         released
+    }
+
+    /// The index's wake (ruling of 2026-12-12): what the room still owes. A room never made owes nothing. One at an older
+    /// schema is migrated first, as a request would, so its deletion jobs, which skip an unmigrated room, can run; the
+    /// room's fetch arms its alarm after this answer.
+    pub(super) fn deletion_owing(&self) -> R<Value> {
+        let sql = self.state.storage().sql();
+        if !store::is_initialized(&sql)? {
+            return Ok(json!({ "owed": 0, "oldest_owed_at": null }));
+        }
+        self.migrate_if_needed()?;
+        let (owed, oldest) = owed_deletions(&sql)?;
+        Ok(json!({ "owed": owed, "oldest_owed_at": oldest }))
+    }
+
+    /// After an erased room's deletion jobs ran in an alarm: when what it owes changed, the index is told, and the last
+    /// confirmed delete tells it nothing is owed, which removes the room. Best effort: a note that fails is logged by the
+    /// room's ID and a code, and the hourly wake, which asks the room itself, corrects the row while it can run.
+    pub(super) async fn note_owing_change(&self, before: Option<(i64, Option<i64>)>) {
+        let Some(before) = before else {
+            return;
+        };
+        let sql = self.state.storage().sql();
+        let Ok(after) = owed_deletions(&sql) else {
+            return;
+        };
+        if after == before {
+            return;
+        }
+        let Ok((room, deleted_at)) = deletion_ids(&sql) else {
+            return;
+        };
+        let noted = if deleted_rooms_down(&sql) {
+            Err(ApiError::internal("deleted rooms index down (test)"))
+        } else {
+            principal::deleted_rooms::call(
+                &self.env,
+                principal::deleted_rooms::OWING,
+                &json!({ "workspace_id": room, "deleted_at": deleted_at, "owed": after.0, "oldest_owed_at": after.1 }),
+            )
+            .await
+            .map(|_| ())
+        };
+        if noted.is_err() {
+            console_error!(
+                "{}",
+                json!({ "at": "workspace.owing", "ws": room, "code": "deleted_rooms_owing_failed" })
+            );
+        }
     }
 
     /// Lists the deleted room for the operators (issue 892, ruling 93), then gives the organization's room slot back, once. The call to the organization's object is awaited,

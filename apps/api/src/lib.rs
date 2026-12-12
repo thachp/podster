@@ -722,6 +722,10 @@ async fn route(
         ["v1", "moderation", "deleted-workspaces"] if method == Method::Get => {
             return moderation::list_deleted_rooms(&env, &caller).await;
         }
+        // The erased rooms still owing their app's deletions (issue 892, ruling of 2026-12-12): operators only.
+        ["v1", "moderation", "deleted-workspaces", "owing"] if method == Method::Get => {
+            return moderation::list_owing_deleted_rooms(&env, &caller).await;
+        }
         // Restoring a deleted room within its 7 days (decision 276): operators only.
         ["v1", "moderation", "workspaces", workspace, "restore"] if method == Method::Post => {
             let key = req.headers().get("idempotency-key")?;

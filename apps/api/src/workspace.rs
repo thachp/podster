@@ -202,7 +202,9 @@ pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STAT
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
 #[cfg(feature = "failpoints")]
 pub(crate) use room_delete::erased_tables;
-pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
+pub(crate) use room_delete::{
+    INTERNAL_ROOM_DELETION_OWING, INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK,
+};
 pub(crate) use service_delete::INTERNAL_APP_SERVICES_DELETE;
 pub(crate) use storage_cleanup::INTERNAL_STORAGE_CLEANUP;
 pub(crate) use store_delete::INTERNAL_APP_DATA_DELETE;
@@ -5110,6 +5112,9 @@ impl Workspace {
         {
             return self.operator_restore(req).await;
         }
+        if req.path() == room_delete::INTERNAL_ROOM_DELETION_OWING {
+            return self.deletion_owing();
+        }
         if req.path() == merges::INTERNAL_REPOSITORY_RECHECK {
             return self.operator_recheck(req).await;
         }
@@ -8185,6 +8190,8 @@ impl DurableObject for Workspace {
         if let Err(error) = self.custom_marker_upkeep().await {
             console_error!("custom marker upkeep failed: {:?}", error.code());
         }
+        // What an erased room still owes, before its deletion jobs, so a change they make is noted (ruling of 2026-12-12).
+        let owing_before = room_delete::owing_if_erased(&self.state.storage().sql());
         // An app's data owed a deletion (S4 of the store plan), after the applier and the script deletes.
         if let Err(error) = self.store_delete_upkeep().await {
             console_error!("store delete upkeep failed: {:?}", error.code());
@@ -8193,6 +8200,7 @@ impl DurableObject for Workspace {
         if let Err(error) = self.service_delete_upkeep().await {
             console_error!("service delete upkeep failed: {:?}", error.code());
         }
+        self.note_owing_change(owing_before).await;
         // A managed database's size read again, and its label's storage-cap key written or removed (issue 892), after
         // the deletion job, so a database just owed is no longer counted.
         if let Err(error) = self.service_size_upkeep().await {

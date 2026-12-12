@@ -2239,6 +2239,10 @@ impl Principal {
             return self.in_transaction(move || match path.as_str() {
                 deleted_rooms::NOTE => deleted_rooms::note(&store, &body, now),
                 deleted_rooms::FORGET => deleted_rooms::forget(&store, &body, now),
+                deleted_rooms::OWING => deleted_rooms::owing(&store, &body, now),
+                deleted_rooms::OWING_LIST => deleted_rooms::owing_list(&store),
+                deleted_rooms::OWING_DUE => deleted_rooms::owing_due(&store, now),
+                deleted_rooms::OWING_WOKEN => deleted_rooms::owing_woken(&store, &body, now),
                 _ => deleted_rooms::list(&store, now),
             });
         }

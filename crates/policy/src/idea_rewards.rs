@@ -53,6 +53,13 @@ pub fn sees_payout(caller: &Caller, payee: &str, is_operator: bool) -> bool {
         && (is_operator || is_human_admin(caller) || caller.id == payee)
 }
 
+/// Whether the caller is one of those who control the room's money and so are never paid for an idea (the owner's Q3):
+/// the room's owner or a human admin, as a person. Core's `eligible` takes it as `is_owner`/`is_human_admin`; the funder
+/// is the room's record's.
+pub fn controls_budget(caller: &Caller) -> bool {
+    is_human_admin(caller)
+}
+
 /// Whether an event is a round's or a reward's.
 pub fn is_reward_event(kind: &str) -> bool {
     kind.starts_with("idea_round.") || kind.starts_with("idea_reward.")

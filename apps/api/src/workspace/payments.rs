@@ -238,11 +238,11 @@ pub(super) fn require_none_open(sql: &SqlStorage) -> R<()> {
         "SELECT 1 FROM task_payment WHERE status NOT IN ('paid_out', 'refunded') LIMIT 1",
         vec![],
     )?;
-    if open.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::api(409, "payments_open"))
+    if !open.is_empty() {
+        return Err(ApiError::api(409, "payments_open"));
     }
+    // And the room's idea rewards (issue 919, slice R6): a round open, holding money or refunding, a reward owed.
+    super::idea_rewards::require_none_open(sql)
 }
 
 /// The pilot's largest budget. Test builds only: a room holding `test_paid_tasks_max_budget` takes its amount instead, so a
@@ -824,6 +824,7 @@ pub(super) fn next_read_due(sql: &SqlStorage) -> R<Option<i64>> {
         read,
         super::payment_refunds::next_due(sql)?,
         super::payment_operator::next_due(sql)?,
+        super::idea_rewards::next_due(sql)?,
     ]
     .into_iter()
     .flatten()
@@ -1256,6 +1257,10 @@ impl Workspace {
                 })
             );
         }
+        // Rounds of idea rewards (issue 919, slice R6): Checkout, funding reads, closes, refunds and ledger settles.
+        if let Err(error) = self.idea_round_upkeep().await {
+            console_error!("idea round upkeep failed: {:?}", error.code());
+        }
         // The sweeps and the refund calls due (slice P7), then the ledger closes owed.
         if let Err(error) = self.refund_upkeep().await {
             console_error!("refund upkeep failed: {:?}", error.code());
@@ -1486,7 +1491,7 @@ impl Workspace {
         )
     }
 
-    async fn payer_approved(&self, person: &str) -> R<bool> {
+    pub(super) async fn payer_approved(&self, person: &str) -> R<bool> {
         if !crate::payouts::is_person_id(person) {
             return Ok(false);
         }

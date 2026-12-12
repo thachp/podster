@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { createRef } from "react";
 import { describe, expect, it } from "vitest";
 import { DecisionCard } from "./decision-card";
-import { EmptyState, Notice, PageHeader, Panel, QuietList, QuietRow, Row, SettingsList, SettingsRow } from "./layout";
+import { Callout, EmptyState, Notice, PageHeader, Panel, QuietList, QuietRow, Row, SettingsList, SettingsRow } from "./layout";
 import { SheetColumns } from "./sheet-columns";
 
 const classes = (element: Element) => (element.getAttribute("class") ?? "").split(/\s+/);
@@ -18,6 +18,15 @@ describe("Panel and Row", () => {
     );
     const panel = screen.getByRole("region", { name: "Releases" });
     expect(within(panel).getByText("Last")).toHaveClass("last:border-b-0");
+  });
+});
+
+describe("Callout", () => {
+  it("is named by its label, and orange only when the caller says the viewer can act on it", () => {
+    const { rerender } = render(<Callout label="Full" role="status">Words</Callout>);
+    expect(needClasses(screen.getByRole("status", { name: "Full" }))).toEqual([]);
+    rerender(<Callout label="Full" role="status" needsYou>Words</Callout>);
+    expect(needClasses(screen.getByRole("status", { name: "Full" }))).toEqual(["border-need-line"]);
   });
 });
 

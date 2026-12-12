@@ -1349,10 +1349,11 @@ function home() {
     : fp === 'approved' ? '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Bakery preorders</span><h3>Assign the first task</h3><p class="muted">\u201c' + FRESH_PLAN[0][0] + '\u201d is ready for someone to build.</p></div><div class="acts"><a class="btn primary" href="#fresh">Open</a></div></div>'
     : '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Bakery preorders \u00b7 Planner joined</span><h3>' + (fp === 'drafting' ? 'Planner is drafting a first plan' : 'Ask Planner for a first plan') + '</h3><p class="muted">' + (fp === 'drafting' ? 'It shows up here when it\'s ready.' : 'It reads your brief and suggests the first tasks.') + '</p></div><div class="acts"><a class="btn primary" href="#fresh">Open</a></div></div>';
   const total = needs.length + (all ? 1 : 0);
-  const grouped = all ? '<span class="label">Customer order tracker</span>' + (cards || '<div class="allclear">Nothing here.</div>') + '<span class="label" style="margin-top:10px">Bakery preorders</span>' + bpCard : cards;
+  const notes = tstNeeds().map(tstNoticeCard).join('');
+  const grouped = all ? '<span class="label">Customer order tracker</span>' + (cards || '<div class="allclear">Nothing here.</div>') + notes + '<span class="label" style="margin-top:10px">Bakery preorders</span>' + bpCard : cards;
   return (S.archived ? '<div class="confirm"><b>Customer order tracker is archived.</b><span class="muted">Everything stays readable and the live site keeps running. Agents can\'t take or submit work.</span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button></div>' : '') +
     '<div class="head"><div><p class="faint" style="margin:0 0 4px">Tuesday afternoon</p><h1>' + words[Math.min(total, 6)] + '</h1></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" role="group" aria-label="Which workrooms">' + [['room', 'This workroom'], ['all', 'All workrooms']].map((x) => '<button type="button" data-act="scope" data-s="' + x[0] + '" aria-pressed="' + ((all ? 'all' : 'room') === x[0]) + '">' + x[1] + '</button>').join('') + '</div></div></div>' +
-    ('<div class="grid2"><section class="decisions">' + (grouped || '<div class="allclear">You\'re all caught up. Agents keep working; we\'ll put anything that needs you here.</div>') + tstNeeds().map(tstNoticeCard).join('') + '</section>' +
+    ('<div class="grid2"><section class="decisions">' + (grouped || '<div class="allclear">You\'re all caught up. Agents keep working; we\'ll put anything that needs you here.</div>') + (all ? '' : notes) + '</section>' +
     '<section style="display:flex;flex-direction:column;gap:22px">' +
     '<div><span class="label">Moving without you</span><div class="quiet">' +
     moving.map((t) => t.offline
@@ -5138,6 +5139,16 @@ function tstNotify(t, by) {
   const to = tstRequester(t); if (to === by) return;
   S.testing.notices.unshift({ id: 'ntf_' + (S.testing.notices.length + 1), task: t.id, by, to, done: false });
 }
+/* Who test_report.submitted reaches (TESTING.md 9.4, PR 1147): the task's requester, reviewer and assignee, never the reporter. */
+function tstToldLine(t, by) {
+  const rv = (S.reviewer || {})[t.id]; const me2 = TST_PEOPLE[by][1];
+  const names = [TST_PEOPLE[tstRequester(t)][1], !rv || rv === 'You' ? 'Elena Lopez' : rv, T(t.id) && TST_ASSIGNEES.indexOf(t.who) >= 0 ? t.who : '']
+    .filter((x, i, a) => x && x !== me2 && a.indexOf(x) === i).map((x) => TST_ASSIGNEES.indexOf(x) >= 3 || x === 'Elena Lopez' ? x.split(' ')[0] : x);
+  if (!names.length) return 'Nobody else is told in an inbox.';
+  return (names.length === 1 ? names[0] + ' is' : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] + ' are') + ' told in ' + (names.length === 1 ? 'their inbox.' : 'their inboxes.');
+}
+// Agents first, then people, who are named by first name as elsewhere in the demo.
+const TST_ASSIGNEES = ['Coding Agent', 'Planner', 'Review Agent', 'Marco Diaz', 'Sam Rivera', 'Rosa Kim'];
 function tstNeeds() {
   if (isK()) return [];
   const me2 = S.as === 'marco' ? 'marco' : 'elena';
@@ -5305,7 +5316,7 @@ function tstAct(a, el) {
       const id = 'trp_' + (X.reports.length + 1);
       X.reports.unshift({ id, task: f.tid, by: w, method: f.method, tool: f.method === 'automated' ? f.tool.trim().slice(0, 64) : '', run: f.method === 'automated' && /^https:\/\//.test(f.run.trim()) ? f.run.trim() : '', overall: f.overall, ver: { k: x.k, v: x.v, label: x.label }, crit: f.crit.slice(), items: f.items.map((y) => ({ r: y.r, note: y.note.slice(0, 1024) })), notes: f.notes.slice(0, 4096), files: f.files.map((y) => y[0]), links: f.links.slice(), at: 'just now', bugs: [], follow: [], erased: null });
       tstNotify(t, w); X.form = null; X.open = id;
-      const rq = tstRequester(t); toast('Report filed on ' + x.v + '. ' + (t.who !== 'Nobody yet' ? 'Elena and ' + t.who + ' are told in their inboxes.' : 'Elena is told in her inbox.') + (rq === w ? '' : ' ' + TST_PEOPLE[rq][1] + ', who asked for #' + t.id + ', gets a notification.') + ' Nothing about #' + t.id + ' moved.');
+      const rq = tstRequester(t); toast('Report filed on ' + x.v + '. ' + tstToldLine(t, w) + (rq === w ? '' : ' ' + TST_PEOPLE[rq][1] + ', who asked for #' + t.id + ', gets a notification.') + ' Nothing about #' + t.id + ' moved.');
       break;
     }
     case 'tst-tester-pick': X.pick = X.pick === (t && t.id) ? null : t && t.id; break;

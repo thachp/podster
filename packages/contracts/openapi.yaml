@@ -1176,7 +1176,7 @@ paths:
     get:
       operationId: listNamedTesterTasks
       tags: [queries]
-      summary: "The Testing page's \"You're a named tester\" rows (issue 976, TESTING.md section 3): the tasks the caller is named tester on that have no report yet, newest naming first, at most 200 (`truncated` says more were left out). Each row is the task's ID, key and title and its testing summary, `untested`. Only the caller's own tester rows, while they hold a place in the room; nothing about anyone else's. Tasks with reports are on `listTestReports`. Kept readable while Testing is off. People only: an agent credential gets `person_only` (403)."
+      summary: "The Testing page's \"You're a named tester\" rows (issue 976, TESTING.md section 3): the tasks the caller is named tester on that have no report yet, newest naming first, leaving out canceled and archived tasks, which nobody reports on, at most 200 (`truncated` says more were left out). Each row is the task's ID, key and title and its testing summary, `untested`. Only the caller's own tester rows, while they hold a place in the room; nothing about anyone else's. Tasks with reports are on `listTestReports`. Kept readable while Testing is off. People only: an agent credential gets `person_only` (403)."
       responses: { "200": { description: The tasks, content: { application/json: { schema: { $ref: "#/components/schemas/NamedTesterTasks" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/testers:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
@@ -1233,7 +1233,7 @@ paths:
     get:
       operationId: listTaskTestVersions
       tags: [queries]
-      summary: "The versions a test report on this task may name (issue 976, TESTING.md section 5), for Report a test's version picker, for whoever may read the task's reports now; anyone else, and a task that doesn't exist, gets `task_not_found`. Each version shows only to whoever an existing read already shows it to: its submissions by number and commit to every reader; its merge commit only to whoever `getTask` shows its change; served preview builds containing its change only to a person who may view the room's previews (the preview plan's 5.7) while release is switched on, as `getPreview`; production releases that were or are live, newest 50, each only to whoever `listReleases` lists it to, with whether it contains this task's change. `current` marks the task's current target where it's listed. A read: a report still matches its target when filed, so a version gone from here is `version_unknown` there. People only: an agent credential gets `person_only` (403); an agent names the commit it tested."
+      summary: "The versions a test report on this task may name (issue 976, TESTING.md section 5), for Report a test's version picker, for whoever may read the task's reports now; anyone else, and a task that doesn't exist, gets `task_not_found`. Each version shows only to whoever an existing read already shows it to: its submissions by number and commit exactly as `getTask` lists them to the caller (all of them with a full artifact view, otherwise only the caller's own), or all of them to someone reading the task only as a named tester, as their task read shows them; a `merge` row only to whoever `getTask` shows its change, while managed repositories are on; served preview builds containing its change, whatever task each was made for, only to a person who may name a preview in a report (one who may view the room's previews, the preview plan's 5.7, not through a public claim) while release is switched on for the deployment, as a report's own check is (a preview's commit may be the task's merge, so a preview row can show that commit to someone without a `merge` row); production releases that were or are live, newest 50, each only to whoever `listReleases` lists it to, with its ID and commit as `listReleases` shows them and whether it contains this task's change. `current` marks the task's current target where it's listed; it says nothing the task's testing status doesn't. A read: a report still matches its target when filed, so a version gone from here is `version_unknown` there. People only: an agent credential gets `person_only` (403); an agent names the commit it tested."
       responses: { "200": { description: The versions, content: { application/json: { schema: { $ref: "#/components/schemas/TaskTestVersions" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/agent-ideas:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -4515,7 +4515,7 @@ components:
             properties:
               kind: { type: string, enum: [preview, release, commit, submission] }
               release_id: { type: string }
-              build_id: { type: [string, "null"] }
+              build_id: { type: string, description: "A preview's build. A production release's isn't given, as `listReleases` gives none." }
               commit_sha: { type: string }
               commit_match: { type: string, enum: [submission, merge] }
               submission_no: { type: integer }

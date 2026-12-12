@@ -209,6 +209,11 @@ describe("a person's named-tester tasks with no report yet", () => {
       tasks: [{ task_id: untested.id, key, title: "Order list", testing: { status: "untested", report_id: null, reports: 0, tester_ids: [r.guest.id] } }],
     });
     expect((await api(r.owner, "GET", path(r, "/testing/named-tasks"))).body).toEqual({ tasks: [], truncated: false });
+    // A canceled task isn't one to report on, so it isn't listed.
+    const canceled = await task(r);
+    await testers(r, canceled.id, [r.guest.id]);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'canceled' WHERE id = ?", canceled.id));
+    expect((await api(r.guest, "GET", path(r, "/testing/named-tasks"))).body.tasks.map((t: any) => t.task_id)).toEqual([untested.id]);
     expect((await api(r.member, "GET", path(r, "/testing/named-tasks"))).body.tasks.map((t: any) => t.task_id)).toEqual([elsewhere.id]);
     expect((await api(agents.guest, "GET", path(r, "/testing/named-tasks"))).code).toBe("person_only");
     expect((await api(r.outsider, "GET", path(r, "/testing/named-tasks"))).code).toBe("workspace_not_found");
@@ -255,8 +260,8 @@ describe("the versions a report may name", () => {
       expect(read.status, read.text).toBe(200);
       expect(read.body.versions).toEqual([
         { kind: "preview", release_id: preview, build_id: build, commit_sha: MERGE_SHA, contains_task: true, current: true },
-        { kind: "release", release_id: live, build_id: null, commit_sha: MERGE_SHA, contains_task: true, current: false },
-        { kind: "release", release_id: other, build_id: null, commit_sha: MERGE_SHA, contains_task: true, current: false },
+        { kind: "release", release_id: live, commit_sha: MERGE_SHA, contains_task: true, current: false },
+        { kind: "release", release_id: other, commit_sha: MERGE_SHA, contains_task: true, current: false },
         { kind: "commit", commit_sha: OTHER_SHA, commit_match: "submission", submission_no: 2, current: false },
         { kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: false },
         { kind: "commit", commit_sha: MERGE_SHA, commit_match: "merge", current: false },
@@ -273,6 +278,28 @@ describe("the versions a report may name", () => {
       // An agent names commits from the task it reads; this read is people's.
       expect((await api(agents.member, "GET", path(r, `/tasks/${t.id}/test-versions`))).code).toBe("person_only");
     });
+  });
+
+  it("lists only the submissions getTask lists to a caller with a narrow artifact view", async () => {
+    const { r, t } = await seeded();
+    const narrow: Who = { id: `${r.member.id}_narrow`, org: r.member.org };
+    await inRoom(r.id, (sql) => {
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'member', ?, 1)", narrow.id, narrow.org, r.owner.id);
+      sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, 'all_create', 'own', 'all', 'when_named', ?, 1)", narrow.id, r.owner.id);
+      sql.exec("INSERT INTO submission (task_id, submission_no, task_version, note, commit_sha, submitted_by, submitted_org, created_at) VALUES (?, 3, 1, NULL, ?, ?, ?, 1)", t.id, "d4".repeat(20), narrow.id, narrow.org);
+    });
+    const task = await api(narrow, "GET", path(r, `/tasks/${t.id}`));
+    expect(task.status, task.text).toBe(200);
+    expect(task.body.submissions.map((x: any) => x.submission_no)).toEqual([3]);
+    const read = await api(narrow, "GET", path(r, `/tasks/${t.id}/test-versions`));
+    expect(read.status, read.text).toBe(200);
+    expect(read.body.versions.filter((v: any) => v.kind === "commit" || v.kind === "submission")).toEqual([
+      { kind: "commit", commit_sha: "d4".repeat(20), commit_match: "submission", submission_no: 3, current: false },
+      { kind: "commit", commit_sha: MERGE_SHA, commit_match: "merge", current: false },
+      { kind: "submission", submission_no: 3, current: false },
+    ]);
+    expect(read.text).not.toContain(SHA);
+    expect(read.text).not.toContain(OTHER_SHA);
   });
 
   it("hides previews and releases while release is switched off, and the task from whoever can't read its reports", async () => {

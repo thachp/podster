@@ -7,7 +7,8 @@
 //!   row, even the agent's own: a task the agent reads only as a named tester is `task_not_found` here, as it is to
 //!   `getOverseenTask`.
 //! - **A named tester's untested tasks** ([`named_untested`]): the tasks the caller is named tester on that have no report
-//!   yet, for the Testing page's "You're a named tester" rows. People only, as the page is.
+//!   yet, for the Testing page's "You're a named tester" rows, leaving out canceled and archived tasks, which nobody
+//!   reports on. People only, as the page is.
 //! - **The versions a report can name** ([`task_versions`]): a task's submissions and their commits, its merge, and the
 //!   room's preview and production releases a report on it may name (section 5), each only to whoever the existing reads
 //!   already show it to. People only: an agent names the commit it tested, from the task it reads.
@@ -106,7 +107,11 @@ pub(super) fn named_untested(sql: &SqlStorage, who: &Participant) -> R<Value> {
         else {
             continue;
         };
-        if !may_read_reports(&who.caller, &task, true) {
+        // Nobody reports on a canceled or archived task, so it isn't a row to act on.
+        if !may_read_reports(&who.caller, &task, true)
+            || task.status == TaskStatus::Canceled
+            || super::task_archive::archived_at(sql, &task.id)?.is_some()
+        {
             continue;
         }
         let read = task_json_in(sql, &task)?;
@@ -134,16 +139,22 @@ fn names_previews(sql: &SqlStorage, caller: &Caller) -> R<bool> {
 /// `listTaskTestVersions`: the versions a report on this task may name (TESTING.md section 5), for a person who may read
 /// its reports now; anyone else gets `task_not_found`. Each kind only to whoever already reads it elsewhere:
 ///
-/// - submissions, by number and commit: to every reader, as a named tester's narrow task read shows them;
-/// - the task's merge commit: only to whoever is shown its change (`sees_task_change`, as `getTask`'s `change`), and only
-///   while `changes_shown` (managed repositories are on, as `getTask` drops `change` otherwise);
-/// - preview builds that reached `served` and contain the task's change: only to a person who may name one in a report,
-///   and only while `releases_on`, as `getPreview` is;
+/// - submissions, by number and commit: exactly those `getTask` lists to the caller. Its artifact view (`task_view`) of
+///   `All` lists every one, and a narrower view only the caller's own. A caller reading the task only as a named tester
+///   gets every one, as their narrow task read (`tester_task_read`) shows them;
+/// - the task's merge commit as a `merge` row: only to whoever is shown its change (`sees_task_change`, as `getTask`'s
+///   `change`), and only while `changes_shown` (managed repositories are on, as `getTask` drops `change` otherwise);
+/// - preview builds that reached `served` and contain the task's change, newest first: only to a person who may name one
+///   in a report (`may_name_preview`, submit's own rule), and only while `releases_on`. A preview's commit may be the
+///   task's merge, so a preview row can show that commit to someone without a `merge` row (the architect's ruling of
+///   2026-12-12: section 5 and QA-01 need it). Preview rows aren't filtered by the task each preview was made for, as
+///   `getPreview` shows the room's preview whatever its task;
 /// - production releases that were or are live, newest [`RELEASES_LISTED`]: only to whoever `listReleases` lists each to
-///   (`lists_release`, by the task it was made for), and only while `releases_on`. Each says whether it contains this
-///   task's change.
+///   (`lists_release`, by the task it was made for), and only while `releases_on`, with what `listReleases` shows (its ID
+///   and commit, never its build). Each says whether it contains this task's change.
 ///
-/// `current` marks the task's current target, as its testing status reads it, where that version is listed.
+/// `current` marks the task's current target, as its testing status reads it, where that version is listed. It adds
+/// nothing beyond what the testing summary's status already says about which version is current.
 pub(super) fn task_versions(
     sql: &SqlStorage,
     who: &Participant,
@@ -152,7 +163,25 @@ pub(super) fn task_versions(
     changes_shown: bool,
 ) -> R<Value> {
     person_only(&who.caller)?;
-    let (task, _) = readable_task(sql, &who.caller, task_id)?;
+    let (task, named) = readable_task(sql, &who.caller, task_id)?;
+    // Which submissions the caller may see listed: as `getTask` filters them, or all of them through a tester row alone.
+    let only_tester = named && !can_see_task(&who.caller, &task);
+    let own: Option<std::collections::HashSet<u32>> =
+        if only_tester || task_view(&who.caller, &task).artifacts == ArtifactView::All {
+            None
+        } else {
+            Some(
+                rows(
+                    sql,
+                    "SELECT submission_no FROM submission WHERE task_id = ? AND submitted_by = ?",
+                    vec![task_id.into(), who.caller.id.as_str().into()],
+                )?
+                .iter()
+                .filter_map(|row| u32::try_from(int(&row["submission_no"])).ok())
+                .collect(),
+            )
+        };
+    let shown = |no: &u32| own.as_ref().is_none_or(|mine| mine.contains(no));
     let versions = super::testing::task_versions(sql, task_id, None)?;
     let current = current_target(&versions);
     let mut out = Vec::new();
@@ -197,12 +226,16 @@ pub(super) fn task_versions(
             }
             listed += 1;
             out.push(json!({
-                "kind": "release", "release_id": r.id, "build_id": r.build_id, "commit_sha": r.commit_sha,
+                "kind": "release", "release_id": r.id, "commit_sha": r.commit_sha,
                 "contains_task": r.contains_task, "current": false,
             }));
         }
     }
-    let newest_first = versions.submissions.iter().rev();
+    let newest_first = versions
+        .submissions
+        .iter()
+        .rev()
+        .filter(|(no, _)| shown(no));
     for (no, sha) in newest_first.clone() {
         if let Some(sha) = sha {
             out.push(json!({

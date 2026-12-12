@@ -772,21 +772,29 @@ async fn one_key(
         // asked whether it still holds it (a capped database, or a removal still owed). One whose label has no room, or
         // whose room holds nothing for it, is an orphan that blocks writes, told to operators and left alone (PR 1079's
         // review).
-        Key::StorageFull(label) => match crate::releases::room_for_label(env, label).await? {
-            None => Ok(counts.finding(sql, STORAGE_KEY_ORPHAN, key, now_ms())?),
-            Some(room) => {
-                let Some(answer) =
-                    ask_room(env, &room, json!({ "kind": "storage_key", "label": label })).await
-                else {
-                    return Err(Stopped::Unanswered);
-                };
-                if answer["held"] == true {
-                    Ok(())
-                } else {
-                    Ok(counts.finding(sql, STORAGE_KEY_ORPHAN, key, now_ms())?)
+        //
+        // **Read again before it is told.** The room removes its key and then forgets its row, so a key listed before the
+        // room's removal and asked about after it would be told as an orphan for a moment though it is already gone. The
+        // key is read once more: only a key the provider still holds, or one it gave no clear answer about, is told.
+        Key::StorageFull(label) => {
+            let held = match crate::releases::room_for_label(env, label).await? {
+                None => false,
+                Some(room) => {
+                    let Some(answer) =
+                        ask_room(env, &room, json!({ "kind": "storage_key", "label": label }))
+                            .await
+                    else {
+                        return Err(Stopped::Unanswered);
+                    };
+                    answer["held"] == true
                 }
+            };
+            if held || provider.storage_full_present(label).await == Some(false) {
+                Ok(())
+            } else {
+                Ok(counts.finding(sql, STORAGE_KEY_ORPHAN, key, now_ms())?)
             }
-        },
+        }
         Key::Foreign => Ok(counts.finding(sql, "entry_foreign_name", key, now_ms())?),
         Key::Default(label) => {
             let room = crate::releases::room_for_label(env, label).await?;

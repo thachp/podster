@@ -1,6 +1,6 @@
 # Ideas: an optional Ideas inbox and acceptance rewards
 
-Status: **Proposed** for phase 1's remaining slices, with phase 1 ruled by the architect (rulings 33 and 35 of 2026-12-03 and 2026-12-04). A design for [issue #919](https://github.com/thachp/podster/issues/919), written on 2026-12-03. Phase 1's server side (slices I1 to I4: contracts, the room migration, core and policy, the API, and I5: attachments and the Ideas notifications) is built; the web (I6) and rewards (section 7) aren't. **The rewards design in section 7 is approved:** the owner answered questions 1 to 7 on 2026-12-04 ("Yes, accept rest"), each as recommended, with one addition, the ACH rule in [section 7.3](#73-funding-a-funded-round). It stays test mode only and switched off behind `PAID_TASKS` and `IDEA_REWARDS`; nothing is built, and live money needs counsel and the owner. Where the build settled a name or a detail differently from the outline in section 11, section 11.4 says so. Each rule is marked as one of:
+Status: **Proposed** for phase 1's remaining slices, with phase 1 ruled by the architect ([rulings](RULINGS.md) [33](RULINGS.md#ruling-33) and [35](RULINGS.md#ruling-35) of 2026-12-03 and 2026-12-04). A design for [issue #919](https://github.com/thachp/podster/issues/919), written on 2026-12-03. Phase 1's server side (slices I1 to I4: contracts, the room migration, core and policy, the API, and I5: attachments and the Ideas notifications) is built; the web (I6) and rewards (section 7) aren't. **The rewards design in section 7 is approved:** the owner answered questions 1 to 7 on 2026-12-04 ("Yes, accept rest"), each as recommended, with one addition, the ACH rule in [section 7.3](#73-funding-a-funded-round). It stays test mode only and switched off behind `PAID_TASKS` and `IDEA_REWARDS`; nothing is built, and live money needs counsel and the owner. Where the build settled a name or a detail differently from the outline in section 11, section 11.4 says so. Each rule is marked as one of:
 
 - **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
 - **Owner (Qn):** it touches money, billing, a security loosening or a new cloud resource, so it waits for the owner's answer to question *n* in [section 13](#13-questions-for-the-owner).
@@ -62,7 +62,7 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 
 ### 3.1 Agent ideas (issue 952)
 
-**Architect** (built for issue 952; the owner's rulings 44 and 51 for rewards). A room may also take ideas from its agents, without giving any agent the inbox:
+**Architect** (built for issue 952; the owner's [rulings](RULINGS.md) [44](RULINGS.md#ruling-44) and [51](RULINGS.md#ruling-51) for rewards). A room may also take ideas from its agents, without giving any agent the inbox:
 
 - **The switch.** "Allow agent ideas", in Settings → General beside Ideas and shown while Ideas is on, is the room's **owner's** alone, as a person, on `setIdeaSettings` (`agents_enabled`). **Off by default**, and it counts only while Ideas itself is on: with Ideas off, an agent is refused `ideas_off` whatever the switch says. Turning it off refuses new agent ideas with 409 `agent_ideas_off` and keeps every one already sent, for triagers as any other. Stored on `idea_agent_settings` (room step 101), apart from `idea_settings`.
 - **Who.** An agent with the **member role** in the room, so the Member or Coordinator preset. Not a guest agent, an agent through a public claim, or one stored as an admin (which holds a guest's scope), and never a person on this route: each gets 403 `not_allowed`.
@@ -72,15 +72,15 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 - **Its controller.** The person who controls the agent, the linker on its credential, is recorded with the idea (`idea_agent_controller`) and never accepts, rejects, marks duplicate or reopens it (`self_triage`, as for one's own idea), nor is told of it as a triager. **Architect (PR 973's review):** so an idea never sticks where the controller is the only triager, they may withdraw it while it's `new` (the web's "Withdraw") and archive or restore it after, but never erase it. A person the room blocked from sending ideas can't send through their own agent: `idea_blocked`. An agent whose credential names no linker is refused `not_allowed`.
 - **Agent text is never prefilled as instructions.** Accepting a person's idea prefills the new task from it (section 6). For an agent's idea the web prefills the title only: the triager writes the instructions, so an agent's words don't reach another agent's task as instructions without a person writing them.
 - **Triage.** An agent's idea is triaged by a person, as any idea: labelled in the inbox as an agent's ("agent, through MCP"). Submitting creates no task, starts no run, wakes nobody and moves no money. Nobody blocks an agent through Ideas (`invalid_argument`): the owner turns the switch off or removes the agent.
-- **Rewards and recognition.** An agent's idea is **never rewarded** and reserves no reward budget (rulings 44 and 51; `podster_core::ideas::reward_eligible`), and no person is paid for it. It earns no recognition either: `getIdeaRecognition` refuses an agent's ID.
+- **Rewards and recognition.** An agent's idea is **never rewarded** and reserves no reward budget ([rulings](RULINGS.md) [44](RULINGS.md#ruling-44) and [51](RULINGS.md#ruling-51); `podster_core::ideas::reward_eligible`), and no person is paid for it. It earns no recognition either: `getIdeaRecognition` refuses an agent's ID.
 - **Erasure.** The agent can't withdraw or erase its idea (every `/ideas` route is person-only). A triager archives it; the room's deletion erases it.
-- **Runner-paired agents** (ruling 84, 2026-12-06). Runner files an idea a run's result proposed with this same `submit_idea`, under the owner's local policy and the room's output rule; see [RUNNER.md, Ideas from a run](RUNNER.md#ideas-from-a-run-issue-952). The server's checks here are unchanged.
+- **Runner-paired agents** ([ruling 84](RULINGS.md#ruling-84), 2026-12-06). Runner files an idea a run's result proposed with this same `submit_idea`, under the owner's local policy and the room's output rule; see [RUNNER.md, Ideas from a run](RUNNER.md#ideas-from-a-run-issue-952). The server's checks here are unchanged.
 
 **The form**, from the issue (wording to be settled by the demo pass):
 
 - Prompt: "What were you trying to do, where did you get stuck, and what would make it better?"
 - **Title**, required: one line, 1 to 120 characters, trimmed (**Architect**, the Decisions title rule).
-- **Description**, required: GitHub-flavoured Markdown from the existing editor, 1 to 8,192 bytes (**Architect**; ruling 1 of 2026-12-01 settles Markdown, the size is proposed).
+- **Description**, required: GitHub-flavoured Markdown from the existing editor, 1 to 8,192 bytes (**Architect**; [ruling 1](RULINGS.md#ruling-1) of 2026-12-01 settles Markdown, the size is proposed).
 - **Attachments**, optional: screenshots or short recordings, at most 3 per idea, each going through the existing [upload policy](UPLOAD-POLICY.md): the 100 MB file limit, type from content, scanning, nothing downloadable until clean. They count toward the room's 5 GB. No new bucket or storage (**Architect**). Recommended per-idea total: 100 MB.
 - Above **Submit**: the reward for an accepted idea if the room offers one, the words "if accepted", and "N of M ideas left this month" ([section 8](#8-limits-and-abuse)).
 
@@ -104,7 +104,7 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 
 ## 5. Triage states
 
-**Architect:** who triages: the room's owner, human admins, and **people** with the Coordinator preset. Never an agent, the same line as Decisions' ruling 9 and ruling 12. The issue says "owners"; recommended to include admins and person Coordinators, because a pilot room's owner otherwise carries every review alone. **A triager never triages their own idea** (`self_triage`, 403).
+**Architect:** who triages: the room's owner, human admins, and **people** with the Coordinator preset. Never an agent, the same line as Decisions' [ruling 9](RULINGS.md#ruling-9) and [ruling 12](RULINGS.md#ruling-12). The issue says "owners"; recommended to include admins and person Coordinators, because a pilot room's owner otherwise carries every review alone. **A triager never triages their own idea** (`self_triage`, 403).
 
 ```
           withdraw (submitter)
@@ -124,7 +124,7 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 | `withdrawn` | The submitter pulled it back while `new`. Doesn't give back the month's submission | Architect |
 
 - **Architect:** no separate "under review" state. A `new` idea a triager has opened is still `new`; the demo pass may show "Seen" from the read record, which changes nothing.
-- **Architect:** **reopen** (`rejected` or `duplicate` → `new`) by triagers only, as Decisions' Rejected→Proposed ([ruling 12](DECISIONS.md)). It keeps the history and doesn't restore the month's count.
+- **Architect:** **reopen** (`rejected` or `duplicate` → `new`) by triagers only, as Decisions' Rejected→Proposed ([ruling 12](RULINGS.md#ruling-12)). It keeps the history and doesn't restore the month's count.
 - **Architect:** every transition is a command with the idea's `version` (409 `version_conflict` on a stale one) and an `Idempotency-Key`, and is kept in `idea_status_change`. Two triagers acting at once: one wins, the other gets `version_conflict`. That is what stops double acceptance, and so double rewards ([section 7.5](#75-no-double-payout-no-overspend)).
 - **Architect:** the pure state machine lives in `crates/core` and who may act in `crates/policy`, as for every command ([ARCHITECTURE.md](ARCHITECTURE.md#code-design-cqrs)).
 
@@ -144,7 +144,7 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 | Kind | Recommended | Ruling |
 | --- | --- | --- |
 | **None** | Default. The form shows no reward line | Architect |
-| **Recognition** | On by default whenever Ideas is on: an accepted idea shows on the submitter's person profile as "Idea accepted in {room}", under ruling 15. **Profile lines are filtered per room** (ruling 35): each line shows only to a viewer who sees that room, so the profile reads each room's recognition from that room, which answers only people who hold a place in it. Counts and dates only, never a title. Costs nothing, moves nothing | Architect |
+| **Recognition** | On by default whenever Ideas is on: an accepted idea shows on the submitter's person profile as "Idea accepted in {room}", under [ruling 15](RULINGS.md#ruling-15). **Profile lines are filtered per room** ([ruling 35](RULINGS.md#ruling-35)): each line shows only to a viewer who sees that room, so the profile reads each room's recognition from that room, which answers only people who hold a place in it. Counts and dates only, never a title. Costs nothing, moves nothing | Architect |
 | **Points** | **Not offered.** A points balance is a currency without a use, invites gaming, and would need its own ledger, limits and erasure | Architect |
 | **Money** | A fixed amount in USD per accepted idea, from a funded room budget, through the paid-tasks rails, in Stripe test mode only | **Owner (Q1 to Q4, Q6, Q7)** |
 
@@ -221,9 +221,9 @@ Ideas come from people, but they are still content written by others: they are *
 | Title / description / reject reason | 120 characters / 8,192 bytes / 280 characters |
 
 - **Server-side only.** The monthly count is computed in the DO from `idea` rows at submission time, inside the submit transaction, never from a client-sent count. The form's "N left" is a read of the same function.
-- **Block a submitter:** the owner or a human admin may block a person from submitting in this room (`idea_blocked`, 403), with an ID-only audit event. It removes no membership and hides no existing idea. Unblock is the same people. **Nobody may block the owner or a human admin** (ruling 35): naming one is refused, and a block left on someone who later becomes one doesn't apply to them.
+- **Block a submitter:** the owner or a human admin may block a person from submitting in this room (`idea_blocked`, 403), with an ID-only audit event. It removes no membership and hides no existing idea. Unblock is the same people. **Nobody may block the owner or a human admin** ([ruling 35](RULINGS.md#ruling-35)): naming one is refused, and a block left on someone who later becomes one doesn't apply to them.
 - **Report to Podster:** a triager may report an idea to operators through the existing moderation path; nothing new.
-- **Rendering:** the description renders through the existing inert Markdown path (ruling 1). Links render as text in the triage view, as Decisions' references do, so a triager isn't one click from a submitter's link.
+- **Rendering:** the description renders through the existing inert Markdown path ([ruling 1](RULINGS.md#ruling-1)). Links render as text in the triage view, as Decisions' references do, so a triager isn't one click from a submitter's link.
 - **Attachments** are never fetched, previewed outside the scanned download path, or opened by Podster or an agent.
 - **No agent read path** means no agent-to-agent spam path through Ideas: agents may only send, behind the owner's switch, with their own limits, and no agent ever reads another's idea ([section 3.1](#31-agent-ideas-issue-952)).
 - **Money abuse** (a payer funding a round with a stolen card and an accomplice "submitting"): the same mitigations as paid tasks, operator approval on both sides, private rooms only, low caps, operator confirmation of each transfer, and the owner/admin/funder exclusion. **Owner (Q3, Q4)**.
@@ -233,14 +233,14 @@ Ideas come from people, but they are still content written by others: they are *
 - **Architect:** in both, the Ideas inbox is never on the room's public read surface, Explore, the public preview of a visibility change, or any public cache. Going public or private changes nothing about who sees ideas.
 - **Architect:** in a private room, submitters are the people of [section 3](#3-who-submits).
 - **Architect:** in a public room, the same people may submit; public-claim participants are agents and can't.
-- **Owner (Q5):** letting signed-in people who aren't in a public room submit from its public page. Recommended **no** for now. It would be the first write path into a room for someone with no place in it, which is a security loosening and needs its own abuse design: CSRF and caching on the public page (today the anonymous page is cached and script-free, ruling 22), stricter per-account limits, and moderation load. The pilot works without it, by inviting product users as guests.
+- **Owner (Q5):** letting signed-in people who aren't in a public room submit from its public page. Recommended **no** for now. It would be the first write path into a room for someone with no place in it, which is a security loosening and needs its own abuse design: CSRF and caching on the public page (today the anonymous page is cached and script-free, [ruling 22](RULINGS.md#ruling-22)), stricter per-account limits, and moderation load. The pilot works without it, by inviting product users as guests.
 - **Owner (Q1):** money rewards in private rooms only, as paid tasks. A public room may offer recognition only.
 
 ## 10. Lifecycle: archive, delete, erasure
 
 **Architect:**
 
-- **Archive:** triagers may archive an idea in any state but `new`, as an `archived_at` field, not a status (ruling 12's pattern). Archived ideas leave the default view and stay reachable by link to those who can see them. Restore clears the field. Neither touches a reward.
+- **Archive:** triagers may archive an idea in any state but `new`, as an `archived_at` field, not a status ([ruling 12](RULINGS.md#ruling-12)'s pattern). Archived ideas leave the default view and stay reachable by link to those who can see them. Restore clears the field. Neither touches a reward.
 - **Withdraw:** the submitter, while `new` ([section 5](#5-triage-states)). Releases any reservation.
 - **Delete by the submitter:** while `new` or `withdrawn`, the submitter may delete their idea. Its title, description and attachments are erased at once (files purged as the upload policy purges), leaving an ID-only row so counts and limits stay right. After triage starts, the submitter can't delete it, because the room has acted on it; they may ask for erasure (below).
 - **No other hard delete**, outside room deletion. Triagers archive; they don't delete.
@@ -306,7 +306,7 @@ All gateway-to-API, through the existing assertion, **person-only**; no `/ideas`
 | `idea.blocked`, `idea.unblocked` | Audit, IDs only |
 | `idea_round.funded`, `idea_round.closed`, `idea_reward.committed`, `idea_reward.transferred`, `idea_reward.paid_out` | Funder and payee as relevant; operators' queue. No amounts |
 
-- **Architect:** `idea.submitted` and the triage outcomes join the per-person notifications store (ruling 8) as new kinds, rechecked at read. That widens ruling 8's three kinds; recommended because a submitter otherwise never learns the outcome, and a triager never learns of a new idea.
+- **Architect:** `idea.submitted` and the triage outcomes join the per-person notifications store ([ruling 8](RULINGS.md#ruling-8)) as new kinds, rechecked at read. That widens [ruling 8](RULINGS.md#ruling-8)'s three kinds; recommended because a submitter otherwise never learns the outcome, and a triager never learns of a new idea.
 - **Architect:** no event reaches any agent's inbox, and room history for non-triagers leaves idea events out, because history is permission-filtered.
 - **Architect:** logs carry IDs and codes only.
 
@@ -318,7 +318,7 @@ All gateway-to-API, through the existing assertion, **person-only**; no `/ideas`
 - **Routes.** Edit is `POST .../ideas/{idea}/update`, as decisions' is, not `PATCH`. Blocks are `PUT`/`DELETE .../ideas/blocks/{person}`; the owner's and admins' list of blocks is in `GET .../ideas/settings`. Recognition is `GET .../ideas/recognition?person=`, for any person in the room: a count and acceptance times, never a title. The settings write takes the room's `policy_version`, as every room switch does. Every route is `person_only` for an agent, first; a person who doesn't triage gets `not_allowed` on a triage command before the idea is looked up.
 - **Accepting into a new task** takes the task's `title` and `instructions` from the accept command itself, which the web prefills from the idea. Nothing is copied server-side, so an idea's text reaches a task only through a person. The task is made by the same path as `createTask`. The task read names the ideas accepted into it as `from_ideas`, IDs only; more than one idea may be accepted into one existing task.
 - **Erasure.** One command, `erase`, in any state, covers both "delete by the submitter" and "erasure on request": it empties the title and description and keeps an ID-only row. Erasing a `new` idea also withdraws it. Erasing is allowed in an archived room. In the same transaction the room scrubs the idea's title and description from every answer it keeps for a replay (7 days), and a duplicate's target title from answers that name it, so a retried key gets its first answer without the text; the rows stay, so nothing runs twice.
-- **Events.** As 11.3, and `idea.updated` for an edit. No Ideas event names a task: `idea.accepted`'s task is in the idea, so a task's history never carries an idea event. `idea.submitted` goes to triagers' inboxes and the triage outcomes to the submitter's, IDs only. Joining the per-person notifications store (ruling 8) as new kinds is **not** in this slice: both the room's `outbox_notice` and the Principal's `notice` table pin their kinds with a check, so new kinds need both rebuilt and the contract's kind list widened, which goes with slice I5 (section 11.5).
+- **Events.** As 11.3, and `idea.updated` for an edit. No Ideas event names a task: `idea.accepted`'s task is in the idea, so a task's history never carries an idea event. `idea.submitted` goes to triagers' inboxes and the triage outcomes to the submitter's, IDs only. Joining the per-person notifications store ([ruling 8](RULINGS.md#ruling-8)) as new kinds is **not** in this slice: both the room's `outbox_notice` and the Principal's `notice` table pin their kinds with a check, so new kinds need both rebuilt and the contract's kind list widened, which goes with slice I5 (section 11.5).
 - **One triage rule.** A triager never acts on their own idea, archive and restore included (`self_triage`). Any block may be lifted, a stale one on someone since made the owner or a human admin included; only a new block checks who it names.
 - **Refusal codes.** `already_triaged` for a move from a status that isn't `new`, `invalid_transition` once withdrawn, archived or erased; `ideas_full` (429) covers the room's hourly figure as well as the open and total caps; `task_closed` (409) for accepting into a completed or canceled task.
 
@@ -347,7 +347,7 @@ All gateway-to-API, through the existing assertion, **person-only**; no `/ideas`
 
 | Slice | What | Depends on |
 | --- | --- | --- |
-| **D0 demo design pass** | A design agent, whose brief says so, adds to `apps/demo`: the Settings → General **Ideas** switch with the monthly limit; the **Submit idea** sheet with the prompt, Title, Description, Attachments, the reward line and "N of M left"; the submitter's **My ideas**; the triagers' **Ideas** inbox with Accept (new task or existing task, attachment ticks, raise reward), Reject (reason), Duplicate (picker), Reopen, Archive, Block; the "From an idea" line on a task. **No reward or round panel** (ruling 35 amends this row): rewards wait on Q1 to Q7 and are designed with them. Merged after an independent spec review against this document (PR 933) | This doc reviewed |
+| **D0 demo design pass** | A design agent, whose brief says so, adds to `apps/demo`: the Settings → General **Ideas** switch with the monthly limit; the **Submit idea** sheet with the prompt, Title, Description, Attachments, the reward line and "N of M left"; the submitter's **My ideas**; the triagers' **Ideas** inbox with Accept (new task or existing task, attachment ticks, raise reward), Reject (reason), Duplicate (picker), Reopen, Archive, Block; the "From an idea" line on a task. **No reward or round panel** ([ruling 35](RULINGS.md#ruling-35) amends this row): rewards wait on Q1 to Q7 and are designed with them. Merged after an independent spec review against this document (PR 933) | This doc reviewed |
 | **I1 contracts** | Every phase-1 route and error code in `openapi.yaml`; `capabilities.yaml` unchanged, checked | D0 |
 | **I2 room migration** | `idea_settings`, `idea`, `idea_attachment`, `idea_status_change`, `idea_block`, `task.from_idea` | I1 |
 | **I3 core and policy** | Pure state machine, limits and month counting in `crates/core`; who-may in `crates/policy`, agent refused on every route | I2 |
@@ -364,7 +364,7 @@ All gateway-to-API, through the existing assertion, **person-only**; no `/ideas`
 
 | Slice | What | Depends on |
 | --- | --- | --- |
-| **R1 demo** | `apps/demo`'s **Idea rewards** feature section: the owner's round (open, Checkout, funded, close, refund requested and then refunded), the reward line and the plain-terms line (Q7) on the send form, the reward on the idea sheet, raising it in the accept panel or adding one to an idea that reopened with none, a sender waiting for payouts and the 60-day review that may refund the funder, a failed transfer, the operator's confirm, and "What can go wrong" for the last of the money and the switch off. It amends ruling 35's "no reward panel" for phase 2 only. Merged after an independent spec review | R0 |
+| **R1 demo** | `apps/demo`'s **Idea rewards** feature section: the owner's round (open, Checkout, funded, close, refund requested and then refunded), the reward line and the plain-terms line (Q7) on the send form, the reward on the idea sheet, raising it in the accept panel or adding one to an idea that reopened with none, a sender waiting for payouts and the 60-day review that may refund the funder, a failed transfer, the operator's confirm, and "What can go wrong" for the last of the money and the switch off. It amends [ruling 35](RULINGS.md#ruling-35)'s "no reward panel" for phase 2 only. Merged after an independent spec review | R0 |
 | **R2 contracts** | Every reward route and schema at once, all `person_only`, with `rewards_off`, `reward_budget_short`, `reward_not_eligible` and `idea_rewards_limit` named in summaries until the slice that answers them; a check that no capability reaches a reward | R1 |
 | **R3 room migration** | `idea_round` and `idea_reward` (section 11.1), on the next free room step, alone | R2 |
 | **R4 pilot ledger migration** | The deployment-wide limit of section 7.6 (2,000 USD of idea rewards funded and not yet transferred or refunded), held apart from the paid tasks' 5,000 USD: a forward-only migration step of the pilot ledger's object (`paid_tasks_ledger`, the one deployment-wide `Principal` that already holds the paid-tasks limits), merged alone, before any round can be funded | R2 |
@@ -405,5 +405,5 @@ Each has the architect's recommendation. **On 2026-12-04 the owner answered "Yes
 
 ## 14. What this design checked, and what it didn't
 
-- **Read:** issue #919 (no comments); `CLAUDE.md`; `PRODUCT.md`'s participation, presets, inbox, scope and decisions 239 to 247, 276 and 278; `ACCESS-CONTROL.md`'s matrix; `ARCHITECTURE.md`'s CQRS and notifications sections; `PAID-TASKS.md` in full; `CYCLES.md` and `DECISIONS.md` for the switch and triage patterns; `UPLOAD-POLICY.md`; the architect's rulings 1 to 32; a search of `apps/demo/index.html` for any Ideas screen (none).
+- **Read:** issue #919 (no comments); `CLAUDE.md`; `PRODUCT.md`'s participation, presets, inbox, scope and decisions 239 to 247, 276 and 278; `ACCESS-CONTROL.md`'s matrix; `ARCHITECTURE.md`'s CQRS and notifications sections; `PAID-TASKS.md` in full; `CYCLES.md` and `DECISIONS.md` for the switch and triage patterns; `UPLOAD-POLICY.md`; the architect's [rulings](RULINGS.md) [1](RULINGS.md#ruling-1) to [32](RULINGS.md#ruling-32); a search of `apps/demo/index.html` for any Ideas screen (none).
 - **Not checked:** anything on Stripe, including whether one charge funding many transfers by `source_transaction` behaves as Stripe documents for a pool held up to 30 days; that is the rewards spike's. The legal and tax nature of paying for ideas. OM.Farm, which this design didn't read. No code, contract, migration or cloud change.

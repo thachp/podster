@@ -71,10 +71,10 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(screen.queryByRole("textbox", { name: "Custom Demo hostname" })).toBeNull();
   });
 
-  it("drops a pending request at once, with no confirmation, as the demo does", async () => {
+  it("drops a pending request at once from Remove, with no confirmation, as the demo does", async () => {
     owner(request());
-    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Drop this request" }));
+    expect(screen.queryByRole("button", { name: "Drop this request" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(sent.map((s) => [s.method, s.url])).toEqual([["DELETE", BASE]]);
     expect(await screen.findByText("The request is dropped.")).toBeInTheDocument();
@@ -86,7 +86,8 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(screen.getByText("Waiting for HTTPS")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "DNS and TLS" })).toHaveTextContent(/DNS proved.*TLS waiting/);
     expect(screen.getByRole("region", { name: "TXT record" })).toHaveTextContent("c2b1f0e9d8");
-    expect(screen.getByText(/Keep these records published/)).toBeInTheDocument();
+    // Said once, above the records: the state text leaves it out.
+    expect(screen.getAllByText(/Keep (these|both) records published/)).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Check now" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Remove" }));
     const dialog = await screen.findByRole("alertdialog");
@@ -103,7 +104,7 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(screen.getByText("Serves the current Demo · HTTPS on")).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "DNS and TLS" })).toHaveTextContent(/DNS proved.*TLS active/);
     expect(screen.getByRole("region", { name: "CNAME record" })).toHaveTextContent("fallback.apps.example");
-    expect(screen.getByText(/Keep these records published/)).toBeInTheDocument();
+    expect(screen.getAllByText(/Keep (these|both) records published/)).toHaveLength(1);
     expect(screen.queryByRole("link")).toBeNull();
   });
 
@@ -117,10 +118,13 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(await screen.findByText("Removed. The name stops serving the Demo.")).toBeInTheDocument();
   });
 
-  it("while Design is off, greys asking and checking but still lets the owner remove it", async () => {
+  it("while Design is off, greys asking and checking, saying why, but still lets the owner remove it", async () => {
     const { unmount } = owner(request({ state: "claimed", setup_status: "provider_pending" }), { off: true });
-    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Check now" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check now" })).toHaveAttribute("title", "Design is off. Turn it on in Settings to change this.");
     expect(screen.getByRole("button", { name: "Remove" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(sent).toEqual([]);
     unmount();
     owner(null, { off: true });
     expect(screen.getByRole("textbox", { name: "Custom Demo hostname" })).toBeDisabled();
@@ -204,6 +208,8 @@ describe("the Demo hostname's words", () => {
     expect(describeDemoHostname(request()).label).toBe("Waiting for DNS");
     expect(describeDemoHostname(request({ state: "claimed", setup_status: "provider_pending" })).label).toBe("Waiting for HTTPS");
     expect(describeDemoHostname(request({ state: "claimed", setup_status: "active" })).label).toBe("Active");
+    // The keep-records sentence is the records intro's on the Demo card, never the state text's.
+    for (const setup_status of ["provider_pending", "active"] as const) expect(describeDemoHostname(request({ state: "claimed", setup_status })).text).not.toMatch(/Keep both records/);
   });
 
   it("says a takedown ended it as the Demo's, not the app's", () => {

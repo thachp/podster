@@ -61,16 +61,18 @@ export const DEMO_REMOVE = {
   done: (request: HostnameRequest) => (serving(request) ? "Removed. The name stops serving the Demo." : "Removed. Podster is removing the name."),
 };
 
+/** The state text's keep-records sentence, which the Demo's card says once, above its records, instead. */
+const KEEP_BOTH = / Keep both records published: Podster checks the TXT record every day\.$/;
+
 /**
- * A Demo hostname request's state, in words: production's, except where those speak of the app, and with the badge saying
- * what the demo's line and chips say is waiting: DNS while the TXT record is unread, then HTTPS once DNS is proved.
+ * A Demo hostname request's state, in words: production's, except where those speak of the app, and without the sentence
+ * about keeping the records, which the Demo's card says once, above them, as the demo does.
  */
 export function describeDemoHostname(request: HostnameRequest): ReturnType<typeof describeHostname> {
   const shown = describeHostname(request);
-  if (request.state === "pending") return { ...shown, label: "Waiting for DNS" };
-  if (request.state === "claimed" && request.setup_status !== "active") return { ...shown, label: "Waiting for HTTPS" };
   if (request.state === "claimed" && request.setup_status === "active")
-    return { ...shown, text: "This workroom holds the name, and Cloudflare reports it active. It serves the current Demo, with the same access setting as the Demo's main address. Keep both records published: Podster checks the TXT record every day." };
+    return { ...shown, text: "This workroom holds the name, and Cloudflare reports it active. It serves the current Demo, with the same access setting as the Demo's main address." };
+  if (request.state === "claimed") return { ...shown, text: shown.text.replace(KEEP_BOTH, "") };
   if (request.state === "ending") return { ...shown, text: "This workroom has stopped using the name for its Demo, and Podster is removing it. It still counts as this workroom's one Demo hostname until that's done." };
   if (request.end_reason === "hostname_unpublished") return { ...shown, text: shown.text.replace("This workroom's app was unpublished.", "The Demo was taken down.") };
   if (request.end_reason === "hostname_unmapped") return { ...shown, text: shown.text.replace("The owner or an admin removed it.", "The owner removed it.") };

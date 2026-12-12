@@ -30,6 +30,7 @@ const DEMO_ROLE: HostnameRole = {
   confirmDrop: false,
   chips: true,
   tlsAfterDns: true,
+  keepRecords: true,
   line: demoHostnameLine,
   opens: false,
   collapseRecords: false,
@@ -84,7 +85,7 @@ export function DemoHostname({ roomId, owner, read, view, off, writable, request
     const held = request !== null && (request.state === "pending" || request.state === "claimed" || request.state === "ending");
     return (
       <div className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-[18px] py-3">
-        <HostnameControls role={DEMO_ROLE} base={`/api/v1/workspaces/${encodeURIComponent(roomId)}/demo-hostname`} request={request} controls={writable && !off} removable={writable} connectable requestedByName={requestedByName} />
+        <HostnameControls role={DEMO_ROLE} base={`/api/v1/workspaces/${encodeURIComponent(roomId)}/demo-hostname`} request={request} controls={writable && !off} removable={writable} connectable requestedByName={requestedByName} greyedWhy={off ? OFF_WHY : writable ? null : "This workroom is archived."} />
         {/* Off, or archived: asking is refused, so the field is shown greyed, saying why. */}
         {!held && (off || !writable) ? <Greyed why={off ? OFF_WHY : "This workroom is archived."} /> : null}
       </div>

@@ -61,16 +61,16 @@ function CopyText({ value, what, copied, setCopied }: { value: string; what: str
  * name at the content domain's fallback origin, the target the server names from its own configuration, never this
  * page's.
  */
-/** Once a name is claimed, its records stay to keep, not to add: the TXT record is read again every day. */
+/** Once a name is claimed, its records stay to keep, not to add: the TXT record is read again every day. The Demo's card says so here, since it has no state text of its own in the demo; the app's and the preview's say it in their state text. */
 const KEEP_RECORDS = "Keep these records published. Podster checks the TXT record again every day, and the name stops serving if it's gone.";
 
-function DnsRecords({ request }: { request: HostnameRequest }) {
+function DnsRecords({ request, keep = false }: { request: HostnameRequest; keep?: boolean }) {
   const [copied, setCopied] = useState<Copied>(null);
   const shared = { copied, setCopied };
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">
-        {request.state === "claimed" ? KEEP_RECORDS : <>At the company that runs DNS for {visibleText(request.hostname)}, add these two records:</>}
+        {keep && request.state === "claimed" ? KEEP_RECORDS : <>At the company that runs DNS for {visibleText(request.hostname)}, add these two records:</>}
       </p>
       <div className="divide-y rounded-md border">
         <section aria-label="TXT record" className="space-y-2 p-3">
@@ -166,6 +166,8 @@ export type HostnameRole = {
   chips: boolean;
   /** Whether TLS's chip waits until DNS is proved, as the demo's Demo card shows a pending request with "DNS waiting" alone. */
   tlsAfterDns: boolean;
+  /** Whether the records' intro says to keep them once claimed (the Demo's, whose state text leaves it out). */
+  keepRecords: boolean;
   /** A short line under the state, where the demo's card shows one: the Demo's. */
   line: ((request: HostnameRequest) => string | null) | null;
   /** A link to open the name once Cloudflare reads it active: the preview's only. */
@@ -204,6 +206,7 @@ const APP_ROLE: HostnameRole = {
   confirmDrop: true,
   chips: false,
   tlsAfterDns: false,
+  keepRecords: false,
   line: null,
   opens: false,
   collapseRecords: true,
@@ -234,6 +237,7 @@ const PREVIEW_ROLE: HostnameRole = {
   confirmDrop: true,
   chips: true,
   tlsAfterDns: false,
+  keepRecords: false,
   line: null,
   opens: true,
   collapseRecords: false,
@@ -300,7 +304,8 @@ function DnsTlsChips({ request, tlsAfterDns }: { request: HostnameRequest; tlsAf
  * publish, Check now, removal and a field to ask for a name. `connectable` is false where asking would be refused for a
  * reason the page already read (no preview), so no field is offered; the API decides again either way.
  */
-export function HostnameControls({ role, base, request, controls, removable, connectable, requestedByName }: { role: HostnameRole; base: string; request: HostnameRequest | null; controls: boolean; removable: boolean; connectable: boolean; requestedByName: string | null }) {
+/** `greyedWhy`, where asking and checking are refused for a reason the page already read, shows Check now greyed with it instead of hiding it. */
+export function HostnameControls({ role, base, request, controls, removable, connectable, requestedByName, greyedWhy = null }: { role: HostnameRole; base: string; request: HostnameRequest | null; controls: boolean; removable: boolean; connectable: boolean; requestedByName: string | null; greyedWhy?: string | null }) {
   const commands = useCommands(null);
   const { send, clear, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
@@ -376,13 +381,17 @@ export function HostnameControls({ role, base, request, controls, removable, con
               <span className="text-muted-foreground">{OPENING_NEEDS_ACCESS}</span>
             </p>
           ) : null}
-          {request.state === "pending" || request.state === "claimed" ? role.collapseRecords ? <DnsDisclosure request={request} open={recordsOpen} setOpen={setRecordsOpen} /> : <DnsRecords request={request} /> : null}
+          {request.state === "pending" || request.state === "claimed" ? role.collapseRecords ? <DnsDisclosure request={request} open={recordsOpen} setOpen={setRecordsOpen} /> : <DnsRecords request={request} keep={role.keepRecords} /> : null}
         </>
       ) : null}
 
       {controls && checkable(request) ? (
         <Button type="button" variant="outline" size="sm" className={MOBILE_TARGET} disabled={retrying || checking} onClick={() => void checkNow()}>
           {checking ? "Checking…" : "Check now"}
+        </Button>
+      ) : greyedWhy && checkable(request) ? (
+        <Button type="button" variant="outline" size="sm" className={MOBILE_TARGET} disabled aria-disabled title={greyedWhy}>
+          Check now
         </Button>
       ) : null}
       {/* What the last check found stays when the answer moves the request on, and the button goes. */}
@@ -393,7 +402,7 @@ export function HostnameControls({ role, base, request, controls, removable, con
 
       {removable && request && request.state === "pending" && !role.confirmDrop ? (
         <Button type="button" variant="outline" size="sm" className={MOBILE_TARGET} disabled={retrying || dropping} onClick={() => void drop()}>
-          Drop this request
+          {role.remove.label}
         </Button>
       ) : removable && request && (request.state === "pending" || request.state === "claimed") ? (
         <ConfirmAction

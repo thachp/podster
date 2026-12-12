@@ -58,6 +58,10 @@ check(finds("closeIdeaRound: its summary must say \"Every reward set aside", ({ 
 check(finds("acceptIdea: its summary must name `reward_budget_short`", ({ api }) => { const o = op(api, "acceptIdea"); o.summary = o.summary.replace("`reward_budget_short`", "a refusal"); }), "an accept without the budget refusal is found");
 check(finds("AcceptIdea.reward_minor: an integer of 500 to 10000", ({ api }) => { schema(api, "AcceptIdea").properties.reward_minor.minimum = 0; }), "a reward under 5 USD is found");
 check(finds("Idea.reward: must be the IdeaRewardLine", ({ api }) => { schema(api, "Idea").required.push("reward"); }), "a required reward on every idea is found");
+check(finds("Idea.reward: must be the IdeaRewardLine", ({ api }) => { delete schema(api, "Idea").properties.reward["x-audience"]; }), "a reward line not marked for people only is found");
+check(finds("acceptIdea: slice R6 built its reward line", ({ api }) => { const o = op(api, "acceptIdea"); o.summary = o.summary.replace("**Built (idea rewards, slice R6):**", "**Not built (idea rewards, slice R6):**"); }), "an accept still saying its reward line is unbuilt is found");
+check(finds("IdeaRewardLine: slice R6 built the reward line", ({ api }) => { const l = schema(api, "IdeaRewardLine"); l.description = l.description.replace("**Built", "**Not built"); }), "a reward line still saying it is unbuilt is found");
+check(finds("AcceptIdea.reward_minor: an integer of 500 to 10000", ({ api }) => { const f = schema(api, "AcceptIdea").properties.reward_minor; f.description = f.description.replace("**Built", "**Not built"); }), "a raise field still saying it is unbuilt is found");
 
 // Review of PR 1086: agents' ideas, every owed reward, who sees the payout, room deletion, whole-word names.
 check(finds("acceptIdea: its summary must say \"no triager adds or raises", ({ api }) => { const o = op(api, "acceptIdea"); o.summary = o.summary.replace(", one that reopened included,", ","); }), "a reward on an agent's reopened idea is found");

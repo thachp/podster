@@ -304,10 +304,11 @@ describe("gateway calls per page render", () => {
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/demo", "/api/v1/workspaces/ws_1/demo-hostname", "/api/v1/workspaces/ws_1/demo/grants", "/api/v1/workspaces/ws_1/demo/main-head", "/api/v1/workspaces/ws_1/design/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
-  it("Settings' Rules, for a member: only the shell's and the room's reads, now that who can see it is General's (issue 739)", async () => {
+  it("Settings' Rules, for a member: only the shell's and the room's reads and its Runner rules, now that who can see it is General's (issue 739)", async () => {
     room = { ...room, policy_version: null };
     await inRoom(() => settingsAt("rules"));
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1"].toSorted());
+    // Runner rules (issue 1046) are for anyone taking part; a member never reads their status list.
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/runner-rules"].toSorted());
   });
 
   it("Your workrooms: one page of cards, grouped by the shell's own organizations read, and nothing per group", async () => {

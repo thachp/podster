@@ -569,7 +569,7 @@ Issue 1029, [RUNNER-REFERENCES.md](spec/RUNNER-REFERENCES.md). `RUNNER_REFERENCE
 
 ## Runner rules on staging
 
-Issue 1046, [RUNNER-POLICY.md](spec/RUNNER-POLICY.md). The gateway's `RUNNER_ROOM_RULES` is unset everywhere, staging included: a test fails if any environment sets it. The API answers the Runner rules routes now, so people can set a room's rules and read its status. While the switch is off, no agent is listed or can run `get_runner_rules` or `confirm_runner_rules`, so no Runner confirms and no agent is ever held at accept. Switching it on for staging waits for Runner's own slice and the security review.
+Issue 1046, [RUNNER-POLICY.md](spec/RUNNER-POLICY.md). The gateway's `RUNNER_ROOM_RULES` is unset everywhere, staging included: a test fails if any environment sets it. The API answers the Runner rules routes, but while the switch is off the gateway answers people's four routes 404 `not_found` too, so Settings › Rules says "Runner rules aren't available here yet" and the agent sheet shows nothing. While the switch is off, no agent is listed or can run `get_runner_rules` or `confirm_runner_rules`, so no Runner confirms and no agent is ever held at accept. Switching it on for staging waits for Runner's own slice and the security review.
 
 ## Design and the Demo site on staging
 

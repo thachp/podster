@@ -242,10 +242,14 @@ pub(super) fn begin(sql: &SqlStorage, identity: &Identity, body: &Value, now: i6
             "reference_context_id": attempt["reference_context_id"],
         }));
     }
-    Ok(json!({
+    let mut answer = json!({
         "send": true, "kind": kind.name(), "task_id": task.id, "title": task.title, "instructions": task.instructions,
         "acceptance_criteria": task.acceptance_criteria, "files": input_files(sql, &who.caller, &task.id)?,
-    }))
+    });
+    // The task's deliverable (issue 977, DELIVERABLES.md section 10), read now as the agent's get_task reads it: the same
+    // task the agent can see, and a corrupt row fails the begin (`internal_error`), never sending the task as Not specified.
+    super::deliverables::put(&mut answer, &super::deliverables::of_task(sql, &task.id)?);
+    Ok(answer)
 }
 
 /// The task's input files as this agent may see them now (M3 step 14, decision 121): each one's ID, name, and download path

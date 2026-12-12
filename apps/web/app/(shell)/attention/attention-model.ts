@@ -103,15 +103,21 @@ export function servicesChangeWords(release: ReleaseApproval): string | null {
   const parts = [changes.added.length ? `connects ${changes.added.join(" and ")}` : null, changes.removed.length ? `disconnects ${changes.removed.join(" and ")}` : null].filter(Boolean);
   // A binding whose database changed under the same name, as a rename swap does (the review of PR 1018, item 1).
   const moved = repointed.length ? `${repointed.join(" and ")} now ${repointed.length === 1 ? "points" : "point"} to a different database` : null;
-  // A name the live release is bound to whose database isn't made now, failed or being made again: there's no database to
-  // compare, so it isn't ready rather than pointing anywhere new (the 1018 delta review, L2).
-  const waiting = notReady.length ? `${notReady.join(" and ")} ${notReady.length === 1 ? "isn't" : "aren't"} ready yet` : null;
   if (release.services_switch === true) {
-    const what = [parts.length ? `going back ${parts.join("; ")}, to bind what that release had` : "going back binds what that release had", moved, waiting].filter(Boolean).join("; ");
+    // A switch binds only databases its release recorded, so the server never names one not ready here.
+    const what = [parts.length ? `going back ${parts.join("; ")}, to bind what that release had` : "going back binds what that release had", moved].filter(Boolean).join("; ");
     return `Databases: ${what}. If Podster has to upload it again, it binds today's databases instead.`;
   }
-  const what = [parts.length ? `this release ${parts.join("; ")}` : null, moved, waiting].filter(Boolean).join("; ");
-  return `Databases: ${what}${release.env_static === false ? "" : ", if it carries code; a static site gets none"}.`;
+  const codeOnly = release.env_static !== false;
+  const what = [parts.length ? `this release ${parts.join("; ")}` : null, moved].filter(Boolean).join("; ");
+  const changed = what ? `${what}${codeOnly ? ", if it carries code; a static site gets none" : ""}.` : null;
+  // A name with no made production database, being made or failed (the 1018 delta review, L2; the architect's ruling of
+  // 2026-12-12): a release that carries code fails until each has one, so say so in words true for both.
+  const one = notReady.length === 1;
+  const blocked = notReady.length
+    ? `${notReady.join(" and ")} ${one ? "isn't" : "aren't"} ready, so this release can't go out until ${one ? "it is" : "they are"}${codeOnly ? " if it carries code" : ""}.`
+    : null;
+  return `Databases: ${[changed, blocked].filter(Boolean).join(" ")}`;
 }
 
 /** The build an approval must send back, only for a release made from a preview. Null means approving takes no body. */

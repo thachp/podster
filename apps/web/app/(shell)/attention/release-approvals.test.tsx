@@ -333,16 +333,21 @@ describe("a database swapped under the same name on an approval (the review of P
   });
 });
 
-describe("a live database not made now on an approval (the 1018 delta review, L2)", () => {
-  it("says the name isn't ready, never that it points to a different database", () => {
+describe("a database not made now on an approval (the 1018 delta review, L2)", () => {
+  it("says the name isn't ready and holds the release, never that it points to a different database", () => {
     show(read([item({ env_version: 0, env_static: false, services_version: 4, services_changes: { added: [], removed: [], repointed: [], not_ready: ["ORDERS"] }, services_switch: false })]));
-    expect(screen.getByText("Databases: ORDERS isn't ready yet.")).toBeInTheDocument();
+    expect(screen.getByText("Databases: ORDERS isn't ready, so this release can't go out until it is.")).toBeInTheDocument();
     expect(screen.queryByText(/different database/)).toBeNull();
   });
 
-  it("says it beside a connect and a repointed name, for several names", () => {
-    show(read([item({ env_version: 0, env_static: false, services_version: 4, services_changes: { added: ["AUDIT"], removed: [], repointed: ["CARTS"], not_ready: ["ORDERS", "PAYMENTS"] }, services_switch: false })]));
-    expect(screen.getByText("Databases: this release connects AUDIT; CARTS now points to a different database; ORDERS and PAYMENTS aren't ready yet.")).toBeInTheDocument();
+  it("says it after a connect and a repointed name, for several names, a new one included", () => {
+    show(read([item({ env_version: 0, env_static: false, services_version: 4, services_changes: { added: ["AUDIT"], removed: [], repointed: ["CARTS"], not_ready: ["AUDIT", "ORDERS"] }, services_switch: false })]));
+    expect(screen.getByText("Databases: this release connects AUDIT; CARTS now points to a different database. AUDIT and ORDERS aren't ready, so this release can't go out until they are.")).toBeInTheDocument();
+  });
+
+  it("says it only for code when the release may be a static site", () => {
+    show(read([item({ env_version: 0, services_version: 4, services_changes: { added: ["AUDIT"], removed: [], repointed: [], not_ready: ["AUDIT"] }, services_switch: false })]));
+    expect(screen.getByText("Databases: this release connects AUDIT, if it carries code; a static site gets none. AUDIT isn't ready, so this release can't go out until it is if it carries code.")).toBeInTheDocument();
   });
 
   it("refuses a not_ready list that isn't names", () => {

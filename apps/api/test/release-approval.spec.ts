@@ -1009,7 +1009,8 @@ describe("the app's managed services: an approval names their version, and a cha
     const r = await withService(3);
     expect(await all(r.room, "SELECT release_id, services_version, bindings_json FROM release_services")).toEqual([{ release_id: r.release, services_version: 3, bindings_json: null }]);
     const listed = await switchedOn(() => api(r.owner, "GET", `/v1/workspaces/${r.room}/release-approvals`));
-    expect(listed.body.releases[0]).toMatchObject({ id: r.release, services_version: 3, services_changes: { added: ["ORDERS"], removed: [], repointed: [], not_ready: [] } });
+    // ORDERS has no database made yet, so it is new and not ready (the architect's ruling of 2026-12-12).
+    expect(listed.body.releases[0]).toMatchObject({ id: r.release, services_version: 3, services_changes: { added: ["ORDERS"], removed: [], repointed: [], not_ready: ["ORDERS"] } });
     // A room with no service shows version 0 and no change.
     const plain = await room();
     const none = await switchedOn(() => api(plain.owner, "GET", `/v1/workspaces/${plain.room}/release-approvals`));

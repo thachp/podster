@@ -649,13 +649,14 @@ pub(super) fn kept_hold(sql: &SqlStorage, target: &str) -> R<bool> {
 /// under, which approving sends back; and `services_changes`, which services' names what would go live is bound to that
 /// the live release wasn't bound to (`added`), the other way round (`removed`), and which names both are bound to but to
 /// a different database (`repointed`; the review of PR 1018, item 1: a rename swap such as ORDERS and CARTS keeps every
-/// name and changes what each reaches), and which names the live release is bound to whose production database the room
-/// hasn't made now, being made again or failed (`not_ready`; the 1018 delta review, L2: no database to compare, so it is
-/// never called `repointed`). Databases are compared by D1's ID here, in the room, and only names leave it. Null when a
-/// record it compares can't be read.
+/// name and changes what each reaches), and which names what would go live has no made production database for, being
+/// made or failed (`not_ready`; the 1018 delta review, L2, and the architect's ruling of 2026-12-12: every such name,
+/// whether or not the live release bound it, since the release can't be given a database for it; such a name is never
+/// `repointed`, and a new one is still `added` too). Databases are compared by D1's ID here, in the room, and only names
+/// leave it. Null when a record it compares can't be read.
 ///
 /// What would go live is, for a release that carries code, the room's connected services now, each with its production
-/// database if one is made (one not made under a name the live release bound is `not_ready`, never `repointed`);
+/// database if one is made (one not made is `not_ready`);
 /// **for a rollback that, by the room's rows now, switches back to the kept script** (`services_switch` true; slice 4,
 /// owed from PR 991's security review, item 1), what that kept script's release recorded it was bound to, since the switch
 /// uploads nothing and binds nothing new. A rollback that has to be uploaded again gets the room's connected services, as
@@ -688,7 +689,6 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
             .filter(|(n, _)| !after.iter().any(|(a, _)| a == n))
             .map(|(n, _)| n)
             .collect();
-        let bound_live = |n: &String| live.iter().any(|(l, _)| l == n);
         let mut repointed: Vec<&String> = after
             .iter()
             .filter(|(n, id)| {
@@ -701,7 +701,7 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
             .collect();
         let mut not_ready: Vec<&String> = after
             .iter()
-            .filter(|(n, id)| id.is_none() && bound_live(n))
+            .filter(|(_, id)| id.is_none())
             .map(|(n, _)| n)
             .collect();
         for list in [&mut added, &mut removed, &mut repointed, &mut not_ready] {

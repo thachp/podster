@@ -258,11 +258,11 @@ export function releaseView(read: Availability<ReleaseConfig>, prerequisites: Pr
 export function describeHostname(request: HostnameRequest): { label: string; meaning: StatusMeaning; text: string } {
   switch (request.state) {
     case "pending":
-      return { label: "Waiting for proof", meaning: "building", text: "Publish both records below at your DNS provider. Nothing is held until Podster reads the TXT record, and the request ends if it isn't read in time." };
+      return { label: "Waiting for DNS", meaning: "building", text: "Publish both records below at your DNS provider. Nothing is held until Podster reads the TXT record, and the request ends if it isn't read in time." };
     case "claimed":
       return request.setup_status === "active"
         ? { label: "Active", meaning: "done", text: "This workroom holds the name, and Cloudflare reports it active. The app is served here while a release is served. Keep both records published: Podster checks the TXT record every day." }
-        : { label: "Waiting for DNS", meaning: "building", text: "Podster read your TXT record, and this workroom holds the name. Cloudflare turns it on once the CNAME record below points at Podster. Keep both records published: Podster checks the TXT record every day." };
+        : { label: "Waiting for HTTPS", meaning: "building", text: "Podster read your TXT record, and this workroom holds the name. Cloudflare turns it on once the CNAME record below points at Podster. Keep both records published: Podster checks the TXT record every day." };
     case "ending":
       return { label: "Being removed", meaning: "building", text: "This workroom has stopped using the name, and Podster is removing it. It still counts as this workroom's one name until that's done." };
     case "refused":
@@ -299,7 +299,7 @@ export const DNS_DELAY_NOTE = "DNS can take up to about 30 minutes to show a new
 /** A moment to the second, in UTC, as the server gave it. */
 export const timeOf = (at: number) => `${new Date(at).toISOString().slice(0, 19).replace("T", " ")} UTC`;
 
-/** The setups "Check now" is offered for: waiting for proof, and waiting for Cloudflare ("Waiting for DNS", 2026-11-27). */
+/** The setups "Check now" is offered for: waiting for proof, and waiting for Cloudflare ("Waiting for HTTPS", called "Waiting for DNS" from 2026-11-27 until issue 979 matched the demo's words). */
 export const checkable = (request: HostnameRequest | null) =>
   (request?.state === "pending" && request.setup_status === "proof_pending") || (request?.state === "claimed" && request.setup_status === "provider_pending");
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { HostnameRequest } from "../settings/release-model";
-import { commitUrl, describePreviewCheck, describePreviewHostname, dnsAndTls, explainPreviewHostnameRefusal, explainPreviewRefusal, explainPublishRefusal, failureWords, hostLink, mergedCommit, parsePreview, previewHostnameRead, previewRead, previewState, shortBuild, type Preview, type PreviewRelease } from "./preview-model";
+import { describeHostname, type HostnameRequest } from "../settings/release-model";
+import { commitUrl, describePreviewCheck, describePreviewHostname, dnsAndTls, explainPreviewHostnameRefusal, explainPreviewRefusal, explainPublishRefusal, failureWords, hostLink, HOSTNAME_SETUP_WORDS, mergedCommit, parsePreview, previewHostnameRead, previewRead, previewState, shortBuild, type Preview, type PreviewRelease } from "./preview-model";
 
 // M8 step 11: the preview read, its states and refusals, as the Ship panel says them.
 
@@ -168,7 +168,7 @@ describe("the preview hostname read", () => {
     expect(active.text).toMatch(/preview answers here/);
     expect(active.text).not.toMatch(/app/);
     expect(describePreviewHostname(hostRequest({ state: "ending" })).text).toMatch(/one preview hostname/);
-    expect(describePreviewHostname(hostRequest()).label).toBe("Waiting for proof");
+    expect(describePreviewHostname(hostRequest()).label).toBe("Waiting for DNS");
     const check = describePreviewCheck(hostRequest({ state: "claimed", setup_status: "active" }), "provider_pending");
     expect(check.text).toBe("Cloudflare reports the name active. The preview answers here, to people with access to this room.");
     expect(describePreviewCheck(hostRequest()).notFound).toBe(true);
@@ -198,5 +198,19 @@ describe("the preview hostname read", () => {
     }
     // Never "release_needs_public_room": a private room may have one (decision 251). Any other code still reads plainly.
     expect(explainPreviewHostnameRefusal("hostname_reserved")).toMatch(/Podster's own domains/);
+  });
+});
+
+describe("a hostname's badge and its viewer line", () => {
+  it("agree for each setup status, on the app's card and the preview's", () => {
+    const cases: [Partial<HostnameRequest>, keyof typeof HOSTNAME_SETUP_WORDS, string][] = [
+      [{ state: "pending", setup_status: "proof_pending" }, "proof_pending", "Waiting for DNS"],
+      [{ state: "claimed", setup_status: "provider_pending" }, "provider_pending", "Waiting for HTTPS"],
+      [{ state: "claimed", setup_status: "active" }, "active", "Active"],
+    ];
+    for (const [over, setup, badge] of cases) {
+      for (const describe of [describeHostname, describePreviewHostname]) expect(describe(hostRequest(over)).label).toBe(badge);
+      expect(HOSTNAME_SETUP_WORDS[setup].toLowerCase()).toContain(badge.toLowerCase());
+    }
   });
 });

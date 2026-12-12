@@ -15,6 +15,7 @@ import { testingProblems } from "./testing.mjs";
 import { deliverableProblems } from "./deliverables.mjs";
 import { referenceProblems } from "./references.mjs";
 import { runnerRulesProblems } from "./runner-rules.mjs";
+import { readRunnerSources, runnerAnswerProblems, runnerKeys } from "./runner-answers.mjs";
 import { ideaRewardProblems } from "./idea-rewards.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
@@ -539,7 +540,7 @@ for (const id of ["setAppEnvVar", "removeAppEnvVar"]) if (!personOnly.includes(i
 if (capabilities.list_app_env?.operation !== "getAppEnv") problems.push("list_app_env: must reach getAppEnv");
 // Issue 892, slice 4 (decision 279): agents read the room's managed services and change none of them.
 if (capabilities.list_app_services?.operation !== "getAppServices") problems.push("list_app_services: must reach getAppServices");
-for (const id of ["addAppService", "disconnectAppService", "reconnectAppService", "renameAppService", "deleteAppService"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+for (const id of ["addAppService", "disconnectAppService", "reconnectAppService", "renameAppService", "deleteAppService", "startStorageCleanup", "startStorageCleanupAsOperator"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 for (const [name, capability] of Object.entries(capabilities)) if (name !== "list_app_services" && capability?.operation && /AppService/.test(capability.operation)) problems.push(`${name}: only list_app_services may reach a managed-services operation`);
 for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvVar"]) if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 {
@@ -594,6 +595,10 @@ problems.push(...referenceProblems(api, parse(readFileSync(new URL("capabilities
 // Runner rules (issue 1046, RUNNER-POLICY.md; ruling 89): rules that only narrow, a Runner's confirmation and the status reads;
 // runner-rules.mjs has the rules and runner-rules.test.mjs shows each finds what it must.
 problems.push(...runnerRulesProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
+// Runner's strict answer readers: the keys an agent can receive in `getRunnerRules` and `get_task`'s provenance are exactly
+// the keys Runner accepts, read from its source, since Runner refuses an answer with a key it doesn't know (PR 1099);
+// runner-answers.mjs has the rules and runner-answers.test.mjs shows each finds what it must.
+problems.push(...runnerAnswerProblems(api, runnerKeys(readRunnerSources())));
 // Idea rewards (issue 919 phase 2, IDEAS.md section 7): every route a person's, none built yet, behind IDEA_REWARDS and PAID_TASKS,
 // and no capability reaches a reward; idea-rewards.mjs has the rules and idea-rewards.test.mjs shows each finds what it must.
 problems.push(...ideaRewardProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8")), apiText));

@@ -23,24 +23,24 @@ export const notificationsChanged = () => window.dispatchEvent(new Event(NOTIFIC
 /** Focus reads again, but not more than once in this long, so switching windows doesn't spend the rate limit. */
 export const FOCUS_MS = 30_000;
 
-/**
- * `more` means there may be unread items past this page. It is set only when the page's visible count fills it ("50+"), or
- * when nothing on the page is visible but a later page exists, which the Sidebar shows as a dot rather than hiding. A page
- * with some visible items and more after it counts just those: it never says "3+" when 47 others on the page were hidden.
- */
 export type TodayBadge = { count: number; more: boolean };
 
 /**
  * The count from one page, or null when it's unknown. Only the items Notifications would show count. A failed read, or a page
  * a room was too slow or refused to answer for (`incomplete`) with nothing visible, is unknown, so no count shows rather than a
- * stale or false one. Zero with nothing after it is a count, which the Sidebar hides.
+ * stale or false one. Zero is a count, which the Sidebar hides.
+ *
+ * The count is a lower bound (architect ruling 2026-12-12). The unread view holds only unread items, but this screen leaves
+ * out kinds Notifications doesn't show (the `idea_*` notices), and the API can answer a short page with a cursor after it. So
+ * whenever a later page exists, `more` holds and the Sidebar shows "N+", even for a count under 50. Zero visible with a later
+ * page still hides: the hidden kinds are never shown or marked read here, so a mark for them could stay up for their 90 days
+ * as a false "needs you". An exact count waits on a kinds filter on the notifications read.
  */
 export function badgeOf(result: GatewayResult<NotificationPage>): TodayBadge | null {
   if (!result.ok || !result.data || !Array.isArray(result.data.items)) return null;
   const count = shownItems(result.data).filter((item) => !item.read && !item.done).length;
   if (count === 0 && result.data.incomplete) return null;
-  const after = typeof result.data.next_before === "number";
-  return { count, more: after && (count === 0 || count >= BADGE_LIMIT) };
+  return { count, more: typeof result.data.next_before === "number" };
 }
 
 /**

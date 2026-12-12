@@ -19,22 +19,23 @@ describe("badgeOf (issue 888, ruling 18)", () => {
     expect(badgeOf(ok({ items: Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}` })), incomplete: false, next_before: 9 }))).toEqual({ count: 50, more: true });
   });
 
-  it("says more only for a full page, never \"3+\" when the rest of the page was hidden", () => {
-    // 3 visible of a full page of 50: the other 47 are read, done or kinds Notifications doesn't show.
-    const mixed = Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}`, read: index >= 3 }));
-    expect(badgeOf(ok({ items: mixed, incomplete: false, next_before: 9 }))).toEqual({ count: 3, more: false });
-    // 49 visible isn't full either.
-    const nearly = Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}`, done: index === 0 }));
-    expect(badgeOf(ok({ items: nearly, incomplete: false, next_before: 9 }))).toEqual({ count: 49, more: false });
+  // Architect ruling 2026-12-12: the count is a lower bound. An unread page holds only unread items, but idea_* notices are
+  // left out here, and the API can answer a short page with a cursor after it.
+  const idea = (index: number) => item({ id: `ntf_idea_${index}`, kind: "idea_submitted" as NotificationItem["kind"], task_id: null });
+
+  it("stays a lower bound when hidden idea notices fill the rest of a page with more after it", () => {
+    const page = [item({ id: "ntf_1" }), item({ id: "ntf_2" }), item({ id: "ntf_3" }), ...Array.from({ length: 47 }, (_, index) => idea(index))];
+    expect(badgeOf(ok({ items: page, incomplete: false, next_before: 9 }))).toEqual({ count: 3, more: true });
+    // A short page with a cursor after it is a lower bound too.
+    expect(badgeOf(ok({ items: [item(), idea(1)], incomplete: false, next_before: 9 }))).toEqual({ count: 1, more: true });
+    // Without a later page the count is exact.
+    expect(badgeOf(ok({ items: [item(), idea(1)], incomplete: false }))).toEqual({ count: 1, more: false });
   });
 
-  it("keeps a dot's worth of news when nothing on the page is visible but a later page exists", () => {
-    const hidden = Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}`, read: true }));
-    expect(badgeOf(ok({ items: hidden, incomplete: false, next_before: 9 }))).toEqual({ count: 0, more: true });
-    // With no later page, zero is just zero.
-    expect(badgeOf(ok({ items: hidden, incomplete: false }))).toEqual({ count: 0, more: false });
-    // A room that didn't answer still makes an empty page unknown, cursor or not.
-    expect(badgeOf(ok({ items: hidden, incomplete: true, next_before: 9 }))).toBeNull();
+  it("is zero, which hides, when only hidden idea notices are on the page, even with a later page", () => {
+    const page = Array.from({ length: 50 }, (_, index) => idea(index));
+    expect(badgeOf(ok({ items: page, incomplete: false, next_before: 9 }))).toEqual({ count: 0, more: true });
+    expect(badgeOf(ok({ items: page, incomplete: false }))).toEqual({ count: 0, more: false });
   });
 
   it("is unknown when the read failed, answered nothing usable, or a room didn't answer and nothing is visible", () => {

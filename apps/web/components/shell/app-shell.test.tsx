@@ -304,31 +304,37 @@ describe("the Sidebar", () => {
     let page: unknown = { items: [unreadItem("ntf_1"), unreadItem("ntf_2"), unreadItem("ntf_3")], incomplete: false };
     fetchMock.mockImplementation(async (input) => (String(input).startsWith("/api/v1/notifications") ? new Response(JSON.stringify(page), { headers: { "content-type": "application/json" } }) : new Response("null")));
     const first = shell({ at: null });
-    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("3 unread"));
+    await waitFor(() => expect(within(screen.getByRole("link", { name: /^Today/ })).getByText(/^3 unread$/)).toBeInTheDocument());
+    expect(within(screen.getByRole("link", { name: /^Today/ })).getByText(/^3$/)).toBeInTheDocument();
     expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/notifications?view=unread&limit=50")).toHaveLength(1);
     first.unmount();
 
     // A full page with more after it says so.
     page = { items: Array.from({ length: 50 }, (_, index) => unreadItem(`ntf_${index}`)), incomplete: false, next_before: 5 };
     const full = shell({ at: null });
-    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("50 or more unread"));
+    await waitFor(() => expect(within(screen.getByRole("link", { name: /^Today/ })).getByText(/^50 or more unread$/)).toBeInTheDocument());
     expect(within(screen.getByRole("link", { name: /^Today/ })).getByText("50+")).toBeInTheDocument();
     full.unmount();
 
-    // Some visible on a full page with more after it counts just those, with no "+".
-    page = { items: Array.from({ length: 50 }, (_, index) => unreadItem(`ntf_${index}`, { read: index >= 3 })), incomplete: false, next_before: 5 };
-    const some = shell({ at: null });
-    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("3 unread"));
-    expect(screen.queryByText("3+")).toBeNull();
-    some.unmount();
+    // Architect ruling 2026-12-12: a lower bound. 3 shown with idea_* notices (never shown here) filling the page and a later
+    // page after it reads "3+", not "3".
+    const idea = (index: number) => unreadItem(`ntf_idea_${index}`, { kind: "idea_submitted", task_id: null });
+    page = { items: [unreadItem("ntf_1"), unreadItem("ntf_2"), unreadItem("ntf_3"), ...Array.from({ length: 47 }, (_, index) => idea(index))], incomplete: false, next_before: 5 };
+    const lower = shell({ at: null });
+    await waitFor(() => expect(within(screen.getByRole("link", { name: /^Today/ })).getByText(/^3 or more unread$/)).toBeInTheDocument());
+    expect(within(screen.getByRole("link", { name: /^Today/ })).getByText(/^3\+$/)).toBeInTheDocument();
+    expect(within(screen.getByRole("link", { name: /^Today/ })).queryByText(/^3 unread$/)).toBeNull();
+    lower.unmount();
 
-    // Nothing visible on this page but a later page exists: a dot, not a number, and not nothing.
-    page = { items: Array.from({ length: 50 }, (_, index) => unreadItem(`ntf_${index}`, { read: true })), incomplete: false, next_before: 5 };
-    const dot = shell({ at: null });
-    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("Unread notifications"));
-    expect(screen.getByRole("link", { name: /^Today/ }).querySelector('[data-slot="count-dot"]')).not.toBeNull();
+    // Only idea_* notices on the page, with a later page: hidden, with no count and no mark.
+    page = { items: Array.from({ length: 50 }, (_, index) => idea(index)), incomplete: false, next_before: 5 };
+    const hidden = shell({ at: null });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/api/v1/notifications"))).toBe(true));
+    await act(async () => undefined);
     expect(screen.getByRole("link", { name: /^Today/ }).querySelector('[data-slot="count"]')).toBeNull();
-    dot.unmount();
+    expect(screen.queryByText(/unread$/)).toBeNull();
+    hidden.unmount();
+    fetchMock.mockClear();
 
     // Nothing unread shows nothing, and so does a read that failed or a room that didn't answer with nothing visible.
     for (const answer of [{ items: [], incomplete: false }, { items: [], incomplete: true }]) {

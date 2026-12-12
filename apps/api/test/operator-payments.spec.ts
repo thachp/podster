@@ -433,6 +433,20 @@ describe("back to funded", () => {
     expect((await row(r, f.task)).status).toBe("funded");
   });
 
+  it("is refused for a record set aside from its task after a refund before acceptance (PAID-TASKS.md section 3.6)", async () => {
+    const r = await room();
+    const f = await funded(r);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET funded_at = funded_at - ? WHERE id = ?", 31 * DAY, f.pay));
+    await sweepAt(r, Date.now());
+    await alarmPass(stub(r.id));
+    // As a record set aside after its refund, whose refund then failed: in review, but no longer the task's.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET retired_at = ? WHERE id = ?", Date.now(), f.pay));
+    const held = await inRoom(r.id, (sql) => ({ ...sql.exec("SELECT status, version FROM task_payment WHERE id = ?", f.pay).one() }) as any);
+    expect(held.status).toBe("needs_review");
+    expect(refused(await action(f.pay, "resume", { version: held.version, reason: "reviewed" }))).toEqual([409, "payment_locked"]);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT status FROM task_payment WHERE id = ?", f.pay).one().status)).toBe("needs_review");
+  });
+
   it("is refused once the charge was refunded in Stripe's Dashboard, and for a review that puts the money in doubt", async () => {
     const r = await room();
     const f = await funded(r);

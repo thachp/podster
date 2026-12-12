@@ -599,7 +599,11 @@ async fn route(
             return payouts::dashboard(&env, &caller, body.as_deref(), key).await;
         }
         ["v1", "me", "payments"] if method == Method::Get => {
-            return paid_work::list(&env, &caller).await;
+            let before = url
+                .query_pairs()
+                .find(|(key, _)| key == "before")
+                .map(|(_, value)| value.into_owned());
+            return paid_work::list(&env, &caller, before.as_deref()).await;
         }
         ["v1", "me", "runner-rules", "attention"] if method == Method::Get => {
             return runner_rules_attention::list(&env, &caller).await;

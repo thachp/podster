@@ -49,11 +49,12 @@ fn holds_change_record(sql: &SqlStorage, task_id: &str) -> R<bool> {
 }
 
 /// Whether the task's payment record, if it has one, is past `budgeted`: Checkout open, funded or any later state. Then
-/// its deliverable can't change (the architect's ruling on PR 1006), and the switch is `payment_locked`.
+/// its deliverable can't change (the architect's ruling on PR 1006), and the switch is `payment_locked`. A record set aside
+/// after a refund before acceptance (step 124) is no longer the task's.
 fn payment_past_budgeted(sql: &SqlStorage, task_id: &str) -> R<bool> {
     Ok(!rows(
         sql,
-        "SELECT 1 FROM task_payment WHERE task_id = ? AND status <> 'budgeted'",
+        "SELECT 1 FROM task_payment WHERE task_id = ? AND status <> 'budgeted' AND retired_at IS NULL",
         vec![task_id.into()],
     )?
     .is_empty())

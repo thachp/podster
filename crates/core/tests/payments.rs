@@ -22,6 +22,8 @@ fn found(status: Status, version: i64) -> Found<'static> {
         has_session: false,
         failed: false,
         nothing_sent: false,
+        accepted: false,
+        refund_watched: false,
     }
 }
 
@@ -122,10 +124,14 @@ fn a_budget_is_usd_within_the_pilot_and_only_before_acceptance() {
 
 #[test]
 fn only_an_unpaid_budget_is_removed() {
-    assert_eq!(decide_remove(None, 1), Err(PaymentRefusal::NotFound));
-    assert_eq!(decide_remove(Some(found(Status::Budgeted, 3)), 3), Ok(()));
+    let open = TaskStatus::Offered;
+    assert_eq!(decide_remove(None, 1, open), Err(PaymentRefusal::NotFound));
     assert_eq!(
-        decide_remove(Some(found(Status::Budgeted, 3)), 2),
+        decide_remove(Some(found(Status::Budgeted, 3)), 3, open),
+        Ok(RemoveMove::Delete)
+    );
+    assert_eq!(
+        decide_remove(Some(found(Status::Budgeted, 3)), 2, open),
         Err(PaymentRefusal::VersionConflict)
     );
     // After a failed debit the record is `checkout_open` with no session: nobody is paying it.
@@ -133,10 +139,10 @@ fn only_an_unpaid_budget_is_removed() {
         failed: true,
         ..found(Status::CheckoutOpen, 3)
     };
-    assert_eq!(decide_remove(Some(failed), 3), Ok(()));
+    assert_eq!(decide_remove(Some(failed), 3, open), Ok(RemoveMove::Delete));
     // With no session and no failure, a session is being made: removing it would orphan that session (M1).
     assert_eq!(
-        decide_remove(Some(found(Status::CheckoutOpen, 3)), 3),
+        decide_remove(Some(found(Status::CheckoutOpen, 3)), 3, open),
         Err(PaymentRefusal::Locked)
     );
     // Once Stripe refused every create of the last attempt and the attempt moved on with nothing sent since, nothing at
@@ -145,18 +151,94 @@ fn only_an_unpaid_budget_is_removed() {
         nothing_sent: true,
         ..found(Status::CheckoutOpen, 3)
     };
-    assert_eq!(decide_remove(Some(moved_on), 3), Ok(()));
-    let open = Found {
+    assert_eq!(
+        decide_remove(Some(moved_on), 3, open),
+        Ok(RemoveMove::Delete)
+    );
+    let open_session = Found {
         has_session: true,
         ..found(Status::CheckoutOpen, 3)
     };
-    assert_eq!(decide_remove(Some(open), 3), Err(PaymentRefusal::Locked));
-    for status in [Status::Funded, Status::NeedsReview, Status::Refunded] {
+    assert_eq!(
+        decide_remove(Some(open_session), 3, open),
+        Err(PaymentRefusal::Locked)
+    );
+    for status in Status::ALL {
+        if matches!(
+            status,
+            Status::Budgeted | Status::CheckoutOpen | Status::Refunded
+        ) {
+            continue;
+        }
         assert_eq!(
-            decide_remove(Some(found(status, 3)), 3),
-            Err(PaymentRefusal::Locked)
+            decide_remove(Some(found(status, 3)), 3, open),
+            Err(PaymentRefusal::Locked),
+            "{status:?}"
         );
     }
+}
+
+#[test]
+fn a_record_refunded_before_acceptance_is_set_aside_once_its_refund_is_settled() {
+    // P7 decision 7's follow-up: the task carries on unpaid, or takes a new budget as a new record.
+    let refunded = found(Status::Refunded, 4);
+    for task in [TaskStatus::Open, TaskStatus::Offered] {
+        assert_eq!(
+            decide_remove(Some(refunded), 4, task),
+            Ok(RemoveMove::Retire)
+        );
+    }
+    assert_eq!(
+        decide_remove(Some(refunded), 3, TaskStatus::Offered),
+        Err(PaymentRefusal::VersionConflict)
+    );
+    // Its refund still watched: a refund that fails after it succeeded brings the money back to this record.
+    let watched = Found {
+        refund_watched: true,
+        ..refunded
+    };
+    assert_eq!(
+        decide_remove(Some(watched), 4, TaskStatus::Offered),
+        Err(PaymentRefusal::Locked)
+    );
+    // Accepted under that funding at any time, or a task past acceptance: the refund rules after acceptance hold.
+    let accepted = Found {
+        accepted: true,
+        ..refunded
+    };
+    assert_eq!(
+        decide_remove(Some(accepted), 4, TaskStatus::Offered),
+        Err(PaymentRefusal::Locked)
+    );
+    for task in [
+        TaskStatus::Accepted,
+        TaskStatus::Submitted,
+        TaskStatus::Completed,
+        TaskStatus::Canceled,
+    ] {
+        assert_eq!(
+            decide_remove(Some(refunded), 4, task),
+            Err(PaymentRefusal::Locked),
+            "{task:?}"
+        );
+    }
+    // Paid out is the other final state, and is never set aside.
+    assert_eq!(
+        decide_remove(Some(found(Status::PaidOut, 4)), 4, TaskStatus::Offered),
+        Err(PaymentRefusal::Locked)
+    );
+    // A refunded record the task still carries keeps refusing a new budget: it's set aside first.
+    assert_eq!(
+        decide_budget(
+            Some(refunded),
+            Some(4),
+            TaskStatus::Offered,
+            2_500,
+            "usd",
+            MAX_BUDGET_MINOR
+        ),
+        Err(PaymentRefusal::Locked)
+    );
 }
 
 fn facts<'a>(found: Option<Found<'a>>, payee: Option<&'a str>) -> CheckoutFacts<'a> {

@@ -343,6 +343,13 @@ pub const CHECKOUT_PRODUCT_NAME: &str = "Podster task";
 /// to come back to. No email, name, metadata or customer: Stripe's page collects what it needs, and Podster keeps none of
 /// it. `None` if the record isn't a payment's ID, the amount isn't positive, the method isn't one of the two, or either
 /// URL isn't a plain `http(s)` URL.
+///
+/// **Before changing what this sends** (a field, its value, [`CHECKOUT_PRODUCT_NAME`], or the deployment's `APP_URL`, which
+/// makes the two URLs): every `checkout_open` record with no `task_payment_checkout_call` row (records from before room
+/// step 112) must be resolved, or its attempt's key older than 24 hours. Such a record counts as having sent nothing under
+/// its attempt, and Stripe answers a create under the same key with other parameters with `idempotency_error`, which a row
+/// would turn into a new attempt and a rowless record can't (PR 1034's review, L1; PAID-TASKS.md's "Fixed in P10").
+/// `the_checkout_create_body_is_pinned` below fails on any change here, so the change is a deliberate one.
 pub fn checkout_session_fields(
     payment_id: &str,
     amount_minor: i64,
@@ -1238,6 +1245,34 @@ mod tests {
             // No case's values go into a failure message.
             assert!(!login_link_matches(object, url), "a bad link was taken");
         }
+    }
+
+    /// PR 1034's review, L1: changing this body is safe only once every rowless `checkout_open` record is resolved or its
+    /// key is older than 24 hours (see [`checkout_session_fields`]). Update the expected body only after checking that.
+    #[test]
+    fn the_checkout_create_body_is_pinned() {
+        let pay = "pay_0123456789abcdef0123456789abcdef";
+        let fields =
+            checkout_session_fields(pay, 2_500, "card", "https://a/r", "https://a/c").unwrap();
+        let expected: Vec<(&str, String)> = [
+            ("mode", "payment"),
+            ("line_items[0][quantity]", "1"),
+            ("line_items[0][price_data][currency]", "usd"),
+            ("line_items[0][price_data][unit_amount]", "2500"),
+            (
+                "line_items[0][price_data][product_data][name]",
+                "Podster task",
+            ),
+            ("allowed_payment_method_types[0]", "card"),
+            ("payment_intent_data[transfer_group]", pay),
+            ("client_reference_id", pay),
+            ("success_url", "https://a/r"),
+            ("cancel_url", "https://a/c"),
+        ]
+        .into_iter()
+        .map(|(n, v)| (n, v.to_string()))
+        .collect();
+        assert_eq!(fields, expected);
     }
 
     #[test]

@@ -337,6 +337,17 @@ pub(super) fn watch_refund(sql: &SqlStorage, payment: &str, now: i64) -> R<()> {
     )
 }
 
+/// Whether a record's refund is still watched at `now`: until then a refund that fails after it succeeded can send the record
+/// back to review, so it isn't set aside from its task (`podster_core::payments::decide_remove`).
+pub(super) fn refund_watched(sql: &SqlStorage, payment: &str, now: i64) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT 1 FROM task_payment_refund_watch WHERE payment_id = ? AND watch_until > ?",
+        vec![payment.into(), now.into()],
+    )?
+    .is_empty())
+}
+
 /// When a refunded record is read again: every six hours while its watch lasts, then never.
 pub(super) fn watch_recheck(
     sql: &SqlStorage,
@@ -656,6 +667,11 @@ fn resume_facts<'a>(
 /// The resume's row checks, as `decide_resume` makes them.
 fn resume_rows(sql: &SqlStorage, act: &Act) -> R<Value> {
     let row = load_by_id(sql, &act.payment)?.ok_or_else(ApiError::not_found)?;
+    // A record set aside from its task after a refund before acceptance (step 124) is never funded again: the task no longer
+    // carries it, and may carry another. Only reachable if its refund failed after the watch ended; it ends refunded or closed.
+    if !row["retired_at"].is_null() {
+        return Err(refused(PaymentRefusal::Locked));
+    }
     let task = load_task(sql, row["task_id"].as_str().unwrap_or_default())?
         .ok_or_else(ApiError::not_found)?;
     let cause = cause_of(sql, &act.payment)?;

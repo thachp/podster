@@ -499,6 +499,36 @@ fn test_pass_dies(sql: &SqlStorage) -> R<()> {
     Err(ApiError::internal("test: the Demo pass died"))
 }
 
+/// Test builds only: a room a test gave `test_demo_hold_lands` is held down by an operator (its public surface
+/// suspended) right after a Demo rewrite pass's first entry write, as a hold that landed while that write was awaited
+/// would be. A build without the `failpoints` feature never reads that table.
+#[cfg(feature = "failpoints")]
+fn test_hold_lands(sql: &SqlStorage, now: i64) -> R<()> {
+    if rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_demo_hold_lands'",
+        vec![],
+    )?
+    .is_empty()
+    {
+        return Ok(());
+    }
+    exec(
+        sql,
+        "UPDATE workspace SET suspended_at = ? WHERE suspended_at IS NULL",
+        vec![now.into()],
+    )
+}
+
+/// The Demo's rewrite owing dropped, up to `now`: a held room has no entry to rewrite.
+fn drop_rewrite(sql: &SqlStorage, now: i64) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM demo_rewrite WHERE owed_at <= ?",
+        vec![now.into()],
+    )
+}
+
 fn done(sql: &SqlStorage, job: &Job) -> R<()> {
     exec(
         sql,
@@ -1426,13 +1456,7 @@ impl Workspace {
         // there is nothing to rewrite, and writing a live revision's entry would serve it again. The owing is dropped,
         // not kept, since lifting the hold serves nothing again by itself.
         if design::serving_held(sql)? {
-            return self.in_tx(move |sql| {
-                exec(
-                    sql,
-                    "DELETE FROM demo_rewrite WHERE owed_at <= ?",
-                    vec![now.into()],
-                )
-            });
+            return self.in_tx(move |sql| drop_rewrite(sql, now));
         }
         let (public, epoch) = access(sql)?;
         let gate_id = gate_id(sql)?;
@@ -1467,34 +1491,37 @@ impl Workspace {
                 text(&row["current_revision_id"])?,
             ))
         });
+        // Each host and the entry it is owed, the main host's last; `None` when no entry can be made for it.
+        let targets =
+            live.iter()
+                .map(|(id, label, draft)| (label, id, DemoGate::for_revision(*draft, public)))
+                .chain(main.iter().map(|(label, current)| {
+                    (label, current, DemoGate::for_revision(false, public))
+                }))
+                .map(|(label, id, gate)| {
+                    (
+                        format!("{label}.{domain}"),
+                        demo_script_name(label, id)
+                            .and_then(|script| demo_entry_value(gate, &gate_id, epoch_u, &script)),
+                    )
+                })
+                .collect::<Vec<_>>();
         let mut all_written = true;
-        for (id, label, draft) in &live {
-            let gate = DemoGate::for_revision(*draft, public);
-            let written = match demo_script_name(label, id)
-                .and_then(|script| demo_entry_value(gate, &gate_id, epoch_u, &script))
-            {
-                Some(value) => {
-                    provider
-                        .write_demo_entry(&format!("{label}.{domain}"), &value)
-                        .await
-                }
+        for (host, value) in targets {
+            // Checked again before every write, not only at the start (issue 979 review): a hold can land while an
+            // earlier write is awaited, and once it has, no further entry is written. A hold that lands while a write
+            // is itself in flight can still let that one write through; the hold's own takedown retires every live
+            // revision in its transaction and owes each a retire, which deletes the entry this wrote.
+            if design::serving_held(sql)? {
+                return self.in_tx(move |sql| drop_rewrite(sql, now));
+            }
+            let written = match value {
+                Some(value) => provider.write_demo_entry(&host, &value).await,
                 None => false,
             };
             all_written &= written;
-        }
-        if let Some((label, current)) = &main {
-            let gate = DemoGate::for_revision(false, public);
-            let written = match demo_script_name(label, current)
-                .and_then(|script| demo_entry_value(gate, &gate_id, epoch_u, &script))
-            {
-                Some(value) => {
-                    provider
-                        .write_demo_entry(&format!("{label}.{domain}"), &value)
-                        .await
-                }
-                None => false,
-            };
-            all_written &= written;
+            #[cfg(feature = "failpoints")]
+            test_hold_lands(sql, now)?;
         }
         self.in_tx(move |sql| {
             // A newer owing since this pass read the room starts afresh rather than being taken as done.

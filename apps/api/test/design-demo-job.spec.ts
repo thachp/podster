@@ -11,7 +11,8 @@ import { fakeIds } from "./fake-ids";
 // is read, static only; a served revision's own host gets a `demo:` entry; making one current re-uploads it under the
 // main label and switches only on a matching build; retiring takes the revision's host down, and the main host's when
 // it was current; a draft past its 30 days is retired; archiving a room takes the Demo down. With DESIGN_DEMOS off the
-// job does nothing. An upload's and a switch's tries are counted before their pass (the security review of PR 1066).
+// job does nothing. An upload's and a switch's tries are counted before their pass (the security review of PR 1066). A
+// rewrite checks the operator hold before each write (issue 979 review).
 // Nothing here has run against staging.
 
 const BINDINGS = env as any;
@@ -670,6 +671,34 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     expect((await entries())[host]).toBeUndefined();
     expect((await uploadOf(`${label}.${id}`)).written).toBeNull();
     expect(await jobs(r)).toEqual([]);
+  }));
+
+  it("checks the hold again before each rewrite: one that lands mid-pass stops the rest (issue 979 review)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const id = await publishDraft(r);
+    await alarmPass(stub(r.room));
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_revision SET state = 'approved', approved_at = 1, expires_at = NULL WHERE id = ?", id));
+    await api(r.owner, "POST", path(r, `/demo/revisions/${id}/current`));
+    await alarmPass(stub(r.room));
+    const [config] = await all(r.room, "SELECT current_revision_id, main_label FROM demo_config");
+    expect(config.current_revision_id).toBe(id);
+    const { label } = await rev(r, id);
+    const ownHost = `${label}.${FAKE.domain}`;
+    const mainHost = `${config.main_label}.${FAKE.domain}`;
+    expect((await entries())[mainHost]).toBe(`demo:room:${gate(r)}:0:${config.main_label}.${id}`);
+    // The epoch rises and a rewrite is owed; a hold lands right after the pass's first write (its own host's).
+    await inRoom(r.room, (sql) => {
+      sql.exec("UPDATE demo_config SET access_epoch = 4");
+      sql.exec("INSERT OR REPLACE INTO demo_rewrite (singleton, owed_at) VALUES (1, 1)");
+      sql.exec("CREATE TABLE test_demo_hold_lands (x INTEGER)");
+    });
+    await alarmPass(stub(r.room));
+    // The first write went through; the main host's, after the hold, didn't, and the owing is dropped.
+    expect((await entries())[ownHost]).toBe(`demo:room:${gate(r)}:4:${label}.${id}`);
+    expect((await entries())[mainHost]).toBe(`demo:room:${gate(r)}:0:${config.main_label}.${id}`);
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 0 }]);
   }));
 
   it("rewrites the entry of an upload still waiting for its marker when access changes (MEDIUM)", () => switchedOn(async () => {

@@ -71,6 +71,8 @@ pub(crate) fn route(method: &Method, parts: &[&str]) -> Option<Audience> {
         }
         // An operator deletes an app's managed services (issue 892, slice 3), only while `APP_SERVICES` is on too.
         ["v1", "moderation", "apps", _, "delete-services"] if post => Some(Audience::Operator),
+        // An operator opens a cleanup window on a full app (issue 892, ruling 93), only while `APP_SERVICES` is on too.
+        ["v1", "moderation", "apps", _, "storage-cleanup"] if post => Some(Audience::Operator),
         ["v1", "moderation", "app-hosts", _, "suspend" | "lift"] if post => {
             Some(Audience::Operator)
         }
@@ -314,6 +316,38 @@ async fn app_services_delete(
     .await
 }
 
+/// An operator opens a cleanup window on a full app, by its label (issue 892; the architect's ruling 93): the room's own
+/// command as Podster, on the label if it is the room's current production or preview label, not counted against the
+/// owner's daily window. The operator was checked before this. Recorded in the operators' log as the action
+/// `storage_cleanup`, intent first and outcome after. An unknown label is `not_found`.
+async fn storage_cleanup(
+    env: &Env,
+    caller: &Caller,
+    label: &str,
+    body: Option<&str>,
+) -> R<std::result::Result<Value, Response>> {
+    let reason = moderation::reason_of(body)?;
+    if !is_label(label) {
+        return Err(ApiError::not_found());
+    }
+    let Some(workspace) = room_for_label(env, label).await? else {
+        return Err(ApiError::not_found());
+    };
+    let request = json!({ "label": label, "reason": reason.name() });
+    moderation::room_action_named(
+        env,
+        &caller.id,
+        &workspace,
+        crate::workspace::INTERNAL_STORAGE_CLEANUP,
+        request,
+        "app",
+        label,
+        "storage_cleanup",
+        reason,
+    )
+    .await
+}
+
 /// An operator retires a room's current label that another room's lookup row holds (M6 step 6, 6f's open item 3),
 /// `{ reason, room }`. The lookup table names the other room, so the operator names this one, by the ID the finding
 /// `app_label_taken` carries in its `detail`; the room acts only if the label is its own, current, never approved, and
@@ -479,6 +513,14 @@ pub(crate) async fn answer(
                 return Err(ApiError::not_found());
             }
             app_services_delete(env, caller, label, body).await?
+        }
+        // An operator opens a cleanup window on a full app (issue 892, ruling 93). While `APP_SERVICES` is off, which is
+        // every deployment, it is answered as an unknown path.
+        ["v1", "moderation", "apps", label, "storage-cleanup"] => {
+            if !crate::app_services::switched_on(env).await {
+                return Err(ApiError::not_found());
+            }
+            storage_cleanup(env, caller, label, body).await?
         }
         // An operator retires a room's label another room's lookup row holds (6f's open item 3).
         ["v1", "moderation", "apps", label, "retire"] => {

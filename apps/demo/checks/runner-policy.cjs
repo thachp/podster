@@ -1,5 +1,5 @@
 // Run by ../check.cjs, in sorted file order, against the one page load all the checks share. See check.cjs.
-module.exports = ({ section }) => {
+module.exports = ({ section, src }) => {
 // Issue 1046 (docs/spec/RUNNER-POLICY.md section 4, ruling 89): Runner rules only narrow; the room sees a reported status, never a machine.
 { const S = __t.S; const fail = (m) => { throw new Error('runner-policy: ' + m); };
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
@@ -11,8 +11,11 @@ module.exports = ({ section }) => {
   page('rules');
   has(['Podster Runner', 'Require approval before each run', 'Allow commands (shell)', 'Owner checks each run before it\'s sent',
     'These apply to agents run by Podster Runner. They can only narrow what each machine already allows. Podster can\'t enforce them on other agents.',
-    'a run reaches a site only if its machine allows it too', 'shorter of this and the machine\'s own limit', 'asks its machine\'s owner instead',
+    'these rules can only take sites away, and a run reaches a site only if its machine allows it too', 'A run that needs a new site asks its machine\'s owner, because only they can add one.', 'shorter of this and the machine\'s own limit',
     'aria-label="Machines"', 'Revision</span><span class="faint">4 ·', 'Coding Agent', 'Review Agent', 'No report yet'], 'Rules');
+  // Ruling 89 (4): the room side never offers to allow more sites; a new site is asked of the machine's owner.
+  lacks(['Ask me when an agent needs a new site', 'data-k="askHost"', 'allow more sites', 'allow a website'], 'Rules');
+  if ('askHost' in S.policy.saved || /askHost|Ask me when an agent needs a new site/.test(src)) fail('a room-side switch to ask for new sites is back');
   const mach = () => html.slice(html.indexOf('aria-label="Machines"'), html.indexOf('</section>', html.indexOf('aria-label="Machines"')));
   if ((mach().match(/>Applied</g) || []).length !== 2) fail('Machines starts with Coding Agent and Planner applied');
   if (/MacBook|Runner 0\.9|Sam\'s machine|policy\.json|pypi\.org/.test(mach())) fail('Machines names a machine or its policy');
@@ -44,12 +47,12 @@ module.exports = ({ section }) => {
   S.agentSel = 'coder'; page('k-agent');
   has(['Elena\'s Runner rules, revision 6', 'Approval before each run · runs up to 1 hour · 1 site', 'On this Mac: asks before each run · commands on', '30 min · 1 site',
     'Priya\'s Runner rules, revision 2', 'podsterdev/customer-order-tracker', 'podsterdev/newsletter-signup-page',
-    'Each workroom\'s owner can narrow these sites, never add to them. A run that needs a new site asks you, because only you can add one on this Mac.'], 'agent sheet');
-  lacks(['can allow more sites'], 'agent sheet');
+    'Each workroom\'s rules can only take these sites away, never add one. A run that needs a new site asks you, because only you can add one on this Mac.'], 'agent sheet');
+  lacks(['allow more sites', 'Ask me when an agent needs a new site'], 'agent sheet');
   { const eff = html.slice(html.indexOf('On this Mac:'), html.indexOf('</span>', html.indexOf('On this Mac:'))); if (/\./.test(eff.replace('On this Mac:', ''))) fail('effective policy names a site'); }
-  // The site request is Sam's: Elena's Today has none, Sam's has the local step and no Allow that writes anything; Rules says the row is for non-Runner agents.
+  // The site request is Sam's: Elena's Today has none, Sam's has the local step and no Allow that writes anything; Rules has no row asking the room.
   S.permReq.state = 'open'; page('home'); lacks(['needs a new site', 'perm-allow'], 'Elena\'s Today'); page('k-home'); has(['Coding Agent needs a new site', 'npx podster config network', 'data-act="rp-site-no"'], 'Sam\'s site card'); lacks(['perm-allow', '>Allow<'], 'Sam\'s site card');
-  click({ act: 'rp-site-added' }); __t.render(); lacks(['Coding Agent needs a new site'], 'site added'); page('rules'); has(['For agents not run by Podster Runner'], 'Rules site row'); lacks(['machine\'s own list'], 'Rules site row');
+  click({ act: 'rp-site-added' }); __t.render(); lacks(['Coding Agent needs a new site'], 'site added'); page('rules'); has(['asks its machine\'s owner, because only they can add one'], 'Rules sites'); lacks(['For agents not run by Podster Runner', 'machine\'s own list', 'Ask me when'], 'Rules sites');
   // Ruling 89 (1): an admin of the agent's organization sees the same narrow view; sites as a count.
   page('org-agent'); has(['Runner rules in its workrooms', 'On its machine: asks before each run', '2 sites'], 'org admin view'); lacks(['github.com'], 'org admin view');
   S.agentSel = 'notes'; page('k-agent'); lacks(['Runner rules, revision'], 'MCP agent sheet');

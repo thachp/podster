@@ -16,6 +16,13 @@ export const RUNNER_RULES_CAPABILITIES = new Set(["confirm_runner_rules", "get_r
 /** Whether this Worker lists the rules tools to Runner pairings at all: only when `RUNNER_ROOM_RULES` is exactly "true". */
 export const runnerRulesSwitchedOn = (env: { RUNNER_ROOM_RULES?: string }) => env.RUNNER_ROOM_RULES === "true";
 
+/**
+ * A person's Runner rules route through the dashboard: the rules, their status list, one agent's status, and the person's
+ * own agents that rooms' rules hold (`/v1/me/runner-rules/attention`, Today's cards). While the switch is off the gateway
+ * answers these 404 `not_found` for people too, so the web says Runner rules aren't available here yet.
+ */
+export const isRunnerRulesPath = (path: string) => /^\/v1\/(?:workspaces\/[^/]+|me)\/runner-rules(?:\/|$|\?)/.test(path);
+
 /** What both tools say: the rules only ever narrow what the machine's own policy allows, and Runner combines the two. */
 const RUNNER_RULES_NOTE = " The room's rules only ever narrow what your machine's own policy allows; Runner applies the stricter of the two and never rewrites policy.json.";
 

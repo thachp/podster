@@ -187,9 +187,13 @@ export const PREVIEWS_OFF = "Previews are switched off on this Podster deploymen
 export const PREVIEW_HIDDEN = "This workroom's preview is shown only to people with a role in it.";
 export const PRIVATE_CANT_PUBLISH = "Only a public workroom can publish. This workroom is private, so its preview can't go live. Its owner can make it public on Brief.";
 
+/**
+ * Where a custom hostname's setup stands, in the demo's words (its Demo card's line): while Podster waits for the TXT record,
+ * DNS is what's waiting; once it's read, DNS is proved and HTTPS is what's waiting. The demo's preview card shows chips alone.
+ */
 export const HOSTNAME_SETUP_WORDS: Record<HostnameSetup, string> = {
-  proof_pending: "Waiting for proof",
-  provider_pending: "Waiting for DNS",
+  proof_pending: "Waiting for DNS · Podster checks every few minutes",
+  provider_pending: "DNS proved · waiting for HTTPS",
   active: "Active",
   ended: "Ended",
   failed: "Failed",

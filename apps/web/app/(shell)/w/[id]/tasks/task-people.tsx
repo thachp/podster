@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { FAILURE_COPY, type SheetApi } from "@/components/sheet/target-sheet";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import { HELD_TEXT, heldAtAccept, statusListPath, type RunnerRulesStatusList } from "../settings/runner-rules-model";
 import { specialistsPath } from "../team/specialists-panel";
 import { asSpecialists, assignOptions, NONE, runsAs, runsAsWarning, specialistLabel, specialistProblem, type AgentSpecialists } from "../team/specialists-model";
 import { taskPath } from "./task-actions";
@@ -71,6 +72,7 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
   const assigneeMenu = live && can.assign;
   const manager = role === "owner" || role === "admin";
   // Never the reviewer, which the server refuses, and not the one it's already offered to.
+  const held = useHeldAgents(data.workspace, assigneeMenu && manager);
   const assigned = (room.members ?? []).some((member) => member.kind === "agent" && member.principal_id === task.assignee);
   const agents = (room.members ?? []).filter((member) => member.kind === "agent" && member.principal_id !== task.reviewer && member.principal_id !== task.assignee).map((member) => member.principal_id);
 
@@ -97,6 +99,7 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
             choices={agents}
             none={task.assignee ? "No other agent in this workroom can take this." : `No agent in this workroom can take this yet.${manager ? " Add one on the Team tab." : ""}`}
             onPick={offer}
+            notes={held}
             // Only the owner and human admins get the second step, for an agent that offers specialists (issue 749).
             secondStep={manager ? { roomId: data.workspace } : undefined}
           />
@@ -134,7 +137,7 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
  * can become, with the current one ticked. The current one is listed but can't be chosen unless choosing it again is what
  * fixes a flag, as the forms these replace allowed.
  */
-function PersonMenu({ row, current, me, names, saving, heading, choices, none, onPick, secondStep }: { row: string; current: string | null; me: string; names: Names; saving: boolean; heading: string; choices: string[]; none: string; onPick: (id: string, specialist?: string | null) => void; secondStep?: { roomId: string } }) {
+function PersonMenu({ row, current, me, names, saving, heading, choices, none, onPick, secondStep, notes = {} }: { row: string; current: string | null; me: string; names: Names; saving: boolean; heading: string; choices: string[]; none: string; onPick: (id: string, specialist?: string | null) => void; secondStep?: { roomId: string }; notes?: Record<string, string> }) {
   const shown = current ? textNameOf(current, me, names) : "Nobody yet";
   const [open, setOpen] = useState(false);
   // The assign menu's second step (issue 749, apps/demo's `specStep`): "Run … as", for an agent that offers specialists.
@@ -200,7 +203,14 @@ function PersonMenu({ row, current, me, names, saving, heading, choices, none, o
         <DropdownMenuRadioGroup value={current ?? ""}>
           {listed.map((id) => (
             <DropdownMenuRadioItem key={id} value={id} disabled={!choices.includes(id) || asking} className="min-h-11 break-words sm:min-h-8" onSelect={(event) => void pick(event, id)}>
-              {textNameOf(id, me, names)}
+              {notes[id] ? (
+                <span className="flex flex-col">
+                  <span>{textNameOf(id, me, names)}</span>
+                  <small className="text-[12px] text-muted-foreground">{notes[id]}</small>
+                </span>
+              ) : (
+                textNameOf(id, me, names)
+              )}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
@@ -277,4 +287,27 @@ function RunsAsRow({ roomId, agent, task, running }: { roomId: string; agent: st
       </dd>
     </>
   );
+}
+
+/**
+ * Ruling 89 (2), the demo's `rpAssignNote`: for the owner and human admins, which agents here can't accept tasks until their
+ * Runner confirms the room's current Runner rules (`runner_rules_pending`). Offering still works; the agent's accept is what
+ * the API refuses. Read once from the room's status list, which only they may read; a switched-off deployment (404), a
+ * refusal or a failed read shows no note.
+ */
+function useHeldAgents(roomId: string, wanted: boolean): Record<string, string> {
+  const [held, setHeld] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!wanted) return;
+    const controller = new AbortController();
+    void clientQuery<RunnerRulesStatusList>(statusListPath(roomId), { signal: controller.signal })
+      .then((read) => {
+        if (!read.ok || controller.signal.aborted || !Array.isArray(read.data?.agents) || !(read.data.revision > 0)) return;
+        const revision = read.data.revision;
+        setHeld(Object.fromEntries(read.data.agents.filter(heldAtAccept).map((row) => [row.agent_id, HELD_TEXT(revision)])));
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [roomId, wanted]);
+  return held;
 }

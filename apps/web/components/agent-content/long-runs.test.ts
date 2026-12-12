@@ -67,6 +67,15 @@ describe("longRunPieces", () => {
     });
   }
 
+  it("leaves a body of words at the limit unbroken, and breaks each word one past it once", () => {
+    const atLimit = Array.from({ length: 60 }, () => "a".repeat(ASCII_BREAK_EVERY)).join(" ");
+    expect(longRunPieces(atLimit)).toEqual([atLimit]);
+    const pastLimit = Array.from({ length: 60 }, () => "a".repeat(ASCII_BREAK_EVERY + 1)).join(" ");
+    const pieces = longRunPieces(pastLimit);
+    expect(pieces.join("")).toBe(pastLimit);
+    expect(pieces.length).toBe(61);
+  });
+
   it("counts ASCII across non-ASCII letters, and never parts a joiner from what follows", () => {
     const mixed = "aé".repeat(2048);
     expect(longRunPieces(mixed).every((piece) => [...piece].length <= ASCII_BREAK_EVERY)).toBe(true);

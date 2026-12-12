@@ -40,8 +40,8 @@ const UNCOUNTED = /[\x00-\x7f]+/g;
  * path isn't proven, but agent text mustn't be able to reach it.
  */
 export const ASCII_BREAK_EVERY = 256;
-/** Anything that could hold an ASCII run past the limit. */
-const LONG_WORD = new RegExp(`\\S{${ASCII_BREAK_EVERY + 1}}`, "u");
+/** Anything that could hold an ASCII run past the limit. Anchored to a run's start, so a body of words just under it isn't rescanned from every position. */
+const LONG_WORD = new RegExp(`(?<!\\S)\\S{${ASCII_BREAK_EVERY + 1}}`, "u");
 /**
  * What joins the character before it: marks and other extenders (including ZWNJ and the halfwidth sound marks), ZWJ, variation
  * selectors, emoji modifiers, tag characters, and Hangul vowel and final jamo.

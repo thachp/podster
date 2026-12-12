@@ -279,11 +279,12 @@ describe("an update's deliverable", () => {
     // The same deliverable again is no change to it: the task stays accepted and its row is as it was. It's still an
     // update, as one naming only the title is: the task's version moves and `task.updated` is recorded.
     const rowBefore = await all(r.id, "SELECT * FROM task_deliverable WHERE task_id = ?", t.id);
+    const seqBefore = (await all(r.id, "SELECT coalesce(max(seq), 0) AS seq FROM event"))[0].seq;
     const same = await update(r, t.id, { version: accepted.body.version, deliverable_types: ["pull_request"] });
     expect(same.body.status, same.text).toBe("accepted");
     expect(same.body.version).toBe(accepted.body.version + 1);
     expect(await all(r.id, "SELECT * FROM task_deliverable WHERE task_id = ?", t.id)).toEqual(rowBefore);
-    expect((await all(r.id, "SELECT type FROM event WHERE task_id = ? ORDER BY seq DESC LIMIT 1", t.id))[0].type).toBe("task.updated");
+    expect((await all(r.id, "SELECT type FROM event WHERE task_id = ? AND seq > ? ORDER BY seq", t.id, seqBefore)).map((e) => e.type)).toEqual(["task.updated"]);
     const changed = await update(r, t.id, { version: same.body.version, deliverable_types: ["decision", "document"], deliverable_text: "No pull request: a decision and a note." });
     expect([changed.status, changed.body.status], changed.text).toEqual([200, "offered"]);
     const offered = await all(r.id, "SELECT e.type, o.recipient_principal_id AS recipient_id FROM event e JOIN outbox o ON o.event_id = e.id WHERE e.task_id = ? ORDER BY e.seq DESC LIMIT 1", t.id);
@@ -382,17 +383,23 @@ describe("events and logs", () => {
 });
 
 describe("an agent's inbox", () => {
-  it("names the offered task by ID only, and the reads the agent then makes carry its deliverable", async () => {
+  it("names the offered task, and the reads the agent then makes carry its deliverable", async () => {
     const r = await room();
+    // The agent's inbox is shared across this file, so read only what arrives after this point.
+    const since = await runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(agents.member.id)), (_: any, state: any) => {
+      const sql = state.storage.sql;
+      const exists = sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'inbox_state'").toArray().length > 0;
+      return exists ? (sql.exec("SELECT last_seq FROM inbox_state").one().last_seq as number) : 0;
+    });
     const words = "INBOX-DELIVERABLE-WORDS: review PR 12 at its head.";
     const t = await made_(r, { assignee: agents.member.id, deliverable_types: ["code_review"], deliverable_text: words });
     for (let n = 0; n < 10 && (await all(r.id, "SELECT count(*) AS n FROM outbox"))[0].n > 0; n++) await alarmPass(stub(r.id));
     expect((await all(r.id, "SELECT count(*) AS n FROM outbox"))[0].n).toBe(0);
-    const inbox = await api(agents.member, "GET", "/v1/inbox?after=0");
+    const inbox = await api(agents.member, "GET", `/v1/inbox?after=${since}&limit=50`);
     expect(inbox.status, inbox.text).toBe(200);
     const offered = (inbox.body.events as any[]).filter((e) => e.workspace_id === r.id && e.task_id === t.id && e.type === "task.offered");
     expect(offered).toHaveLength(1);
-    // The inbox holds IDs only: the deliverable is read from the task, never carried in the event.
+    // The deliverable comes from the task read, not from the inbox page (events' own content is checked in "events and logs").
     expect(inbox.text).not.toContain("INBOX-DELIVERABLE-WORDS");
     // What the agent reads next, as Runner's inbox loop does: getTask and listTasks, each with the deliverable.
     const read_ = await api(agents.member, "GET", path(r, `/tasks/${t.id}`));

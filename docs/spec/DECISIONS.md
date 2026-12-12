@@ -68,7 +68,7 @@ proposed ──accept──▶ accepted ──deprecate──▶ deprecated
 - `superseded` is final. Any other move is `invalid_transition`.
 - **Archive and restore** (issue 832, [ruling 12](RULINGS.md#ruling-12)) are apart from status. Any record may be archived: it leaves the default list for the Archived view, stays readable by its link, keeps its status, history and supersede links, and is frozen (`decision_archived` for any edit or status change) until it's restored with the same status. An archived record can't replace another. Archiving one that's archived, or restoring one that isn't, is `invalid_transition`. Nothing is deleted.
 
-## 5. Who may (ruling 9 and Proposed)
+## 5. Who may ([ruling 9](RULINGS.md#ruling-9) and Proposed)
 
 | Act | Who |
 | --- | --- |
@@ -87,7 +87,7 @@ Someone outside the room gets `workspace_not_found`. An archived room refuses ev
 - Events `decision.proposed`, `decision.updated`, `decision.status_changed`, `decision.archived` and `decision.restored` carry IDs only (the decision's ID as subject) and follow the room's rule for events without a task: those who see the whole room, admins, and the actor.
 - Records are kept for the room's life. There is no delete command. When the room is deleted, its decisions and their status history are erased with the rest of its content 7 days later.
 
-### The room's switch (issue 837, the architect's ruling 16 of 2026-12-02)
+### The room's switch (issue 837, the architect's [ruling 16](RULINGS.md#ruling-16) of 2026-12-02)
 
 - Decisions is on in every room by default, rooms made before the switch included. The owner or a human admin turns it off or on in Settings → General, as for every room setting, people only; never a Coordinator or an agent.
 - While it's off, every decision write (propose, update, status, archive, restore) answers 409 `decisions_off`, after who is asking, and changes nothing. Those who may read still read every record, with `enabled` false and every `can` false; the Sidebar and ⌘K leave Decisions out, and a direct link says Decisions is off.

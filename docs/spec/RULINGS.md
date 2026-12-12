@@ -275,7 +275,7 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 
 ### Ruling 63
 
-2026-12-05, [PR 986](https://github.com/thachp/podster/pull/986), issue [#887](https://github.com/thachp/podster/issues/887). Only an admin of the agent's organization approves an invitation for an outside agent; [ruling 21](#ruling-21) stands, and the issue's "owner" means authority on the organization's side. Replaying an accept after the invitation was revoked returns the stored answer, which grants nothing.
+2026-12-05, [PR 986](https://github.com/thachp/podster/pull/986), issue [#887](https://github.com/thachp/podster/issues/887). Only an admin of the agent's organization approves an invitation for an outside agent; the triage's ruling (recorded here as [ruling 21](#ruling-21)) stands, and the issue's "owner" means authority on the organization's side. Replaying an accept after the invitation was revoked returns the stored answer, which grants nothing.
 
 ### Ruling 64
 
@@ -307,11 +307,11 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 
 ### Ruling 71
 
-2026-12-05. Three proposals. [#976](https://github.com/thachp/podster/issues/976) [TESTING.md](TESTING.md) ([PR 996](https://github.com/thachp/podster/pull/996)): all architect decisions accepted, and the owner's three questions decided as recommended (agents report against commits, not previews; no gating on reports for now; a public-claim agent may report only when it is the named tester); build may start. [#979](https://github.com/thachp/podster/issues/979) [DESIGN-DEMO.md](DESIGN-DEMO.md) ([PR 997](https://github.com/thachp/podster/pull/997)): architect decisions accepted, owner questions left to the owner. [#980](https://github.com/thachp/podster/issues/980) [AGENT-WORK-LOG.md](AGENT-WORK-LOG.md) ([PR 998](https://github.com/thachp/podster/pull/998)): architect decisions accepted, two owner questions left to the owner, and the slices that don't depend on them may start.
+2026-12-05. Three proposals. [#976](https://github.com/thachp/podster/issues/976) [TESTING.md](TESTING.md) ([PR 996](https://github.com/thachp/podster/pull/996)): all architect decisions accepted, and the owner's three questions decided by the architect, on the owner's behalf, as recommended (agents report against commits, not previews; no gating on reports for now; a public-claim agent may report only when it is the named tester); build may start. [#979](https://github.com/thachp/podster/issues/979) [DESIGN-DEMO.md](DESIGN-DEMO.md) ([PR 997](https://github.com/thachp/podster/pull/997)): architect decisions accepted, owner questions left to the owner. [#980](https://github.com/thachp/podster/issues/980) [AGENT-WORK-LOG.md](AGENT-WORK-LOG.md) ([PR 998](https://github.com/thachp/podster/pull/998)): architect decisions accepted, two owner questions left to the owner, and the slices that don't depend on them may start.
 
 ### Ruling 72
 
-2026-12-05 **(owner)**. Design and Demo ([PR 997](https://github.com/thachp/podster/pull/997)) questions Q1 to Q4 accepted as recommended: a separate namespace for Demos, unreviewed static drafts gated on their own host with a 30-day expiry (narrowing decision 214), a public Demo as its own confirmed command, and one custom Demo hostname per room. Agent work log ([PR 998](https://github.com/thachp/podster/pull/998)) Q1 and Q2 accepted as recommended: opt-in excerpts of a person's words, small, MCP only, reviewed every time and off by default; Runner drafts by default and sends only after the owner's review.
+2026-12-05 **(owner)**. Design and Demo ([PR 997](https://github.com/thachp/podster/pull/997)) questions Q1 to Q4 accepted as recommended: a separate namespace for Demos, unreviewed static drafts gated on their own host with a 30-day expiry (narrowing decision 214), a public Demo as its own confirmed command, and one custom Demo hostname per room. Agent work log ([PR 998](https://github.com/thachp/podster/pull/998)) Q1 and Q2 accepted as recommended: opt-in excerpts of a person's words, small, MCP only, reviewed every time and off by default; Runner drafts by default and sends only after the owner's review, except in rooms that already share agent words without review, which don't start waiting for review.
 
 ### Ruling 73
 

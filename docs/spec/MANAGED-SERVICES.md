@@ -139,7 +139,7 @@ As APP-ENV § 3. A service is release configuration, so [decision 215](PRODUCT.m
 
 **The later answers:** option C, reading rows written per database from D1 analytics and suspending an app past a budget, and a per-visitor limit inside the cap, so one visitor or a few can't spend an app's whole budget. Neither is built, and both are the owner's to call for.
 
-### A full database: the owner's cleanup window (**Proposed**, the architect's ruling 93 of 2026-12-10)
+### A full database: the owner's cleanup window (**Proposed**, the architect's [ruling 93](RULINGS.md#ruling-93) of 2026-12-10)
 
 **Why it is needed.** At 500 MB the content Worker refuses every write to the label's hosts, `507 app_storage_full`, whichever database the write would touch, because it can't tell which one a request reaches (built in PR 1079). An app's own deletes are writes, so it can't make room itself; deleting the database is refused `service_still_bound` while a release binds it, and a `STORE` can't be deleted apart from the app. Until this is built the notice says so and sends the owner to Podster's operators, who can lift the hold ([ruling 93](RULINGS.md#ruling-93)'s interim). [Ruling 93](RULINGS.md#ruling-93) asks for a designed owner remedy before `APP_SERVICES` goes on. **Everything below is Proposed, for the architect's review; nothing of it is built.**
 

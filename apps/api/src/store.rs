@@ -2537,8 +2537,8 @@ pub const NOTICE_PAYMENT_FAILED: &str = "payment_failed";
 /// No table carries it: the `submission.work_log_drafted` event names the controller as its subject, and its delivery to
 /// them is the notification.
 pub const NOTICE_WORK_LOG_REVIEW: &str = "work_log_review";
-/// A test report was filed on a task the person requested (issue 976, TESTING.md section 9.4). About a task. Marked on the
-/// requester's delivery of the ID-only `test_report.submitted` event, in the report's transaction ([`mark_notice`]).
+/// A test report was filed on a task the person requested (issue 976, TESTING.md section 9.4). About a task. No table
+/// carries it: the requester's delivery of the ID-only `test_report.submitted` event is the notification.
 pub const NOTICE_TEST_REPORT: &str = "test_report";
 
 /// [`mark_notice`] for an Ideas kind, kept in its own table (step 95). Only a person, and only a recipient the event already

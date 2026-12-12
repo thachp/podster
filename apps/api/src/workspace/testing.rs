@@ -1010,10 +1010,9 @@ pub(super) fn handle_submit(
             recipients.push(party);
         }
     }
-    // The requester's delivery is also their `test_report` notification (TESTING.md section 9.4), unless they filed it.
-    // `mark_notice` marks only a person the event already goes to, so this tells nobody new.
-    let requester_told = recipients.contains(&task.requester);
-    let event_id = store::record_event_with_id(
+    // The requester's delivery of this event is also their `test_report` notification ([`notice_of`]), unless they filed
+    // it, since the reporter is never a recipient.
+    store::record_event_about(
         sql,
         TEST_REPORT_SUBMITTED,
         &caller.id,
@@ -1023,10 +1022,28 @@ pub(super) fn handle_submit(
         recipients,
         now,
     )?;
-    if requester_told {
-        store::mark_notice(sql, &event_id, &task.requester, store::NOTICE_TEST_REPORT)?;
-    }
     report_json(sql, who, &task, &report_row(sql, task_id, &id)?)
+}
+
+/// The notification a delivery of this event is, if any: a `test_report.submitted` delivered to a person who is its task's
+/// requester (TESTING.md section 9.4). Derived as the outbox is sent, as the work-log and payment kinds are, so it needs no
+/// row in the room's `outbox_notice`, whose check allows only the first three kinds. It only ever marks a delivery the event
+/// already makes, so it tells nobody new.
+pub(super) fn notice_of(
+    sql: &SqlStorage,
+    kind: &str,
+    task_id: Option<&str>,
+    recipient: &str,
+) -> R<Option<&'static str>> {
+    if kind != TEST_REPORT_SUBMITTED || recipient.starts_with(crate::AGENT_ID_PREFIX) {
+        return Ok(None);
+    }
+    let Some(task) = task_id.filter(|id| crate::valid_id(id)) else {
+        return Ok(None);
+    };
+    Ok(load_task(sql, task)?
+        .filter(|task| task.requester == recipient)
+        .map(|_| store::NOTICE_TEST_REPORT))
 }
 
 /// Whether a `test_report` notification still shows to this caller, each time they read their list

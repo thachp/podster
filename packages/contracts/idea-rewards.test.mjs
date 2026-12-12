@@ -90,7 +90,7 @@ check(finds("IdeaRewardLine.state: must be exactly", ({ api }) => { schema(api, 
 
 // The reasons, named only.
 check(finds("reward_not_eligible: an idea-reward reason isn't named", (input) => { input.text = input.text.replaceAll("`reward_not_eligible`", "a refusal"); }), "an unnamed reason is found");
-check(finds("rewards_off: joins Error.code only", ({ api }) => { schema(api, "Error").properties.error.properties.code.enum.push("rewards_off"); }), "a reason listed before anything answers it is found");
+check(finds("rewards_off: an answered idea-reward reason must be in Error.code", ({ api }) => { const codes = schema(api, "Error").properties.error.properties.code; codes.enum = codes.enum.filter((c) => c !== "rewards_off"); }), "an answered reason missing from Error.code is found");
 
 if (failed) { console.error(`${failed} idea-reward check test(s) failed`); process.exit(1); }
 console.log("idea-rewards.mjs: every rule finds what it must");

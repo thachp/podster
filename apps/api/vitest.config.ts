@@ -382,7 +382,7 @@ const LIVE_STRIPE_KEY = "test/stripe-live-key.spec.ts";
 /** The spec files whose pool has `PAID_TASKS` switched on (issue 846, slices P4 to P8, P5b and P9b). Every other file's has it off. */
 const PAID_TASKS_ON = ["test/payouts.spec.ts", "test/payments.spec.ts", "test/payment-release.spec.ts", "test/payment-refunds.spec.ts", "test/operator-payments.spec.ts", "test/payment-close.spec.ts", "test/payment-agents.spec.ts", "test/paid-tasks-p9b.spec.ts"];
 /** The spec files whose pool has `IDEA_REWARDS` and `PAID_TASKS` switched on (issue 919, slice R4). Every other file's has it unset. */
-const IDEA_REWARDS_ON = ["test/idea-ledger.spec.ts"];
+const IDEA_REWARDS_ON = ["test/idea-ledger.spec.ts", "test/idea-rounds.spec.ts"];
 // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
 const shared = { testTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] };
 

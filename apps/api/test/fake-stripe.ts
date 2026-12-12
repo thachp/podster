@@ -186,8 +186,11 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
   calls.push(call);
   if (!call.keyed) return json({ error: { type: "invalid_request_error" } }, 401);
   if (request.method === "POST") {
-    // A write's fault is scripted by its idempotency key, which names Podster's record and the step.
-    const fault = faults.find((f) => f.id === call.idempotencyKey && f.times > 0);
+    // A write's fault is scripted by its idempotency key, which names Podster's record and the step. One whose ID ends in
+    // `*` matches every key starting with the rest (issue 919, slice R6), for a record whose ID the test can't know before
+    // its first call, such as a round of idea rewards: `podster:ird_*`. Only idea-rounds.spec.ts writes those keys.
+    const keyed = (f: Fault) => (f.id.endsWith("*") ? (call.idempotencyKey ?? "").startsWith(f.id.slice(0, -1)) : f.id === call.idempotencyKey);
+    const fault = faults.find((f) => keyed(f) && f.times > 0);
     if (fault) fault.times--;
     if (fault?.kind === "hold") {
       const answer = await written(call, url, undefined);

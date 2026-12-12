@@ -2306,6 +2306,30 @@ describe("the two reconciles", () => {
     for (const room of [a.room, unlisted.room]) await alarmQuiet(stub(room));
   });
 
+  it("tells a storage-cap key no room holds only once it reads it again still there, so a key removed mid-pass isn't an orphan (issue 892)", async () => {
+    await fresh();
+    const a = await app({ plain: true });
+    const nowhere = newLabel();
+    // One key whose label no room has, and one whose room holds nothing for it: both orphans while they are there.
+    const keys = [`_full:${nowhere}`, `_full:${a.label}`];
+    await fake("/seed", { entries: Object.fromEntries(keys.map((key) => [key, "full"])) });
+    const orphans = async () => (await found()).filter((line) => line.startsWith("storage_key_orphan "));
+    // Removed after the list was read: the read again finds each gone, so nothing is told. (A read that answers missing
+    // for a key still held stands in for a removal between the list and the read.)
+    await fault({ op: "entry.get", times: 2, stale: true });
+    await reconcile("entries");
+    expect(await orphans()).toEqual([]);
+    expect((await held()).calls.filter((call) => call.op === "entry.get" && keys.includes(call.name)).map((call) => [call.name, call.status]).sort())
+      .toEqual(keys.map((key) => [key, 404]).sort());
+    // Still there when read again: told, by the key, and never removed here.
+    await reconcile("entries");
+    expect(await orphans()).toEqual(keys.map((key) => `storage_key_orphan ${key}`).sort());
+    const state = await held();
+    expect(keys.map((key) => state.entries[key])).toEqual(["full", "full"]);
+    expect(state.calls.filter((call) => call.op === "entry.delete" && keys.includes(call.name))).toEqual([]);
+    await alarmQuiet(stub(a.room));
+  });
+
   it("wakes a room whose wake was lost, and a room whose work was owed from before a provider existed", async () => {
     await fresh();
     // Its app is down in its own state, its entry is still at the provider, and no alarm is set: the wake was lost.

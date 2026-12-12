@@ -383,6 +383,39 @@ export function appServicesSizeCases() {
       expect(off.status).toBe(404);
     });
 
+    it("refuses a cleanup window archived first, then suspended, then too soon, when all three hold at once (issue 892)", async () => {
+      const r = await room();
+      await make(r, "production");
+      await size(await dbOf(r, "production"), CAP);
+      await pass(r, T);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: "full" });
+      const cleanup = () => switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-storage/production/cleanup`, {}));
+      const opened = await cleanup();
+      expect(opened.status, opened.text).toBe(200);
+      const next = opened.body.cleanup.production.next_start_at as number;
+      // The window ends, still full, so the key comes back; the next start is a day away.
+      await pass(r, opened.body.cleanup.production.ends_at);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: "full" });
+      // All three at once: the room archived (the command's own check), the app suspended, and too soon.
+      await inRoom(r.id, (sql) => {
+        sql.exec("UPDATE workspace SET status = 'archived'");
+        sql.exec("UPDATE app_label SET suspended_at = 1, suspension_reason = 'abuse' WHERE label = ?", r.label);
+        sql.exec("UPDATE test_release_clock SET now = ?", next - 1);
+      });
+      const archived = await cleanup();
+      expect([archived.status, archived.code]).toEqual([409, "workspace_archived"]);
+      // Archive lifted: the suspension comes next, before the daily rule.
+      await inRoom(r.id, (sql) => void sql.exec("UPDATE workspace SET status = 'active'"));
+      const suspended = await cleanup();
+      expect([suspended.status, suspended.code]).toEqual([409, "app_suspended"]);
+      // Suspension lifted: too soon, with when.
+      await inRoom(r.id, (sql) => void sql.exec("UPDATE app_label SET suspended_at = NULL, suspension_reason = NULL WHERE label = ?", r.label));
+      const soon = await cleanup();
+      expect([soon.status, soon.code, soon.body.error.details]).toEqual([409, "storage_cleanup_too_soon", { retry_after: next }]);
+      // Nothing was opened by any refusal.
+      expect(await all(r.id, "SELECT type FROM event WHERE type = 'app.storage_cleanup_started'")).toHaveLength(1);
+    });
+
     it("counts the owner's day by environment, so a new preview slot's label doesn't reset it (amendment to ruling 99)", async () => {
       const r = await room();
       await make(r, "preview");
@@ -537,6 +570,41 @@ export function appServicesSizeCases() {
       // The next try answers: the size is read, the cap applies, and nothing more is told.
       const seen = told[0].seen;
       await pass(r, T + 5_000);
+      expect((await sizes(r))[0]).toMatchObject({ bytes: CAP, attempts: 0 });
+      expect(await keysOf(r.label)).toEqual({ [r.label]: "full" });
+      expect((await unread())[0].seen).toBe(seen);
+    });
+
+    it("tells operators when no D1 credential is configured for the size read, and waits with the same backoff (PR 1102's missing path)", async () => {
+      const r = await room();
+      await make(r, "production");
+      const db = await dbOf(r, "production");
+      await size(db, CAP);
+      const operator: Who = { id: "per_operator_one", org: "org_podster" };
+      const unread = async () =>
+        ((await switchedOn(() => api(operator, "GET", "/v1/moderation/takedown-findings"))).body.findings as any[])
+          .filter((finding) => finding.code === "storage_cap_unread");
+      // No credential the API may use (test builds only: this room has no store provider). Nothing is asked of D1, the
+      // database waits as a read that decided nothing, nothing is full, and operators are told by the setting's name.
+      await inRoom(r.id, (sql) => void sql.exec("CREATE TABLE test_app_store_provider_off (x INTEGER)"));
+      await pass(r, T);
+      expect(await d1Calls()).toEqual([]);
+      expect(await sizes(r)).toEqual([{ resource_id: db, bytes: null, read_at: null, next_at: T + 5_000, attempts: 1 }]);
+      expect(await keysOf(r.label)).toEqual({ [r.label]: null });
+      const told = await unread();
+      expect(told.map((finding) => [finding.subject, finding.detail])).toEqual([["CONTENT_STORE_TOKEN", "missing"]]);
+      expect(JSON.stringify(told)).not.toContain(r.id);
+      expect(JSON.stringify(told)).not.toContain(db);
+      expect(JSON.stringify(told)).not.toContain(r.label);
+      // Not due before its wait: no second try, nothing told again.
+      const seen = told[0].seen;
+      await pass(r, T + 4_999);
+      expect((await sizes(r))[0]).toMatchObject({ attempts: 1, next_at: T + 5_000 });
+      expect((await unread())[0].seen).toBe(seen);
+      // The credential back: the size is read, the cap applies, and nothing more is told.
+      await inRoom(r.id, (sql) => void sql.exec("DROP TABLE test_app_store_provider_off"));
+      await pass(r, T + 5_000);
+      expect((await d1Calls()).map((call) => [call.op, call.key])).toEqual([["read", db]]);
       expect((await sizes(r))[0]).toMatchObject({ bytes: CAP, attempts: 0 });
       expect(await keysOf(r.label)).toEqual({ [r.label]: "full" });
       expect((await unread())[0].seen).toBe(seen);

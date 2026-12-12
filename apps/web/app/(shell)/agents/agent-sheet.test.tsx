@@ -6,6 +6,7 @@ import { currentUrl, navigate, routerCalls, setUrl } from "@/test/next-navigatio
 import { AgentSheet } from "./agent-details-sheet";
 import { DISCONNECT_CHECK_MS } from "./agent-sheet";
 import { wakeLabel } from "./model";
+import { forgetRoomRepositories } from "../w/[id]/settings/repository-read";
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response> | undefined;
 
@@ -39,6 +40,7 @@ beforeEach(() => {
   calls.length = 0;
   agent = { ...AGENT };
   special = () => undefined;
+  forgetRoomRepositories();
   vi.stubGlobal("fetch", vi.fn(server));
   setUrl("/agents?agent=agt_1");
 });
@@ -631,6 +633,36 @@ describe("each workroom's Runner rules (issue 1046, ruling 89 (1))", () => {
     // Never a site's name, and the rules of a room the viewer isn't in aren't asked for.
     expect(screen.queryByText(/github\.com|pypi\.org/)).toBeNull();
     expect(calls.map((call) => call.url)).not.toContain("/api/v1/workspaces/ws_other/runner-rules");
+  });
+
+  it("names the room's linked repository where the viewer is in the room, and never asks another room's", async () => {
+    special = (url) => {
+      if (url.endsWith("/runner-rules/status/agt_1")) return Response.json(status({}));
+      if (url === "/api/v1/workspaces/ws_mine/runner-rules") return Response.json(rules);
+      if (url === "/api/v1/workspaces/ws_mine/repository") return Response.json({ request: null, repository: { id: "rep_1", provider: "github", provider_repo_id: 1, full_name: "podsterdev/customer-order-tracker", visibility: "public", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 } });
+      return undefined;
+    };
+    render(<Screen />);
+    await opened();
+    expect(await screen.findByText("podsterdev/customer-order-tracker")).toBeInTheDocument();
+    expect(screen.getAllByText("Repository")).toHaveLength(1);
+    // No read says which repository a machine last confirmed, so the demo's flag isn't shown.
+    expect(screen.queryByText(/Confirm it in your terminal/)).toBeNull();
+    expect(calls.map((call) => call.url)).not.toContain("/api/v1/workspaces/ws_other/repository");
+  });
+
+  it("shows no Repository row while managed repositories are off or the room has no link", async () => {
+    special = (url) => {
+      if (url.endsWith("/runner-rules/status/agt_1")) return Response.json(status({}));
+      if (url === "/api/v1/workspaces/ws_mine/runner-rules") return Response.json(rules);
+      if (url === "/api/v1/workspaces/ws_mine/repository") return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      return undefined;
+    };
+    render(<Screen />);
+    await opened();
+    expect(await screen.findByText("Approval before each run · no commands · runs up to 1 hour · 2 sites")).toBeInTheDocument();
+    expect(calls.map((call) => call.url)).toContain("/api/v1/workspaces/ws_mine/repository");
+    expect(screen.queryByText("Repository")).toBeNull();
   });
 
   it("says Couldn't apply as needing its owner, and shows nothing while the rules are switched off", async () => {

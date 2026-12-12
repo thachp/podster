@@ -50,11 +50,14 @@ fn is_id_with(value: &str, prefix: &str) -> bool {
 }
 
 /// The Stripe-side idempotency key for one step of one of Podster's records: `podster:<record>:<step>`. The record is
-/// Podster's own ID (`pay_…` for a task's payment, `per_…` for a person's payout account) and the step a fixed lower-case
-/// name, so the key carries no email, name or amount. `None` for anything else.
+/// Podster's own ID (`pay_…` for a task's payment, `per_…` for a person's payout account, `ird_…` for a room's round of
+/// idea rewards) and the step a fixed lower-case name, so the key carries no email, name or amount. `None` for anything
+/// else.
 pub fn idempotency_key(record_id: &str, step: &str) -> Option<String> {
-    let record_ok =
-        ["pay", "per"].iter().any(|p| is_id_with(record_id, p)) && record_id.len() <= 128;
+    let record_ok = ["pay", "per", "ird"]
+        .iter()
+        .any(|p| is_id_with(record_id, p))
+        && record_id.len() <= 128;
     let step_ok = (1..=32).contains(&step.len())
         && step.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
         && step
@@ -384,6 +387,42 @@ pub fn checkout_session_fields(
     ])
 }
 
+/// The one product name every round of idea rewards shows in Checkout (issue 919, slice R6). Never a room's name or
+/// anything else someone wrote.
+pub const ROUND_PRODUCT_NAME: &str = "Podster idea rewards";
+
+/// The fields of a round's Checkout Session (IDEAS.md section 7.3; issue 919, slice R6): as a task's
+/// ([`checkout_session_fields`]), `payment` mode, one line of the round's budget in US cents, one payment method (a card,
+/// or `us_bank_account` over $1,000: the owner's decision of 2026-12-04), the round's ID as the PaymentIntent's
+/// `transfer_group` and the session's `client_reference_id`, and the two web pages to come back to; its product named
+/// [`ROUND_PRODUCT_NAME`]. No email, name, metadata or customer. `None` if the record isn't a round's ID, or as a task's.
+pub fn round_checkout_session_fields(
+    round_id: &str,
+    amount_minor: i64,
+    method: &str,
+    success_url: &str,
+    cancel_url: &str,
+) -> Option<Vec<(&'static str, String)>> {
+    if !is_id_with(round_id, "ird") {
+        return None;
+    }
+    // A task's fields, checked as a task's are, for a stand-in ID of the same shape; then the round's own.
+    let mut fields =
+        checkout_session_fields("pay_round", amount_minor, method, success_url, cancel_url)?;
+    for (name, value) in fields.iter_mut() {
+        match *name {
+            "line_items[0][price_data][product_data][name]" => {
+                *value = ROUND_PRODUCT_NAME.to_string()
+            }
+            "payment_intent_data[transfer_group]" | "client_reference_id" => {
+                *value = round_id.to_string()
+            }
+            _ => {}
+        }
+    }
+    Some(fields)
+}
+
 /// Whether a Checkout Session's answer is one to hand the payer: a test-mode `checkout.session` with a `cs_` ID, a URL on
 /// Stripe-hosted Checkout with nothing that could leave it, and an expiry.
 pub fn checkout_session_matches(
@@ -494,6 +533,23 @@ pub fn remainder_refund_fields(
     }
     fields.push(("amount", amount_minor.to_string()));
     Some(fields)
+}
+
+/// The fields of a round's partial refund at its close (IDEAS.md section 7.4; issue 919, slice R6): the round's
+/// PaymentIntent and the amount not promised, `funded − committed`, in cents, which the room's own record decided. No
+/// reason, description or metadata. `None` if either ID isn't of its shape, or the amount isn't positive.
+pub fn round_refund_fields(
+    round_id: &str,
+    intent: &str,
+    amount_minor: i64,
+) -> Option<Vec<(&'static str, String)>> {
+    if !is_id_with(round_id, "ird") || !is_id_with(intent, "pi") || amount_minor <= 0 {
+        return None;
+    }
+    Some(vec![
+        ("payment_intent", intent.to_string()),
+        ("amount", amount_minor.to_string()),
+    ])
 }
 
 /// What a refund's answer said, beside its ID, object and mode.
@@ -907,6 +963,12 @@ mod tests {
     #[test]
     fn an_idempotency_key_is_ids_and_a_step_only() {
         assert!(idempotency_key("per_AbC123", "create_account").is_some());
+        // A round of idea rewards (issue 919, slice R6) is a record too.
+        assert_eq!(
+            idempotency_key("ird_0123abcd", "refund").as_deref(),
+            Some("podster:ird_0123abcd:refund")
+        );
+        assert_eq!(idempotency_key("irw_0123abcd", "refund"), None);
         for (record, step) in [
             ("someone@example.com", "checkout"),
             ("pay_1", ""),
@@ -1241,6 +1303,66 @@ mod tests {
             ("pay_1", 1, "card", "https://a/x", "https://a/y#z"),
         ] {
             assert!(checkout_session_fields(id, amount, method, ok, cancel).is_none());
+        }
+    }
+
+    #[test]
+    fn a_rounds_checkout_and_refund_name_the_round_and_nothing_else() {
+        let fields = round_checkout_session_fields(
+            "ird_0123abcd",
+            25_000,
+            "card",
+            "https://app.example/w/ws_1/ideas/rewards?round=return",
+            "https://app.example/w/ws_1/ideas/rewards?round=cancel",
+        )
+        .unwrap();
+        let get = |name: &str| {
+            fields
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("mode"), Some("payment"));
+        assert_eq!(get("line_items[0][price_data][unit_amount]"), Some("25000"));
+        assert_eq!(get("line_items[0][price_data][currency]"), Some("usd"));
+        assert_eq!(
+            get("line_items[0][price_data][product_data][name]"),
+            Some(ROUND_PRODUCT_NAME)
+        );
+        assert_eq!(get("allowed_payment_method_types[0]"), Some("card"));
+        assert_eq!(
+            get("payment_intent_data[transfer_group]"),
+            Some("ird_0123abcd")
+        );
+        assert_eq!(get("client_reference_id"), Some("ird_0123abcd"));
+        assert!(fields.iter().all(|(_, v)| !v.contains("pay_round")));
+        for (id, amount, method) in [
+            ("pay_1", 25_000, "card"),
+            ("ird_1", 0, "card"),
+            ("ird_1", 25_000, "sepa_debit"),
+        ] {
+            assert!(round_checkout_session_fields(
+                id,
+                amount,
+                method,
+                "https://a/x",
+                "https://a/y"
+            )
+            .is_none());
+        }
+        assert_eq!(
+            round_refund_fields("ird_1", "pi_1", 1_500),
+            Some(vec![
+                ("payment_intent", "pi_1".to_string()),
+                ("amount", "1500".to_string())
+            ])
+        );
+        for (id, intent, amount) in [
+            ("pay_1", "pi_1", 1),
+            ("ird_1", "ch_1", 1),
+            ("ird_1", "pi_1", 0),
+        ] {
+            assert_eq!(round_refund_fields(id, intent, amount), None);
         }
     }
 

@@ -1018,13 +1018,15 @@ echo UNKNOWN > "$fix/merge-state"; touch "$fix/clock-broken"
 check "a clock that can't be read stops the UNKNOWN wait at once: exit 1" run 1 "$gate" 77 "$sha"
 check "  after one read" test "$(grep -c 'json mergeStateStatus' "$fix/calls")" -eq 1
 healthy
-check "the help says how long the UNKNOWN wait can be" bash -c '"$0" --help | grep -c "that wait can reach about five minutes" > /dev/null' "$gate"
+check "the help says how long the UNKNOWN wait can be" bash -c '"$0" --help | grep -c "that wait can reach about five" > /dev/null' "$gate"
+check "  and that the last read can begin up to about 66 s in" bash -c '"$0" --help | grep -c "can begin up to about 66 s in" > /dev/null' "$gate"
 check "  and no longer says a minute at most" test "$("$gate" --help | grep -c 'up to a minute')$(grep -c 'for a minute at most' "$gate")" = 00
 
 # --- the forward-only migration guard ---
-# CI runs a pull request's own copy of .github/scripts/check-migrations.mjs (with its LEGACY_SHA256 pin) and of
-# apps/api/build.rs, so a change to either is refused unless --ack-migration-guard says it was read.
-for path in .github/scripts/check-migrations.mjs apps/api/build.rs; do
+# CI runs a pull request's own copy of .github/scripts/check-migrations.mjs (with its LEGACY_SHA256 pin), of
+# apps/api/build.rs, and of ci.yml, which runs the checker, so a change to any of the three is refused unless
+# --ack-migration-guard says it was read.
+for path in .github/scripts/check-migrations.mjs apps/api/build.rs .github/workflows/ci.yml; do
   changes "modified apps/api/src/lib.rs" "modified $path"
   refused "a pull request that changes $path" "it changes the forward-only migration guard \($path\), and CI ran its own copy"
   changes "modified apps/api/src/lib.rs" "modified $path"
@@ -1042,14 +1044,18 @@ done
 changes "renamed tools/old.mjs .github/scripts/check-migrations.mjs"
 refused "a pull request that renames the migration checker away" 'migration guard \(.github/scripts/check-migrations.mjs \(renamed to tools/old.mjs\)\)'
 changes "copied apps/api/build2.rs apps/api/build.rs"
-refused "a pull request that copies build.rs" 'migration guard \(apps/api/build.rs \(renamed to apps/api/build2.rs\)\)'
+refused "a pull request that copies build.rs" 'migration guard \(apps/api/build.rs \(copied to apps/api/build2.rs\)\)'
 changes "modified apps/api/src/pin.rs - guard"
 refused "a changed line naming LEGACY_SHA256 or check-migrations in another file" 'migration guard \(apps/api/src/pin.rs \(a changed line names LEGACY_SHA256 or check-migrations\)\)'
+changes "modified .github/workflows/ci.yml"
+refused "any change to ci.yml, even one naming neither LEGACY_SHA256 nor check-migrations" 'migration guard \(.github/workflows/ci.yml\), and CI ran'
 changes "modified .github/workflows/ci.yml - guard"
-refused "ci.yml with a changed line naming check-migrations" 'migration guard \(.github/workflows/ci.yml \(a changed line'
-changes "modified .github/workflows/ci.yml - no-patch"
-refused "a workflow whose patch GitHub left out" 'migration guard \(.github/workflows/ci.yml \(GitHub gave no patch to read\)\)'
-changes "modified .github/workflows/ci.yml" "modified apps/web/big.json - no-patch"
+refused "ci.yml with a changed line naming check-migrations, named once" 'migration guard \(.github/workflows/ci.yml\), and CI ran'
+changes "renamed .github/workflows/main.yml .github/workflows/ci.yml"
+refused "ci.yml renamed away" 'migration guard \(.github/workflows/ci.yml \(renamed to .github/workflows/main.yml\)\)'
+changes "modified .github/workflows/other.yml - no-patch"
+refused "another workflow whose patch GitHub left out" 'migration guard \(.github/workflows/other.yml \(GitHub gave no patch to read\)\)'
+changes "modified .github/workflows/other.yml" "modified apps/web/big.json - no-patch"
 check "a workflow change that doesn't name the guard, and a large file with no patch, pass: exit 0" run 0 "$gate" 77 "$sha"
 check "  saying the guard isn't changed" said '^ok +it doesn.t change the migration guard$'
 healthy
@@ -1377,6 +1383,13 @@ check "the JSON with a file renamed from apps/api/build.rs is refused: exit 1" r
 check "  naming it" said "REFUSE +it changes the forward-only migration guard \(apps/api/build.rs \(renamed to $first\)\)"
 still_open; edit files '.[1] |= (.filename = ".github/workflows/ci.yml")'
 check "the JSON with ci.yml and no patch, as GitHub gives for a large one, is refused: exit 1" run 1 "$gate" 252 "$real_head"
+# A step-level edit that switches the checker off without naming it: only BASE changes, to the pull request's own head.
+still_open; edit files '.[1] |= (.filename = ".github/workflows/ci.yml" | .patch = "@@ -58,3 +58,3 @@\n       env:\n-        BASE: ${{ github.event.pull_request.base.sha }}\n+        BASE: HEAD")'
+check "the JSON with ci.yml's BASE alone changed is refused: exit 1" run 1 "$gate" 252 "$real_head"
+check "  naming ci.yml as the guard" said 'REFUSE +it changes the forward-only migration guard \(.github/workflows/ci.yml\), and CI ran'
+still_open; edit files '.[1] |= (.filename = ".github/workflows/ci.yml" | .patch = "@@ -58,3 +58,3 @@\n       env:\n-        BASE: ${{ github.event.pull_request.base.sha }}\n+        BASE: HEAD")'
+check "  and passes with --ack-migration-guard: exit 0" run 0 "$gate" 252 "$real_head" --ack-migration-guard
+check "  on an ATTEND line" said '^ATTEND  it changes the forward-only migration guard \(.github/workflows/ci.yml\)'
 
 # #243 was a docs/ pull request whose jobs were skipped, and one of its five files was e2e/kit-report-staging-2026-11-10.json.
 as_docs() { still_open; edit pull '.headRefName = "docs/m3-kit-staging"'; edit checks '(.statusCheckRollup[] | select(.workflowName == "CI")).conclusion = "SKIPPED"'; }

@@ -24,8 +24,10 @@ With no flag it only reports. It passes when ALL of these hold, and prints each 
     guard, unless --ack-migration-guard is given (see below)
   - code scanning has no open alert for this pull request
   - mergeStateStatus is CLEAN; anything else fails. While it is UNKNOWN it is read again 6 s
-    later, ten reads at most and none begun after the first minute. Each read may itself be asked
-    again (below), so with the default deadline that wait can reach about five minutes.
+    later, ten reads at most, and no read begins once a minute has passed since the first, so the
+    last can begin up to about 66 s in. Each read may itself be asked again (below), up to three
+    deadlines and two 30 s waits, so with the default deadline that wait can reach about five
+    minutes.
   - its head contains main's tip, read fresh from GitHub as the last check, so with --merge just
     before the merge. A head behind main is refused, docs/ branches too, whatever its CI says:
     that CI never ran on the code the merge makes. The refusal says how many commits behind it is
@@ -48,15 +50,25 @@ reported here.
                      the outcome is unknown, exit 5, with the command to check it.
 --ack-migration-guard
                      Says the pull request's change to the forward-only migration guard was read.
-                     The guard is .github/scripts/check-migrations.mjs (with its LEGACY_SHA256 pin)
-                     and apps/api/build.rs, and CI runs the pull request's own copy of both, so a
-                     change that weakens them passes its own CI. Without this flag such a pull
-                     request is refused; with it, the change is named on an ATTEND line and the
-                     other checks still decide. A pull request changes the guard when it changes,
-                     adds, removes or renames either file, when a changed line anywhere names
-                     LEGACY_SHA256 or check-migrations, or when it changes a workflow under
-                     .github/workflows/ whose patch GitHub doesn't give. The flag is refused for a
-                     pull request that changes no part of the guard, so it can't be passed by habit.
+                     The guard is .github/scripts/check-migrations.mjs (with its LEGACY_SHA256 pin),
+                     apps/api/build.rs and .github/workflows/ci.yml, which runs the checker; CI runs
+                     the pull request's own copy of all three, so a change that weakens them passes
+                     its own CI. Without this flag such a pull request is refused; with it, the
+                     change is named on an ATTEND line and the other checks still decide. A pull
+                     request changes the guard exactly when one of these holds:
+                       - it adds, modifies, removes, renames or copies one of those three files
+                         (as the new or the old path); any change to ci.yml counts, since a
+                         step-level edit (its BASE, an `if:`, `continue-on-error`) can switch the
+                         checker off without naming it
+                       - a changed (+ or -) line of any other file names LEGACY_SHA256 or
+                         check-migrations
+                       - it changes another workflow under .github/workflows/ whose patch GitHub
+                         doesn't give
+                     It doesn't catch a change elsewhere that leaves those names out, such as a
+                     new workflow step that skips the checker without naming it outside ci.yml.
+                     The flag is refused for a pull request that changes no part of the guard, so
+                     it can't be passed by habit. scripts/merge-queue passes it for a queue line
+                     that carries `ack-migration-guard`.
 It never dismisses an alert, resolves a conflict, updates a branch or reruns anything. A failed job is a failure,
 and is looked into.
 
@@ -238,13 +250,17 @@ else
   listed=true
 fi
 
-# The forward-only migration guard: .github/scripts/check-migrations.mjs, which holds the LEGACY_SHA256 pin, and
-# apps/api/build.rs. CI runs the pull request's own copy of each, so a change that weakens them passes its own CI. Such
-# a change is refused unless --ack-migration-guard says it was read. A changed line naming LEGACY_SHA256 or
-# check-migrations anywhere counts too, which catches the pin moved to another file and a workflow that stops running
-# the checker; a workflow whose patch GitHub left out counts, since it can't be read. That also catches a change to the
-# lines of this script and its self-test that name them, which is wanted: they are what finds the guard.
-is_guard_file() { case "$1" in .github/scripts/check-migrations.mjs | apps/api/build.rs) return 0 ;; *) return 1 ;; esac; }
+# The forward-only migration guard: .github/scripts/check-migrations.mjs, which holds the LEGACY_SHA256 pin,
+# apps/api/build.rs, and .github/workflows/ci.yml, whose step runs the checker. Any change to ci.yml counts: a step-level
+# edit (its BASE, an `if:`, `continue-on-error`) switches the checker off without naming it. CI runs the pull request's
+# own copy of each, so a change that weakens them passes its own CI. Such a change is refused unless
+# --ack-migration-guard says it was read. A changed line naming LEGACY_SHA256 or check-migrations in any other file
+# counts too, which catches the pin moved to another file; another workflow whose patch GitHub left out counts, since it
+# can't be read. That also catches a change to the lines of this script and its self-test that name them, which is
+# wanted: they are what finds the guard.
+is_guard_file() {
+  case "$1" in .github/scripts/check-migrations.mjs | apps/api/build.rs | .github/workflows/ci.yml) return 0 ;; *) return 1 ;; esac
+}
 guard=""
 # What counts as documentation: anything under docs/, and a Markdown file anywhere else, except agent instructions
 # and anything beside workflows. CLAUDE.md, .claude/ and .github/ always take the full path.
@@ -265,7 +281,7 @@ while IFS=$tab read -r status path patch previous; do
   if is_guard_file "$path"; then
     guard="$guard, $path"
   elif [ -n "$previous" ] && is_guard_file "$previous"; then
-    guard="$guard, $previous (renamed to $path)"
+    if [ "$status" = copied ]; then guard="$guard, $previous (copied to $path)"; else guard="$guard, $previous (renamed to $path)"; fi
   elif [ "$patch" = guard ]; then
     guard="$guard, $path (a changed line names LEGACY_SHA256 or check-migrations)"
   elif [ "$patch" = no-patch ] && [[ "$path" == .github/workflows/* ]]; then

@@ -447,13 +447,58 @@ async fn demo_marker_token(env: &Env, host: &str) -> Option<String> {
 /// most `MARKER_MAX_BYTES` of body. The host is the room's own, checked against its form here; it is never logged,
 /// and nor is the token.
 pub(crate) async fn fetch_marker(env: &Env, host: &str) -> Option<(u16, Vec<u8>)> {
-    use podster_core::release_marker::{MARKER_FETCH_TIMEOUT_MS, MARKER_MAX_BYTES};
-    use podster_core::release_tree::MARKER_PATH;
     if !plain_host(host) {
         return None;
     }
-    let url = format!("https://{host}/{MARKER_PATH}");
     let marker = marker_token(env, host).await;
+    fetch_marker_with(host, marker).await
+}
+
+/// **Fetches the Demo's marker through the room's custom Demo hostname** (issue 979, G6 decision 8), as a visitor would
+/// reach it: as [`fetch_marker`], and on a Room-only name with a marker token for exactly that name, only when the name's
+/// entry, read back from the Demo provider, is exactly `value`, the entry the check is for, a custom Demo entry for
+/// exactly this host (`demo_custom_entry_script`) naming the room's own Demo gate ID, `gate_id`: so no token is signed for another room's gate. The token is for that
+/// gate and the epoch the entry names, for 60 seconds, and opens the marker's path with `GET` alone. An open name has no
+/// gate, so its fetch carries nothing. The host is never logged, nor the token.
+pub(crate) async fn fetch_demo_custom_marker(
+    env: &Env,
+    host: &str,
+    value: &str,
+    gate_id: &str,
+) -> Option<(u16, Vec<u8>)> {
+    if !plain_host(host) {
+        return None;
+    }
+    let provider = Provider::for_demos(env)?;
+    if provider.on_content_domain(host) {
+        return None;
+    }
+    let Raw::Value(live) = provider.read_raw_entry(host).await else {
+        return None;
+    };
+    // Only for exactly the entry the check is for (the security review of PR 1100): anything else there answers nothing.
+    if live != value {
+        return None;
+    }
+    let entry = podster_core::demo::demo_custom_entry_script(host, &live)?;
+    if entry.gate_id != gate_id {
+        return None;
+    }
+    let marker = if entry.gate == podster_core::demo::DemoGate::Room {
+        let key = crate::preview_access::signing_key(env).await?;
+        let now = i64::try_from(Date::now().as_millis()).ok()?;
+        Some(key.marker_token(host, entry.gate_id, entry.epoch, now)?)
+    } else {
+        None
+    };
+    fetch_marker_with(host, marker).await
+}
+
+/// One `GET` of the marker's path on `host`, with `marker` as its marker token if any: see [`fetch_marker`].
+async fn fetch_marker_with(host: &str, marker: Option<String>) -> Option<(u16, Vec<u8>)> {
+    use podster_core::release_marker::{MARKER_FETCH_TIMEOUT_MS, MARKER_MAX_BYTES};
+    use podster_core::release_tree::MARKER_PATH;
+    let url = format!("https://{host}/{MARKER_PATH}");
     let controller = AbortController::default();
     let signal = controller.signal();
     let attempt = async move {

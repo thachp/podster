@@ -1064,7 +1064,8 @@ fn check_script(
     Ok((true, true))
 }
 
-/// `{ kind: "wake" }`, `{ kind: "entry", host, found }` or `{ kind: "script", script }`: the reconcile's one question,
+/// `{ kind: "wake" }`, `{ kind: "entry", host, found }` (with `preview` or `demo` for those hosts' own form) or
+/// `{ kind: "script", script }`: the reconcile's one question,
 /// inside the caller's transaction. Answers `{ known, changed, findings }`. The caller arms the room's alarm after it,
 /// whatever was asked, which is also what corrects a wake that was lost.
 pub(super) fn check(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
@@ -1077,6 +1078,16 @@ pub(super) fn check(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
                 .as_str()
                 .ok_or_else(ApiError::invalid_argument)?,
             body["found_value"].as_str(),
+            now,
+        )?,
+        // A custom Demo hostname's entry, as written (issue 979, G6 decision 8): the Demo applier's record is asked.
+        Some("entry") if body["demo"] == true => super::demo_hostname::check_entry(
+            sql,
+            body["host"]
+                .as_str()
+                .ok_or_else(ApiError::invalid_argument)?,
+            body["found_value"].as_str(),
+            &body["claim"],
             now,
         )?,
         // A script listed in the preview namespace (M8 step 6).
@@ -1096,18 +1107,34 @@ pub(super) fn check(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
                 .ok_or_else(ApiError::invalid_argument)?,
             now,
         )?,
-        Some("entry") => check_entry(
-            sql,
-            body["host"]
+        Some("entry") => {
+            let host = body["host"]
                 .as_str()
-                .ok_or_else(ApiError::invalid_argument)?,
-            body["found"]
-                .as_str()
-                .zip(body["found_kind"].as_str().and_then(kind_named))
-                .map(|(script, kind)| (kind, script)),
-            &body["claim"],
-            now,
-        )?,
+                .ok_or_else(ApiError::invalid_argument)?;
+            let production = check_entry(
+                sql,
+                host,
+                body["found"]
+                    .as_str()
+                    .zip(body["found_kind"].as_str().and_then(kind_named))
+                    .map(|(script, kind)| (kind, script)),
+                &body["claim"],
+                now,
+            )?;
+            // Not a production host's: a custom Demo hostname holding something other than its own form (G6 decision
+            // 8) is the Demo applier's to make right, with the value as read.
+            if !production.0 && !body["claim"].is_null() {
+                super::demo_hostname::check_entry(
+                    sql,
+                    host,
+                    body["found_value"].as_str(),
+                    &body["claim"],
+                    now,
+                )?
+            } else {
+                production
+            }
+        }
         Some("script") => check_script(
             sql,
             body["script"]

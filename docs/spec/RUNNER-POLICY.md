@@ -251,6 +251,16 @@ Following `apps/demo`'s Runner policy section (`rpSection`, `rpRoleBlock`, `rpAs
 - **`runner_rules_pending`:** the owner's and human admins' assign menu notes an agent that can't accept until its Runner confirms the current revision (offering still works; the API refuses the agent's accept), and the accept answer has its own words.
 - **Not built in the web:** Team's per-agent status chip (section 4, item 4) and the machine card for Couldn't apply (item 5, a Runner screen).
 
+### Today's attention read (issue 1046)
+
+The demo's Today cards for a controller (`rpHoldCard`, `rpCard`) need, across rooms, the agents they control that a room's rules hold. One person-only read gives that: `GET /v1/me/runner-rules/attention` (`listRunnerRulesAttention`), behind the gateway's `RUNNER_ROOM_RULES` like people's other Runner rules routes.
+
+- **Rows:** an agent whose Runner confirmed in the room before and hasn't applied its current revision, the exact case core's `accept_gate` refuses (`pending` or `not_applied`). An agent that never confirmed isn't held, so it isn't listed, nor is anything in a room with no rules or an archived room.
+- **Who sees a row:** only the agent's controller, by the rule `getRunnerRulesStatus` uses (gate (3)), and the row is that read's answer to them plus the room's ID and current name. A room's owner or admin who doesn't control the agent gets nothing here.
+- **Where it comes from:** the listing read model (`membership_index`) only names candidate rooms, those where an agent of an organization the caller administers takes part. Each room then decides from its own state now, so a stale listing can miss a row but never add one.
+- **Bounds:** at most 50 administered organizations and 50 rooms per read, asked in parallel, 3 seconds each; `truncated` and `incomplete` say what's missing.
+- **Not built yet:** the web's Today cards.
+
 ### The Runner slice as built (issue 1046, slice 6)
 
 Built as decisions 4 to 9 say (`apps/runner/src/core/room-rules.ts`, `policy.ts`'s `effectiveRoom`, `parseRoomRules` and `factsFit`, and `lifecycle.ts`). Where the design left a behaviour open, Runner takes the more restrictive choice:

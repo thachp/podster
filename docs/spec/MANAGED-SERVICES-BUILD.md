@@ -223,3 +223,27 @@ Built 2026-12-08 for issue 892, behind `APP_SERVICES` (still set nowhere), again
 
 **What it verified, and what it didn't.** Verified locally: `cargo fmt`, `cargo clippy` and the core tests; the contracts suite; the API specs `app-store` (with the new size cases), `app-services`, `workroom-delete` and `room-erase`; the content Worker's typecheck and tests. Not verified: anything on a Cloudflare account, the full suites (CI runs them), and SVC-09 and SVC-10, which count only on staging.
 
+## 15. The cleanup window, as built
+
+Built 2026-12-10 for issue 892, after the architect's ruling 93 and the design in [MANAGED-SERVICES.md section 6](MANAGED-SERVICES.md#a-full-database-the-owners-cleanup-window-proposed-the-architects-ruling-93-of-2026-12-10). It's behind `APP_SERVICES` (still set nowhere) and was tested against D1's and the serve entries' stand-ins only. The design's four questions are built as recommended, which is the architect's to accept: the owner and human admins, allowed while Ship is off, 30 minutes, once a day per environment (an amendment to ruling 99: a new preview slot's label doesn't reset the day), and the preview too. **Room step 122** (`0122_app_storage_cleanup.sql`: `app_storage_cleanup`), after PR 1100's step 121.
+
+**What it does.**
+
+- **Core** (`podster_core::app_storage`): `decide_cleanup(full, last, last_person_start, by_operator, now)` runs these checks in order. A window already open is answered as it is and isn't extended. A label that isn't full is refused `storage_not_full`. A person's start less than 24 hours after the last start a person made on that environment, on any of its labels, is refused `storage_cleanup_too_soon`, with `retry_after`. A clock set back reads as too soon, never as open. `CleanupWindow::open_at` runs from the start up to the end. `cleanup_forgotten` decides when a row may go. `CLEANUP_WINDOW_MS` and `CLEANUP_EVERY_MS` are Rust constants.
+- **The room** (`workspace/storage_cleanup.rs`): `POST /v1/workspaces/{ws}/app-storage/{production|preview}/cleanup` (`startStorageCleanup`, person_only) takes `{}`.
+  - Checks run in this order: who (`authorize_app_service_change`, owner or human admin whose place holds), the body, the app suspended (`app_suspended`), then core on the environment's current label. An archived room is refused by the command's own check. Ship off doesn't refuse it.
+  - A new window writes its row, an audit entry and the event `app.storage_cleanup_started` in one transaction. The event's reason is the environment, it goes to the owner and human admins, and it never carries a label or a database.
+  - It answers the people's services read, which gains `cleanup: { production, preview }`. Each side is `{ started_at, ends_at, open, next_start_at }` or `null`, people only, and never in an agent's read.
+- **The size job** (`workspace/service_size.rs`): `wanted` drops a label whose window is open, so the job deletes the key with its usual confirmation and backoff. `next_due` wakes the room at a window's end. At the end, the environment's databases and the label's `STORE` are made due and read again in that same pass, before the key is decided. Still full, the key comes back; shrunk, it stays away. A row the daily rule no longer needs is deleted. The end is logged as `storage_cleanup_ended`, with no event.
+- **Operators**: `POST /v1/moderation/apps/{label}/storage-cleanup` (`startStorageCleanupAsOperator`, `{ reason }`) runs the same command as Podster, on the room's current production or preview label. It isn't counted against the owner's day and doesn't move their next start. It's recorded in the operators' log as `storage_cleanup`.
+- **Erasure:** `app_storage_cleanup` holds who started a window, so it is in `service_size::ERASED`.
+
+**Decisions taken** (the architect's to accept):
+
+1. **"Held" isn't checked apart.** A held app serves nothing, so a window changes nothing there. Only an operator's suspension refuses (`app_suspended`).
+2. **The answer is the services read**, as every services command answers. The operators' answer is the window alone, by label.
+3. **One row per label, the day counted per environment**: an operator's window replaces the row's times but keeps the last start a person made, and the daily rule reads the latest such start across the environment's labels, so a new preview slot doesn't reset it. Earlier labels' rows are kept until a day after their last start.
+4. **A missing size read at the end keeps the last size**, so a window whose re-read fails ends with the key back (fail closed).
+
+**Owed.** The web control and notice wait for the demo screen, since apps/demo is the UI source of truth and its notice still sends the owner to operators. The independent security review slice 5 owes covers this too. Nothing ran on staging.
+

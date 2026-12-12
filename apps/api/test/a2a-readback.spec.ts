@@ -434,7 +434,7 @@ describe("change requests out (step 13b)", () => {
     const body = JSON.parse(sends[1].body);
     expect(body).toMatchObject({ id: change.id, params: { configuration: { returnImmediately: true }, message: { messageId: change.id, role: "ROLE_USER", referenceTaskIds: [remote], contextId: "c" } } });
     expect(body.params.message.parts[0].text).toContain("# Changes requested: Draft the brief");
-    expect(body.params.message.parts[0].text).toContain("changes to submission 1:\n\nAdd the dates, please.");
+    expect(body.params.message.parts[0].text).toContain("changes to submission 1:\n\n```text\nAdd the dates, please.\n```");
     expect(await verifies(secret, sends[1].signature, sends[1].body)).toBe(true);
     expect(sends[1].authorization).toBe(`Bearer ${TOKEN}`);
     // Read back like any sent attempt: its COMPLETED is the next submission, never a verify.

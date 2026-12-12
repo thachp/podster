@@ -683,7 +683,7 @@ describe("the preview's custom hostname, in Settings (M8 step 10)", () => {
     state.replies.set("/api/v1/workspaces/ws_1/preview", { ok: true, data: { preview: { state: "active", serving: served, replacement: null, default_host: "p-7f3k2q9m.podster.site", custom_host: { hostname: "preview.example.com", setup_status: "proof_pending" } } } });
     state.replies.set(PATH, { ok: false, status: 403, code: "not_allowed" });
     await show("settings");
-    expect(document.body).toHaveTextContent("preview.example.com · Waiting for proof");
+    expect(document.body).toHaveTextContent("preview.example.com · Waiting for DNS · Podster checks every few minutes");
     expect(screen.queryByLabelText("Custom preview hostname")).toBeNull();
     expect(screen.queryByRole("button", { name: /Connect|Disconnect|Check now/ })).toBeNull();
   });

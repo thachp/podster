@@ -1,8 +1,8 @@
 // Runner rules (issue 1046, docs/spec/RUNNER-POLICY.md decisions 3, 6, 7 and 10; the architect's ruling 89): the contract
 // since slice 1 of this feature's build, with core and policy.
 //
-// - Five operations at their paths: two reads and a write of the rules, a confirmation and two status reads, each built
-//   by the server slice and saying so.
+// - Six operations at their paths: two reads and a write of the rules, a confirmation, two status reads and the
+//   controller's attention read across rooms, each saying which slice built it.
 // - The rules are read by anyone taking part, an agent through `get_runner_rules`; an agent confirms through
 //   `confirm_runner_rules`, only through its own Runner pairing. Both tools are listed only to a Runner pairing that holds
 //   them, while the gateway's RUNNER_ROOM_RULES is on. Setting them and both status reads are person_only, and no capability reaches them.
@@ -25,6 +25,7 @@ export const OPERATIONS = {
   confirmRunnerRules: ["post", "/v1/workspaces/{ws}/runner-rules/confirmations", "confirm_runner_rules"],
   listRunnerRulesStatus: ["get", "/v1/workspaces/{ws}/runner-rules/status", null],
   getRunnerRulesStatus: ["get", "/v1/workspaces/{ws}/runner-rules/status/{agent}", null],
+  listRunnerRulesAttention: ["get", "/v1/me/runner-rules/attention", null, "Today's attention read"],
 };
 /** `crates/core`'s rule fields, tools and confirmation codes, in their order. */
 export const FIELDS = [...(CORE.match(/pub const FIELDS: \[&str; \d+\] = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
@@ -32,7 +33,7 @@ export const TOOLS = enumNames(CORE, "Tool", "name");
 export const FAIL_CODES = enumNames(CORE, "FailCode", "code");
 /** Names no rules schema may hold: Podster never accepts an acknowledgment or names a repository for a machine. */
 const FORBIDDEN = /trust|acknowledg|warning|share|repositor|repo|mode|unattended|allowed_orgs|caps/;
-const CLOSED = ["RunnerRules", "SetRunnerRules", "RunnerRulesAnswer", "RunnerRulesEffective", "ConfirmRunnerRules", "RunnerRulesStatus", "RunnerRulesRoomStatus", "RunnerRulesStatusList"];
+const CLOSED = ["RunnerRules", "SetRunnerRules", "RunnerRulesAnswer", "RunnerRulesEffective", "ConfirmRunnerRules", "RunnerRulesStatus", "RunnerRulesRoomStatus", "RunnerRulesStatusList", "RunnerRulesAttention", "RunnerRulesAttentionList"];
 const sameList = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Problems with the Runner rules contract. `classes` is capabilities.yaml parsed. */
@@ -41,12 +42,12 @@ export function runnerRulesProblems(api, classes) {
   const operations = operationsOf(api);
   const { capabilities = {}, person_only: personOnly = [] } = classes;
   const schemas = api.components?.schemas ?? {};
-  for (const [id, [method, path, capability]] of Object.entries(OPERATIONS)) {
+  for (const [id, [method, path, capability, built = "slice 5"]] of Object.entries(OPERATIONS)) {
     const found = operations.get(id);
     if (!found) { problems.push(`${id}: the Runner rules operation is missing`); continue; }
     if (found.method !== method || found.path !== path) problems.push(`${id}: must be ${method.toUpperCase()} ${path}`);
     const summary = found.op.summary ?? "";
-    if (!summary.includes("**Built (runner rules, slice 5).**") || summary.includes("Not built")) problems.push(`${id}: its summary must say slice 5 built it`);
+    if (!summary.includes(`**Built (runner rules, ${built}).**`) || summary.includes("Not built")) problems.push(`${id}: its summary must say ${built} built it`);
     if (capability && !summary.includes("listed only to a Runner pairing that holds it, while the gateway's `RUNNER_ROOM_RULES` is on")) problems.push(`${id}: its summary must say its capability is listed only to a Runner pairing that holds it, while RUNNER_ROOM_RULES is on`);
     const hasKey = (found.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"));
     if ((method !== "get") !== hasKey) problems.push(`${id}: ${hasKey ? "a query takes" : "a command lacks"} an idempotency key`);
@@ -70,6 +71,11 @@ export function runnerRulesProblems(api, classes) {
   if (!sameList(schemas.ConfirmRunnerRules?.properties?.code?.enum, FAIL_CODES)) problems.push(`ConfirmRunnerRules.code: must be core's FailCode (${FAIL_CODES.join(", ")})`);
   for (const name of ["RunnerRulesStatus", "RunnerRulesRoomStatus"]) if (!sameList(schemas[name]?.properties?.code?.enum, [...FAIL_CODES, null])) problems.push(`${name}.code: must be core's FailCode or null`);
   if ("effective" in (schemas.RunnerRulesRoomStatus?.properties ?? {})) problems.push("RunnerRulesRoomStatus: the room never sees `effective` (ruling 89 (1))");
+  // Today's attention read gives each controller exactly getRunnerRulesStatus's answer, plus the room it's from: nothing more.
+  const statusFields = Object.keys(schemas.RunnerRulesStatus?.properties ?? {});
+  if (!sameList(Object.keys(schemas.RunnerRulesAttention?.properties ?? {}).sort(), ["workspace_id", "workspace_name", ...statusFields].sort())) problems.push("RunnerRulesAttention: holds exactly RunnerRulesStatus's fields plus workspace_id and workspace_name");
+  if (!sameList(schemas.RunnerRulesAttention?.properties?.code?.enum, [...FAIL_CODES, null])) problems.push("RunnerRulesAttention.code: must be core's FailCode or null");
+  if (schemas.RunnerRulesAttentionList?.properties?.agents?.items?.$ref !== "#/components/schemas/RunnerRulesAttention") problems.push("RunnerRulesAttentionList.agents: must be RunnerRulesAttention rows");
   if (schemas.RunnerRulesStatusList?.properties?.agents?.items?.$ref !== "#/components/schemas/RunnerRulesRoomStatus") problems.push("RunnerRulesStatusList.agents: must be RunnerRulesRoomStatus rows");
   const effective = Object.keys(schemas.RunnerRulesEffective?.properties ?? {}).sort().join();
   if (effective !== "allowed_sites,attended,outputs_held,run_limit_minutes,shell") problems.push("RunnerRulesEffective: holds exactly attended, shell, outputs_held, run_limit_minutes and allowed_sites (ruling 89 (1))");

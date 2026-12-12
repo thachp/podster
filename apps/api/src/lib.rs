@@ -36,6 +36,8 @@ mod public;
 mod reconcile;
 mod releases;
 mod repo_ceiling;
+/// A person's controlled agents that rooms' Runner rules hold, across rooms (issue 1046).
+mod runner_rules_attention;
 mod store;
 mod store_reconcile;
 /// Stripe's client and its nudges (issue 846, slice P3).
@@ -598,6 +600,9 @@ async fn route(
         }
         ["v1", "me", "payments"] if method == Method::Get => {
             return paid_work::list(&env, &caller).await;
+        }
+        ["v1", "me", "runner-rules", "attention"] if method == Method::Get => {
+            return runner_rules_attention::list(&env, &caller).await;
         }
         ["v1", "operator", "people", person, flag @ ("payouts" | "payer")]
             if method == Method::Post =>

@@ -32,6 +32,7 @@ pub mod files;
 pub mod hostname_recheck;
 pub mod hostname_requests;
 pub mod hostnames;
+pub mod idea_ledger;
 pub mod idea_rewards;
 pub mod ideas;
 pub mod no_code_switch;

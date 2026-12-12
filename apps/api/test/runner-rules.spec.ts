@@ -114,11 +114,15 @@ describe("setting and reading the rules (RP-08, RP-10)", () => {
     const id = await room();
     const empty = await api(RUNNER, "GET", rulesPath(id));
     expect(empty.status, empty.text).toBe(200);
+    // An agent's answer has exactly the keys Runner knows: Runner refuses any other as runner_update_needed.
     expect(empty.body).toEqual({ workspace_id: id, revision: 0, schema: 1, rules: { require_attended: false, tools: null, network: null, outputs_review: false, max_run_minutes: null } });
+    const emptyToPerson = await api(MEMBER, "GET", rulesPath(id));
+    expect([emptyToPerson.status, emptyToPerson.body.updated_at]).toEqual([200, null]);
     const before = await version(id);
     const made = await set(id, { require_attended: true, tools: ["shell", "read"], network: ["github.com", "api.github.com"], max_run_minutes: 30 });
     expect(made.status, made.text).toBe(200);
     expect(made.body).toMatchObject({ revision: 1, schema: 1, can: { change: true }, rules: { require_attended: true, tools: ["read", "shell"], network: ["api.github.com", "github.com"], outputs_review: false, max_run_minutes: 30 } });
+    expect(made.body.updated_at).toEqual(expect.any(Number));
     expect(made.body.policy_version).toBe(before + 1);
     // Saving what's there changes nothing.
     const again = await set(id, { require_attended: true, tools: ["read", "shell"], network: ["github.com", "api.github.com"], max_run_minutes: 30 });
@@ -130,6 +134,8 @@ describe("setting and reading the rules (RP-08, RP-10)", () => {
     for (const who of [RUNNER, GUEST, MEMBER]) {
       const read = await api(who, "GET", rulesPath(id));
       expect([who.id, read.status, read.body.revision, "policy_version" in read.body, "can" in read.body]).toEqual([who.id, 200, 2, false, false]);
+      // The saved time is for people's screens; an agent's answer never carries it.
+      expect([who.id, read.body.updated_at]).toEqual([who.id, who.kind === "person" ? expect.any(Number) : undefined]);
     }
     expect((await api(STRANGER, "GET", rulesPath(id))).code).toBe("workspace_not_found");
   });

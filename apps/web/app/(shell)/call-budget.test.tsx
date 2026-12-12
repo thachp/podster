@@ -297,17 +297,18 @@ describe("gateway calls per page render", () => {
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/test-reports?limit=50", "/api/v1/workspaces/ws_1/testing/settings"].toSorted());
   });
 
-  it("Design: the switch, one page of the Demo, for who may change its access the room's visibility, and for the owner the custom Demo hostname (issue 979)", async () => {
+  it("Design: the switch, one page of the Demo, the grant holders, for who may change its access the room's visibility and main's head, and for the owner the custom Demo hostname (issue 979)", async () => {
     replies.set("/api/v1/workspaces/ws_1/design/settings", { ok: true, data: { enabled: true, locked: false, changed_by: "per_owner", changed_at: 1, can: { switch: true } } });
     replies.set("/api/v1/workspaces/ws_1/demo", { ok: true, data: { enabled: true, locked: false, access: "room", version: 1, current_revision_id: null, host: null, revisions: [], next_before: null } });
     await inRoom(() => Design({ params, searchParams: Promise.resolve({}) }));
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/demo", "/api/v1/workspaces/ws_1/demo-hostname", "/api/v1/workspaces/ws_1/design/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/demo", "/api/v1/workspaces/ws_1/demo-hostname", "/api/v1/workspaces/ws_1/demo/grants", "/api/v1/workspaces/ws_1/demo/main-head", "/api/v1/workspaces/ws_1/design/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
-  it("Settings' Rules, for a member: only the shell's and the room's reads, now that who can see it is General's (issue 739)", async () => {
+  it("Settings' Rules, for a member: only the shell's and the room's reads and its Runner rules, now that who can see it is General's (issue 739)", async () => {
     room = { ...room, policy_version: null };
     await inRoom(() => settingsAt("rules"));
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1"].toSorted());
+    // Runner rules (issue 1046) are for anyone taking part; a member never reads their status list.
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/runner-rules"].toSorted());
   });
 
   it("Your workrooms: one page of cards, grouped by the shell's own organizations read, and nothing per group", async () => {

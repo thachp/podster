@@ -160,7 +160,7 @@ ID-only, in the command's transaction: `submission.work_log_drafted` (to the con
 | **W2 migrations** | Room step; the `Principal` settings table and notice kind rebuild | W1 (one merge at a time) |
 | **W3 core and policy** | The log's schema, limits and secret check in `crates/core`, with the shared fixture; who may in `crates/policy` | W2 |
 | **W4 API** | Attach, edit, share, omit, withdraw, remove, expiry, reads with the derived part, settings, events | W3 |
-| **W5 Runner** | `RESULT_SCHEMA`'s optional `work_log`, the draft builder from Runner's records, the review screen, `attach_work_log` after submit. Runs the gateway suite (`runner-core.spec.ts`). Built for the agent's four lists ([RUNNER.md](RUNNER.md#work-logs-from-a-run-issue-980-w5)); the observed part waits for its assertion claim (ruling 75) | W4, **Q2** |
+| **W5 Runner** | `RESULT_SCHEMA`'s optional `work_log`, the draft builder from Runner's records, the review screen, `attach_work_log` after submit. Runs the gateway suite (`runner-core.spec.ts`). Built for the agent's four lists ([RUNNER.md](RUNNER.md#work-logs-from-a-run-issue-980-w5)); the observed part waits for its assertion claim ([ruling 75](RULINGS.md#ruling-75)) | W4, **Q2** |
 | **W6 web** | `apps/web` screens following W0 | W4, W0 |
 | **W7 staging acceptance** | Below, against staging; report under `docs/` | W5, W6 |
 

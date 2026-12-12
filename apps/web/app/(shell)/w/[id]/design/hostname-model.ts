@@ -1,6 +1,6 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import { describeCheck, describeHostname, explainReleaseRefusal, type HostnameRequest } from "../settings/release-model";
-import { isHostnameRequest } from "../ship/preview-model";
+import { type HostnameSetup, isHostnameRequest } from "../ship/preview-model";
 
 /**
  * The custom Demo hostname (issue 979, DESIGN-DEMO.md section 6 "Custom host", G6 decisions 1 and 7; the demo's
@@ -27,6 +27,18 @@ export function demoHostnameRead(result: GatewayResult<unknown>): DemoHostnameRe
 /** Why a greyed hostname control is greyed, as the demo's tooltips say. */
 export const ONLY_OWNER_HOSTNAME = "Only the owner can set the Demo's hostname";
 export const ONLY_OWNER_REMOVE = "Only the owner can remove the Demo's hostname";
+
+/**
+ * The demo's DNS and TLS chips for a name `getDemo` shows someone other than the owner, worked out from its `setup_status`
+ * alone, the one setup fact that read carries (`DemoHostnameView`). It adds nothing that read doesn't say: `getDemo` shows
+ * only a claimed name, and a claim means Podster read the TXT record. An ended or failed status gets no chips. Display only.
+ */
+export function demoViewChips(setup: HostnameSetup): { dns: "proved" | "waiting"; tls: "active" | "waiting" } | null {
+  if (setup === "proof_pending") return { dns: "waiting", tls: "waiting" };
+  if (setup === "provider_pending") return { dns: "proved", tls: "waiting" };
+  if (setup === "active") return { dns: "proved", tls: "active" };
+  return null;
+}
 
 /** A Demo hostname request's state, in words: production's, except where those speak of the app. */
 export function describeDemoHostname(request: HostnameRequest): ReturnType<typeof describeHostname> {

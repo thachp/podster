@@ -109,6 +109,7 @@ describe("answering an offer", () => {
     ["accept", "workspace_archived", 409, /archived/],
     ["accept", "rate_limited", 429, /Too many requests/],
     ["decline", "invalid_argument", 400, /Declining needs a reason/],
+    ["accept", "runner_rules_pending", 409, /Runner hasn't confirmed them yet/],
   ] as const)("words a %s failure (%s) plainly", async (change, code, status, words) => {
     const { respondProblem } = await import("./task-acceptance");
     expect(respondProblem(change, code, status)).toMatch(words);

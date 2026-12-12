@@ -121,10 +121,10 @@ module.exports = ({ src, indexHtml, views, section }) => {
     for (const as of OTHERS) { c = page(as); want(st + ' host as ' + as, c, '<input class="in mono" style="flex:1;min-width:180px" disabled placeholder="demo.bakeryonelm.example" aria-label="Custom Demo hostname"><button class="btn" disabled aria-disabled="true" title="Only Elena can set the Demo&#39;s hostname">Connect</button>'.replace('&#39;', "'")); }
   };
   // Nobody else can move or remove it, whatever they click.
-  const inert = (st) => { for (const as of OTHERS) { page(as); for (const act of ['demo-host-check', 'demo-host-dns', 'demo-host-tls', 'demo-host-rm', 'demo-host-rm-go']) { click({ act }); if (!S.design.host || S.design.host.st !== st || S.design.hostAsk) fail(as + ' changed the hostname with ' + act); } } };
+  const inert = (st) => { for (const as of OTHERS.concat('rosa')) { page(as); for (const act of ['demo-host-check', 'demo-host-dns', 'demo-host-tls', 'demo-host-rm', 'demo-host-rm-go']) { click({ act }); if (!S.design.host || S.design.host.st !== st || S.design.hostAsk) fail(as + ' changed the hostname with ' + act); } } };
   hidden('pending'); inert('wait'); c = page('elena');
   // Claimed, TLS pending: DNS proved, TLS waiting; it doesn't serve yet. The owner keeps the records, told to keep them published.
-  click({ act: 'demo-host-dns' }); c = content(); want('host tls', c, CHIPS, 'DNS proved', 'TLS waiting', KEEP, '_podster-challenge.demo.bakeryonelm.example', 'podster-verify=', 'data-act="demo-host-check"', 'data-act="demo-host-tls"', 'data-act="demo-host-rm"'); none('host tls', c, 'TLS active', '<br>demo.bakeryonelm.example');
+  click({ act: 'demo-host-dns' }); c = content(); want('host tls', c, CHIPS, 'DNS proved', 'TLS waiting', KEEP, '_podster-challenge.demo.bakeryonelm.example', 'podster-verify=', 'data-act="demo-host-check"', 'data-act="demo-host-tls"', 'data-act="demo-host-rm"', 'the name won\'t start serving if it\'s gone'); none('host tls', c, 'TLS active', '<br>demo.bakeryonelm.example', 'stops serving');
   hidden('tls'); inert('tls'); c = page('elena');
   // Removing a claimed name asks first; Keep it leaves it.
   click({ act: 'demo-host-rm' }); c = content(); if (!S.design.host) fail('tls removed without asking'); want('tls remove ask', c, 'Remove demo.bakeryonelm.example?', 'data-act="demo-host-rm-go"');
@@ -133,7 +133,7 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // A pending request drops at once.
   input('demo-host', 'demo.bakeryonelm.example'); submit('demo-host'); click({ act: 'demo-host-rm' }); if (S.design.host || toastNow() !== 'The request is dropped.') fail('drop pending ' + toastNow());
   input('demo-host', 'demo.bakeryonelm.example'); submit('demo-host'); click({ act: 'demo-host-dns' });
-  click({ act: 'demo-host-tls' }); c = content(); want('host ok', c, CHIPS, 'DNS proved', 'TLS active', KEEP, '_podster-challenge.demo.bakeryonelm.example', 'data-act="demo-host-rm"'); none('one per room', c, 'data-form="demo-host"', 'TLS waiting', 'data-act="demo-host-check"');
+  click({ act: 'demo-host-tls' }); c = content(); want('host ok', c, CHIPS, 'DNS proved', 'TLS active', KEEP, '_podster-challenge.demo.bakeryonelm.example', 'data-act="demo-host-rm"'); none('one per room', c, 'data-form="demo-host"', 'TLS waiting', 'data-act="demo-host-check"'); want('ok keep', c, 'the name stops serving if it\'s gone');
   for (const as of OTHERS) { c = page(as); want('ok host as ' + as, c, NAME, CHIPS, 'DNS proved', 'TLS active'); none('ok host as ' + as, c, ...RECS); }
   inert('ok'); c = page('elena');
   // Grants: take back and give.
@@ -181,6 +181,10 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // Back to Room only is a takedown (ruling 87): it works with Design off.
   S.design.access = 'public'; c = page(); none('off room only', c, 'data-act="demo-access" data-v="room" disabled');
   click({ act: 'demo-access', v: 'room' }); if (S.design.access !== 'room') fail('off: back to Room only refused');
+  // Design off while a name waits for DNS or TLS: the owner's Check now is greyed with the off reason, and clicking it changes nothing.
+  { const keep = S.design.host; const OFFCHK = 'data-act="demo-host-check" disabled aria-disabled="true" title="Design is off. Turn it on in Settings to change this.">Check now</button>';
+    for (const st of ['wait', 'tls']) { S.design.host = { name: 'demo.bakeryonelm.example', st }; c = page('elena'); want('off check now ' + st, c, OFFCHK); click({ act: 'demo-host-check' }); if (!/design_off/.test(toastNow()) || S.design.host.st !== st) fail('off: check now ' + st + ' ' + toastNow()); }
+    S.design.host = keep; }
   click({ act: 'demo-host-rm' }); if (!S.design.host) fail('off: removed a claimed name without asking'); click({ act: 'demo-host-rm-go' }); if (S.design.host || toastNow() !== 'Removed. The name stops serving the Demo.') fail('off hostname removal');
   // Ruling 95: taking a grant back narrows access, so it works with Design off; giving one doesn't.
   S.design.grants = [['Design Agent', 'agent', 'Elena Lopez', 'today']]; c = page(); want('off take back', c, 'data-act="demo-grant-rm"'); none('off take back', c, 'data-act="demo-grant-rm" disabled');

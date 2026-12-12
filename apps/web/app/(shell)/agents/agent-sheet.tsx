@@ -13,6 +13,7 @@ import type { GatewayResult } from "@/lib/gateway/result";
 import { A2aEndpointSection } from "./a2a-endpoint";
 import { ConnectionBadge, LastSeen } from "./connection-badge";
 import { ParticipationPolicySection } from "./participation-policy";
+import { RunnerRulesRoom } from "./runner-rules-room";
 import { WorkroomCreationSection } from "./workroom-creation";
 import { announceStatus, isArchived, oversightPath, profilePath, seenOf, wakeHost, wakeLabel, type AgentConnection, type AgentRoom } from "./model";
 import { Notice } from "@/components/design-system/layout";
@@ -306,6 +307,8 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
                         See Team
                       </Link>
                     ) : null}
+                    {/* Issue 1046: the room's Runner rules and what its Runner reported, for its organization's admins only. */}
+                    <RunnerRulesRoom roomId={room.workspace_id} agentId={agent.id} agentName={name} inRoom={mine} />
                   </div>
                   <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={saving} aria-label={`Withdraw from ${roomLabel(room)}`} onClick={() => setConfirming({ kind: "withdraw", room })}>
                     Withdraw

@@ -13,7 +13,7 @@ import { membersOf, nameOf, roomPeopleNamesOf } from "../team/model";
 import { DemoHostname } from "./demo-hostname";
 import { demoHostnameRead } from "./hostname-model";
 import { DemoAccess, DemoGrants, DemoShowPicker, PublishFromMain, RevisionActions, SeedDesignNav } from "./design-controls";
-import { day, DEMO_NOT_APP, demoShowOf, demoUrl, designHref, failureText, isDraft, limitsText, mayBeCurrent, OFF_WHY, ONLY_MANAGERS, revisionChips, revisionFrom, revisionWhen, serves, shortBuild, shortCommit, shortRevision, shownIn, type Demo, type DemoRevision, type DesignSettings } from "./model";
+import { day, DEMO_NOT_APP, grantsOf, mainHeadOf, type DemoMainHead, demoShowOf, demoUrl, designHref, failureText, isDraft, limitsText, mayBeCurrent, OFF_WHY, ONLY_MANAGERS, revisionChips, revisionFrom, revisionWhen, serves, shortBuild, shortCommit, shortRevision, shownIn, type Demo, type DemoRevision, type DesignSettings } from "./model";
 
 type Search = Record<string, string | string[] | undefined>;
 
@@ -144,11 +144,21 @@ export default async function Design({ params, searchParams }: { params: Promise
   const visibility = admin ? await gatewayQuery<RoomVisibility>(`${base}/visibility`) : null;
   const roomPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const mayPublic = isOwner || (admin && roomPublic !== false);
+  // Who holds a Demo grant (the room's own people; a guest sees no grants), and the default branch's head for Publish from
+  // main (who may publish, while Design is on). A failed read leaves the panel giving by name and Publish asking for a commit.
+  const [grantsRead, headRead] = await Promise.all([
+    guest ? null : gatewayQuery<unknown>(`${base}/demo/grants`),
+    admin && !off && !archived ? gatewayQuery<DemoMainHead>(`${base}/demo/main-head`) : null,
+  ]);
+  const holders = grantsRead?.ok ? grantsOf(grantsRead.data) : null;
+  const mainHead = headRead?.ok ? mainHeadOf(headRead.data) : null;
   // The custom Demo hostname's whole request is the owner's alone (G6 decision 1), so only the owner's page asks for it.
   const hostnameRead = isOwner ? demoHostnameRead(await gatewayQuery<unknown>(`${base}/demo-hostname`)) : null;
   const names = roomPeopleNamesOf(room);
   const kindOf = (principal: string) => members.find((member) => member.principal_id === principal)?.kind ?? (principal.startsWith("per_") ? "person" : undefined);
   const who = (principal: string) => (principal === me ? "You" : nameOf(principal, kindOf(principal), names));
+  // A participant as the grants panel names them: "Name · role", or "· agent".
+  const label = (member: { principal_id: string; kind?: string; role?: string }) => ({ id: member.principal_id, label: `${nameOf(member.principal_id, member.kind === "agent" ? "agent" : member.kind === "person" ? "person" : undefined, names)}${member.kind === "agent" ? " · agent" : member.role ? ` · ${member.role}` : ""}` });
   const taskHref = (task: string) => `/w/${encodeURIComponent(id)}/tasks?task=${encodeURIComponent(task)}`;
   // A revision's From, linked to its task where the read named one: "#key title · version N", as plain text.
   const from = (revision: DemoRevision) =>
@@ -263,7 +273,7 @@ export default async function Design({ params, searchParams }: { params: Promise
   return (
     <section className="flex flex-col gap-6">
       <SeedDesignNav roomId={id} on={settings.enabled} />
-      <PageHeader title="Design" description={head} actions={writable && !guest ? <PublishFromMain roomId={id} why={manageWhy ?? (off ? OFF_WHY : null)} /> : null} />
+      <PageHeader title="Design" description={head} actions={writable && !guest ? <PublishFromMain roomId={id} why={manageWhy ?? (off ? OFF_WHY : null)} head={mainHead} /> : null} />
       <NotApp />
       {off ? (
         <Panel className="flex flex-col gap-2.5 px-5 py-[18px]">
@@ -334,7 +344,8 @@ export default async function Design({ params, searchParams }: { params: Promise
         <Section label="Demo grants" note="A grant lets its holder publish drafts from a design task they've accepted, and nothing else: no release, preview, merge or repository access.">
           <DemoGrants
             roomId={id}
-            people={members.filter((member) => member.principal_id !== room.owner).map((member) => ({ id: member.principal_id, label: `${nameOf(member.principal_id, member.kind, names)} · ${member.kind === "agent" ? "agent" : member.role}` }))}
+            people={members.filter((member) => member.principal_id !== room.owner).map(label)}
+            holders={holders ? holders.map((grant) => ({ ...label(members.find((member) => member.principal_id === grant.principal_id) ?? { principal_id: grant.principal_id, kind: kindOf(grant.principal_id) }), given: `given by ${who(grant.granted_by)}, ${day(grant.granted_at)}` })) : null}
             mayGive={admin && !off && writable}
             mayTake={admin && writable}
             giveWhy={manageWhy ?? OFF_WHY}

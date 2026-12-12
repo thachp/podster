@@ -208,12 +208,33 @@ describe("with RUNNER_ROOM_RULES off", () => {
       expect(listed).not.toContain(name);
       expect(await as.described(name)).toBe(404);
     }
-    const room = await roomWithRules(off, person, runner.agent);
+    // The rules are set through a gateway with the switch on: off, people's routes answer 404 too (below).
+    const room = await roomWithRules(gateway(true), person, runner.agent);
     for (const name of NAMES) {
       const r = await as.execute(name, { workspace_id: room, revision: 1, outcome: "applied", idempotency_key: crypto.randomUUID() });
       expect([name, r.status, r.data]).toEqual([name, 404, undefined]);
     }
     expect(await executableFor(off.environment, runner.plugin, "confirm_runner_rules", {}, NAMES)).toBeUndefined();
+  });
+
+  it("people's routes answer 404 not_found before the API, so the web says they aren't available here yet", async () => {
+    const off = gateway(false);
+    const person = await signUp(off);
+    const room = (await dash(off, person, "POST", "/v1/workspaces", { name: "Rules room" })).body.id as string;
+    const version = (await dash(off, person, "GET", `/v1/workspaces/${room}`)).body.policy_version;
+    const asked = [
+      ["GET", `/v1/workspaces/${room}/runner-rules`, undefined],
+      ["PUT", `/v1/workspaces/${room}/runner-rules`, { policy_version: version, require_attended: true }],
+      ["GET", `/v1/workspaces/${room}/runner-rules/status`, undefined],
+      ["GET", `/v1/workspaces/${room}/runner-rules/status/agt_none`, undefined],
+    ] as const;
+    for (const [method, path, body] of asked) {
+      const r = await dash(off, person, method, path, body);
+      expect([method, path, r.status, r.body?.error?.code]).toEqual([method, path, 404, "not_found"]);
+    }
+    // Nothing was set: the same read through a gateway with the switch on answers revision 0.
+    const on = await dash(gateway(true), person, "GET", `/v1/workspaces/${room}/runner-rules`);
+    expect([on.status, on.body?.revision]).toEqual([200, 0]);
   });
 });
 

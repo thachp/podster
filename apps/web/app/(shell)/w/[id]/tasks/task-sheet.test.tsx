@@ -646,6 +646,18 @@ describe("offering and canceling", () => {
     expect(screen.getByRole("button", { name: "Assignee: Nobody yet" })).toBeInTheDocument();
   });
 
+  it("tells the owner which agent can't accept until its Runner confirms the room's Runner rules (ruling 89 (2)), and still offers it", async () => {
+    const user = userEvent.setup();
+    answer = (url) =>
+      url === "/api/v1/workspaces/ws_1/runner-rules/status"
+        ? json(200, { revision: 4, agents: [{ agent_id: "agt_a", status: "pending", code: null, confirmed_revision: 3, updated_at: 1_700_000_000_000 }] })
+        : json(200, detail({ status: "open", assignee: null, requester: "per_me", reviewer: "agt_b" }));
+    await open({ room: owner });
+    const menu = await peopleMenu(user, "Assignee");
+    expect(await within(menu).findByText("Can't accept tasks here until it confirms the Runner rules, revision 4")).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitemradio", { name: /Architect/ })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
   it("offers an offered task to someone else, with the current one ticked and not chosen again", async () => {
     const user = userEvent.setup();
     answer = () => json(200, detail({ status: "offered", assignee: "agt_a", requester: "per_me", reviewer: "per_me" }));

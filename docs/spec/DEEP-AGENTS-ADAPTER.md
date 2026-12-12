@@ -14,9 +14,9 @@ Companions: [Runner](RUNNER.md) Â· [Runner specialists](RUNNER-DEEP-AGENTS.md) Â
   - **O2, a 2.00 USD trial:** at most 10 runs at no more than 0.20 USD each, on the existing Claude key, after the scripted tests pass.
   - **O3, demo first:** screens are drafted in `apps/demo` before any web slice.
   - **O4, no MCP in runs.**
-- **Owner, 2026-12-06, ruling 83, which narrows O4:** a run may *read* its task's own room (task, thread, submissions, outputs, decisions and Brief) through Runner, read-only, opt-in per room in `policy.json` and off by default. The container gets no token, Runner refuses other rooms, calls are logged by ID only, and what comes back is untrusted data. Full MCP, or any write tool, in a run is still the owner's call. The architect's ruling 86 built this as two Runner tools, `list_references` and `read_reference` ([RUNNER.md](RUNNER.md#reading-what-a-task-links-to-issue-1029)).
+- **Owner, 2026-12-06, [ruling 83](RULINGS.md#ruling-83), which narrows O4:** a run may *read* its task's own room (task, thread, submissions, outputs, decisions and Brief) through Runner, read-only, opt-in per room in `policy.json` and off by default. The container gets no token, Runner refuses other rooms, calls are logged by ID only, and what comes back is untrusted data. Full MCP, or any write tool, in a run is still the owner's call. The architect's [ruling 86](RULINGS.md#ruling-86) built this as two Runner tools, `list_references` and `read_reference` ([RUNNER.md](RUNNER.md#reading-what-a-task-links-to-issue-1029)).
 
-**How ruling 83 changes this design.** O4 kept every Podster read out of runs. Ruling 83 lets a run read its own room, but only through Runner's own two tools, never through an MCP client in the run. So the Deep Agents driver offers those two tools exactly where the other drivers do, as plain tools of its own (section 3). It never uses LangChain's MCP adapters, and it connects to no MCP server. Nothing else in O4 changes: no write tool, no other room, and no token in the container.
+**How [ruling 83](RULINGS.md#ruling-83) changes this design.** O4 kept every Podster read out of runs. [Ruling 83](RULINGS.md#ruling-83) lets a run read its own room, but only through Runner's own two tools, never through an MCP client in the run. So the Deep Agents driver offers those two tools exactly where the other drivers do, as plain tools of its own (section 3). It never uses LangChain's MCP adapters, and it connects to no MCP server. Nothing else in O4 changes: no write tool, no other room, and no token in the container.
 
 ## 1. What "Deep Agents" means here
 
@@ -140,7 +140,7 @@ Each counts as passed only when it has run. Those marked *staging* count only ag
 | DA-4 | With a scripted chat model: the gate sees every call, `delegate` included. Calls to unbound tools are refused. A `product_manager` session is bound with no write, edit or `execute`, and a scripted call to each is refused. The backend's gaps are each refused with an `error`, never run on the host | Issue criteria 4 and 5, S-61 |
 | DA-5 | A connection hook counts zero network attempts from the driver with the scripted model, and the broker's request count equals the model calls | S-62 |
 | DA-6 | Auto with the scripted model: the lead has only `delegate` and the result. Each delegation runs under `<run_ref>-d<n>`. An ungranted name is refused and recorded `refused`, and a grant revoked mid-run stops the run (`specialist_revoked`). The record matches the one the other drivers send for the same script | Issue criterion 5, S-60 |
-| DA-7 | Reference tools: bound only with `references: true` and never on a lead. They're answered by `ReferenceSession`. No token, gateway host or URL reaches the container. A ref into another room is refused by the server | Ruling 83, ruling 86 |
+| DA-7 | Reference tools: bound only with `references: true` and never on a lead. They're answered by `ReferenceSession`. No token, gateway host or URL reaches the container. A ref into another room is refused by the server | [Ruling 83](RULINGS.md#ruling-83), [ruling 86](RULINGS.md#ruling-86) |
 | DA-8 | In Docker, a `full_stack_engineer` session edits a file and runs a test in the same container and `/work`. With an empty `network`, a scripted `curl` fails. With `["registry.npmjs.org"]`, only that host is reached through the proxy | Issue criterion 4, S-51 |
 | DA-9 | *Staging*, after DA-1 to DA-8: the O2 trial on the existing Claude key. At most 10 runs, each capped at `caps.spend_micro_usd: 200_000`, with `day_caps.spend_micro_usd: 2_000_000`: two explicit Product manager runs, two Auto runs and two Full-stack runs, plus four reserve runs. Usable output, `task.specialist_ran` in history, and spend read from the broker's record | Issue criterion 2, O2 |
 | DA-10 | The slice 8 report: what this validated, what stays open, and whether to keep the adapter | Issue criterion 6 |
@@ -172,7 +172,7 @@ None is built here.
 - **A10. Auto's path:** Runner's own `delegate` and `SupervisedAdapter`. No `createSubAgentMiddleware`, no `task` tool, no general-purpose subagent, no `fork` mode (section 2).
 - **A11. Off in the graph:** planning, summarization, eviction, memory, skills, `permissions`, `interruptOn`, checkpointers and stores.
 - **A12. Result:** a `StructuredOutput` tool through the gate, not `responseFormat`.
-- **A13. Room reads:** `list_references` and `read_reference` as plain tools of the add-on, answered by Runner, under ruling 86's switch and caps. Never an MCP client in the run.
+- **A13. Room reads:** `list_references` and `read_reference` as plain tools of the add-on, answered by Runner, under [ruling 86](RULINGS.md#ruling-86)'s switch and caps. Never an MCP client in the run.
 - **A14. Pins:** re-resolved on the day of the build, with RUNNER-DEEP-AGENTS.md section 8's checks re-run (size, licences, install scripts, churn). The figures there are from 2026-12-02 and are stale.
 
 ## Unverified

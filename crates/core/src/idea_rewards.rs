@@ -77,10 +77,8 @@ pub enum RewardError {
 }
 
 impl RewardError {
-    /// The stable code the API will answer. No route answers one yet: `rewards_off`, `reward_budget_short`,
-    /// `reward_not_eligible` and `idea_rewards_limit` join `Error.code` with slice R6, which marks this `// codes: errors`
-    /// then (packages/contracts/error-codes.mjs refuses an `ApiError` built from a `code()` marked otherwise).
-    // codes: reasons
+    /// The stable code the API answers (slice R6), with [`RewardError::status`]. Each is in `Error.code`.
+    // codes: errors
     pub fn code(self) -> &'static str {
         match self {
             RewardError::InvalidArgument(_) => "invalid_argument",
@@ -94,6 +92,25 @@ impl RewardError {
             RewardError::NotEligible => "reward_not_eligible",
             RewardError::SelfReview => "self_review",
             RewardError::NotFunded => "payment_not_funded",
+        }
+    }
+}
+
+impl RewardError {
+    /// The HTTP status the API answers with [`RewardError::code`].
+    pub fn status(self) -> u16 {
+        match self {
+            RewardError::InvalidArgument(_) => 400,
+            RewardError::RewardsOff => 404,
+            RewardError::PayerNotApproved | RewardError::NotEligible | RewardError::SelfReview => {
+                403
+            }
+            RewardError::IdeasOff
+            | RewardError::WorkspaceArchived
+            | RewardError::PaymentLocked
+            | RewardError::BudgetShort
+            | RewardError::NotFunded => 409,
+            RewardError::RewardsLimit => 429,
         }
     }
 }
@@ -383,6 +400,117 @@ pub fn decide_funding(
             closes_at: now.saturating_add(ROUND_OPEN_MS),
         },
     })
+}
+
+/// How often a `checkout_open` round's payment is read again while Podster waits on Stripe: every five minutes in the day
+/// after it opened (a Checkout Session lasts 24 hours), then hourly while an ACH debit may still be processing.
+pub const OPEN_READ_FAST_MS: i64 = 5 * 60 * 1000;
+/// How often a round is read again after its first day, or after a refund was asked for.
+pub const OPEN_READ_SLOW_MS: i64 = 60 * 60 * 1000;
+/// A round whose read keeps failing is read again in five minutes, and hourly once this many failed in a row. It's never
+/// given up on, since no nudge reaches a round yet. Nothing moves meanwhile, which fails closed: the ledger keeps counting.
+pub const MAX_READ_FAILURES: i64 = 12;
+
+/// When a round whose read failed, `failures` times in a row now, is read next.
+pub fn next_read_after_failure(failures: i64, now: i64) -> i64 {
+    if failures >= MAX_READ_FAILURES {
+        now.saturating_add(OPEN_READ_SLOW_MS)
+    } else {
+        now.saturating_add(OPEN_READ_FAST_MS)
+    }
+}
+
+/// When a round waiting on Stripe is read next, after a read at `now` of a round opened at `opened_at`.
+pub fn next_read_at(opened_at: i64, now: i64) -> i64 {
+    if now.saturating_sub(opened_at) < DAY_MS {
+        now.saturating_add(OPEN_READ_FAST_MS)
+    } else {
+        now.saturating_add(OPEN_READ_SLOW_MS)
+    }
+}
+
+/// What Podster's own read of a round's Checkout Session and its PaymentIntent says, as a [`PaymentRead`]. Only a
+/// PaymentIntent that `succeeded`, with an amount, funds anything; one `processing` (an ACH debit) waits; a session that
+/// `expired` with no payment under way is expired; a completed session whose PaymentIntent went back to needing a payment
+/// method, or was canceled, failed. `None` for a read that says none of these, which moves nothing and is read again.
+pub fn payment_read(
+    session_status: Option<&str>,
+    intent_status: Option<&str>,
+    intent_amount: Option<i64>,
+) -> Option<PaymentRead> {
+    match (session_status, intent_status) {
+        (_, Some("succeeded")) => intent_amount
+            .filter(|amount| *amount >= 0)
+            .map(|amount_minor| PaymentRead::Succeeded { amount_minor }),
+        (_, Some("processing")) => Some(PaymentRead::Processing),
+        (Some("expired"), _) => Some(PaymentRead::CheckoutExpired),
+        (Some("complete"), Some("requires_payment_method" | "canceled")) => {
+            Some(PaymentRead::Failed)
+        }
+        (Some("open" | "complete"), _) => Some(PaymentRead::Processing),
+        _ => None,
+    }
+}
+
+/// What a read of a round's refund says: `refunded` once Stripe says `succeeded`, `failed` once it says `failed` or
+/// `canceled`, and `None` (still `requested`) for anything else, such as `pending`.
+pub fn refund_read(status: Option<&str>) -> Option<RefundStatus> {
+    match status {
+        Some("succeeded") => Some(RefundStatus::Refunded),
+        Some("failed" | "canceled") => Some(RefundStatus::Failed),
+        _ => None,
+    }
+}
+
+/// Whether a round's refund create may be sent, or sent again, under its one idempotency key: only within
+/// [`crate::payment_refunds::REFUND_REPLAY_MS`] of the first call, while Stripe still keeps the key. Past it an outcome never
+/// learned goes to operators, so a lost answer can never make a second refund. `None` (never called) may be sent.
+pub fn refund_replay_allowed(first_called_at: Option<i64>, now: i64) -> bool {
+    first_called_at
+        .is_none_or(|at| now.saturating_sub(at) < crate::payment_refunds::REFUND_REPLAY_MS)
+}
+
+/// What a round still counts in the pilot's ledger, by the room's own record (slice R4's `settle`; ruling 97): its whole
+/// budget while its Checkout is open, since it may still be paid; nothing once it expired unpaid; and once money arrived,
+/// what Stripe charged (`received_minor`), less what was transferred from it and what Stripe confirmed `refunded`. A refund
+/// only `requested`, or one that `failed`, still counts, which fails closed.
+pub fn outstanding(
+    round: &Round,
+    refund_status: Option<RefundStatus>,
+    refund_minor: i64,
+    transferred_minor: i64,
+) -> i64 {
+    match round.status {
+        RoundStatus::CheckoutOpen => round.budget_minor.max(0),
+        RoundStatus::Expired => 0,
+        RoundStatus::Funded | RoundStatus::Closed | RoundStatus::NeedsReview => {
+            let refunded = if refund_status == Some(RefundStatus::Refunded) {
+                refund_minor.max(0)
+            } else {
+                0
+            };
+            round
+                .received_minor
+                .saturating_sub(transferred_minor.max(0))
+                .saturating_sub(refunded)
+                .max(0)
+        }
+    }
+}
+
+/// Whether a round keeps its room from going public or being deleted (`payments_open`, IDEAS.md section 10; ruling 97):
+/// while it's open, while it holds money for operators (`needs_review` with no refund confirmed), and while a closed
+/// round's refund is `requested` or `failed`.
+pub fn holds_room(status: RoundStatus, refund_status: Option<RefundStatus>) -> bool {
+    match status {
+        RoundStatus::CheckoutOpen | RoundStatus::Funded => true,
+        RoundStatus::NeedsReview => refund_status != Some(RefundStatus::Refunded),
+        RoundStatus::Closed => matches!(
+            refund_status,
+            Some(RefundStatus::Requested | RefundStatus::Failed)
+        ),
+        RoundStatus::Expired => false,
+    }
 }
 
 /// An idea's sender, as the room holds them now.

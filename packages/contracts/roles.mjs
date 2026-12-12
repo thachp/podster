@@ -6,11 +6,15 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { DELIVERABLE_TYPES } from "./deliverables.mjs";
 
 export const CATALOG_ID = /^[a-z][a-z0-9_]{1,47}$/;
 /** The access presets an opening can start with, as `createRole` takes them. */
 export const PRESETS = ["public_participant", "guest", "member", "coordinator"];
-const FIELDS = new Set(["catalog_id", "label", "description", "default_preset", "retired"]);
+const FIELDS = new Set(["catalog_id", "label", "description", "default_preset", "default_deliverable", "retired"]);
+/** A deliverable's limits, as `crates/core`'s (DELIVERABLES.md section 3): at most 4 types, text at most 4 KB of UTF-8. */
+const DELIVERABLE_MAX = 4;
+const DELIVERABLE_TEXT_MAX = 4 * 1024;
 export const ROLES_FILE = "packages/contracts/roles.yaml";
 export const WEB_COPY = "apps/web/lib/role-catalog.ts";
 
@@ -38,7 +42,30 @@ export function catalogProblems(doc) {
     if (!text(role.description)) problems.push(`${where}: description must be non-empty text without surrounding spaces`);
     if (!PRESETS.includes(role.default_preset)) problems.push(`${where}: default_preset must be one of ${PRESETS.join(", ")}`);
     if (role.retired !== undefined && role.retired !== true) problems.push(`${where}: retired is either true or left out`);
+    if (role.default_deliverable !== undefined) problems.push(...defaultDeliverableProblems(role.default_deliverable, where));
   }
+  return problems;
+}
+
+/**
+ * What's wrong with a role's `default_deliverable` (DELIVERABLES.md section 6): a mapping of `types`, one to four codes from
+ * the fixed list, each once and in the list's order, and `text`, the words a person starts from. A starting value the web
+ * offers, never saved by itself and never read by the server.
+ */
+export function defaultDeliverableProblems(value, where, codes = DELIVERABLE_TYPES) {
+  const at = `${where}: default_deliverable`;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return [`${at} must be a mapping of types and text`];
+  const problems = [];
+  for (const key of Object.keys(value)) if (key !== "types" && key !== "text") problems.push(`${at} has an unknown field ${key}`);
+  const { types, text: words } = value;
+  if (!Array.isArray(types) || types.length === 0 || types.length > DELIVERABLE_MAX) problems.push(`${at}.types must list 1 to ${DELIVERABLE_MAX} types`);
+  else {
+    for (const code of types) if (!codes.includes(code)) problems.push(`${at}.types: ${JSON.stringify(code)} isn't one of ${codes.join(", ")}`);
+    if (new Set(types).size !== types.length) problems.push(`${at}.types lists a type twice`);
+    else if (types.every((code) => codes.includes(code)) && types.join() !== codes.filter((code) => types.includes(code)).join()) problems.push(`${at}.types must be in the fixed list's order: ${codes.join(", ")}`);
+  }
+  if (!text(words)) problems.push(`${at}.text must be non-empty text without surrounding spaces`);
+  else if (new TextEncoder().encode(words).length > DELIVERABLE_TEXT_MAX) problems.push(`${at}.text must be at most ${DELIVERABLE_TEXT_MAX} bytes`);
   return problems;
 }
 
@@ -123,11 +150,15 @@ const quote = (value) => JSON.stringify(value);
 
 /** The web's generated copy, in full. */
 export function webCopy(doc) {
-  const rows = doc.roles.map((role) => `  { catalog_id: ${quote(role.catalog_id)}, label: ${quote(role.label)}, description: ${quote(role.description)}, default_preset: ${quote(role.default_preset)}, retired: ${role.retired === true} },`);
+  const deliverable = (value) => (value ? `{ types: [${value.types.map(quote).join(", ")}], text: ${quote(value.text)} }` : "null");
+  const rows = doc.roles.map((role) => `  { catalog_id: ${quote(role.catalog_id)}, label: ${quote(role.label)}, description: ${quote(role.description)}, default_preset: ${quote(role.default_preset)}, default_deliverable: ${deliverable(role.default_deliverable)}, retired: ${role.retired === true} },`);
   return `// Generated from packages/contracts/roles.yaml by \`node roles.mjs --write\` in packages/contracts. Don't edit it here:
 // change roles.yaml and write it again. check.mjs fails when this copy differs from the file.
 
-/** The shared role catalog (issue 749). A \`catalog_id\` is stable; the label is only what people read, and nothing matches on it. */
+/**
+ * The shared role catalog (issue 749). A \`catalog_id\` is stable; the label is only what people read, and nothing matches on it.
+ * \`default_deliverable\` is the deliverable a task's form starts from for that role (issue 977), or null: a suggestion only.
+ */
 export const ROLE_CATALOG = [
 ${rows.join("\n")}
 ] as const;

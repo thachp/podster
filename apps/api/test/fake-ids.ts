@@ -19,6 +19,7 @@ const FIXED = 1_000;
 export const FAKE_ID_BLOCKS = {
   "app-store": { block: 13, tag: "as" },
   "demo-hostname": { block: 27, tag: "dh" },
+  "design-demo-gaps": { block: 29, tag: "dg" },
   "design-demo-job": { block: 26, tag: "dj" },
   "design-demo-reads": { block: 28, tag: "dr" },
   "existing-repo-link": { block: 16, tag: "el" },

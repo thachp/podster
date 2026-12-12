@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { setUrl } from "@/test/next-navigation";
 
@@ -78,6 +79,8 @@ const { default: YourWorkrooms } = await import("./workrooms/page");
 const { default: OrganizationSettings } = await import("./organization/page");
 const { default: NewOrganization } = await import("./organizations/new/page");
 const { default: OrganizationAgent } = await import("./organizations/[org]/agents/[agent]/page");
+const { AgentSheet } = await import("./agents/agent-details-sheet");
+const { forgetRoomRepositories } = await import("./w/[id]/settings/repository-read");
 
 const params = Promise.resolve({ id: "ws_1" });
 
@@ -304,10 +307,11 @@ describe("gateway calls per page render", () => {
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/demo", "/api/v1/workspaces/ws_1/demo-hostname", "/api/v1/workspaces/ws_1/demo/grants", "/api/v1/workspaces/ws_1/demo/main-head", "/api/v1/workspaces/ws_1/design/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
-  it("Settings' Rules, for a member: only the shell's and the room's reads, now that who can see it is General's (issue 739)", async () => {
+  it("Settings' Rules, for a member: only the shell's and the room's reads and its Runner rules, now that who can see it is General's (issue 739)", async () => {
     room = { ...room, policy_version: null };
     await inRoom(() => settingsAt("rules"));
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1"].toSorted());
+    // Runner rules (issue 1046) are for anyone taking part; a member never reads their status list.
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/runner-rules"].toSorted());
   });
 
   it("Your workrooms: one page of cards, grouped by the shell's own organizations read, and nothing per group", async () => {
@@ -349,5 +353,89 @@ describe("gateway calls per page render", () => {
     replies.set("/api/v1/workspaces/ws_1/tasks", { ok: true, data: { tasks: Array.from({ length: 50 }, (_, index) => ({ ...task, id: `tsk_${index}`, requester: `per_${index}`, assignee: `agt_${index}` })), next_cursor: null } });
     await inRoom(() => TasksRead({ id: "ws_1" }));
     expect(spent()).toBe(7);
+  });
+});
+
+/**
+ * Your agents' agent Sheet reads in the browser, after the page's render, so these count the browser's calls. Issue 1046: for
+ * each workroom the viewer is in whose Runner rules are on, at most its status, its rules, the room and its repository, and
+ * the repository read is shared with the room's other screens for a minute. A room the viewer isn't in, or one with no
+ * rules, costs its status alone.
+ */
+describe("browser calls on Your agents' agent Sheet (issue 1046)", () => {
+  const ROOMS = [
+    { workspace_id: "ws_a", workspace_name: "A", role: "member", status: "active", left: false },
+    { workspace_id: "ws_b", workspace_name: "B", role: "member", status: "active", left: false },
+    { workspace_id: "ws_none", workspace_name: "No rules", role: "member", status: "active", left: false },
+    { workspace_id: "ws_theirs", workspace_name: "Theirs", role: "guest", status: "active", left: false },
+  ];
+  const status = (revision: number) => ({ agent_id: "agt_1", revision, status: revision ? "applied" : "no_rules", code: null, confirmed_revision: revision, updated_at: revision ? 1 : null });
+  const rules = (room: string) => ({ workspace_id: room, revision: 2, schema: 1, rules: { require_attended: true, tools: ["read"], network: [], outputs_review: false, max_run_minutes: 60 } });
+  const browser: string[] = [];
+  let now = 1_000_000;
+
+  beforeEach(() => {
+    browser.length = 0;
+    now = 1_000_000;
+    forgetRoomRepositories();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    setUrl("/agents?agent=agt_1");
+    vi.stubGlobal("fetch", async (url: string) => {
+      browser.push(url);
+      const room = /^\/api\/v1\/workspaces\/([^/]+)(\/.*)?$/.exec(url);
+      let body: unknown = { error: { code: "not_found" } };
+      if (url === "/api/agents/agt_1") body = { id: "agt_1", org_id: "org_p", name: "Runner", generation: 1, status: "active", inbox_unread: 0, wake: null };
+      else if (url === "/api/v1/agents/agt_1/rooms") body = { rooms: ROOMS, truncated: false };
+      else if (url === "/api/v1/workspaces") body = { workspaces: [{ workspace_id: "ws_a" }, { workspace_id: "ws_b" }, { workspace_id: "ws_none" }] };
+      else if (room && room[2] === "/runner-rules/status/agt_1") body = status(room[1] === "ws_none" ? 0 : 2);
+      else if (room && room[2] === "/runner-rules") body = rules(room[1]);
+      else if (room && room[2] === undefined) body = { id: room[1], owner_name: "Elena" };
+      else if (room && room[2] === "/repository") body = { request: null, repository: null };
+      const ok = !(typeof body === "object" && body !== null && "error" in body);
+      return new Response(JSON.stringify(body), { status: ok ? 200 : 404 });
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const roomReads = (room: string) => [`/api/v1/workspaces/${room}`, `/api/v1/workspaces/${room}/repository`, `/api/v1/workspaces/${room}/runner-rules`, `/api/v1/workspaces/${room}/runner-rules/status/agt_1`];
+  const open = async () => {
+    const view = render(<AgentSheet organizations={[{ id: "org_p", name: "Mine" }]} descriptions={null} />);
+    await screen.findByRole("heading", { name: "Runner" });
+    // Each room it shows once all its reads have answered: the two the viewer is in with the owner's name and rules line.
+    await waitFor(() => expect(screen.getAllByText(/Runner rules, revision 2/)).toHaveLength(3));
+    await waitFor(() => expect(screen.getAllByText("Elena's Runner rules, revision 2")).toHaveLength(2));
+    await waitFor(() => expect(screen.getAllByText(/^Approval before each run/)).toHaveLength(2));
+    return view;
+  };
+
+  it("per room the viewer is in with rules: its status, rules, room and repository, and nothing more", async () => {
+    await open();
+    expect(browser.toSorted()).toEqual(
+      [
+        "/api/agents/agt_1",
+        "/api/v1/agents/agt_1/rooms",
+        "/api/v1/workspaces",
+        ...roomReads("ws_a"),
+        ...roomReads("ws_b"),
+        "/api/v1/workspaces/ws_none/runner-rules/status/agt_1",
+        "/api/v1/workspaces/ws_theirs/runner-rules/status/agt_1",
+      ].toSorted(),
+    );
+  });
+
+  it("opening it again within the minute reads each repository no more, and after the minute once more", async () => {
+    (await open()).unmount();
+    browser.length = 0;
+    now += 59_000;
+    (await open()).unmount();
+    expect(browser.filter((url) => url.endsWith("/repository"))).toEqual([]);
+    expect(browser.filter((url) => url.endsWith("/runner-rules"))).toHaveLength(2);
+    browser.length = 0;
+    now += 2_000;
+    await open();
+    expect(browser.filter((url) => url.endsWith("/repository")).toSorted()).toEqual(["/api/v1/workspaces/ws_a/repository", "/api/v1/workspaces/ws_b/repository"]);
   });
 });

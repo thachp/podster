@@ -268,3 +268,147 @@ fn an_unread_cap_is_told_on_the_first_try_and_then_about_hourly() {
     // At the retry wait's most, 5 minutes, twelve tries are an hour.
     assert_eq!(flag_wait_ms(50) * STORAGE_CAP_TOLD_EVERY, 60 * 60 * 1000);
 }
+
+const MIN: i64 = 60 * 1000;
+const DAY: i64 = 24 * 60 * MIN;
+
+#[test]
+fn a_cleanup_window_starts_only_on_a_full_label_for_thirty_minutes() {
+    let now = 1_950_000_000_000;
+    assert_eq!(CLEANUP_WINDOW_MS, 30 * MIN);
+    assert_eq!(CLEANUP_EVERY_MS, DAY);
+    let started = CleanupWindow {
+        started_at: now,
+        ends_at: now + 30 * MIN,
+    };
+    assert_eq!(
+        decide_cleanup(true, None, None, false, now),
+        Ok(CleanupStart::Started(started))
+    );
+    assert_eq!(
+        decide_cleanup(false, None, None, false, now),
+        Err(CleanupRefusal::NotFull)
+    );
+    assert_eq!(
+        decide_cleanup(false, None, None, true, now),
+        Err(CleanupRefusal::NotFull)
+    );
+    assert_eq!(CleanupRefusal::NotFull.code(), "storage_not_full");
+    assert_eq!(CleanupRefusal::NotFull.status(), 409);
+    // Open from its start until just before its end, and never before its start (a clock set back).
+    assert!(started.open_at(now));
+    assert!(started.open_at(now + 30 * MIN - 1));
+    assert!(!started.open_at(now + 30 * MIN));
+    assert!(!started.open_at(now - 1));
+}
+
+#[test]
+fn an_open_window_is_answered_as_it_is_and_never_extended() {
+    let start = 1_950_000_000_000;
+    let window = CleanupWindow {
+        started_at: start,
+        ends_at: start + 30 * MIN,
+    };
+    for now in [start, start + MIN, start + 30 * MIN - 1] {
+        // Whoever asks, full or not (the window took the key away, so the label reads full still).
+        for (full, operator) in [(true, false), (false, false), (true, true)] {
+            assert_eq!(
+                decide_cleanup(full, Some(window), Some(start), operator, now),
+                Ok(CleanupStart::Running(window))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_person_may_start_one_a_day_and_an_operators_window_isnt_counted() {
+    let start = 1_950_000_000_000;
+    let window = CleanupWindow {
+        started_at: start,
+        ends_at: start + 30 * MIN,
+    };
+    let next = start + DAY;
+    // Over, but within the day: refused until 24 hours after the last start a person made.
+    assert_eq!(
+        decide_cleanup(true, Some(window), Some(start), false, start + 30 * MIN),
+        Err(CleanupRefusal::TooSoon { retry_after: next })
+    );
+    assert_eq!(
+        decide_cleanup(true, Some(window), Some(start), false, next - 1),
+        Err(CleanupRefusal::TooSoon { retry_after: next })
+    );
+    assert_eq!(
+        CleanupRefusal::TooSoon { retry_after: next }.code(),
+        "storage_cleanup_too_soon"
+    );
+    assert!(matches!(
+        decide_cleanup(true, Some(window), Some(start), false, next),
+        Ok(CleanupStart::Started(_))
+    ));
+    // An operator may start one inside the day, and theirs doesn't move a person's next.
+    assert!(matches!(
+        decide_cleanup(true, Some(window), Some(start), true, start + 31 * MIN),
+        Ok(CleanupStart::Started(_))
+    ));
+    let operators = CleanupWindow {
+        started_at: start + 31 * MIN,
+        ends_at: start + 61 * MIN,
+    };
+    assert_eq!(
+        decide_cleanup(
+            true,
+            Some(operators),
+            Some(start),
+            false,
+            start + 2 * 60 * MIN
+        ),
+        Err(CleanupRefusal::TooSoon { retry_after: next })
+    );
+    // Only operators' windows so far: a person may start one at once.
+    assert!(matches!(
+        decide_cleanup(true, Some(operators), None, false, start + 2 * 60 * MIN),
+        Ok(CleanupStart::Started(_))
+    ));
+}
+
+#[test]
+fn a_clock_set_back_never_opens_a_window_early() {
+    let start = 1_950_000_000_000;
+    let window = CleanupWindow {
+        started_at: start,
+        ends_at: start + 30 * MIN,
+    };
+    // Read earlier than the last start: not open, and too soon until a day after that start.
+    assert_eq!(
+        decide_cleanup(true, Some(window), Some(start), false, start - DAY),
+        Err(CleanupRefusal::TooSoon {
+            retry_after: start + DAY
+        })
+    );
+}
+
+#[test]
+fn a_windows_row_goes_once_the_daily_rule_no_longer_needs_it() {
+    let start = 1_950_000_000_000;
+    let window = CleanupWindow {
+        started_at: start,
+        ends_at: start + 30 * MIN,
+    };
+    assert!(!cleanup_forgotten(window, Some(start), start + 31 * MIN));
+    assert!(!cleanup_forgotten(window, Some(start), start + DAY - 1));
+    assert!(cleanup_forgotten(window, Some(start), start + DAY));
+    // An operator's later window keeps the row until its own day is past, and a person's earlier start doesn't shorten it.
+    let operators = CleanupWindow {
+        started_at: start + 60 * MIN,
+        ends_at: start + 90 * MIN,
+    };
+    assert!(!cleanup_forgotten(operators, Some(start), start + DAY));
+    assert!(cleanup_forgotten(
+        operators,
+        Some(start),
+        start + 60 * MIN + DAY
+    ));
+    assert!(cleanup_forgotten(operators, None, start + 60 * MIN + DAY));
+    // A clock set back keeps it.
+    assert!(!cleanup_forgotten(window, Some(start), start - 1));
+}

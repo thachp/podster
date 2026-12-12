@@ -1,6 +1,6 @@
 # Issue 977 Deliverable staging check
 
-This is the staging check for [issue 977](https://github.com/thachp/podster/issues/977), the Deliverable field, against the acceptance checks DL-01 to DL-10 in [DELIVERABLES.md](spec/DELIVERABLES.md#12-slices-and-tests). Slices V0 to V6 are merged, and main was at `35a1d60a` (PR 1052's merge, which turns `NEW_ROOMS_REQUIRE_DELIVERABLES` on for staging) when this ran. Runner `0.0.1-test.28` carries the deliverable input. The decisions it checks against are ruling 81 and its 2026-12-06 addendum.
+This is the staging check for [issue 977](https://github.com/thachp/podster/issues/977), the Deliverable field, against the acceptance checks DL-01 to DL-10 in [DELIVERABLES.md](spec/DELIVERABLES.md#12-slices-and-tests). Slices V0 to V6 are merged, and main was at `35a1d60a` (PR 1052's merge, which turns `NEW_ROOMS_REQUIRE_DELIVERABLES` on for staging) when this ran. Runner `0.0.1-test.28` carries the deliverable input. The decisions it checks against are [ruling 81](spec/RULINGS.md#ruling-81) and its 2026-12-06 addendum.
 
 - **Date:** 2026-12-06, at about 17:00 to 17:40 UTC.
 - **Staging:** `gateway-staging.podster.dev` for the API and MCP, and `app-staging.podster.dev` for the web app. This run didn't read the deployed version. Every room it made started with the requirement on, so the switch PR is deployed, and staging served the web's Deliverable step, section, side-panel row, review panel and settings row.

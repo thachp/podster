@@ -166,6 +166,7 @@ mod service_delete;
 mod service_size;
 mod ship;
 mod specialists;
+mod storage_cleanup;
 mod store_delete;
 mod submission_files;
 mod submit_fields;
@@ -202,6 +203,7 @@ pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
 pub(crate) use room_delete::erased_tables;
 pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
 pub(crate) use service_delete::INTERNAL_APP_SERVICES_DELETE;
+pub(crate) use storage_cleanup::INTERNAL_STORAGE_CLEANUP;
 pub(crate) use store_delete::INTERNAL_APP_DATA_DELETE;
 pub(crate) use takedown::{
     INTERNAL_APP_SUSPENSION, INTERNAL_HOSTNAME_NOTICE, INTERNAL_TAKEDOWN_CHECK,
@@ -5119,6 +5121,9 @@ impl Workspace {
         if req.path() == service_delete::INTERNAL_APP_SERVICES_DELETE {
             return self.app_services_delete(req).await;
         }
+        if req.path() == storage_cleanup::INTERNAL_STORAGE_CLEANUP {
+            return self.storage_cleanup_operator(req).await;
+        }
         if req.path() == label_retire::INTERNAL_LABEL_RETIRE {
             return self.label_retire(req).await;
         }
@@ -5392,6 +5397,10 @@ impl Workspace {
                 .map_err(|_| ApiError::invalid_argument())?;
             return payment_reads::paid_work_check(&sql, &identity, &body);
         }
+        // A person's controlled agents that this room's Runner rules hold (issue 1046), decided from this room's state.
+        if path == crate::runner_rules_attention::INTERNAL_ATTENTION && method == Method::Get {
+            return runner_rules::attention(&sql, &identity);
+        }
         if path == crate::INTERNAL_DOWNLOAD {
             let body: Value = serde_json::from_str(&req.text().await?)
                 .map_err(|_| ApiError::invalid_argument())?;
@@ -5549,6 +5558,7 @@ impl Workspace {
                     _,
                     "disconnect" | "reconnect" | "rename" | "delete"
                 ]
+                | ["app-storage", "production" | "preview", "cleanup"]
         ) && crate::releases::switched_on(&self.env).await
             && crate::app_services::switched_on(&self.env).await;
         // Design and the Demo site (issue 979, slice G4a) is there only while `DESIGN_DEMOS` is on. Publishing, making a
@@ -5614,6 +5624,8 @@ impl Workspace {
                 | (Method::Post, ["tasks", _, "payment", "refund"])
                 // A sender erasing their idea's text only takes away (IDEAS.md, section 10).
                 | (Method::Post, ["ideas", _, "erase"])
+                // Closing a round of idea rewards only refunds (IDEAS.md section 7.4).
+                | (Method::Post, ["ideas", "rounds", _, "close"])
                 // Erasing what a test report says only takes away (TESTING.md section 9.5).
                 | (Method::Post, ["tasks", _, "test-reports", _, "erase"])
                 // A Runner's confirmation is state about its machine, taken in an archived room too (issue 1046).
@@ -5753,6 +5765,17 @@ impl Workspace {
                 ["ideas"] => ideas::read_list(&sql, &who.caller, &url),
                 ["ideas", "settings"] => ideas::read_settings(&sql, &who.caller, now_ms()),
                 ["ideas", "recognition"] => ideas::read_recognition(&sql, &who.caller, &url),
+                // Idea rewards (issue 919, slice R6): the owner's page and the Send form's reward line, people only.
+                ["ideas", "rewards"] => idea_rewards::read_rewards(
+                    &sql,
+                    &who.caller,
+                    principal::idea_ledger::switches(&self.env),
+                ),
+                ["ideas", "rewards", "offer"] => idea_rewards::read_offer(
+                    &sql,
+                    &who.caller,
+                    principal::idea_ledger::switches(&self.env),
+                ),
                 ["ideas", idea] => ideas::read_one(&sql, &who.caller, idea),
                 ["tasks", id, "messages"] => queries::list_messages(&sql, &who, id, &url),
                 // Runner reference reads (issue 1029): what the running task references, for its accepted assignee agent.
@@ -6506,6 +6529,32 @@ impl Workspace {
             }
             // The room's Ideas (IDEAS.md, issue 919): people only. The switch is the owner's; a triager's moves are rechecked
             // before a stored answer is replayed, as a decision's are.
+            // Rounds of idea rewards (issue 919, slice R6): the owner's, people only; Stripe after the commit.
+            (Method::Post, ["ideas", "rounds"]) => {
+                self.open_idea_round(
+                    &identity,
+                    &who,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
+            (Method::Post, ["ideas", "rounds", round, "close"]) => {
+                self.close_idea_round(
+                    &identity,
+                    &who,
+                    round,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
             (Method::Put, ["ideas", "settings"]) => self.command(
                 &identity,
                 key,
@@ -7612,6 +7661,29 @@ impl Workspace {
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
                         service_delete::handle_delete(sql, who, &binding, &body, holds, runs, now)
+                    },
+                )
+            }
+            // A cleanup window on a full environment (issue 892, ruling 93), as the services' changes: who first, by the
+            // room's rows, then the caller's own record, and the transaction checks again. No cloud call is made here: the
+            // size job takes the key away, and puts it back at the window's end if still full.
+            (Method::Post, ["app-storage", environment, "cleanup"]) if app_services_route_on => {
+                app_services::may_change(&who)?;
+                let environment =
+                    storage_cleanup::environment(environment).ok_or_else(ApiError::not_found)?;
+                let reads = self.config_reads(&identity.id, false).await?;
+                let caller_id = identity.id.clone();
+                let runs = store_delete::provider_configured(&self.env, &sql);
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| app_services::may_change(who),
+                    move |sql, who, _now| {
+                        let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
+                        storage_cleanup::handle_start(sql, who, environment, &body, holds, runs)
                     },
                 )
             }

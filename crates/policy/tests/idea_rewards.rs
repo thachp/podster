@@ -150,3 +150,20 @@ fn ruling_92_the_payout_is_the_payees_the_owners_human_admins_and_operators_only
     }
     assert!(!is_reward_event("idea.accepted"));
 }
+
+#[test]
+fn only_the_owner_and_human_admins_control_the_budget_never_an_agent_or_a_coordinator() {
+    assert!(controls_budget(&plain("per_O", Person, Role::Owner)));
+    assert!(controls_budget(&plain("per_A", Person, Role::Admin)));
+    assert!(!controls_budget(&with(
+        "per_C",
+        Person,
+        Role::Member,
+        Scopes::COORDINATOR
+    )));
+    assert!(!controls_budget(&plain("per_M", Person, Role::Member)));
+    assert!(!controls_budget(&plain("per_G", Person, Role::Guest)));
+    for agent in every_agent() {
+        assert!(!controls_budget(&agent));
+    }
+}

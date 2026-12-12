@@ -218,7 +218,7 @@ function contractRoutes() {
  * provider's two namespaces, which only this partition's calls name (`CONTENT_PARTITIONS` in test/fake-content.ts),
  * and the GitHub fake its calls reach.
  */
-const pool = (partition: ContentPartition, github: GithubFake = "shared", stripeKey: string = FAKE_STRIPE.testKey, paidTasks = false) =>
+const pool = (partition: ContentPartition, github: GithubFake = "shared", stripeKey: string = FAKE_STRIPE.testKey, paidTasks = false, ideaRewards = false) =>
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
@@ -243,6 +243,9 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
           // The kill switch (issue 846, slice P4): `"false"` as wrangler.jsonc's top level has it, but in the one project whose files
           // test what it lets through (`PAID_TASKS_ON` below). No environment is switched on by this.
           PAID_TASKS: paidTasks ? "true" : "false",
+          // Idea rewards' switch (issue 919, slice R4): unset, as every environment has it, but in the one project whose files
+          // test what it lets through (`IDEA_REWARDS_ON` below). No environment is switched on by this.
+          ...(ideaRewards ? { IDEA_REWARDS: "true" } : {}),
           PREVIEW_TICKET_KEY: `test-run:${previewSeed}`,
           TEST_PREVIEW_TICKET_PUBLIC: previewPublic,
           SCANNER_SECRET: "test-scanner-secret",
@@ -378,6 +381,8 @@ const OWN_GITHUB = "test/provisioning.spec.ts";
 const LIVE_STRIPE_KEY = "test/stripe-live-key.spec.ts";
 /** The spec files whose pool has `PAID_TASKS` switched on (issue 846, slices P4 to P8, P5b and P9b). Every other file's has it off. */
 const PAID_TASKS_ON = ["test/payouts.spec.ts", "test/payments.spec.ts", "test/payment-release.spec.ts", "test/payment-refunds.spec.ts", "test/operator-payments.spec.ts", "test/payment-close.spec.ts", "test/payment-agents.spec.ts", "test/paid-tasks-p9b.spec.ts"];
+/** The spec files whose pool has `IDEA_REWARDS` and `PAID_TASKS` switched on (issue 919, slice R4). Every other file's has it unset. */
+const IDEA_REWARDS_ON = ["test/idea-ledger.spec.ts", "test/idea-rounds.spec.ts"];
 // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
 const shared = { testTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] };
 
@@ -400,9 +405,10 @@ function roomSteps(): Record<string, { step: number; sql: string }> {
 export default defineConfig({
   test: {
     projects: [
-      { plugins: [pool("default")], test: { ...shared, name: "api", include: ["test/**/*.spec.ts"], exclude: [...Object.values(OWN_PARTITION), OWN_GITHUB, LIVE_STRIPE_KEY, ...PAID_TASKS_ON] } },
+      { plugins: [pool("default")], test: { ...shared, name: "api", include: ["test/**/*.spec.ts"], exclude: [...Object.values(OWN_PARTITION), OWN_GITHUB, LIVE_STRIPE_KEY, ...PAID_TASKS_ON, ...IDEA_REWARDS_ON] } },
       { plugins: [pool("default", "shared", FAKE_STRIPE.liveKey)], test: { ...shared, name: "stripe-live-key", include: [LIVE_STRIPE_KEY] } },
       { plugins: [pool("default", "shared", FAKE_STRIPE.testKey, true)], test: { ...shared, name: "paid-tasks-on", include: PAID_TASKS_ON } },
+      { plugins: [pool("default", "shared", FAKE_STRIPE.testKey, true, true)], test: { ...shared, name: "idea-rewards-on", include: IDEA_REWARDS_ON } },
       // The default content partition, as before, but a GitHub fake of its own (`GITHUB_FAKES` above).
       { plugins: [pool("default", "provisioning")], test: { ...shared, name: "provisioning", include: [OWN_GITHUB] } },
       ...Object.entries(OWN_PARTITION).map(([partition, file]) => ({

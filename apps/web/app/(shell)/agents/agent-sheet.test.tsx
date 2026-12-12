@@ -6,6 +6,7 @@ import { currentUrl, navigate, routerCalls, setUrl } from "@/test/next-navigatio
 import { AgentSheet } from "./agent-details-sheet";
 import { DISCONNECT_CHECK_MS } from "./agent-sheet";
 import { wakeLabel } from "./model";
+import { forgetRoomRepositories } from "../w/[id]/settings/repository-read";
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response> | undefined;
 
@@ -39,6 +40,7 @@ beforeEach(() => {
   calls.length = 0;
   agent = { ...AGENT };
   special = () => undefined;
+  forgetRoomRepositories();
   vi.stubGlobal("fetch", vi.fn(server));
   setUrl("/agents?agent=agt_1");
 });
@@ -449,7 +451,8 @@ describe("the agent's workrooms", () => {
   it("come from the rooms route, with no 'may be incomplete' and no reads of each room", async () => {
     render(<Screen />);
     await opened();
-    expect(calls.map((call) => call.url).sort()).toEqual(["/api/agents/agt_1", "/api/v1/agents/agt_1/rooms", "/api/v1/workspaces"]);
+    // Each current room's Runner rules status is its own read (issue 1046), and nothing else is read per room.
+    expect(calls.map((call) => call.url).filter((url) => !url.includes("/runner-rules/status/")).sort()).toEqual(["/api/agents/agt_1", "/api/v1/agents/agt_1/rooms", "/api/v1/workspaces"]);
     expect(screen.queryByText(/may be incomplete/)).toBeNull();
     expect(screen.queryByText(/list was cut/)).toBeNull();
   });
@@ -604,5 +607,74 @@ describe("what the model decides", () => {
     expect(wakeLabel(null)).toBe("Off");
     expect(wakeLabel(wake)).toBe("On");
     expect(wakeLabel({ ...wake, enabled: false, consecutive_failures: 3 })).toBe("Off after repeated failures");
+  });
+});
+
+describe("each workroom's Runner rules (issue 1046, ruling 89 (1))", () => {
+  const status = (over: object) => ({ agent_id: "agt_1", revision: 4, status: "applied", code: null, confirmed_revision: 4, updated_at: 1_700_000_000_000, ...over });
+  const rules = { workspace_id: "ws_mine", revision: 4, schema: 1, rules: { require_attended: true, tools: ["read", "search", "write", "edit"], network: ["github.com", "pypi.org"], outputs_review: false, max_run_minutes: 60 } };
+
+  it("shows the status, the rules in a line where the viewer is in the room, and what its Runner reported, sites as a count", async () => {
+    special = (url) => {
+      if (url === "/api/v1/workspaces/ws_mine/runner-rules/status/agt_1") return Response.json(status({ effective: { attended: true, shell: false, outputs_held: false, run_limit_minutes: 45, allowed_sites: 2 } }));
+      if (url === "/api/v1/workspaces/ws_other/runner-rules/status/agt_1") return Response.json(status({ status: "pending", confirmed_revision: 3, workspace_id: undefined }));
+      if (url === "/api/v1/workspaces/ws_mine/runner-rules") return Response.json(rules);
+      if (url === "/api/v1/workspaces/ws_mine") return Response.json({ id: "ws_mine", owner_name: "Elena" });
+      return undefined;
+    };
+    render(<Screen />);
+    await opened();
+    expect(await screen.findByText("Elena's Runner rules, revision 4")).toBeInTheDocument();
+    // Not in the other room, so its owner isn't read for a name.
+    expect(screen.getByText("Runner rules, revision 4")).toBeInTheDocument();
+    expect(await screen.findByText("On its machine: asks before each run · commands off · sent once checks pass · 45 minutes · 2 sites")).toBeInTheDocument();
+    expect(screen.getByText("Approval before each run · no commands · runs up to 1 hour · 2 sites")).toBeInTheDocument();
+    expect(await screen.findByText(/Code Agent can't accept tasks here until it confirms these rules/)).toBeInTheDocument();
+    // Never a site's name, and the rules of a room the viewer isn't in aren't asked for.
+    expect(screen.queryByText(/github\.com|pypi\.org/)).toBeNull();
+    expect(calls.map((call) => call.url)).not.toContain("/api/v1/workspaces/ws_other/runner-rules");
+  });
+
+  it("names the room's linked repository where the viewer is in the room, and never asks another room's", async () => {
+    special = (url) => {
+      if (url.endsWith("/runner-rules/status/agt_1")) return Response.json(status({}));
+      if (url === "/api/v1/workspaces/ws_mine/runner-rules") return Response.json(rules);
+      if (url === "/api/v1/workspaces/ws_mine/repository") return Response.json({ request: null, repository: { id: "rep_1", provider: "github", provider_repo_id: 1, full_name: "podsterdev/customer-order-tracker", visibility: "public", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 } });
+      return undefined;
+    };
+    render(<Screen />);
+    await opened();
+    expect(await screen.findByText("podsterdev/customer-order-tracker")).toBeInTheDocument();
+    expect(screen.getAllByText("Repository")).toHaveLength(1);
+    // No read says which repository a machine last confirmed, so the demo's flag isn't shown.
+    expect(screen.queryByText(/Confirm it in your terminal/)).toBeNull();
+    expect(calls.map((call) => call.url)).not.toContain("/api/v1/workspaces/ws_other/repository");
+  });
+
+  it("shows no Repository row while managed repositories are off or the room has no link", async () => {
+    special = (url) => {
+      if (url.endsWith("/runner-rules/status/agt_1")) return Response.json(status({}));
+      if (url === "/api/v1/workspaces/ws_mine/runner-rules") return Response.json(rules);
+      if (url === "/api/v1/workspaces/ws_mine/repository") return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      return undefined;
+    };
+    render(<Screen />);
+    await opened();
+    expect(await screen.findByText("Approval before each run · no commands · runs up to 1 hour · 2 sites")).toBeInTheDocument();
+    expect(calls.map((call) => call.url)).toContain("/api/v1/workspaces/ws_mine/repository");
+    expect(screen.queryByText("Repository")).toBeNull();
+  });
+
+  it("says Couldn't apply as needing its owner, and shows nothing while the rules are switched off", async () => {
+    special = (url) => {
+      if (url === "/api/v1/workspaces/ws_mine/runner-rules/status/agt_1") return Response.json(status({ status: "not_applied", code: "runner_update_needed", confirmed_revision: 3 }));
+      if (url.includes("/runner-rules")) return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      return undefined;
+    };
+    render(<Screen />);
+    await opened();
+    expect(await screen.findByText("Couldn't apply · Runner needs an update")).toBeInTheDocument();
+    expect(screen.getByText("Nothing runs here on its machine until its Runner is updated.")).toBeInTheDocument();
+    expect(screen.getAllByText(/Runner rules, revision/)).toHaveLength(1);
   });
 });

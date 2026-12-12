@@ -27,8 +27,9 @@ export function schemaShapeProblems(doc) {
   return problems;
 }
 
-/** The OpenAPI 3.1 and JSON Schema keywords a schema object may hold. Anything else, `x-` extensions aside, is a field that
- * slipped into the wrong map, such as a property written inside its neighbour's schema (#468's `delivery`). */
+/** The OpenAPI 3.1 and JSON Schema keywords a schema object may hold. Anything else, the extensions in `SCHEMA_EXTENSIONS`
+ * aside, is a field that slipped into the wrong map, such as a property written inside its neighbour's schema (#468's
+ * `delivery`). */
 export const SCHEMA_KEYWORDS = new Set([
   "$ref", "$id", "$schema", "$comment", "$defs", "title", "description", "type", "enum", "const", "format", "pattern",
   "default", "example", "examples", "nullable", "readOnly", "writeOnly", "deprecated", "properties", "additionalProperties",
@@ -38,17 +39,44 @@ export const SCHEMA_KEYWORDS = new Set([
   "discriminator", "xml", "externalDocs",
 ]);
 
+/** The values `x-audience` may take. `people`: only people ever get this property, never an agent, so a strict agent
+ * reader (Runner) needn't know it (runner-answers.mjs). The prose beside it is for humans; checks read only this. */
+export const AUDIENCES = ["people"];
+
+/** The `x-` extensions a schema object may hold, each with the values it may take (ruling 100). Any other `x-` key is a
+ * problem, so a misspelt `x-audiance` can't pass unread. `x-api-operation` names an operation's API target in pairing.yaml
+ * and existing-repositories.yaml; it sits on an operation, not a schema, so it isn't listed here. */
+export const SCHEMA_EXTENSIONS = { "x-audience": AUDIENCES };
+
+const distance = (a, b) => {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+};
+
+/** The allowed extension closest to `key` by edit distance, for a problem's message. */
+export function nearestExtension(key) {
+  return Object.keys(SCHEMA_EXTENSIONS).reduce((best, name) => (distance(key, name) < distance(key, best) ? name : best));
+}
+
 /**
- * Every schema object in `doc` holding a key that isn't a schema keyword, by path. Schemas are found where OpenAPI puts
- * them (any `schema:` value, `components.schemas`, and `root` itself when `rootIsSchema`), then followed into every
- * subschema: `properties`, `items`, `additionalProperties`, `allOf`/`anyOf`/`oneOf`, `not` and the rest.
+ * Every schema object in `doc` holding a key that isn't a schema keyword, an `x-` key that isn't in `SCHEMA_EXTENSIONS`,
+ * or an extension whose value isn't one that key allows, by path. Schemas are found where OpenAPI puts them (any `schema:` value, `components.schemas`, and `root`
+ * itself when `rootIsSchema`), then followed into every subschema: `properties`, `items`, `additionalProperties`, `allOf`/`anyOf`/`oneOf`, `not` and the rest.
  */
 export function unknownKeywordProblems(doc, rootIsSchema = false) {
   const problems = [];
   const schema = (node, at) => {
     if (!node || typeof node !== "object" || Array.isArray(node)) return;
     for (const key of Object.keys(node)) {
-      if (!SCHEMA_KEYWORDS.has(key) && !key.startsWith("x-")) problems.push(`${at}/${key}: not a schema keyword, so a field sits in the wrong map`);
+      if (key.startsWith("x-")) {
+        if (!Object.hasOwn(SCHEMA_EXTENSIONS, key)) problems.push(`${at}/${key}: not an allowed extension (${Object.keys(SCHEMA_EXTENSIONS).join(", ")}); did you mean ${nearestExtension(key)}?`);
+        else if (!SCHEMA_EXTENSIONS[key].includes(node[key])) problems.push(`${at}/${key}: must be one of ${SCHEMA_EXTENSIONS[key].join(", ")}`);
+      } else if (!SCHEMA_KEYWORDS.has(key)) problems.push(`${at}/${key}: not a schema keyword, so a field sits in the wrong map`);
     }
     for (const map of ["properties", "patternProperties", "$defs"]) {
       if (node[map] && typeof node[map] === "object") for (const [name, child] of Object.entries(node[map])) schema(child, `${at}/${map}/${name}`);

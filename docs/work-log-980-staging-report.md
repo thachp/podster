@@ -1,6 +1,6 @@
 # Issue 980 work log staging check
 
-This is the staging check for [issue 980](https://github.com/thachp/podster/issues/980), the Agent work log, against the acceptance checks WL-01 to WL-09 in [AGENT-WORK-LOG.md](spec/AGENT-WORK-LOG.md#10-what-the-demo-needs-first-and-slices). The contract, server, share and web slices are merged, and main was at `bfdbc510` (PR 1033's merge, the web slice) when this ran. The decisions it checks against are ruling 75 and its two addenda.
+This is the staging check for [issue 980](https://github.com/thachp/podster/issues/980), the Agent work log, against the acceptance checks WL-01 to WL-09 in [AGENT-WORK-LOG.md](spec/AGENT-WORK-LOG.md#10-what-the-demo-needs-first-and-slices). The contract, server, share and web slices are merged, and main was at `bfdbc510` (PR 1033's merge, the web slice) when this ran. The decisions it checks against are [ruling 75](spec/RULINGS.md#ruling-75) and its two addenda.
 
 - **Date:** 2026-12-06, at about 05:30 to 06:10 UTC.
 - **Staging:** `gateway-staging.podster.dev` for the API and MCP, and `app-staging.podster.dev` for the web app. This run didn't read the deployed version. Staging answered every work-log route and tool and served the web's work-log screens, so the four slices are deployed.
@@ -21,7 +21,7 @@ The room had no repository, so A's commits were random 40-hex IDs that the room 
 
 ## What couldn't be run as written
 
-- **Runner (WL-01's Runner part).** Ruling 75 refuses the "Observed by Runner" part until an assertion claim exists, and Runner's slice (W5) isn't merged. WL-01 was run with an MCP agent on a commit instead. The reviewer saw all three labelled parts, with `observed` null and the web showing "None. This agent isn't paired through Runner."
+- **Runner (WL-01's Runner part).** [Ruling 75](spec/RULINGS.md#ruling-75) refuses the "Observed by Runner" part until an assertion claim exists, and Runner's slice (W5) isn't merged. WL-01 was run with an MCP agent on a commit instead. The reviewer saw all three labelled parts, with `observed` null and the web showing "None. This agent isn't paired through Runner."
 - **The agent's work-log settings (WL-07's second half).** Prompt excerpts (owner's Q1) and share without review are a later slice, and no route answers them. Only "excerpts with the setting off" could be checked.
 - **Worker logs (WL-04, WL-09).** Reading staging's Worker logs needs Cloudflare access, which this run doesn't use.
 
@@ -68,7 +68,7 @@ The script recorded **45 passed, 3 failed and 4 not run**. One failure is a real
 
 | Check | Result | What was seen |
 | --- | --- | --- |
-| Agent tools | PASS | A's MCP tool list had `attach_work_log` and `get_work_log`, and no share, omit, withdraw, remove or settings tool. Those are people's actions, as ruling 75 and `capabilities.yaml` say. |
+| Agent tools | PASS | A's MCP tool list had `attach_work_log` and `get_work_log`, and no share, omit, withdraw, remove or settings tool. Those are people's actions, as [ruling 75](spec/RULINGS.md#ruling-75) and `capabilities.yaml` say. |
 
 ### WL-01: a coding task, the controller edits an item and shares (MCP stand-in for Runner)
 
@@ -81,7 +81,7 @@ The script recorded **45 passed, 3 failed and 4 not run**. One failure is a real
 | Reviewer reads three parts bound to the commit | PASS | R's `get_work_log` showed `state: shared` and `source: mcp`. `recorded` held submission 1, A as submitter, T1's commit and `connection: mcp`. `observed` was null and `excerpts` null. `reported` held the edited item and not the original one. |
 | Who reads a shared log | PASS | The owner (200), Mb (member) and the oversight route as CO's admin (200 `shared`) read it. G (a guest, not its task) got `task_not_found`. |
 | Web: the sheet | PASS | In the owner's task Sheet, the Submissions tab showed "Recorded by Podster", "The agent says" and "Reported by Runner", the commit's first 12 digits, "An MCP client", and the edited item, not the original. |
-| Runner's observed part | NOT RUN | Not built (ruling 75; W5 isn't merged). |
+| Runner's observed part | NOT RUN | Not built ([ruling 75](spec/RULINGS.md#ruling-75); W5 isn't merged). |
 
 ### WL-02: a notes-only submission, shared by the controller in the web
 
@@ -104,7 +104,7 @@ The script recorded **45 passed, 3 failed and 4 not run**. One failure is a real
 
 | Check | Result | What was seen |
 | --- | --- | --- |
-| Token shape | PASS | A log holding a made-up `ghp_` token answered `work_log_secret`. The same shape in fullwidth characters, which the server folds (ruling 75's addendum), answered `work_log_secret` too. |
+| Token shape | PASS | A log holding a made-up `ghp_` token answered `work_log_secret`. The same shape in fullwidth characters, which the server folds ([ruling 75](spec/RULINGS.md#ruling-75)'s addendum), answered `work_log_secret` too. |
 | Hidden characters | PASS | A zero-width space, a right-to-left override and a line break each answered `invalid_argument`, and so did a log with no items. |
 | Nothing stored or evented | PASS | After the refusals, A and the controller each got `work_log_not_found`. The room's event count was the same before and after (28), and no marker was in any event or refusal. |
 | Nothing partial kept | PASS | A clean log was then accepted as `draft`, not `work_log_exists`. |
@@ -204,6 +204,6 @@ These aren't recorded as bugs.
 - Staging's Worker logs (WL-04, WL-09).
 - Whether the public room appeared in Explore's listing, and Explore's public preview read.
 - A draft left for 7 days, and the 7-day erase after a room's deletion.
-- An organization admin's withdraw after control moves to another person (ruling 75's 2026-12-06 addendum), and a controller who leaves the room.
+- An organization admin's withdraw after control moves to another person ([ruling 75](spec/RULINGS.md#ruling-75)'s 2026-12-06 addendum), and a controller who leaves the room.
 - An agent whose credential names no person (`not_allowed` on attach).
 - The web's item editor and "Leave it out" button (edit and omit were done through the API; share was done in the web). Phone widths, dark mode and screen readers weren't checked.

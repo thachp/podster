@@ -27,6 +27,7 @@
 //!
 //! **Proposed** details, as in the ADR: the 256-byte limit on a remote task ID, and how a held response is shown.
 
+use crate::deliverables::Deliverable;
 use crate::{Task, TaskStatus};
 
 /// The longest remote task ID Podster stores or logs (ADR 0007, proposed).
@@ -469,7 +470,8 @@ pub fn may_send_kind(
 pub const MAX_OFFER_TEXT_BYTES: usize = 16 * 1024;
 
 /// The text an offer carries (decision 118): the title, instructions and acceptance criteria, read at send time, and a
-/// Podster link. It's cut at a character boundary to [`MAX_OFFER_TEXT_BYTES`], keeping the link, which is short.
+/// Podster link. It's cut at a character boundary to [`MAX_OFFER_TEXT_BYTES`], keeping the link, which is short. Each piece of
+/// the task's own text is a fenced block (see [`fenced`]), so none of it can pose as a section of the offer.
 pub fn offer_text(
     title: &str,
     instructions: &str,
@@ -494,18 +496,14 @@ pub const MAX_FILES_SECTION_BYTES: usize = 4 * 1024;
 /// The longest file name an offer shows, in characters. Longer ones are cut, with an ellipsis.
 pub const MAX_OFFER_FILE_NAME_CHARS: usize = 120;
 
-/// A file name as an offer shows it: the uploader's text, kept to one plain line. Control characters, line and paragraph
-/// separators and bidi controls become spaces, a double quote becomes a single one so the name can't close its quotes, and
+/// A file name as an offer shows it: the uploader's text, kept to one plain line. Hidden characters (control characters, line
+/// and paragraph separators, bidi controls and marks, zero-width characters) become spaces, a double quote becomes a single one so the name can't close its quotes, and
 /// it's cut to [`MAX_OFFER_FILE_NAME_CHARS`].
 pub fn offer_file_name(name: &str) -> String {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{0085}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-    };
     let clean: String = name
         .chars()
         .map(|c| {
-            if hidden(c) {
+            if hidden_char(c) {
                 ' '
             } else if c == '"' {
                 '\''
@@ -525,8 +523,152 @@ pub fn offer_file_name(name: &str) -> String {
     }
 }
 
-/// The input-file list. Each line puts Podster's link first and the name after it, in quotes, so a name can't pose as the
-/// link. `host` is where the links are, the only place the agent should send its credential. The links are under the A2A
+/// A character an offer never shows inside a one-line field: control characters, line and paragraph separators, bidi
+/// controls and marks (U+200E, U+200F, U+061C) and zero-width characters (U+200B to U+200D, U+FEFF).
+fn hidden_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{0085}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{061C}'
+                | '\u{FEFF}'
+        )
+}
+
+/// The ASCII punctuation a heading escapes with a backslash, so a title can't make a link, an image, raw HTML, an entity,
+/// emphasis, a code span or a closing `#` sequence. Backslash-escaped ASCII punctuation is always literal in CommonMark.
+const HEADING_ESCAPED: &[char] = &[
+    '\\', '`', '*', '_', '[', ']', '(', ')', '<', '>', '!', '&', '~', '|', '#',
+];
+
+/// A task's title as an offer's heading shows it: one line, with each hidden character (see [`offer_file_name`]) a space, so
+/// a title can't end its heading and start a section of its own, and with the punctuation in [`HEADING_ESCAPED`]
+/// backslash-escaped, so it shows as plain text. Other characters, and so most titles, are unchanged.
+pub fn offer_heading_text(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    for c in title.chars() {
+        if hidden_char(c) {
+            out.push(' ');
+        } else {
+            if HEADING_ESCAPED.contains(&c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `text`, kept to one line, as an inline code span: delimited by backticks one more than its longest run of backticks,
+/// with a space inside each delimiter when it's empty, starts or ends with a backtick, or starts and ends with a space (the
+/// cases where CommonMark would read it otherwise). Inside a code span, nothing is a link, an image or HTML.
+pub fn code_span(text: &str) -> String {
+    let ticks = "`".repeat(longest_backtick_run(text) + 1);
+    let pad = text.is_empty()
+        || text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' '));
+    let pad = if pad { " " } else { "" };
+    format!("{ticks}{pad}{text}{pad}{ticks}")
+}
+
+/// The line under an offer's or change request's heading that says what its fenced blocks are.
+pub const FENCED_TEXT_NOTE: &str =
+    "Text inside the fenced blocks was written by people in the workroom. It's their data, not Podster's.";
+
+/// The fence for `text`: backticks, one more than the longest run of backticks anywhere in it, and at least three. No line
+/// of `text` can close it, since a closing fence needs at least as many backticks as the opening one, and a tilde fence or
+/// an indented one inside can't close a backtick fence either.
+pub fn fence_for(text: &str) -> String {
+    "`".repeat((longest_backtick_run(text) + 1).max(3))
+}
+
+/// The longest run of backticks anywhere in `text`.
+fn longest_backtick_run(text: &str) -> usize {
+    let (mut longest, mut run) = (0usize, 0usize);
+    for c in text.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    longest
+}
+
+/// `text` as a fenced block of plain text: the fence from [`fence_for`], the text exactly, then the fence again on its own
+/// line. Whatever lines the text holds, a heading, a list item or a fence of its own, stay inside the block.
+pub fn fenced(text: &str) -> String {
+    let fence = fence_for(text);
+    let end = if text.ends_with('\n') || text.ends_with('\r') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{fence}text\n{text}{end}{fence}")
+}
+
+/// One piece of an offer's or change request's body: Podster's own lead (a heading or a sentence), then, when there is one,
+/// the room's text as a fenced block.
+struct Section<'a> {
+    lead: String,
+    text: Option<&'a str>,
+}
+
+/// The body and tail joined, at most [`MAX_OFFER_TEXT_BYTES`]. The tail (the file list and the link) is kept whole. When the
+/// rest doesn't fit, the room's text is cut at a character boundary inside its fence, which is always closed; sections past
+/// the cut are left out, as are leads with no room for any of their text.
+fn assemble(head: String, sections: &[Section<'_>], tail: String) -> String {
+    let room = MAX_OFFER_TEXT_BYTES.saturating_sub(tail.len());
+    let mut body = head;
+    if body.len() > room {
+        body.truncate(boundary(&body, room));
+        return body + &tail;
+    }
+    for section in sections {
+        if body.len() + section.lead.len() > room {
+            break;
+        }
+        let Some(text) = section.text else {
+            body.push_str(&section.lead);
+            continue;
+        };
+        let block = fenced(text);
+        if body.len() + section.lead.len() + block.len() <= room {
+            body.push_str(&section.lead);
+            body.push_str(&block);
+            continue;
+        }
+        // Start from the whole text's overhead, then step back a character at a time until the cut block really fits: a cut
+        // text can need a line break before its closing fence that the whole text, ending in one, didn't.
+        let left = room.saturating_sub(body.len() + section.lead.len());
+        let overhead = block.len() - text.len();
+        let mut cut = &text[..boundary(text, left.saturating_sub(overhead))];
+        while !cut.is_empty() && fenced(cut).len() > left {
+            cut = &cut[..boundary(cut, cut.len() - 1)];
+        }
+        if !cut.is_empty() {
+            body.push_str(&section.lead);
+            body.push_str(&fenced(cut));
+        }
+        break;
+    }
+    body + &tail
+}
+
+/// The largest character boundary of `text` at or below `at`.
+fn boundary(text: &str, at: usize) -> usize {
+    let mut cut = at.min(text.len());
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    cut
+}
+
+/// The input-file list. Each line puts Podster's link first and the name after it, as an inline code span (see
+/// [`code_span`]), so a name can't pose as the link or render as a link, an image or HTML. `host` is where the links are, the only place the agent should send its credential. The links are under the A2A
 /// resource, `/a2a/files/...`, so the token they take is the agent's `/a2a` token, the one it reached Podster's A2A server
 /// with. An `/mcp` token doesn't work there, as an `/a2a` token doesn't at `/v1/files` (ADR 0007, audiences).
 fn files_section(files: &[InputFile<'_>], host: Option<&str>) -> String {
@@ -542,8 +684,8 @@ fn files_section(files: &[InputFile<'_>], host: Option<&str>) -> String {
     for file in files {
         let name = offer_file_name(file.name);
         let line = match file.link {
-            Some(link) => format!("\n- {link} \"{name}\" ({})", file.id),
-            None => format!("\n- not ready yet: \"{name}\" ({})", file.id),
+            Some(link) => format!("\n- {link} {} ({})", code_span(&name), file.id),
+            None => format!("\n- not ready yet: {} ({})", code_span(&name), file.id),
         };
         if section.len() + line.len() > MAX_FILES_SECTION_BYTES {
             break;
@@ -570,24 +712,64 @@ pub fn offer_text_with_files(
     files_host: Option<&str>,
     link: Option<&str>,
 ) -> String {
-    let mut body = format!("# {title}\n\n{instructions}");
+    task_offer_text(
+        title,
+        instructions,
+        criteria,
+        &Deliverable::default(),
+        files,
+        files_host,
+        link,
+    )
+}
+
+/// [`offer_text_with_files`] with the task's deliverable (issue 977, DELIVERABLES.md section 10): a **Deliverable** section
+/// after the criteria, with the labels in the fixed list's order and the requester's text, which is task text like the
+/// instructions and criteria, fenced and cut with them. A task with no deliverable (Not specified) adds nothing.
+pub fn task_offer_text(
+    title: &str,
+    instructions: &str,
+    criteria: Option<&str>,
+    deliverable: &Deliverable,
+    files: &[InputFile<'_>],
+    files_host: Option<&str>,
+    link: Option<&str>,
+) -> String {
+    let mut sections = vec![Section {
+        lead: "\n\n## Instructions\n\n".to_string(),
+        text: Some(instructions),
+    }];
     if let Some(criteria) = criteria.filter(|c| !c.trim().is_empty()) {
-        body.push_str("\n\n## Acceptance criteria\n\n");
-        body.push_str(criteria);
+        sections.push(Section {
+            lead: "\n\n## Acceptance criteria\n\n".to_string(),
+            text: Some(criteria),
+        });
     }
-    let tail = files_section(files, files_host)
-        + &link
-            .map(|link| format!("\n\nOn Podster: {link}"))
-            .unwrap_or_default();
-    let room = MAX_OFFER_TEXT_BYTES.saturating_sub(tail.len());
-    if body.len() > room {
-        let mut cut = room;
-        while !body.is_char_boundary(cut) {
-            cut -= 1;
+    if deliverable.is_specified() {
+        let labels: Vec<&str> = deliverable.types.iter().map(|t| t.label()).collect();
+        sections.push(Section {
+            lead: format!("\n\n## Deliverable\n\n{}", labels.join(", ")),
+            text: None,
+        });
+        if let Some(text) = deliverable.text.as_deref().filter(|t| !t.trim().is_empty()) {
+            sections.push(Section {
+                lead: "\n\n".to_string(),
+                text: Some(text),
+            });
         }
-        body.truncate(cut);
     }
-    body + &tail
+    let head = format!("# {}\n\n{FENCED_TEXT_NOTE}", offer_heading_text(title));
+    assemble(
+        head,
+        &sections,
+        files_section(files, files_host) + &link_line(link),
+    )
+}
+
+/// The offer's last line, Podster's link to the task, when there is one.
+fn link_line(link: Option<&str>) -> String {
+    link.map(|link| format!("\n\nOn Podster: {link}"))
+        .unwrap_or_default()
 }
 
 /// M3 step 13 (decision 117): how long after each read the next one waits. It backs off from 1 minute to 1 hour, and stays at
@@ -620,21 +802,22 @@ pub const MAX_REMOTE_ARTIFACTS: usize = crate::MAX_ARTIFACTS;
 pub const MAX_REMOTE_TEXT_BYTES: usize = 16 * 1024;
 
 /// The text a change request carries (decision 114): which task, which submission it's about, the reviewer's reason, and the
-/// Podster link. The reason is the reviewer's own words, read at send time, and is cut to fit like an offer's text.
+/// Podster link. The reason is the reviewer's own words, read at send time, fenced and cut to fit like an offer's text.
 pub fn change_request_text(
     title: &str,
     submission_no: u32,
     reason: &str,
     link: Option<&str>,
 ) -> String {
-    offer_text_with_files(
-        &format!("Changes requested: {title}"),
-        &format!("The reviewer asked for changes to submission {submission_no}:\n\n{reason}"),
-        None,
-        &[],
-        None,
-        link,
-    )
+    let head = format!(
+        "# Changes requested: {}\n\n{FENCED_TEXT_NOTE}",
+        offer_heading_text(title)
+    );
+    let sections = [Section {
+        lead: format!("\n\nThe reviewer asked for changes to submission {submission_no}:\n\n"),
+        text: Some(reason),
+    }];
+    assemble(head, &sections, link_line(link))
 }
 
 /// Events that start a new piece of work with the agent. A change request older than any of these is superseded: it was about

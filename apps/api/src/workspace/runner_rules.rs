@@ -41,8 +41,8 @@ use podster_core::runner_rules::{
     RunnerRules, SetOutcome, Status, StatusRow, CHANGED, CONFIRM_WINDOW_MS, SCHEMA,
 };
 use podster_policy::runner_rules::{
-    authorize_agent_status, authorize_paired_confirm, may_list_status, may_read_rules,
-    may_see_effective, may_set_rules, PairingFacts,
+    authorize_agent_status, authorize_paired_confirm, controls_agent, may_list_status,
+    may_read_rules, may_see_effective, may_set_rules, PairingFacts,
 };
 use std::collections::HashMap;
 
@@ -216,7 +216,7 @@ fn rules_json(rules: &RunnerRules) -> Value {
 }
 
 /// `getRunnerRules`: the rules, for anyone taking part, person or agent, guests included. `policy_version` and `can` only to
-/// whoever may change them.
+/// whoever may change them, and `updated_at` only to people.
 pub(super) fn read(sql: &SqlStorage, caller: &Caller) -> R<Value> {
     if !may_read_rules(caller) {
         return Err(ApiError::workspace_not_found());
@@ -228,6 +228,13 @@ pub(super) fn read(sql: &SqlStorage, caller: &Caller) -> R<Value> {
         "schema": SCHEMA,
         "rules": rules_json(&now.rules),
     });
+    // When the rules were last changed, for the web's "saved" time; null for a room nobody set them in. People only: Runner
+    // refuses an answer with a key it doesn't know (`runner_update_needed`), so an agent's answer keeps the shape it reads.
+    if caller.kind == PrincipalKind::Person {
+        answer["updated_at"] = json!(rows(sql, "SELECT updated_at FROM runner_rules", vec![])?
+            .first()
+            .and_then(|row| row["updated_at"].as_i64()));
+    }
     if may_set_rules(caller) {
         answer["policy_version"] =
             json!(rows(sql, "SELECT policy_version FROM workspace", vec![])?
@@ -682,4 +689,59 @@ pub(super) fn on_departure(sql: &SqlStorage, principal: &str) -> R<()> {
         "DELETE FROM runner_rules_status WHERE agent_id = ?",
         vec![principal.into()],
     )
+}
+
+/// The room's side of `listRunnerRulesAttention` (`crate::runner_rules_attention`, its `INTERNAL_ATTENTION` path): the
+/// agents taking part here that the caller controls now and that the room's current rules hold, each as
+/// `getRunnerRulesStatus` gives it to that controller, with the room's name.
+///
+/// Everything is decided here from this room's current state, never from the Worker's listing that led to it: who takes
+/// part (`member`), the organization the room holds each agent in, the rules' revision and each status row. Control is
+/// `podster_policy::runner_rules::controls_agent`, the same rule `getRunnerRulesStatus` uses (gate (3)): a person who
+/// administers that organization now, from the gateway's current membership read (`admin_orgs`). A room's owner or admin
+/// who doesn't control an agent gets none of its rows here, though `listRunnerRulesStatus` shows them the room's status.
+///
+/// A row needs attention exactly when core's `accept_gate` refuses the agent (`runner_rules_pending`): it confirmed here
+/// before, either way, and hasn't applied the current revision, so its status is `pending` (held until it confirms) or
+/// `not_applied` (Couldn't apply). An agent that never confirmed isn't held (ruling 89 (2)), so it isn't listed. A room
+/// with no rules, or an archived one, where nothing is accepted, lists none.
+pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
+    if identity.kind != "person" {
+        return Err(ApiError::api(403, "person_only"));
+    }
+    let name = rows(sql, "SELECT name FROM workspace", vec![])?
+        .first()
+        .map(|r| r["name"].clone())
+        .unwrap_or(Value::Null);
+    let mut agents = Vec::new();
+    let revision = current(sql)?.revision;
+    if revision == 0 || room_archived(sql)? {
+        return Ok(json!({ "workspace_name": name, "agents": agents }));
+    }
+    let here = rows(
+        sql,
+        "SELECT principal_id, org_id FROM member WHERE kind = 'agent' AND revoked_at IS NULL ORDER BY principal_id",
+        vec![],
+    )?;
+    for member in here {
+        let (Some(agent), Some(org)) = (text(&member["principal_id"]), text(&member["org_id"]))
+        else {
+            continue;
+        };
+        let administers = identity.admin_orgs.contains(&org);
+        if !controls_agent(PrincipalKind::Person, administers) {
+            continue;
+        }
+        let (row, updated_at) = status_row(sql, &agent)?;
+        if accept_gate(revision, &row).is_ok() {
+            continue;
+        }
+        let mut answer = room_row(&agent, revision, &row, updated_at);
+        answer["revision"] = json!(revision);
+        if let Some(effective) = row.effective.filter(|_| row.applied_revision > 0) {
+            answer["effective"] = effective_json(&effective);
+        }
+        agents.push(answer);
+    }
+    Ok(json!({ "workspace_name": name, "agents": agents }))
 }

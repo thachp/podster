@@ -297,6 +297,8 @@ shareWorkLog POST /v1/workspaces/{ws}/tasks/{t}/submissions/{n}/work-log/share
 spendHostToken POST /v1/host-tokens/spend
 startPairing POST /v1/pairing
 startPayoutOnboarding POST /v1/me/payouts/onboarding
+startStorageCleanup POST /v1/workspaces/{ws}/app-storage/{environment}/cleanup
+startStorageCleanupAsOperator POST /v1/moderation/apps/{label}/storage-cleanup
 startTaskCheckout POST /v1/workspaces/{ws}/tasks/{t}/payment/checkout
 stopContentDomain POST /v1/moderation/content-domain/stop
 submitAgentIdea POST /v1/workspaces/{ws}/agent-ideas

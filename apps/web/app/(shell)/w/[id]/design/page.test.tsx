@@ -331,8 +331,8 @@ describe("Design (issue 979)", () => {
     const section = screen.getByRole("region", { name: "Custom hostname" });
     expect(section).toHaveTextContent("demo.example.com");
     expect(section).toHaveTextContent("Serves the current Demo · HTTPS on");
-    expect(within(section).getByRole("button", { name: "Remove" })).toBeDisabled();
-    expect(within(section).getByRole("button", { name: "Remove" })).toHaveAttribute("title", "Only the owner can remove the Demo's hostname");
+    // The demo shows anyone but the owner no Remove at all, greyed or not.
+    expect(within(section).queryByRole("button", { name: "Remove" })).toBeNull();
   });
 
   it("shows an admin, who may make the Demo Room only, the hostname field greyed: it's the owner's alone (G6 decision 1)", async () => {

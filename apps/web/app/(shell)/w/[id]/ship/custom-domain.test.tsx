@@ -89,7 +89,7 @@ describe("the custom domain", () => {
 
   it("pending: shows the TXT and CNAME records to publish, as text, and offers to drop the request, but no second name", async () => {
     show(on(), { hostname: { request: request() } });
-    expect(screen.getByText("Waiting for proof")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for DNS")).toBeInTheDocument();
     await showRecords();
     const txt = within(screen.getByRole("region", { name: "TXT record" }));
     expect(txt.getByText("TXT")).toBeInTheDocument();
@@ -154,11 +154,11 @@ describe("the custom domain", () => {
     expect(screen.queryByText(DNS_DELAY_NOTE)).toBeNull();
   });
 
-  it("Waiting for DNS: shows when Podster last read Cloudflare and next will, and Check now says what Cloudflare reported, by its code", async () => {
+  it("Waiting for HTTPS: shows when Podster last read Cloudflare and next will, and Check now says what Cloudflare reported, by its code", async () => {
     const checked = Date.UTC(2026, 10, 13, 8, 0, 0);
     const waiting = (over: Partial<HostnameRequest> = {}) => request({ state: "claimed", setup_status: "provider_pending", checked_at: checked, next_check_at: checked + 120_000, provider_status: "pending", ...over });
     show(on(), { hostname: { request: waiting() } });
-    expect(screen.getByText("Waiting for DNS")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for HTTPS")).toBeInTheDocument();
     expect(screen.getByText("2026-11-13 08:00:00 UTC")).toBeInTheDocument();
     expect(screen.getByText("2026-11-13 08:02:00 UTC")).toBeInTheDocument();
     reply = { status: 200, body: { request: waiting({ checked_at: checked + 60_000, provider_status: "blocked" }) } };
@@ -214,7 +214,7 @@ describe("the custom domain", () => {
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     show(on(), { hostname: { request: request() } });
     // Closed: the name and status show; the records and their copy buttons don't.
-    expect(screen.getByText("Waiting for proof")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for DNS")).toBeInTheDocument();
     expect(screen.getByText("Hostname")).toBeInTheDocument();
     expect(screen.getAllByText("app.example.com")[0]).toBeVisible();
     const toggle = screen.getByRole("button", { name: "Show DNS records" });
@@ -265,9 +265,9 @@ describe("the custom domain", () => {
     expect(screen.queryByRole("button", { name: /Copy CNAME/ })).toBeNull();
   });
 
-  it("claimed: waits for DNS until Cloudflare reads the name active, keeps the records shown, and removing says serving stops first", async () => {
+  it("claimed: waits for HTTPS until Cloudflare reads the name active, keeps the records shown, and removing says serving stops first", async () => {
     const first = show(on(), { hostname: { request: request({ state: "claimed", setup_status: "provider_pending" }) } });
-    expect(screen.getByText("Waiting for DNS")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for HTTPS")).toBeInTheDocument();
     await showRecords();
     expect(screen.getByText("c2b1f0e9d8")).toBeInTheDocument();
     expect(screen.getByText("fallback.apps.example")).toBeInTheDocument();
@@ -345,7 +345,7 @@ describe("the preview's custom hostname", () => {
 
   it("to anyone getPreviewHostname doesn't answer, shows only the name and status the preview read gives, with no control", () => {
     const { unmount } = render(<PreviewHostname roomId="ws_1" read={{ kind: "read", preview: preview({ custom_host: { hostname: "preview.example.com", setup_status: "proof_pending" } }) }} />);
-    expect(document.body).toHaveTextContent("preview.example.com · Waiting for proof");
+    expect(document.body).toHaveTextContent("preview.example.com · Waiting for DNS · Podster checks every few minutes");
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.queryAllByRole("button")).toEqual([]);
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -387,9 +387,10 @@ describe("the preview's custom hostname", () => {
 
   it("pending: shows DNS and TLS waiting, the records to publish, Check now and Drop on the preview's routes", async () => {
     manage({ hostname: { kind: "read", request: previewRequest() }, requestedByName: "you" });
-    expect(screen.getByText("Waiting for proof")).toBeInTheDocument();
-    expect(screen.getByText("DNS waiting")).toBeInTheDocument();
-    expect(screen.getByText("TLS waiting")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for DNS")).toBeInTheDocument();
+    // The preview's chips stay a pair, as the demo's preview card shows them, in a group named for what they're about.
+    expect(screen.getByRole("group", { name: "DNS and TLS" })).toHaveTextContent(/DNS waiting.*TLS waiting/);
+    expect(screen.getByText(/add these two records/)).toBeInTheDocument();
     expect(screen.getByText("2026-11-12 by you")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "TXT record" })).getByText("_podster-challenge.preview.example.com")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "CNAME record" })).getByText("fallback.apps.example")).toBeInTheDocument();
@@ -426,6 +427,9 @@ describe("the preview's custom hostname", () => {
     expect(screen.getByRole("link", { name: "Open the preview" })).toHaveAttribute("href", "https://preview.example.com/");
     expect(screen.getByText(OPENING_NEEDS_ACCESS)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+    // The keep-records sentence is the state text's, once: no second line above the records.
+    expect(screen.getByText(/Keep both records published/)).toBeInTheDocument();
+    expect(screen.queryByText(/Keep these records published/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     expect(await screen.findByRole("alertdialog")).toHaveTextContent("The preview stops answering on this name first");
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Disconnect" }));

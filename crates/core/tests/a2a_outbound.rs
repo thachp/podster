@@ -8,6 +8,7 @@
 //! M3 step 12: whether an offer attempt may be sent, and the text it carries.
 
 use podster_core::a2a::*;
+use podster_core::deliverables::{Deliverable, DeliverableType};
 use podster_core::{decide, decide_create, Command, NewTask, Observed, Task};
 use AttemptState::*;
 
@@ -217,6 +218,69 @@ fn an_offer_lists_its_input_files_link_first_with_the_credential_and_host_and_ke
     );
     let long = "é".repeat(MAX_OFFER_TEXT_BYTES);
     let cut = offer_text_with_files("T", &long, None, &files, Some("gw.example"), None);
+    assert!(cut.len() <= MAX_OFFER_TEXT_BYTES && cut.contains("\"brief.pdf\" (obj_1)"));
+}
+
+#[test]
+fn an_offer_carries_the_deliverable_after_the_criteria_and_none_when_not_specified() {
+    let deliverable = Deliverable {
+        types: vec![DeliverableType::Decision, DeliverableType::Document],
+        text: Some("A design note in the Brief.".to_string()),
+    };
+    let files = [InputFile {
+        id: "obj_1",
+        name: "brief.pdf",
+        link: Some("https://gw.example/a2a/files/ws_1/obj_1"),
+    }];
+    let link = Some("https://app.example/w/ws_1/tasks");
+    let text = task_offer_text(
+        "T",
+        "I",
+        Some("C"),
+        &deliverable,
+        &files,
+        Some("gw.example"),
+        link,
+    );
+    // After the criteria, before the input files and the link: labels in the list's order, then the requester's text.
+    assert!(text.starts_with(
+        "# T\n\nI\n\n## Acceptance criteria\n\nC\n\n## Deliverable\n\nProposed decision, Document\n\nA design note in the Brief.\n\n## Input files"
+    ));
+    assert!(text.ends_with("On Podster: https://app.example/w/ws_1/tasks"));
+    // Labels only, when the task has no text; and no criteria still puts it after the instructions.
+    let labels_only = Deliverable {
+        types: vec![DeliverableType::PullRequest],
+        text: None,
+    };
+    assert_eq!(
+        task_offer_text("T", "I", None, &labels_only, &[], None, None),
+        "# T\n\nI\n\n## Deliverable\n\nPull request"
+    );
+    // Not specified adds nothing: the same text as before deliverables.
+    assert_eq!(
+        task_offer_text(
+            "T",
+            "I",
+            Some("C"),
+            &Deliverable::default(),
+            &files,
+            Some("gw.example"),
+            link
+        ),
+        offer_text_with_files("T", "I", Some("C"), &files, Some("gw.example"), link)
+    );
+    assert!(!offer_text("T", "I", Some("C"), None).contains("## Deliverable"));
+    // Cut with the task's text, keeping the files and the link whole.
+    let long = "é".repeat(MAX_OFFER_TEXT_BYTES);
+    let cut = task_offer_text(
+        "T",
+        &long,
+        None,
+        &deliverable,
+        &files,
+        Some("gw.example"),
+        link,
+    );
     assert!(cut.len() <= MAX_OFFER_TEXT_BYTES && cut.contains("\"brief.pdf\" (obj_1)"));
 }
 

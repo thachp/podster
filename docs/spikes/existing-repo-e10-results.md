@@ -114,7 +114,7 @@ Every one was missed by the fakes or the plan, and found only on staging.
 
 ## Owner's decisions during the run
 
-On 2026-12-03 the owner found "approved, but nothing happens" and "the room's owner needs a grant to send" confusing, and chose both recommendations (architect's ruling 28):
+On 2026-12-03 the owner found "approved, but nothing happens" and "the room's owner needs a grant to send" confusing, and chose both recommendations (architect's [ruling 28](../spec/RULINGS.md#ruling-28)):
 
 1. **Owner-implied merge.** The room's owner, the holder of its repository delegation, may merge, or Send to GitHub in an existing-repository room, without a merge grant. Admins and everyone else still need a grant. The review-independence rules are unchanged.
 2. **"Merge when approved".** A per-room switch only the owner changes. When it's on, an approval merges or sends in the same step, but only if the approver could have merged themselves and the independence rule passes; other approvals wait, as before. On by default in existing-repository rooms, where it only opens the upstream pull request and a person still merges on GitHub, and off for Podster-managed repositories.

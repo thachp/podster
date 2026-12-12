@@ -102,7 +102,7 @@ Each real readback, with IDs mapped, went through `podster_core::app_bindings::c
   - a token that reads size without query access (none exists to try);
   - `ServiceTwice` from a real readback;
   - whether a bound database can be deleted while a script still binds it (the script was always deleted first);
-  - D1's per-invocation query limit (ruling 30);
+  - D1's per-invocation query limit ([ruling 30](../spec/RULINGS.md#ruling-30));
   - anything through the content Worker;
   - the staging account;
   - billing (the invoice wasn't read).

@@ -92,10 +92,13 @@ export function DemoHostname({ roomId, owner, read, view, off, writable, request
       </div>
     );
   }
+  // A refused read means Rust doesn't take this person for the owner (the page's view of the room was out of date), so
+  // they're shown what anyone else is: the refusal's wording, never an invitation to refresh. Only a failed read is one.
+  const asOwner = owner && read?.kind !== "refused";
   return (
     <div className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-[18px] py-3">
-      {owner && read?.kind === "failed" ? <ReadFailure /> : null}
-      {view ? <Serving view={view} owner={owner} /> : <Greyed why={owner ? (off ? OFF_WHY : "Refresh to read the Demo's hostname") : ONLY_OWNER_HOSTNAME} />}
+      {asOwner && read?.kind === "failed" ? <ReadFailure /> : null}
+      {view ? <Serving view={view} owner={asOwner} /> : <Greyed why={asOwner ? (off ? OFF_WHY : "Refresh to read the Demo's hostname") : ONLY_OWNER_HOSTNAME} />}
     </div>
   );
 }

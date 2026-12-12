@@ -53,6 +53,14 @@ pub(super) const ERASED: &[&str] = &[
     "idea_agent_settings",
 ];
 
+/// What an idea command needs for its reward line (idea rewards, slice R6; `idea_reward_lines`): the switches, and for an
+/// accept, whether the sender's own object said they're ready for payouts just before the command.
+#[derive(Clone, Copy)]
+pub(super) struct Rewards {
+    pub(super) switches: podster_core::idea_rewards::Switches,
+    pub(super) payee_ready: bool,
+}
+
 /// A list page's default size, and its largest.
 const PAGE_DEFAULT: i64 = 50;
 const PAGE_MAX: i64 = 100;
@@ -342,6 +350,10 @@ fn full(sql: &SqlStorage, caller: &Caller, idea: &Stored) -> R<Value> {
     .collect();
     answer["history"] = json!(history);
     answer["attachments"] = attachments(sql, caller, idea.id())?;
+    // Its reward line (slice R6), for those who read it; absent for an idea that never had one.
+    if let Some(line) = super::idea_reward_lines::line_json(sql, caller, idea.id())? {
+        answer["reward"] = line;
+    }
     // The person who controls the agent that sent it (issue 952) never triages it, but may withdraw it while it's new and
     // archive or restore it after, so it never sticks in a room where they are the only triager (PR 973's review).
     let controls = controller(sql, idea.id())?.as_deref() == Some(caller.id.as_str());
@@ -718,7 +730,13 @@ pub(super) fn handle_settings(
 /// `submitIdea`: a person in the room sends an idea, `new` at version 1, numbered next. Ideas on, the sender not blocked,
 /// within their month and what the room takes, all counted here in this transaction; then a title and a description.
 /// Triagers are told, IDs only.
-pub(super) fn handle_submit(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
+pub(super) fn handle_submit(
+    sql: &SqlStorage,
+    caller: &Caller,
+    body: &Value,
+    switches: podster_core::idea_rewards::Switches,
+    now: i64,
+) -> R<Value> {
     require_person(caller)?;
     if !may_submit(caller) {
         return Err(ApiError::not_allowed());
@@ -759,6 +777,8 @@ pub(super) fn handle_submit(sql: &SqlStorage, caller: &Caller, body: &Value, now
         id.as_str().into(), number.into(), title.as_str().into(), description.as_str().into(),
         caller.id.as_str().into(), now.into(), now.into(),
     ])?;
+    // Its reward set aside, if the funded round covers it (slice R6); sending never stops for want of money.
+    super::idea_reward_lines::on_submit(sql, caller, &id, switches, now)?;
     record(sql, IDEA_SUBMITTED, &caller.id, &id, triagers(sql)?, now)?;
     full(sql, caller, &one(sql, &id)?)
 }
@@ -930,6 +950,7 @@ fn accept_target(body: &Value) -> R<AcceptInto> {
             "attachments",
             "deliverable_types",
             "deliverable_text",
+            "reward_minor",
         ],
     )?;
     match string(body, "task_id")? {
@@ -975,6 +996,7 @@ fn accept_target(body: &Value) -> R<AcceptInto> {
 /// on their own idea (`self_triage`). Accepting creates the task, or links an existing one, in this transaction; the task
 /// starts unassigned, in no cycle, with the triager as requester. Every move is kept in the idea's history, and its sender is
 /// told, IDs only.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_move(
     sql: &SqlStorage,
     caller: &Caller,
@@ -982,6 +1004,7 @@ pub(super) fn handle_move(
     body: &Value,
     step: IdeaMove,
     switched_on: bool,
+    rewards: Rewards,
     now: i64,
 ) -> R<Value> {
     recheck_triage(caller)?;
@@ -1012,6 +1035,10 @@ pub(super) fn handle_move(
         IdeaMove::Accept => ticked(body)?,
         _ => Vec::new(),
     };
+    let reward_minor = match step {
+        IdeaMove::Accept => super::idea_reward_lines::reward_minor_of(body)?,
+        _ => None,
+    };
     let version = version_of(body)?;
     check_version(int(&idea.row["version"]), version).map_err(refused)?;
     let to = decide_move(idea.state(), step).map_err(refused)?;
@@ -1041,6 +1068,26 @@ pub(super) fn handle_move(
                 of_task = Some(task);
             }
             _ => return Err(ApiError::invalid_argument()),
+        }
+    }
+    // The idea's reward line (slice R6), decided before the task is made: an accept promises it, gives it back or adds one;
+    // reject and duplicate give it back; a reopen takes it again if the same round still covers it.
+    match step {
+        IdeaMove::Accept => super::idea_reward_lines::on_accept(
+            sql,
+            caller,
+            id,
+            idea.submitter(),
+            reward_minor,
+            rewards.switches,
+            rewards.payee_ready,
+            now,
+        )?,
+        IdeaMove::Reject | IdeaMove::Duplicate | IdeaMove::Withdraw => {
+            super::idea_reward_lines::on_give_back(sql, id, now)?
+        }
+        IdeaMove::Reopen => {
+            super::idea_reward_lines::on_reopen(sql, id, idea.submitter(), rewards.switches, now)?
         }
     }
     let task_id = match into {
@@ -1117,6 +1164,11 @@ pub(super) fn handle_own(
         decide_move(idea.state(), IdeaMove::Withdraw)
     }
     .map_err(refused)?;
+    // A withdrawn `new` idea, by withdraw or by an erase that withdraws it, gives its set-aside reward back (slice R6).
+    // Erasing an idea past `new` keeps its reward line as it is: a promise stays owed.
+    if idea.status == IdeaStatus::New && to == IdeaStatus::Withdrawn {
+        super::idea_reward_lines::on_give_back(sql, id, now)?;
+    }
     if erase {
         exec(sql, "UPDATE idea SET title = NULL, description = NULL, erased_at = ?, status = ?, version = version + 1, updated_at = ?
             WHERE id = ?", vec![now.into(), to.name().into(), now.into(), id.into()])?;

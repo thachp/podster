@@ -33,8 +33,8 @@
 //! - **Rooms held.** A round open, holding money for review, or refunding, or a ledger settle still owed, keeps the room
 //!   from going public or being deleted (`payments_open`, via `payments::require_none_open`).
 //!
-//! **Not built yet (slice R6, second half):** the reward lines (set aside at submit, promised at accept, given back on
-//! reject, duplicate and withdraw, taken again on reopen), the idea's `reward`, and routing Stripe nudges to rounds.
+//! **Each idea's reward line** (slice R6, second half) is `idea_reward_lines`'s, moved in the idea commands' own
+//! transactions. Routing Stripe nudges to rounds is not built yet.
 //!
 //! Logs carry the round's ID and fixed codes. Never an amount, a URL, a key or anything Stripe answered. Events are ID-only.
 use super::*;
@@ -180,7 +180,7 @@ fn round_json(row: &Value) -> R<Value> {
 }
 
 /// A promised reward as the contract's `IdeaReward`, as this reader sees it (ruling 92, amended by 97).
-fn reward_json(row: &Value, sees: bool) -> Value {
+pub(super) fn reward_json(row: &Value, sees: bool) -> Value {
     let status = row["status"]
         .as_str()
         .and_then(RewardStatus::from_name)

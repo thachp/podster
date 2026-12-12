@@ -543,7 +543,7 @@ fn giving_back_and_reopening_move_the_set_aside_money_of_one_round() {
     assert_eq!(decide_give_back(Some(released)), None);
     let round = funded(1_000, 10_000, 0, 0);
     assert_eq!(
-        decide_reopen(Some(released), Some(&round), person()),
+        decide_reopen(true, Some(released), Some(&round), person()),
         Some(LineMove {
             to: LineState::SetAside,
             unreserve_minor: 0,
@@ -556,17 +556,21 @@ fn giving_back_and_reopening_move_the_set_aside_money_of_one_round() {
         unreserve_minor: 0,
         reserve_minor: 0,
     });
-    assert_eq!(decide_reopen(Some(released), Some(&short), person()), none);
+    assert_eq!(
+        decide_reopen(true, Some(released), Some(&short), person()),
+        none
+    );
     let other_round = Line {
         round_is_open: false,
         ..released
     };
     assert_eq!(
-        decide_reopen(Some(other_round), Some(&round), person()),
+        decide_reopen(true, Some(other_round), Some(&round), person()),
         none
     );
     assert_eq!(
         decide_reopen(
+            true,
             Some(released),
             Some(&round),
             Sender {
@@ -581,7 +585,7 @@ fn giving_back_and_reopening_move_the_set_aside_money_of_one_round() {
         round_is_open: false,
         ..released
     };
-    assert_eq!(decide_reopen(Some(ended), None, person()), none);
+    assert_eq!(decide_reopen(true, Some(ended), None, person()), none);
 }
 
 #[test]
@@ -1207,4 +1211,79 @@ fn a_refund_create_is_replayed_under_its_key_only_while_stripe_keeps_it() {
     assert!(refund_replay_allowed(Some(0), REFUND_REPLAY_MS - 1));
     assert!(!refund_replay_allowed(Some(0), REFUND_REPLAY_MS));
     assert!(!refund_replay_allowed(Some(0), REFUND_REPLAY_MS * 2));
+}
+
+#[test]
+fn a_reopen_while_rewards_are_off_sets_nothing_aside_again() {
+    let released = Line {
+        state: LineState::Released,
+        ..set_aside(1_000)
+    };
+    let round = funded(1_000, 10_000, 0, 0);
+    assert_eq!(
+        decide_reopen(false, Some(released), Some(&round), person()),
+        Some(LineMove {
+            to: LineState::EndedOnReopen,
+            unreserve_minor: 0,
+            reserve_minor: 0
+        })
+    );
+    // A line that was never given back isn't moved by a reopen, switched on or off.
+    assert_eq!(
+        decide_reopen(false, Some(set_aside(1_000)), Some(&round), person()),
+        None
+    );
+}
+
+#[test]
+fn a_line_move_keeps_a_round_within_what_it_holds() {
+    let round = funded(1_000, 10_000, 3_000, 2_000);
+    // Give back 1,000 of the set-aside money.
+    assert_eq!(moved_counts(&round, 1_000, 0, 0), Ok((1_000, 3_000)));
+    // Set 1,000 aside again; promise a set-aside 1,000 raised to 1,500.
+    assert_eq!(moved_counts(&round, 0, 1_000, 0), Ok((3_000, 3_000)));
+    assert_eq!(moved_counts(&round, 1_000, 0, 1_500), Ok((1_000, 4_500)));
+    // Up to the last cent, never past it.
+    assert_eq!(moved_counts(&round, 0, 5_000, 0), Ok((7_000, 3_000)));
+    assert_eq!(
+        moved_counts(&round, 0, 5_001, 0),
+        Err(RewardError::BudgetShort)
+    );
+    assert_eq!(
+        moved_counts(&round, 0, 0, 5_001),
+        Err(RewardError::BudgetShort)
+    );
+    // Giving back more than is set aside means the rows disagree: nothing moves.
+    assert_eq!(
+        moved_counts(&round, 2_001, 0, 0),
+        Err(RewardError::PaymentLocked)
+    );
+    for bad in [(-1, 0, 0), (0, -1, 0), (0, 0, -1)] {
+        assert_eq!(
+            moved_counts(&round, bad.0, bad.1, bad.2),
+            Err(RewardError::PaymentLocked)
+        );
+    }
+    // Nothing is set aside or promised from a round that isn't funded; giving back from one is only to zero.
+    let mut closed = round;
+    closed.status = RoundStatus::Closed;
+    closed.reserved_minor = 0;
+    assert_eq!(
+        moved_counts(&closed, 0, 1_000, 0),
+        Err(RewardError::PaymentLocked)
+    );
+    assert_eq!(
+        moved_counts(&closed, 0, 0, 1_000),
+        Err(RewardError::PaymentLocked)
+    );
+    assert_eq!(moved_counts(&closed, 0, 0, 0), Ok((0, 3_000)));
+}
+
+#[test]
+fn a_promise_starts_committed_for_a_ready_payee_and_waits_60_days_otherwise() {
+    assert_eq!(commit_status(true, 5), (RewardStatus::Committed, None));
+    assert_eq!(
+        commit_status(false, 5),
+        (RewardStatus::AwaitingPayee, Some(5 + PAYEE_READY_MS))
+    );
 }

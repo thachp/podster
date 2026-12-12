@@ -93,6 +93,7 @@ mod downloads;
 mod held;
 mod hostname;
 mod hostname_recheck;
+mod idea_reward_lines;
 mod idea_rewards;
 mod ideas;
 mod label_retire;
@@ -5931,6 +5932,11 @@ impl Workspace {
         let target = parts.get(4).map(|s| (*s).to_string()).unwrap_or_default();
         let verb = parts.get(5).map(|s| (*s).to_string()).unwrap_or_default();
         let switched_on = provisioning::enabled(&self.env, &sql)?;
+        // Idea rewards' switches (slice R6), for the idea commands that move a reward line.
+        let rewards = ideas::Rewards {
+            switches: principal::idea_ledger::switches(&self.env),
+            payee_ready: false,
+        };
         // Switched off, a managed-repository command answers where a missing route would, after the same body parse.
         if !switched_on && provisioning::is_managed_route(tail) {
             return Err(ApiError::not_found());
@@ -6569,7 +6575,9 @@ impl Workspace {
                 hash,
                 stops_when_archived,
                 test_fail,
-                move |sql, who, now| ideas::handle_submit(sql, &who.caller, &body, now),
+                move |sql, who, now| {
+                    ideas::handle_submit(sql, &who.caller, &body, rewards.switches, now)
+                },
             ),
             // Issue 952: a member agent's write-only idea, on its own route, so no agent reaches `/ideas`. Policy and the
             // owner's switch are asked in the handler, inside the transaction; a retried key replays the first answer.
@@ -6729,6 +6737,11 @@ impl Workspace {
                 ["ideas", idea, verb @ ("accept" | "reject" | "duplicate" | "reopen")],
             ) => {
                 let idea = (*idea).to_string();
+                // Idea rewards (slice R6): the sender's payout readiness, read before an accept that may promise.
+                let rewards = ideas::Rewards {
+                    payee_ready: *verb == "accept" && self.idea_payee_ready(&idea, &body).await,
+                    ..rewards
+                };
                 let step = match *verb {
                     "accept" => podster_core::ideas::IdeaMove::Accept,
                     "reject" => podster_core::ideas::IdeaMove::Reject,
@@ -6743,7 +6756,16 @@ impl Workspace {
                     test_fail,
                     |_, who| ideas::recheck_triage(&who.caller),
                     move |sql, who, now| {
-                        ideas::handle_move(sql, &who.caller, &idea, &body, step, switched_on, now)
+                        ideas::handle_move(
+                            sql,
+                            &who.caller,
+                            &idea,
+                            &body,
+                            step,
+                            switched_on,
+                            rewards,
+                            now,
+                        )
                     },
                 )
             }

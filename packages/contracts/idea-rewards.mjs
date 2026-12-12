@@ -126,10 +126,13 @@ export function ideaRewardProblems(api, classes, text) {
   for (const phrase of ["An idea an agent sent (`submitAgentIdea`", "no triager adds or raises a reward on an agent's idea, one that reopened included, and any `reward_minor` on one is 403 `reward_not_eligible`"]) if (!accept.includes(phrase)) problems.push(`acceptIdea: its summary must say "${phrase}"`);
   const raise = schemas.AcceptIdea?.properties?.reward_minor;
   if (!(raise?.description ?? "").includes("Never on an idea an agent sent: 403 `reward_not_eligible`")) problems.push("AcceptIdea.reward_minor: its description must refuse an idea an agent sent");
-  if (raise?.type !== "integer" || raise.minimum !== BASE[0] || raise.maximum !== BASE[1] || !/\*\*Not built \(idea rewards, slice R6\)\*\*/.test(raise.description ?? "")) problems.push("AcceptIdea.reward_minor: an integer of 500 to 10000 cents, and its description says slice R6 builds it");
+  if (raise?.type !== "integer" || raise.minimum !== BASE[0] || raise.maximum !== BASE[1] || !/\*\*Built \(idea rewards, slice R6\)\*\*/.test(raise.description ?? "") || /Not built/.test(raise.description ?? "")) problems.push("AcceptIdea.reward_minor: an integer of 500 to 10000 cents, and its description says slice R6 built it");
   if ((schemas.AcceptIdea?.required ?? []).includes("reward_minor")) problems.push("AcceptIdea.reward_minor: can't be required");
   const line = schemas.Idea?.properties?.reward;
-  if (line?.$ref !== "#/components/schemas/IdeaRewardLine" || (schemas.Idea?.required ?? []).includes("reward")) problems.push("Idea.reward: must be the IdeaRewardLine schema, not required");
+  if (line?.$ref !== "#/components/schemas/IdeaRewardLine" || (schemas.Idea?.required ?? []).includes("reward") || line?.["x-audience"] !== "people") problems.push("Idea.reward: must be the IdeaRewardLine schema, not required, and marked `x-audience: people` (ruling 100)");
+  // Slice R6's second half built the lines: no idea route says they're unbuilt.
+  for (const id of ["submitIdea", "acceptIdea", "reopenIdea", "getIdea"]) if ((operations.get(id)?.op.summary ?? "").includes("Not built (idea rewards")) problems.push(`${id}: slice R6 built its reward line; its summary must not say it isn't`);
+  for (const schema of ["Idea", "IdeaRewardLine"]) if (JSON.stringify(schemas[schema] ?? {}).includes("Not built (idea rewards")) problems.push(`${schema}: slice R6 built the reward line; it must not say it isn't`);
   // No capability reaches a reward, by operation, path or name, nor any reward schema, at any depth.
   const rewardPaths = new Set(Object.values(REWARDS).map(([, path]) => path));
   for (const [name, cap] of Object.entries(capabilities)) {

@@ -1,6 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 
 // Rounds of idea rewards (issue 919 phase 2, slice R6; IDEAS.md sections 7.3, 7.4, 7.6 and 10; the owner's Q2, Q3 and Q6;
@@ -110,13 +110,14 @@ async function pass(r: Room) {
   await alarmPass(stub(r.id));
 }
 /** Opens a round and has Stripe report it paid for `amount` (the budget by default), then reads it on the alarm. */
-async function funded(r: Room, amount = 10_000) {
+async function funded(r: Room, received = 10_000) {
   const opened = await open(r);
   expect(opened.status, opened.text).toBe(200);
   const round = opened.body.round.id as string;
   const session = (await roundRow(r, round)).checkout_session_id as string;
   const intent = `pi_IrFake${unique()}`;
-  await script("intent", { id: intent, status: "succeeded", amount, currency: "usd", latest_charge: `ch_IrFake${unique()}` });
+  // Asked for the budget; what Stripe charged is `amount_received`, which alone decides (ruling 97).
+  await script("intent", { id: intent, status: "succeeded", amount: 10_000, amount_received: received, currency: "usd", latest_charge: `ch_IrFake${unique()}` });
   await script("session", { id: session, status: "complete", payment_intent: intent });
   await pass(r);
   return { round, intent, session };
@@ -185,11 +186,11 @@ describe("rounds of idea rewards", () => {
     await pass(r);
     expect((await roundRow(r, round.id)).status).toBe("checkout_open");
     const intent = `pi_IrFake${unique()}`;
-    await script("intent", { id: intent, status: "processing", amount: 10_000, currency: "usd" });
+    await script("intent", { id: intent, status: "processing", amount: 10_000, amount_received: 0, currency: "usd" });
     await script("session", { id: session, status: "complete", payment_intent: intent });
     await pass(r);
     expect((await roundRow(r, round.id)).status).toBe("checkout_open");
-    await script("intent", { id: intent, status: "succeeded" });
+    await script("intent", { id: intent, status: "succeeded", amount_received: 10_000 });
     await pass(r);
     const row = await roundRow(r, round.id);
     expect(row).toMatchObject({ status: "funded", funded_minor: 10_000, received_minor: 10_000, payment_intent_id: intent });
@@ -280,6 +281,7 @@ describe("rounds of idea rewards", () => {
     expect((await open(r)).status).toBe(200);
 
     const other = await room();
+    // Asked for the budget, charged another amount: held, counted as charged.
     const { round: held } = await funded(other, 12_000);
     expect(await roundRow(other, held)).toMatchObject({ status: "needs_review", failure_code: "payment_amount_mismatch", received_minor: 12_000, funded_minor: 0 });
     // Counted as Stripe charged it, over the budget (ruling 97), and the room is held for operators.
@@ -300,5 +302,67 @@ describe("rounds of idea rewards", () => {
     await alarmPass(stub(r.id));
     expect(await counted(r)).toEqual([{ round_id: orphan, outstanding_minor: 0, seq: 2 }]);
     expect(await upkeep(r)).toEqual([]);
+  });
+
+  it("schedules a committed round's read in the open's own transaction, and the alarm makes a Checkout the request never made", async () => {
+    const r = await room();
+    // The open's create is held at Stripe (any round's key, once): the round is committed and its read already scheduled
+    // while the request waits.
+    await fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id: "podster:ird_*", times: 1, kind: "hold" }) });
+    const opening = open(r);
+    // Wait for the create to reach Stripe, so the commit has run.
+    await vi.waitFor(async () => {
+      const [made] = await upkeep(r);
+      const asked = await stripeCalls(`path=${encodeURIComponent("/v1/checkout/sessions")}`);
+      expect(asked.some((c) => c.idempotencyKey === `podster:${made?.round_id}:checkout`)).toBe(true);
+    }, { timeout: 15_000, interval: 25 });
+    const [row] = await upkeep(r);
+    expect(row.due_read_at, "scheduled by the commit, before Stripe answered").toBeGreaterThan(0);
+    const round = row.round_id as string;
+    expect(await roundRow(r, round)).toMatchObject({ status: "checkout_open", checkout_session_id: null });
+    // As if the request never came back: the alarm asks Stripe again under the same key and keeps the session.
+    await pass(r);
+    const session = (await roundRow(r, round)).checkout_session_id;
+    expect(session).toMatch(/^cs_/);
+    await fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id: `podster:${round}:checkout`, all: true }) });
+    // The request's own answer names the same session, so its URL is handed out.
+    expect((await opening).status).toBe(200);
+    await script("session", { id: session, status: "expired", payment_intent: null });
+    await pass(r);
+    expect(await roundRow(r, round)).toMatchObject({ status: "expired", failure_code: "checkout_expired" });
+  });
+
+  it("never resends a refund past the time Stripe keeps its key: an unknown outcome goes to operators as failed", async () => {
+    const r = await room();
+    const { round } = await funded(r);
+    const refundKey = `podster:${round}:refund`;
+    await fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id: refundKey, times: 1, kind: "status" }) });
+    const closed = await api(r.owner, "POST", at(r, `/ideas/rounds/${round}/close`), { version: 2 });
+    expect(closed.body).toMatchObject({ refund_status: "requested" });
+    expect((await upkeep(r))[0].refund_first_called_at).toBeGreaterThan(0);
+    // 23 hours on, the outcome still unknown: not sent again.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_round_upkeep SET refund_first_called_at = 1"));
+    await pass(r);
+    expect((await roundRow(r, round)).refund_status).toBe("failed");
+    expect((await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter((c) => c.idempotencyKey === refundKey)).toHaveLength(1);
+    // Still counted, and the room still held.
+    expect((await counted(r))[0].outstanding_minor).toBe(10_000);
+  });
+
+  it("backs a pass that errors off instead of running it again at once", async () => {
+    const r = await room();
+    const { round } = await funded(r);
+    // The 30-day close errors inside its transaction (a table it writes is gone), so nothing moves.
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE idea_round SET closes_at = 1 WHERE id = ?", round);
+      sql.exec("ALTER TABLE idea_reward RENAME TO idea_reward_gone");
+    });
+    const started = Date.now();
+    await pass(r);
+    const [row] = await upkeep(r);
+    expect((await roundRow(r, round)).status).toBe("funded");
+    expect(row.read_failures).toBe(1);
+    expect(row.due_read_at).toBeGreaterThanOrEqual(started + 5 * 60 * 1000 - 1000);
+    await inRoom(r.id, (sql) => sql.exec("ALTER TABLE idea_reward_gone RENAME TO idea_reward"));
   });
 });

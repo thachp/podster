@@ -9,7 +9,8 @@
 -- number, every call to the ledger carrying the next; `owed_seq`, `owed_minor` and `owed_at` a settle the room owes the
 -- ledger, numbered in the room's order, kept until the ledger answers it. `due_read_at` is when the round's Stripe
 -- objects are read next (its Checkout Session and PaymentIntent while `checkout_open`, its refund once asked for), or the
--- 30-day close for a funded round; `read_failures` counts failed reads in a row, read hourly after twelve. Round IDs,
+-- 30-day close for a funded round; `read_failures` counts failed reads in a row, read hourly after twelve; `refund_first_called_at` is when the round's refund
+-- create was first sent, past which (23 hours, while Stripe keeps its key) an unknown outcome goes to operators, never resent. Round IDs,
 -- amounts in cents and times only: never a person, a Stripe object or a URL. A room with an owed settle can't be deleted
 -- (`payments_open`), so the room's erasure, which empties this table before `idea_round`, never drops one. New table,
 -- so the step runs again safely; forward-only.
@@ -22,6 +23,7 @@ CREATE TABLE IF NOT EXISTS idea_round_upkeep (
   owed_at INTEGER CHECK (owed_at IS NULL OR typeof(owed_at) = 'integer'),
   due_read_at INTEGER CHECK (due_read_at IS NULL OR typeof(due_read_at) = 'integer'),
   read_failures INTEGER NOT NULL DEFAULT 0 CHECK (typeof(read_failures) = 'integer' AND read_failures >= 0),
+  refund_first_called_at INTEGER CHECK (refund_first_called_at IS NULL OR typeof(refund_first_called_at) = 'integer'),
   created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
   CHECK ((owed_seq IS NULL) = (owed_minor IS NULL)),
   CHECK ((owed_seq IS NULL) = (owed_at IS NULL)),

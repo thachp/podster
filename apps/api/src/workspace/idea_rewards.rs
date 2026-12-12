@@ -12,19 +12,23 @@
 //!   `paid_tasks_payer` from their own object, then the round's whole budget reserved in the pilot's ledger (slice R4),
 //!   under a round ID the room wrote down first (`idea_round_upkeep`), so a reserve whose round is never committed is
 //!   found and settled back to 0 ten minutes on. Then the command's transaction checks the rows again and commits
-//!   `checkout_open`, with `idea_round.opened`. Only then is the Checkout Session made, keyed by the round's ID
+//!   `checkout_open`, with `idea_round.opened`, and schedules its first read, so a request cut off after the commit still
+//!   leaves a round the alarm makes and reads. Only then is the Checkout Session made, keyed by the round's ID
 //!   (`podster:ird_…:checkout`), so a retry asks Stripe for the same session. Its URL is a bearer link: it goes back in
 //!   the answer and nowhere else. A session Stripe definitely refused expires the round (`checkout_expired`) and settles
 //!   its ledger count to 0; an unknown outcome is asked again under the same key by the alarm.
-//! - **Funded** only on Podster's own read of the session's PaymentIntent: `succeeded` for exactly the budget while the
+//! - **Funded** only on Podster's own read of the session's PaymentIntent: `succeeded` with an `amount_received` (what Stripe charged) of exactly the budget while the
 //!   switches are on (`decide_funding`); an ACH debit `processing` waits; an expired session or a failed debit expires
 //!   the round (`idea_round.expired`) and its ledger count goes to 0; a payment for another amount, or one that lands
 //!   while rewards are off, is held for operators (`needs_review`, `idea_round.needs_review`), counted as charged
-//!   (ruling 97). A round waiting is read every five minutes on its first day, then hourly; no nudge reaches it yet.
+//!   (ruling 97). A round waiting is read every five minutes on its first day, then hourly; no nudge reaches it yet. A
+//!   pass that errors, or leaves its round still due, backs off the same way, never running again at once.
 //! - **Close**, by the owner or 30 days after funding (`decide_close`): every line not promised ends with the round and
 //!   `funded − committed` is asked back as one partial refund of the round's PaymentIntent, keyed by the round's ID
 //!   (`podster:ird_…:refund`), shown `requested` until Podster reads it `refunded`, which settles the ledger to what the
-//!   round still holds. A refund Stripe refuses is `failed`, for operators (slice R7).
+//!   round still holds. A refund Stripe refuses is `failed`, for operators (slice R7). The create is replayed under its
+//!   key only within `REFUND_REPLAY_MS` (23 hours) of the first call, while Stripe keeps the key; past that an outcome
+//!   never learned is `failed` too, never sent again, so a lost answer can't make a second refund.
 //! - **The ledger** is told in the room's order: each settle the room owes is numbered and kept until the ledger answers.
 //! - **Rooms held.** A round open, holding money for review, or refunding, or a ledger settle still owed, keeps the room
 //!   from going public or being deleted (`payments_open`, via `payments::require_none_open`).
@@ -264,6 +268,45 @@ fn set_due(sql: &SqlStorage, round: &str, due: Option<i64>, failures: i64) -> R<
     )
 }
 
+/// After a pass at `started`: a round still due at or before then (the pass errored, or moved nothing) is read again after
+/// `next_read_after_failure`, counting the failure.
+fn back_off_if_still_due(sql: &SqlStorage, round: &str, started: i64) -> R<()> {
+    let Some(row) = rows(
+        sql,
+        "SELECT read_failures FROM idea_round_upkeep WHERE round_id = ? AND due_read_at IS NOT NULL AND due_read_at <= ?",
+        vec![round.into(), started.into()],
+    )?
+    .into_iter()
+    .next() else {
+        return Ok(());
+    };
+    let failures = int(&row["read_failures"]) + 1;
+    set_due(
+        sql,
+        round,
+        Some(next_read_after_failure(failures, now())),
+        failures,
+    )
+}
+
+/// Whether the round's refund create may be sent (again) under its key now: the time of the first call is kept, in the
+/// same transaction, before the first is sent, and none is sent past `REFUND_REPLAY_MS` from it.
+fn refund_call_allowed(sql: &SqlStorage, round: &str, at: i64) -> R<bool> {
+    exec(
+        sql,
+        "UPDATE idea_round_upkeep SET refund_first_called_at = COALESCE(refund_first_called_at, ?) WHERE round_id = ?",
+        vec![at.into(), round.into()],
+    )?;
+    let first = rows(
+        sql,
+        "SELECT refund_first_called_at FROM idea_round_upkeep WHERE round_id = ?",
+        vec![round.into()],
+    )?
+    .first()
+    .and_then(|r| r["refund_first_called_at"].as_i64());
+    Ok(podster_core::idea_rewards::refund_replay_allowed(first, at))
+}
+
 /// Whether the room's idea rewards keep it from going public or being deleted (`payments_open`, IDEAS.md section 10;
 /// ruling 97): a round open, holding money for review or refunding (`holds_room`), a promised reward not yet `paid_out`
 /// or refunded, a ledger settle owed, or a round ID written down whose round is still settling.
@@ -485,6 +528,9 @@ fn commit_open(
             now.into(),
         ],
     )?;
+    // Read from now on, whatever becomes of this request: a round whose Checkout is never made here is made and read by
+    // the alarm, so no committed round sticks in `checkout_open` unread.
+    set_due(sql, round, Some(now + RETRY_MS), 0)?;
     event(sql, OPENED, &caller.id, &caller.id, now)?;
     let row = round_row(sql, round)?.ok_or_else(|| ApiError::internal("a round not kept"))?;
     round_json(&row)
@@ -1045,6 +1091,12 @@ impl Workspace {
                 continue;
             };
             let outcome = self.round_pass(&stripe, &round, switches).await;
+            // A pass that errored, or that left its due time in the past, is read again after a back-off, never at once,
+            // so the alarm can't loop on Stripe.
+            let (store, id) = (sql.clone(), round.clone());
+            transaction_sync(&self.state, move || {
+                back_off_if_still_due(&store, &id, started)
+            })?;
             console_log!(
                 "{}",
                 json!({ "at": "idea_rounds.read", "round": round, "outcome": outcome.as_ref().map_or_else(|e| e.code().unwrap_or("error").to_string(), |o| o.to_string()) })
@@ -1098,7 +1150,7 @@ impl Workspace {
                     // An unknown create is asked again under the same key.
                     let (made, _, _) = match self.make_round_session(stripe, &row).await {
                         Ok(made) => made,
-                        Err(_) => return Ok("create_failed"),
+                        Err(error) => return Err(error),
                     };
                     let (store, id) = (sql.clone(), round.to_string());
                     transaction_sync(&self.state, move || {
@@ -1156,6 +1208,25 @@ impl Workspace {
                     return Ok("no_intent");
                 };
                 let amount = int(&row["refund_minor"]);
+                // The create is replayed under its one key only while Stripe still keeps it (`REFUND_REPLAY_MS`); past that,
+                // an outcome never learned goes to operators as `failed`, never asked again, so a lost answer can't make a
+                // second refund.
+                if text(&row["refund_id"]).is_none() {
+                    let (store, id, at) = (sql.clone(), round.to_string(), now());
+                    let replay = Rc::new(RefCell::new(true));
+                    let slot = replay.clone();
+                    transaction_sync(&self.state, move || {
+                        *slot.borrow_mut() = refund_call_allowed(&store, &id, at)?;
+                        Ok(())
+                    })?;
+                    if !*replay.borrow() {
+                        let (store, id) = (sql.clone(), round.to_string());
+                        transaction_sync(&self.state, move || {
+                            settle_refund(&store, &id, None, Some(RefundStatus::Failed), now())
+                        })?;
+                        return Ok("refund_outcome_unknown");
+                    }
+                }
                 let answer = match text(&row["refund_id"]) {
                     Some(refund) => stripe.read(ReadKind::Refund, &refund).await,
                     None => {
@@ -1234,14 +1305,15 @@ impl Workspace {
             // Only US cents, within what a round can record, are taken.
             if answer["status"].as_str() == Some("succeeded")
                 && (answer["currency"].as_str() != Some(CURRENCY)
-                    || !answer["amount"]
+                    || !answer["amount_received"]
                         .as_i64()
                         .is_some_and(|a| (0..=MAX_RECEIVED_MINOR).contains(&a)))
             {
                 return Err(Failure::Unreadable);
             }
             seen.intent_status = text(&answer["status"]);
-            seen.intent_amount = answer["amount"].as_i64();
+            // What Stripe actually charged, never what was asked for (ruling 97).
+            seen.intent_amount = answer["amount_received"].as_i64();
             seen.charge = answer["latest_charge"]
                 .as_str()
                 .filter(|id| policy::is_id_of(id, "ch") || policy::is_id_of(id, "py"))

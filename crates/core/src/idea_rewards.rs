@@ -462,6 +462,14 @@ pub fn refund_read(status: Option<&str>) -> Option<RefundStatus> {
     }
 }
 
+/// Whether a round's refund create may be sent, or sent again, under its one idempotency key: only within
+/// [`crate::payment_refunds::REFUND_REPLAY_MS`] of the first call, while Stripe still keeps the key. Past it an outcome never
+/// learned goes to operators, so a lost answer can never make a second refund. `None` (never called) may be sent.
+pub fn refund_replay_allowed(first_called_at: Option<i64>, now: i64) -> bool {
+    first_called_at
+        .is_none_or(|at| now.saturating_sub(at) < crate::payment_refunds::REFUND_REPLAY_MS)
+}
+
 /// What a round still counts in the pilot's ledger, by the room's own record (slice R4's `settle`; ruling 97): its whole
 /// budget while its Checkout is open, since it may still be paid; nothing once it expired unpaid; and once money arrived,
 /// what Stripe charged (`received_minor`), less what was transferred from it and what Stripe confirmed `refunded`. A refund

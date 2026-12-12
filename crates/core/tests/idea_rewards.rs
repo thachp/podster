@@ -1199,3 +1199,12 @@ fn a_failing_read_is_retried_in_five_minutes_then_hourly_and_never_given_up() {
     );
     assert_eq!(next_read_after_failure(1_000, 0), OPEN_READ_SLOW_MS);
 }
+
+#[test]
+fn a_refund_create_is_replayed_under_its_key_only_while_stripe_keeps_it() {
+    use podster_core::payment_refunds::REFUND_REPLAY_MS;
+    assert!(refund_replay_allowed(None, 0));
+    assert!(refund_replay_allowed(Some(0), REFUND_REPLAY_MS - 1));
+    assert!(!refund_replay_allowed(Some(0), REFUND_REPLAY_MS));
+    assert!(!refund_replay_allowed(Some(0), REFUND_REPLAY_MS * 2));
+}

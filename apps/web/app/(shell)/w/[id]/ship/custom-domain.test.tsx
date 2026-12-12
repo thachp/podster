@@ -345,7 +345,7 @@ describe("the preview's custom hostname", () => {
 
   it("to anyone getPreviewHostname doesn't answer, shows only the name and status the preview read gives, with no control", () => {
     const { unmount } = render(<PreviewHostname roomId="ws_1" read={{ kind: "read", preview: preview({ custom_host: { hostname: "preview.example.com", setup_status: "proof_pending" } }) }} />);
-    expect(document.body).toHaveTextContent("preview.example.com · Waiting for proof");
+    expect(document.body).toHaveTextContent("preview.example.com · Waiting for DNS · Podster checks every few minutes");
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.queryAllByRole("button")).toEqual([]);
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -388,8 +388,9 @@ describe("the preview's custom hostname", () => {
   it("pending: shows DNS and TLS waiting, the records to publish, Check now and Drop on the preview's routes", async () => {
     manage({ hostname: { kind: "read", request: previewRequest() }, requestedByName: "you" });
     expect(screen.getByText("Waiting for proof")).toBeInTheDocument();
-    expect(screen.getByText("DNS waiting")).toBeInTheDocument();
-    expect(screen.getByText("TLS waiting")).toBeInTheDocument();
+    // The preview's chips stay a pair, as the demo's preview card shows them, in a group named for what they're about.
+    expect(screen.getByRole("group", { name: "DNS and TLS" })).toHaveTextContent(/DNS waiting.*TLS waiting/);
+    expect(screen.getByText(/add these two records/)).toBeInTheDocument();
     expect(screen.getByText("2026-11-12 by you")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "TXT record" })).getByText("_podster-challenge.preview.example.com")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "CNAME record" })).getByText("fallback.apps.example")).toBeInTheDocument();
@@ -426,6 +427,9 @@ describe("the preview's custom hostname", () => {
     expect(screen.getByRole("link", { name: "Open the preview" })).toHaveAttribute("href", "https://preview.example.com/");
     expect(screen.getByText(OPENING_NEEDS_ACCESS)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+    // A claimed name's records are to keep, not to add.
+    expect(screen.getByText(/Keep these records published\. Podster checks the TXT record again every day/)).toBeInTheDocument();
+    expect(screen.queryByText(/add these two records/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     expect(await screen.findByRole("alertdialog")).toHaveTextContent("The preview stops answering on this name first");
     await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Disconnect" }));

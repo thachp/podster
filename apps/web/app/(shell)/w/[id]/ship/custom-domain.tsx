@@ -61,12 +61,17 @@ function CopyText({ value, what, copied, setCopied }: { value: string; what: str
  * name at the content domain's fallback origin, the target the server names from its own configuration, never this
  * page's.
  */
+/** Once a name is claimed, its records stay to keep, not to add: the TXT record is read again every day. */
+const KEEP_RECORDS = "Keep these records published. Podster checks the TXT record again every day, and the name stops serving if it's gone.";
+
 function DnsRecords({ request }: { request: HostnameRequest }) {
   const [copied, setCopied] = useState<Copied>(null);
   const shared = { copied, setCopied };
   return (
     <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">At the company that runs DNS for {visibleText(request.hostname)}, add these two records:</p>
+      <p className="text-sm text-muted-foreground">
+        {request.state === "claimed" ? KEEP_RECORDS : <>At the company that runs DNS for {visibleText(request.hostname)}, add these two records:</>}
+      </p>
       <div className="divide-y rounded-md border">
         <section aria-label="TXT record" className="space-y-2 p-3">
           <p className="text-sm font-medium">1. Prove you control the name</p>
@@ -153,14 +158,25 @@ export type HostnameRole = {
   field: string;
   hint: string;
   ask: { label: string; title: string; description: string; confirm: string; done: string };
-  remove: { label: string; title: string; description: string; confirm: string; done: string };
+  /** Removing a claimed name: its title, description and what it says once done may depend on where the name's setup stands. */
+  remove: { label: string; title: Said; description: Said; confirm: string; done: Said };
+  /** Whether dropping a pending request asks first. The Demo's doesn't, as the demo's card drops it at once: nothing is held yet. */
+  confirmDrop: boolean;
   /** The demo's DNS and TLS chips, apart: the preview's and the Demo's. */
   chips: boolean;
+  /** Whether TLS's chip waits until DNS is proved, as the demo's Demo card shows a pending request with "DNS waiting" alone. */
+  tlsAfterDns: boolean;
+  /** A short line under the state, where the demo's card shows one: the Demo's. */
+  line: ((request: HostnameRequest) => string | null) | null;
   /** A link to open the name once Cloudflare reads it active: the preview's only. */
   opens: boolean;
   /** Whether the records to publish sit behind Show DNS records, closed at first (issue 786): the app's custom domain's only. */
   collapseRecords: boolean;
 };
+
+/** Words that may depend on the request they're about. */
+export type Said = string | ((request: HostnameRequest) => string);
+const say = (said: Said, request: HostnameRequest) => (typeof said === "string" ? said : said(request));
 
 export const ASKED = "Asked for the name. Publish the two records shown here; nothing is held until Podster reads the TXT record.";
 
@@ -185,7 +201,10 @@ const APP_ROLE: HostnameRole = {
     confirm: "Remove the domain",
     done: "This workroom has stopped using the name. Podster is removing it.",
   },
+  confirmDrop: true,
   chips: false,
+  tlsAfterDns: false,
+  line: null,
   opens: false,
   collapseRecords: true,
 };
@@ -212,7 +231,10 @@ const PREVIEW_ROLE: HostnameRole = {
     confirm: "Disconnect",
     done: "The preview stops answering on that name. Podster is removing it.",
   },
+  confirmDrop: true,
   chips: true,
+  tlsAfterDns: false,
+  line: null,
   opens: true,
   collapseRecords: false,
 };
@@ -261,14 +283,14 @@ function PreviewHostnameView({ read }: { read: Extract<PreviewRead, { kind: "rea
   );
 }
 
-/** DNS proof and TLS, apart, as the demo shows a preview hostname's. */
-function DnsTlsChips({ request }: { request: HostnameRequest }) {
+/** DNS proof and TLS, apart, as the demo shows a preview hostname's, and the Demo's with TLS only once DNS is proved. */
+function DnsTlsChips({ request, tlsAfterDns }: { request: HostnameRequest; tlsAfterDns: boolean }) {
   const chips = dnsAndTls(request);
   if (!chips) return null;
   return (
-    <div className="flex flex-wrap items-center gap-2" aria-label="DNS and TLS">
+    <div role="group" className="flex flex-wrap items-center gap-2" aria-label="DNS and TLS">
       <StateBadge label={chips.dns === "proved" ? "DNS proved" : "DNS waiting"} meaning={chips.dns === "proved" ? "done" : "building"} />
-      <StateBadge label={chips.tls === "active" ? "TLS active" : "TLS waiting"} meaning={chips.tls === "active" ? "done" : "building"} />
+      {tlsAfterDns && chips.dns === "waiting" ? null : <StateBadge label={chips.tls === "active" ? "TLS active" : "TLS waiting"} meaning={chips.tls === "active" ? "done" : "building"} />}
     </div>
   );
 }
@@ -288,6 +310,8 @@ export function HostnameControls({ role, base, request, controls, removable, con
   // What the last "Check now" found, shown beside the button until another command is sent.
   const [found, setFound] = useState<ReturnType<typeof describeCheck> | null>(null);
   const [checking, setChecking] = useState(false);
+  // A drop sent without asking first (`confirmDrop` off), in flight, so it can't be sent twice.
+  const [dropping, setDropping] = useState(false);
   // The records start closed, and open by themselves once a name was just asked for, since that answer says to publish them.
   const [recordsOpen, setRecordsOpen] = useState(false);
   const problem = hostnameProblem(name);
@@ -312,7 +336,14 @@ export function HostnameControls({ role, base, request, controls, removable, con
     await send<AppHostname>(`${base}/check`, {}, () => null, { explain: role.explain, onOk: (data) => setFound(role.check(data.request, before)) });
     setChecking(false);
   };
-  const remove = () => send(base, {}, request?.state === "pending" ? "The request is dropped." : role.remove.done, { method: "DELETE", explain: role.explain });
+  const remove = () => send(base, {}, !request || request.state === "pending" ? "The request is dropped." : say(role.remove.done, request), { method: "DELETE", explain: role.explain });
+  const line = request && role.line ? role.line(request) : null;
+  const drop = async () => {
+    setDropping(true);
+    await remove();
+    setDropping(false);
+    after.current?.focus();
+  };
 
   return (
     <div className="space-y-3">
@@ -326,7 +357,8 @@ export function HostnameControls({ role, base, request, controls, removable, con
             <StateBadge label={shown.label} meaning={shown.meaning} />
             <span className="text-sm">{shown.text}</span>
           </div>
-          {role.chips ? <DnsTlsChips request={request} /> : null}
+          {line ? <p className="text-sm text-muted-foreground">{line}</p> : null}
+          {role.chips ? <DnsTlsChips request={request} tlsAfterDns={role.tlsAfterDns} /> : null}
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
             <Row term="Hostname" mono>
               {visibleText(request.hostname)}
@@ -359,14 +391,18 @@ export function HostnameControls({ role, base, request, controls, removable, con
         {found?.notFound ? <p className="text-muted-foreground">{DNS_DELAY_NOTE}</p> : null}
       </div>
 
-      {removable && request && (request.state === "pending" || request.state === "claimed") ? (
+      {removable && request && request.state === "pending" && !role.confirmDrop ? (
+        <Button type="button" variant="outline" size="sm" className={MOBILE_TARGET} disabled={retrying || dropping} onClick={() => void drop()}>
+          Drop this request
+        </Button>
+      ) : removable && request && (request.state === "pending" || request.state === "claimed") ? (
         <ConfirmAction
           label={request.state === "pending" ? "Drop this request" : role.remove.label}
           variant="outline"
           destructive={request.state === "claimed"}
           disabled={retrying}
-          title={request.state === "pending" ? "Drop this hostname request?" : role.remove.title}
-          description={request.state === "pending" ? "The record stops counting. Asking again gives a new record." : role.remove.description}
+          title={request.state === "pending" ? "Drop this hostname request?" : say(role.remove.title, request)}
+          description={request.state === "pending" ? "The record stops counting. Asking again gives a new record." : say(role.remove.description, request)}
           confirm={request.state === "pending" ? "Drop the request" : role.remove.confirm}
           action={remove}
           focusAfter={after}

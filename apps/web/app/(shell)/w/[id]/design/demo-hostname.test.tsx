@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import type { HostnameRequest } from "../settings/release-model";
 import { DemoHostname } from "./demo-hostname";
-import { demoHostnameRead, demoViewChips, describeDemoHostname, explainDemoHostnameRefusal } from "./hostname-model";
+import { demoHostnameLine, demoHostnameRead, describeDemoHostname, explainDemoHostnameRefusal, servingView } from "./hostname-model";
 
 const request = (over: Partial<HostnameRequest> = {}): HostnameRequest => ({
   id: "hr_1",
@@ -54,12 +54,15 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(sent[0]?.key).toBeTruthy();
   });
 
-  it("while waiting for proof, shows the TXT and CNAME records, DNS and TLS apart, and Check now", async () => {
+  it("while waiting for proof, shows the TXT and CNAME records, DNS waiting alone, and Check now", async () => {
     owner(request());
     expect(screen.getByRole("region", { name: "TXT record" })).toHaveTextContent("_podster-challenge.demo.example.com");
     expect(screen.getByRole("region", { name: "TXT record" })).toHaveTextContent("c2b1f0e9d8");
     expect(screen.getByRole("region", { name: "CNAME record" })).toHaveTextContent("fallback.apps.example");
-    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("DNS waiting");
+    expect(screen.getByText(/add these two records/)).toBeInTheDocument();
+    expect(screen.getByText("Waiting for DNS · Podster checks every few minutes")).toBeInTheDocument();
+    // The demo shows a pending request's DNS chip alone: TLS has nothing to wait for until DNS is proved.
+    expect(screen.getByRole("group", { name: "DNS and TLS" })).toHaveTextContent(/^DNS waiting$/);
     reply = { status: 200, body: { request: request() } };
     await userEvent.click(screen.getByRole("button", { name: "Check now" }));
     expect(sent.map((s) => [s.method, s.url])).toEqual([["POST", `${BASE}/check`]]);
@@ -68,18 +71,50 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(screen.queryByRole("textbox", { name: "Custom Demo hostname" })).toBeNull();
   });
 
-  it("once active, says it serves the current Demo, with no link of its own", async () => {
+  it("drops a pending request at once, with no confirmation, as the demo does", async () => {
+    owner(request());
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Drop this request" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(sent.map((s) => [s.method, s.url])).toEqual([["DELETE", BASE]]);
+    expect(await screen.findByText("The request is dropped.")).toBeInTheDocument();
+  });
+
+  it("while TLS waits, shows DNS proved, the records to keep, Check now, and removes the name after a confirmation", async () => {
+    owner(request({ state: "claimed", setup_status: "provider_pending" }));
+    expect(screen.getByText("DNS proved · waiting for HTTPS, so it doesn't serve the Demo yet")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for HTTPS")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "DNS and TLS" })).toHaveTextContent(/DNS proved.*TLS waiting/);
+    expect(screen.getByRole("region", { name: "TXT record" })).toHaveTextContent("c2b1f0e9d8");
+    expect(screen.getByText(/Keep these records published/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check now" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Remove demo.example.com?");
+    expect(dialog).toHaveTextContent("It doesn't serve the Demo yet. Podster then removes the name and gives up its claim.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    expect(sent.map((s) => [s.method, s.url])).toEqual([["DELETE", BASE]]);
+    expect(await screen.findByText("Removed. Podster is removing the name.")).toBeInTheDocument();
+  });
+
+  it("once active, says it serves the current Demo, keeps the records shown, with no link of its own", async () => {
     owner(request({ state: "claimed", setup_status: "active" }));
     expect(screen.getByText(/It serves the current Demo/)).toBeInTheDocument();
-    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("TLS active");
+    expect(screen.getByText("Serves the current Demo · HTTPS on")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "DNS and TLS" })).toHaveTextContent(/DNS proved.*TLS active/);
+    expect(screen.getByRole("region", { name: "CNAME record" })).toHaveTextContent("fallback.apps.example");
+    expect(screen.getByText(/Keep these records published/)).toBeInTheDocument();
     expect(screen.queryByRole("link")).toBeNull();
   });
 
-  it("removes the name after a confirmation", async () => {
+  it("removes an active name after a confirmation saying it stops serving the Demo first", async () => {
     owner(request({ state: "claimed", setup_status: "active" }));
     await userEvent.click(screen.getByRole("button", { name: "Remove" }));
-    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("It stops serving the Demo first.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
     expect(sent.map((s) => [s.method, s.url])).toEqual([["DELETE", BASE]]);
+    expect(await screen.findByText("Removed. The name stops serving the Demo.")).toBeInTheDocument();
   });
 
   it("while Design is off, greys asking and checking but still lets the owner remove it", async () => {
@@ -101,24 +136,25 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(await screen.findByText(/can't use that name for the Demo/)).toBeInTheDocument();
   });
 
-  it("shows someone else a name that serves, and nothing to change", () => {
+  it("shows someone else a name that serves, its DNS and TLS chips, and no Remove at all", () => {
     render(<DemoHostname roomId="ws_1" owner={false} read={null} view={{ hostname: "demo.example.com", setup_status: "active" }} off={false} writable />);
     expect(screen.getByText("demo.example.com")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Remove" })).toBeDisabled();
+    expect(screen.getByText("Serves the current Demo · HTTPS on")).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "DNS and TLS" })).toHaveTextContent(/DNS proved.*TLS active/);
+    // The demo shows them nothing to change: no greyed Remove, no records, no Check now.
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByRole("region", { name: "TXT record" })).toBeNull();
     expect(sent).toEqual([]);
   });
 
-  it("shows someone else the DNS and TLS chips, worked out from the status getDemo gives them", () => {
-    const { unmount } = render(<DemoHostname roomId="ws_1" owner={false} read={null} view={{ hostname: "demo.example.com", setup_status: "active" }} off={false} writable />);
-    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("DNS proved");
-    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("TLS active");
-    unmount();
-    render(<DemoHostname roomId="ws_1" owner={false} read={null} view={{ hostname: "demo.example.com", setup_status: "provider_pending" }} off={false} writable />);
-    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("DNS proved");
-    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("TLS waiting");
-    // Nothing the owner alone reads: no records, no Check now.
-    expect(screen.queryByRole("region", { name: "TXT record" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+  it("shows someone else nothing of a name that isn't active, should getDemo ever give one", () => {
+    for (const setup_status of ["proof_pending", "provider_pending", "ended", "failed"] as const) {
+      const { unmount } = render(<DemoHostname roomId="ws_1" owner={false} read={null} view={{ hostname: "demo.example.com", setup_status }} off={false} writable />);
+      expect(screen.queryByText("demo.example.com")).toBeNull();
+      expect(screen.queryByRole("group", { name: "DNS and TLS" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled();
+      unmount();
+    }
     expect(sent).toEqual([]);
   });
 
@@ -137,7 +173,8 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(screen.queryByText(/Refresh|Try again/)).toBeNull();
     unmount();
     render(<DemoHostname roomId="ws_1" owner read={{ kind: "refused" }} view={{ hostname: "demo.example.com", setup_status: "active" }} off={false} writable />);
-    expect(screen.getByRole("button", { name: "Remove" })).toHaveAttribute("title", "Only the owner can remove the Demo's hostname");
+    expect(screen.getByText("demo.example.com")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
     expect(sent).toEqual([]);
   });
 });
@@ -151,12 +188,22 @@ describe("the Demo hostname's words", () => {
     expect(demoHostnameRead({ ok: false, status: 500, code: "internal_error" })).toEqual({ kind: "failed" });
   });
 
-  it("works out a viewer's DNS and TLS chips from the setup status alone", () => {
-    expect(demoViewChips("proof_pending")).toEqual({ dns: "waiting", tls: "waiting" });
-    expect(demoViewChips("provider_pending")).toEqual({ dns: "proved", tls: "waiting" });
-    expect(demoViewChips("active")).toEqual({ dns: "proved", tls: "active" });
-    expect(demoViewChips("ended")).toBeNull();
-    expect(demoViewChips("failed")).toBeNull();
+  it("shows a viewer only an active name", () => {
+    const view = { hostname: "demo.example.com", setup_status: "active" } as const;
+    expect(servingView(view)).toEqual(view);
+    for (const setup_status of ["proof_pending", "provider_pending", "ended", "failed"] as const) expect(servingView({ hostname: "demo.example.com", setup_status })).toBeNull();
+    expect(servingView(null)).toBeNull();
+    expect(servingView(undefined)).toBeNull();
+  });
+
+  it("words the owner's line, and the badge, as the demo says what's waiting", () => {
+    expect(demoHostnameLine(request())).toBe("Waiting for DNS · Podster checks every few minutes");
+    expect(demoHostnameLine(request({ state: "claimed", setup_status: "provider_pending" }))).toBe("DNS proved · waiting for HTTPS, so it doesn't serve the Demo yet");
+    expect(demoHostnameLine(request({ state: "claimed", setup_status: "active" }))).toBe("Serves the current Demo · HTTPS on");
+    expect(demoHostnameLine(request({ state: "ending", setup_status: "active" }))).toBeNull();
+    expect(describeDemoHostname(request()).label).toBe("Waiting for DNS");
+    expect(describeDemoHostname(request({ state: "claimed", setup_status: "provider_pending" })).label).toBe("Waiting for HTTPS");
+    expect(describeDemoHostname(request({ state: "claimed", setup_status: "active" })).label).toBe("Active");
   });
 
   it("says a takedown ended it as the Demo's, not the app's", () => {

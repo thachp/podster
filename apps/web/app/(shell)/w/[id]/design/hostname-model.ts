@@ -1,6 +1,7 @@
 import type { GatewayResult } from "@/lib/gateway/result";
+import { visibleText } from "@/lib/public/visible-text";
 import { describeCheck, describeHostname, explainReleaseRefusal, type HostnameRequest } from "../settings/release-model";
-import { type HostnameSetup, isHostnameRequest } from "../ship/preview-model";
+import { HOSTNAME_SETUP_WORDS, type HostnameSetup, isHostnameRequest } from "../ship/preview-model";
 
 /**
  * The custom Demo hostname (issue 979, DESIGN-DEMO.md section 6 "Custom host", G6 decisions 1 and 7; the demo's
@@ -24,25 +25,50 @@ export function demoHostnameRead(result: GatewayResult<unknown>): DemoHostnameRe
   return { kind: "failed" };
 }
 
-/** Why a greyed hostname control is greyed, as the demo's tooltips say. */
+/** Why the greyed field and Connect are greyed, as the demo's tooltip says. */
 export const ONLY_OWNER_HOSTNAME = "Only the owner can set the Demo's hostname";
-export const ONLY_OWNER_REMOVE = "Only the owner can remove the Demo's hostname";
+
+/** What `getDemo` shows of the Demo's custom hostname (`DemoHostnameView`). */
+export type DemoHostnameView = { hostname: string; setup_status: HostnameSetup };
 
 /**
- * The demo's DNS and TLS chips for a name `getDemo` shows someone other than the owner, worked out from its `setup_status`
- * alone, the one setup fact that read carries (`DemoHostnameView`). It adds nothing that read doesn't say: `getDemo` shows
- * only a claimed name, and a claim means Podster read the TXT record. An ended or failed status gets no chips. Display only.
+ * The name to show someone other than the owner, if any. `getDemo` gives them only a name that is claimed and routed, which
+ * means Cloudflare reads it active: the demo shows them nothing else, never a pending request or one waiting for HTTPS. Any
+ * other status, should one ever arrive, shows nothing, as if there were no name. Display only.
  */
-export function demoViewChips(setup: HostnameSetup): { dns: "proved" | "waiting"; tls: "active" | "waiting" } | null {
-  if (setup === "proof_pending") return { dns: "waiting", tls: "waiting" };
-  if (setup === "provider_pending") return { dns: "proved", tls: "waiting" };
-  if (setup === "active") return { dns: "proved", tls: "active" };
-  return null;
+export function servingView(view: DemoHostnameView | null | undefined): DemoHostnameView | null {
+  return view && view.setup_status === "active" ? view : null;
 }
 
-/** A Demo hostname request's state, in words: production's, except where those speak of the app. */
+/** The line under the Demo hostname on the owner's card, as the demo words where its setup stands. */
+export function demoHostnameLine(request: HostnameRequest): string | null {
+  if (request.state === "pending") return HOSTNAME_SETUP_WORDS.proof_pending;
+  if (request.state !== "claimed") return null;
+  if (request.setup_status === "active") return SERVES;
+  return "DNS proved · waiting for HTTPS, so it doesn't serve the Demo yet";
+}
+
+/** An active Demo hostname's line, the owner's and everyone else's. */
+export const SERVES = "Serves the current Demo · HTTPS on";
+
+/** Removing a claimed Demo hostname, in the demo's words, which depend on whether it serves the Demo yet. */
+const serving = (request: HostnameRequest) => request.state === "claimed" && request.setup_status === "active";
+export const DEMO_REMOVE = {
+  label: "Remove",
+  title: (request: HostnameRequest) => `Remove ${visibleText(request.hostname)}?`,
+  description: (request: HostnameRequest) => `${serving(request) ? "It stops serving the Demo first." : "It doesn't serve the Demo yet."} Podster then removes the name and gives up its claim. Asking for it again starts over with a new TXT record.`,
+  confirm: "Remove",
+  done: (request: HostnameRequest) => (serving(request) ? "Removed. The name stops serving the Demo." : "Removed. Podster is removing the name."),
+};
+
+/**
+ * A Demo hostname request's state, in words: production's, except where those speak of the app, and with the badge saying
+ * what the demo's line and chips say is waiting: DNS while the TXT record is unread, then HTTPS once DNS is proved.
+ */
 export function describeDemoHostname(request: HostnameRequest): ReturnType<typeof describeHostname> {
   const shown = describeHostname(request);
+  if (request.state === "pending") return { ...shown, label: "Waiting for DNS" };
+  if (request.state === "claimed" && request.setup_status !== "active") return { ...shown, label: "Waiting for HTTPS" };
   if (request.state === "claimed" && request.setup_status === "active")
     return { ...shown, text: "This workroom holds the name, and Cloudflare reports it active. It serves the current Demo, with the same access setting as the Demo's main address. Keep both records published: Podster checks the TXT record every day." };
   if (request.state === "ending") return { ...shown, text: "This workroom has stopped using the name for its Demo, and Podster is removing it. It still counts as this workroom's one Demo hostname until that's done." };

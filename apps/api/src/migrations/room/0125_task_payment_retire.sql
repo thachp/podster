@@ -1,4 +1,4 @@
--- Step 124 (issue 846, P7 decision 7's follow-up; docs/spec/PAID-TASKS.md section 3.6): a task whose payment record was
+-- Step 125 (issue 846, P7 decision 7's follow-up; docs/spec/PAID-TASKS.md section 3.6): a task whose payment record was
 -- refunded before acceptance can carry on unpaid or take a new budget. `removeTaskBudget` then sets that record aside from
 -- its task (`retired_at`, the time it was set aside) instead of deleting it, so the record, its Stripe IDs, its refund and
 -- earlier-attempt rows, its ledger reservation and the payee's paid-work row all keep naming the same ID, and a new budget

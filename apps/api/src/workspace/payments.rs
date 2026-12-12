@@ -95,7 +95,7 @@ pub(super) fn refused(refusal: PaymentRefusal) -> ApiError {
 }
 
 /// The record a task carries now, with its funding row (step 97), the agent locked with its payee (step 104) and the creates
-/// sent under its Checkout attempt (step 112) beside it. A record set aside after a refund before acceptance (step 124,
+/// sent under its Checkout attempt (step 112) beside it. A record set aside after a refund before acceptance (step 125,
 /// `retired_at`) is no longer the task's: it's read only by its ID.
 pub(super) fn load(sql: &SqlStorage, task_id: &str) -> R<Option<Value>> {
     Ok(rows(
@@ -473,7 +473,7 @@ fn set_budget(
 }
 
 /// `removeTaskBudget`, in the command's transaction. A record nobody paid is deleted and its ledger place released; one
-/// refunded before acceptance, its refund settled, is set aside from the task (step 124), keeping every row that names it.
+/// refunded before acceptance, its refund settled, is set aside from the task (step 125), keeping every row that names it.
 fn remove_budget(
     sql: &SqlStorage,
     caller: &Caller,

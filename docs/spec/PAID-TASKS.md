@@ -214,7 +214,7 @@ Release follows the merge rules of [decisions 186 and 195](PRODUCT.md#decisions-
 
 ### 3.6 A refund before acceptance
 
-A task whose record was refunded before acceptance stays offered, and its record stays `refunded` ([P7 decision 7](RULINGS.md#ruling-54)). It can carry on unpaid or take a new budget (P7 decision 7's follow-up, room step 124):
+A task whose record was refunded before acceptance stays offered, and its record stays `refunded` ([P7 decision 7](RULINGS.md#ruling-54)). It can carry on unpaid or take a new budget (P7 decision 7's follow-up, room step 125):
 
 1. **The payer, the room's owner or a human admin removes the budget** (`removeTaskBudget`, as for an unfunded one). Core (`decide_remove`) sets the record aside from the task (`retired_at`) instead of deleting it, and only when all of these hold: the record is `refunded`; the task is open or offered; the room never recorded the task accepted under that funding (`task_payment_acceptance`); and the refund's 30-day watch is over, since a refund can fail after it succeeded and bring the money back to the record. Otherwise it's `payment_locked`.
 2. **Setting aside moves no money and touches no ledger.** The record keeps its ID, its Stripe objects, its refund and earlier-attempt rows and the payee's paid-work entry, all read by its ID; its ledger place closed when the refund read as succeeded. An event names it by ID.

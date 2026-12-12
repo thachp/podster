@@ -667,7 +667,7 @@ fn resume_facts<'a>(
 /// The resume's row checks, as `decide_resume` makes them.
 fn resume_rows(sql: &SqlStorage, act: &Act) -> R<Value> {
     let row = load_by_id(sql, &act.payment)?.ok_or_else(ApiError::not_found)?;
-    // A record set aside from its task after a refund before acceptance (step 124) is never funded again: the task no longer
+    // A record set aside from its task after a refund before acceptance (step 125) is never funded again: the task no longer
     // carries it, and may carry another. Only reachable if its refund failed after the watch ended; it ends refunded or closed.
     if !row["retired_at"].is_null() {
         return Err(refused(PaymentRefusal::Locked));

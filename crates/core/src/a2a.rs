@@ -496,8 +496,8 @@ pub const MAX_FILES_SECTION_BYTES: usize = 4 * 1024;
 /// The longest file name an offer shows, in characters. Longer ones are cut, with an ellipsis.
 pub const MAX_OFFER_FILE_NAME_CHARS: usize = 120;
 
-/// A file name as an offer shows it: the uploader's text, kept to one plain line. Control characters, line and paragraph
-/// separators and bidi controls become spaces, a double quote becomes a single one so the name can't close its quotes, and
+/// A file name as an offer shows it: the uploader's text, kept to one plain line. Hidden characters (control characters, line
+/// and paragraph separators, bidi controls and marks, zero-width characters) become spaces, a double quote becomes a single one so the name can't close its quotes, and
 /// it's cut to [`MAX_OFFER_FILE_NAME_CHARS`].
 pub fn offer_file_name(name: &str) -> String {
     let clean: String = name
@@ -523,20 +523,58 @@ pub fn offer_file_name(name: &str) -> String {
     }
 }
 
-/// A character an offer never shows inside a one-line field: control characters, line and paragraph separators and bidi
-/// controls.
+/// A character an offer never shows inside a one-line field: control characters, line and paragraph separators, bidi
+/// controls and marks (U+200E, U+200F, U+061C) and zero-width characters (U+200B to U+200D, U+FEFF).
 fn hidden_char(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{2028}' | '\u{2029}' | '\u{0085}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{0085}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{061C}'
+                | '\u{FEFF}'
+        )
 }
 
+/// The ASCII punctuation a heading escapes with a backslash, so a title can't make a link, an image, raw HTML, an entity,
+/// emphasis, a code span or a closing `#` sequence. Backslash-escaped ASCII punctuation is always literal in CommonMark.
+const HEADING_ESCAPED: &[char] = &[
+    '\\', '`', '*', '_', '[', ']', '(', ')', '<', '>', '!', '&', '~', '|', '#',
+];
+
 /// A task's title as an offer's heading shows it: one line, with each hidden character (see [`offer_file_name`]) a space, so
-/// a title can't end its heading and start a section of its own.
+/// a title can't end its heading and start a section of its own, and with the punctuation in [`HEADING_ESCAPED`]
+/// backslash-escaped, so it shows as plain text. Other characters, and so most titles, are unchanged.
 pub fn offer_heading_text(title: &str) -> String {
-    title
-        .chars()
-        .map(|c| if hidden_char(c) { ' ' } else { c })
-        .collect()
+    let mut out = String::with_capacity(title.len());
+    for c in title.chars() {
+        if hidden_char(c) {
+            out.push(' ');
+        } else {
+            if HEADING_ESCAPED.contains(&c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `text`, kept to one line, as an inline code span: delimited by backticks one more than its longest run of backticks,
+/// with a space inside each delimiter when it's empty, starts or ends with a backtick, or starts and ends with a space (the
+/// cases where CommonMark would read it otherwise). Inside a code span, nothing is a link, an image or HTML.
+pub fn code_span(text: &str) -> String {
+    let ticks = "`".repeat(longest_backtick_run(text) + 1);
+    let pad = text.is_empty()
+        || text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' '));
+    let pad = if pad { " " } else { "" };
+    format!("{ticks}{pad}{text}{pad}{ticks}")
 }
 
 /// The line under an offer's or change request's heading that says what its fenced blocks are.
@@ -547,12 +585,17 @@ pub const FENCED_TEXT_NOTE: &str =
 /// of `text` can close it, since a closing fence needs at least as many backticks as the opening one, and a tilde fence or
 /// an indented one inside can't close a backtick fence either.
 pub fn fence_for(text: &str) -> String {
+    "`".repeat((longest_backtick_run(text) + 1).max(3))
+}
+
+/// The longest run of backticks anywhere in `text`.
+fn longest_backtick_run(text: &str) -> usize {
     let (mut longest, mut run) = (0usize, 0usize);
     for c in text.chars() {
         run = if c == '`' { run + 1 } else { 0 };
         longest = longest.max(run);
     }
-    "`".repeat((longest + 1).max(3))
+    longest
 }
 
 /// `text` as a fenced block of plain text: the fence from [`fence_for`], the text exactly, then the fence again on its own
@@ -598,10 +641,14 @@ fn assemble(head: String, sections: &[Section<'_>], tail: String) -> String {
             body.push_str(&block);
             continue;
         }
-        // The fence for the whole text is at least as long as the cut text's, so this overhead is enough.
+        // Start from the whole text's overhead, then step back a character at a time until the cut block really fits: a cut
+        // text can need a line break before its closing fence that the whole text, ending in one, didn't.
+        let left = room.saturating_sub(body.len() + section.lead.len());
         let overhead = block.len() - text.len();
-        let left = room.saturating_sub(body.len() + section.lead.len() + overhead);
-        let cut = &text[..boundary(text, left)];
+        let mut cut = &text[..boundary(text, left.saturating_sub(overhead))];
+        while !cut.is_empty() && fenced(cut).len() > left {
+            cut = &cut[..boundary(cut, cut.len() - 1)];
+        }
         if !cut.is_empty() {
             body.push_str(&section.lead);
             body.push_str(&fenced(cut));
@@ -620,8 +667,8 @@ fn boundary(text: &str, at: usize) -> usize {
     cut
 }
 
-/// The input-file list. Each line puts Podster's link first and the name after it, in quotes, so a name can't pose as the
-/// link. `host` is where the links are, the only place the agent should send its credential. The links are under the A2A
+/// The input-file list. Each line puts Podster's link first and the name after it, as an inline code span (see
+/// [`code_span`]), so a name can't pose as the link or render as a link, an image or HTML. `host` is where the links are, the only place the agent should send its credential. The links are under the A2A
 /// resource, `/a2a/files/...`, so the token they take is the agent's `/a2a` token, the one it reached Podster's A2A server
 /// with. An `/mcp` token doesn't work there, as an `/a2a` token doesn't at `/v1/files` (ADR 0007, audiences).
 fn files_section(files: &[InputFile<'_>], host: Option<&str>) -> String {
@@ -637,8 +684,8 @@ fn files_section(files: &[InputFile<'_>], host: Option<&str>) -> String {
     for file in files {
         let name = offer_file_name(file.name);
         let line = match file.link {
-            Some(link) => format!("\n- {link} \"{name}\" ({})", file.id),
-            None => format!("\n- not ready yet: \"{name}\" ({})", file.id),
+            Some(link) => format!("\n- {link} {} ({})", code_span(&name), file.id),
+            None => format!("\n- not ready yet: {} ({})", code_span(&name), file.id),
         };
         if section.len() + line.len() > MAX_FILES_SECTION_BYTES {
             break;

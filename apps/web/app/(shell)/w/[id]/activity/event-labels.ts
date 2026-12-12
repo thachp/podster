@@ -198,6 +198,15 @@ export const EVENT_LABELS = {
   "idea_round.needs_review": "sent a round of idea rewards to review",
   "idea_round.closed": "closed a round of idea rewards",
 
+  // An accepted idea's reward, moved by Podster's operators (IDEAS.md section 11.10, issue 919 slice R7). IDs only, no
+  // amounts; the room shows these to its owner, human admins and the reward's payee only (ruling 92).
+  "idea_reward.release_confirmed": "confirmed an idea reward's transfer",
+  "idea_reward.transferred": "recorded an idea reward as transferred",
+  "idea_reward.transfer_failed": "recorded that an idea reward's transfer failed",
+  "idea_reward.awaiting_payee": "recorded an idea reward as waiting for payouts",
+  "idea_reward.needs_review": "sent an idea reward to review",
+  "idea_reward.refunded": "asked for an idea reward to be refunded to the funder",
+
   // A task's pull request, and merging it.
   "task_change.linked": "linked a pull request to a task",
   "task_change.repository_linked": "linked a task to this workroom's repository",

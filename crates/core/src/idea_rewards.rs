@@ -75,6 +75,8 @@ pub enum RewardError {
     SelfReview,
     /// `payment_not_funded`: the round's charge hasn't succeeded, so nothing is transferred from it.
     NotFunded,
+    /// `version_conflict`: the round or reward moved since the caller read it (slice R7's operator commands).
+    VersionConflict,
 }
 
 impl RewardError {
@@ -93,6 +95,7 @@ impl RewardError {
             RewardError::NotEligible => "reward_not_eligible",
             RewardError::SelfReview => "self_review",
             RewardError::NotFunded => "payment_not_funded",
+            RewardError::VersionConflict => "version_conflict",
         }
     }
 }
@@ -110,7 +113,8 @@ impl RewardError {
             | RewardError::WorkspaceArchived
             | RewardError::PaymentLocked
             | RewardError::BudgetShort
-            | RewardError::NotFunded => 409,
+            | RewardError::NotFunded
+            | RewardError::VersionConflict => 409,
             RewardError::RewardsLimit => 429,
         }
     }
@@ -473,33 +477,40 @@ pub fn refund_replay_allowed(first_called_at: Option<i64>, now: i64) -> bool {
 
 /// When a round is due its upkeep read after a Stripe nudge for one of its own objects at `now` (slice R6, item 3), or
 /// `None` to leave it alone. A nudge says only that something may have changed: it brings the round's next read forward
-/// to `now`, never later than it was already due, and only Podster's own read of Stripe moves anything. Only a round whose
-/// upkeep reads Stripe is touched, one waiting on its Checkout (`checkout_open`) or on its refund (`requested`); a round
-/// backing off after failed reads (`backing_off`) keeps its due time, so a nudge never has Stripe asked sooner than the
-/// back-off allows. Nothing without a test key. The kill switches don't stop it: off keeps reads and nudges working
-/// (IDEAS.md section 7.6, owner decision 2026-12-04), and the read itself decides by the switches as it always does.
+/// to `now`, and only Podster's own read of Stripe moves anything. Only a round whose upkeep reads Stripe is touched, one
+/// waiting on its Checkout (`checkout_open`) or on its refund (`requested`), or one owed a read of its charge
+/// (`charge_read_owed`, slice R7, [`charge_read_after_nudge`]); a round backing off after failed reads (`backing_off`)
+/// keeps its due time, so a nudge never has Stripe asked sooner than the back-off allows. A round already due, whose read
+/// may be under way, is moved by a millisecond at least, as a task's payment is
+/// (`crate::stripe_nudges::due_after_nudge`): that read settles the round only if its due time is unchanged
+/// ([`crate::stripe_nudges::read_settles`]), so a nudge that lands during it keeps the round due. Nothing without a test
+/// key. The kill switches don't stop it: off keeps reads and nudges working (IDEAS.md section 7.6, owner decision
+/// 2026-12-04), and the read itself decides by the switches as it always does.
 pub fn round_due_after_nudge(
     status: RoundStatus,
     refund_status: Option<RefundStatus>,
     due: Option<i64>,
     backing_off: bool,
+    charge_read_owed: bool,
     switches: Switches,
     now: i64,
 ) -> Option<i64> {
     if !switches.test_key {
         return None;
     }
-    let reads_stripe = match status {
-        RoundStatus::CheckoutOpen => true,
-        RoundStatus::Closed => refund_status == Some(RefundStatus::Requested),
-        RoundStatus::Funded | RoundStatus::Expired | RoundStatus::NeedsReview => false,
-    };
+    let reads_stripe = charge_read_owed
+        || match status {
+            RoundStatus::CheckoutOpen => true,
+            RoundStatus::Closed => refund_status == Some(RefundStatus::Requested),
+            RoundStatus::Funded | RoundStatus::Expired | RoundStatus::NeedsReview => false,
+        };
     if !reads_stripe {
         return None;
     }
     Some(match due {
         Some(at) if backing_off => at,
-        Some(at) => at.min(now),
+        Some(at) if at > now => now,
+        Some(at) => crate::stripe_nudges::due_after_nudge(Some(at), now),
         None => now,
     })
 }
@@ -876,36 +887,54 @@ pub fn payee_overdue(status: RewardStatus, payee_ready_by: Option<i64>, now: i64
     status == RewardStatus::AwaitingPayee && payee_ready_by.is_some_and(|by| now >= by)
 }
 
-/// What an operator's confirm of a transfer rests on, read from the room and from Stripe.
+/// Why a promised reward goes to operator review (`IdeaReward.review_reason`): 60 days after acceptance with its sender
+/// still not payout-ready (the owner's Q6).
+pub const REVIEW_PAYEE_NOT_READY_SIXTY_DAYS: &str = "payee_not_ready_sixty_days";
+/// Why a promised reward goes to operator review when a transfer attempt's outcome stayed unknown past
+/// [`TRANSFER_REPLAY_MS`], or can't be repeated to the account it named: the transfer may exist, so an operator settles it
+/// in Stripe before anything else moves.
+pub const REVIEW_TRANSFER_UNKNOWN: &str = crate::payment_release::REVIEW_TRANSFER_UNKNOWN;
+pub use crate::payment_release::{
+    transfer_outcome, transfer_step, TransferOutcome, TransferStage, TRANSFER_REPLAY_MS,
+};
+
+/// What an operator's confirm of a transfer rests on, from the room's rows alone (slice R7). The reads of Stripe and of the
+/// payee's own object come after, and [`gate_transfer`] decides on them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfirmFacts<'a> {
     pub status: RewardStatus,
-    /// A transfer attempt is recorded whose outcome isn't known.
-    pub transfer_unknown: bool,
+    pub version: i64,
+    pub expected_version: i64,
+    /// Where the reward's transfer stands, from its attempt row.
+    pub transfer: TransferStage,
     /// The room's payee, from its own record.
     pub payee_id: &'a str,
     pub operator_id: &'a str,
     pub funder_id: &'a str,
-    /// Podster's read of the round's charge says it succeeded.
-    pub charge_succeeded: bool,
-    /// The payee is approved for payouts and Stripe-ready now.
-    pub payee_ready: bool,
+    /// The round's charge is held for operators: a dispute, or a refund made outside Podster, seen on it.
+    pub round_held: bool,
     /// A promised reward is paid while the switches are off, but never outside test mode.
     pub switches: Switches,
+    pub now: i64,
 }
 
-/// What a confirm does.
+/// What a confirm does once every row check passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfirmMove {
-    /// `release_confirmed`, then one transfer to the payee from the round's charge.
-    Transfer,
-    /// `awaiting_payee`: no transfer, and the reward stays the payee's.
-    AwaitPayee,
+    /// Read the round's payment and the payee again, then make transfer attempt `attempt`. `repeat`: the same attempt as
+    /// before, whose outcome is unknown, under the same Stripe key, so no second transfer is ever made.
+    Transfer { attempt: i64, repeat: bool },
+    /// The last attempt's outcome stayed unknown past [`TRANSFER_REPLAY_MS`], while Stripe may have forgotten its key:
+    /// `needs_review` with [`REVIEW_TRANSFER_UNKNOWN`], and no call to Stripe.
+    GiveUp,
 }
 
-/// Decides an operator's confirm. Never an operator who funded the round or is paid the reward (`self_review`); never a
-/// payee who isn't a person; only from `committed`, `transfer_failed`, or `release_confirmed` with an unknown attempt
-/// (`payment_locked`); and nothing is transferred until the charge has succeeded (`payment_not_funded`).
+/// Decides an operator's confirm on the rows. Never outside test mode (`rewards_off`); never an operator who funded the round
+/// or is paid the reward (`self_review`); never a payee who isn't a person (`reward_not_eligible`). From `committed` or
+/// `awaiting_payee` (attempt 1, or the one after a refused attempt), `transfer_failed` (the attempt after the refused one),
+/// or `release_confirmed` with an attempt whose outcome is unknown (the same attempt again, or [`ConfirmMove::GiveUp`] past
+/// [`TRANSFER_REPLAY_MS`]); anything else is `payment_locked`, as is a new attempt from a held round; then the current
+/// `version` (`version_conflict`). Readiness isn't decided here: the confirm reads it again ([`gate_transfer`]).
 pub fn decide_confirm(f: &ConfirmFacts) -> Result<ConfirmMove, RewardError> {
     f.switches.check_test_key()?;
     if f.operator_id == f.funder_id || f.operator_id == f.payee_id {
@@ -914,22 +943,172 @@ pub fn decide_confirm(f: &ConfirmFacts) -> Result<ConfirmMove, RewardError> {
     if !payee_is_person(f.payee_id) {
         return Err(RewardError::NotEligible);
     }
-    let from = match f.status {
-        RewardStatus::Committed | RewardStatus::TransferFailed => true,
-        RewardStatus::ReleaseConfirmed => f.transfer_unknown,
-        _ => false,
+    let made = match (f.status, f.transfer) {
+        (RewardStatus::Committed | RewardStatus::AwaitingPayee, TransferStage::None) => {
+            ConfirmMove::Transfer {
+                attempt: 1,
+                repeat: false,
+            }
+        }
+        (
+            RewardStatus::Committed | RewardStatus::AwaitingPayee | RewardStatus::TransferFailed,
+            TransferStage::Failed { attempt },
+        ) => ConfirmMove::Transfer {
+            attempt: attempt.saturating_add(1),
+            repeat: false,
+        },
+        (
+            RewardStatus::ReleaseConfirmed,
+            TransferStage::Unknown {
+                attempt,
+                first_called_at,
+            },
+        ) => {
+            if f.now.saturating_sub(first_called_at) >= TRANSFER_REPLAY_MS {
+                ConfirmMove::GiveUp
+            } else {
+                ConfirmMove::Transfer {
+                    attempt,
+                    repeat: true,
+                }
+            }
+        }
+        _ => return Err(RewardError::PaymentLocked),
     };
-    if !from {
+    if f.round_held && made != ConfirmMove::GiveUp {
         return Err(RewardError::PaymentLocked);
     }
-    if !f.charge_succeeded {
-        return Err(RewardError::NotFunded);
+    if f.version != f.expected_version {
+        return Err(RewardError::VersionConflict);
     }
-    Ok(if f.payee_ready {
-        ConfirmMove::Transfer
+    Ok(made)
+}
+
+/// What a confirm read just before a transfer: the round's PaymentIntent and charge, fresh from Stripe, and the payee's
+/// standing, fresh from their own object, which read their account from Stripe for this confirm (the architect's ruling on
+/// PR 1136: readiness at acceptance only picked the first state).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeforeTransfer {
+    /// The PaymentIntent is `succeeded`.
+    pub intent_succeeded: bool,
+    /// What it charged, in USD, is exactly what the round recorded as received.
+    pub amount_matches: bool,
+    /// Its charge is the round's own.
+    pub charge_matches: bool,
+    /// The charge is disputed (a dispute open or lost) or Stripe shows more of it refunded than Podster asked for.
+    pub charge_held: bool,
+    /// The payee is approved for payouts and Stripe-ready by this confirm's read.
+    pub payee_ready: bool,
+    /// For a repeat: the account read is the one the unknown attempt named.
+    pub same_account: bool,
+    /// The attempt repeats one whose outcome is unknown.
+    pub repeat: bool,
+}
+
+/// What the reads before a transfer allow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferGate {
+    /// Make the transfer.
+    Go,
+    /// No transfer: the reward waits for its payee (`awaiting_payee`) and stays theirs.
+    AwaitPayee,
+    /// No transfer: `needs_review` with this reason.
+    Review(&'static str),
+    /// Nothing moves: the charge is held for operators (`payment_locked`).
+    Locked,
+    /// Nothing moves: the charge isn't one to transfer from (`payment_not_funded`).
+    NotFunded,
+}
+
+/// Whether the transfer may be made: only from the round's own charge, succeeded for exactly what was received (the owner's
+/// decision of 2026-12-04), not disputed or refunded outside Podster, to a payee approved and ready now. An attempt that
+/// repeats an unknown one goes only to the account it named, so a payee no longer ready, or on another account, sends the
+/// reward to review, since its first attempt may have made the transfer.
+pub fn gate_transfer(b: &BeforeTransfer) -> TransferGate {
+    if !b.intent_succeeded || !b.amount_matches || !b.charge_matches {
+        return TransferGate::NotFunded;
+    }
+    if b.charge_held {
+        return TransferGate::Locked;
+    }
+    if b.repeat {
+        return if b.payee_ready && b.same_account {
+            TransferGate::Go
+        } else {
+            TransferGate::Review(REVIEW_TRANSFER_UNKNOWN)
+        };
+    }
+    if b.payee_ready {
+        TransferGate::Go
     } else {
-        ConfirmMove::AwaitPayee
-    })
+        TransferGate::AwaitPayee
+    }
+}
+
+named!(
+    /// Why a round's charge is held for operators (slice R7): what a read of the charge, brought forward by a Stripe nudge,
+    /// or made by a confirm, saw on it.
+    RoundHold {
+        Dispute => "dispute",
+        RefundedOutsidePodster => "refunded_outside_podster",
+    }
+);
+
+/// What a read of a round's charge says: a dispute still open or lost holds it (one won, or an inquiry closed without a
+/// chargeback, doesn't, though Stripe keeps the charge `disputed`); otherwise more refunded than Podster asked for
+/// (`podster_refunded_minor`: its own refunds of the round and of rewards, requested or confirmed) is a refund made
+/// outside Podster, in Stripe's Dashboard. `dispute` is `None` when the charge isn't disputed.
+pub fn charge_hold(
+    dispute: Option<crate::payment_operator::DisputeSeen>,
+    amount_refunded_minor: i64,
+    podster_refunded_minor: i64,
+) -> Option<RoundHold> {
+    use crate::payment_operator::DisputeSeen;
+    match dispute {
+        Some(DisputeSeen::Open | DisputeSeen::Lost) => Some(RoundHold::Dispute),
+        _ if amount_refunded_minor > podster_refunded_minor.max(0) => {
+            Some(RoundHold::RefundedOutsidePodster)
+        }
+        _ => None,
+    }
+}
+
+/// The Stripe events about a round's charge that bring a read of it forward: a dispute, or a refund, made in Stripe's
+/// Dashboard or by Podster.
+pub const CHARGE_EVENTS: &[&str] = &[
+    "charge.refunded",
+    "charge.refund.updated",
+    "charge.dispute.created",
+    "charge.dispute.updated",
+    "charge.dispute.closed",
+    "refund.created",
+    "refund.updated",
+    "refund.failed",
+];
+
+/// Whether a nudge for one of a round's own objects owes a read of its charge (slice R7): an event about the charge, for a
+/// round that took money (`funded`, `closed` or `needs_review`, holding a charge). Nothing without a test key.
+pub fn charge_read_after_nudge(
+    status: RoundStatus,
+    has_charge: bool,
+    event_type: &str,
+    switches: Switches,
+) -> bool {
+    switches.test_key
+        && has_charge
+        && CHARGE_EVENTS.contains(&event_type)
+        && matches!(
+            status,
+            RoundStatus::Funded | RoundStatus::Closed | RoundStatus::NeedsReview
+        )
+}
+
+/// Whether an operator's refund may be asked of Stripe now: only while Stripe shows exactly what Podster accounts for as
+/// refunded from the charge, without the refund being asked for (`podster_refunded_minor`). More means a refund made
+/// outside Podster, or an earlier attempt of this one that did go through, so a second would refund the funder twice:
+/// `payment_locked`, for an operator to look at in Stripe.
+pub fn refund_clear(amount_refunded_minor: i64, podster_refunded_minor: i64) -> bool {
+    amount_refunded_minor >= 0 && amount_refunded_minor <= podster_refunded_minor.max(0)
 }
 
 /// Decides an operator's refund of a reward to the round's funder: only from `needs_review`, with no transfer made or in
@@ -1034,4 +1213,39 @@ pub fn view<'a>(payout: &Payout<'a>, sees_payout: bool) -> PayoutView<'a> {
         payout_status: None,
         refund_status: None,
     }
+}
+
+/// The most items one page of the operators' queue answers (slice R7), rewards and rounds together, as for paid tasks.
+pub const QUEUE_PAGE: usize = 50;
+
+/// Whether an ID is a reward's (`irw_` and 32 lower-case hex digits) or a round's (`ird_`), as the contract's paths take
+/// them.
+pub fn is_record_id(id: &str, prefix: &str) -> bool {
+    (prefix == REWARD_ID_PREFIX || prefix == ROUND_ID_PREFIX)
+        && id.len() == 36
+        && id.strip_prefix(prefix).is_some_and(|hex| {
+            hex.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+/// The operators' queue cursor after an item: when it last changed and its ID.
+pub fn cursor_of(since: i64, id: &str) -> String {
+    format!("{since}.{id}")
+}
+
+/// A cursor as [`cursor_of`] makes one, or `None` for anything else. An empty cursor is the start, and is the caller's.
+pub fn parse_cursor(cursor: &str) -> Option<(i64, String)> {
+    let (since, id) = cursor.split_once('.')?;
+    let since_ok =
+        !since.is_empty() && since.len() <= 16 && since.bytes().all(|b| b.is_ascii_digit());
+    if !since_ok || !(is_record_id(id, REWARD_ID_PREFIX) || is_record_id(id, ROUND_ID_PREFIX)) {
+        return None;
+    }
+    Some((since.parse().ok()?, id.to_string()))
+}
+
+/// Whether an item whose queue time is `since` comes after the cursor, in the queue's order: oldest first, then by ID.
+pub fn after_cursor(since: i64, id: &str, cursor: Option<&(i64, String)>) -> bool {
+    crate::payment_operator::after_cursor(since, id, cursor)
 }

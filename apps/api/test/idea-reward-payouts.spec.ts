@@ -1,0 +1,371 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { importJWK, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
+
+// Operators' handling of idea rewards (issue 919 phase 2, slice R7; IDEAS.md sections 7.5 and 11.10; the owner's Q4 and
+// Q6; rulings 92 and 97). This file's pool has `IDEA_REWARDS` and `PAID_TASKS` on with a made-up test key, and Stripe is
+// test/fake-stripe.ts. Its rooms keep the pilot's own ledger, as operator-payments.spec.ts's do, since the queue asks the
+// rooms that ledger names, and each round is the smallest the Q6 figures allow. It holds: people only, operators only;
+// the queue, which writes the routing index its commands use; a confirm that reads the payee's readiness again and
+// transfers once, from the round's own charge; a refused, an unknown and a given-up attempt; the 60-day review and a
+// reward's refund to the funder; a round's refund and its retry under a key of its own; a charge held after a Stripe
+// nudge about a dispute or a Dashboard refund; and a held refund re-indexed on its next read. The rules themselves are
+// crates/core/tests/idea_rewards.rs.
+
+const BINDINGS = env as any;
+let key: any;
+type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[] };
+const OP: Who = { id: "per_operator_one", org: "org_irp_ops" };
+const OP_TWO: Who = { id: "per_operator_two", org: "org_irp_ops" };
+const AGENT: Who = { id: "agt_irp_member", org: "org_irp_agents", kind: "agent" };
+const READY = { country: "US", transfers: "active", currently_due: [], past_due: [], disabled_reason: null };
+const LEDGER = "paid_tasks_ledger";
+const HOUR = 60 * 60 * 1000;
+
+async function assertion(who: Who) {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = who.kind === "agent"
+    ? { kind: "agent", org: who.org, gen: 1 }
+    : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
+  return new SignJWT(claims)
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
+    .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+}
+
+let counter = 0;
+const unique = () => `${Date.now().toString(36)}${++counter}`;
+async function api(who: Who, method: string, path: string, body?: unknown, idempotencyKey?: string) {
+  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who) };
+  if (method !== "GET") headers["idempotency-key"] = idempotencyKey ?? `irp-key-${unique()}`;
+  const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
+  const text = await res.text();
+  const parsed = text ? JSON.parse(text) : null;
+  return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined, text };
+}
+
+const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const principal = (id: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(id));
+const inPrincipal = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(principal(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const stripeCalls = async (query: string) => (await (await fetch(`https://stripe-fake.example.com/calls?${query}`)).json()) as any[];
+const script = (what: "session" | "intent" | "account" | "charge" | "dispute" | "refund" | "fault", state: object) => fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
+const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
+const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Sends what the gateway would for a verified Stripe event: its ID, type and object, and nothing else. */
+async function nudge(object: string, type: string) {
+  const event = { event_id: `evt_${unique()}`, event_type: type, object_id: object, account_id: null };
+  const text = JSON.stringify(event);
+  const now = Math.floor(Date.now() / 1000);
+  const signed = await new SignJWT({ kind: "provider_delivery", provider: "stripe", delivery: event.event_id, body_sha256: await sha256(text) })
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setAudience("podster-api").setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+  const res = await SELF.fetch("https://api.internal/v1/stripe/nudges", { method: "POST", headers: { "x-podster-assertion": signed, "content-type": "application/json" }, body: text });
+  expect(res.status).toBe(202);
+}
+const indexed = async (object: string) => (await BINDINGS.DB.prepare("SELECT kind, workspace_id, task_id FROM stripe_object_index WHERE object_id = ?").bind(object).first()) as any;
+
+const madeRooms: string[] = [];
+const touched: string[] = [];
+afterEach(async () => {
+  for (const id of madeRooms.splice(0)) await alarmQuiet(stub(id));
+  for (const id of touched.splice(0)) await alarmQuiet(principal(id));
+});
+
+beforeAll(async () => {
+  key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+  for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+  const registrar: Who = { id: "per_irp_registrar", org: AGENT.org, adminOrgs: [AGENT.org] };
+  const res = await SELF.fetch(`https://api.internal/v1/agents/${AGENT.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(registrar) }, body: JSON.stringify({ org_id: AGENT.org, name: AGENT.id }) });
+  if (res.status !== 200) throw new Error(`register ${AGENT.id}: ${res.status}`);
+});
+
+type Room = { id: string; owner: Who; coordinator: Who; round: string; intent: string; charge: string };
+const at = (r: Room, tail = "") => `/v1/workspaces/${r.id}${tail}`;
+
+/** A private room with Ideas on, on the pilot's own ledger, whose owner an operator approved as a payer, with a person
+ * Coordinator who triages, and a funded round of 25 USD with a base reward of 10 USD. */
+async function room(): Promise<Room> {
+  const n = unique();
+  const org = `org_irp_${n}`;
+  const owner: Who = { id: `per_IrpOwner${n}`, org, adminOrgs: [org] };
+  touched.push(owner.id);
+  const created = await api(owner, "POST", "/v1/workspaces", { name: "Reward payouts" });
+  expect(created.status, created.text).toBe(200);
+  const id: string = created.body.id;
+  madeRooms.push(id);
+  await manualAlarms(stub(id));
+  expect((await api(OP, "POST", `/v1/operator/people/${owner.id}/payer`, { approved: true, reason: "pilot_invite" })).status).toBe(200);
+  const coordinator: Who = { id: `per_IrpCoord${n}`, org };
+  await inRoom(id, (sql) => {
+    sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'member', ?, 1)", coordinator.id, org, owner.id);
+    sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, 'coordinate', 'all', 'all', 'when_named', ?, 1)", coordinator.id, owner.id);
+  });
+  const policy = (await api(owner, "GET", `/v1/workspaces/${id}`)).body.policy_version;
+  expect((await api(owner, "PUT", `/v1/workspaces/${id}/ideas/settings`, { policy_version: policy, enabled: true, monthly_limit: 20 })).status).toBe(200);
+  const opened = await api(owner, "POST", `/v1/workspaces/${id}/ideas/rounds`, { base_minor: 1_000, budget_minor: 2_500, currency: "usd" });
+  expect(opened.status, opened.text).toBe(200);
+  const round = opened.body.round.id as string;
+  const session = (await roundRow({ id } as Room, round)).checkout_session_id as string;
+  const intent = `pi_IrpFake${unique()}`;
+  const charge = `ch_IrpFake${unique()}`;
+  await script("intent", { id: intent, status: "succeeded", amount: 2_500, amount_received: 2_500, currency: "usd", latest_charge: charge });
+  await script("session", { id: session, status: "complete", payment_intent: intent });
+  await pass({ id } as Room);
+  expect((await roundRow({ id } as Room, round)).status).toBe("funded");
+  return { id, owner, coordinator, round, intent, charge };
+}
+
+const roundRow = (r: Room, id: string) => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT * FROM idea_round WHERE id = ?", id).one() })) as Promise<any>;
+const rewardRow = (r: Room, id: string) => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT * FROM idea_reward WHERE id = ?", id).one() })) as Promise<any>;
+const counted = (round: string) => inPrincipal(LEDGER, (sql) => sql.exec("SELECT outstanding_minor FROM idea_reward_ledger WHERE round_id = ?", round).one().outstanding_minor as number);
+/** Makes the room's round work and reward refunds due now, then runs one alarm pass. */
+async function pass(r: Room) {
+  await inRoom(r.id, (sql) => {
+    sql.exec("UPDATE idea_round_upkeep SET due_read_at = 0 WHERE due_read_at IS NOT NULL");
+    sql.exec("UPDATE idea_reward_refund SET due_read_at = 0 WHERE due_read_at IS NOT NULL");
+  });
+  await alarmPass(stub(r.id));
+}
+
+/** A person in the room who sends ideas, approved for payouts and Stripe-ready unless `ready` is false. */
+async function sender(r: Room, opts: { ready?: boolean; id?: string } = {}): Promise<{ who: Who; account: string }> {
+  const who: Who = { id: opts.id ?? `per_IrpSender${unique()}`, org: r.owner.org };
+  touched.push(who.id);
+  expect((await api(OP, "POST", `/v1/operator/people/${who.id}/payouts`, { approved: true, reason: "pilot_invite" })).status).toBe(200);
+  expect((await api(who, "POST", "/v1/me/payouts/onboarding")).status).toBe(200);
+  const account = await inPrincipal(who.id, (sql) => sql.exec("SELECT stripe_account_id FROM payout_account").one().stripe_account_id as string);
+  if (opts.ready !== false) {
+    await script("account", { id: account, ...READY });
+    expect((await api(who, "GET", "/v1/me/payouts")).body.readiness).toBe("ready");
+  }
+  await inRoom(r.id, (sql) => sql.exec("INSERT OR IGNORE INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'member', ?, 1)", who.id, who.org, r.owner.id));
+  return { who, account };
+}
+
+/** An idea `who` sends while the round covers it, accepted by the owner: its promised reward, as the owner sees it. */
+async function promised(r: Room, who: Who, reward_minor?: number) {
+  const idea = (await api(who, "POST", at(r, "/ideas"), { title: `Idea ${unique()}`, description: "Make the order list filter by status." })).body;
+  expect(idea.reward?.state, JSON.stringify(idea)).toBe("set_aside");
+  const accepted = await api(r.owner, "POST", at(r, `/ideas/${idea.id}/accept`), { version: idea.version, title: "Filter orders", instructions: "Add a status filter.", ...(reward_minor ? { reward_minor } : {}) });
+  expect(accepted.status, accepted.text).toBe(200);
+  return { idea: idea.id as string, reward: accepted.body.reward.reward };
+}
+
+const queue = (who: Who = OP, cursor?: string) => api(who, "GET", `/v1/operator/idea-rewards${cursor === undefined ? "" : `?cursor=${encodeURIComponent(cursor)}`}`);
+/** Reads the queue, which writes the routing index its commands use, and answers this reward's or round's item. */
+async function listed(id: string) {
+  const read = await queue();
+  expect(read.status, read.text).toBe(200);
+  return read.body.rewards.find((x: any) => x.reward.id === id) ?? read.body.rounds.find((x: any) => x.round.id === id);
+}
+const confirm = (reward: string, version: number, who: Who = OP, idempotencyKey?: string) => api(who, "POST", `/v1/operator/idea-rewards/${reward}/confirm`, { version }, idempotencyKey);
+const transfers = async (reward: string) => (await stripeCalls(`path=${encodeURIComponent("/v1/transfers")}`)).filter((c) => (c.idempotencyKey ?? "").startsWith(`podster:${reward}:`));
+
+describe("operators' idea-reward routes", () => {
+  it("are people's and operators' only, and route only what the queue listed", async () => {
+    const r = await room();
+    const { who } = await sender(r);
+    const { reward } = await promised(r, who);
+    for (const call of [() => queue(AGENT), () => confirm(reward.id, 1, AGENT), () => api(AGENT, "POST", `/v1/operator/idea-rewards/${reward.id}/refund`, { version: 1 }), () => api(AGENT, "POST", `/v1/operator/idea-rounds/${r.round}/refund`, { version: 1 })]) {
+      expect(refused(await call())).toEqual([403, "person_only"]);
+    }
+    for (const person of [r.owner, r.coordinator, who]) {
+      expect(refused(await queue(person)), person.id).toEqual([404, "not_found"]);
+      expect(refused(await confirm(reward.id, reward.version, person)), person.id).toEqual([404, "not_found"]);
+    }
+    // A reward the queue never listed has no route yet.
+    expect(await indexed(reward.id)).toBeNull();
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([404, "not_found"]);
+    for (const bad of ["x", `1.pay_${"ab".repeat(16)}`, "-1.irw_x"]) expect(refused(await queue(OP, bad)), bad).toEqual([400, "invalid_argument"]);
+    expect(refused(await confirm(`irw_${"0".repeat(32)}`, 1))).toEqual([404, "not_found"]);
+    expect(refused(await confirm("irw_nothex", 1))).toEqual([404, "not_found"]);
+    // Listed, it's indexed under its room and round, and an operator sees it whole with the Stripe IDs to find it.
+    const item = await listed(reward.id);
+    expect(item).toMatchObject({ workspace_id: r.id, reward: { id: reward.id, status: "committed", version: reward.version, round_id: r.round }, stripe: { payment_intent_id: r.intent, charge_id: r.charge, transfer_id: null, refund_id: null } });
+    expect(await indexed(reward.id)).toEqual({ kind: "idea_reward", workspace_id: r.id, task_id: r.round });
+    expect(refused(await confirm(reward.id, reward.version + 1))).toEqual([409, "version_conflict"]);
+    expect(refused(await api(OP, "POST", `/v1/operator/idea-rewards/${reward.id}/confirm`, { version: reward.version, extra: 1 }))).toEqual([400, "invalid_argument"]);
+  });
+
+  it("transfers once, from the round's own charge, to the payee read ready inside the confirm", async () => {
+    const r = await room();
+    const { who, account } = await sender(r);
+    const { idea, reward } = await promised(r, who, 1_500);
+    await listed(reward.id);
+    const key = `irp-confirm-${unique()}`;
+    const done = await confirm(reward.id, reward.version, OP, key);
+    expect(done.status, done.text).toBe(200);
+    expect(done.body).toMatchObject({ id: reward.id, status: "transferred", final_minor: 1_500 });
+    const made = await transfers(reward.id);
+    expect(made).toHaveLength(1);
+    expect(made[0].idempotencyKey).toBe(`podster:${reward.id}:transfer_1`);
+    const asked = new URLSearchParams(made[0].body);
+    expect(Object.fromEntries(asked)).toEqual({ amount: "1500", currency: "usd", destination: account, source_transaction: r.charge, transfer_group: r.round });
+    // The same key answers what it committed, and nothing is sent again; another confirm is locked.
+    const again = await confirm(reward.id, reward.version, OP, key);
+    expect([again.status, again.body.status]).toEqual([200, "transferred"]);
+    expect(await transfers(reward.id)).toHaveLength(1);
+    expect(refused(await confirm(reward.id, done.body.version))).toEqual([409, "payment_locked"]);
+    // The pilot's ledger counts what's left of the round's charge.
+    await alarmPass(stub(r.id));
+    expect(await counted(r.round)).toBe(1_000);
+    // A Coordinator still sees only `transferred`, never the payout's detail (ruling 92).
+    const seen = (await api(r.coordinator, "GET", at(r, `/ideas/${idea}`))).body.reward.reward;
+    expect(seen).toMatchObject({ status: "transferred", version: null, release_confirmed_at: null, payout_status: null });
+    // History carries ID-only reward events, subject the payee, shown to the owner but not the Coordinator.
+    const types = (await inRoom(r.id, (sql) => sql.exec("SELECT type, subject_id FROM event WHERE type LIKE 'idea_reward.%' ORDER BY created_at").toArray().map((x: any) => ({ ...x })))) as any[];
+    expect(types).toEqual([{ type: "idea_reward.release_confirmed", subject_id: who.id }, { type: "idea_reward.transferred", subject_id: who.id }]);
+  });
+
+  it("reads readiness again inside the confirm: a payee no longer ready waits, and is paid once ready", async () => {
+    const r = await room();
+    const { who, account } = await sender(r);
+    const { reward } = await promised(r, who);
+    expect(reward.status).toBe("committed");
+    await listed(reward.id);
+    // Ready at acceptance, not now: the confirm's own read decides, and nothing is sent.
+    await script("account", { id: account, transfers: "inactive" });
+    const waiting = await confirm(reward.id, reward.version);
+    expect(waiting.status, waiting.text).toBe(200);
+    expect(waiting.body).toMatchObject({ status: "awaiting_payee" });
+    expect(waiting.body.payee_ready_by - (await rewardRow(r, reward.id)).committed_at).toBe(60 * 24 * HOUR);
+    expect(await transfers(reward.id)).toHaveLength(0);
+    // Once ready, a confirm from `awaiting_payee` transfers.
+    await script("account", { id: account, ...READY });
+    const paid = await confirm(reward.id, waiting.body.version);
+    expect([paid.status, paid.body.status]).toEqual([200, "transferred"]);
+  });
+
+  it("refuses a charge that hasn't succeeded, an operator who is the payee, and an attempt Stripe refused or lost goes on under the right key", async () => {
+    const r = await room();
+    const { who: payeeOperator } = await sender(r, { id: OP_TWO.id });
+    const own = (await promised(r, payeeOperator)).reward;
+    const { who } = await sender(r);
+    const { reward } = await promised(r, who);
+    await listed(reward.id);
+    await listed(own.id);
+    expect(refused(await confirm(own.id, own.version, OP_TWO))).toEqual([403, "self_review"]);
+    // The PaymentIntent no longer reads succeeded: nothing moves.
+    await script("intent", { id: r.intent, status: "requires_payment_method" });
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_not_funded"]);
+    expect((await rewardRow(r, reward.id)).status).toBe("committed");
+    await script("intent", { id: r.intent, status: "succeeded" });
+    // Refused: transfer_failed, and the retry is attempt 2.
+    await script("fault", { id: `podster:${reward.id}:transfer_1`, times: 1, kind: "declined" });
+    const failed = await confirm(reward.id, reward.version);
+    expect([failed.status, failed.body.status]).toEqual([200, "transfer_failed"]);
+    // Attempt 2's answer is lost: unknown, and confirming again repeats attempt 2's key.
+    await script("fault", { id: `podster:${reward.id}:transfer_2`, times: 1, kind: "lost" });
+    expect(refused(await confirm(reward.id, failed.body.version))).toEqual([502, "provider_unavailable"]);
+    const row = await rewardRow(r, reward.id);
+    expect(row.status).toBe("release_confirmed");
+    const repeated = await confirm(reward.id, row.version);
+    expect([repeated.status, repeated.body.status]).toEqual([200, "transferred"]);
+    expect((await transfers(reward.id)).map((c) => c.idempotencyKey)).toEqual([`podster:${reward.id}:transfer_1`, `podster:${reward.id}:transfer_2`, `podster:${reward.id}:transfer_2`]);
+  });
+
+  it("sends an unknown attempt to review past 23 hours instead of sending it again", async () => {
+    const r = await room();
+    const { who } = await sender(r);
+    const { reward } = await promised(r, who);
+    await listed(reward.id);
+    await script("fault", { id: `podster:${reward.id}:transfer_1`, times: 1, kind: "status" });
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([502, "provider_unavailable"]);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_reward_transfer SET first_called_at = first_called_at - ? WHERE reward_id = ?", 23 * HOUR, reward.id));
+    const row = await rewardRow(r, reward.id);
+    const review = await confirm(reward.id, row.version);
+    expect(review.body).toMatchObject({ status: "needs_review", review_reason: "transfer_outcome_unknown" });
+    expect(await transfers(reward.id)).toHaveLength(1);
+  });
+
+  it("reviews a payee not ready after 60 days, and refunds that reward to the funder once, read back from Stripe", async () => {
+    const r = await room();
+    const { who } = await sender(r, { ready: false });
+    const { idea, reward } = await promised(r, who);
+    expect(reward.status).toBe("awaiting_payee");
+    // A reward still waiting isn't refunded.
+    await listed(reward.id);
+    expect(refused(await api(OP, "POST", `/v1/operator/idea-rewards/${reward.id}/refund`, { version: reward.version }))).toEqual([409, "payment_locked"]);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_reward SET payee_ready_by = 1 WHERE id = ?", reward.id));
+    await pass(r);
+    const reviewed = await rewardRow(r, reward.id);
+    expect([reviewed.status, reviewed.review_reason]).toEqual(["needs_review", "payee_not_ready_sixty_days"]);
+    // A refund made in Stripe's Dashboard first: Podster won't refund the funder twice.
+    await script("charge", { id: r.charge, amount_refunded: 1_000 });
+    expect(refused(await api(OP, "POST", `/v1/operator/idea-rewards/${reward.id}/refund`, { version: reviewed.version }))).toEqual([409, "payment_locked"]);
+    expect((await listed(r.round))?.hold).toBe("refunded_outside_podster");
+    await script("charge", { id: r.charge, amount_refunded: 0 });
+    const refund = await api(OP, "POST", `/v1/operator/idea-rewards/${reward.id}/refund`, { version: reviewed.version });
+    expect(refund.status, refund.text).toBe(200);
+    expect(refund.body).toMatchObject({ status: "refunded", refund_status: "refunded" });
+    const asked = (await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter((c) => c.idempotencyKey === `podster:${reward.id}:refund`);
+    expect(asked).toHaveLength(1);
+    expect(Object.fromEntries(new URLSearchParams(asked[0].body))).toEqual({ payment_intent: r.intent, amount: "1000" });
+    await alarmPass(stub(r.id));
+    expect(await counted(r.round)).toBe(1_500);
+    // The Coordinator sees `ended`, never why (ruling 97).
+    expect((await api(r.coordinator, "GET", at(r, `/ideas/${idea}`))).body.reward.reward).toMatchObject({ status: "ended", review_reason: null, refund_status: null });
+  });
+
+  it("refunds a round held for review, and retries a refused round refund under a key of its own, re-indexing a held refund", async () => {
+    const r = await room();
+    // A closed round whose refund Stripe refused.
+    await script("fault", { id: `podster:${r.round}:refund`, times: 1, kind: "declined" });
+    const version = (await roundRow(r, r.round)).version;
+    const closed = await api(r.owner, "POST", at(r, `/ideas/rounds/${r.round}/close`), { version });
+    expect(closed.status, closed.text).toBe(200);
+    expect((await roundRow(r, r.round)).refund_status).toBe("failed");
+    const item = await listed(r.round);
+    expect(item).toMatchObject({ workspace_id: r.id, round: { id: r.round, refund_status: "failed" }, hold: null, stripe: { payment_intent_id: r.intent, charge_id: r.charge } });
+    expect(await indexed(r.round)).toEqual({ kind: "idea_round_record", workspace_id: r.id, task_id: r.round });
+    expect(refused(await api(r.owner, "POST", `/v1/operator/idea-rounds/${r.round}/refund`, { version: item.round.version }))).toEqual([404, "not_found"]);
+    // The retry stays pending, so the room keeps reading it.
+    const retried = await api(OP, "POST", `/v1/operator/idea-rounds/${r.round}/refund`, { version: item.round.version });
+    expect(retried.status, retried.text).toBe(200);
+    expect(retried.body).toMatchObject({ status: "closed", refund_status: "refunded" });
+    const keys = (await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter((c) => (c.idempotencyKey ?? "").startsWith(`podster:${r.round}:`)).map((c) => c.idempotencyKey);
+    expect(keys).toEqual([`podster:${r.round}:refund`, `podster:${r.round}:refund_2`]);
+    expect(refused(await api(OP, "POST", `/v1/operator/idea-rounds/${r.round}/refund`, { version: retried.body.version }))).toEqual([409, "payment_locked"]);
+  });
+
+  it("re-indexes a requested refund on its next read when its index write was lost", async () => {
+    const r = await room();
+    const version = (await roundRow(r, r.round)).version;
+    expect((await api(r.owner, "POST", at(r, `/ideas/rounds/${r.round}/close`), { version })).status).toBe(200);
+    const refund = (await roundRow(r, r.round)).refund_id as string;
+    expect(refund).toMatch(/^re_/);
+    // Stripe still has it pending; its index row is gone.
+    await script("refund", { id: refund, status: "pending" });
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE idea_round SET refund_status = 'requested' WHERE id = ?", r.round);
+      sql.exec("UPDATE idea_round_upkeep SET due_read_at = 0 WHERE round_id = ?", r.round);
+    });
+    await BINDINGS.DB.prepare("DELETE FROM stripe_object_index WHERE object_id = ?").bind(refund).run();
+    await pass(r);
+    expect(await indexed(refund)).toEqual({ kind: "idea_round", workspace_id: r.id, task_id: r.round });
+  });
+
+  it("holds a funded round's charge after a nudge about a dispute, refuses transfers from it, and lifts the hold once it's won", async () => {
+    const r = await room();
+    const { who } = await sender(r);
+    const { reward } = await promised(r, who);
+    await listed(reward.id);
+    const dispute = `dp_IrpFake${unique()}`;
+    await script("dispute", { id: dispute, charge: r.charge, payment_intent: r.intent, status: "needs_response" });
+    await script("charge", { id: r.charge, disputed: true });
+    await nudge(dispute, "charge.dispute.created");
+    expect((await inRoom(r.id, (sql) => sql.exec("SELECT read_owed FROM idea_round_hold WHERE round_id = ?", r.round).one().read_owed))).toBe(1);
+    await pass(r);
+    expect((await listed(r.round))?.hold).toBe("dispute");
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_locked"]);
+    expect(await transfers(reward.id)).toHaveLength(0);
+    // Won: Stripe keeps the charge disputed, but nothing is held.
+    await script("dispute", { id: dispute, status: "won" });
+    await nudge(dispute, "charge.dispute.closed");
+    await pass(r);
+    expect(await listed(r.round)).toBeUndefined();
+    const paid = await confirm(reward.id, reward.version);
+    expect([paid.status, paid.body.status]).toEqual([200, "transferred"]);
+  });
+});

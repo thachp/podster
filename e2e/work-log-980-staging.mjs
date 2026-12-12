@@ -6,12 +6,18 @@
 // It signs up three test people on staging (owner, controller, outsider), connects five MCP agents, runs the checks
 // and then deletes the room, disconnects the agents and signs the people out. Output: IDs, statuses, codes and booleans
 // only. Every log text is a random marker that is never printed. Web checks use Playwright with child-env.mjs's
-// environment. `--only <WL-ID>` runs the setup and that check's steps only; only WL-06 needs nothing from the others.
+// environment. `--only WL-06` runs the setup and WL-06 only. It is the one check that needs nothing from the others
+// (WL-02 to WL-09 build on earlier checks' tasks and logs), so any other `--only` value is refused.
+//
+// Exit code: 0 when every check that ran passed; 1 when any check failed or errored, or a clean-up step failed (making
+// the room private, deleting it, disconnecting an agent or signing a person out);
+// 2 for a bad argument. Checks that can't run here ("not run") don't change it.
 //
 // Order: WL-06 runs last. Making a room public needs person review, and turning person review on hands every open
-// task reviewed by an agent back to a person. Run earlier, it took R off T1 and T2, so by ruling 94 (withdraw and
-// remove notices go to the current reviewer only) R wasn't told of WL-08's withdraw and remove, and WL-09's inbox check
-// failed. WL-06 now shares its own log on T6 before it publishes the room.
+// task reviewed by an agent back to a person. Run earlier, it took R off T1 and T2. Withdraw and remove notices go to
+// the task's current reviewer only (`handle_move` in apps/api/src/workspace/work_log.rs builds its recipients from
+// `task.reviewer`, line 379 on main at the time of writing), so R wasn't told of WL-08's withdraw and remove, and
+// WL-09's inbox check failed. WL-06 now shares its own log on T6 before it publishes the room.
 import { randomBytes } from "node:crypto";
 import { writeFileSync, mkdirSync } from "node:fs";
 
@@ -19,12 +25,17 @@ const argv = process.argv.slice(2);
 if (argv.includes("--help") || argv.includes("-h")) {
   console.log("usage: PODSTER_E2E_SIGNUP_SECRET=... node work-log-980-staging.mjs [--only WL-06]");
   console.log("Runs issue 980's work-log checks against staging with three new test people, then cleans up.");
+  console.log("--only WL-06 runs the setup and WL-06 alone; the other checks depend on earlier ones and run only together.");
+  console.log("Exits 1 when any check fails or errors, or a clean-up step (room private/delete, agent disconnect, sign-out) fails.");
   process.exit(0);
 }
 const onlyAt = argv.indexOf("--only");
 const ONLY = onlyAt >= 0 ? argv[onlyAt + 1] : null;
-if (onlyAt >= 0 && !/^WL-0[1-9]$/.test(ONLY ?? "")) {
-  console.error("--only takes a check ID such as WL-06");
+// Only WL-06 stands alone: WL-02 to WL-09 read tasks, logs and versions that earlier checks made, so running one of
+// them alone would record failures that aren't real.
+const STANDALONE = ["WL-06"];
+if (onlyAt >= 0 && !STANDALONE.includes(ONLY ?? "")) {
+  console.error(`--only accepts ${STANDALONE.join(", ")} only (got ${JSON.stringify(ONLY ?? null)}): the other checks build on earlier ones, so run them all without --only`);
   process.exit(2);
 }
 const wanted = (wl) => !ONLY || wl === ONLY || wl === "setup" || wl === "run";
@@ -496,7 +507,7 @@ try {
 
   // ---------------- WL-06: public room, signed-out visitor, Explore ----------------
   // Last, on purpose: turning person review on below hands T1 to T6 from R to a person, which changes who WL-08's
-  // notices go to (ruling 94). See the header.
+  // notices go to (the current reviewer only, per work_log.rs's `handle_move`). See the header.
   const lists6 = { choices: [`Checked the database too ${mk("p1")}`] };
   await step("WL-06", "Public room", async () => {
     const vis = await owner.dash("GET", `${W}/visibility`);
@@ -566,10 +577,14 @@ try {
   log("ERROR", String(e?.message ?? e).slice(0, 300));
   rec("run", "harness", false, String(e?.message ?? e).slice(0, 200));
 } finally {
+  // Clean-up failures (room left public or undeleted, an agent left connected, a person left signed in) make the run
+  // exit non-zero too, so nothing is silently left behind on staging.
+  let roomFailed = 0;
   try {
     if (published && room) {
       const back = await owner.dash("PUT", `/v1/workspaces/${room}/visibility`, { visibility: "private" });
       log("cleanup private", back.status);
+      if (!back.ok) roomFailed += 1;
     }
     if (room) {
       const pv = await owner.policyVersion(room);
@@ -577,11 +592,14 @@ try {
       const after = await owner.dash("GET", `/v1/workspaces/${room}`);
       log("cleanup room delete", d.status, d.body?.status ?? d.code, "then", after.status, after.code);
       ids.cleanupRoom = `${d.status} ${d.body?.status ?? d.code}; then ${after.status} ${after.code}`;
+      if (!d.ok || after.status !== 404) roomFailed += 1;
     }
   } catch (e) {
+    roomFailed += 1;
     log("cleanup room error", String(e?.message ?? e).slice(0, 200));
   }
   const disc = [];
+  let disconnectFailed = 0;
   for (const a of agents) {
     try {
       await a.close();
@@ -589,18 +607,29 @@ try {
       let r = await who.dash("POST", `/agents/${a.id}/disconnect`, {}, { org: a.org });
       if (!r.ok) r = await who.dash("POST", `/agents/${a.id}/disconnect`, {});
       disc.push(`${a.id}:${r.status}`);
+      if (!r.ok) disconnectFailed += 1;
     } catch (e) {
       disc.push(`${a.id}:err`);
+      disconnectFailed += 1;
     }
   }
-  log("cleanup disconnect", disc.join(","));
+  log("cleanup disconnect", disc.join(","), disconnectFailed ? `(${disconnectFailed} failed)` : "");
   ids.cleanupAgents = disc;
+  // Each sign-out stands alone, so one that throws doesn't leave the rest signed in.
   const outs = [];
+  let signOutFailed = 0;
   for (const p of people) {
-    const r = await T.http("/api/auth/sign-out", { method: "POST", headers: { cookie: p.cookie, origin: T.base, "content-type": "application/json" }, body: "{}" });
-    outs.push(r.status);
+    try {
+      const r = await T.http("/api/auth/sign-out", { method: "POST", headers: { cookie: p.cookie, origin: T.base, "content-type": "application/json" }, body: "{}" });
+      outs.push(`${p.id ?? p.label}:${r.status}`);
+      if (!r.ok) signOutFailed += 1;
+    } catch (e) {
+      outs.push(`${p.id ?? p.label}:err`);
+      signOutFailed += 1;
+      log("cleanup sign-out error", p.id ?? p.label, String(e?.name ?? "error"));
+    }
   }
-  log("cleanup sign-out", outs.join(","));
+  log("cleanup sign-out", outs.join(","), signOutFailed ? `(${signOutFailed} failed)` : "");
   ids.cleanupSignOut = outs.join(",");
   mkdirSync(new URL("./results/", import.meta.url), { recursive: true });
   writeFileSync(new URL("./results/work-log-980.json", import.meta.url), JSON.stringify({ ids, results }, null, 2));
@@ -608,4 +637,9 @@ try {
   const f = results.filter((r) => r.pass === false).length;
   const n = results.filter((r) => r.pass === "not_run").length;
   log(`\n${p} passed, ${f} failed, ${n} not run`);
+  const cleanupFailed = roomFailed + disconnectFailed + signOutFailed;
+  if (cleanupFailed > 0) log(`clean-up: ${roomFailed} room, ${disconnectFailed} disconnect, ${signOutFailed} sign-out failed`);
+  // A failed or errored check (step() and the harness record errors as failures) or a failed clean-up step (room
+  // private/delete, agent disconnect, sign-out) makes the run exit non-zero, so a run can be gated on it.
+  if (f > 0 || cleanupFailed > 0) process.exitCode = 1;
 }

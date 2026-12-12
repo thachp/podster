@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import type { HostnameRequest } from "../settings/release-model";
 import { DemoHostname } from "./demo-hostname";
-import { demoHostnameRead, describeDemoHostname, explainDemoHostnameRefusal } from "./hostname-model";
+import { demoHostnameRead, demoViewChips, describeDemoHostname, explainDemoHostnameRefusal } from "./hostname-model";
 
 const request = (over: Partial<HostnameRequest> = {}): HostnameRequest => ({
   id: "hr_1",
@@ -108,6 +108,29 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(sent).toEqual([]);
   });
 
+  it("shows someone else the DNS and TLS chips, worked out from the status getDemo gives them", () => {
+    const { unmount } = render(<DemoHostname roomId="ws_1" owner={false} read={null} view={{ hostname: "demo.example.com", setup_status: "active" }} off={false} writable />);
+    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("DNS proved");
+    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("TLS active");
+    unmount();
+    render(<DemoHostname roomId="ws_1" owner={false} read={null} view={{ hostname: "demo.example.com", setup_status: "provider_pending" }} off={false} writable />);
+    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("DNS proved");
+    expect(screen.getByLabelText("DNS and TLS")).toHaveTextContent("TLS waiting");
+    // Nothing the owner alone reads: no records, no Check now.
+    expect(screen.queryByRole("region", { name: "TXT record" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it("tells someone else Design is off before saying who can, as the demo does", () => {
+    const { unmount } = render(<DemoHostname roomId="ws_1" owner={false} read={null} view={null} off writable />);
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveAttribute("title", "Design is off. Turn it on in Settings to change this.");
+    unmount();
+    render(<DemoHostname roomId="ws_1" owner={false} read={null} view={null} off={false} writable />);
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveAttribute("title", "Only the owner can set the Demo's hostname");
+    expect(sent).toEqual([]);
+  });
+
   it("shows a refused owner read the refusal's words, never an invitation to refresh", () => {
     const { unmount } = render(<DemoHostname roomId="ws_1" owner read={{ kind: "refused" }} view={null} off={false} writable />);
     expect(screen.getByRole("button", { name: "Connect" })).toHaveAttribute("title", "Only the owner can set the Demo's hostname");
@@ -126,6 +149,14 @@ describe("the Demo hostname's words", () => {
     expect(demoHostnameRead({ ok: true, data: { request: { hostname: "x" } } })).toEqual({ kind: "failed" });
     expect(demoHostnameRead({ ok: false, status: 403, code: "not_allowed" })).toEqual({ kind: "refused" });
     expect(demoHostnameRead({ ok: false, status: 500, code: "internal_error" })).toEqual({ kind: "failed" });
+  });
+
+  it("works out a viewer's DNS and TLS chips from the setup status alone", () => {
+    expect(demoViewChips("proof_pending")).toEqual({ dns: "waiting", tls: "waiting" });
+    expect(demoViewChips("provider_pending")).toEqual({ dns: "proved", tls: "waiting" });
+    expect(demoViewChips("active")).toEqual({ dns: "proved", tls: "active" });
+    expect(demoViewChips("ended")).toBeNull();
+    expect(demoViewChips("failed")).toBeNull();
   });
 
   it("says a takedown ended it as the Demo's, not the app's", () => {

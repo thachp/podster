@@ -9,7 +9,8 @@
 // environment. `--only WL-06` runs the setup and WL-06 only. It is the one check that needs nothing from the others
 // (WL-02 to WL-09 build on earlier checks' tasks and logs), so any other `--only` value is refused.
 //
-// Exit code: 0 when every check that ran passed; 1 when any check failed or errored, or a sign-out at clean-up failed;
+// Exit code: 0 when every check that ran passed; 1 when any check failed or errored, or a clean-up step failed (making
+// the room private, deleting it, disconnecting an agent or signing a person out);
 // 2 for a bad argument. Checks that can't run here ("not run") don't change it.
 //
 // Order: WL-06 runs last. Making a room public needs person review, and turning person review on hands every open
@@ -25,7 +26,7 @@ if (argv.includes("--help") || argv.includes("-h")) {
   console.log("usage: PODSTER_E2E_SIGNUP_SECRET=... node work-log-980-staging.mjs [--only WL-06]");
   console.log("Runs issue 980's work-log checks against staging with three new test people, then cleans up.");
   console.log("--only WL-06 runs the setup and WL-06 alone; the other checks depend on earlier ones and run only together.");
-  console.log("Exits 1 when any check fails or errors, or a clean-up sign-out fails.");
+  console.log("Exits 1 when any check fails or errors, or a clean-up step (room private/delete, agent disconnect, sign-out) fails.");
   process.exit(0);
 }
 const onlyAt = argv.indexOf("--only");
@@ -576,10 +577,14 @@ try {
   log("ERROR", String(e?.message ?? e).slice(0, 300));
   rec("run", "harness", false, String(e?.message ?? e).slice(0, 200));
 } finally {
+  // Clean-up failures (room left public or undeleted, an agent left connected, a person left signed in) make the run
+  // exit non-zero too, so nothing is silently left behind on staging.
+  let roomFailed = 0;
   try {
     if (published && room) {
       const back = await owner.dash("PUT", `/v1/workspaces/${room}/visibility`, { visibility: "private" });
       log("cleanup private", back.status);
+      if (!back.ok) roomFailed += 1;
     }
     if (room) {
       const pv = await owner.policyVersion(room);
@@ -587,11 +592,14 @@ try {
       const after = await owner.dash("GET", `/v1/workspaces/${room}`);
       log("cleanup room delete", d.status, d.body?.status ?? d.code, "then", after.status, after.code);
       ids.cleanupRoom = `${d.status} ${d.body?.status ?? d.code}; then ${after.status} ${after.code}`;
+      if (!d.ok || after.status !== 404) roomFailed += 1;
     }
   } catch (e) {
+    roomFailed += 1;
     log("cleanup room error", String(e?.message ?? e).slice(0, 200));
   }
   const disc = [];
+  let disconnectFailed = 0;
   for (const a of agents) {
     try {
       await a.close();
@@ -599,11 +607,13 @@ try {
       let r = await who.dash("POST", `/agents/${a.id}/disconnect`, {}, { org: a.org });
       if (!r.ok) r = await who.dash("POST", `/agents/${a.id}/disconnect`, {});
       disc.push(`${a.id}:${r.status}`);
+      if (!r.ok) disconnectFailed += 1;
     } catch (e) {
       disc.push(`${a.id}:err`);
+      disconnectFailed += 1;
     }
   }
-  log("cleanup disconnect", disc.join(","));
+  log("cleanup disconnect", disc.join(","), disconnectFailed ? `(${disconnectFailed} failed)` : "");
   ids.cleanupAgents = disc;
   // Each sign-out stands alone, so one that throws doesn't leave the rest signed in.
   const outs = [];
@@ -627,7 +637,9 @@ try {
   const f = results.filter((r) => r.pass === false).length;
   const n = results.filter((r) => r.pass === "not_run").length;
   log(`\n${p} passed, ${f} failed, ${n} not run`);
-  // A failed or errored check (step() and the harness record errors as failures) or a failed sign-out makes the run
-  // exit non-zero, so a run can be gated on it.
-  if (f > 0 || signOutFailed > 0) process.exitCode = 1;
+  const cleanupFailed = roomFailed + disconnectFailed + signOutFailed;
+  if (cleanupFailed > 0) log(`clean-up: ${roomFailed} room, ${disconnectFailed} disconnect, ${signOutFailed} sign-out failed`);
+  // A failed or errored check (step() and the harness record errors as failures) or a failed clean-up step (room
+  // private/delete, agent disconnect, sign-out) makes the run exit non-zero, so a run can be gated on it.
+  if (f > 0 || cleanupFailed > 0) process.exitCode = 1;
 }

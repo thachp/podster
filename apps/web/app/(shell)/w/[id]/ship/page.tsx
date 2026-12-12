@@ -33,6 +33,7 @@ import { appEnvRead } from "./env-model";
 import { EnvSection } from "./env-section";
 import { appServicesRead } from "./services-model";
 import { ServicesSection } from "./services-section";
+import { StorageCleanup } from "./cleanup-notice";
 import { branchesOf } from "./branches-model";
 import { candidateHeads, promotionsRead, promotionView } from "./promotion-model";
 import { PromotionSection } from "./promotion-section";
@@ -67,7 +68,7 @@ const TASK_PAGES = 2;
  *
  * Reads, at most: the room, the preview, the release configuration, visibility, the repository, two task pages, the
  * grants, the approvals, the custom domain, the preview's custom hostname, what the app is bound to, the room's releases, the app's variables, the release candidate,
- * the app's managed databases (issue 892, slice 4), and the release status of the 8 newest finished tasks and the preview's own: 25,
+ * the app's managed databases (issue 892, slice 4; it also carries the storage and cleanup window the full-database note shows), and the release status of the 8 newest finished tasks and the preview's own: 25,
  * and where a separate Release branch releases the room's promotions (issue 835, slice R5): 26, plus names and the agents list only
  * where an approval, a domain request or a database someone else added names someone.
  */
@@ -249,8 +250,13 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
     </>
   );
 
+  // A full database's note and the owner's cleanup window (issue 892, rulings 93 and 99), from the services read above: nothing
+  // more is read. Ship off doesn't stop it, so the off page shows it too, to the owner and admins only, as the demo does.
+  const cleanup = servicesRead.kind === "read" ? <StorageCleanup roomId={id} services={servicesRead.services} manages={manages} archived={archived} liveHost={config?.default_host ?? null} now={Date.now()} /> : null;
+
   const infrastructure = (
     <Infrastructure
+      cleanup={cleanup}
       defaultHost={config ? config.default_host : undefined}
       releaseOn={config ? config.enabled : releaseExists ? null : false}
       live={liveNow(shipTasks)}
@@ -291,6 +297,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
     return (
       <div className="flex flex-col gap-5">
         <PageHeader title="Ship" description={SHIP_OFF_DESCRIPTION} />
+        {manages ? cleanup : null}
         {releaseExists ? nowRead === null ? <PartFailed message={LIVE_FAILED} /> : <LiveBanner roomId={id} now={now} mayGoBack={false} /> : null}
         {now.going ? <ReleaseGoing going={now.going} /> : null}
         <ShipOffNotice roomId={id} offBy={room.ship_off_by ?? null} offByName={room.ship_off_by_name ?? null} me={me} manages={room.policy_version !== null && !archived} waiting={approvals.length} />

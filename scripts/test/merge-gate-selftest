@@ -1446,7 +1446,10 @@ code_lines() { sed -e 's/^[[:space:]]*#.*$//' -e 's/[[:space:]]#.*$//' "$1"; }
 check "the gate sets no trap" test "$(code_lines "$gate" | grep -c -w trap)" -eq 0
 check "  and sources one file, scripts/lib/net-git.sh" \
   test "$(code_lines "$gate" | grep -c -E '^[[:space:]]*(\.|source)[[:space:]]')$(code_lines "$gate" | grep -c -x -F '. "$(dirname "$0")/lib/net-git.sh"')" = 11
-check "  which sets no trap when sourced" test -z "$(bash -c '. "$0"; trap -p' "$scripts/lib/net-git.sh")"
+# Compared with the traps before sourcing, not with none: bash 5's `trap -p` also prints a signal the shell started
+# with ignored (SIGPIPE or, in a background job, SIGINT and SIGQUIT), and CI's shell has some (PR 1167's first CI run
+# failed on it; reproduced in bash 5.2 with those signals ignored).
+check "  which sets no trap when sourced" bash -c 'before=$(trap -p); . "$0"; [ "$(trap -p)" = "$before" ]' "$scripts/lib/net-git.sh"
 check "  and its note says why" said_in_gate
 check "it merges in one place and reruns nowhere" \
   test "$(grep -c -E '^ *gh pr merge ' "$gate")$(grep -c 'gh run rerun' "$gate")" = 10

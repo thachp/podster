@@ -304,6 +304,10 @@ describe("declining an organization's invitation", () => {
     expect((await decline(ADMIN_B, open.token, B)).code).toBe("invitation_not_found");
     expect((await decline(ADMIN_C, open.token, C)).body).toEqual({ status: "declined" });
     expect(await inRoom(id, (sql) => sql.exec("SELECT org_id FROM invitation_decline WHERE invitation_id = ?", open.id).toArray())).toEqual([{ org_id: C }]);
+    // Someone who administers neither organization gets the same answer whichever one they name, so it can't tell which
+    // organization declined (ruling 64).
+    expect((await decline(MEMBER_B, open.token, C)).code).toBe("not_allowed");
+    expect((await decline(MEMBER_B, open.token, B)).code).toBe("not_allowed");
     const person = (await api(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { policy_version: await version(id), invitee: { kind: "person", email: "someone@example.com" } })).body;
     expect((await decline(ADMIN_B, person.token, B)).code).toBe("invitation_not_found");
   });

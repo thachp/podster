@@ -3821,18 +3821,14 @@ impl Workspace {
         let (id, secret) = parse_token(&token).ok_or_else(ApiError::invitation_not_found)?;
         let org = required(body, "org_id")?;
         let now = now_ms();
-        let invitation = match find_invitation(&sql, &id, &secret, now)? {
-            Some(row) if row["status"].as_str() == Some("pending") => row,
+        let (invitation, retry) = match find_invitation(&sql, &id, &secret, now)? {
+            Some(row) if row["status"].as_str() == Some("pending") => (row, false),
             Some(_) => return Err(ApiError::invitation_not_found()),
-            // A retry: only for the organization that declined it. Any other is told it has ended, as it has.
-            None => {
-                let row = declined_invitation(&sql, &id, &secret, now)?
-                    .ok_or_else(ApiError::invitation_not_found)?;
-                if declined_by(&sql, &id)?.as_deref() != Some(org.as_str()) {
-                    return Err(ApiError::invitation_not_found());
-                }
-                row
-            }
+            None => (
+                declined_invitation(&sql, &id, &secret, now)?
+                    .ok_or_else(ApiError::invitation_not_found)?,
+                true,
+            ),
         };
         if person_invitations::invitee(&sql, &id)?.is_some() {
             return Err(ApiError::invitation_not_found());
@@ -3854,6 +3850,12 @@ impl Workspace {
             agent_in_org,
         ) {
             return Err(ApiError::not_allowed());
+        }
+        // A retry: only for the organization that declined it. Any other is told it has ended, as it has. Checked after
+        // the policy, so someone who may not decline for `org` is refused the same way whichever organization declined,
+        // and can't learn which did (ruling 64). The transaction checks it again.
+        if retry && declined_by(&sql, &id)?.as_deref() != Some(org.as_str()) {
+            return Err(ApiError::invitation_not_found());
         }
         transaction_sync(&self.state, move || {
             let now = now_ms();

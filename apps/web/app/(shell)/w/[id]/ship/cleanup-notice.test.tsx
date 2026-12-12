@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setUrl } from "@/test/next-navigation";
+import { routerCalls, setUrl } from "@/test/next-navigation";
 import { StorageCleanup } from "./cleanup-notice";
 import { cleanupSide, clock, clockDay, explainCleanupRefusal, fullOn, laterWindow, megabytes, reached } from "./cleanup-model";
 import { appServicesOf, type AppServices } from "./services-model";
@@ -191,7 +191,7 @@ describe("refusals, in the server's order", () => {
 
   it.each([
     ["storage_not_full", 409, "The live site's storage isn't full now, so no cleanup window opened. Nothing changed."],
-    ["not_allowed", 403, "Only the workroom's owner and admins open a cleanup window, as people. Nothing changed."],
+    ["not_allowed", 403, "You can't open a cleanup window now: only the workroom's owner and admins can, while their place in their organization holds. Nothing changed."],
     ["not_found", 404, "Cleanup windows aren't available on this Podster deployment. Nothing changed."],
   ])("refused %s: says what it means, and nothing changed", async (code, status, words) => {
     const user = userEvent.setup();
@@ -200,6 +200,43 @@ describe("refusals, in the server's order", () => {
     await user.click(screen.getByRole("button", CONTROL));
     await user.click(screen.getByRole("button", { name: "Open cleanup window" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(words);
+  });
+
+  it("refused storage_not_full: reads the page again, so the note doesn't stay beside the alert", async () => {
+    const user = userEvent.setup();
+    refuse("storage_not_full");
+    show(services());
+    const before = routerCalls.refresh;
+    await user.click(screen.getByRole("button", CONTROL));
+    await user.click(screen.getByRole("button", { name: "Open cleanup window" }));
+    await screen.findByRole("alert");
+    expect(routerCalls.refresh).toBe(before + 1);
+  });
+
+  it("moves focus to the note when a refusal is shown in place of the control, and to the notice otherwise", async () => {
+    const user = userEvent.setup();
+    refuse("app_suspended");
+    const { container } = show(services());
+    await user.click(screen.getByRole("button", CONTROL));
+    await user.click(screen.getByRole("button", { name: "Open cleanup window" }));
+    await screen.findByText(/have the app suspended/);
+    expect(document.activeElement).toBe(container.querySelector('[data-cleanup="production"]'));
+    expect(document.activeElement).toContainElement(screen.getByRole("status", { name: "The live site's storage is full" }));
+  });
+
+  it("keeps the unknown outcome's notice when its Try again is refused with a state, and shows the state too", async () => {
+    const user = userEvent.setup();
+    reply = { status: 503, body: { error: { code: "unavailable", message: "unavailable" } } };
+    show(services());
+    await user.click(screen.getByRole("button", CONTROL));
+    await user.click(screen.getByRole("button", { name: "Open cleanup window" }));
+    expect(sent).toHaveLength(1);
+    refuse("app_suspended");
+    await user.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/have the app suspended/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("We still can't tell whether this saved.");
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
   });
 });
 
@@ -242,6 +279,8 @@ describe("the model", () => {
   it("reads storage and windows only in their shape; an odd one is a failed read, an absent one none", () => {
     expect(appServicesOf({ ...raw(), cleanup: { production: { started_at: "x" }, preview: null } })).toBeNull();
     expect(appServicesOf({ ...raw(), store: { production: { bytes: -1, read_at: 1, full: false }, preview: null } })).toBeNull();
+    expect(appServicesOf({ ...raw(), limits: { ...raw().limits, database_bytes: "500 MB" } })).toBeNull();
+    expect(appServicesOf({ ...raw(), limits: { ...raw().limits, database_bytes: 0 } })).toBeNull();
     const { cleanup: _cleanup, store: _store, ...older } = raw();
     const read = appServicesOf(older) as AppServices;
     expect(read.cleanup).toBeNull();

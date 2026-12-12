@@ -94,7 +94,10 @@ export function appServicesOf(data: unknown): AppServices | null {
   if (!isObject(data) || typeof data.version !== "number" || !Array.isArray(data.services) || !data.services.every(isService) || !Array.isArray(data.deletions) || !data.deletions.every(isDeletion)) return null;
   const limits = isObject(data.limits) ? data.limits : null;
   const limit = limits && typeof limits.databases_per_app === "number" ? limits.databases_per_app : DATABASES_PER_APP;
-  const databaseBytes = limits && typeof limits.database_bytes === "number" && limits.database_bytes > 0 ? limits.database_bytes : DATABASE_BYTES;
+  // Absent in an answer from before the storage cap (as `databases_per_app`'s fallback allows); present, it must be a size.
+  const bytes = limits?.database_bytes;
+  if (bytes !== undefined && !(typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes > 0)) return null;
+  const databaseBytes = typeof bytes === "number" ? bytes : DATABASE_BYTES;
   const store = perEnvironment(data.store, isStorage);
   const cleanup = perEnvironment(data.cleanup, isCleanup);
   if (store === undefined || cleanup === undefined) return null;

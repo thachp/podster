@@ -810,10 +810,23 @@ describe("a full database's cleanup window (issue 892, rulings 93 and 99)", () =
     expect(document.body).not.toHaveTextContent(/storage is full|cleanup window/);
   });
 
+  it("shows a member on Infrastructure, with Ship on, the note with no control", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    state.replies.set("/api/v1/workspaces/ws_1/app-services", services(true));
+    await show("infrastructure");
+    const note = screen.getByRole("status", { name: "The live site's storage is full" });
+    expect(note).toHaveTextContent("The owner and admins can open a 30-minute cleanup window; members and agents can't.");
+    expect(within(note).queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open a 30-minute cleanup window" })).toBeNull();
+  });
+
   it("shows nothing while APP_SERVICES is off: the services route answers as missing", async () => {
     owner();
     off();
+    state.replies.set("/api/v1/workspaces/ws_1/app-services", notFound);
     await show();
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/app-services");
     expect(document.body).not.toHaveTextContent(/storage is full|cleanup window/);
   });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@/components/design-system/button";
 import { Callout } from "@/components/design-system/layout";
@@ -39,7 +40,10 @@ export function StorageCleanup({ roomId, services, manages, archived, liveHost, 
   const here = useSyncExternalStore(noSubscribe, () => true, () => false);
   const at = here ? Date.now() : now;
   const timeZone = here ? undefined : "UTC";
+  const router = useRouter();
   const commands = useCommands(null);
+  // An attempt whose outcome is still unknown: a refusal of its Try again says nothing about it, so its notice stays.
+  const unsure = useRef(false);
   const after = useRef<HTMLDivElement>(null);
   const flying = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -69,7 +73,6 @@ export function StorageCleanup({ roomId, services, manages, archived, liveHost, 
           return ends ? W.started(environment, clock(ends, timeZone)) : `Cleanup window open on ${SITE[environment]}.`;
         },
         {
-          focus: true,
           explain: (code, status) => explainCleanupRefusal(environment, code, status),
           onOk: (data) => {
             const next = appServicesOf(data)?.cleanup ?? null;
@@ -77,17 +80,26 @@ export function StorageCleanup({ roomId, services, manages, archived, liveHost, 
             setAsking(null);
           },
           onDone: (outcome) => {
-            if (outcome.kind !== "refused" || !SHOWN_AS_STATE.has(outcome.code)) return;
-            if (outcome.code === "storage_cleanup_too_soon") {
-              const retry = retryAfterOf(outcome.details);
-              if (retry === null) return;
-              setRetryAfter((was) => ({ ...was, [environment]: retry }));
-            } else if (outcome.code === "app_suspended") setSuspended(true);
+            const wasUnsure = unsure.current;
+            if (outcome.kind === "unknown") unsure.current = true;
+            else if (outcome.kind !== "refused") unsure.current = false;
+            const retry = outcome.kind === "refused" && outcome.code === "storage_cleanup_too_soon" ? retryAfterOf(outcome.details) : null;
+            const state = outcome.kind === "refused" && SHOWN_AS_STATE.has(outcome.code) && (outcome.code !== "storage_cleanup_too_soon" || retry !== null);
+            if (!state) {
+              // The page's sizes are behind the room's: read them again, so the note and control don't stay beside the alert.
+              if (outcome.kind === "refused" && outcome.code === "storage_not_full") router.refresh();
+              commands.noticeRef.current?.focus();
+              return;
+            }
+            if (retry !== null) setRetryAfter((was) => ({ ...was, [environment]: retry }));
+            else if (outcome.code === "app_suspended") setSuspended(true);
             else setArchivedNow(true);
             setAsking(null);
-            // The note says it in place of the control.
-            commands.hush();
-            after.current?.focus();
+            // The note says it in place of the control, and focus goes to it. A refused Try again keeps the notice that
+            // the first attempt's outcome is still unknown.
+            if (!wasUnsure) commands.hush();
+            const note = after.current?.querySelector<HTMLElement>(`[data-cleanup="${environment}"]`);
+            (wasUnsure ? commands.noticeRef.current : note ?? after.current)?.focus();
           },
         },
       );
@@ -101,8 +113,8 @@ export function StorageCleanup({ roomId, services, manages, archived, liveHost, 
     <div ref={after} tabIndex={-1} className="flex flex-col gap-3 outline-none">
       <CommandNotice commands={commands} />
       {sides.map(({ environment, side }) => (
+        <div key={environment} data-cleanup={environment} tabIndex={-1} className="flex flex-col gap-3 outline-none">
         <Side
-          key={environment}
           roomId={roomId}
           environment={environment}
           side={side}
@@ -116,11 +128,13 @@ export function StorageCleanup({ roomId, services, manages, archived, liveHost, 
           timeZone={timeZone}
           onAsk={() => {
             commands.clear();
+            unsure.current = false;
             setAsking(environment);
           }}
           onCancel={() => setAsking(null)}
           onStart={() => void start(environment)}
         />
+        </div>
       ))}
     </div>
   );

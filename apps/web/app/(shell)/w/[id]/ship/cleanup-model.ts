@@ -109,7 +109,7 @@ export function explainCleanupRefusal(environment: Environment, code: string, st
       return `The ${WHOSE[environment]} storage isn't full now, so no cleanup window opened. Nothing changed.`;
     case "not_allowed":
     case "not_a_participant":
-      return "Only the workroom's owner and admins open a cleanup window, as people. Nothing changed.";
+      return "You can't open a cleanup window now: only the workroom's owner and admins can, while their place in their organization holds. Nothing changed.";
     case "standing_unknown":
       return "Podster couldn't check your place in your organization just now. Nothing changed. Try again in a minute.";
     case "not_found":

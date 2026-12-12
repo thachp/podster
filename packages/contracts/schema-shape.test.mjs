@@ -50,6 +50,8 @@ check(!slippedFound.some((p) => p.includes("/Ok/")), "keywords, x- extensions an
 check(slippedFound.length === 2, "nothing else is found");
 check(unknownKeywordProblems({ type: "object", properties: { a: { tpye: "string" } } }, true).length === 1, "a misspelt keyword in a root schema file is found");
 check(unknownKeywordProblems({ paths: { "/y": { get: { summary: "s", tags: ["q"] } } } }).length === 0, "an operation's own keys aren't schema keys");
+check(unknownKeywordProblems({ type: "object", properties: { a: { type: "integer", "x-audience": "people" } } }, true).length === 0, "x-audience: people passes");
+for (const bad of ["agents", "People", true, ["people"]]) check(unknownKeywordProblems({ type: "object", properties: { a: { type: "integer", "x-audience": bad } } }, true).some((p) => p === "#/properties/a/x-audience: must be one of people"), `x-audience: ${JSON.stringify(bad)} is found`);
 
 const fixed = parse(`
 components:

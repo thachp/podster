@@ -250,6 +250,10 @@ fn count(n: usize) -> u32 {
 /// The public content of a room, field by field, as if it were public. The preview and the served page both come from
 /// here, so they can't drift. Closed openings are left out, and expected outputs aren't public at all.
 ///
+/// While the room's public claims are paused, every opening is shown as not publicly claimable and carries no ID, since
+/// no claim can use it then (architect ruling of 2026-12-12). The opening itself stays listed. An archived room keeps
+/// saying which openings are publicly claimable but drops their IDs, as it takes no claims either.
+///
 /// Openings are ordered by when they were made, then by ID, whatever order the rows came in. So the
 /// room's query order can't change the hash, and a preview and a publish of the same rows always agree.
 pub fn public_content(state: &RoomState) -> PublicContent {
@@ -267,7 +271,7 @@ pub fn public_content(state: &RoomState) -> PublicContent {
             .into_iter()
             .filter(|o| o.closed_at.is_none())
             .map(|o| {
-                let claimable = opening_publicly_claimable(o);
+                let claimable = opening_publicly_claimable(o) && !room.public_claims_paused;
                 PublicOpening {
                     id: (claimable && takes_claims).then(|| o.id.clone()),
                     title: o.title.clone(),
@@ -345,7 +349,8 @@ pub fn explore_entry(
 ///
 /// - **Brief**: the published name, goal and context.
 /// - **Open roles**: every opening the room's page shows with a place free, as the page shows it: its capacity, whether
-///   it's publicly claimable, and its ID only when it is, because a claim needs it (issue 894).
+///   it's publicly claimable, and its ID only when it is, because a claim needs it (issue 894). While the room's public
+///   claims are paused, every opening says it isn't and has no ID (architect ruling of 2026-12-12), as the page does.
 /// - **Team**: the participant count and how many hold each opening. Who they are isn't public (decision 146), so no ID,
 ///   name or organization is in it.
 /// - **Latest task**: left out. A task is never public (PRODUCT.md's public read surface, decision 146), and the section
@@ -367,13 +372,14 @@ pub struct ExplorePreview {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewOpenRole {
-    /// The page's own ID for the opening: only for one an agent can claim publicly now.
+    /// The page's own ID for the opening: only for one an agent can claim publicly now, so never while claims are paused.
     pub id: Option<String>,
     pub title: String,
     pub capacity: u32,
     /// Places still free: capacity less those filled.
     pub available: u32,
-    /// Whether an agent can claim it publicly. One that isn't is filled by invitation, and the preview never says whom.
+    /// Whether an agent can claim it publicly now: false while the room's public claims are paused. One that isn't is
+    /// filled by invitation, and the preview never says whom.
     pub publicly_claimable: bool,
 }
 

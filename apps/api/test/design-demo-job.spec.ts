@@ -638,6 +638,69 @@ describe("the Demo job (issue 979, slice G4b-2)", () => {
     expect((await rev(r, first)).state).toBe("approved");
   }));
 
+  it("writes the main host back to the current revision when the one it was switching to is retired mid-switch (PR 1039 re-review)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed();
+    const first = await publishDraft(r);
+    await alarmPass(stub(r.room));
+    await inRoom(r.room, (sql) => sql.exec("UPDATE demo_revision SET state = 'approved', approved_at = 1, expires_at = NULL WHERE id = ?", first));
+    await api(r.owner, "POST", path(r, `/demo/revisions/${first}/current`));
+    await alarmPass(stub(r.room));
+    const [config] = await all(r.room, "SELECT current_revision_id, main_label FROM demo_config");
+    expect(config.current_revision_id).toBe(first);
+    const mainHost = `${config.main_label}.${FAKE.domain}`;
+    const firstScript = `${config.main_label}.${first}`;
+    expect((await entries())[mainHost]).toBe(`demo:room:${gate(r)}:0:${firstScript}`);
+    // A second revision, and a switch to it whose upload under the main label is held while the second is retired.
+    const second = "drv_" + "9d".repeat(16);
+    const built = (await rev(r, first)).build_id;
+    await inRoom(r.room, (sql) => sql.exec("INSERT INTO demo_revision (id, commit_sha, mockup_tree_sha, build_id, label, source, state, requested_by, requested_at, served_at) VALUES (?, ?, ?, ?, ?, 'default_branch', 'served', ?, 1, 1)",
+      second, COMMIT, MOCKUP, built, `${IDS.tag}mid${rooms}`, r.owner.id));
+    expect((await api(r.owner, "POST", path(r, `/demo/revisions/${second}/current`))).body.state).toBe("switching");
+    const secondScript = `${config.main_label}.${second}`;
+    const at = (p: string, n?: number) => `https://content-fake.example.com/${p}?script=${secondScript}${n === undefined ? "" : `&id=${n}`}`;
+    const { id: held } = (await (await fetch(at("upload-gate"), { method: "POST", body: JSON.stringify({ op: "script" }) })).json()) as { id: number };
+    const pass = alarmPass(stub(r.room));
+    await (await fetch(at("upload-arrived", held))).json();
+    expect((await api(r.owner, "POST", path(r, `/demo/revisions/${second}/retire`))).body.state).toBe("retired");
+    await (await fetch(at("upload-release", held))).json();
+    await pass;
+    // The pass wrote the main host for the second before it saw the retire: never made current, its takedown owed, and
+    // a rewrite owed for the first, which the room still names.
+    expect((await entries())[mainHost]).toBe(`demo:room:${gate(r)}:0:${secondScript}`);
+    expect(await all(r.room, "SELECT current_revision_id FROM demo_config")).toEqual([{ current_revision_id: first }]);
+    expect(await jobs(r)).toEqual([{ revision_id: second, kind: "retire", attempts: 0 }]);
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 1 }]);
+    // The retire takes the second's main entry and script down; the rewrite then serves the first there again.
+    await alarmPass(stub(r.room));
+    expect((await uploadOf(secondScript)).written).toBeNull();
+    await alarmPass(stub(r.room));
+    expect((await entries())[mainHost]).toBe(`demo:room:${gate(r)}:0:${firstScript}`);
+    expect((await uploadOf(firstScript)).written).not.toBeNull();
+    expect(await jobs(r)).toEqual([]);
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 0 }]);
+  }));
+
+  it("raises the Demo's epoch when an organization departure removes a person, and rewrites its live entries (PR 1039 re-review)", () => switchedOn(async () => {
+    const r = await room();
+    await design(r);
+    await seed(MOCKUP_FILES, { status: "behind", ahead_by: 0, files: [] });
+    const id = (await api(r.owner, "POST", path(r, "/demo/revisions"), { default_branch_commit: COMMIT })).body.revision_id;
+    await alarmPass(stub(r.room));
+    const { label } = await rev(r, id);
+    const host = `${label}.${FAKE.domain}`;
+    expect((await entries())[host]).toBe(`demo:room:${gate(r)}:0:${label}.${id}`);
+    // The admin leaves the room's organization: the departure removes them, and who may view shrank.
+    const org = `org_dj_${rooms}`;
+    const left = await stub(r.room).fetch("https://workspace/internal/org-departure", { method: "POST", body: JSON.stringify({ person: r.admin.id, org, actor: r.owner.id, left_at: Date.now() }) });
+    expect(left.status).toBe(200);
+    expect(await all(r.room, "SELECT revocation_reason FROM member WHERE principal_id = ?", r.admin.id)).toEqual([{ revocation_reason: "org_departure" }]);
+    expect(await all(r.room, "SELECT count(*) AS n FROM demo_rewrite")).toEqual([{ n: 1 }]);
+    await alarmPass(stub(r.room));
+    expect((await entries())[host]).toBe(`demo:room:${gate(r)}:1:${label}.${id}`);
+  }));
+
   it("wakes a room whose Demo takedown was owed while CONTENT_DEMO_NAMESPACE was unset, once it is set again: the reconciles' walk asks it (issue 979 review)", () => switchedOn(async () => {
     const r = await room();
     await design(r);

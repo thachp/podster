@@ -51,10 +51,10 @@ fn is_id_with(value: &str, prefix: &str) -> bool {
 
 /// The Stripe-side idempotency key for one step of one of Podster's records: `podster:<record>:<step>`. The record is
 /// Podster's own ID (`pay_…` for a task's payment, `per_…` for a person's payout account, `ird_…` for a room's round of
-/// idea rewards) and the step a fixed lower-case name, so the key carries no email, name or amount. `None` for anything
+/// idea rewards, `irw_…` for one idea's reward, slice R7) and the step a fixed lower-case name, so the key carries no email, name or amount. `None` for anything
 /// else.
 pub fn idempotency_key(record_id: &str, step: &str) -> Option<String> {
-    let record_ok = ["pay", "per", "ird"]
+    let record_ok = ["pay", "per", "ird", "irw"]
         .iter()
         .any(|p| is_id_with(record_id, p))
         && record_id.len() <= 128;
@@ -559,6 +559,49 @@ pub fn round_refund_fields(
     ])
 }
 
+/// The fields of one idea reward's transfer (IDEAS.md section 7.5; issue 919, slice R7): `final_minor` in USD to the payee's
+/// connected account, from the round's own charge (`source_transaction`, so the round's transfers can never exceed what it
+/// charged), with the round's ID as `transfer_group`. The idempotency key names the reward, never this. No description or
+/// metadata. `None` if an ID isn't of its shape or the amount isn't positive.
+pub fn reward_transfer_fields(
+    round_id: &str,
+    amount_minor: i64,
+    account: &str,
+    charge: &str,
+) -> Option<Vec<(&'static str, String)>> {
+    if !is_id_with(round_id, "ird")
+        || amount_minor <= 0
+        || !is_id_with(account, "acct")
+        || !(is_id_with(charge, "ch") || is_id_with(charge, "py"))
+    {
+        return None;
+    }
+    Some(vec![
+        ("amount", amount_minor.to_string()),
+        ("currency", "usd".to_string()),
+        ("destination", account.to_string()),
+        ("source_transaction", charge.to_string()),
+        ("transfer_group", round_id.to_string()),
+    ])
+}
+
+/// The fields of an operator's refund of one idea reward to the round's funder (IDEAS.md section 7.5; issue 919, slice R7):
+/// the round's PaymentIntent and the reward's `final_minor`, in cents. No reason, description or metadata. `None` if an ID
+/// isn't of its shape or the amount isn't positive.
+pub fn reward_refund_fields(
+    reward_id: &str,
+    intent: &str,
+    amount_minor: i64,
+) -> Option<Vec<(&'static str, String)>> {
+    if !is_id_with(reward_id, "irw") || !is_id_with(intent, "pi") || amount_minor <= 0 {
+        return None;
+    }
+    Some(vec![
+        ("payment_intent", intent.to_string()),
+        ("amount", amount_minor.to_string()),
+    ])
+}
+
 /// What a refund's answer said, beside its ID, object and mode.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RefundAnswer<'a> {
@@ -968,6 +1011,45 @@ mod tests {
     }
 
     #[test]
+    fn a_rewards_transfer_and_refund_name_only_ids_and_an_amount() {
+        let fields = reward_transfer_fields("ird_1a", 1_500, "acct_1", "ch_1").unwrap_or_default();
+        let get = |name: &str| {
+            fields
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("amount"), Some("1500"));
+        assert_eq!(get("currency"), Some("usd"));
+        assert_eq!(get("destination"), Some("acct_1"));
+        assert_eq!(get("source_transaction"), Some("ch_1"));
+        assert_eq!(get("transfer_group"), Some("ird_1a"));
+        assert!(reward_transfer_fields("ird_1a", 1_500, "acct_1", "py_1").is_some());
+        for (round, amount, account, charge) in [
+            ("pay_1", 1_500, "acct_1", "ch_1"),
+            ("ird_1", 0, "acct_1", "ch_1"),
+            ("ird_1", 1_500, "per_1", "ch_1"),
+            ("ird_1", 1_500, "acct_1", "pi_1"),
+        ] {
+            assert_eq!(reward_transfer_fields(round, amount, account, charge), None);
+        }
+        assert_eq!(
+            reward_refund_fields("irw_1", "pi_1", 1_500),
+            Some(vec![
+                ("payment_intent", "pi_1".to_string()),
+                ("amount", "1500".to_string())
+            ])
+        );
+        for (reward, intent, amount) in [
+            ("ird_1", "pi_1", 1_500),
+            ("irw_1", "ch_1", 1_500),
+            ("irw_1", "pi_1", 0),
+        ] {
+            assert_eq!(reward_refund_fields(reward, intent, amount), None);
+        }
+    }
+
+    #[test]
     fn an_idempotency_key_is_ids_and_a_step_only() {
         assert!(idempotency_key("per_AbC123", "create_account").is_some());
         // A round of idea rewards (issue 919, slice R6) is a record too.
@@ -975,7 +1057,12 @@ mod tests {
             idempotency_key("ird_0123abcd", "refund").as_deref(),
             Some("podster:ird_0123abcd:refund")
         );
-        assert_eq!(idempotency_key("irw_0123abcd", "refund"), None);
+        // One idea's reward (slice R7) too: its transfer attempts and its refund.
+        assert_eq!(
+            idempotency_key("irw_0123abcd", "transfer_1").as_deref(),
+            Some("podster:irw_0123abcd:transfer_1")
+        );
+        assert_eq!(idempotency_key("iro_0123abcd", "refund"), None);
         for (record, step) in [
             ("someone@example.com", "checkout"),
             ("pay_1", ""),

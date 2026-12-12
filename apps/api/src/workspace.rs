@@ -94,6 +94,7 @@ mod held;
 mod hostname;
 mod hostname_recheck;
 mod idea_reward_lines;
+mod idea_reward_payouts;
 mod idea_rewards;
 mod ideas;
 mod label_retire;
@@ -3294,6 +3295,8 @@ pub struct Workspace {
     sweep_failures: std::cell::Cell<u32>,
     /// Deleted-room upkeeps that failed in a row (decision 276), for its backoff.
     room_delete_failures: std::cell::Cell<u32>,
+    /// Sweeps of expired work-log drafts that failed in a row (issue 980), for its backoff. A restart forgets it.
+    work_log_sweep_failures: std::cell::Cell<u32>,
     /// Scan sends that failed in a row, and when the room may send again. A restart forgets both.
     scan_send_failures: std::cell::Cell<u32>,
     scan_send_retry_at: std::cell::Cell<i64>,
@@ -4267,11 +4270,16 @@ impl Workspace {
             // A payment event to the payer it names is their notification (issue 846, slice P9b), with no table of its own.
             let notice = match &row["notice"] {
                 Value::Null => {
-                    payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
+                    match payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
                         .or_else(|| {
                             work_log::notice_of(kind, row["subject_id"].as_str(), &recipient)
-                        })
-                        .map_or(Value::Null, Value::from)
+                        }) {
+                        Some(notice) => Some(notice),
+                        None => {
+                            testing::notice_of(&sql, kind, row["task_id"].as_str(), &recipient)?
+                        }
+                    }
+                    .map_or(Value::Null, Value::from)
                 }
                 kept => kept.clone(),
             };
@@ -4527,6 +4535,15 @@ impl Workspace {
         // A person invitation's address is erased once it ends or expires.
         if let Some(next) = migrated
             .then(|| person_invitations::next_erasure(&sql))
+            .transpose()?
+            .flatten()
+        {
+            let next = next.max(now + 10);
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
+        // A work-log draft is erased at the end of its week (issue 980), after any backoff a failed sweep left.
+        if let Some(next) = migrated
+            .then(|| work_log::next_sweep(&sql, now, self.work_log_sweep_failures.get()))
             .transpose()?
             .flatten()
         {
@@ -5209,6 +5226,9 @@ impl Workspace {
         if req.path() == crate::operator_payments::INTERNAL_PAYMENT_OPERATOR {
             return self.payment_operator(req).await;
         }
+        if req.path() == crate::operator_idea_rewards::INTERNAL_IDEA_REWARD_OPERATOR {
+            return self.idea_reward_operator(req).await;
+        }
         if req.path() == repositories::INTERNAL_LINK_HOLDS {
             return self.answer_link_holds(req).await;
         }
@@ -5480,9 +5500,16 @@ impl Workspace {
                         }),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     // A shared log as the agent reads it (issue 980); never a draft under oversight.
-                    [task, "submissions", number, "work-log"] => {
-                        work_log::read(&sql, &view, task, number, now_ms(), true, &[])
-                    }
+                    [task, "submissions", number, "work-log"] => work_log::read(
+                        &sql,
+                        &view,
+                        task,
+                        number,
+                        now_ms(),
+                        true,
+                        &[],
+                        provisioning::enabled(&self.env, &sql)?,
+                    ),
                     _ => Err(ApiError::not_found()),
                 };
             }
@@ -5794,6 +5821,7 @@ impl Workspace {
                     now_ms(),
                     false,
                     &identity.admin_orgs,
+                    provisioning::enabled(&self.env, &sql)?,
                 ),
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
                 // the read answers below as any route that doesn't exist.
@@ -8069,6 +8097,7 @@ impl DurableObject for Workspace {
             denial_alarm_set: std::cell::Cell::new(false),
             sweep_failures: std::cell::Cell::new(0),
             room_delete_failures: std::cell::Cell::new(0),
+            work_log_sweep_failures: std::cell::Cell::new(0),
             scan_send_failures: std::cell::Cell::new(0),
             scan_send_retry_at: std::cell::Cell::new(0),
             provision_not_before: std::cell::Cell::new(0),
@@ -8338,6 +8367,21 @@ impl DurableObject for Workspace {
                     "couldn't erase ended invitation addresses: {:?}",
                     error.code()
                 );
+            }
+            // Work-log drafts past their week, or whose submission moved on, are erased (issue 980). A failure backs off;
+            // the log line carries a count or a code, never a task's text.
+            match work_log::sweep_expired_drafts(&sql, Date::now().as_millis() as i64) {
+                Ok(erased) => {
+                    self.work_log_sweep_failures.set(0);
+                    if erased > 0 {
+                        console_log!("work_log.drafts_expired erased={}", erased);
+                    }
+                }
+                Err(error) => {
+                    console_error!("work_log.sweep_failed code={:?}", error.code());
+                    self.work_log_sweep_failures
+                        .set(self.work_log_sweep_failures.get().saturating_add(1));
+                }
             }
         }
         // A stuck scan fails closed here, and this failing holds up nothing else.

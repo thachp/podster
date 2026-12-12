@@ -259,8 +259,8 @@ pub(super) fn owed(
 }
 
 /// Test builds only: the store provider is off in a room a test gave `test_app_store_provider_off`, as the release
-/// job's is.
-fn provider(env: &Env, sql: &SqlStorage) -> Option<StoreProvider> {
+/// job's is. The storage cap's size reads use it too, so a test can show the `missing` path.
+pub(super) fn provider(env: &Env, sql: &SqlStorage) -> Option<StoreProvider> {
     #[cfg(feature = "failpoints")]
     if rows(
         sql,

@@ -1087,7 +1087,7 @@ impl Workspace {
                 (found.build_id.clone(), recorded_tree(sql, &found.id)?)
             {
                 if self.marker_is(&host, &found).await {
-                    return self.mark_served(job, &found, state, build, tree, None, now);
+                    return self.mark_served(job, &found, state, build, tree, None);
                 }
             }
         }
@@ -1147,7 +1147,7 @@ impl Workspace {
         if !self.marker_is(&host, &found).await {
             return self.in_tx(move |sql| retry(sql, &job, now));
         }
-        self.mark_served(job, &found, state, build, tree, Some((public, epoch)), now)
+        self.mark_served(job, &found, state, build, tree, Some((public, epoch)))
     }
 
     /// Whether the revision's own host serves its marker now: `200` and exactly `demo_marker_body` of its ID and commit.
@@ -1163,7 +1163,8 @@ impl Workspace {
 
     /// The revision recorded `served`, in one transaction, unless it was taken down meanwhile. `written` is the access
     /// and epoch its entry was written under, or `None` when that isn't known, and then every entry is written again.
-    #[allow(clippy::too_many_arguments)]
+    /// `served_at`, and a draft's 30 days from it, count from now, when the host was seen serving its marker, not from
+    /// the start of the pass, which read GitHub and uploaded up to 25 MB first (PR 1039's re-review).
     fn mark_served(
         &self,
         job: Job,
@@ -1172,8 +1173,8 @@ impl Workspace {
         build: String,
         tree: String,
         written: Option<(bool, i64)>,
-        now: i64,
     ) -> R<()> {
+        let now = release_now(&self.state.storage().sql());
         let Ok((next, expires)) = served(state, found.source, now) else {
             return self.in_tx(move |sql| done(sql, &job));
         };
@@ -1340,11 +1341,26 @@ impl Workspace {
             .is_empty()
             .not();
             if !servable {
-                return exec(
+                exec(
                     &sql_tx,
                     "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', ?, ?)",
                     vec![id.as_str().into(), SYSTEM.into(), now.into()],
-                );
+                )?;
+                // That entry replaced the one naming the revision still current, and the retire takes it down, which
+                // would leave the main host serving nothing while the room names a current revision (PR 1039's
+                // re-review). A rewrite is owed too: it writes the main host's entry for the current revision again,
+                // whichever of the two passes runs first, and its script under the main label was never deleted.
+                let current = rows(
+                    &sql_tx,
+                    "SELECT 1 AS current FROM demo_config WHERE current_revision_id IS NOT NULL AND current_revision_id <> ?",
+                    vec![id.as_str().into()],
+                )?
+                .is_empty()
+                .not();
+                if current {
+                    design::owe_rewrite(&sql_tx, now)?;
+                }
+                return Ok(());
             }
             if access(&sql_tx)? != (public, epoch) {
                 design::owe_rewrite(&sql_tx, now)?;

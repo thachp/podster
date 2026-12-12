@@ -279,6 +279,163 @@ describe("a refund before acceptance (PT-08)", () => {
   });
 });
 
+describe("a task refunded before acceptance (P7 decision 7's follow-up, PAID-TASKS.md section 3.6)", () => {
+  const byId = (r: Room, pay: string) => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT * FROM task_payment WHERE id = ?", pay).one() }) as any);
+  const carried = (r: Room, t: string) => inRoom(r.id, (sql) => sql.exec("SELECT id FROM task_payment WHERE task_id = ? AND retired_at IS NULL", t).toArray().map((x: any) => x.id as string));
+  const remove = (r: Room, t: string, version: number, who: Who = r.owner, idempotencyKey?: string) =>
+    api(who, "DELETE", at(r, `/tasks/${t}/payment`), { version }, idempotencyKey);
+  const endWatch = (r: Room, pay: string) => inRoom(r.id, (sql) => sql.exec("UPDATE task_payment_refund_watch SET watch_until = 1 WHERE payment_id = ?", pay));
+  const removedEvents = (r: Room) => inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM event WHERE type = 'payment.budget_removed'").one().n as number);
+  async function refundedBeforeAcceptance(r: Room): Promise<Funded & { refundKey: string; refundVersion: number }> {
+    const f = await funded(r);
+    const refundKey = `rf-refund-${unique()}`;
+    const refundVersion = (await byId(r, f.pay)).version as number;
+    expect((await refund(r, f.task, refundVersion, r.owner, refundKey)).status).toBe(200);
+    await alarmPass(stub(r.id));
+    expect((await byId(r, f.pay)).status).toBe("refunded");
+    return { ...f, refundKey, refundVersion };
+  }
+
+  it("stays paid-marked while its refund is watched, then is set aside, keeping everything it names, and the task carries on unpaid", async () => {
+    const r = await room();
+    const f = await refundedBeforeAcceptance(r);
+    const v = (await byId(r, f.pay)).version as number;
+    // While the refund is watched (it can still fail and bring the money back), nothing changes the task's record.
+    expect(refused(await remove(r, f.task, v))).toEqual([409, "payment_locked"]);
+    expect(refused(await api(r.owner, "PUT", at(r, `/tasks/${f.task}/payment`), { amount_minor: 2500, currency: "usd", version: v }))).toEqual([409, "payment_locked"]);
+    expect(refused(await api(r.owner, "PUT", at(r, `/tasks/${f.task}/payment`), { amount_minor: 2500, currency: "usd", version: null }))).toEqual([409, "payment_locked"]);
+    expect(refused(await api(r.payee, "POST", at(r, `/tasks/${f.task}/accept`), { version: (await task(r, f.task)).version }))).toEqual([409, "payment_not_funded"]);
+    await endWatch(r, f.pay);
+    // People only; the payer, the owner or a human admin; the record's version.
+    for (const agent of [AGENT, COORDINATOR]) expect(refused(await remove(r, f.task, v, agent))).toEqual([403, "person_only"]);
+    for (const who of [r.member, r.payee]) expect(refused(await remove(r, f.task, v, who)), who.id).toEqual([403, "not_allowed"]);
+    expect(refused(await remove(r, f.task, v + 1))).toEqual([409, "version_conflict"]);
+    const ledgerBefore = await ledgerOpen(r, f.pay);
+    const asked = `rf-retire-${unique()}`;
+    const done = await remove(r, f.task, v, r.owner, asked);
+    expect([done.status, done.body], done.text).toEqual([200, { paid: false, funded: false }]);
+    // The same key answers what it committed, and records nothing more.
+    const again = await remove(r, f.task, v, r.owner, asked);
+    expect([again.status, again.body], again.text).toEqual([200, { paid: false, funded: false }]);
+    expect(await removedEvents(r)).toBe(1);
+    // Kept, by its ID, with its Stripe objects and its refund; set aside from the task; no money moved, no ledger call owed.
+    const kept = await byId(r, f.pay);
+    expect(kept).toMatchObject({ status: "refunded", refund_status: "succeeded", payment_intent_id: f.intent, task_id: f.task, version: v + 1 });
+    expect(kept.retired_at).toBeGreaterThan(0);
+    expect(await refundRow(r, f.pay)).toMatchObject({ attempt: 1, outcome: "created" });
+    expect(await refundCalls(f.pay)).toHaveLength(1);
+    expect(await ledgerOpen(r, f.pay)).toBe(ledgerBefore);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM payment_ledger_close_owed").one().n)).toBe(0);
+    expect(await carried(r, f.task)).toEqual([]);
+    // The task is unpaid now, to everyone, and its payee may accept it as it is.
+    expect((await api(AGENT, "GET", at(r, `/tasks/${f.task}`))).body.payment).toEqual({ paid: false, funded: false });
+    expect((await api(r.owner, "GET", at(r, `/tasks/${f.task}/payment`))).body).toEqual({ paid: false, funded: false });
+    expect(refused(await remove(r, f.task, v + 1))).toEqual([404, "not_found"]);
+    const took = await api(r.payee, "POST", at(r, `/tasks/${f.task}/accept`), { version: (await task(r, f.task)).version });
+    expect(took.status, took.text).toBe(200);
+    // The payee's paid work still shows the refunded record, read by its ID.
+    const work = await api(r.payee, "GET", "/v1/me/payments");
+    expect(work.status, work.text).toBe(200);
+    expect(work.body.payments.map((p: any) => [p.payment_id, p.status])).toEqual([[f.pay, "refunded"]]);
+  });
+
+  it("takes a new budget as a new record, funded under its own Stripe key, while the earlier one keeps its refund", async () => {
+    const r = await room();
+    const f = await refundedBeforeAcceptance(r);
+    await endWatch(r, f.pay);
+    expect((await remove(r, f.task, (await byId(r, f.pay)).version)).status).toBe(200);
+    const set = await api(r.owner, "PUT", at(r, `/tasks/${f.task}/payment`), { amount_minor: 3000, currency: "usd", version: null });
+    expect(set.status, set.text).toBe(200);
+    expect(set.body).toMatchObject({ status: "budgeted", version: 1, amount_minor: 3000, task_id: f.task });
+    const pay = set.body.id as string;
+    expect(pay).not.toBe(f.pay);
+    expect(await carried(r, f.task)).toEqual([pay]);
+    // The table keeps it to one record the task carries.
+    const second = await inRoom(r.id, (sql) => {
+      try {
+        sql.exec("INSERT INTO task_payment (id, task_id, payer_person_id, amount_minor, currency, fee_minor, status, version, created_at, updated_at) VALUES (?, ?, ?, 2500, 'usd', 0, 'budgeted', 1, 1, 1)", `pay_${"e".repeat(32)}`, f.task, r.owner.id);
+        return "kept";
+      } catch {
+        return "refused";
+      }
+    });
+    expect(second).toBe("refused");
+    const open = await api(r.owner, "POST", at(r, `/tasks/${f.task}/payment/checkout`), { version: 1 });
+    expect(open.status, open.text).toBe(200);
+    const sessions = (await stripeCalls("path=/v1/checkout/sessions")).filter((c) => c.method === "POST" && (c.idempotencyKey ?? "").includes(pay));
+    expect(sessions.map((c) => c.idempotencyKey)).toEqual([`podster:${pay}:checkout_1`]);
+    const session = (await byId(r, pay)).checkout_session_id as string;
+    const intent = `pi_rf${unique()}`;
+    await script("session", { id: session, status: "complete", payment_intent: intent });
+    await script("intent", { id: intent, status: "succeeded", latest_charge: `ch_rf${unique()}`, amount: 3000, currency: "usd" });
+    await nudge(session, "checkout.session.completed");
+    await alarmPass(stub(r.id));
+    expect((await byId(r, pay)).status).toBe("funded");
+    expect((await api(AGENT, "GET", at(r, `/tasks/${f.task}`))).body.payment).toEqual({ paid: true, funded: true });
+    // A late nudge for the earlier record's refund still reaches that record, and moves neither.
+    const refundId = (await refundRow(r, f.pay)).refund_id as string;
+    await nudge(refundId, "refund.updated");
+    await alarmPass(stub(r.id));
+    expect(await byId(r, f.pay)).toMatchObject({ status: "refunded", payment_intent_id: f.intent });
+    expect((await byId(r, pay)).status).toBe("funded");
+    expect(await refundCalls(f.pay)).toHaveLength(1);
+    expect(await refundCalls(pay)).toEqual([]);
+    // The first refund's retry is about the record it refunded, by its ID, never the record the task carries now.
+    const replay = await refund(r, f.task, f.refundVersion, r.owner, f.refundKey);
+    expect(replay.status, replay.text).toBe(200);
+    expect(replay.body).toMatchObject({ id: f.pay, status: "refunded" });
+    expect(replay.body.retired_at).toBeGreaterThan(0);
+    expect(await refundCalls(pay)).toEqual([]);
+    expect((await byId(r, pay)).status).toBe("funded");
+    const took = await api(r.payee, "POST", at(r, `/tasks/${f.task}/accept`), { version: (await task(r, f.task)).version });
+    expect(took.status, took.text).toBe(200);
+  });
+
+  it("is never set aside without Podster's own settled refund, or after a transfer, a dispute or an operator's close", async () => {
+    const r = await room();
+    const f = await refundedBeforeAcceptance(r);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment_refund_watch SET watch_until = 1 WHERE payment_id = ?", f.pay));
+    const v = (await byId(r, f.pay)).version as number;
+    // Each change is made, refused, and undone, so the next starts from a record that may be set aside.
+    const cases: [string, string, string][] = [
+      ["no watch row (a refund Podster never watched)", "DELETE FROM task_payment_refund_watch WHERE payment_id = ?1", "INSERT INTO task_payment_refund_watch (payment_id, refunded_at, watch_until) VALUES (?1, 1, 1)"],
+      ["its refund not read as succeeded", "UPDATE task_payment SET refund_status = 'pending' WHERE id = ?1", "UPDATE task_payment SET refund_status = 'succeeded' WHERE id = ?1"],
+      ["no refund of Podster's made", "UPDATE task_payment_refund SET outcome = 'failed' WHERE payment_id = ?1", "UPDATE task_payment_refund SET outcome = 'created' WHERE payment_id = ?1"],
+      ["a lost dispute", "UPDATE task_payment SET dispute_status = 'lost' WHERE id = ?1", "UPDATE task_payment SET dispute_status = NULL WHERE id = ?1"],
+      ["a dispute open", "UPDATE task_payment SET dispute_status = 'open' WHERE id = ?1", "UPDATE task_payment SET dispute_status = NULL WHERE id = ?1"],
+      ["a transfer", "UPDATE task_payment SET transfer_id = 'tr_rf_made' WHERE id = ?1", "UPDATE task_payment SET transfer_id = NULL WHERE id = ?1"],
+      ["an operator's close", "INSERT INTO task_payment_close (payment_id, operator_id, reason, ended_review, finding, transfer, closed_at) VALUES (?1, 'per_operator_one', 'reviewed', 'refunded_outside_podster', 'charge_refunded', 'none', 1)", "DELETE FROM task_payment_close WHERE payment_id = ?1"],
+    ];
+    for (const [why, change, undo] of cases) {
+      await inRoom(r.id, (sql) => sql.exec(change, f.pay));
+      expect(refused(await remove(r, f.task, v)), why).toEqual([409, "payment_locked"]);
+      expect((await byId(r, f.pay)).retired_at, why).toBeNull();
+      await inRoom(r.id, (sql) => sql.exec(undo, f.pay));
+    }
+    // Undone, it may be set aside.
+    expect((await remove(r, f.task, v)).status).toBe(200);
+    expect((await byId(r, f.pay)).retired_at).toBeGreaterThan(0);
+  });
+
+  it("isn't set aside once the task was accepted under that funding, or moved past offered", async () => {
+    const r = await room();
+    const f = await refundedBeforeAcceptance(r);
+    await endWatch(r, f.pay);
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO task_payment_acceptance (payment_id, accepted_at) VALUES (?, 1)", f.pay));
+    expect(refused(await remove(r, f.task, (await byId(r, f.pay)).version))).toEqual([409, "payment_locked"]);
+    // Canceled before acceptance: refunded by itself, and the task is past changing.
+    const g = await funded(r);
+    const t = await task(r, g.task);
+    expect((await api(r.owner, "POST", at(r, `/tasks/${g.task}/cancel`), { version: t.version, reason: "Not needed" })).status).toBe(200);
+    await alarmPass(stub(r.id));
+    await alarmPass(stub(r.id));
+    expect((await byId(r, g.pay)).status).toBe("refunded");
+    await endWatch(r, g.pay);
+    expect(refused(await remove(r, g.task, (await byId(r, g.pay)).version))).toEqual([409, "payment_locked"]);
+    for (const pay of [f.pay, g.pay]) expect((await byId(r, pay)).retired_at).toBeNull();
+  });
+});
+
 describe("after acceptance nothing moves by itself", () => {
   it("sends a cancel, and a material change of the instructions, to operator review", async () => {
     const r = await room();

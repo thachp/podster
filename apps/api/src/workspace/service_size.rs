@@ -20,7 +20,6 @@
 //! Logs carry the room's ID and codes only: never a label, a binding name, a database's name or ID, or a token.
 use super::release_recheck::release_now;
 use super::*;
-use crate::app_stores::StoreProvider;
 use podster_core::app_services::environment_name;
 use podster_core::app_storage::{
     environment_full, flag_step, flag_wait_ms, storage_cap_told, FlagStep, SizeRead,
@@ -519,7 +518,7 @@ impl Workspace {
         // Whether operators are told this pass that the cap can't be read, and why: once a pass at most.
         let mut unread: Option<&str> = None;
         if !reads.is_empty() {
-            match StoreProvider::from_env(&self.env) {
+            match super::store_delete::provider(&self.env, &sql) {
                 None => {
                     log(&sql, podster_core::app_store::STORE_PROVIDER_MISSING);
                     // Nothing is read, so each due database waits as a read that decided nothing does, and is told on the

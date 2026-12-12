@@ -608,7 +608,7 @@ describe("the web follow-ups of PR 1033: offers, edit marks and checks on the re
     expect((await read(r, r.member)).body).toMatchObject({ state: "removed", reported: null, edited: null });
   });
 
-  it("shows the submission commit's checks as last observed, only on a code task, to who sees its change, for that commit", async () => {
+  it("shows the submission commit's checks as last observed, only with managed repositories on, on a code task, to who sees its change, for that commit", async () => {
     const r = await room();
     const sha = "cd".repeat(20);
     await inRoom(r.id, (sql) => sql.exec("UPDATE submission SET commit_sha = ? WHERE task_id = ?", sha, r.task));
@@ -624,6 +624,10 @@ describe("the web follow-ups of PR 1033: offers, edit marks and checks on the re
       );
     });
     const checks = { state: "success", counts: { success: 14, failure: 0, pending: 0 }, observed_at: 11 };
+    // Managed repositories switched off (every deployment's default, and getReleaseStatus doesn't exist then): no checks,
+    // even with a stored observation of this commit.
+    for (const reader of [r.owner, r.member, AGENT]) expect((await read(r, reader)).body.recorded.checks, reader.id).toBeNull();
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE IF NOT EXISTS test_managed_repositories_on (x INTEGER)"));
     for (const reader of [r.owner, r.member, AGENT]) expect((await read(r, reader)).body.recorded.checks, reader.id).toEqual(checks);
     // Podster's last observation was of another commit: nothing is claimed for this one.
     await inRoom(r.id, (sql) => sql.exec("UPDATE task_change SET checks_json = ? WHERE task_id = ?", JSON.stringify({ sha: "ef".repeat(20), success: 1, failure: 0, pending: 0 }), r.task));

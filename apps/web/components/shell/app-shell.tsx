@@ -173,16 +173,24 @@ export function AppShell({
               <SidebarContent className="gap-0">
                 {/* Today first: one item for everything waiting on the person, so it always opens every room's Today. Its count
                     is the person's unread notifications, the same access-checked items Notifications' Unread view shows, never
-                    getMe's old inbox count (issue 888). Unknown shows nothing, and so does zero. Inside a room, the Today page's
+                    getMe's old inbox count (issue 888). Unknown shows nothing, and so does zero, unless a later page may hold
+                    some, which shows a dot. Inside a room, the Today page's
                     own switch narrows it to that room. */}
                 <SidebarGroup>
                   <SidebarGroupContent>
                     <nav aria-label="Today">
                       <SidebarMenu>
                         <NavLink item={SIDEBAR.today} href={SIDEBAR.today.href} current={pathname === SIDEBAR.today.href}>
-                          {badge !== null ? (
+                          {badge !== null && badge.count > 0 ? (
                             <span className="ml-auto group-data-[collapsible=icon]:hidden">
                               <Count value={badge.count} more={badge.more} label={badge.more ? `${badge.count} or more unread` : `${badge.count} unread`} needsYou />
+                            </span>
+                          ) : badge !== null && badge.more ? (
+                            // Nothing on the first page is shown here, but later pages may hold unread items: the demo's
+                            // orange needs-you dot, not a number.
+                            <span data-slot="count-dot" className="ml-auto grid size-[22px] place-items-center group-data-[collapsible=icon]:hidden">
+                              <span aria-hidden className="inline-block size-2 rounded-full bg-need" />
+                              <span className="sr-only">Unread notifications</span>
                             </span>
                           ) : null}
                         </NavLink>

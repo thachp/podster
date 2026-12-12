@@ -19,6 +19,24 @@ describe("badgeOf (issue 888, ruling 18)", () => {
     expect(badgeOf(ok({ items: Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}` })), incomplete: false, next_before: 9 }))).toEqual({ count: 50, more: true });
   });
 
+  it("says more only for a full page, never \"3+\" when the rest of the page was hidden", () => {
+    // 3 visible of a full page of 50: the other 47 are read, done or kinds Notifications doesn't show.
+    const mixed = Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}`, read: index >= 3 }));
+    expect(badgeOf(ok({ items: mixed, incomplete: false, next_before: 9 }))).toEqual({ count: 3, more: false });
+    // 49 visible isn't full either.
+    const nearly = Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}`, done: index === 0 }));
+    expect(badgeOf(ok({ items: nearly, incomplete: false, next_before: 9 }))).toEqual({ count: 49, more: false });
+  });
+
+  it("keeps a dot's worth of news when nothing on the page is visible but a later page exists", () => {
+    const hidden = Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}`, read: true }));
+    expect(badgeOf(ok({ items: hidden, incomplete: false, next_before: 9 }))).toEqual({ count: 0, more: true });
+    // With no later page, zero is just zero.
+    expect(badgeOf(ok({ items: hidden, incomplete: false }))).toEqual({ count: 0, more: false });
+    // A room that didn't answer still makes an empty page unknown, cursor or not.
+    expect(badgeOf(ok({ items: hidden, incomplete: true, next_before: 9 }))).toBeNull();
+  });
+
   it("is unknown when the read failed, answered nothing usable, or a room didn't answer and nothing is visible", () => {
     expect(badgeOf({ ok: false, status: 503, code: "unavailable" })).toBeNull();
     expect(badgeOf({ ok: true, data: null as unknown as NotificationPage })).toBeNull();

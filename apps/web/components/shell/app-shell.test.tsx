@@ -315,6 +315,21 @@ describe("the Sidebar", () => {
     expect(within(screen.getByRole("link", { name: /^Today/ })).getByText("50+")).toBeInTheDocument();
     full.unmount();
 
+    // Some visible on a full page with more after it counts just those, with no "+".
+    page = { items: Array.from({ length: 50 }, (_, index) => unreadItem(`ntf_${index}`, { read: index >= 3 })), incomplete: false, next_before: 5 };
+    const some = shell({ at: null });
+    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("3 unread"));
+    expect(screen.queryByText("3+")).toBeNull();
+    some.unmount();
+
+    // Nothing visible on this page but a later page exists: a dot, not a number, and not nothing.
+    page = { items: Array.from({ length: 50 }, (_, index) => unreadItem(`ntf_${index}`, { read: true })), incomplete: false, next_before: 5 };
+    const dot = shell({ at: null });
+    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("Unread notifications"));
+    expect(screen.getByRole("link", { name: /^Today/ }).querySelector('[data-slot="count-dot"]')).not.toBeNull();
+    expect(screen.getByRole("link", { name: /^Today/ }).querySelector('[data-slot="count"]')).toBeNull();
+    dot.unmount();
+
     // Nothing unread shows nothing, and so does a read that failed or a room that didn't answer with nothing visible.
     for (const answer of [{ items: [], incomplete: false }, { items: [], incomplete: true }]) {
       page = answer;

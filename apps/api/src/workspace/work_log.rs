@@ -598,9 +598,13 @@ pub(super) fn next_sweep(sql: &SqlStorage, now: i64, failures: u32) -> R<Option<
 /// for `you.withdraw`.
 ///
 /// `you` says which moves policy would allow the caller now, from the same functions the commands ask: an offer for the
-/// web to draw, which authorizes nothing (each command decides again). `edited` marks the agent's items its controller
-/// changed. `recorded.checks` is the submission's commit's checks as Podster last observed them, only for a code task and
-/// a caller shown the task's change, and only when Podster's last observation was of that commit.
+/// web to draw, which authorizes nothing (each command decides again). `review` also asks core's lifecycle, as the
+/// edit, share and omit commands do, so it's false once the submission is no longer open or the draft has expired.
+/// `edited` marks the agent's items its controller changed. `recorded.checks` is the submission's commit's checks as
+/// Podster last observed them, only while managed repositories are on (`managed_repositories`, as
+/// `provisioning::enabled` decides; off, `getReleaseStatus` doesn't exist either), for a code task and a caller shown the
+/// task's change, and only when Podster's last observation was of that commit.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read(
     sql: &SqlStorage,
     who: &Participant,
@@ -609,6 +613,7 @@ pub(super) fn read(
     now: i64,
     oversight: bool,
     admin_orgs: &[String],
+    managed_repositories: bool,
 ) -> R<Value> {
     let number = submission_no(number)?;
     let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
@@ -684,13 +689,34 @@ pub(super) fn read(
         let current = current.first().and_then(|r| r["person_id"].as_str());
         let org = row["submitted_org"].as_str().unwrap_or_default();
         let shared = state == WorkLogState::Shared.name();
+        // The same lifecycle facts the edit, share and omit commands give core: a draft the caller couldn't move now (its
+        // submission no longer the latest waiting for review, or past its week) offers no review, whatever reached here.
+        let version = int(&row["version"]);
+        let reviewable = WorkLogState::from_name(state).is_some_and(|state| {
+            decide_move(
+                WorkLogMove::Share,
+                MoveFacts {
+                    state,
+                    version,
+                    asked_version: version,
+                    open: task.status == TaskStatus::Submitted
+                        && i64::from(task.submission_no) == number,
+                    expired: draft_expired(int(&row["attached_at"]), now),
+                },
+            )
+            .is_ok()
+        });
         json!({
-            "review": state == WorkLogState::Draft.name() && may_review(&who.caller, controller, current),
+            "review": reviewable && may_review(&who.caller, controller, current),
             "withdraw": shared && may_withdraw(&who.caller, controller, current, admin_orgs.iter().any(|o| o == org)),
             "remove": shared && may_remove(&who.caller),
         })
     };
-    let checks = recorded_checks(sql, &who.caller, &task, row["submission_commit"].as_str())?;
+    let checks = if managed_repositories {
+        recorded_checks(sql, &who.caller, &task, row["submission_commit"].as_str())?
+    } else {
+        Value::Null
+    };
     Ok(json!({
         "task_id": task_id,
         "submission_no": number,
@@ -724,7 +750,7 @@ pub(super) fn read(
 
 /// The submission's commit's checks as Podster last observed them (AGENT-WORK-LOG.md section 2), or null: a no-code task,
 /// a caller not shown the task's change (as `getReleaseStatus` decides), nothing observed, or an observation of another
-/// commit. Read from the room's own row; nothing is asked of GitHub.
+/// commit. Read from the room's own row; nothing is asked of GitHub. [`read`] asks only while managed repositories are on.
 fn recorded_checks(
     sql: &SqlStorage,
     caller: &Caller,

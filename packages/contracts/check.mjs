@@ -540,7 +540,7 @@ for (const id of ["setAppEnvVar", "removeAppEnvVar"]) if (!personOnly.includes(i
 if (capabilities.list_app_env?.operation !== "getAppEnv") problems.push("list_app_env: must reach getAppEnv");
 // Issue 892, slice 4 (decision 279): agents read the room's managed services and change none of them.
 if (capabilities.list_app_services?.operation !== "getAppServices") problems.push("list_app_services: must reach getAppServices");
-for (const id of ["addAppService", "disconnectAppService", "reconnectAppService", "renameAppService", "deleteAppService"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+for (const id of ["addAppService", "disconnectAppService", "reconnectAppService", "renameAppService", "deleteAppService", "startStorageCleanup", "startStorageCleanupAsOperator"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 for (const [name, capability] of Object.entries(capabilities)) if (name !== "list_app_services" && capability?.operation && /AppService/.test(capability.operation)) problems.push(`${name}: only list_app_services may reach a managed-services operation`);
 for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvVar"]) if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 {

@@ -483,6 +483,8 @@ person_only:
   - listDeletedWorkspaces
   - listDemoGrants
   - listOperatorIdeaRewards
+  # Issue 1046 (Today's cards): a person's own controlled agents that rooms' Runner rules hold, across rooms.
+  - listRunnerRulesAttention
   - listRunnerRulesStatus
   - openIdeaRound
   - refundIdeaRewardAsOperator
@@ -490,6 +492,10 @@ person_only:
   - removeDemoHostname
   - requestDemoHostname
   - setRunnerRules
+  # Issue 892 (ruling 93): a cleanup window on a full app's database is a person's (the room's owner or a human admin) or
+  # an operator's; agents never start one.
+  - startStorageCleanup
+  - startStorageCleanupAsOperator
 # Not a call an agent makes through a tool: raw bytes. An upload goes to the path `create_upload` returned, with its token. A download goes to
 # the path `get_asset_link` returned, with the caller's own credential or session.
 transfer_only:

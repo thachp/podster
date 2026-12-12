@@ -1137,6 +1137,12 @@ paths:
       tags: [queries]
       summary: "**Built (runner rules, slice 5).** One agent's status in this room (RUNNER-POLICY.md decisions 1 and 6). The room's owner and human admins, or a person who controls the agent (an admin of its organization, ruling 27), in the room or not; that controller alone also gets `effective` (ruling 89 (1)). Anyone else in the room gets `not_allowed` (403), anyone outside it `workspace_not_found` (404), and an agent credential `person_only` (403). A query: it commits nothing. **Behind the gateway's `RUNNER_ROOM_RULES` for people** (issue 1046, the web slice): whenever it is anything but exactly `true` (unset everywhere), a person's call through the dashboard is a path nobody defined (`not_found`, 404), answered by the gateway before the API, so the web says Runner rules aren't available here yet."
       responses: { "200": { description: The agent's status, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerRulesStatus" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/me/runner-rules/attention:
+    get:
+      operationId: listRunnerRulesAttention
+      tags: [queries]
+      summary: "**Built (runner rules, Today's attention read).** The signed-in person's own controlled agents that rooms' Runner rules hold (issue 1046; RUNNER-POLICY.md decision 6 and ruling 89 (2)), across rooms in one read, for Today's cards: an agent whose Runner confirmed in a room before and hasn't applied its current revision, so `acceptTask` refuses it `runner_rules_pending`, with status `pending` (it hasn't confirmed this revision yet) or `not_applied` (Couldn't apply, with its code). An agent that never confirmed isn't held and isn't listed, nor is anything in a room with no rules or an archived room. Only agents the caller controls (an admin of the organization the room holds the agent in, now, from the gateway's current membership read, ruling 27), the rule `getRunnerRulesStatus` uses: each row is exactly what `getRunnerRulesStatus` gives that controller, `effective` included, plus the room's ID and its name as the room holds it now. A room's owner or admin who doesn't control an agent gets none of its rows. The listing read model only names candidate rooms (rooms where an agent of an organization the caller administers takes part) and decides nothing: each room answers from its own state now, so a stale listing can miss a row but never add one. Bounded: at most 50 of the caller's administered organizations are read and at most 50 rooms asked, in parallel, each within 3 seconds; `truncated` says a cap cut the list. A room that's gone or deleted adds nothing; one that fails or doesn't answer in time adds nothing and makes `incomplete` true. A query: it commits nothing, and it is never an agent's tool. People only: an agent credential gets `person_only` (403). **Behind the gateway's `RUNNER_ROOM_RULES` for people**, as the other people's Runner rules routes: whenever it is anything but exactly `true` (unset everywhere), the gateway answers `not_found` (404) before the API, so Today shows no Runner rules cards."
+      responses: { "200": { description: The caller's agents that need them, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerRulesAttentionList" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/test-reports:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     get:
@@ -1642,6 +1648,15 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/DeleteAppService" } } } }
       responses: { "200": { description: "The room's managed services, as changed", content: { application/json: { schema: { $ref: "#/components/schemas/AppServices" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/app-storage/{environment}/cleanup:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: environment, in: path, required: true, schema: { type: string, enum: [production, preview] } }]
+    post:
+      operationId: startStorageCleanup
+      tags: [commands]
+      summary: "Open a 30-minute cleanup window on a full environment of the room's app (issue 892; the architect's ruling 93 of 2026-12-10; docs/spec/MANAGED-SERVICES.md section 6). At 500 MB the content Worker refuses every write to that environment's label, and the app's own deletes are writes, so it can't make room itself. **For the window the room stops wanting the label's storage-cap key,** so the app's writes are counted and served as before and its own code can delete data; at the window's end the room reads that environment's sizes again and wants the key back if any database is still at the cap. The key changes reach the site within about a minute each way (the content Worker caches it 30 seconds). Nothing is deleted, nothing is published, and every other cap stands (300 writes and 20,000 code-running reads per 10 minutes); the app may write anything in the window, not only deletes. `environment` is `production` (the room's current app label) or `preview` (its current preview slot's label). The body takes nothing (`{}`). Only the room's owner or one of its admins, as a person whose place in their organization still holds; never an agent (anyone else gets `not_allowed`, 403). **In this order:** who is asking; the body (`invalid_argument`, 400); the caller's own record (`not_allowed`, or `standing_unknown`, 503); the app suspended by an operator (`app_suspended`, 409); a window already open on that label, which is answered as it is, never extended, and writes nothing; the environment not full, or with no current label (`storage_not_full`, 409); and a window a person started on that label less than 24 hours ago (`storage_cleanup_too_soon`, 409, with `details.retry_after`, when the next may start, in milliseconds since the epoch). An operator's window (`startStorageCleanupAsOperator`) isn't counted against the day. **Ship off doesn't refuse it** (it publishes nothing); an archived room does (`workspace_archived`). A window opened is audited with the environment and its times, and told to the room's owner and its admins who are people as `app.storage_cleanup_started`, whose reason is the environment, IDs only: never a label or a database. Its end is logged, with no event. Answers the room's services as `getAppServices` gives them to people, with `cleanup` showing the window. **Built behind `APP_SERVICES` and `RELEASES`.** While release or `APP_SERVICES` is switched off, which is every deployment (no environment sets `APP_SERVICES` until the owner's F-2, F-4 and spike S and an independent security review), this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/StartStorageCleanup" } } } }
+      responses: { "200": { description: "The room's managed services, with the window", content: { application/json: { schema: { $ref: "#/components/schemas/AppServices" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/release-approvals:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     get:
@@ -1849,6 +1864,9 @@ paths:
   /v1/moderation/apps/{label}/delete-services:
     parameters: [{ $ref: "#/components/parameters/appLabel" }]
     post: { operationId: deleteAppServicesAsOperator, tags: [commands], summary: "An operator deletes an app's managed services, `{ reason }` (issue 892, slice 3; the design's section 8). Keyed by the app's host label. **For the room's current label the room suspends the app first,** exactly as `suspendApp` does, in a transaction of its own, so nothing serves or writes; then, in a second transaction, every service is gone from the room and every one of its databases is owed a deletion, cause `operator_takedown`, audited and told as Podster's act (`app_service.deleted`), never the operator's own ID. **A retired label** deletes nothing more: its databases were owed when it retired, and the room's current app is never touched for it. Then the room's own job deletes them as `deleteAppService`'s are, only once nothing can reach them. An operator reads nothing private: the answer is `{ label, services, deletions }`, how many services this call deleted and where each owed database stands, by service ID and environment, never a database's name or ID. Recorded in the operators' log as `delete_services`, intent first and its outcome after. Operators only, or `not_allowed`. A label no room has is `not_found`. **Built behind `APP_SERVICES` and `RELEASES`:** while either is off, which is every deployment, it is answered where an unknown path is, `not_found` (404).", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OperatorReason" } } } }, responses: { "200": { description: "The app's services deletion", content: { application/json: { schema: { $ref: "#/components/schemas/AppServicesDeletion" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /v1/moderation/apps/{label}/storage-cleanup:
+    parameters: [{ $ref: "#/components/parameters/appLabel" }]
+    post: { operationId: startStorageCleanupAsOperator, tags: [commands], summary: "An operator opens a cleanup window on a full app, `{ reason }` (issue 892; the architect's ruling 93 of 2026-12-10, whose interim this is, as the same command as `startStorageCleanup`). Keyed by the app's host label, which must be the room's current production label or its current preview slot's label, never a room's public handle. The same rules as the owner's, but the daily one: an operator's window isn't counted against the owner's once a day, and doesn't move when the owner's next may start. In this order: a label no room has, or one that isn't one of its current labels, `not_found` (404); an archived room, `workspace_archived` (409); the app suspended, `app_suspended` (409); a window already open, answered as it is; the label not full, `storage_not_full` (409). Recorded as Podster's act (decision 158): audited and told as `app.storage_cleanup_started` by Podster, never the operator's own ID, and in the operators' log as `storage_cleanup`, intent first and its outcome after. An operator reads nothing private. Answers `{ label, environment, started_at, ends_at, open }`. Operators only, or `not_allowed`. **Built behind `APP_SERVICES` and `RELEASES`:** while either is off, which is every deployment, it is answered where an unknown path is, `not_found` (404).", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OperatorReason" } } } }, responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/moderation/apps/{label}/retire:
     parameters: [{ $ref: "#/components/parameters/appLabel" }]
     post: { operationId: retireAppLabel, tags: [commands], summary: "An operator retires a room's current app label that another room's row in the lookup table holds, `{ reason, room }` (M6 step 6, 6f's open item 3, ADR 0010). A label is one room's for ever and the lookup table never gives another room's row away, so a room whose current label is found there under another room refuses every approval `release_label_taken`, and operators are told by the finding `app_label_taken`, whose `detail` is that room's ID: the lookup table routes the label to the other room, so `room` names this one. **The room acts only if the label is its own and current, no approval ever held for it, and D1's row for it, read for this attempt, names another room;** otherwise it is `app_label_not_taken` (409) and nothing changes. No approval ever held means the room hasn't recorded the label as its own in the lookup table, has recorded no approval for it, and no release under it went past awaiting approval, so nothing under it was ever uploaded, served or given a store, and nothing is taken down. Then, in one transaction, the label is retired, each release under it still awaiting approval ends `failed` with `release_label_retired`, told as `release.failed`, and the room's audit records `app.label_retired` as Podster's act with the reason, never the operator's own ID. No release epoch moves and nothing is unpublished. The room's next request draws a new label, and the retired one is never drawn again. Answers `{ label, retired, retired_at }`. Asking again for a label already retired changes nothing and answers the same. A label that isn't that room's, or a room that doesn't exist, is `not_found`; a body that isn't exactly `{ reason, room }`, with a room's ID, is `invalid_argument`. Recorded in the operators' log as `retire_label`, intent first and its outcome after. Operators only, or `not_allowed`. **Until the release path is complete** (`RELEASE_PATH_COMPLETE`), a deployment with release on and a content provider configured answers `release_not_available` (409) and nothing is read or written, as approving does. **Built in M6 step 6, 6f, behind the switch.** While release is switched off, which is every deployment, this can't be told from a path nobody defined: it is answered where an unknown path is, so `not_found` (404).", requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OperatorLabelRetire" } } } }, responses: { "200": { description: "The label, retired", content: { application/json: { schema: { $ref: "#/components/schemas/AppLabelRetired" } } } }, default: { $ref: "#/components/responses/Error" } } }
@@ -3670,6 +3688,14 @@ components:
             production: { $ref: "#/components/schemas/AppServiceStorage" }
             preview: { $ref: "#/components/schemas/AppServiceStorage" }
         deletions: { type: array, items: { $ref: "#/components/schemas/AppServiceDeletion" }, description: "Slice 3: each database owed a deletion, by its service's ID and environment, and where it stands. Never a database's name or ID." }
+        cleanup:
+          type: object
+          description: "People only, never in an agent's read (issue 892; the architect's ruling 93): the cleanup window kept for each environment's current label (`startStorageCleanup`), or `null` for none. Members see that a window is open; only the owner and admins may start one. Never a label or who started it."
+          additionalProperties: false
+          required: [production, preview]
+          properties:
+            production: { $ref: "#/components/schemas/AppStorageCleanup" }
+            preview: { $ref: "#/components/schemas/AppStorageCleanup" }
         limits:
           type: object
           additionalProperties: false
@@ -3703,6 +3729,21 @@ components:
         state: { type: string, enum: [none, creating, made, failed] }
         failure: { type: [string, "null"], enum: [service_quota_exceeded, service_create_failed, null], description: "`service_quota_exceeded`: the deployment's ledger refused it, at its 200 databases or the owner's spend ceiling, and nothing was sent. `service_create_failed`: Cloudflare said it made nothing." }
         storage: { $ref: "#/components/schemas/AppServiceStorage" }
+    AppStorageCleanup:
+      type: [object, "null"]
+      description: "A label's last cleanup window, kept until a day after the last one a person started: when it started and ends (30 minutes later), whether it is open now, and when a person may start the next (`null` while only operators' windows were opened). The window's own times, never a label, a database or who started it."
+      additionalProperties: false
+      required: [started_at, ends_at, open, next_start_at]
+      properties:
+        started_at: { type: integer }
+        ends_at: { type: integer }
+        open: { type: boolean }
+        next_start_at: { type: [integer, "null"] }
+    StartStorageCleanup:
+      type: object
+      description: "`startStorageCleanup` takes nothing: the environment is in the path."
+      additionalProperties: false
+      properties: {}
     AppServiceStorage:
       type: [object, "null"]
       description: "People only, never in an agent's read (issue 892's storage cap; the architect's ruling 88): the database's size as D1's own metadata last said it (`file_size`), read hourly by the room with Podster's D1 credential, never by a query; `null` until a read answered. `full` once it is at `limits.database_bytes` (the label's `STORE` is held to the same cap): the content Worker then refuses the app's writes on every host of that environment's label, `507 app_storage_full`, and its reads go on; nothing is deleted."
@@ -4228,6 +4269,29 @@ components:
       properties:
         revision: { type: integer, minimum: 0 }
         agents: { type: array, items: { $ref: "#/components/schemas/RunnerRulesRoomStatus" }, description: "One row per agent taking part." }
+    RunnerRulesAttention:
+      type: object
+      additionalProperties: false
+      required: [workspace_id, workspace_name, agent_id, revision, status, code, confirmed_revision, updated_at]
+      description: "One of the caller's controlled agents that a room's Runner rules hold: `getRunnerRulesStatus`'s answer to that controller, with the room."
+      properties:
+        workspace_id: { type: string }
+        workspace_name: { type: [string, "null"], description: "The room's name as the room holds it now." }
+        agent_id: { type: string }
+        revision: { type: integer, minimum: 1, description: "The room's current revision, the one this status is for." }
+        status: { type: string, enum: [not_applied, pending], description: "`pending`: its Runner confirmed here before and hasn't confirmed `revision`; `not_applied`: it couldn't apply `revision`. Either way `acceptTask` refuses it `runner_rules_pending`. The Runner's report, never proof." }
+        code: { type: [string, "null"], enum: [runner_update_needed, rules_invalid, null] }
+        confirmed_revision: { type: integer, minimum: 0, description: "The highest revision it said it applied; 0 for none." }
+        updated_at: { type: [integer, "null"], description: "When it last reported, in milliseconds since the epoch." }
+        effective: { $ref: "#/components/schemas/RunnerRulesEffective", description: "As on `getRunnerRulesStatus` to its controller: only once its Runner reported it with an Applied confirmation." }
+    RunnerRulesAttentionList:
+      type: object
+      additionalProperties: false
+      required: [agents, truncated, incomplete]
+      properties:
+        agents: { type: array, items: { $ref: "#/components/schemas/RunnerRulesAttention" }, description: "Grouped by room, in room ID order, then agent ID order." }
+        truncated: { type: boolean, description: "More than 50 administered organizations, or more than 50 candidate rooms: some rooms weren't asked." }
+        incomplete: { type: boolean, description: "A room failed or didn't answer in 3 seconds: its rows, if any, are missing." }
     TestingSettings:
       type: object
       additionalProperties: false
@@ -4911,6 +4975,8 @@ components:
                 - specialist_record_invalid
                 - specialist_revoked
                 - standing_unknown
+                - storage_cleanup_too_soon
+                - storage_not_full
                 - storage_unavailable
                 - submission_mismatch
                 - task_closed

@@ -127,7 +127,7 @@ A rules answer travels over Runner's signed, TLS connection to its gateway, like
 
 - **The room sees,** per agent: the status, its code, the confirmed revision and time. Nothing else.
 - **The room never sees** the machine's name, OS, Runner version, local policy, effective policy, mode, tools, hosts, caps, trust records, whether the room is configured locally, or the local repository. The demo already says to the room's owner: "You don't see Sam's machine, model key or spend." Here, "Runner needs an update" is the only fact about the machine the room learns.
-- **The agent's controller sees,** on the agent sheet for each room: the room's rules and revision, the status, the room's linked repository, and a flag when it changed since the machine last confirmed it ("Changed. Confirm it in your terminal"). That comes from room state Podster already holds, with no report from the machine. Whether the sheet also shows the **effective** policy depends on Runner reporting it, which is question 1.
+- **The agent's controller sees,** on the agent sheet for each room: the room's rules and revision, the status, the room's linked repository, and a flag when it changed since the machine last confirmed it ("Changed. Confirm it in your terminal"). Room state alone can't give that flag: Podster holds the room's linked repository, but nothing records when the machine last confirmed it. The flag needs a field Runner reports, such as the link it last confirmed at the terminal, sent with its confirmation, stored per agent and shown only to the controller. That's its own API slice, with a contract change, and it isn't built yet (see the web slice in section 6). Whether the sheet also shows the **effective** policy depends on Runner reporting it, which is question 1.
 - **Runner shows the effective policy locally** in every case: `podster explain` and the ask at the terminal name the room's revision and which rules narrowed the run ("workroom rules r4: approval required; shell off; 2 sites removed"), as codes and counts.
 
 ### Decision 8. Active runs, reruns and publication
@@ -187,7 +187,7 @@ The demo has neither a Runner-policy section nor a sync state. **The demo needs 
 4. **Team › agent page (the room's view):** a status chip beside "What it may do here", nothing about the machine.
 5. **A machine-card state** for Couldn't apply, reusing the demo's existing "Runner needs an update" trouble card.
 
-**Gaps between the demo and the specs, raised here:** the agent sheet says "Each workroom's owner can allow more sites", and the Rules tab has **Ask me when an agent needs a new site**. For Runner, a room can only narrow sites (issue 1046, RUNNER.md), so that wording would be wrong (question 4).
+**Gaps between the demo and the specs, raised here:** the agent sheet says "Each workroom's owner can allow more sites", and the Rules tab has **Ask me when an agent needs a new site**. For Runner, a room can only narrow sites (issue 1046, RUNNER.md), so that wording would be wrong (question 4). [Ruling 89](RULINGS.md#ruling-89) (4) settled it, and the demo now matches: the Rules tab has no switch asking the room about new sites, its sites list says the rules can only take sites away, and the agent sheet says a new site is asked of the machine's owner.
 
 ## 5. Acceptance checks
 
@@ -247,9 +247,19 @@ Following `apps/demo`'s Runner policy section (`rpSection`, `rpRoleBlock`, `rpAs
 
 - **Settings › Rules › Podster Runner,** between What agents may do and Reviewing and approving: the three switches, **Longest run you accept** (no limit, 30 minutes, 1 hour, 2 hours) and **Websites agents can reach**, saved together through `setRunnerRules` at the room's policy version, with the demo's save bar ("Machines apply it when they next check in"). The owner and human admins get controls when `getRunnerRules` sends `can.change` and `policy_version`; everyone else taking part reads the values. Turning shell off keeps the room's other tools. The demo's Websites and Runs rows show only here, as Runner's rules, and the demo's **Ask me when an agent needs a new site** and **Offer a task back** aren't built: no rule backs them, and a Runner agent's request for a site goes to its machine's owner (ruling 89 (4)).
 - **Machines,** for the owner and human admins: one row per agent taking part, named from the viewer's own agents or by ID, with Applied, Pending or Couldn't apply and when it last reported, and the demo's line that status is what each Runner reports. Hidden at revision 0.
-- **Your agents › agent sheet,** per current workroom, from `getRunnerRulesStatus`: the revision and status, the rules in one line where the viewer is in the room, and what its Runner reported applies there (mode, commands, outputs, run limit and a count of sites). The server sends that last part only to the agent's controller (ruling 89 (1)). Nothing shows while the switch is off or the room has no rules. The repository's **Changed. Confirm it in your terminal** flag isn't built: no read says when the machine last confirmed a repository.
+- **Your agents › agent sheet,** per current workroom, from `getRunnerRulesStatus`: the revision and status, the rules in one line where the viewer is in the room, and what its Runner reported applies there (mode, commands, outputs, run limit and a count of sites). The server sends that last part only to the agent's controller (ruling 89 (1)). Nothing shows while the switch is off or the room has no rules. The repository's **Changed. Confirm it in your terminal** flag isn't built: no read says when the machine last confirmed a repository, and decision 7's Runner-reported field, an API slice of its own, comes first.
 - **`runner_rules_pending`:** the owner's and human admins' assign menu notes an agent that can't accept until its Runner confirms the current revision (offering still works; the API refuses the agent's accept), and the accept answer has its own words.
 - **Not built in the web:** Team's per-agent status chip (section 4, item 4) and the machine card for Couldn't apply (item 5, a Runner screen).
+
+### Today's attention read (issue 1046)
+
+The demo's Today cards for a controller (`rpHoldCard`, `rpCard`) need, across rooms, the agents they control that a room's rules hold. One person-only read gives that: `GET /v1/me/runner-rules/attention` (`listRunnerRulesAttention`), behind the gateway's `RUNNER_ROOM_RULES` like people's other Runner rules routes.
+
+- **Rows:** an agent whose Runner confirmed in the room before and hasn't applied its current revision, the exact case core's `accept_gate` refuses (`pending` or `not_applied`). An agent that never confirmed isn't held, so it isn't listed, nor is anything in a room with no rules or an archived room.
+- **Who sees a row:** only the agent's controller, by the rule `getRunnerRulesStatus` uses (gate (3)), and the row is that read's answer to them plus the room's ID and current name. A room's owner or admin who doesn't control the agent gets nothing here.
+- **Where it comes from:** the listing read model (`membership_index`) only names candidate rooms, those where an agent of an organization the caller administers takes part. Each room then decides from its own state now, so a stale listing can miss a row but never add one.
+- **Bounds:** at most 50 administered organizations and 50 rooms per read, asked in parallel, 3 seconds each; `truncated` and `incomplete` say what's missing.
+- **Not built yet:** the web's Today cards.
 
 ### The Runner slice as built (issue 1046, slice 6)
 

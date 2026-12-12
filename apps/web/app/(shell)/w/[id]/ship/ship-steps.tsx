@@ -117,11 +117,13 @@ export function ServerLink({ url, children }: { url: string; children: React.Rea
  * by the server's own `served` and address. For the owner and admins, `getRoomApp` (2026-11-29) also draws how the app runs:
  * its hosts, whether its release is static or has code, and the store Podster bound to it. Podster never reads an app's
  * database or the repository's Worker settings, so no table, row count or other binding is shown. Managed databases
- * (issue 892, slice 4) follow in their own section, `services`, by binding name only, with the lead line the design gives.
+ * (issue 892, slice 4) follow in their own section, `services`, by binding name only, with the lead line the design gives;
+ * a full database's note and its cleanup window (`cleanup`, rulings 93 and 99) come first, as the demo's `svcFullNote()` does.
  */
-export function Infrastructure({ defaultHost, releaseOn, live, repository, settingsHref = null, app = null, databases = [], services = null }: { defaultHost: string | null | undefined; releaseOn: boolean | null; live: { task: ShipTask; release: TaskRelease } | null; repository: string | null; settingsHref?: string | null; app?: RoomAppRead | null; databases?: string[]; services?: React.ReactNode }) {
+export function Infrastructure({ defaultHost, releaseOn, live, repository, settingsHref = null, app = null, databases = [], services = null, cleanup = null }: { cleanup?: React.ReactNode; defaultHost: string | null | undefined; releaseOn: boolean | null; live: { task: ShipTask; release: TaskRelease } | null; repository: string | null; settingsHref?: string | null; app?: RoomAppRead | null; databases?: string[]; services?: React.ReactNode }) {
   return (
     <>
+    {cleanup}
     {services ? <p data-slot="panel" className="rounded-[14px] border border-border bg-surface px-5 py-3.5 text-sm text-muted-foreground">{SERVICES_LEAD}</p> : null}
     <section aria-labelledby="ship-infrastructure" data-slot="panel" className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-5 py-[18px]">
       <h2 id="ship-infrastructure" className="text-[15px] font-semibold">

@@ -755,3 +755,65 @@ describe("Ship turned off: takedowns stay (ruling 36)", () => {
     expect(within(domains).queryByRole("button", { name: /Check now|Connect/ })).toBeNull();
   });
 });
+
+describe("a full database's cleanup window (issue 892, rulings 93 and 99)", () => {
+  const made = (full: boolean) => ({ state: "made", failure: null, storage: { bytes: full ? 500_000_000 : 1_000_000, read_at: 1, full } });
+  const services = (full: boolean) => ({
+    ok: true,
+    data: {
+      version: 2,
+      services: [{ id: `svc_${"a1".repeat(16)}`, binding: "ORDERS", kind: "d1", state: "connected", added_by: "per_owner", added_at: 1, updated_at: 1, preview: made(false), production: made(full) }],
+      store: { production: null, preview: null },
+      deletions: [],
+      cleanup: { production: null, preview: null },
+      limits: { databases_per_app: 3, store_counted: true, changes_per_day: 20, database_bytes: 500_000_000 },
+    },
+  });
+  const off = () => state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, ship_enabled: false, ship_off_by: "per_owner" } });
+
+  it("shows the owner the note and the control on Infrastructure, from the services read alone: no read more than without it", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/app-services", services(false));
+    const first = await show("infrastructure");
+    const without = [...state.asked];
+    expect(screen.queryByRole("status", { name: "The live site's storage is full" })).toBeNull();
+    first.unmount();
+    state.asked.length = 0;
+    state.replies.set("/api/v1/workspaces/ws_1/app-services", services(true));
+    await show("infrastructure");
+    const note = screen.getByRole("status", { name: "The live site's storage is full" });
+    expect(note).toHaveTextContent("ORDERS has reached 500 MB, so the app's writes on k3v9q2.apps.example are refused");
+    expect(within(note).getByRole("button", { name: "Open a 30-minute cleanup window" })).toBeInTheDocument();
+    expect(state.asked).toEqual(without);
+    expect(state.asked.filter((path) => path.includes("app-storage"))).toEqual([]);
+  });
+
+  it("keeps the control reachable with Ship off, for the owner and admins, with no read more", async () => {
+    owner();
+    off();
+    state.replies.set("/api/v1/workspaces/ws_1/app-services", services(true));
+    await show();
+    expect(screen.getByRole("status", { name: "Ship is off" })).toBeInTheDocument();
+    const note = screen.getByRole("status", { name: "The live site's storage is full" });
+    expect(within(note).getByRole("button", { name: "Open a 30-minute cleanup window" })).toBeInTheDocument();
+    expect(state.asked.filter((path) => path.endsWith("/app-services"))).toHaveLength(1);
+    expect(state.asked.filter((path) => path.includes("app-storage"))).toEqual([]);
+  });
+
+  it("with Ship off, shows a member none of it, as the demo does", async () => {
+    owner();
+    off();
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    state.replies.set("/api/v1/workspaces/ws_1/app-services", services(true));
+    await show();
+    expect(screen.getByRole("status", { name: "Ship is off" })).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/storage is full|cleanup window/);
+  });
+
+  it("shows nothing while APP_SERVICES is off: the services route answers as missing", async () => {
+    owner();
+    off();
+    await show();
+    expect(document.body).not.toHaveTextContent(/storage is full|cleanup window/);
+  });
+});

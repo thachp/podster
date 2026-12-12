@@ -7,7 +7,9 @@ import type { GatewayResult } from "@/lib/gateway/result";
  */
 export type DatabaseState = "none" | "creating" | "made" | "failed";
 export type DatabaseFailure = "service_quota_exceeded" | "service_create_failed";
-export type ServiceDatabase = { state: DatabaseState; failure: DatabaseFailure | null };
+/** A database's size as D1's own metadata last said it (ruling 88), people only; `null` until a read answered. */
+export type DatabaseStorage = { bytes: number; read_at: number; full: boolean };
+export type ServiceDatabase = { state: DatabaseState; failure: DatabaseFailure | null; storage?: DatabaseStorage | null };
 export type AppService = {
   id: string;
   binding: string;
@@ -20,13 +22,23 @@ export type AppService = {
   production: ServiceDatabase;
 };
 export type ServiceDeletion = { service_id: string; environment: "preview" | "production"; state: "deleting" | "deleted" };
-export type AppServices = { version: number; services: AppService[]; deletions: ServiceDeletion[]; limit: number };
+export type Environment = "production" | "preview";
+/** An environment's kept cleanup window (`startStorageCleanup`, PR 1107; ruling 99): its times, never a label or who started it. */
+export type StorageCleanup = { started_at: number; ends_at: number; open: boolean; next_start_at: number | null };
+export type PerEnvironment<T> = { production: T; preview: T };
+/**
+ * `store` and `cleanup` are people's only, and absent from an older answer: then null. `databaseBytes` is each database's
+ * storage cap (`limits.database_bytes`, 500 MB).
+ */
+export type AppServices = { version: number; services: AppService[]; deletions: ServiceDeletion[]; limit: number; store: PerEnvironment<DatabaseStorage | null> | null; cleanup: PerEnvironment<StorageCleanup | null> | null; databaseBytes: number };
 
 /** What the read said: the set; nothing for this viewer; not on this deployment; or a read that failed. */
 export type AppServicesRead = { kind: "read"; services: AppServices } | { kind: "hidden" } | { kind: "off" } | { kind: "failed" };
 
 /** The most databases an app may have, its `STORE` included, as core holds it; the read's own `limits` wins. */
 export const DATABASES_PER_APP = 3;
+/** Each database's storage cap, its store's too (decision 279, question 2); the read's own `limits` wins. */
+export const DATABASE_BYTES = 500_000_000;
 export const BINDING_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 const RESERVED = ["STORE", "ASSETS"];
 const RESERVED_PREFIXES = ["PODSTER_", "CF_", "CLOUDFLARE_", "WORKERS_", "__"];
@@ -35,8 +47,30 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 const STATES = new Set(["none", "creating", "made", "failed"]);
 const FAILURES = new Set(["service_quota_exceeded", "service_create_failed"]);
 
+const isStorage = (value: unknown): value is DatabaseStorage | null =>
+  value === null || (isObject(value) && typeof value.bytes === "number" && value.bytes >= 0 && typeof value.read_at === "number" && typeof value.full === "boolean");
+
 const isDatabase = (value: unknown): value is ServiceDatabase =>
-  isObject(value) && typeof value.state === "string" && STATES.has(value.state) && (value.failure === null || (typeof value.failure === "string" && FAILURES.has(value.failure))) && (value.state === "failed") === (value.failure !== null);
+  isObject(value) &&
+  typeof value.state === "string" &&
+  STATES.has(value.state) &&
+  (value.failure === null || (typeof value.failure === "string" && FAILURES.has(value.failure))) &&
+  (value.state === "failed") === (value.failure !== null) &&
+  (value.storage === undefined || isStorage(value.storage));
+
+const isCleanup = (value: unknown): value is StorageCleanup | null =>
+  value === null ||
+  (isObject(value) && typeof value.started_at === "number" && typeof value.ends_at === "number" && typeof value.open === "boolean" && (value.next_start_at === null || typeof value.next_start_at === "number"));
+
+/** Both environments' values, each checked; absent is null, anything odd is undefined (a failed read). */
+function perEnvironment<T>(value: unknown, check: (side: unknown) => side is T): PerEnvironment<T> | null | undefined {
+  if (value === undefined) return null;
+  if (!isObject(value) || !check(value.production) || !check(value.preview)) return undefined;
+  return { production: value.production, preview: value.preview };
+}
+
+const storageOf = (storage: DatabaseStorage | null | undefined): DatabaseStorage | null => (storage ? { bytes: storage.bytes, read_at: storage.read_at, full: storage.full } : null);
+const cleanupOf = (cleanup: StorageCleanup | null): StorageCleanup | null => (cleanup ? { started_at: cleanup.started_at, ends_at: cleanup.ends_at, open: cleanup.open, next_start_at: cleanup.next_start_at } : null);
 
 const isService = (value: unknown): value is AppService =>
   isObject(value) &&
@@ -60,11 +94,19 @@ export function appServicesOf(data: unknown): AppServices | null {
   if (!isObject(data) || typeof data.version !== "number" || !Array.isArray(data.services) || !data.services.every(isService) || !Array.isArray(data.deletions) || !data.deletions.every(isDeletion)) return null;
   const limits = isObject(data.limits) ? data.limits : null;
   const limit = limits && typeof limits.databases_per_app === "number" ? limits.databases_per_app : DATABASES_PER_APP;
+  const databaseBytes = limits && typeof limits.database_bytes === "number" && limits.database_bytes > 0 ? limits.database_bytes : DATABASE_BYTES;
+  const store = perEnvironment(data.store, isStorage);
+  const cleanup = perEnvironment(data.cleanup, isCleanup);
+  if (store === undefined || cleanup === undefined) return null;
+  const database = (d: ServiceDatabase): ServiceDatabase => (d.storage === undefined ? { state: d.state, failure: d.failure } : { state: d.state, failure: d.failure, storage: storageOf(d.storage) });
   return {
     version: data.version,
-    services: data.services.map((s) => ({ ...s, preview: { state: s.preview.state, failure: s.preview.failure }, production: { state: s.production.state, failure: s.production.failure } })),
+    services: data.services.map((s) => ({ ...s, preview: database(s.preview), production: database(s.production) })),
     deletions: data.deletions.map((d) => ({ service_id: d.service_id, environment: d.environment, state: d.state })),
     limit,
+    store: store && { production: storageOf(store.production), preview: storageOf(store.preview) },
+    cleanup: cleanup && { production: cleanupOf(cleanup.production), preview: cleanupOf(cleanup.preview) },
+    databaseBytes,
   };
 }
 

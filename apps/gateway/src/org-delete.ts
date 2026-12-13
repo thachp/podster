@@ -146,6 +146,14 @@ async function sweepOne(env: Env, lock: Lock, now = Date.now()) {
   else await env.DB.prepare(`UPDATE org_deletion SET state = 'done', updated_at = ? WHERE org_id = ? AND state = 'sweeping'`).bind(Date.now(), org).run();
 }
 
+/** Why someone who may not take the lock is refused. */
+function refused(facts: OrgDeletionFacts | null, locked: boolean) {
+  // Someone outside can't tell whether it exists, or that a delete is under way.
+  if (!facts?.caller_is_member) return denied("not_found", 404);
+  if (locked) return denied("organization_deleting", 409);
+  return facts.personal ? denied("personal_organization", 403) : denied("not_allowed", 403);
+}
+
 /** `POST /api/orgs/{org}/delete { confirm_name }` (decision 278). A person's, from our own origin, with an idempotency key. */
 export async function handleOrgDelete(request: Request, env: Env, person: string, org: string): Promise<Response> {
   if (request.method !== "POST") return denied("not_found", 404);
@@ -154,9 +162,15 @@ export async function handleOrgDelete(request: Request, env: Env, person: string
   if (!key || key.length > 200) return denied("idempotency_key_required", 400);
   const body = await request.json<Record<string, unknown>>().catch(() => null);
   if (!body || typeof body.confirm_name !== "string") return denied("invalid_argument", 400);
-  // A field the body doesn't name is refused only to someone in the organization: anyone outside gets the same 404 either
-  // way, so it can't tell whether the organization exists or that a delete is under way (architect 2026-12-13).
-  if (!namesOnly(body, ORG_BODY_FIELDS.deleteOrgFromDashboard)) return (await factsFor(env, org, person))?.caller_is_member ? denied("invalid_argument", 400) : denied("not_found", 404);
+  // A field the body doesn't name is refused only after the route's own checks, read here as the lock's statement would
+  // decide them, so whoever may not delete gets the same answer either way (architect 2026-12-13). Nothing is locked.
+  if (!namesOnly(body, ORG_BODY_FIELDS.deleteOrgFromDashboard)) {
+    const lock = await env.DB.prepare(`SELECT actor_id, state FROM org_deletion WHERE org_id = ?`).bind(org).first<{ actor_id: string; state: string }>();
+    const facts = await factsFor(env, org, person);
+    const mayDelete = facts?.caller_is_admin && !facts.personal && (facts.caller_is_original_creator || facts.admin_count === 1);
+    const mine = lock?.actor_id === person && lock.state === "pending";
+    return (mine || (!lock && mayDelete)) ? denied("invalid_argument", 400) : refused(facts, Boolean(lock));
+  }
   const now = Date.now();
   // Taken only where the rule holds, in this one statement, and only if no delete is under way.
   const locked = await env.DB.prepare(
@@ -166,11 +180,7 @@ export async function handleOrgDelete(request: Request, env: Env, person: string
   // A retry of this person's own delete reuses its lock, and the API answers it under the first key.
   const mine = lock?.actor_id === person && lock.state === "pending";
   if (!locked.meta.changes && !mine) {
-    const facts = await factsFor(env, org, person);
-    // Someone outside can't tell whether it exists, or that a delete is under way.
-    if (!facts?.caller_is_member) return denied("not_found", 404);
-    if (lock) return denied("organization_deleting", 409);
-    return facts.personal ? denied("personal_organization", 403) : denied("not_allowed", 403);
+    return refused(await factsFor(env, org, person), Boolean(lock));
   }
   const lockKey = lock?.idempotency_key ?? key;
   const facts = await factsFor(env, org, person);

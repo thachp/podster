@@ -131,19 +131,37 @@ describe("an organization's closed bodies", () => {
     for (const step of ["preview", "accept"]) await sameRefusal(post(step), { token }, [404, "invitation_not_found"]);
   });
 
-  it("refuses an unnamed field when deleting to someone in the organization only, and deletes nothing", async () => {
+  it("refuses an unnamed field when deleting only to someone who may delete, and deletes nothing", async () => {
+    const admin = await signUp();
+    const org = await newOrg(admin);
+    const refused = await dash(admin, "POST", `/orgs/${org}/delete`, { confirm_name: "Acme", keep_rooms: true });
+    expect([refused.status, refused.code]).toEqual([400, "invalid_argument"]);
+    expect(await e.DB.prepare(`SELECT 1 AS n FROM org_deletion WHERE org_id = ?`).bind(org).first()).toBeNull();
+    expect(await roleIn(admin, org)).toBe("admin");
+  });
+
+  it("answers whoever may not delete the same with or without an unnamed field", async () => {
     const admin = await signUp();
     const org = await newOrg(admin);
     const member = await joined(admin, org);
+    const second = await signUp();
+    expect((await dash(second, "POST", "/org-invitations/accept", { token: (await invite(admin, org, "admin")).token })).status).toBe(200);
     const outsider = await signUp();
-    for (const who of [admin, member]) {
-      const refused = await dash(who, "POST", `/orgs/${org}/delete`, { confirm_name: "Acme", keep_rooms: true });
-      expect([refused.status, refused.code]).toEqual([400, "invalid_argument"]);
-    }
-    expect(await e.DB.prepare(`SELECT 1 AS n FROM org_deletion WHERE org_id = ?`).bind(org).first()).toBeNull();
     const del = (who: Person, path: string) => (body: Record<string, unknown>) => dash(who, "POST", path, body);
     await sameRefusal(del(outsider, `/orgs/${org}/delete`), { confirm_name: "Acme" }, [404, "not_found"]);
     await sameRefusal(del(outsider, `/orgs/org_${crypto.randomUUID().replaceAll("-", "")}/delete`), { confirm_name: "Acme" }, [404, "not_found"]);
-    expect(await roleIn(admin, org)).toBe("admin");
+    await sameRefusal(del(member, `/orgs/${org}/delete`), { confirm_name: "Acme" }, [403, "not_allowed"]);
+    // An admin who isn't its creator, while another admin remains, may not delete it either.
+    await sameRefusal(del(second, `/orgs/${org}/delete`), { confirm_name: "Acme" }, [403, "not_allowed"]);
+    await sameRefusal(del(admin, `/orgs/${admin.personal}/delete`), { confirm_name: "Personal" }, [403, "personal_organization"]);
+    expect(await e.DB.prepare(`SELECT 1 AS n FROM org_deletion WHERE org_id = ?`).bind(org).first()).toBeNull();
+    // A delete someone else started is under way: its creator, and anyone else in it, gets the same 409 either way.
+    await e.DB.prepare(`INSERT INTO org_deletion (org_id, actor_id, idempotency_key, state, created_at, updated_at) VALUES (?, ?, ?, 'pending', 1, 1)`).bind(org, second.id, unique("k")).run();
+    for (const who of [admin, member]) await sameRefusal(del(who, `/orgs/${org}/delete`), { confirm_name: "Acme" }, [409, "organization_deleting"]);
+    await sameRefusal(del(outsider, `/orgs/${org}/delete`), { confirm_name: "Acme" }, [404, "not_found"]);
+    // The one whose delete it is gets the field refused, and the lock is left as it was.
+    const own = await dash(second, "POST", `/orgs/${org}/delete`, { confirm_name: "Acme", keep_rooms: true });
+    expect([own.status, own.code]).toEqual([400, "invalid_argument"]);
+    expect(await e.DB.prepare(`SELECT actor_id, state FROM org_deletion WHERE org_id = ?`).bind(org).first()).toEqual({ actor_id: second.id, state: "pending" });
   });
 });

@@ -4,6 +4,7 @@
 //! | Act | Who |
 //! | --- | --- |
 //! | File a request ([`authorize_request`], [`holds_task`]) | An agent taking part, for itself, through its own Runner pairing holding `request_runner_site` now, for a task it holds now (its accepted work). A person, and the same agent through any other credential, MCP included, is `not_allowed` |
+//! | Close one, with the machine owner's answer ([`authorize_close`], [`closes_request`]) | The agent that filed it, taking part, through its own Runner pairing holding `close_runner_site_request` now. Anyone else, another agent included, is `not_allowed` whether or not the request exists; a person and any other credential likewise; anyone outside the room `workspace_not_found` |
 //! | See requests ([`sees_requests`]) | Only a person who controls the agent: an admin of the organization the room holds it in, now (ruling 89 (1), ruling 101 (2)). Never the room's owner, admins, members or guests as such |
 //! | Decline, the web's Leave it out ([`authorize_decline`]) | The same controller, as a person. Anyone else in the room is `not_allowed`, never told whether the request exists; anyone outside it `workspace_not_found` |
 //!
@@ -15,6 +16,9 @@ use crate::{Caller, PrincipalKind, Role, Verdict};
 
 /// The capability a Runner pairing files a request with (RUNNER-POLICY.md 12.6). Never a tool the model sees.
 pub const REQUEST_CAPABILITY: &str = "request_runner_site";
+/// The capability a Runner pairing closes its own request with, once the machine's owner answered at the terminal
+/// (RUNNER-POLICY.md 12.2, step 5). Never a tool the model sees.
+pub const CLOSE_CAPABILITY: &str = "close_runner_site_request";
 
 /// Whether the caller may file a request: an agent taking part (`NotParticipant` from outside, `Forbidden` for a person),
 /// calling through its own Runner pairing that holds [`REQUEST_CAPABILITY`] now (`Forbidden` otherwise), as the #1046
@@ -24,6 +28,26 @@ pub fn authorize_request(caller: &Caller, facts: &PairingFacts) -> Verdict {
         Verdict::Allow if holds_runner_pairing_for(facts, REQUEST_CAPABILITY) => Verdict::Allow,
         Verdict::Allow => Verdict::Forbidden,
         other => other,
+    }
+}
+
+/// Whether the caller may close a request at all: an agent taking part, through its own Runner pairing holding
+/// [`CLOSE_CAPABILITY`] now, as [`authorize_request`] for filing. Which request is [`closes_request`]'s.
+pub fn authorize_close(caller: &Caller, facts: &PairingFacts) -> Verdict {
+    match authorize_confirm(caller) {
+        Verdict::Allow if holds_runner_pairing_for(facts, CLOSE_CAPABILITY) => Verdict::Allow,
+        Verdict::Allow => Verdict::Forbidden,
+        other => other,
+    }
+}
+
+/// Whether this agent may close this request: only its own. `filed_by` is the request's agent, or `None` for a request that
+/// doesn't exist, so another agent's request and a missing one get the same `Forbidden` (`not_allowed`).
+pub fn closes_request(agent: &str, filed_by: Option<&str>) -> Verdict {
+    if filed_by == Some(agent) {
+        Verdict::Allow
+    } else {
+        Verdict::Forbidden
     }
 }
 
@@ -118,6 +142,45 @@ mod tests {
         let mut stale = held(REQUEST_CAPABILITY);
         stale.credential_generation = Some(1);
         assert_eq!(authorize_request(&agent, &stale), Verdict::Forbidden);
+    }
+
+    // Runner closes its own request only, through its own pairing holding the close capability.
+    #[test]
+    fn only_the_filing_agents_own_runner_pairing_closes_a_request() {
+        for role in Role::ALL {
+            for kind in [PrincipalKind::Person, PrincipalKind::Agent] {
+                let c = caller(kind, role);
+                let expected = match (role, kind) {
+                    (Role::None, _) => Verdict::NotParticipant,
+                    (_, PrincipalKind::Agent) => Verdict::Allow,
+                    (_, PrincipalKind::Person) => Verdict::Forbidden,
+                };
+                assert_eq!(
+                    authorize_close(&c, &held(CLOSE_CAPABILITY)),
+                    expected,
+                    "{c:?}"
+                );
+            }
+        }
+        let agent = caller(PrincipalKind::Agent, Role::Member);
+        // Filing's capability, or the confirmation's, doesn't close, nor does any credential without the pairing's facts.
+        for other in [REQUEST_CAPABILITY, CONFIRM_CAPABILITY] {
+            assert_eq!(authorize_close(&agent, &held(other)), Verdict::Forbidden);
+        }
+        assert_eq!(
+            authorize_close(&agent, &PairingFacts::default()),
+            Verdict::Forbidden
+        );
+        let mut stale = held(CLOSE_CAPABILITY);
+        stale.credential_generation = Some(1);
+        assert_eq!(authorize_close(&agent, &stale), Verdict::Forbidden);
+        let mut other_plugin = held(CLOSE_CAPABILITY);
+        other_plugin.linked_plugin_agent = Some("pa_2");
+        assert_eq!(authorize_close(&agent, &other_plugin), Verdict::Forbidden);
+        // Its own request only: another agent's and a missing one answer alike.
+        assert_eq!(closes_request("agt_1", Some("agt_1")), Verdict::Allow);
+        assert_eq!(closes_request("agt_1", Some("agt_2")), Verdict::Forbidden);
+        assert_eq!(closes_request("agt_1", None), Verdict::Forbidden);
     }
 
     #[test]

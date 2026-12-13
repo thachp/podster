@@ -1198,6 +1198,15 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateRunnerSiteRequest" } } } }
       responses: { "200": { description: The open request, new or the one already open for that host, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerSiteRequestFiled" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/runner-site-requests/{request}/close:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: request, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: closeRunnerSiteRequest
+      tags: [commands]
+      summary: "**Built (runner rules, site requests server slice).** An agent's Runner closes its own site request once the machine's owner answered at the terminal (RUNNER-POLICY.md section 12.2, step 5; the architect's ruling 101): `added` (allowed in this room, in the machine's own policy), `added_once` (allowed for this task, in Runner's state), `left_out` (the owner's Leave it out at the machine, after which the same host is refused for that agent for 30 days, as a decline) or `withdrawn` (the request no longer applies). Only the agent that filed it, taking part in the room, through its own Runner pairing holding the capability `close_runner_site_request` (listed only to a Runner pairing that holds it, while the gateway's `RUNNER_SITE_REQUESTS` is on, unset everywhere; never a tool the model sees): the gateway names the plugin agent and the capability on that call alone, and the room takes it only if the agent's own Principal shows its pairing activated and linking that plugin agent now, and the pairing's generation is past the room's disconnect fence (`agent_disconnected` otherwise). Another agent, a person, and any other credential, the same agent's on MCP or another client included, gets `not_allowed` (403) whether or not the request exists, as does a request that doesn't exist; someone outside the room gets `workspace_not_found` (404). `outcome` is one of the four, else 400 `invalid_argument` naming the field, never the value. A request already closed, by Runner, by its controller's decline or by expiry, answers its state unchanged, so a repeat changes nothing and a late close never reopens or rewrites it. Archived rooms take it, since it only says what the machine did. It records no room event and no History entry and notifies nobody in the room; a closed request leaves its controller's Today read at once. Logs carry IDs, the state and a code, never the host. There is no Allow on the server: `added` and `added_once` say what the machine's owner already did there, and widen nothing Podster holds."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CloseRunnerSiteRequest" } } } }
+      responses: { "200": { description: The request's state, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerSiteRequestClosed" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/runner-site-requests/{request}/decline:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: request, in: path, required: true, schema: { type: string } }]
     post:
@@ -3092,13 +3101,14 @@ components:
     AttachWorkLog:
       type: object
       additionalProperties: false
-      description: "An agent's work log (issue 980): what the agent says, in four closed lists, at least one item in all, and prompt excerpts only with its controller's opt-in. No other field."
+      description: "An agent's work log (issue 980): what the agent says, in four closed lists, at least one item in all, and prompt excerpts only with its controller's opt-in, plus `version` on the controller's edit alone. No other field."
       properties:
         instructions: { type: array, maxItems: 10, items: { type: string, maxLength: 280 }, description: "Instructions that shaped the result, in your words or by item. Not the task's text again." }
         choices: { type: array, maxItems: 10, items: { type: string, maxLength: 280 }, description: "Important choices or pivots you made." }
         checked: { type: array, maxItems: 10, items: { type: string, maxLength: 280 }, description: "What you checked." }
         unverified: { type: array, maxItems: 10, items: { type: string, maxLength: 280 }, description: "What you couldn't verify." }
         excerpts: { type: array, maxItems: 3, items: { type: string }, description: "Prompt excerpts, at most 3 of 1 KB, only once the agent's controller turned them on: refused `not_allowed` until then." }
+        version: { type: integer, description: "Only on a person's PUT, the controller's edit of a draft: the version they read, required there. An agent's attach takes no version and is refused one with `invalid_argument`." }
     WorkLogAttached:
       type: object
       additionalProperties: false
@@ -4430,6 +4440,20 @@ components:
       properties:
         request_id: { type: string }
         state: { type: string, enum: [added, added_once, left_out, declined, expired, withdrawn], description: "`declined` once this person's Leave it out closed it; otherwise the state it had already closed in, unchanged." }
+    CloseRunnerSiteRequest:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      description: "Runner's close of its own site request (RUNNER-POLICY.md 12.6): the machine owner's answer, and nothing else."
+      properties:
+        outcome: { type: string, enum: [added, added_once, left_out, withdrawn], description: "What the machine's owner answered at the terminal: core's `CLOSE_OUTCOMES`. Never `declined` (the controller's) or `expired` (the room's)." }
+    RunnerSiteRequestClosed:
+      type: object
+      additionalProperties: false
+      required: [request_id, state]
+      properties:
+        request_id: { type: string }
+        state: { type: string, enum: [added, added_once, left_out, declined, expired, withdrawn], description: "The outcome sent, once this close closed it; otherwise the state it had already closed in, unchanged." }
     RunnerSiteRequestAttention:
       type: object
       additionalProperties: false

@@ -12,6 +12,12 @@
 //!   the organization the room holds it in, from the gateway's current membership read), in the room or not. Anyone else
 //!   in the room gets `not_allowed` whether or not the request exists. It only narrows, so archived rooms take it. There
 //!   is no Allow on the server (decision 1).
+//! - **Closing** (`closeRunnerSiteRequest`, RUNNER-POLICY.md 12.2 step 5): once the machine's owner answered at the
+//!   terminal, the agent that filed a request closes it with that answer (`added`, `added_once`, `left_out` or
+//!   `withdrawn`), through its own Runner pairing holding `close_runner_site_request`, checked as filing is (the pairing
+//!   now, then the room's disconnect fence in the transaction). Only its own request: another agent's and a missing one
+//!   both answer `not_allowed`. A request already closed or ended answers as it stands, so a repeat is harmless. It
+//!   records no room event, and archived rooms take it, since a close only says what the machine did.
 //! - **Reading**: only through `listRunnerRulesAttention`, to the agent's controllers ([`attention`]). No room read, event,
 //!   History entry, audit row or notification shows a request or a host to the room (decision 14).
 //! - **Bounds**: an open request ends after 7 days or once its task leaves the agent; a closed one is deleted 30 days after
@@ -24,11 +30,13 @@
 use super::runner_rules::Paired;
 use super::*;
 use podster_core::site_requests::{
-    check_request, decide_decline, delete_due, expired, refuses_now, Counts, CreateOutcome,
-    DeclineOutcome, RequestDraft, SiteRequestError, State, DAY_MS,
+    check_close, check_request, decide_close, decide_decline, delete_due, expired, refuses_now,
+    CloseOutcome, Counts, CreateOutcome, DeclineOutcome, RequestDraft, SiteRequestError, State,
+    DAY_MS,
 };
 use podster_policy::site_requests::{
-    authorize_decline, authorize_request, holds_task, sees_requests,
+    authorize_close, authorize_decline, authorize_request, closes_request, holds_task,
+    sees_requests,
 };
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`): agent, task and run IDs, hosts and states, naming no
@@ -401,6 +409,87 @@ pub(super) fn handle_decline(
         sql,
         "runner_site_request.declined",
         &agent,
+        id,
+        state.name(),
+    );
+    Ok(json!({ "request_id": id, "state": state.name() }))
+}
+
+/// Who may close at all: an agent taking part, through its own Runner pairing holding `close_runner_site_request`, and
+/// only its own request, the one `id` names here (another agent's and a missing one answer alike, `not_allowed`). Run
+/// before a stored answer is replayed, too, so a stored answer never reaches another credential.
+pub(super) fn authorize_closing(
+    sql: &SqlStorage,
+    caller: &Caller,
+    paired: &Paired,
+    id: &str,
+) -> R<()> {
+    ApiError::from_verdict(authorize_close(caller, &paired.facts()))?;
+    let filed_by = rows(
+        sql,
+        "SELECT agent_id FROM runner_site_request WHERE id = ?",
+        vec![id.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["agent_id"]));
+    ApiError::from_verdict(closes_request(&caller.id, filed_by.as_deref()))
+}
+
+/// The close's check inside its own transaction, before a stored answer is replayed: [`authorize_closing`] again, and the
+/// pairing's generation against the disconnect fence this room holds now, as [`recheck`] for filing.
+pub(super) fn recheck_closing(
+    sql: &SqlStorage,
+    caller: &Caller,
+    paired: &Paired,
+    id: &str,
+) -> R<()> {
+    authorize_closing(sql, caller, paired, id)?;
+    let generation = paired.generation.ok_or_else(ApiError::not_allowed)?;
+    require_past_fence(sql, &caller.id, generation)
+}
+
+/// `closeRunnerSiteRequest`, once [`recheck_closing`] passed and no stored answer was replayed: checks `outcome`, then
+/// refuses a field the contract doesn't name, both only after the caller may close this request; closes what has ended,
+/// and closes this request with the machine owner's answer if it's still open (core's `decide_close`). A request already
+/// closed (by Runner, the controller's decline or expiry) answers its state unchanged. Answers `{ request_id, state }`;
+/// records no room event and notifies nobody in the room.
+pub(super) fn handle_close(
+    sql: &SqlStorage,
+    caller: &Caller,
+    paired: &Paired,
+    id: &str,
+    body: &Value,
+    now: i64,
+) -> R<Value> {
+    authorize_closing(sql, caller, paired, id)?;
+    let outcome = body
+        .get("outcome")
+        .and_then(Value::as_str)
+        .ok_or(SiteRequestError::InvalidArgument("outcome"))
+        .and_then(check_close)
+        .map_err(|e| refusal(&e))?;
+    crate::closed_bodies::only_keys(body, crate::closed_bodies::CLOSE_RUNNER_SITE_REQUEST)
+        .map_err(|_| refusal(&SiteRequestError::InvalidArgument("request")))?;
+    sweep(sql, now)?;
+    // The sweep may have deleted a long-closed request: the same refusal as for one that never existed.
+    let Some((_, state, _)) = request_of(sql, id)? else {
+        return Err(ApiError::not_allowed());
+    };
+    let state = match decide_close(state, outcome) {
+        CloseOutcome::Closed(state) => {
+            exec(
+                sql,
+                "UPDATE runner_site_request SET state = ?, closed_at = ? WHERE id = ? AND state = 'open'",
+                vec![state.name().into(), now.into(), id.into()],
+            )?;
+            state
+        }
+        CloseOutcome::Unchanged(state) => state,
+    };
+    log(
+        sql,
+        "runner_site_request.closed",
+        &caller.id,
         id,
         state.name(),
     );

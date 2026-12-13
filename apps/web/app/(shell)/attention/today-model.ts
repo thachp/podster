@@ -1,6 +1,6 @@
 import { parseTaskRelease } from "../w/[id]/tasks/release-stage";
 import type { TaskSummary } from "../w/[id]/tasks/task-model";
-import { isPaymentNotice, shownItems, WORK_LOG_REVIEW, type NotificationItem, type NotificationPage, type PaymentNoticeKind } from "../notifications/notifications-model";
+import { isPaymentNotice, KINDS_PARAM, shownItems, WORK_LOG_REVIEW, type NotificationItem, type NotificationPage, type PaymentNoticeKind } from "../notifications/notifications-model";
 import { usd } from "../w/[id]/tasks/payment-model";
 import { asksForApprovals } from "./attention-model";
 
@@ -123,10 +123,10 @@ export const headingFor = (count: number) => (count < WORDS.length ? WORDS[count
 export const UPDATES_SHOWN = 5;
 
 /**
- * The unread notifications Today asks for: the same store, view and items as Notifications' Unread view, one more than it
- * shows so it can tell there's more. Reading marks nothing; only Notifications' own buttons do, one item at a time.
+ * The unread notifications Today asks for: the same store, view, kinds and items as Notifications' Unread view, one more
+ * than it shows so it can tell there's more. Reading marks nothing; only Notifications' own buttons do, one item at a time.
  */
-export const UPDATES_PATH = `/api/v1/notifications?${new URLSearchParams({ limit: String(UPDATES_SHOWN + 1), view: "unread" })}`;
+export const UPDATES_PATH = `/api/v1/notifications?${new URLSearchParams({ limit: String(UPDATES_SHOWN + 1), view: "unread", kinds: KINDS_PARAM })}`;
 
 /**
  * `items` are the newest unread, at most `UPDATES_SHOWN`. `more` is true when Today knows there are others it doesn't show,

@@ -26,6 +26,13 @@ export const LAYOUT_VISIBLE_BUDGET_MS = 500;
 /** What timing slow bodies can cost on a screen, a body at a time. */
 export const LAYOUT_REJECTED_BUDGET_MS = 1_000;
 export const PARSE_TIME_LIMIT_MS = 500;
+/**
+ * How long a worker that was told to stop may still be running. Chromium lets a busy worker run for up to 2 s after terminate()
+ * before stopping it by force, and nothing tells the page when it has, so it's counted as running for this long.
+ */
+export const WORKER_STOP_GRACE_MS = 2_500;
+/** How many stopped workers may still be counted as running while another one parses. Past it, text waits for one to be done. */
+export const MAX_STOPPING_WORKERS = 1;
 /** How long a worker gets to load and say it's ready, twice, before text stays plain. */
 export const WORKER_START_LIMIT_MS = 3_000;
 /** A worker that wouldn't start is tried again for later text after this long, such as when a deploy has replaced its file. */

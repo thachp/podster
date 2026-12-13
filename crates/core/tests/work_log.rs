@@ -236,6 +236,32 @@ fn a_draft_expires_after_seven_days() {
 }
 
 #[test]
+fn the_sweep_is_due_when_the_oldest_draft_ends_its_week_and_backs_off_after_failures() {
+    let at = 1_796_385_600_000;
+    assert_eq!(sweep_due(None, at, 0), None, "no draft, no sweep");
+    assert_eq!(sweep_due(None, at, 3), None);
+    assert_eq!(sweep_due(Some(at), at, 0), Some(at + DRAFT_TTL_MS));
+    let late = at + DRAFT_TTL_MS + 60_000;
+    assert_eq!(
+        sweep_due(Some(at), late, 0),
+        Some(late),
+        "an overdue sweep is due now"
+    );
+    assert_eq!(sweep_due(Some(at), late, 1), Some(late + 2_000));
+    assert_eq!(sweep_due(Some(at), late, 2), Some(late + 4_000));
+    assert_eq!(
+        sweep_due(Some(at), late, 40),
+        Some(late + SWEEP_BACKOFF_MAX_MS),
+        "the backoff stops at five minutes"
+    );
+    assert_eq!(
+        sweep_due(Some(at), at, 5),
+        Some(at + DRAFT_TTL_MS),
+        "a backoff never brings a sweep earlier than the week"
+    );
+}
+
+#[test]
 fn a_token_hidden_by_a_spacing_mark_fullwidth_letters_or_a_look_alike_is_still_refused() {
     for text in [
         "ghp_0123456789\u{0903}abcdefghijABCDEFGHIJ",

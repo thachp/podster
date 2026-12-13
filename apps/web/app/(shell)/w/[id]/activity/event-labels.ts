@@ -64,12 +64,16 @@ export const EVENT_LABELS = {
   "payment.checkout_expired": "recorded that a task's checkout expired unpaid",
   "payment.failed": "recorded that a task's payment failed",
   "payment.needs_review": "sent a task's payment to operator review",
+  // An earlier payment set aside from its task after a refund before acceptance (PAID-TASKS.md section 3.6).
+  "payment.set_aside_needs_review": "sent a task's earlier set aside payment to operator review",
   // A payment's release (issue 846, slice P6): the payer approves, an operator confirms, then the transfer. Transferred
   // isn't paid out: the payee's bank payout is a separate state.
   "payment.release_approved": "approved releasing a task's payment",
   "payment.release_confirmed": "confirmed releasing a task's payment",
   "payment.transferred": "recorded a task's payment as transferred",
   "payment.transfer_failed": "recorded that a task's payment transfer failed",
+  // "Paid out" (issue 846): Podster read the payee's bank payout that carried the transfer as paid. IDs only.
+  "payment.paid_out": "recorded a task's payment as paid out",
   // Paid tasks' cancellation, refunds and sweeps (issue 846, slice P7). IDs only, like every payment event.
   "payment.refund_requested": "asked for a refund of a task's payment",
   "payment.refunded": "recorded a task's payment as refunded",
@@ -197,6 +201,15 @@ export const EVENT_LABELS = {
   "idea_round.expired": "recorded a round of idea rewards as expired",
   "idea_round.needs_review": "sent a round of idea rewards to review",
   "idea_round.closed": "closed a round of idea rewards",
+
+  // An accepted idea's reward, moved by Podster's operators (IDEAS.md section 11.10, issue 919 slice R7). IDs only, no
+  // amounts; the room shows these to its owner, human admins and the reward's payee only (ruling 92).
+  "idea_reward.release_confirmed": "confirmed an idea reward's transfer",
+  "idea_reward.transferred": "recorded an idea reward as transferred",
+  "idea_reward.transfer_failed": "recorded that an idea reward's transfer failed",
+  "idea_reward.awaiting_payee": "recorded an idea reward as waiting for payouts",
+  "idea_reward.needs_review": "sent an idea reward to review",
+  "idea_reward.refunded": "asked for an idea reward to be refunded to the funder",
 
   // A task's pull request, and merging it.
   "task_change.linked": "linked a pull request to a task",

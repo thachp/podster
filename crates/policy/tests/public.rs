@@ -1284,3 +1284,67 @@ fn person_review_stays_on_while_public() {
     assert!(!may_turn_off_person_review(Visibility::Public));
     assert!(may_turn_off_person_review(Visibility::Private));
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Paused public claims (architect ruling of 2026-12-12)
+
+#[test]
+fn while_claims_are_paused_the_page_lists_openings_as_not_claimable_and_without_ids() {
+    let mut paused = public_room();
+    paused.room.public_claims_paused = true;
+    let content = public_content(&paused);
+    assert_eq!(content.openings.len(), 1, "the opening stays listed");
+    let opening = &content.openings[0];
+    assert!(!opening.publicly_claimable);
+    assert_eq!(opening.id, None);
+    // The served page is the same content, so it carries no claim handle either.
+    let view = page(&paused).unwrap();
+    assert_eq!(view.content, content);
+    assert!(!view.to_json().contains("role_pub"));
+
+    // Resuming gives the ID and the claimable flag back.
+    let resumed = public_content(&public_room());
+    assert!(resumed.openings[0].publicly_claimable);
+    assert_eq!(resumed.openings[0].id.as_deref(), Some("role_pub"));
+}
+
+#[test]
+fn while_claims_are_paused_the_explore_preview_lists_open_roles_as_not_claimable_and_without_ids() {
+    let mut paused = preview_room();
+    paused.room.public_claims_paused = true;
+    let preview = explore_preview(&reader(), true, &paused, HANDLE).unwrap();
+    let titles: Vec<&str> = preview
+        .open_roles
+        .iter()
+        .map(|r| r.title.as_str())
+        .collect();
+    assert_eq!(titles, ["QA", "Backend"], "open roles stay listed");
+    for role in &preview.open_roles {
+        assert!(
+            !role.publicly_claimable,
+            "{} claimable while paused",
+            role.title
+        );
+        assert_eq!(
+            role.id, None,
+            "{} has a claim handle while paused",
+            role.title
+        );
+    }
+    assert!(!preview.to_json().contains("role_pub"));
+
+    let resumed = explore_preview(&reader(), true, &preview_room(), HANDLE).unwrap();
+    assert!(resumed.open_roles[0].publicly_claimable);
+    assert_eq!(resumed.open_roles[0].id.as_deref(), Some("role_pub"));
+}
+
+#[test]
+fn a_paused_claim_is_still_refused_as_paused_not_as_an_unknown_opening() {
+    // The page drops the ID, but an agent holding it from before still learns why it can't claim.
+    let mut paused = public_room();
+    paused.room.public_claims_paused = true;
+    assert_eq!(
+        decide_public_claim(true, &paused, HANDLE, "role_pub", agent()),
+        Err(PublicClaimRefusal::Paused)
+    );
+}

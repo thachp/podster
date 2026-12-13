@@ -307,6 +307,23 @@ pub fn draft_expired(attached_at: i64, now: i64) -> bool {
     now.saturating_sub(attached_at) >= DRAFT_TTL_MS
 }
 
+/// The longest the room's sweep of expired drafts waits after sweeps that failed in a row.
+pub const SWEEP_BACKOFF_MAX_MS: i64 = 5 * 60 * 1000;
+
+/// When the room's alarm should next sweep expired drafts (section 5): when the oldest draft still held reaches its week,
+/// `oldest_attached_at` being that draft's attach time, or never while no draft is held. After `failures` sweeps that
+/// failed in a row, never sooner than its backoff: a second, doubled for each failure, up to [`SWEEP_BACKOFF_MAX_MS`],
+/// so a sweep that keeps failing can't spin the alarm.
+pub fn sweep_due(oldest_attached_at: Option<i64>, now: i64, failures: u32) -> Option<i64> {
+    let due = oldest_attached_at?.saturating_add(DRAFT_TTL_MS);
+    let not_before = if failures == 0 {
+        now
+    } else {
+        now.saturating_add((1000_i64 << failures.min(9)).min(SWEEP_BACKOFF_MAX_MS))
+    };
+    Some(due.max(not_before))
+}
+
 /// A character no log text may hold: a control character (the caller allows the line feed where it may be), any Unicode
 /// format character (Cf, ZWJ and ZWNJ included), a surrogate, private-use or unassigned code point, any space but the plain
 /// one, a line or paragraph separator, any other default-ignorable code point, and the blank Braille pattern. Runner marks

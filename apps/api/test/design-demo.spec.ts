@@ -380,6 +380,34 @@ describe("Design and the Demo site, slice G4a (issue 979)", () => {
     expect(await stored()).toEqual([{ revision_id: rev(2) }]);
   }));
 
+  it("refuses a save that would pass 5 with the references the editor can't see as design_refs_full, naming none of them (PR 1094's review)", () => switchedOn(async () => {
+    const r = await room();
+    await setDesign(r, true);
+    await revisions(r);
+    // Five approved revisions of the design task the guest can't see, all linked to the guest's own task.
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_dsg_guest', 'Guest task', 'x', ?, ?, 'open', 1, 1, 1)", r.guest.id, r.owner.id);
+      for (const n of [2, 6, 7, 8, 9]) {
+        if (n !== 2) sql.exec(`INSERT INTO demo_revision (id, commit_sha, mockup_tree_sha, build_id, label, task_id, submission_no, source, state, requested_by, requested_at, served_at, approved_at)
+          VALUES (?, ?, ?, ?, ?, 'tsk_dsg_design', 1, 'draft', 'approved', ?, ?, 5, 6)`, rev(n), SHA, TREE, BLD, `dsgfull${n}`, AGENT.id, n);
+        sql.exec("INSERT INTO task_design_ref (task_id, revision_id, linked_by, linked_at) VALUES ('tsk_dsg_guest', ?, ?, 1)", rev(n), r.owner.id);
+      }
+    });
+    const stored = () => all(r.room, "SELECT revision_id FROM task_design_ref WHERE task_id = 'tsk_dsg_guest' ORDER BY revision_id");
+    const before = await stored();
+    // The guest sees none of them; one visible revision more would be six.
+    expect((await api(r.guest, "GET", path(r, "/tasks/tsk_dsg_guest"))).body.design_refs ?? []).toEqual([]);
+    const full = await api(r.guest, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: [rev(4)] });
+    expect(refused(full)).toEqual([409, "design_refs_full"]);
+    // The refusal names nothing it keeps.
+    expect(JSON.stringify(full.body)).not.toMatch(/drv_/);
+    expect(await stored()).toEqual(before);
+    // Saving what it sees, nothing, still fits, and changes nothing.
+    expect((await api(r.guest, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: [] })).body).toEqual({ task_id: "tsk_dsg_guest", revision_ids: [], version: 1 });
+    // Six on its own is malformed, as before.
+    expect(refused(await api(r.owner, "PUT", path(r, "/tasks/tsk_dsg_guest/design-refs"), { version: 1, revision_ids: [2, 4, 6, 7, 8, 9].map(rev) }))).toEqual([400, "invalid_argument"]);
+  }));
+
   it("reads the Demo: hosts only to who may view, a draft's never to an agent, and drafts of hidden tasks left out", () => switchedOn(async () => {
     const r = await room();
     await setDesign(r, true);

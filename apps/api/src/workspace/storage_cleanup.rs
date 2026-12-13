@@ -279,9 +279,11 @@ fn record(
     )
 }
 
-/// `POST app-storage/{environment}/cleanup` (`startStorageCleanup`), in the room's transaction: who first, by the room's
-/// rows and the caller's own record (`holds`); the body, which takes nothing; the app not suspended; then core's decision on
-/// the environment's current label. Ship off doesn't refuse it: it publishes nothing. Answers the room's services read.
+/// `POST app-storage/{environment}/cleanup` (`startStorageCleanup`), in the room's transaction, after the command's own
+/// archive check (`command_guard`, so an archived room is answered before anything here): who, by the room's rows; the
+/// body, which takes nothing; the caller's own record (`holds`); the app not suspended; then core's decision on the
+/// environment's current label (too soon last). Ship off doesn't refuse it: it publishes nothing. Answers the room's
+/// services read.
 pub(super) fn handle_start(
     sql: &SqlStorage,
     who: &Participant,

@@ -499,6 +499,36 @@ fn test_pass_dies(sql: &SqlStorage) -> R<()> {
     Err(ApiError::internal("test: the Demo pass died"))
 }
 
+/// Test builds only: a room a test gave `test_demo_hold_lands` is held down by an operator (its public surface
+/// suspended) right after a Demo rewrite pass's first entry write, as a hold that landed while that write was awaited
+/// would be. A build without the `failpoints` feature never reads that table.
+#[cfg(feature = "failpoints")]
+fn test_hold_lands(sql: &SqlStorage, now: i64) -> R<()> {
+    if rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_demo_hold_lands'",
+        vec![],
+    )?
+    .is_empty()
+    {
+        return Ok(());
+    }
+    exec(
+        sql,
+        "UPDATE workspace SET suspended_at = ? WHERE suspended_at IS NULL",
+        vec![now.into()],
+    )
+}
+
+/// The Demo's rewrite owing dropped, up to `now`: a held room has no entry to rewrite.
+fn drop_rewrite(sql: &SqlStorage, now: i64) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM demo_rewrite WHERE owed_at <= ?",
+        vec![now.into()],
+    )
+}
+
 fn done(sql: &SqlStorage, job: &Job) -> R<()> {
     exec(
         sql,
@@ -1057,7 +1087,7 @@ impl Workspace {
                 (found.build_id.clone(), recorded_tree(sql, &found.id)?)
             {
                 if self.marker_is(&host, &found).await {
-                    return self.mark_served(job, &found, state, build, tree, None, now);
+                    return self.mark_served(job, &found, state, build, tree, None);
                 }
             }
         }
@@ -1117,7 +1147,7 @@ impl Workspace {
         if !self.marker_is(&host, &found).await {
             return self.in_tx(move |sql| retry(sql, &job, now));
         }
-        self.mark_served(job, &found, state, build, tree, Some((public, epoch)), now)
+        self.mark_served(job, &found, state, build, tree, Some((public, epoch)))
     }
 
     /// Whether the revision's own host serves its marker now: `200` and exactly `demo_marker_body` of its ID and commit.
@@ -1133,7 +1163,8 @@ impl Workspace {
 
     /// The revision recorded `served`, in one transaction, unless it was taken down meanwhile. `written` is the access
     /// and epoch its entry was written under, or `None` when that isn't known, and then every entry is written again.
-    #[allow(clippy::too_many_arguments)]
+    /// `served_at`, and a draft's 30 days from it, count from now, when the host was seen serving its marker, not from
+    /// the start of the pass, which read GitHub and uploaded up to 25 MB first (PR 1039's re-review).
     fn mark_served(
         &self,
         job: Job,
@@ -1142,8 +1173,8 @@ impl Workspace {
         build: String,
         tree: String,
         written: Option<(bool, i64)>,
-        now: i64,
     ) -> R<()> {
+        let now = release_now(&self.state.storage().sql());
         let Ok((next, expires)) = served(state, found.source, now) else {
             return self.in_tx(move |sql| done(sql, &job));
         };
@@ -1310,11 +1341,26 @@ impl Workspace {
             .is_empty()
             .not();
             if !servable {
-                return exec(
+                exec(
                     &sql_tx,
                     "INSERT OR IGNORE INTO demo_job (revision_id, kind, requested_by, requested_at) VALUES (?, 'retire', ?, ?)",
                     vec![id.as_str().into(), SYSTEM.into(), now.into()],
-                );
+                )?;
+                // That entry replaced the one naming the revision still current, and the retire takes it down, which
+                // would leave the main host serving nothing while the room names a current revision (PR 1039's
+                // re-review). A rewrite is owed too: it writes the main host's entry for the current revision again,
+                // whichever of the two passes runs first, and its script under the main label was never deleted.
+                let current = rows(
+                    &sql_tx,
+                    "SELECT 1 AS current FROM demo_config WHERE current_revision_id IS NOT NULL AND current_revision_id <> ?",
+                    vec![id.as_str().into()],
+                )?
+                .is_empty()
+                .not();
+                if current {
+                    design::owe_rewrite(&sql_tx, now)?;
+                }
+                return Ok(());
             }
             if access(&sql_tx)? != (public, epoch) {
                 design::owe_rewrite(&sql_tx, now)?;
@@ -1426,13 +1472,7 @@ impl Workspace {
         // there is nothing to rewrite, and writing a live revision's entry would serve it again. The owing is dropped,
         // not kept, since lifting the hold serves nothing again by itself.
         if design::serving_held(sql)? {
-            return self.in_tx(move |sql| {
-                exec(
-                    sql,
-                    "DELETE FROM demo_rewrite WHERE owed_at <= ?",
-                    vec![now.into()],
-                )
-            });
+            return self.in_tx(move |sql| drop_rewrite(sql, now));
         }
         let (public, epoch) = access(sql)?;
         let gate_id = gate_id(sql)?;
@@ -1467,34 +1507,37 @@ impl Workspace {
                 text(&row["current_revision_id"])?,
             ))
         });
+        // Each host and the entry it is owed, the main host's last; `None` when no entry can be made for it.
+        let targets =
+            live.iter()
+                .map(|(id, label, draft)| (label, id, DemoGate::for_revision(*draft, public)))
+                .chain(main.iter().map(|(label, current)| {
+                    (label, current, DemoGate::for_revision(false, public))
+                }))
+                .map(|(label, id, gate)| {
+                    (
+                        format!("{label}.{domain}"),
+                        demo_script_name(label, id)
+                            .and_then(|script| demo_entry_value(gate, &gate_id, epoch_u, &script)),
+                    )
+                })
+                .collect::<Vec<_>>();
         let mut all_written = true;
-        for (id, label, draft) in &live {
-            let gate = DemoGate::for_revision(*draft, public);
-            let written = match demo_script_name(label, id)
-                .and_then(|script| demo_entry_value(gate, &gate_id, epoch_u, &script))
-            {
-                Some(value) => {
-                    provider
-                        .write_demo_entry(&format!("{label}.{domain}"), &value)
-                        .await
-                }
+        for (host, value) in targets {
+            // Checked again before every write, not only at the start (issue 979 review): a hold can land while an
+            // earlier write is awaited, and once it has, no further entry is written. A hold that lands while a write
+            // is itself in flight can still let that one write through; the hold's own takedown retires every live
+            // revision in its transaction and owes each a retire, which deletes the entry this wrote.
+            if design::serving_held(sql)? {
+                return self.in_tx(move |sql| drop_rewrite(sql, now));
+            }
+            let written = match value {
+                Some(value) => provider.write_demo_entry(&host, &value).await,
                 None => false,
             };
             all_written &= written;
-        }
-        if let Some((label, current)) = &main {
-            let gate = DemoGate::for_revision(false, public);
-            let written = match demo_script_name(label, current)
-                .and_then(|script| demo_entry_value(gate, &gate_id, epoch_u, &script))
-            {
-                Some(value) => {
-                    provider
-                        .write_demo_entry(&format!("{label}.{domain}"), &value)
-                        .await
-                }
-                None => false,
-            };
-            all_written &= written;
+            #[cfg(feature = "failpoints")]
+            test_hold_lands(sql, now)?;
         }
         self.in_tx(move |sql| {
             // A newer owing since this pass read the room starts afresh rather than being taken as done.

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { shownItems, type NotificationPage } from "@/app/(shell)/notifications/notifications-model";
+import { KINDS_PARAM, shownItems, type NotificationPage } from "@/app/(shell)/notifications/notifications-model";
 import { clientQuery } from "@/lib/gateway/client";
 import type { GatewayResult } from "@/lib/gateway/result";
 
@@ -11,7 +11,7 @@ import type { GatewayResult } from "@/lib/gateway/result";
  * that shows as "50+". There's no count route, so this costs one page read, and the API rechecks each room on it.
  */
 export const BADGE_LIMIT = 50;
-export const BADGE_PATH = `/api/v1/notifications?view=unread&limit=${BADGE_LIMIT}`;
+export const BADGE_PATH = `/api/v1/notifications?${new URLSearchParams({ view: "unread", limit: String(BADGE_LIMIT), kinds: KINDS_PARAM })}`;
 
 /**
  * Any screen that marks notifications read, unread or done says so with this event, so the count reads again. It carries
@@ -29,6 +29,12 @@ export type TodayBadge = { count: number; more: boolean };
  * The count from one page, or null when it's unknown. Only the items Notifications would show count. A failed read, or a page
  * a room was too slow or refused to answer for (`incomplete`) with nothing visible, is unknown, so no count shows rather than a
  * stale or false one. Zero is a count, which the Sidebar hides.
+ *
+ * The count is exact up to 50 (architect ruling 2026-12-12, follow-up): the read names only the kinds Notifications shows
+ * (`kinds`), so the page holds only those, and the API fills it with items the person may see and gives a cursor only when
+ * more may follow. So "N+" shows only with a later page. That cursor can still lead to nothing visible when the API stopped
+ * after its five reads of rooms that hide everything, so a count under 50 with a cursor stays "N+", a lower bound, and zero
+ * visible with a cursor still hides.
  */
 export function badgeOf(result: GatewayResult<NotificationPage>): TodayBadge | null {
   if (!result.ok || !result.data || !Array.isArray(result.data.items)) return null;

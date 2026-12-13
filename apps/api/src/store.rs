@@ -2456,8 +2456,12 @@ fn mark_public_index(sql: &SqlStorage, kind: &str, event_id: &str) -> R<()> {
         return Ok(());
     }
     // Task and message events can't change any index key, so they don't mark it (step 8's narrowing of step 6's rule).
-    // Nor can an Ideas event: the inbox is never on the public surface (IDEAS.md, section 9).
-    if kind.starts_with("task.") || podster_policy::ideas::is_idea_event(kind) {
+    // Nor can an Ideas event: the inbox is never on the public surface (IDEAS.md, section 9). Nor a Testing event: the
+    // switch and the reports are never on it either (TESTING.md, section 9.4).
+    if kind.starts_with("task.")
+        || podster_policy::ideas::is_idea_event(kind)
+        || podster_policy::testing::is_testing_event(kind)
+    {
         return Ok(());
     }
     exec(
@@ -2533,6 +2537,11 @@ pub const NOTICE_PAYMENT_FAILED: &str = "payment_failed";
 /// No table carries it: the `submission.work_log_drafted` event names the controller as its subject, and its delivery to
 /// them is the notification.
 pub const NOTICE_WORK_LOG_REVIEW: &str = "work_log_review";
+/// A test report was filed on a task the person requested (issue 976, TESTING.md section 9.4). About a task. No table
+/// carries it: the requester's delivery of the ID-only `test_report.submitted` event is the notification. The value is
+/// `podster_policy::testing::REPORT_NOTICE`, kept there with the Testing events (takedown.spec.ts reads a `test_` string here
+/// as a test-only switch).
+pub const NOTICE_TEST_REPORT: &str = podster_policy::testing::REPORT_NOTICE;
 
 /// [`mark_notice`] for an Ideas kind, kept in its own table (step 95). Only a person, and only a recipient the event already
 /// goes to.

@@ -552,17 +552,17 @@ describe("the approval dialog's managed services for a rollback", () => {
     const asked = await rollback(r);
     expect(asked.status, asked.text).toBe(200);
     // It would switch: what goes live is the kept script, bound to ORDERS only, never PAYMENTS, added since.
-    expect(await shown(r, asked.body.id)).toEqual({ services_switch: true, services_changes: { added: ["ORDERS"], removed: ["SESSIONS"], repointed: [] } });
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: true, services_changes: { added: ["ORDERS"], removed: ["SESSIONS"], repointed: [], not_ready: [] } });
     // ORDERS disconnected: the kept script can't be switched back to, so the rollback would upload again under the room's
     // connected services now, PAYMENTS alone.
     await inRoom(r.room, (s) => void s.exec("UPDATE app_service SET state = 'disconnected' WHERE id = ?", ORDERS));
-    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["PAYMENTS"], removed: ["SESSIONS"], repointed: [] } });
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["PAYMENTS"], removed: ["SESSIONS"], repointed: [], not_ready: [] } });
     // A kept record the room can't read: nothing to compare with, and it wouldn't switch.
     await inRoom(r.room, (s) => {
       s.exec("UPDATE app_service SET state = 'connected' WHERE id = ?", ORDERS);
       s.exec("UPDATE release_services SET bindings_json = '{}' WHERE release_id = ?", r.old);
     });
-    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["ORDERS", "PAYMENTS"], removed: ["SESSIONS"], repointed: [] } });
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["ORDERS", "PAYMENTS"], removed: ["SESSIONS"], repointed: [], not_ready: [] } });
   });
 
   it("names a binding whose database changed under the same name, as a rename swap does, and never an ID (the review of PR 1018, item 1)", async () => {
@@ -585,8 +585,35 @@ describe("the approval dialog's managed services for a rollback", () => {
     });
     const asked = await rollback(r);
     expect(asked.status, asked.text).toBe(200);
-    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: [], removed: [], repointed: ["CARTS", "ORDERS"] } });
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: [], removed: [], repointed: ["CARTS", "ORDERS"], not_ready: [] } });
     const listed = await switchedOn(() => api(r.owner, "GET", `/v1/workspaces/${r.room}/release-approvals`));
     expect(listed.text).not.toMatch(new RegExp(`${ORDERS_DB}|${PAYMENTS_DB}|svc_`));
+  });
+
+  it("names every connected binding whose production database isn't made now as not ready, never repointed (the 1018 delta review, L2; ruling of 2026-12-12)", async () => {
+    const r = await room();
+    // The live release bound ORDERS alone; PAYMENTS was added since.
+    const live = JSON.stringify([{ binding: "ORDERS", kind: "d1", service_id: ORDERS, resource_id: ORDERS_DB }]);
+    await inRoom(r.room, (s) => {
+      for (const [id, binding] of [[ORDERS, "ORDERS"], [PAYMENTS, "PAYMENTS"]] as const) {
+        s.exec("INSERT INTO app_service (id, binding, kind, state, added_by, added_at, updated_at) VALUES (?, ?, 'd1', 'connected', ?, 1, 1)", id, binding, r.owner.id);
+      }
+      // ORDERS's production database failed to be made again; PAYMENTS's is being made. Neither has a database to bind.
+      s.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, failure, create_sent_at, made_at, updated_at) VALUES (?, 'production', ?, NULL, 'failed', 'service_create_failed', 1, NULL, 1)", ORDERS, `podster-svc-${"a".repeat(32)}`);
+      s.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, create_sent_at, made_at, updated_at) VALUES (?, 'production', ?, NULL, 'creating', 1, NULL, 1)", PAYMENTS, `podster-svc-${"b".repeat(32)}`);
+      s.exec("INSERT INTO app_service_state (singleton, version) VALUES (1, 4)");
+      s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 2, ?)", r.now, live);
+      s.exec("UPDATE release_config SET kept_previous = NULL");
+    });
+    const asked = await rollback(r);
+    expect(asked.status, asked.text).toBe(200);
+    // PAYMENTS is new, so it is added, and not ready too: the live release never bound it, but this one can't be given it.
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["PAYMENTS"], removed: [], repointed: [], not_ready: ["ORDERS", "PAYMENTS"] } });
+    // PAYMENTS made: still added, now ready.
+    await inRoom(r.room, (s) => void s.exec("UPDATE app_service_resource SET state = 'made', resource_id = ?, made_at = 2 WHERE service_id = ?", PAYMENTS_DB, PAYMENTS));
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["PAYMENTS"], removed: [], repointed: [], not_ready: ["ORDERS"] } });
+    // ORDERS made again, a different database from the live release's: now it is repointed, not not ready.
+    await inRoom(r.room, (s) => void s.exec("UPDATE app_service_resource SET state = 'made', failure = NULL, resource_id = ?, made_at = 2 WHERE service_id = ?", "3123abcd-4567-89ef-0123-456789abcdef", ORDERS));
+    expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["PAYMENTS"], removed: [], repointed: ["ORDERS"], not_ready: [] } });
   });
 });

@@ -13,7 +13,8 @@
 //!   server-slice gate (1); [`PairingFacts`]), never from the model's words or another of the agent's credentials. No room
 //!   event, no policy version, and archived rooms still take them.
 //! - **The protective count** (decision 6, gate (5)): at most `CONFIRM_LIMIT` (60) confirmations per agent per room in
-//!   `CONFIRM_WINDOW_MS` (10 minutes), counted in this Durable Object's **memory only** ([`count_confirmation`]). It resets
+//!   `CONFIRM_WINDOW_MS` (10 minutes), counted in this Durable Object's **memory only** ([`count_confirmation`]), once a
+//!   confirmation passed authority, wasn't a replay and its body was valid. It resets
 //!   when the object restarts or is evicted, so it bounds a burst, not a total. It isn't authority, so nothing durable
 //!   holds it: the status row only moves forward, whatever the count.
 //! - **Status** (`listRunnerRulesStatus`, `getRunnerRulesStatus`): the room learns status, code, confirmed revision and
@@ -547,6 +548,10 @@ pub(super) struct Paired {
     pub claimed_capability: Option<String>,
     pub activated: bool,
     pub linked_plugin_agent: Option<String>,
+    /// The agent's connection generation its Principal answered at.
+    pub generation: Option<u64>,
+    /// The generation the gateway's assertion on this request carries.
+    pub credential_generation: Option<u64>,
 }
 
 impl Paired {
@@ -556,6 +561,8 @@ impl Paired {
             claimed_capability: self.claimed_capability.as_deref(),
             pairing_activated: self.activated,
             linked_plugin_agent: self.linked_plugin_agent.as_deref(),
+            pairing_generation: self.generation,
+            credential_generation: self.credential_generation,
         }
     }
 }
@@ -566,8 +573,22 @@ pub(super) fn authorize_confirmation(caller: &Caller, paired: &Paired) -> R<()> 
     ApiError::from_verdict(authorize_paired_confirm(caller, &paired.facts()))
 }
 
-/// `confirmRunnerRules`, once [`authorize_confirmation`] and the protective count passed: moves the agent's own row only
-/// forward (core's `decide_confirm`). No room event and no policy version. Answers the agent's status, without `effective`.
+/// The confirmation's check inside its own transaction, before a stored answer is replayed: [`authorize_confirmation`]
+/// again, and the generation the Principal answered the pairing at against the disconnect fence this room holds now. The
+/// pairing lives in another Durable Object, so it can't be read in this transaction; a disconnect raises the generation and
+/// reaches this room as a fence before the agent can reconnect, so a pairing read that a disconnect overtook is refused
+/// here (`agent_disconnected`) once the room has recorded it. One the room hasn't heard of yet is ordered after this
+/// confirmation, as it is after every other command the agent makes here.
+pub(super) fn recheck_confirmation(sql: &SqlStorage, caller: &Caller, paired: &Paired) -> R<()> {
+    authorize_confirmation(caller, paired)?;
+    let generation = paired.generation.ok_or_else(ApiError::not_allowed)?;
+    require_past_fence(sql, &caller.id, generation)
+}
+
+/// `confirmRunnerRules`, once [`recheck_confirmation`] passed and no stored answer was replayed: validates the body, moves
+/// the agent's own row only forward (core's `decide_confirm`) and takes the protective count only for a confirmation that
+/// got that far, so a replay or a refused body never uses it up. No room event and no policy version. Answers the agent's
+/// status, without `effective`.
 pub(super) fn handle_confirm(
     sql: &SqlStorage,
     caller: &Caller,
@@ -579,7 +600,9 @@ pub(super) fn handle_confirm(
     let sent = confirmation_of(body).map_err(|e| refusal(&e))?;
     let revision = current(sql)?.revision;
     let (row, updated_at) = status_row(sql, &caller.id)?;
-    let (row, updated_at) = match decide_confirm(revision, &row, &sent).map_err(|e| refusal(&e))? {
+    let decided = decide_confirm(revision, &row, &sent).map_err(|e| refusal(&e))?;
+    count_confirmation(&super::objects::room_id(sql)?, &caller.id, now)?;
+    let (row, updated_at) = match decided {
         ConfirmOutcome::Unchanged => (row, updated_at),
         ConfirmOutcome::Write(next) => {
             store_status(sql, &caller.id, &next, now)?;

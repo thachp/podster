@@ -88,6 +88,9 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(screen.getByRole("region", { name: "TXT record" })).toHaveTextContent("c2b1f0e9d8");
     // Said once, above the records: the state text leaves it out.
     expect(screen.getAllByText(/Keep (these|both) records published/)).toHaveLength(1);
+    // It doesn't serve yet, so the records keep it from starting, not from stopping (demo PR 1138).
+    expect(screen.getByText(/the name won't start serving if it's gone\./)).toBeInTheDocument();
+    expect(screen.queryByText(/stops serving if it's gone/)).toBeNull();
     expect(screen.getByRole("button", { name: "Check now" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Remove" }));
     const dialog = await screen.findByRole("alertdialog");
@@ -105,6 +108,7 @@ describe("the custom Demo hostname (issue 979, slice G6)", () => {
     expect(screen.getByRole("group", { name: "DNS and TLS" })).toHaveTextContent(/DNS proved.*TLS active/);
     expect(screen.getByRole("region", { name: "CNAME record" })).toHaveTextContent("fallback.apps.example");
     expect(screen.getAllByText(/Keep (these|both) records published/)).toHaveLength(1);
+    expect(screen.getByText(/the name stops serving if it's gone\./)).toBeInTheDocument();
     expect(screen.queryByRole("link")).toBeNull();
   });
 

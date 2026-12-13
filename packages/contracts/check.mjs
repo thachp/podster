@@ -247,6 +247,15 @@ for (const schema of ["RepoRequest", "RepoLink", "RoomRepository", "RepoGrant", 
   if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 }
 
+// The older command bodies that ignored a field they don't name refuse it now, so their contract bodies stay closed (architect
+// 2026-12-13, ARCHITECTURE.md "Who owns what").
+for (const operationId of ["createWorkspace", "createTask", "updateTask", "setReviewer", "setRequester", "assignTask", "acceptTask", "declineTask", "releaseTask", "submitTask", "requestChanges", "verifyTask", "cancelTask"]) {
+  const found = operations.get(operationId);
+  let schema = found?.op.requestBody?.content?.["application/json"]?.schema;
+  if (schema?.$ref) schema = api.components.schemas[schema.$ref.split("/").pop()];
+  if (schema?.additionalProperties !== false) problems.push(`${operationId}: its body isn't closed`);
+}
+
 // Existing repositories (issue 741, EXISTING-REPO.md section 9): slice E4 built the gateway's routes and slice E5 the room's
 // link command and its job; sync, send and revoke wait on E6 to E8. The room's link command is a person's, shaped like the room's other repository commands, with a key; the
 // gateway's five routes are its own, on the person's session, and only the link route reaches the API, whose passthrough
@@ -541,6 +550,19 @@ if (capabilities.list_app_env?.operation !== "getAppEnv") problems.push("list_ap
 // Issue 892, slice 4 (decision 279): agents read the room's managed services and change none of them.
 if (capabilities.list_app_services?.operation !== "getAppServices") problems.push("list_app_services: must reach getAppServices");
 for (const id of ["addAppService", "disconnectAppService", "reconnectAppService", "renameAppService", "deleteAppService", "startStorageCleanup", "startStorageCleanupAsOperator"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+// The review of PR 1018, L1: getAppServices answers people the whole set and agents names, kinds and states only
+// (ruling 79's amendment); the contract pins both shapes, and the agents' one carries no ID, person, time or size.
+{
+  const schemas = api.components.schemas;
+  const shapes = api.paths["/v1/workspaces/{ws}/app-services"]?.get?.responses?.["200"]?.content?.["application/json"]?.schema?.oneOf?.map((x) => x.$ref).join();
+  if (shapes !== "#/components/schemas/AppServices,#/components/schemas/AppServicesNames") problems.push("getAppServices: must answer oneOf AppServices (people) and AppServicesNames (agents)");
+  for (const [name, keys] of [["AppServicesNames", "limits,services,version"], ["AppServiceName", "binding,kind,preview,production,state"], ["AppServiceDatabaseState", "failure,state"]]) {
+    const found = schemas[name];
+    if (found?.additionalProperties !== false || Object.keys(found?.properties ?? {}).sort().join() !== keys || [...(found?.required ?? [])].sort().join() !== keys) problems.push(`${name}: must be closed and require exactly ${keys}`);
+  }
+  if (schemas.AppServicesNames?.properties?.services?.items?.$ref !== "#/components/schemas/AppServiceName") problems.push("AppServicesNames.services: must be AppServiceName items");
+  for (const env of ["preview", "production"]) if (schemas.AppServiceName?.properties?.[env]?.$ref !== "#/components/schemas/AppServiceDatabaseState") problems.push(`AppServiceName.${env}: must be AppServiceDatabaseState`);
+}
 for (const [name, capability] of Object.entries(capabilities)) if (name !== "list_app_services" && capability?.operation && /AppService/.test(capability.operation)) problems.push(`${name}: only list_app_services may reach a managed-services operation`);
 for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvVar"]) if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 {

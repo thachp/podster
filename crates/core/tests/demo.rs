@@ -721,6 +721,13 @@ fn a_task_names_up_to_five_approved_revisions() {
     }
     assert_eq!(MAX_DESIGN_REFS, 5);
     assert_eq!(DemoError::NotFound.code(), "demo_not_found");
+    // References kept that the caller can't see count toward the 5, with their own code (PR 1094's review).
+    assert_eq!(check_design_ref_room(0, 5), Ok(()));
+    assert_eq!(check_design_ref_room(4, 1), Ok(()));
+    assert_eq!(check_design_ref_room(5, 0), Ok(()));
+    assert_eq!(check_design_ref_room(5, 1), Err(DemoError::RefsFull));
+    assert_eq!(check_design_ref_room(1, 5), Err(DemoError::RefsFull));
+    assert_eq!(DemoError::RefsFull.code(), "design_refs_full");
     // A served revision of the default branch may be named, as it may be current; any other of its states may not.
     assert_eq!(
         check_design_refs(&refs[..1], |_| RefTarget::DefaultBranch(

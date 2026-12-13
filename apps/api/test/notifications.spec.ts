@@ -223,6 +223,57 @@ describe("personal notifications (issue 790)", () => {
     expect(ours).toEqual(["mention", "review_request"]);
     for (const bad of ["?limit=0", "?limit=51", "?view=all", "?before=x", "?other=1"]) expect((await api(REVIEWER, "GET", `/v1/notifications${bad}`)).code, bad).toBe("invalid_argument");
   });
+
+  it("names kinds to read only those, so a screen pages and counts only what it shows", async () => {
+    const { room, task, tasks } = await submittedTask();
+    for (let i = 0; i < 3; i += 1) expect((await api(DOER, "POST", `${tasks}/${task}/messages`, { body: `note ${i}`, mentions: [REVIEWER.id] })).status).toBe(200);
+    await alarmPass(stub(room));
+    const ours = (page: { items: any[] }) => page.items.filter((i) => i.workspace_id === room);
+    const requests = await list(REVIEWER, "?kinds=review_request&limit=50");
+    expect(new Set(requests.items.map((i) => i.kind))).toEqual(new Set(["review_request"]));
+    expect(ours(requests).map((i) => i.task_id)).toEqual([task]);
+    // Paging within the kinds stays whole: two mentions, then the third from the cursor, and never the review request.
+    const first = await list(REVIEWER, "?kinds=mention&limit=2");
+    expect(first.items.map((i) => i.kind)).toEqual(["mention", "mention"]);
+    expect(first.next_before).toEqual(expect.any(Number));
+    const rest = await list(REVIEWER, `?kinds=mention&limit=50&before=${first.next_before}`);
+    expect(new Set(rest.items.map((i) => i.kind))).toEqual(new Set(["mention"]));
+    expect(ours(first).length + ours(rest).length).toBe(3);
+    // Repeated, comma-separated, or both name the same kinds; every kind there is names everything.
+    const both = ours(await list(REVIEWER, "?kinds=mention,review_request&limit=50")).map((i) => i.id);
+    expect(both).toHaveLength(4);
+    expect(ours(await list(REVIEWER, "?kinds=mention&kinds=review_request&limit=50")).map((i) => i.id)).toEqual(both);
+    expect(ours(await list(REVIEWER, "?limit=50")).map((i) => i.id)).toEqual(both);
+    // A view and kinds together: a read mention leaves Unread.
+    const [newest] = ours(first);
+    expect((await api(REVIEWER, "POST", "/v1/notifications/mark", { ids: [newest.id], read: true })).status).toBe(200);
+    const unread = ours(await list(REVIEWER, "?view=unread&kinds=mention&limit=50"));
+    expect(unread.map((i) => i.kind)).toEqual(["mention", "mention"]);
+    expect(unread.map((i) => i.id)).not.toContain(newest.id);
+    const all = "mention,review_request,approval,idea_submitted,idea_accepted,idea_rejected,idea_duplicate,idea_reopened,payment_fund,payment_release,payment_failed,work_log_review,test_report";
+    expect(ours(await list(REVIEWER, `?kinds=${all}&limit=50`)).map((i) => i.id)).toEqual(both);
+    expect(ours(await list(REVIEWER, `?kinds=${Array(13).fill("mention").join(",")}&limit=50`))).toHaveLength(3);
+    for (const bad of ["?kinds=", "?kinds=bogus", "?kinds=mention,", "?kinds=Mention", "?kinds=mention%2Cbogus", `?kinds=${all},mention`, `?kinds=${Array(14).fill("mention").join(",")}`, `?${Array(14).fill("kinds=mention").join("&")}`]) {
+      expect((await api(REVIEWER, "GET", `/v1/notifications${bad}`)).code, bad).toBe("invalid_argument");
+    }
+  });
+
+  it("a page exactly full of the last visible items has no cursor, so no empty page follows", async () => {
+    const { room, task, tasks } = await submittedTask();
+    const fresh: Who = { id: `per_NtfExact${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`, kind: "person", org: ORG };
+    const added = await api(OWNER, "POST", `/v1/workspaces/${room}/members`, { principal_id: fresh.id, kind: "person", org_id: ORG, role: "member", policy_version: await version(room) }, { claims: { target_member: { person: fresh.id, orgs: { [ORG]: 1 } } } });
+    expect(added.status, added.text).toBe(200);
+    for (let i = 0; i < 2; i += 1) expect((await api(DOER, "POST", `${tasks}/${task}/messages`, { body: `note ${i}`, mentions: [fresh.id] })).status).toBe(200);
+    await alarmPass(stub(room));
+    const whole = await list(fresh, "?limit=2");
+    expect(whole.items).toHaveLength(2);
+    expect(whole).not.toHaveProperty("next_before");
+    const first = await list(fresh, "?limit=1");
+    expect(first.next_before).toEqual(expect.any(Number));
+    const last = await list(fresh, `?limit=1&before=${first.next_before}`);
+    expect(last.items).toHaveLength(1);
+    expect(last).not.toHaveProperty("next_before");
+  });
 });
 
 // Release approvals: the room set up as release-request.spec.ts's, so a request can be made.

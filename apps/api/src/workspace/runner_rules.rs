@@ -555,7 +555,7 @@ pub(super) struct Paired {
 }
 
 impl Paired {
-    fn facts(&self) -> PairingFacts<'_> {
+    pub(super) fn facts(&self) -> PairingFacts<'_> {
         PairingFacts {
             claimed_plugin_agent: self.claimed_plugin_agent.as_deref(),
             claimed_capability: self.claimed_capability.as_deref(),
@@ -737,9 +737,13 @@ pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
         .map(|r| r["name"].clone())
         .unwrap_or(Value::Null);
     let mut agents = Vec::new();
+    // Site requests (RUNNER-POLICY.md 12.6) don't depend on the room having rules: `no_limit` is one of their wordings.
+    let site_requests = super::site_requests::attention(sql, identity, now_ms())?;
     let revision = current(sql)?.revision;
     if revision == 0 || room_archived(sql)? {
-        return Ok(json!({ "workspace_name": name, "agents": agents }));
+        return Ok(
+            json!({ "workspace_name": name, "agents": agents, "site_requests": site_requests }),
+        );
     }
     let here = rows(
         sql,
@@ -766,5 +770,5 @@ pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
         }
         agents.push(answer);
     }
-    Ok(json!({ "workspace_name": name, "agents": agents }))
+    Ok(json!({ "workspace_name": name, "agents": agents, "site_requests": site_requests }))
 }

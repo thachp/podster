@@ -329,7 +329,7 @@ No cloud resource, secret or domain. One room migration and one new gateway vari
 
 ## 12. Site requests to the machine's owner
 
-Status: written 2026-12-12 for issue #1046's site-request slice. **The design is ruled:** the decisions in [12.11](#1211-decisions-for-the-architect) are Architect, accepted 2026-12-13 ([ruling 101](RULINGS.md#ruling-101)). **Build details stay Proposed:** the exact route shapes, field names, error codes, table layout and figures below may change in the build PRs, within those decisions. Nothing here is built, and this section changes no contract, migration or capability by itself.
+Status: written 2026-12-12 for issue #1046's site-request slice. **The design is ruled:** the decisions in [12.11](#1211-decisions-for-the-architect) are Architect, accepted 2026-12-13 ([ruling 101](RULINGS.md#ruling-101)). **Build details stay Proposed:** the exact route shapes, field names, error codes, table layout and figures below may change in the build PRs, within those decisions. **The server slice is built** (table, `createRunnerSiteRequest`, `declineRunnerSiteRequest`, the limits, expiry and `site_requests[]` on `listRunnerRulesAttention`, behind the gateway's `RUNNER_SITE_REQUESTS`, unset everywhere); `packages/contracts` holds the built shapes. Runner's side, the web's card, `closeRunnerSiteRequest` and the `runner_site_request.closed` inbox event are not built yet.
 
 ### 12.1 What's settled already
 

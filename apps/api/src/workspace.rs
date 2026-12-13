@@ -167,6 +167,7 @@ mod script_bindings;
 mod service_delete;
 mod service_size;
 mod ship;
+mod site_requests;
 mod specialists;
 mod storage_cleanup;
 mod store_delete;
@@ -2092,6 +2093,8 @@ fn apply_departure_rules(sql: &SqlStorage, actor: &Caller, principal: &str, now:
     design::end_grant_for(sql, principal)?;
     // And an agent's Runner rules status (issue 1046): it comes back as Pending if it rejoins.
     runner_rules::on_departure(sql, principal)?;
+    // And its site requests (issue 1046, RUNNER-POLICY.md 12.7).
+    site_requests::on_departure(sql, principal)?;
     let affected = rows(sql, &format!("SELECT *, {} FROM task WHERE status NOT IN ('completed', 'canceled') AND (assignee_id = ? OR reviewer_id = ? OR requester_id = ?)", store::NO_CODE_COLUMN),
         vec![principal.into(), principal.into(), principal.into()])?;
     for row in &affected {
@@ -4542,6 +4545,15 @@ impl Workspace {
             let next = next.max(now + 10);
             due = Some(due.map_or(next, |d| d.min(next)));
         }
+        // A site request's expiry or a closed one's deletion (issue 1046, RUNNER-POLICY.md 12.5).
+        if let Some(next) = migrated
+            .then(|| site_requests::next_due(&sql))
+            .transpose()?
+            .flatten()
+        {
+            let next = next.max(now + 10);
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
         // A work-log draft is erased at the end of its week (issue 980), after any backoff a failed sweep left.
         if let Some(next) = migrated
             .then(|| work_log::next_sweep(&sql, now, self.work_log_sweep_failures.get()))
@@ -5530,8 +5542,17 @@ impl Workspace {
         let revoking = method == Method::Delete
             && matches!(path_parts.get(3..), Some(["repository", "grants", _]))
             && provisioning::enabled(&self.env, &sql)?;
+        // A site request's decline (issue 1046, RUNNER-POLICY.md 12.4) is also open to a person who controls an agent taking
+        // part and holds no place here; the command decides which agent's requests.
+        let declining_site = method == Method::Post
+            && matches!(
+                path_parts.get(3..),
+                Some(["runner-site-requests", _, "decline"])
+            );
         let who = if revoking {
             resolve_revoker(&sql, &identity)?
+        } else if declining_site {
+            site_requests::resolve_controller(&sql, &identity)?
         } else {
             resolve_caller(&sql, &identity)?
         };
@@ -5659,6 +5680,8 @@ impl Workspace {
                 | (Method::Post, ["tasks", _, "test-reports", _, "erase"])
                 // A Runner's confirmation is state about its machine, taken in an archived room too (issue 1046).
                 | (Method::Post, ["runner-rules", "confirmations"])
+                // Declining a site request only narrows (issue 1046, RUNNER-POLICY.md 12.7).
+                | (Method::Post, ["runner-site-requests", _, "decline"])
                 | (
                     Method::Delete,
                     ["members" | "organizations" | "invitations", _]
@@ -6023,6 +6046,50 @@ impl Workspace {
                     move |sql, who| runner_rules::recheck_confirmation(sql, &who.caller, &again),
                     move |sql, who, now| {
                         runner_rules::handle_confirm(sql, &who.caller, &paired, &body, now)
+                    },
+                )
+            }
+            // A site request to the machine's owner (issue 1046, RUNNER-POLICY.md section 12): filed by an agent's Runner
+            // through its own pairing, checked as a confirmation is, before a stored answer is replayed and in the
+            // transaction against the room's disconnect fence.
+            (Method::Post, ["runner-site-requests"]) => {
+                let paired = self.runner_pairing(&identity).await?;
+                site_requests::authorize(&who.caller, &paired)?;
+                let again = paired.clone();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who| site_requests::recheck(sql, &who.caller, &again),
+                    move |sql, who, now| {
+                        site_requests::handle_create(sql, &who.caller, &paired, &body, now)
+                    },
+                )
+            }
+            // The web's Leave it out on a site request: a person who controls its agent, in the room or not. A stored
+            // answer is replayed only to someone who still does.
+            (Method::Post, ["runner-site-requests", request, "decline"]) => {
+                let (request, admin_orgs) = ((*request).to_string(), identity.admin_orgs.clone());
+                let (recheck_request, recheck_orgs) = (request.clone(), admin_orgs.clone());
+                self.command_as(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    site_requests::resolve_controller,
+                    move |sql: &SqlStorage, who: &Participant| {
+                        site_requests::authorize_declining(
+                            sql,
+                            &who.caller,
+                            &recheck_orgs,
+                            &recheck_request,
+                        )
+                    },
+                    move |sql, who, now| {
+                        site_requests::handle_decline(sql, &who.caller, &admin_orgs, &request, now)
                     },
                 )
             }
@@ -8382,6 +8449,24 @@ impl DurableObject for Workspace {
                     console_error!("work_log.sweep_failed code={:?}", error.code());
                     self.work_log_sweep_failures
                         .set(self.work_log_sweep_failures.get().saturating_add(1));
+                }
+            }
+        }
+        // Site requests that ended close, and closed ones go 30 days on (issue 1046). Counts or a code only, never a host.
+        if store::is_initialized(&sql).unwrap_or(false)
+            && !store::needs_migration(&sql).unwrap_or(true)
+        {
+            match site_requests::sweep(&sql, Date::now().as_millis() as i64) {
+                Ok((0, 0)) => {}
+                Ok((closed, deleted)) => {
+                    console_log!(
+                        "runner_site_request.swept closed={} deleted={}",
+                        closed,
+                        deleted
+                    )
+                }
+                Err(error) => {
+                    console_error!("runner_site_request.sweep_failed code={:?}", error.code())
                 }
             }
         }

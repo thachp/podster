@@ -77,6 +77,7 @@ pub mod room_delete;
 pub mod runner_rules;
 pub mod serve_entry;
 pub mod ship;
+pub mod site_requests;
 pub mod specialist_grants;
 pub mod store_reconcile;
 pub mod stripe_nudges;

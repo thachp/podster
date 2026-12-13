@@ -2,7 +2,7 @@
 // request lines, in the window, with no query value; the NetLog's part (netlog.mjs) holds only the window's events, with
 // header lists down to their status line and no query value, and an unfinished log is still read.
 //
-//   node request-log-selftest.mjs
+//   node request-log-selftest.mjs (bounded-selftest.mjs, which CI runs, runs it too)
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

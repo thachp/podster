@@ -27,7 +27,9 @@
 //! [`ROUND_KIND`], the round's ID in the row's task column, and goes to its room as the round's, never as a task's: the
 //! room marks the round due its read only if the object is one the round holds. A payout's nudge ("Paid out") names a
 //! payout Podster never made: it goes to the person who holds the account, as above, and then the rooms of that person's
-//! newest paid work are asked to mark due their records still `transferred` to that account (`workspace::payment_payout`).
+//! newest paid work are asked to mark due their records still `transferred` to that account (`workspace::payment_payout`),
+//! and the rooms of the idea rewards transferred to it, by their own index rows ([`REWARD_PAYOUT_KIND`]), their rewards
+//! (`workspace::idea_reward_paid_out`).
 //! Logs carry the event's ID, the room's ID and a fixed code.
 use crate::error::ApiError;
 use futures_util::future::{select, Either};
@@ -50,6 +52,16 @@ pub const INTERNAL_STRIPE_NUDGE: &str = "/internal/stripe-nudge";
 /// The `stripe_object_index` kind of a round of idea rewards' own objects (issue 919, slice R6): its Checkout Session,
 /// PaymentIntent, charge and refund. The row's `task_id` holds the round's ID.
 pub const ROUND_KIND: &str = "idea_round";
+/// The index kind of an idea reward's payout route ("Paid out", IDEAS.md section 11.11): keyed [`reward_payout_key`], the
+/// reward's room, and the reward's ID in the row's task column.
+pub const REWARD_PAYOUT_KIND: &str = "idea_reward_payout";
+
+/// An idea reward's payout route's key: the account its transfer went to, then the reward. No Stripe object ID holds a
+/// `/`, so the key never answers a lookup of a real object.
+pub fn reward_payout_key(account: &str, reward: &str) -> String {
+    format!("{account}/{reward}")
+}
+
 /// A nudge is a few IDs. Anything longer isn't one.
 const MAX_BODY_BYTES: usize = 1024;
 /// The gateway waits five seconds for this, and Stripe longer for the gateway.
@@ -550,7 +562,20 @@ async fn payout_rooms(env: &Env, person: &str, account: &str, nudge: &Nudge) -> 
                 .push(Value::from(payment));
         }
     }
-    let asks = by_room.into_iter().map(|(room, payments)| async move {
+    ask_rooms(env, account, nudge, by_room, "payment_ids").await
+}
+
+/// Asks each room, at once and within the nudge's time, to mark due its records `field` names that are still
+/// `transferred` to `account` (a payout nudge, "Paid out"). Answers `marked_due` if any room marked one. A room that fails
+/// or doesn't answer in time is left to its six-hourly read.
+async fn ask_rooms(
+    env: &Env,
+    account: &str,
+    nudge: &Nudge,
+    by_room: std::collections::BTreeMap<String, Vec<Value>>,
+    field: &str,
+) -> &'static str {
+    let asks = by_room.into_iter().map(|(room, ids)| async move {
         let stub = env
             .durable_object("WORKSPACE")?
             .id_from_name(&room)?
@@ -560,7 +585,7 @@ async fn payout_rooms(env: &Env, person: &str, account: &str, nudge: &Nudge) -> 
             "event_type": nudge.event_type,
             "object_id": nudge.object_id,
             "payout_account": account,
-            "payment_ids": payments,
+            field: ids,
         });
         let mut answer = crate::forward(
             stub,
@@ -587,6 +612,60 @@ async fn payout_rooms(env: &Env, person: &str, account: &str, nudge: &Nudge) -> 
         Either::Left(_) => "no_record",
         Either::Right(_) => "room_unavailable",
     }
+}
+
+/// A payout nudge's fan-out to idea rewards ("Paid out", IDEAS.md section 11.11): the index rows a reward's transfer wrote
+/// for its account ([`REWARD_PAYOUT_KIND`], keyed [`reward_payout_key`]), newest 50, name the rewards and their rooms; each
+/// room marks due only those of its rewards still `transferred` to `account`. The rows authorize nothing.
+async fn reward_payout_rooms(
+    env: &Env,
+    db: &D1Database,
+    account: &str,
+    nudge: &Nudge,
+) -> &'static str {
+    // Every key for this account, and no other's: account IDs hold no `/`, which sorts just below `0`.
+    let (low, high) = (format!("{account}/"), format!("{account}0"));
+    let Ok(statement) = db
+        .prepare(
+            "SELECT workspace_id, task_id FROM stripe_object_index WHERE object_id >= ? AND object_id < ? AND kind = ?
+               ORDER BY created_at DESC, object_id LIMIT 50",
+        )
+        .bind(&[
+            JsValue::from_str(&low),
+            JsValue::from_str(&high),
+            JsValue::from_str(REWARD_PAYOUT_KIND),
+        ])
+    else {
+        return "no_record";
+    };
+    let Ok(found) = statement.all().await else {
+        return "no_record";
+    };
+    let Ok(found) = found.results::<Value>() else {
+        return "no_record";
+    };
+    let mut by_room: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
+    for entry in &found {
+        let room = entry["workspace_id"]
+            .as_str()
+            .filter(|r| crate::valid_id(r));
+        let reward = entry["task_id"].as_str().filter(|id| {
+            podster_core::idea_rewards::is_record_id(
+                id,
+                podster_core::idea_rewards::REWARD_ID_PREFIX,
+            )
+        });
+        if let (Some(room), Some(reward)) = (room, reward) {
+            by_room
+                .entry(room.to_string())
+                .or_default()
+                .push(Value::from(reward));
+        }
+    }
+    if by_room.is_empty() {
+        return "no_record";
+    }
+    ask_rooms(env, account, nudge, by_room, "reward_ids").await
 }
 
 pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
@@ -662,9 +741,23 @@ pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
             Some(person) => {
                 let outcome = crate::payouts::nudge(&env, person, &nudge).await?;
                 // A payout of the person's account ("Paid out"): the rooms of their latest paid work are asked to read
-                // the records transferred to that account. Nothing else routes a payout, which Podster never made.
+                // the records transferred to that account, and the rooms its idea rewards' transfers indexed under it are
+                // asked for their rewards (IDEAS.md section 11.11). Nothing else routes a payout, which Podster never made.
                 match (&nudge.account_id, nudge.event_type.starts_with("payout.")) {
-                    (Some(account), true) => payout_rooms(&env, person, account, &nudge).await,
+                    (Some(account), true) => {
+                        let (tasks, rewards) = futures_util::future::join(
+                            payout_rooms(&env, person, account, &nudge),
+                            reward_payout_rooms(&env, &db, account, &nudge),
+                        )
+                        .await;
+                        if tasks == "marked_due" || rewards == "marked_due" {
+                            "marked_due"
+                        } else if tasks == "room_unavailable" || rewards == "room_unavailable" {
+                            "room_unavailable"
+                        } else {
+                            "no_record"
+                        }
+                    }
                     _ => outcome,
                 }
             }

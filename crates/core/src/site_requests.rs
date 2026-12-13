@@ -12,6 +12,9 @@
 //! - [`decide_create`] holds the durable limits, counted from the rows (12.5): one open request per agent and host, 20 open
 //!   per agent, 30 created per agent in a rolling day, and none for a host declined or left out in the last 30 days.
 //! - [`decide_decline`] closes an open request as `declined`; anything else changes nothing.
+//! - [`check_close`] and [`decide_close`] hold Runner's close, once its owner answered at the terminal: one of
+//!   [`CLOSE_OUTCOMES`] (`added`, `added_once`, `left_out`, `withdrawn`); only an open request closes, and anything else
+//!   answers as it stands, so a repeat changes nothing.
 //! - [`expired`] and [`delete_due`] bound the table: an open request ends after 7 days or once its task leaves the agent,
 //!   and a closed one is deleted 30 days after closing.
 //!
@@ -34,6 +37,9 @@ pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 pub const MAX_ID_BYTES: usize = 128;
 /// The fields a request carries, and nothing else.
 pub const FIELDS: [&str; 4] = ["task_id", "run_id", "host", "room_lists"];
+/// The outcomes Runner closes a request with (RUNNER-POLICY.md 12.6), each a [`State`] of that name: never `declined`, the
+/// controller's own, nor `expired`, the room's.
+pub const CLOSE_OUTCOMES: [&str; 4] = ["added", "added_once", "left_out", "withdrawn"];
 
 /// Why a request or a decline was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,6 +272,36 @@ pub fn decide_decline(state: State) -> DeclineOutcome {
     }
 }
 
+/// Runner's close outcome as sent, else `invalid_argument` naming `outcome`, never the value: only one of
+/// [`CLOSE_OUTCOMES`].
+pub fn check_close(outcome: &str) -> Result<State, SiteRequestError> {
+    CLOSE_OUTCOMES
+        .contains(&outcome)
+        .then(|| State::from_name(outcome))
+        .flatten()
+        .ok_or(SiteRequestError::InvalidArgument("outcome"))
+}
+
+/// What Runner's close does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseOutcome {
+    /// An open request closes in this state.
+    Closed(State),
+    /// Anything else changes nothing and answers as it stands: a request already closed, by Runner, by the controller's
+    /// decline or by expiry, keeps its state, so a repeat or a late close never reopens or rewrites it.
+    Unchanged(State),
+}
+
+/// Decides Runner's close of a request in `state` with `outcome`, one of [`CLOSE_OUTCOMES`] ([`check_close`]): only an open
+/// request closes.
+pub fn decide_close(state: State, outcome: State) -> CloseOutcome {
+    if state == State::Open {
+        CloseOutcome::Closed(outcome)
+    } else {
+        CloseOutcome::Unchanged(state)
+    }
+}
+
 /// Whether an open request has ended (decision 9): at `expires_at`, or once its task no longer is the agent's accepted work
 /// (`task_held`: submitted, released, cancelled, reassigned or gone).
 pub fn expired(expires_at: i64, task_held: bool, now: i64) -> bool {
@@ -486,6 +522,43 @@ mod tests {
         assert_eq!(decide_decline(State::Open), DeclineOutcome::Declined);
         for state in State::ALL.into_iter().filter(|s| *s != State::Open) {
             assert_eq!(decide_decline(state), DeclineOutcome::Unchanged(state));
+        }
+    }
+
+    #[test]
+    fn runner_closes_with_its_own_outcomes_only() {
+        for name in CLOSE_OUTCOMES {
+            assert_eq!(check_close(name).map(State::name), Ok(name));
+        }
+        for name in [
+            "", "open", "declined", "expired", "Added", "allowed", "added ",
+        ] {
+            assert_eq!(
+                check_close(name),
+                Err(SiteRequestError::InvalidArgument("outcome")),
+                "{name:?}"
+            );
+        }
+        // Every closed state but the controller's and the room's is Runner's.
+        let runners: Vec<&str> = State::ALL
+            .into_iter()
+            .filter(|s| !matches!(s, State::Open | State::Declined | State::Expired))
+            .map(State::name)
+            .collect();
+        assert_eq!(runners, CLOSE_OUTCOMES);
+    }
+
+    #[test]
+    fn a_close_closes_only_an_open_request() {
+        for name in CLOSE_OUTCOMES {
+            let outcome = check_close(name).unwrap_or(State::Open);
+            assert_eq!(
+                decide_close(State::Open, outcome),
+                CloseOutcome::Closed(outcome)
+            );
+            for state in State::ALL.into_iter().filter(|s| *s != State::Open) {
+                assert_eq!(decide_close(state, outcome), CloseOutcome::Unchanged(state));
+            }
         }
     }
 

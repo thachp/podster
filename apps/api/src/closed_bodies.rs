@@ -290,6 +290,8 @@ pub(crate) const SET_PUBLIC_CLAIMS_PAUSED: &[&str] = &["paused"];
 pub(crate) const SET_PUBLIC_CLAIMS_AUTO_ACCEPT: &[&str] = &["auto_accept"];
 /// `createRunnerSiteRequest`
 pub(crate) const CREATE_RUNNER_SITE_REQUEST: &[&str] = &["task_id", "run_id", "host", "room_lists"];
+/// `closeRunnerSiteRequest`
+pub(crate) const CLOSE_RUNNER_SITE_REQUEST: &[&str] = &["outcome"];
 
 /// `submitIdea`
 pub(crate) const SUBMIT_IDEA: &[&str] = &["title", "description"];

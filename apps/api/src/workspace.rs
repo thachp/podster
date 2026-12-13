@@ -5782,8 +5782,9 @@ impl Workspace {
                 | (Method::Post, ["tasks", _, "test-reports", _, "erase"])
                 // A Runner's confirmation is state about its machine, taken in an archived room too (issue 1046).
                 | (Method::Post, ["runner-rules", "confirmations"])
-                // Declining a site request only narrows (issue 1046, RUNNER-POLICY.md 12.7).
-                | (Method::Post, ["runner-site-requests", _, "decline"])
+                // Declining a site request only narrows, and Runner's close only says what the machine did (issue
+                // 1046, RUNNER-POLICY.md 12.7).
+                | (Method::Post, ["runner-site-requests", _, "decline" | "close"])
                 | (
                     Method::Delete,
                     ["members" | "organizations" | "invitations", _]
@@ -6177,6 +6178,27 @@ impl Workspace {
                     move |sql, who| site_requests::recheck(sql, &who.caller, &again),
                     move |sql, who, now| {
                         site_requests::handle_create(sql, &who.caller, &paired, &body, now)
+                    },
+                )
+            }
+            // Runner closes its own site request with the machine owner's answer, through its own pairing, checked as
+            // filing is: before a stored answer is replayed, and in the transaction against the room's disconnect fence.
+            (Method::Post, ["runner-site-requests", request, "close"]) => {
+                let request = (*request).to_string();
+                let paired = self.runner_pairing(&identity).await?;
+                site_requests::authorize_closing(&sql, &who.caller, &paired, &request)?;
+                let (again, recheck_request) = (paired.clone(), request.clone());
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who| {
+                        site_requests::recheck_closing(sql, &who.caller, &again, &recheck_request)
+                    },
+                    move |sql, who, now| {
+                        site_requests::handle_close(sql, &who.caller, &paired, &request, &body, now)
                     },
                 )
             }

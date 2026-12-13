@@ -39,11 +39,12 @@ export const RUNNER_RULES_TOOLS: Capability[] = [
  * pairing that holds it, and only while this Worker's `RUNNER_SITE_REQUESTS` is exactly "true"
  * ({@link siteRequestsSwitchedOn}), unset everywhere. On its call this Worker names the plugin agent and the capability
  * (`runner_pairing`), and the API takes the request only if the agent's own pairing, read in Rust now, links that plugin
- * agent. There is no Allow anywhere on the server: a site is added only at the machine.
+ * agent. There is no Allow anywhere on the server: a site is added only at the machine. `close_runner_site_request`, listed
+ * and run the same way, closes Runner's own request once the machine's owner answered at the terminal.
  */
-export const RUNNER_SITE_CAPABILITIES = new Set(["request_runner_site"]);
+export const RUNNER_SITE_CAPABILITIES = new Set(["request_runner_site", "close_runner_site_request"]);
 
-/** Whether this Worker lists the site request tool to Runner pairings and answers people's site request routes. */
+/** Whether this Worker lists the site request tools to Runner pairings and answers people's site request routes. */
 export const siteRequestsSwitchedOn = (env: { RUNNER_SITE_REQUESTS?: string }) => env.RUNNER_SITE_REQUESTS === "true";
 
 /** A person's site request route through the dashboard: the decline. While the switch is off the gateway answers it 404. */
@@ -54,4 +55,5 @@ export const isRunnerRulesAttentionPath = (path: string) => /^\/v1\/me\/runner-r
 
 export const RUNNER_SITE_TOOLS: Capability[] = [
   { name: "request_runner_site", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/runner-site-requests", fields: { ...WS, task_id: { type: "string", required: true, description: "The task you hold now whose run the egress proxy refused." }, run_id: { type: "string", required: true, description: "The run's ID, a lower-case UUID Runner made." }, host: { type: "string", required: true, description: "The host the proxy refused as host_not_listed, exactly as isHost takes it: lower case, no trailing dot, no port. Refused, never fixed up." }, room_lists: { type: "string", required: true, description: "What the room's rules you stored say of this host: listed, not_listed, or no_limit when the room has no list." } }, description: "Ask your controller to add a site on your machine, after the egress proxy refused a task's request to it (host_not_listed). Runner's own call, never the model's. Only the machine's owner adds a site, at the terminal; the server has no Allow. A repeat for a host you already have open answers that request; a host declined in the last 30 days is site_request_declined." },
+  { name: "close_runner_site_request", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/runner-site-requests/{request_id}/close", fields: { ...WS, request_id: { type: "string", required: true, description: "The site request you filed, srq_ and 32 hex digits." }, outcome: { type: "string", required: true, description: "What the machine's owner answered at the terminal: added (allowed in this room), added_once (allowed for this task), left_out, or withdrawn when the request no longer applies." } }, description: "Close a site request you filed, once the machine's owner answered at the terminal. Runner's own call, never the model's. Only your own request closes; a request already closed, declined or expired answers its state unchanged. The server has no Allow: added and added_once say what the owner already did on the machine." },
 ];

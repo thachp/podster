@@ -137,6 +137,9 @@ capabilities:
   create_workroom: { kind: command, operation: createAgentWorkroom }
   # Entries above keep their order. A new one goes below the marker, in name order (sorted-tails.mjs, ruling 82).
   # features (sorted)
+  # Issue 1046 (RUNNER-POLICY.md section 12, ruling 101): Runner closes its own site request with its owner's answer, only
+  # through its own pairing. Runner calls it itself; never a tool the model sees.
+  close_runner_site_request: { kind: command, operation: closeRunnerSiteRequest }
   # Issue 1046 (RUNNER-POLICY.md, ruling 89): a Runner reads its room's rules and confirms a revision for itself.
   confirm_runner_rules: { kind: command, operation: confirmRunnerRules }
   get_runner_rules: { kind: query, operation: getRunnerRules }

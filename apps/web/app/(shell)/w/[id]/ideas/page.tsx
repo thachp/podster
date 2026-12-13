@@ -177,7 +177,7 @@ export default async function Ideas({ params, searchParams }: { params: Promise<
       </div>
     );
 
-  const composer = <IdeaComposer roomId={id} settings={settings} ownerName={ownerName} roomName={roomName} triager={triager} archived={archivedRoom} offer={isOwner ? ownerOffer(rewards) : formOffer(offer)} />;
+  const composer = <IdeaComposer roomId={id} settings={settings} ownerName={ownerName} roomName={roomName} triager={triager} archived={archivedRoom} offer={isOwner ? ownerOffer(rewards) : offer} />;
   const description = triager ? "Where people who use what this workroom builds got stuck. Accept one to put it on the Board. Nothing reaches an agent until it's a task." : `Tell ${ownerName} where you got stuck. A person reads every idea.`;
 
   return (
@@ -240,18 +240,12 @@ type SheetInputs = {
 };
 
 /**
- * The owner is never paid for an idea, so the Send form tells them so while a funded round is open (the demo's line for
- * Elena), from their own read; otherwise nothing.
+ * The owner is never paid for an idea, so the Send form tells them so whenever rewards are on, round or not (the demo's
+ * line for Elena), from their own read; otherwise nothing.
  */
 function ownerOffer(rewards: IdeaRewards | null): IdeaRewardOffer | null {
-  return rewards?.switched_on && rewards.round?.status === "funded" ? { state: "not_eligible", amount_minor: null, currency: "usd" } : null;
+  return rewards?.switched_on ? { state: "not_eligible", amount_minor: null, currency: "usd" } : null;
 }
-
-/**
- * Anyone else's offer, for the Send form. `not_eligible` comes whether or not a round is funded (core's `offer`), so it can't
- * say "nothing is paid" only while one is, as the demo does: it shows nothing instead.
- */
-const formOffer = (offer: IdeaRewardOffer | null) => (offer?.state === "not_eligible" ? null : offer);
 
 /**
  * What this reader's own reads say about rewards being on, for the accept panel: the owner's rewards read, or anyone else's

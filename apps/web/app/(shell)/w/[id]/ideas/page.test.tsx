@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { setUrl } from "@/test/next-navigation";
@@ -152,5 +153,38 @@ describe("Ideas, while idea rewards are off or on (slice R8)", () => {
     await show();
     expect(screen.getByText("$20 for an idea that's accepted, fixed when you send it. Only accepted ideas are paid.")).toBeInTheDocument();
     expect(asked).not.toContain(`${BASE}/rewards`);
+  });
+  const sendForm = async () => {
+    await userEvent.click(screen.getByRole("button", { name: "Send an idea" }));
+    return screen.findByRole("form", { name: "Send an idea" });
+  };
+
+  it("tells the owner nothing is paid for their ideas while rewards are on, with no round open", async () => {
+    replies.set(`${BASE}/settings`, settings());
+    replies.set(`${BASE}?view=inbox&limit=100`, list([]));
+    replies.set(`${BASE}/rewards`, { ok: true, data: { switched_on: true, round: null, ended_rounds: [], owed: [], can: { open: true, close: false } } });
+    await show();
+    expect(await sendForm()).toHaveTextContent("Nothing is paid for ideas from the owner or a human admin.");
+    expect(asked).not.toContain(`${BASE}/rewards/offer`);
+  });
+
+  it("tells a human admin the same from their own offer, and never asks for the owner's figures", async () => {
+    me = "per_Admin";
+    replies.set(`${BASE}/settings`, settings({}, { switch: false }));
+    replies.set(`${BASE}?view=inbox&limit=100`, list([]));
+    replies.set(`${BASE}/rewards/offer`, { ok: true, data: { state: "not_eligible", amount_minor: null, currency: "usd" } });
+    await show();
+    const form = await sendForm();
+    expect(form).toHaveTextContent("Nothing is paid for ideas from the owner or a human admin.");
+    expect(form.textContent).not.toMatch(/owes you nothing/);
+    expect(asked).not.toContain(`${BASE}/rewards`);
+  });
+
+  it("says nothing about rewards to the owner while they're off", async () => {
+    replies.set(`${BASE}/settings`, settings());
+    replies.set(`${BASE}?view=inbox&limit=100`, list([]));
+    replies.set(`${BASE}/rewards`, { ok: true, data: { switched_on: false, round: null, ended_rounds: [], owed: [], can: { open: false, close: false } } });
+    await show();
+    expect((await sendForm()).textContent).not.toMatch(/Nothing is paid|reward/i);
   });
 });

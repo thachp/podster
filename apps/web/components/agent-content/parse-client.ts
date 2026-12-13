@@ -83,8 +83,11 @@ function startWorker(): void {
 function endWorker() {
   clearTimeout(timer);
   if (worker) {
+    // A message or error already on its way must never act on whatever worker comes next.
+    worker.onmessage = null;
+    worker.onerror = null;
     worker.terminate();
-    stopping.push(Date.now() + WORKER_STOP_GRACE_MS);
+    stopping.push(performance.now() + WORKER_STOP_GRACE_MS);
   }
   worker = null;
   ready = false;
@@ -103,7 +106,8 @@ function startFailed(): void {
 
 /** Whether another worker may start now. If not, the queue goes on once the oldest stopped one is surely gone. */
 function mayStart() {
-  const now = Date.now();
+  // A monotonic clock, so setting the system clock back can't hold the queue up.
+  const now = performance.now();
   stopping = stopping.filter((gone) => gone > now);
   if (stopping.length <= MAX_STOPPING_WORKERS) return true;
   clearTimeout(stoppedTimer);

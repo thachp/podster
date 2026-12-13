@@ -8,7 +8,7 @@ export class FakeWorker {
   onerror: (() => void) | null = null;
   asked: string[] = [];
   terminated = false;
-  /** When it was told to stop, by the page's clock. */
+  /** When it was told to stop, by the monotonic clock parse-client.ts uses. */
   terminatedAt: number | null = null;
 
   constructor() {
@@ -20,7 +20,7 @@ export class FakeWorker {
   }
   terminate() {
     this.terminated = true;
-    this.terminatedAt = Date.now();
+    this.terminatedAt = performance.now();
   }
   ready() {
     this.onmessage?.({ data: { ready: true } });

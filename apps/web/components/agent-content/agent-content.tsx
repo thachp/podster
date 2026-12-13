@@ -194,7 +194,8 @@ const Formatted = memo(function Formatted({ tree, own, diagrams, cut }: { tree: 
 
 function Body({ text, state, own, diagrams, cut }: { text: string; state: BodyState; own: boolean; diagrams: boolean; cut: boolean }) {
   // Not broken up while pending: that would build a thousand elements a body as a long thread hydrates. It's laid out only if
-  // it's in view before its parse lands, which takes milliseconds.
+  // it's in view before its parse lands. That's usually milliseconds, but behind a run of text that timed out it can stay plain for
+  // seconds, while stopped workers are waited out (parse-client.ts).
   if (state.kind === "pending") return <p className={PLAIN_TEXT_CLASS}>{text}</p>;
   if (state.kind === "failed") return <PlainText text={text} />;
   return (

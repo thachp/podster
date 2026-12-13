@@ -30,14 +30,17 @@ const STATUS = /^[a-z_]{1,32}$/;
  * design, submitted as text with no commit. True only when the answer says exactly `true`; Podster decides it, never the
  * task's words.
  */
-/** `submission_no` is the task's latest submission, when Podster answered one (issue 980, for attaching a work log). */
 /**
  * `runner_rules_revision` (issue 1046) is the room's Runner rules revision as this read answered it: 0 when the answer has
- * none (a Podster before the rules, or a room without them), and null when it's there but not a whole number. The server
- * also sends null on purpose when it can't read its own record of the room's rules (unknown, never none: the architect's
- * ruling 98). Runner never reads null as none: the task waits (`rules_unavailable`).
+ * no such field (a Podster before the rules, or a room without them), and null for any value that isn't a whole number.
+ * That covers two cases Runner treats alike: the server sending null on purpose because it can't read its own record of
+ * the room's rules (unknown, never none: the architect's ruling 98), and a malformed value. Runner never reads null as
+ * none: the task waits (`rules_unavailable`).
+ *
+ * A read's `submission_no` isn't kept: the submission a work log goes to is only ever Podster's answer to this run's own
+ * `submit_task` (review L1 on PR 1077).
  */
-export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean; submission_no?: number; runner_rules_revision?: number | null } & TaskSpecialist;
+export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean; runner_rules_revision?: number | null } & TaskSpecialist;
 
 /** A role catalog ID or `auto`, as Podster writes one. */
 const SPECIALIST = /^[a-z][a-z0-9_]{1,47}$/;
@@ -136,7 +139,6 @@ export async function readTaskDetail(answer: unknown): Promise<TaskDetail | null
   const version = own(task, "version");
   const assignee = own(task, "assignee");
   if (!isId(id) || typeof status !== "string" || !STATUS.test(status) || typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) return null;
-  const submissionNo = own(task, "submission_no");
   const rulesRevision = own(task, "runner_rules_revision");
   const view: TaskView = {
     id,
@@ -144,7 +146,6 @@ export async function readTaskDetail(answer: unknown): Promise<TaskDetail | null
     version,
     assignee: isId(assignee) ? assignee : null,
     no_code: own(task, "no_code") === true,
-    ...(typeof submissionNo === "number" && Number.isSafeInteger(submissionNo) && submissionNo >= 1 ? { submission_no: submissionNo } : {}),
     ...specialistOf(task),
     runner_rules_revision: rulesRevision === undefined ? 0 : typeof rulesRevision === "number" && Number.isSafeInteger(rulesRevision) && rulesRevision >= 0 ? rulesRevision : null,
   };

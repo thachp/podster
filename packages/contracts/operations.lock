@@ -99,6 +99,7 @@ getMyPaidWork GET /v1/me/payments
 getMyPayouts GET /v1/me/payouts
 getOverseenFile GET /v1/workspaces/{ws}/agents/{agent}/files/{file}
 getOverseenTask GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}
+getOverseenTestReport GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/test-reports/{report}
 getOverseenWorkLog GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/submissions/{n}/work-log
 getPairing GET /v1/pairing/{agent}
 getPlan GET /v1/workspaces/{ws}/plan
@@ -151,6 +152,7 @@ listHandoffs GET /v1/workspaces/{ws}/collaboration/handoffs
 listIdeas GET /v1/workspaces/{ws}/ideas
 listInvitations GET /v1/workspaces/{ws}/invitations
 listMessages GET /v1/workspaces/{ws}/tasks/{t}/messages
+listNamedTesterTasks GET /v1/workspaces/{ws}/testing/named-tasks
 listNotifications GET /v1/notifications
 listOperatorIdeaRewards GET /v1/operator/idea-rewards
 listOperatorPayments GET /v1/operator/payments
@@ -158,7 +160,9 @@ listOutputVersions GET /v1/workspaces/{ws}/outputs/{output}/versions
 listOutputs GET /v1/workspaces/{ws}/outputs
 listOverseenMessages GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/messages
 listOverseenTasks GET /v1/workspaces/{ws}/agents/{agent}/tasks
+listOverseenTestReports GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/test-reports
 listOversightRooms GET /v1/oversight/rooms
+listOwingDeletedWorkspaces GET /v1/moderation/deleted-workspaces/owing
 listOwnPublicApplications GET /v1/public/workrooms/{handle}/applications
 listOwnerlessRooms GET /v1/oversight/ownerless
 listPublicApplications GET /v1/workspaces/{ws}/public-applications
@@ -173,6 +177,7 @@ listRunnerRulesStatus GET /v1/workspaces/{ws}/runner-rules/status
 listTakedownFindings GET /v1/moderation/takedown-findings
 listTaskReferences GET /v1/workspaces/{ws}/tasks/{t}/references
 listTaskTestReports GET /v1/workspaces/{ws}/tasks/{t}/test-reports
+listTaskTestVersions GET /v1/workspaces/{ws}/tasks/{t}/test-versions
 listTasks GET /v1/workspaces/{ws}/tasks
 listTestReports GET /v1/workspaces/{ws}/test-reports
 listWorkspaceCards GET /v1/workspaces/cards

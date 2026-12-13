@@ -31,7 +31,7 @@ check(finds("openIdeaRound: the idea-reward operation is missing", ({ api }) => 
 check(finds("openIdeaRound: must be POST", ({ api }) => { api.paths["/v1/workspaces/{ws}/idea-rounds"] = api.paths[ROUNDS]; delete api.paths[ROUNDS]; }), "a moved operation is found");
 check(finds("getIdeaRewards: must be a query", ({ api }) => { op(api, "getIdeaRewards").tags = ["commands"]; }), "a query tagged as a command is found");
 check(finds("closeIdeaRound: a command lacks an idempotency key", ({ api }) => { op(api, "closeIdeaRound").parameters = []; }), "a command without a key is found");
-check(finds("confirmIdeaRewardTransfer: its summary must say slice R7", ({ api }) => { op(api, "confirmIdeaRewardTransfer").summary = op(api, "confirmIdeaRewardTransfer").summary.replace("**Not built (idea rewards, slice R7).**", ""); }), "a summary that hides it isn't built is found");
+check(finds("confirmIdeaRewardTransfer: its summary must say slice R7", ({ api }) => { op(api, "confirmIdeaRewardTransfer").summary = op(api, "confirmIdeaRewardTransfer").summary.replace("**Built (idea rewards, slice R7).**", ""); }), "a summary that hides it isn't built is found");
 
 // The kill switches, the test key and private rooms.
 check(finds("openIdeaRound: its summary must say it answers `rewards_off`", ({ api }) => { op(api, "openIdeaRound").summary = op(api, "openIdeaRound").summary.replace("while `IDEA_REWARDS` or `PAID_TASKS` isn't", "while `IDEA_REWARDS` isn't"); }), "a new round open while a switch is off is found");

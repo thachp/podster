@@ -25,6 +25,7 @@
 //!
 //! Every step leaves an audit row with IDs and reason codes only. Nothing here logs, and no code is stored or answered.
 use super::*;
+use crate::closed_bodies::{self, only_keys};
 use podster_core::pairing::{self as decide, Decision, Outcome, Refusal, Session, Status};
 use podster_policy::pairing::{self as policy, Person};
 use podster_policy::PrincipalKind;
@@ -156,6 +157,7 @@ pub async fn start(env: &Env, caller: &Caller, body: Option<&str>) -> R<Response
     if !policy::may_start(&person_of(caller, org)) {
         return Err(ApiError::not_allowed());
     }
+    only_keys(&body, closed_bodies::START_PAIRING)?;
     // No agent is made for an organization that is deleted (decision 278).
     if crate::org_delete::is_deleted(env, org).await? {
         return Err(ApiError::api(409, "organization_deleted"));
@@ -211,10 +213,13 @@ pub async fn person_route(
                 .filter(|t| decide::valid_thumbprint(t))
                 .ok_or_else(ApiError::invalid_argument)?;
             let plugin = plugin_facts(&body["plugin"]).ok_or_else(ApiError::invalid_argument)?;
+            // Only the session's own Principal knows who may act on it, so it refuses a field this body doesn't name
+            // after its own check: anyone else still learns nothing, not even that the session exists.
+            let unknown_fields = only_keys(&body, closed_bodies::ACTIVATE_PAIRING).is_err();
             (
                 *agent,
                 ACTIVATE,
-                json!({ "key_thumbprint": thumbprint, "plugin": facts_json(&plugin) }),
+                json!({ "key_thumbprint": thumbprint, "plugin": facts_json(&plugin), "unknown_fields": unknown_fields }),
             )
         }
         _ => return Err(ApiError::not_found()),
@@ -340,6 +345,8 @@ async fn sweep_list(env: &Env, person: &str) -> R<Response> {
 /// person's list forgets them. Only sessions past their expiry are forgotten, so a live one stays listed whatever is sent.
 async fn settle(env: &Env, person: &str, body: &str) -> R<Response> {
     let body: Value = serde_json::from_str(body).map_err(|_| ApiError::invalid_argument())?;
+    // The gateway's sweep, under its own service assertion, is the only caller this route lets through.
+    only_keys(&body, closed_bodies::SETTLE_PAIRING_SWEEP)?;
     let ids = body["agent_ids"]
         .as_array()
         .filter(|ids| ids.len() <= SWEEP_BATCH)
@@ -391,6 +398,7 @@ pub async fn redeem(mut req: Request, env: Env, agent: &str) -> R<Response> {
         return Err(ApiError::not_allowed());
     }
     let body: Value = serde_json::from_str(&text).map_err(|_| ApiError::invalid_argument())?;
+    only_keys(&body, closed_bodies::REDEEM_PAIRING)?;
     let code = body["code"]
         .as_str()
         .filter(|c| decide::valid_code(c))
@@ -422,17 +430,29 @@ fn session_row(sql: &SqlStorage) -> R<Option<Value>> {
 /// with the plugin agent that activation linked. An agent made any other way, or a session never confirmed, isn't one.
 fn runner_held(sql: &SqlStorage) -> R<Value> {
     let Some(row) = session_row(sql)? else {
-        return Ok(json!({ "activated": false, "plugin_agent_id": null }));
+        return Ok(json!({ "activated": false, "plugin_agent_id": null, "generation": null }));
     };
+    let conn = connection(sql)?;
     let activated = session_of(&row)?.status == Status::Activated
-        && connection(sql)?.is_some_and(|c| c["status"].as_str() == Some(ACTIVE));
-    Ok(json!({ "activated": activated, "plugin_agent_id": linked(sql)? }))
+        && conn
+            .as_ref()
+            .is_some_and(|c| c["status"].as_str() == Some(ACTIVE));
+    let generation = conn.as_ref().and_then(|c| c["generation"].as_u64());
+    Ok(json!({ "activated": activated, "plugin_agent_id": linked(sql)?, "generation": generation }))
+}
+
+/// What an agent's Principal says of its Runner pairing now: whether it's activated, the plugin agent it links and the
+/// connection generation it answered at, which a disconnect raises.
+pub struct RunnerHeld {
+    pub activated: bool,
+    pub linked_plugin_agent: Option<String>,
+    pub generation: Option<u64>,
 }
 
 /// What a room asks of an agent's Principal before it takes a Runner rules confirmation (issue 1046's server-slice gate
-/// (1)): whether its Runner pairing is activated now, and the plugin agent it links. An answer that isn't 200, or isn't
-/// well formed, is an error, never a pairing.
-pub async fn runner_pairing_of(env: &Env, agent: &str) -> R<(bool, Option<String>)> {
+/// (1)): whether its Runner pairing is activated now, the plugin agent it links and the connection generation. An answer
+/// that isn't 200, or isn't well formed, is an error, never a pairing.
+pub async fn runner_pairing_of(env: &Env, agent: &str) -> R<RunnerHeld> {
     let mut response = call(env, agent, RUNNER_HELD, &json!({}), None).await?;
     if response.status_code() != 200 {
         return Err(ApiError::internal("runner pairing unavailable"));
@@ -441,7 +461,11 @@ pub async fn runner_pairing_of(env: &Env, agent: &str) -> R<(bool, Option<String
     let activated = answer["activated"]
         .as_bool()
         .ok_or_else(|| ApiError::internal("runner pairing unavailable"))?;
-    Ok((activated, text(&answer["plugin_agent_id"])))
+    Ok(RunnerHeld {
+        activated,
+        linked_plugin_agent: text(&answer["plugin_agent_id"]),
+        generation: answer["generation"].as_u64(),
+    })
 }
 
 /// Whether this Principal holds a pairing session, whatever its state. Its agent is made only by activating it.
@@ -697,6 +721,9 @@ impl Principal {
                 )
             }
             ACTIVATE => {
+                if body["unknown_fields"] == Value::Bool(true) {
+                    return Err(ApiError::invalid_argument());
+                }
                 let thumbprint =
                     text(&body["key_thumbprint"]).ok_or_else(ApiError::invalid_argument)?;
                 let facts = plugin_facts(&body["plugin"]).ok_or_else(ApiError::invalid_argument)?;

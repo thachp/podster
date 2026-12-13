@@ -1,7 +1,10 @@
-import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { createExecutionContext, createScheduledController, env, runInDurableObject, SELF, waitOnExecutionContext } from "cloudflare:test";
+// The Worker's own entry, as it is built: the scheduled handler is called on it directly, since no schedule calls it.
+import ApiWorker from "../build/index.js";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, nextAlarm } from "./alarm";
+import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 // Issue 892, slice 3 (decision 279; docs/spec/MANAGED-SERVICES-BUILD.md, section 6; docs/security/lifecycle-checklist.md):
 // deleting a managed service and its databases, against D1's stand-in (`fake-stores.ts`). What these show:
@@ -14,6 +17,8 @@ import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 //   - The operator's delete suspends a current app first, acts as Podster, and leaves a retired label's room alone.
 //   - The reconcile's question names the room's service databases, so none is told as an orphan; stores count in the
 //     deployment's ledger.
+//   - A room erased while still owing deletions stays on the deleted-rooms index's owing list, and the Worker's hourly
+//     schedule wakes it from there only while `APP_SERVICES` is on (the architect's ruling of 2026-12-12).
 //
 // These run inside `app-store.spec.ts` (`appServicesDeleteCases`), which owns D1's stand-in and resets it. The job runs on
 // the release commands' clock (`test_release_clock`), so every ten-minute edge is the test's to cross. Nothing here has
@@ -382,6 +387,139 @@ export function appServicesDeleteCases() {
         expect(answer.body).toMatchObject({ label: r.label, services: 0, deletions: [] });
         expect(await all(r.id, "SELECT count(*) AS n FROM app_service")).toEqual([{ n: 1 }]);
         expect(await all(r.id, "SELECT count(*) AS n FROM app_label WHERE suspended_at IS NOT NULL")).toEqual([{ n: 0 }]);
+      });
+    });
+
+    describe("rooms erased while still owing deletions (ruling of 2026-12-12)", () => {
+      const DAY = 24 * 60 * 60 * 1000;
+      const HOURLY = "0 * * * *";
+      const INDEX = () => principal("deleted_rooms_index");
+      const owingRow = (id: string) => runInDurableObject(INDEX(), (_: any, state: any) =>
+        state.storage.sql.exec("SELECT owed, oldest_owed_at, noted_at, wake_attempts, next_wake_at FROM owing_room WHERE workspace_id = ?", id).toArray()) as Promise<any[]>;
+      const owingList = async () => (await api(OPERATOR, "GET", "/v1/moderation/deleted-workspaces/owing")).body.workspaces as any[];
+      /** The Worker's hourly schedule, with no content provider, so only the wake can call anything. */
+      async function hourly() {
+        const ctx = createExecutionContext();
+        await new (ApiWorker as any)(ctx, { ...env, CONTENT_DOMAIN: undefined }).scheduled(createScheduledController({ cron: HOURLY, scheduledTime: new Date() }));
+        await waitOnExecutionContext(ctx);
+      }
+
+      it("is woken from the index only while APP_SERVICES is on, and leaves the owing list after its last confirmed delete, databases and stores both", async () => {
+        const r = await room();
+        expect(await make(r, "production")).toEqual({ code: "made" });
+        const [db] = await resources(r);
+        // A retired label's store, owed its deletion, whose job a test switch holds until the databases are done.
+        const store = { uuid: crypto.randomUUID(), name: `podster-store-${crypto.randomUUID().replace(/-/g, "")}` };
+        await stores("/seed", { entries: [store] });
+        const retired = `${r.label}r`;
+        await inRoom(r.id, (sql) => {
+          sql.exec("CREATE TABLE test_app_store_provider_off (x INTEGER)");
+          sql.exec("INSERT INTO app_label (label, kind, current, created_at, retired_at) VALUES (?, 'production', NULL, 1, 2)", retired);
+          sql.exec("INSERT INTO app_store (label, kind, store_name, store_id, recorded_at, create_sent_at, made_at, delete_owed_at, delete_cause, delete_next_at, updated_at) VALUES (?, 'd1', ?, ?, 1, 1, 2, ?, 'label_retired', ?, 1)", retired, store.name, store.uuid, T - 1000, T);
+        });
+        // The owner deletes the room, with APP_SERVICES off: the database is owed and nothing deletes it.
+        const [{ name, policy_version }] = await all(r.id, "SELECT name, policy_version FROM workspace");
+        expect((await api(r.owner, "POST", `/v1/workspaces/${r.id}/delete`, { confirm_name: name, policy_version })).status).toBe(200);
+        await pass(r, T, { services: false });
+        expect(await calls()).toEqual([]);
+        // Seven days on, the erasure: noted as owing first, the database and the store both counted.
+        const [{ deleted_at }] = await all(r.id, "SELECT deleted_at FROM room_deletion");
+        await inRoom(r.id, (sql) => {
+          sql.exec("CREATE TABLE test_deletion_now (at INTEGER)");
+          sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", deleted_at + 7 * DAY + 1);
+        });
+        await pass(r, T, { services: false });
+        expect((await all(r.id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(1);
+        const [{ owed_at }] = await all(r.id, "SELECT owed_at FROM app_service_deletion");
+        expect((await owingList()).find((w) => w.workspace_id === r.id)).toEqual({ workspace_id: r.id, deleted_at, owed: 2, oldest_owed_at: Math.min(owed_at, T - 1000) });
+        expect(await calls()).toEqual([]);
+        // Off: the hourly schedule calls nothing, not the index, not the room, not D1, and the room's alarm stays unset.
+        await runInDurableObject(stub(r.id), (_: any, state: any) => clearAlarm(state));
+        const before = await owingRow(r.id);
+        await hourly();
+        expect(await owingRow(r.id)).toEqual(before);
+        expect(await nextAlarm(stub(r.id))).toBeNull();
+        expect(await calls()).toEqual([]);
+        expect((await owed(r))[0]).toMatchObject({ resource_id: db.resource_id, gone_at: null, attempts: 0 });
+        // On: the room is asked what it owes, which arms its alarm, and the index records its answer.
+        await switchedOn(() => hourly());
+        expect(await nextAlarm(stub(r.id))).not.toBeNull();
+        const [woken] = await owingRow(r.id);
+        expect(woken).toMatchObject({ owed: 2, wake_attempts: 0 });
+        expect(woken.next_wake_at).toBeGreaterThan(before[0].next_wake_at);
+        // Its deletion job runs: the database deleted by its ID and read gone twice, ten minutes apart, its place given back.
+        await pass(r, T);
+        expect(await calls()).toEqual([["delete", db.resource_id], ["read", db.resource_id]]);
+        await pass(r, T + SPAN);
+        expect(await calls()).toEqual([["delete", db.resource_id], ["read", db.resource_id], ["read", db.resource_id]]);
+        expect((await owed(r))[0]).toMatchObject({ gone_at: T + SPAN, place_released_at: T + SPAN });
+        expect(await held(r)).toEqual([]);
+        // The store is still owed: the room stays listed, its count noted down.
+        expect((await owingList()).find((w) => w.workspace_id === r.id)).toMatchObject({ owed: 1, oldest_owed_at: T - 1000 });
+        // The store's job runs too; its confirmed delete is the last, and the room leaves the list.
+        await inRoom(r.id, (sql) => void sql.exec("DROP TABLE test_app_store_provider_off"));
+        await pass(r, T + SPAN);
+        expect((await calls()).filter(([, key]) => key === store.uuid)).toEqual([["delete", store.uuid], ["read", store.uuid]]);
+        expect(await owingRow(r.id)).toHaveLength(1);
+        await pass(r, T + 2 * SPAN);
+        expect(await all(r.id, "SELECT gone_at FROM app_store WHERE label = ?", retired)).toEqual([{ gone_at: T + 2 * SPAN }]);
+        expect(await owingRow(r.id)).toEqual([]);
+        expect((await owingList()).some((w) => w.workspace_id === r.id)).toBe(false);
+        // Nothing more is sent, and a later wake finds nothing to ask.
+        const sent = (await calls()).length;
+        await switchedOn(() => hourly());
+        expect(await calls()).toHaveLength(sent);
+      });
+
+      it("is migrated by its own alarm after a deploy while it owes a store, so the store's deletion goes on with APP_SERVICES off (PR 1154's review)", async () => {
+        const r = await room();
+        const store = { uuid: crypto.randomUUID(), name: `podster-store-${crypto.randomUUID().replace(/-/g, "")}` };
+        await stores("/seed", { entries: [store] });
+        const retired = `${r.label}r`;
+        await inRoom(r.id, (sql) => {
+          sql.exec("CREATE TABLE test_app_store_provider_off (x INTEGER)");
+          sql.exec("INSERT INTO app_label (label, kind, current, created_at, retired_at) VALUES (?, 'production', NULL, 1, 2)", retired);
+          sql.exec("INSERT INTO app_store (label, kind, store_name, store_id, recorded_at, create_sent_at, made_at, delete_owed_at, delete_cause, delete_next_at, updated_at) VALUES (?, 'd1', ?, ?, 1, 1, 2, ?, 'label_retired', ?, 1)", retired, store.name, store.uuid, T - 1000, T);
+        });
+        const [{ name, policy_version }] = await all(r.id, "SELECT name, policy_version FROM workspace");
+        expect((await api(r.owner, "POST", `/v1/workspaces/${r.id}/delete`, { confirm_name: name, policy_version })).status).toBe(200);
+        await pass(r, T, { services: false });
+        const [{ deleted_at }] = await all(r.id, "SELECT deleted_at FROM room_deletion");
+        await inRoom(r.id, (sql) => {
+          sql.exec("CREATE TABLE test_deletion_now (at INTEGER)");
+          sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", deleted_at + 7 * DAY + 1);
+        });
+        await pass(r, T, { services: false });
+        expect((await all(r.id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(1);
+        expect((await owingRow(r.id)).map((row) => row.owed)).toEqual([1]);
+        // A deploy adds a step the erased room hasn't run, and the store provider is configured.
+        const newest = await inRoom(r.id, schemaVersionOf);
+        await inRoom(r.id, (sql) => {
+          rewindTo(sql, 111);
+          sql.exec("DROP TABLE test_app_store_provider_off");
+        });
+        // Its own alarm migrates it, with APP_SERVICES off and no wake.
+        await pass(r, T, { services: false });
+        expect(await inRoom(r.id, schemaVersionOf)).toBe(newest);
+        // Then the store's deletion runs, and its confirmed delete takes the room off the owing list.
+        await pass(r, T, { services: false });
+        expect((await calls()).filter(([, key]) => key === store.uuid)).toEqual([["delete", store.uuid], ["read", store.uuid]]);
+        await pass(r, T + SPAN, { services: false });
+        expect(await all(r.id, "SELECT gone_at FROM app_store WHERE label = ?", retired)).toEqual([{ gone_at: T + SPAN }]);
+        expect(await owingRow(r.id)).toEqual([]);
+      });
+
+      it("takes a room off the owing list when its wake answers it owes nothing, a room never made included (ruling of 2026-12-12)", async () => {
+        // A room the index lists whose own records owe nothing (as after a lost note of its last delete), and an unknown
+        // room ID that answers the same.
+        const r = await room();
+        const ghost = `ws_ghost_${crypto.randomUUID().replace(/-/g, "")}`;
+        for (const id of [r.id, ghost]) {
+          await INDEX().fetch("https://principal/internal/deleted-rooms-owing", { method: "POST", body: JSON.stringify({ workspace_id: id, deleted_at: 1, owed: 1, oldest_owed_at: 1 }) });
+        }
+        await switchedOn(() => hourly());
+        expect(await owingRow(r.id)).toEqual([]);
+        expect(await owingRow(ghost)).toEqual([]);
       });
     });
 

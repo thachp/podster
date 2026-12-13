@@ -11,7 +11,7 @@
 // deploys. They are left out of the names, and `release` reports which of them staging holds (RELEASE_SECRETS, below).
 //
 // The names aren't listed by hand. A setting's name is either the value of a `const NAME: &str = "NAME";` in a file
-// under apps/api/src that reads settings (calls `setting(` or `env.var(`), which is how the release path's modules name
+// under apps/api/src that reads settings (calls `setting(env, …)`, `crate::setting(env, …)` or `env.var(`), which is how the release path's modules name
 // their settings and the form the API's own tests read them by, or a string literal read directly, as
 // `env.var("NAME")` or `setting(env, "NAME")`. A name the source also reads with `env.secret(` or `crate::secret(`, by a
 // literal or a const, is a secret by design and is left out, and so is a name in FAILPOINTS_ONLY, below. Today that gives the release path's settings and PUBLIC_ROOMS,
@@ -32,7 +32,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const CONST = /const\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([A-Z][A-Z0-9_]*)"\s*;/g;
-const READS_SETTING = /\bsetting\s*\(|\benv\s*\.\s*var\s*\(/;
+// A file reads settings when it calls the API's own reader, `setting(env, …)` or `crate::setting(&self.env, …)`, with
+// the env as its first argument, or `env.var(`. Not any function named `setting`: `crate::previews::setting(env)` and
+// `crate::releases::setting(env)` are wrappers taking only the env, `fn setting(` is a definition, and the word in a
+// comment is prose, so none of them makes a file's consts settings.
+const READS_SETTING = /(?<![\w.:])(?:crate\s*::\s*)?setting\s*\(\s*&?[a-z_][a-z0-9_.]*\s*,|\benv\s*\.\s*var\s*\(/;
 // Read directly by a string literal: `env.var("NAME")`, `setting(env, "NAME")` or `crate::setting(env, "NAME")`.
 const LITERAL_READ = /(?:\benv\s*\.\s*var|\bsetting)\s*\(\s*(?:[a-z_][a-z0-9_]*\s*,\s*)?"([A-Z][A-Z0-9_]*)"\s*\)/g;
 // Names read only in test builds, under `#[cfg(feature = "failpoints")]`, which staging never builds, so a secret of

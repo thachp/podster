@@ -157,6 +157,8 @@ case "$1" in
     if [ "$2" = behind ]; then
       echo "$3" > "$fix/main"
       echo "REFUSE  its head is 2 commits behind main (main is at $3), so its CI never ran on the code a merge would make"
+    elif [ "$2" = guard ]; then
+      echo "REFUSE  it changes the forward-only migration guard (apps/api/build.rs), and CI ran its own copy"
     else
       echo "REFUSE  check web: FAILURE"
     fi
@@ -204,9 +206,12 @@ q() { printf '%s\n' "$@" > "$tmp/queue"; }
 
 # --help, and the queue file's refusals before anything runs.
 check "--help prints usage and exits 0" run 0 "$queue" --help
-check "--help names the queue line's shape" said "PR REVIEWED_SHA \[stacked OLD_BASE_SHA\] \[deploy\]"
+check "--help names the queue line's shape" said "PR REVIEWED_SHA \[stacked OLD_BASE_SHA\] \[deploy\] \[ack-migration-guard\]"
+check "  and says ack-migration-guard passes --ack-migration-guard for that line alone" said "passes --ack-migration-guard to merge-gate for that"
 reset
-for bad in "12 abc" "12 $(s a) stacked" "12 $(s a) deploy later" "x $(s a)" "12 $(s A)"; do
+for bad in "12 abc" "12 $(s a) stacked" "12 $(s a) deploy later" "x $(s a)" "12 $(s A)" "12 $(s a) deploy deploy" \
+  "12 $(s a) ack-migration-guard ack-migration-guard" "12 $(s a) ack" "12 $(s a) --ack-migration-guard" \
+  "12 $(s a) ack-migration-guard stacked $(s b)"; do
   q "$bad"
   check "a bad queue line ('${bad:0:12}...') is refused with exit 2" run 2 "$queue" "$tmp/queue"
 done
@@ -283,6 +288,26 @@ check "a run --from the stopped item finishes" run 0 "$queue" "$tmp/queue" --fro
 check "  the earlier item is not touched again" never_called " 301( |$)"
 check "  it merges from the named item on, in order" test "$(order)" = "302 303"
 check "  and deploys the item that asks, with the flags given" called "^deploy-staging --web$"
+
+# ack-migration-guard on a queue line, before or after deploy, passes --ack-migration-guard to merge-gate for that line
+# alone. A line without it gets plain --merge, so merge-gate refuses a change to the migration guard and the queue stops.
+reset
+for n in 321 322 323; do pr $n "$(s ${n: -1})"; diff_of "$(s ${n: -1})"; current "$main0" "$(s ${n: -1})"; done
+current "$(printf '%040d' 321)" "$(s 2)"; current "$(printf '%040d' 321)" "$(s 3)"; current "$(printf '%040d' 322)" "$(s 3)"
+q "321 $(s 1) ack-migration-guard" "322 $(s 2)" "323 $(s 3) deploy ack-migration-guard"
+check "a queue with ack-migration-guard on two lines runs: exit 0" run 0 "$queue" "$tmp/queue"
+check "  the first line's merge-gate gets the ack" called "^merge-gate 321 $(s 1) --merge --ack-migration-guard$"
+check "  the line without it doesn't" called "^merge-gate 322 $(s 2) --merge$"
+check "  the ack after deploy counts too" called "^merge-gate 323 $(s 3) --merge --ack-migration-guard$"
+check "  and that line is still deployed" called "^deploy-staging"
+reset
+pr 331 "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"
+echo "1 guard" > "$fix/gate-331"
+q "331 $(s a) deploy"
+check "a guard refusal on a line without the ack stops the queue: exit 1" run 1 "$queue" "$tmp/queue"
+check "  having asked merge-gate without the ack" called "^merge-gate 331 $(s a) --merge$"
+check "  and says why" said "STOP    #331 merge-gate: merge-gate exit 1: REFUSE  it changes the forward-only migration guard"
+check "  and deploys nothing" never_called "^deploy-staging"
 
 # A refusal for a head behind main (main moved) goes back to the update, at most three tries.
 reset
@@ -506,6 +531,11 @@ check "a dry run exits 0" run 0 "$queue" "$tmp/queue" --dry-run --web
 check "  it reports each item" said "dry run #701 at $(s a): gh pr update-branch, .*then deploy-staging --web"
 check "  ..." said "dry run #702 at $(s c): rebase onto main from $old"
 check "  it changes nothing" never_called "update-branch|pr edit|rebase|push| worktree | checkout |^merge-gate|^deploy-staging"
+reset
+pr 703 "$(s a)"; echo "$(s b)" > "$fix/pr/703/updates"
+q "703 $(s a) ack-migration-guard deploy"
+check "a dry run names the ack on a line that carries it" run 0 "$queue" "$tmp/queue" --dry-run
+check "  ..." said "dry run #703 at $(s a): gh pr update-branch, check its diff, wait for CI, merge-gate --merge --ack-migration-guard, then deploy-staging$"
 check "  and takes no lock" test ! -e "$lock"
 
 # update-branch refused for a moment: GitHub's mergeable state, read again 30 s later, decides. MERGEABLE or UNKNOWN
@@ -635,7 +665,51 @@ check "an INT while a push hangs ends the queue with exit 130" test "$code" -eq 
 check "  promptly, not at the 60 s deadline" within "$began" 10
 check "  and leaves no push running" no_hung_git
 check "  and releases the lock" test ! -e "$lock"
-check "  and removes its worktrees" bash -c "! ls -d '$TMPDIR'/podster-merge-queue/run-*/rebase-807 2> /dev/null | grep -q ."
+check "  and removes its worktrees" test -z "$(ls -d "$TMPDIR"/podster-merge-queue/run-*/rebase-807 2> /dev/null || true)"
 check "  nothing is merged" never_called "^merge-gate"
+
+# net_git_end's KILL pass, on its own: a tree that ignores TERM is KILLed a second later, but only a process that is
+# still the one read before the TERM (same start time and command). A PID the system gave to another process in that
+# second is left alone; a stand-in `ps` whose answer changes on every call plays that other process.
+end_tree() { # end_tree [PS-FOLDER]: starts a child and grandchild that ignore TERM, ends them, and writes their pids
+  PATH="${1:+$1:}$PATH" bash -c '
+    set -euo pipefail
+    . "$0"
+    ( trap "" TERM; ( trap "" TERM; exec /bin/sleep 30 ) & /bin/sleep 30 ) &
+    root=$!
+    /bin/sleep 0.5
+    net_git_tree "$root" > "$1"
+    net_git_end "$root"
+  ' "$scripts/lib/net-git.sh" "$tmp/end-pids"
+}
+end_pids_gone() { # waits up to 3 s for every pid in end-pids to be gone
+  local pid _
+  for _ in $(seq 1 30); do
+    for pid in $(cat "$tmp/end-pids"); do kill -0 "$pid" 2> /dev/null && continue 2; done
+    return 0
+  done
+  return 1
+}
+end_pids_left() { # every pid in end-pids is still running; then ends them, so nothing is left behind
+  local pid all=0
+  for pid in $(cat "$tmp/end-pids"); do kill -0 "$pid" 2> /dev/null || all=1; done
+  for pid in $(cat "$tmp/end-pids"); do kill -KILL "$pid" 2> /dev/null || true; done
+  return "$all"
+}
+end_tree
+check "net_git_end KILLs a tree that ignores TERM" end_pids_gone
+check "  which had a child and a grandchild" test "$(wc -l < "$tmp/end-pids" | tr -d ' ')" -ge 2
+mkdir -p "$tmp/other-ps"
+cat > "$tmp/other-ps/ps" <<'EOF'
+#!/usr/bin/env bash
+n=$(cat "$(dirname "$0")/n" 2> /dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$(dirname "$0")/n"
+echo "Sat Dec 12 00:00:$n 2026 another process"
+EOF
+chmod +x "$tmp/other-ps/ps"
+end_tree "$tmp/other-ps"
+check "net_git_end leaves a PID that reads as another process after the TERM" end_pids_left
+check "  having asked ps about it" test -s "$tmp/other-ps/n"
 
 finish merge-queue

@@ -115,8 +115,16 @@ export async function groupGone(pid, timeout = 30_000) {
  */
 export function startWrangler({ cwd, command = wrangler, args, env = {}, logLevel = "warn" }) {
   const log = [];
+  // When each piece of `log` arrived, by this machine's clock: wrangler's own lines carry no time, and a run that keeps a
+  // request log picks out a failure's window by these.
+  const times = [];
   const stack = spawn(command, ["dev", ...args, "--ip", "127.0.0.1", "--show-interactive-dev-session=false", "--log-level", logLevel], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true, env: { ...process.env, ...quiet, ...env } });
-  for (const stream of [stack.stdout, stack.stderr]) stream.on("data", (chunk) => log.push(chunk.toString()));
+  for (const stream of [stack.stdout, stack.stderr]) {
+    stream.on("data", (chunk) => {
+      log.push(chunk.toString());
+      times.push(Date.now());
+    });
+  }
   let stopped = false;
   const stop = () => {
     if (stopped) return;
@@ -129,7 +137,7 @@ export function startWrangler({ cwd, command = wrangler, args, env = {}, logLeve
   };
   process.on("exit", stop);
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(130));
-  return { stack, log, stop, gone: (timeout) => groupGone(stack.pid, timeout) };
+  return { stack, log, times, stop, gone: (timeout) => groupGone(stack.pid, timeout) };
 }
 
 export function startGateway({ gateway: cwd, apiConfig, persist, vars, port, inspectorPort, gatewayConfig = join(cwd, "wrangler.jsonc"), extraArgs = [], env = {}, logLevel }) {

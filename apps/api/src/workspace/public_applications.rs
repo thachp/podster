@@ -578,10 +578,7 @@ pub(super) fn handle_auto_accept(
     now: i64,
 ) -> R<Value> {
     may_manage(caller)?;
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|k| k != "auto_accept") {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(body, crate::closed_bodies::SET_PUBLIC_CLAIMS_AUTO_ACCEPT)?;
     let on = body["auto_accept"]
         .as_bool()
         .ok_or_else(ApiError::invalid_argument)?;

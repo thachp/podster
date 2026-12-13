@@ -44,10 +44,10 @@ check(finds("closed_bodies.rs: ACK_INBOX names a field twice", { source: rust.re
 check(finds("newCommand: closed_bodies.rs has no list for it, and it isn't exempt", { mutateApi: (api) => {
   api.paths["/v1/workspaces/{ws}/new-command"] = { post: { operationId: "newCommand", requestBody: { required: true, content: { "application/json": { schema: { type: "object", additionalProperties: false, properties: { policy_version: { type: "integer" } } } } } } } };
 } }), "a new closed operation with no list is found");
-check(finds("setRoomTopic: closed_bodies.rs has no list for it", { exemptions: without("setRoomTopic") }), "an exemption taken away without a list is found");
+check(finds("setSpecialists: closed_bodies.rs has no list for it", { exemptions: without("setSpecialists") }), "an exemption taken away without a list is found");
 check(finds("closed-bodies.mjs: ackInbox is exempt but has a list", { exemptions: { ...EXEMPT, extra: ["ackInbox"] } }), "an exemption for an operation with a list is found");
 check(finds("closed-bodies.mjs: goneCommand is exempt but isn't an operation", { exemptions: { ...EXEMPT, extra: ["goneCommand"] } }), "an exemption for no operation is found");
-check(finds("closed-bodies.mjs: setRoomTopic is exempt twice", { exemptions: { ...EXEMPT, extra: ["setRoomTopic"] } }), "an operation exempt twice is found");
+check(finds("closed-bodies.mjs: setSpecialists is exempt twice", { exemptions: { ...EXEMPT, extra: ["setSpecialists"] } }), "an operation exempt twice is found");
 
 if (failed) { console.error(`${failed} closed-body check(s) failed`); process.exit(1); }
 console.log("closed-bodies: every rule finds what it must");

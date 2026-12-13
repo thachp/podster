@@ -94,16 +94,6 @@ fn ever_switched(sql: &SqlStorage) -> R<bool> {
     Ok(!rows(sql, "SELECT singleton FROM testing_setting", vec![])?.is_empty())
 }
 
-/// Refuses a key the command doesn't take, so a misspelled field is never silently ignored.
-fn only_keys(body: &Value, allowed: &[&str]) -> R<()> {
-    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if object.keys().all(|key| allowed.contains(&key.as_str())) {
-        Ok(())
-    } else {
-        Err(ApiError::invalid_argument())
-    }
-}
-
 /// An optional string: absent or null is none, anything but a string refused.
 fn string(body: &Value, name: &str) -> R<Option<String>> {
     match body.get(name) {
@@ -692,7 +682,7 @@ pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now
     if !may_switch_testing(caller) {
         return Err(ApiError::not_allowed());
     }
-    only_keys(body, &["policy_version", "enabled"])?;
+    only_keys(body, crate::closed_bodies::SET_TESTING_SETTINGS)?;
     require_policy_version(sql, body)?;
     let on = body
         .get("enabled")
@@ -743,7 +733,7 @@ pub(super) fn handle_set_testers(
 ) -> R<Value> {
     let caller = &who.caller;
     recheck_testers(sql, caller, task_id)?;
-    only_keys(body, &["version", "testers"])?;
+    only_keys(body, crate::closed_bodies::SET_TASK_TESTERS)?;
     if !enabled(sql)? {
         return Err(refused(TestingError::Off));
     }

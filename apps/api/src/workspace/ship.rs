@@ -98,13 +98,7 @@ pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now
     }
     require_policy_version(sql, body)?;
     // No other field is taken, so a misspelled one is never silently ignored.
-    if body.as_object().is_none_or(|fields| {
-        fields
-            .keys()
-            .any(|key| key != "policy_version" && key != "ship")
-    }) {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(body, crate::closed_bodies::SET_SHIP)?;
     let on = body
         .get("ship")
         .and_then(Value::as_bool)

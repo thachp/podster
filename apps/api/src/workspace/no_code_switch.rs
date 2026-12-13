@@ -70,11 +70,8 @@ pub(super) fn handle(
     now: i64,
 ) -> R<Value> {
     let task = allowed(sql, caller, task_id)?;
-    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if object.keys().any(|key| key != "version") {
-        return Err(ApiError::invalid_argument());
-    }
-    let expected = object
+    only_keys(body, crate::closed_bodies::SWITCH_TASK_TO_NO_CODE)?;
+    let expected = body
         .get("version")
         .and_then(Value::as_u64)
         .ok_or_else(ApiError::invalid_argument)?;

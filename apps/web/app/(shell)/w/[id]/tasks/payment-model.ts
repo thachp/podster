@@ -111,8 +111,9 @@ export const summaryLabel = (summary: TaskPaymentSummary) => `Paid · ${summary.
 export const PAY_STEPS = ["Budget", "Funded", "Work approved", "You release", "Podster confirms", "Transferred", "Paid out"] as const;
 
 /**
- * Where the seven-step strip is: steps before `at` are done, `now` is the current one, or -1 when none is. Transferred is as
- * far as Podster can tell today, so Paid out stays grey (decision 283, question 2). Null for the states with no strip.
+ * Where the seven-step strip is: steps before `at` are done, `now` is the current one, or -1 when none is. Transferred leaves
+ * Paid out grey (decision 283, question 2) until Podster reads the payee's bank payout as paid and the record is `paid_out`.
+ * Null for the states with no strip.
  */
 export function stepsAt(status: PaymentStatus, taskStatus: string): { at: number; now: number } | null {
   const at = ({ budgeted: 0, checkout_open: 0, funded: taskStatus === "completed" ? 2 : 1, release_approved: 3, release_confirmed: 5, transferred: 6, paid_out: 7 } as Partial<Record<PaymentStatus, number>>)[status];

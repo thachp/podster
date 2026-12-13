@@ -22,7 +22,7 @@ export const FAKE_STRIPE = {
 
 /** How a read of one ID, or a write under one idempotency key, misbehaves, for its next `times` calls. */
 type Fault = { id: string; times: number; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" | "lost" | "more" | "permission" | "odd_error" | "invalid" };
-type Call = { method: string; path: string; id: string | null; version: string | null; keyed: boolean; idempotencyKey: string | null; contentType: string | null; body: string };
+type Call = { method: string; path: string; id: string | null; version: string | null; keyed: boolean; idempotencyKey: string | null; contentType: string | null; body: string; account: string | null; query: string };
 
 const calls: Call[] = [];
 const faults: Fault[] = [];
@@ -71,6 +71,17 @@ const sessionFor = async (key: string) => `cs_test_Fake${[...new Uint8Array(awai
  * `status` fault answers a 500, and an `idempotency` one a 400 `idempotency_error`, and neither makes anything, so a test sees an unknown outcome and its retry under the same key.
  */
 const transfers = new Map<string, Record<string, unknown>>();
+
+/**
+ * A connected account's payouts ("Paid out", issue 846), scripted through `/payout`: each on one account, with Stripe's
+ * `status`, `automatic` and `created` (Unix seconds), and the `source` of each balance transaction it carried (a
+ * transfer's `destination_payment`, or a payout that failed before). A list of an account's payouts, sent with
+ * `Stripe-Account`, answers those made at or after `created[gte]`, newest first, as Stripe's does; a list of one payout's
+ * balance transactions answers one transaction for each source. A fault is scripted by the account's ID for the first, the
+ * payout's for the second; a `more` fault answers the same page saying there are more.
+ */
+type PayoutState = { account: string; status: string; automatic?: boolean; created: number; carries?: string[] };
+const payouts = new Map<string, PayoutState>();
 
 /**
  * Refunds made (slice P7), one per idempotency key, as Stripe replays a key's answer, and kept by ID for their reads. A
@@ -155,6 +166,11 @@ async function control(request: Request, url: URL) {
     transfers.set(key, { object: "transfer", livemode: false, ...made });
     return json({ ok: true });
   }
+  if (url.pathname === "/payout") {
+    const { id, ...state } = (await request.json()) as PayoutState & { id: string };
+    payouts.set(id, { ...(payouts.get(id) ?? {}), ...state });
+    return json({ ok: true });
+  }
   if (url.pathname === "/dispute") {
     const { id, ...state } = (await request.json()) as DisputeState & { id: string };
     disputes.set(id, { ...(disputes.get(id) ?? {}), ...state });
@@ -182,6 +198,8 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
     idempotencyKey: request.headers.get("idempotency-key"),
     contentType: request.headers.get("content-type"),
     body: request.method === "GET" ? "" : await request.text(),
+    account: request.headers.get("stripe-account"),
+    query: url.search,
   };
   calls.push(call);
   if (!call.keyed) return json({ error: { type: "invalid_request_error" } }, 401);
@@ -212,6 +230,31 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
       : url.pathname === "/v1/refunds"
         ? [...refunds.entries()].filter(([, r]) => r.charge === by).map(([id, r]) => ({ id, object: "refund", livemode: false, ...r }))
         : [...disputes.entries()].filter(([, d]) => d.charge === by).map(([id, d]) => ({ id, object: "dispute", livemode: false, ...d }));
+    return json({ object: "list", data: fault?.kind === "live" ? data.map((d) => ({ ...d, livemode: true })) : data, has_more: fault?.kind === "more", url: url.pathname });
+  }
+  // A connected account's lists ("Paid out"): only with `Stripe-Account` naming it, as Stripe reads that account's objects.
+  if (request.method === "GET" && !read && (url.pathname === "/v1/payouts" || url.pathname === "/v1/balance_transactions")) {
+    const account = call.account;
+    if (!account) return json({ error: { type: "invalid_request_error" } }, 400);
+    if (url.pathname === "/v1/payouts") {
+      const fault = faults.find((f) => f.id === account && f.times > 0);
+      if (fault) fault.times--;
+      if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
+      const refused = refusedFor(fault?.kind);
+      if (refused) return refused;
+      const since = Number(url.searchParams.get("created[gte]") ?? "0");
+      const data = [...payouts.entries()]
+        .filter(([, p]) => p.account === account && p.created >= since)
+        .sort(([, a], [, b]) => b.created - a.created)
+        .map(([id, p]) => ({ id, object: "payout", livemode: fault?.kind === "live", status: p.status, automatic: p.automatic ?? true, created: p.created }));
+      return json({ object: "list", data, has_more: fault?.kind === "more", url: url.pathname });
+    }
+    const payout = url.searchParams.get("payout") ?? "";
+    const fault = faults.find((f) => f.id === payout && f.times > 0);
+    if (fault) fault.times--;
+    if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
+    const held = payouts.get(payout);
+    const data = held && held.account === account ? (held.carries ?? []).map((source, i) => ({ id: `txn_Fake${payout.slice(3)}${i}`, object: "balance_transaction", source })) : [];
     return json({ object: "list", data: fault?.kind === "live" ? data.map((d) => ({ ...d, livemode: true })) : data, has_more: fault?.kind === "more", url: url.pathname });
   }
   if (request.method !== "GET" || !read) return json({ error: { type: "invalid_request_error" } }, 404);
@@ -270,7 +313,9 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
       if (!transfers.has(key)) {
         const asked = new URLSearchParams(call.body);
         const id = `tr_Fake${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
-        transfers.set(key, { id, object: "transfer", livemode: false, amount: Number(asked.get("amount")), currency: asked.get("currency"), destination: asked.get("destination"), source_transaction: asked.get("source_transaction"), transfer_group: asked.get("transfer_group") });
+        // The payment the transfer makes on the payee's account, `py_`, which its balance transaction names ("Paid out").
+        const payment = `py_Fake${id.slice(7)}`;
+        transfers.set(key, { id, object: "transfer", livemode: false, amount: Number(asked.get("amount")), currency: asked.get("currency"), destination: asked.get("destination"), destination_payment: payment, source_transaction: asked.get("source_transaction"), transfer_group: asked.get("transfer_group") });
       }
       const made = transfers.get(key) ?? {};
       // A `lost` fault (slice P8): the transfer is made, and its answer never comes back, so Podster can't tell.
@@ -339,7 +384,9 @@ function readAnswer(kind: string, id: string, fault: Fault | undefined): Respons
     const answer = accountAnswer(id);
     return json({ ...answer, ...(fault?.kind === "other_id" ? { id: `${id}x` } : {}), ...(fault?.kind === "wrong_object" ? { object: "charge" } : {}), ...(fault?.kind === "live" ? { livemode: true } : {}) });
   }
-  const scripted = kind === "checkout/sessions" ? sessions.get(id) : kind === "payment_intents" ? intents.get(id) : kind === "refunds" ? refunds.get(id) : kind === "charges" ? { disputed: false, amount_refunded: 0, ...(charges.get(id) ?? {}) } : kind === "disputes" ? disputes.get(id) : undefined;
+  // A transfer made here reads back as it was made ("Paid out" reads its `destination` and `destination_payment`).
+  const made = kind === "transfers" ? [...transfers.values()].find((t) => t.id === id) : undefined;
+  const scripted = made ? made : kind === "checkout/sessions" ? sessions.get(id) : kind === "payment_intents" ? intents.get(id) : kind === "refunds" ? refunds.get(id) : kind === "charges" ? { disputed: false, amount_refunded: 0, ...(charges.get(id) ?? {}) } : kind === "disputes" ? disputes.get(id) : undefined;
   return json({
     ...(scripted ?? {}),
     id: fault?.kind === "other_id" ? `${id}x` : id,

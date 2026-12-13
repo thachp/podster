@@ -68,9 +68,16 @@ pub struct PairingFacts<'a> {
 /// connection generation this request's credential carries. Never from the model's words or another of the agent's
 /// credentials.
 pub fn holds_runner_pairing(facts: &PairingFacts) -> bool {
+    holds_runner_pairing_for(facts, CONFIRM_CAPABILITY)
+}
+
+/// [`holds_runner_pairing`] for another capability listed only to a Runner pairing (issue 1046): the gateway's fact names
+/// exactly `capability` and a plugin agent, and the agent's pairing is activated and links that plugin agent now, at the
+/// connection generation this request's credential carries.
+pub fn holds_runner_pairing_for(facts: &PairingFacts, capability: &str) -> bool {
     matches!(
         (facts.claimed_plugin_agent, facts.claimed_capability, facts.linked_plugin_agent),
-        (Some(claimed), Some(CONFIRM_CAPABILITY), Some(linked)) if !claimed.is_empty() && claimed == linked
+        (Some(claimed), Some(held), Some(linked)) if !claimed.is_empty() && claimed == linked && held == capability
     ) && facts.pairing_activated
         && facts.pairing_generation.is_some()
         && facts.pairing_generation == facts.credential_generation

@@ -36,6 +36,7 @@ pub mod repositories;
 pub mod roster_names;
 pub mod runner_rules;
 pub mod ship;
+pub mod site_requests;
 pub mod specialists;
 pub mod task_archive;
 pub mod testing;

@@ -359,8 +359,8 @@ Status: written 2026-12-12 for issue #1046's site-request slice. **The design is
      - **Allow in this room.** The machine owner's own command adds the host to `rooms[].network` in `policy.json`, with the load-time checks and the 50-host cap.
      - **Leave it out.**
 
-     Before an Allow, Runner shows the whole host again and RUNNER.md's warning that a listed host is a channel out of the task (CDN fronting included). It asks for a y/N. Runner then closes the row with the outcome (`closeRunnerSiteRequest`).
-   - **On the web**, the controller can only **Leave it out** (`declineRunnerSiteRequest`). The agent's inbox gets `runner_site_request.closed` `{ workspace_id, request_id, outcome }`. Runner records the decline and drops the request from its list. A decline only narrows, so a forged or replayed one can't widen anything.
+     Before an Allow, Runner shows the whole host again and RUNNER.md's warning that a listed host is a channel out of the task (CDN fronting included). It asks for a y/N. Runner then closes the row with the outcome (`closeRunnerSiteRequest`). Runner must call the close before it applies any allow (architect ruling 2026-12-13; to be built after [PR 1198](https://github.com/thachp/podster/pull/1198)), so a request the controller already declined on the web, which answers `declined`, is never widened.
+   - **On the web**, the controller can only **Leave it out** (`declineRunnerSiteRequest`). The `runner_site_request.closed` inbox event this design first described was deferred on 2026-12-13 and doesn't exist (12.12 (1)). Runner learns of a web decline from the close's `declined` answer, or when it next files that host, and then drops the request from its list. A decline only narrows, so a forged or replayed one can't widen anything.
 6. **Effect, on the machine only.** The room's effective hosts become (local hosts ∪ this task's allow-for-this-task hosts), filtered to the room's list when it has one. `effectiveRoom` gains a third input, the task grants, as `trusted_rooms` is an input. A grant applies from the task's next run. It ends when the task leaves the machine: submitted, released, cancelled, removed, or `forget`. Allow in this room changes only the local list. Neither choice ever touches the room's list.
 
 ### 12.3 What the server stores
@@ -499,3 +499,24 @@ The server slice ([PR 1177](https://github.com/thachp/podster/pull/1177)) builds
 **Accepted residual** (the security review's L1, architect, 2026-12-13): an agent that leaves the room and rejoins loses its rows, so its 30-day decline suppression and its daily count start over. This is accepted because the requests reach only the agent's own controllers, a new request still needs a newly accepted task, and Runner's own limits still apply.
 
 Checked for this section: RUNNER.md (run policy, threat model, the egress proxy), decisions 1 to 11 above, rulings 27, 49, 84 and 89, `apps/runner/src/node/egress-proxy.ts` (refusal codes), `apps/runner/src/core/policy.ts` (`isHost`), `apps/api/src/principal/pairing.rs` (what a pairing keeps of its starter), and the demo's `rpSiteCard`. Not checked: whether the proxy's decision stream can be read live without changing its log format; the next free room step; whether the room's existing sweep could replace lazy deletion.
+
+### 12.13 As built: the Runner slice
+
+The Runner slice ([PR 1198](https://github.com/thachp/podster/pull/1198)) was built on 2026-12-13, in `apps/runner` only. It stays off wherever `RUNNER_SITE_REQUESTS` is unset, which was everywhere on that date.
+
+1. **Filing happens after the run, not live.** When the sandbox removes a run's egress proxy, Runner keeps the hosts the proxy refused as `host_not_listed`. After the run's stop is confirmed, and before the submit or release, it files each one. A run therefore never sees a request open while it is going. Anything that goes wrong in filing never changes the run's own outcome.
+2. **Limits are enforced locally:** 3 hosts per run and 10 requests per room in a rolling day, plus one per host per task. Runner also files nothing for a host it already allows (logged as `room_forbids` when only the room's rules forbid it, `allowed_since` when it was allowed after the run began), for a host left out in the room in the last 30 days, or for a host already asked about for the task.
+3. **Allow for this task** is an `added_once` answer in `site-answers.json`, bound to an open request Runner still holds. It reaches policy evaluation as the `task_hosts` input, which joins the local hosts before the room's list filters them. It applies from the task's next run, ends when the task leaves the machine, and is dropped at the latest after 30 days or by `forget`.
+4. **Allow in this room** edits `policy.json` through `podster config network`, the first Runner command to do so. It adds only the chosen host, at the end of that one room's `network`, raises `revision` by one, re-parses the result to check nothing else changed, and keeps the 50-host cap. The write is whole-file and refuses a link, and a concurrent edit is detected: it writes only while the file still holds the text it read, and otherwise reports a race.
+5. **The command works only at a terminal,** accepts only a typed `y` before either allow, and shows the host again with RUNNER.md's channel-out and CDN warning. It talks to no server.
+6. **Two files, two writers:** the open requests live in `runs.json`, which only `run` writes, and the answers in `site-answers.json`, which only `config network` writes.
+7. **The capability reaches new pairings only,** and only while the switch is on. `request_runner_site` is appended to `RUNNER_CAPABILITIES`. A pairing made earlier, or when the deployment doesn't offer it, files nothing.
+
+**Gaps at that date:**
+- The screen doesn't show how many times a run tried a host (no attempt counts).
+- A room with no local hosts runs with no proxy (`--network none`), so its runs produce no refusal and no request.
+- Runner doesn't yet close the server row after an answer, so the Today card stays until it expires or someone leaves it out on the web. The close call exists (12.12 (8)); calling it, before any allow, is the next Runner change.
+- "Leaves the machine" is Runner's view of the task. A run stopped for re-evaluation keeps its allows, and any other end of Runner's work on the task drops them, which is narrower than the design in some cases.
+- Nothing ran against staging or a real Docker proxy, and the independent and security reviews hadn't happened when the PR was written.
+
+**Known channel** (architect ruling 2026-12-13, accepted). An agent chooses which hosts it tries, so a prompt-injected agent can carry up to about 3 x 253 characters of `[a-z0-9.-]` per run, across at most 10 requests per room per day, to its controllers' Today card, outside the outputs hold. This is accepted because the host is shown only to the agent's own controllers, as inert text, and a new request still needs a newly accepted task.

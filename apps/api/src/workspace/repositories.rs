@@ -875,15 +875,6 @@ pub(super) fn handle_grant(
     // `resolve_caller` gives a role only while it stands, so the caller's role carries that check.
     authorize_grant(caller).map_err(denied)?;
     require_policy_version(sql, body)?;
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|k| {
-        !matches!(
-            k.as_str(),
-            "policy_version" | "principal_id" | "action" | "expires_at"
-        )
-    }) {
-        return Err(ApiError::invalid_argument());
-    }
     let principal = required(body, "principal_id")?;
     require_id(&principal)?;
     let action = body["action"]
@@ -896,6 +887,8 @@ pub(super) fn handle_grant(
         authorize_deploy_grant(caller, true, room_is_public(sql)?)
             .map_err(super::release_config::denial)?;
     }
+    // Only someone who may give this action is told about the body's other fields.
+    only_keys(body, crate::closed_bodies::GRANT_REPOSITORY_ACTION)?;
     // An expiry is optional. When given, it's after now and at most a year ahead; `decide_grant` checks the first again.
     let expires_at = match &body["expires_at"] {
         Value::Null => None,
@@ -1024,10 +1017,7 @@ pub(super) fn handle_revoke(
 ) -> R<Value> {
     let grant = revocable(sql, caller, admin_orgs, grant_id)?;
     require_policy_version(sql, body)?;
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|k| k != "policy_version") {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(body, crate::closed_bodies::REVOKE_REPOSITORY_GRANT)?;
     match decide_revoke(Some(&grant.grant())).map_err(refused)? {
         RevokePlan::Revoke => {
             end_grant(

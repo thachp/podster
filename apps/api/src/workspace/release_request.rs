@@ -229,6 +229,7 @@ struct Named {
 }
 
 fn parse(body: &Value) -> R<Named> {
+    only_keys(body, crate::closed_bodies::REQUEST_RELEASE)?;
     let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
     let candidate = fields.contains_key("candidate");
     if fields.keys().any(|key| {

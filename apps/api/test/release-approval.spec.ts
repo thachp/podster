@@ -248,6 +248,8 @@ describe("who may approve or decline", () => {
         const before = await everything(r);
         const answer = await (verb === "approve" ? approve : decline)(r, who(r));
         expect(refused(answer), `${verb}: ${why}: ${answer.text}`).toEqual(want);
+        // Closed bodies (architect 2026-12-13): an approval with a field it doesn't take is answered the same.
+        if (verb === "approve") expect(refused(await switchedOn(() => api(who(r), "POST", path(r, "approve"), { bogus: true }))), `${why}: extra`).toEqual(want);
         expect(await everything(r), `${verb}: ${why}`).toBe(before);
       }
     }
@@ -286,6 +288,7 @@ describe("who may approve or decline", () => {
     await inRoom(r.room, (s) => void s.exec("UPDATE release SET state = 'declined', declined_by = ?, declined_at = 1 WHERE id = ?", r.owner.id, r.release));
     const before = await everything(r);
     expect(refused(await approve(r))).toEqual([409, "invalid_transition"]);
+    expect(refused(await switchedOn(() => api(r.owner, "POST", path(r, "approve"), { bogus: true })))).toEqual([409, "invalid_transition"]);
     expect(refused(await decline(r))).toEqual([409, "invalid_transition"]);
     const missing = `rel_${"0".repeat(32)}`;
     expect(refused(await switchedOn(() => api(r.owner, "POST", path(r, "approve", missing))))).toEqual([404, "not_found"]);

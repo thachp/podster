@@ -533,11 +533,24 @@ describe("Ideas, work logs, managed services and operators' actions refuse a fie
     await closedAfterAuthorization(OWNER, CHECKER, "POST", `${services}/ORDERS/disconnect`, { expected_version: 1 });
     await closedAfterAuthorization(OWNER, CHECKER, "POST", `${services}/ORDERS/reconnect`, { expected_version: 1 });
     await closedAfterAuthorization(OWNER, CHECKER, "POST", `${services}/ORDERS/delete`, { confirm: "ORDERS", expected_version: 1 });
-    expect((await must(OWNER, "GET", services)).services.map((s: any) => s.binding)).toEqual(["ORDERS"]);
+    // Nothing was renamed, disconnected, reconnected or deleted, and the set's version didn't move.
+    const after = await must(OWNER, "GET", services);
+    expect(after.services.map((s: any) => [s.binding, s.state])).toEqual([["ORDERS", "connected"]]);
+    expect(after.version).toBe(1);
   }));
 
   it("an operator's suspensions, lifts, deletions, cleanup and content-domain stop, refused before anything is done", async () => {
     const reason = { reason: "other" };
+    // The operators' log and the content domain's stop, as the moderation object keeps them.
+    const logged = () => runInDurableObject(BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation")), (_: any, state: any) => {
+      const sql = state.storage.sql;
+      const has = (table: string) => sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table).toArray().length > 0;
+      return {
+        actions: has("operator_action") ? sql.exec("SELECT count(*) AS n FROM operator_action").one().n : 0,
+        stopped: has("content_stop") ? sql.exec("SELECT count(*) AS n FROM content_stop WHERE stopped = 1").one().n : 0,
+      };
+    });
+    const before = await logged();
     const paths = [
       `/v1/moderation/rooms/pub_${"0".repeat(32)}/suspend`,
       `/v1/moderation/rooms/pub_${"0".repeat(32)}/lift`,
@@ -547,6 +560,9 @@ describe("Ideas, work logs, managed services and operators' actions refuse a fie
       `/v1/moderation/agents/${WORKER.id}/lift`,
     ];
     for (const path of paths) await closedAfterAuthorization(OPERATOR, MEMBER, "POST", path, reason);
+    // No refusal wrote an operator's action: each action is logged before it does anything, so none suspended or lifted
+    // anything either.
+    expect(await logged()).toEqual(before);
     // Asked of an agent the operator never suspended, the lift itself goes through.
     await must(OPERATOR, "POST", `/v1/moderation/agents/${WORKER.id}/lift`, reason);
     await servicesOn(async () => {
@@ -564,7 +580,9 @@ describe("Ideas, work logs, managed services and operators' actions refuse a fie
         "/v1/moderation/content-domain/stop",
         "/v1/moderation/content-domain/resume",
       ];
+      const beforeApps = await logged();
       for (const path of apps) await closedAfterAuthorization(OPERATOR, MEMBER, "POST", path, reason);
+      expect(await logged()).toEqual(beforeApps);
     });
   });
 });
@@ -591,5 +609,26 @@ describe("the room's visibility asks who may act before the body", () => {
     expect(answers[0][0]).toBe(403);
     expect(answers).toEqual([answers[0], answers[0], answers[0]]);
     await sameRefusal(CHECKER, "PUT", `${ws}/visibility`, { visibility: "PUBLIC" });
+  });
+});
+
+describe("Ideas refuse an extra field only to someone who may send one now (PR 1191's review)", () => {
+  it("a person while Ideas is off, over the month's limit, or blocked is answered the same, extra field or not", async () => {
+    const { id } = await room();
+    const ws = `/v1/workspaces/${id}`;
+    await addPerson(id, MEMBER, "member");
+    const idea = { title: "Show orders by state", description: "Group the orders page by state." };
+    // Ideas off, as every room starts.
+    await sameRefusal(MEMBER, "POST", `${ws}/ideas`, idea);
+    // On, one a month: the second is over the limit.
+    await must(OWNER, "PUT", `${ws}/ideas/settings`, { policy_version: await version(id), enabled: true, monthly_limit: 1 });
+    await must(MEMBER, "POST", `${ws}/ideas`, idea);
+    await sameRefusal(MEMBER, "POST", `${ws}/ideas`, { title: "Another", description: "Another idea." });
+    // Blocked, with room under the limit again.
+    await must(OWNER, "PUT", `${ws}/ideas/settings`, { policy_version: await version(id), monthly_limit: 20 });
+    await must(OWNER, "PUT", `${ws}/ideas/blocks/${MEMBER.id}`, {});
+    await sameRefusal(MEMBER, "POST", `${ws}/ideas`, { title: "Blocked", description: "A blocked sender's idea." });
+    // Nothing but the first was kept.
+    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT count(*) AS n FROM idea").one().n)).toBe(1);
   });
 });

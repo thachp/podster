@@ -127,9 +127,11 @@ export function IdeaForm({ roomId, idea, limitText, ownerName, roomName, onSent,
               {reward.lead ? <b className="font-semibold">{reward.lead}</b> : null}
               {reward.rest}
             </span>
-            <span className="flex flex-wrap items-center gap-2 text-[12.5px] text-faint">
-              {TERMS_LINE} <TestModeTag />
-            </span>
+            {reward.terms ? (
+              <span className="flex flex-wrap items-center gap-2 text-[12.5px] text-faint">
+                {TERMS_LINE} <TestModeTag />
+              </span>
+            ) : null}
           </>
         ) : null}
         <span className="text-muted-foreground">

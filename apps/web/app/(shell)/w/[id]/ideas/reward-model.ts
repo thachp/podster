@@ -100,18 +100,24 @@ export const rewardsHref = (roomId: string) => `/w/${encodeURIComponent(roomId)}
  */
 export const rewardsVisible = (rewards: IdeaRewards | null) => rewards !== null && (rewards.switched_on || rewards.round !== null || rewards.ended_rounds.length > 0 || rewards.owed.length > 0);
 
-/** Whether the Send idea form shows a reward line: only while a funded round is open and rewards are on. */
+/**
+ * Whether the Send idea form shows a reward line: while a funded round is open and rewards are on, or, for the owner or a
+ * human admin, whenever rewards are on (`not_eligible` comes before the round in core's `offer`).
+ */
 export const offerShows = (offer: IdeaRewardOffer | null) => offer !== null && (offer.state === "offered" || offer.state === "paused" || offer.state === "not_eligible");
 
 /** The one plain line about using the idea (the owner's Q7), written fresh, for the sandbox pilot. */
 export const TERMS_LINE = "By sending it you agree the workroom may use your idea freely and owes you nothing, unless it's accepted with a reward shown here.";
 
-/** The Send idea form's reward line, above Send (the demo's `irwFormLine`). Null while nothing is offered or paused. */
-export function offerLine(offer: IdeaRewardOffer | null): { lead: string | null; rest: string } | null {
+/**
+ * The Send idea form's reward line, above Send (the demo's `irwFormLine`). Null while nothing is offered or paused. `terms`
+ * says whether the one plain line about using the idea goes with it: not for the owner or a human admin, who are never paid.
+ */
+export function offerLine(offer: IdeaRewardOffer | null): { lead: string | null; rest: string; terms: boolean } | null {
   if (!offer || !offerShows(offer)) return null;
-  if (offer.state === "not_eligible") return { lead: null, rest: "Nothing is paid for ideas from the owner, a human admin or the round's funder." };
-  if (offer.state === "offered" && offer.amount_minor !== null) return { lead: `${dollars(offer.amount_minor)} if it's accepted`, rest: ", paid through Stripe once Podster confirms it. The amount is fixed when you send it." };
-  return { lead: null, rest: "Rewards are paused: the round's money is all promised. You can still send an idea; it goes with no reward." };
+  if (offer.state === "not_eligible") return { lead: null, rest: "Nothing is paid for ideas from the owner or a human admin.", terms: false };
+  if (offer.state === "offered" && offer.amount_minor !== null) return { lead: `${dollars(offer.amount_minor)} if it's accepted`, rest: ", paid through Stripe once Podster confirms it. The amount is fixed when you send it.", terms: true };
+  return { lead: null, rest: "Rewards are paused: the round's money is all promised. You can still send an idea; it goes with no reward.", terms: true };
 }
 
 /** Your ideas' "Reward" row (the demo's `irwMineLine`): only for someone who may be paid, while a funded round is open. */

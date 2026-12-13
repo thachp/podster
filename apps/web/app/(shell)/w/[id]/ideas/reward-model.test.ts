@@ -28,8 +28,10 @@ describe("idea rewards, as the screens say them", () => {
     expect(offerLine(null)).toBeNull();
     expect(offerLine({ state: "switched_off", amount_minor: null, currency: "usd" })).toBeNull();
     expect(offerLine({ state: "no_round", amount_minor: null, currency: "usd" })).toBeNull();
-    expect(offerLine({ state: "offered", amount_minor: 2000, currency: "usd" })).toEqual({ lead: "$20 if it's accepted", rest: ", paid through Stripe once Podster confirms it. The amount is fixed when you send it." });
+    expect(offerLine({ state: "offered", amount_minor: 2000, currency: "usd" })).toEqual({ lead: "$20 if it's accepted", rest: ", paid through Stripe once Podster confirms it. The amount is fixed when you send it.", terms: true });
     expect(offerLine({ state: "paused", amount_minor: null, currency: "usd" })?.rest).toMatch(/^Rewards are paused/);
+    // The owner or a human admin: core answers not_eligible before it looks at the round, so the demo's one line, no terms line.
+    expect(offerLine({ state: "not_eligible", amount_minor: null, currency: "usd" })).toEqual({ lead: null, rest: "Nothing is paid for ideas from the owner or a human admin.", terms: false });
     expect(mineLine({ state: "offered", amount_minor: 2000, currency: "usd" })).toBe("$20 for an idea that's accepted, fixed when you send it. Only accepted ideas are paid.");
     expect(mineLine({ state: "not_eligible", amount_minor: null, currency: "usd" })).toBeNull();
   });

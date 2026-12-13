@@ -79,7 +79,8 @@ import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, pe
  * `request_runner_site` (issue 1046, RUNNER-POLICY.md section 12, ruling 101) lets Runner ask the agent's controller to add a
  * site the egress proxy refused, on the machine. It reaches a pairing's defaults only while RUNNER_SITE_REQUESTS is on, and
  * is listed and run only for a Runner pairing that holds it, under the same pairing check. Pairings made before then don't
- * hold it.
+ * hold it. `close_runner_site_request` (the same section, step 5) lets Runner close its own request with the machine owner's
+ * answer, under the same switch and check; pairings made before it was added don't hold it.
  */
 export const RUNNER_CAPABILITIES = [
   "get_identity", "list_workspaces", "get_workspace", "get_workroom_brief", "list_activity", "read_inbox", "ack_inbox", "list_tasks", "get_task",
@@ -88,7 +89,7 @@ export const RUNNER_CAPABILITIES = [
   "submit_idea", "attach_work_log",
   "list_task_references", "read_task_reference",
   "get_runner_rules", "confirm_runner_rules",
-  "request_runner_site",
+  "request_runner_site", "close_runner_site_request",
 ] as const;
 
 /** Redemptions one network may make, per minute and per day, counted exactly. */

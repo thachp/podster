@@ -16,6 +16,8 @@
 //   to a Runner pairing that holds it while the gateway's RUNNER_SITE_REQUESTS is on; the decline is person_only. A request
 //   takes exactly core's `FIELDS`, `room_lists` is exactly core's `RoomLists`, and no request schema carries free text, a
 //   person or a URL (decision 4). The decline answers a closed state only, and there is no operation that allows a site.
+//   Runner closes its own request through `close_runner_site_request` only, listed the same way, with exactly core's
+//   `CLOSE_OUTCOMES`, never `declined` or `expired`, and answers a closed state only.
 // runner-rules.test.mjs shows each rule finds what it must.
 import { readFileSync } from "node:fs";
 import { enumNames } from "./core-sets.mjs";
@@ -36,19 +38,26 @@ export const FIELDS = [...(CORE.match(/pub const FIELDS: \[&str; \d+\] = \[([^\]
 export const TOOLS = enumNames(CORE, "Tool", "name");
 export const FAIL_CODES = enumNames(CORE, "FailCode", "code");
 const SITE_CORE = readFileSync(new URL("../../crates/core/src/site_requests.rs", import.meta.url), "utf8").replace(/\/\/[^\n]*/g, "");
-/** Site requests' two operations: method, path and the one capability that reaches it (null: person_only). */
+/** Site requests' three operations: method, path and the one capability that reaches it (null: person_only). */
 export const SITE_OPERATIONS = {
   createRunnerSiteRequest: ["post", "/v1/workspaces/{ws}/runner-site-requests", "request_runner_site"],
+  closeRunnerSiteRequest: ["post", "/v1/workspaces/{ws}/runner-site-requests/{request}/close", "close_runner_site_request"],
   declineRunnerSiteRequest: ["post", "/v1/workspaces/{ws}/runner-site-requests/{request}/decline", null],
+};
+/** What each Runner operation's summary must say, beyond the listing. */
+const SITE_WORDS = {
+  createRunnerSiteRequest: ["through its own Runner pairing", "any other credential", "never fixed up", "`site_request_declined`", "`rate_limited`", "never the host"],
+  closeRunnerSiteRequest: ["through its own Runner pairing", "any other credential", "whether or not the request exists", "disconnect fence", "unchanged", "never the host"],
 };
 /** `crates/core`'s site request fields, `RoomLists` and `State`, in their order. */
 export const SITE_FIELDS = [...(SITE_CORE.match(/pub const FIELDS: \[&str; \d+\] = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
 export const ROOM_LISTS = enumNames(SITE_CORE, "RoomLists", "name");
 export const SITE_STATES = enumNames(SITE_CORE, "State", "name");
+export const CLOSE_OUTCOMES = [...(SITE_CORE.match(/pub const CLOSE_OUTCOMES: \[&str; \d+\] = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
 const SITE_ITEM = ["workspace_id", "workspace_name", "agent_id", "request_id", "task_id", "task_title", "host", "room_lists", "created_at", "expires_at"];
 /** No site request schema carries agent text, a person or a link (decision 4). */
 const SITE_FORBIDDEN = /reason|note|text|message|description|person|url|link|allow/;
-const SITE_SCHEMAS = ["CreateRunnerSiteRequest", "RunnerSiteRequestFiled", "RunnerSiteRequestDeclined", "RunnerSiteRequestAttention"];
+const SITE_SCHEMAS = ["CreateRunnerSiteRequest", "RunnerSiteRequestFiled", "CloseRunnerSiteRequest", "RunnerSiteRequestClosed", "RunnerSiteRequestDeclined", "RunnerSiteRequestAttention"];
 
 /** Names no rules schema may hold: Podster never accepts an acknowledgment or names a repository for a machine. */
 const FORBIDDEN = /trust|acknowledg|warning|share|repositor|repo|mode|unattended|allowed_orgs|caps/;
@@ -131,7 +140,7 @@ function siteRequestProblems(api, classes) {
       if (caps.length !== 1 || caps[0] !== capability) problems.push(`${id}: its one capability must be ${capability}`);
       if (personOnly.includes(id)) problems.push(`${id}: can't be person_only`);
       if (!summary.includes("listed only to a Runner pairing that holds it, while the gateway's `RUNNER_SITE_REQUESTS` is on")) problems.push(`${id}: its summary must say its capability is listed only to a Runner pairing that holds it, while RUNNER_SITE_REQUESTS is on`);
-      for (const words of ["through its own Runner pairing", "any other credential", "never fixed up", "`site_request_declined`", "`rate_limited`", "never the host"]) if (!summary.includes(words)) problems.push(`${id}: its summary must say ${words}`);
+      for (const words of SITE_WORDS[id] ?? []) if (!summary.includes(words)) problems.push(`${id}: its summary must say ${words}`);
     } else {
       if (caps.length) problems.push(`${id}: can't be a capability`);
       if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
@@ -140,7 +149,7 @@ function siteRequestProblems(api, classes) {
   }
   for (const [name, cap] of Object.entries(capabilities)) {
     const path = operations.get(cap.operation)?.path ?? "";
-    if (/\/runner-site-requests(\/|$)/.test(path) && name !== "request_runner_site") problems.push(`${name}: reaches a site request route, which only request_runner_site may`);
+    if (/\/runner-site-requests(\/|$)/.test(path) && SITE_OPERATIONS[cap.operation]?.[2] !== name) problems.push(`${name}: reaches a site request route, which only request_runner_site and close_runner_site_request may, each its own`);
   }
   for (const name of SITE_SCHEMAS) {
     if (schemas[name]?.additionalProperties !== false) problems.push(`${name}: must be closed (additionalProperties: false)`);
@@ -149,6 +158,10 @@ function siteRequestProblems(api, classes) {
   if (!sameList(Object.keys(schemas.CreateRunnerSiteRequest?.properties ?? {}), SITE_FIELDS)) problems.push(`CreateRunnerSiteRequest: takes exactly core's FIELDS (${SITE_FIELDS.join(", ")})`);
   for (const name of ["CreateRunnerSiteRequest", "RunnerSiteRequestAttention"]) if (!sameList(schemas[name]?.properties?.room_lists?.enum, ROOM_LISTS)) problems.push(`${name}.room_lists: must be core's RoomLists (${ROOM_LISTS.join(", ")})`);
   if (!sameList(schemas.RunnerSiteRequestDeclined?.properties?.state?.enum, SITE_STATES.filter((state) => state !== "open"))) problems.push("RunnerSiteRequestDeclined.state: must be core's closed States");
+  if (!sameList(schemas.RunnerSiteRequestClosed?.properties?.state?.enum, SITE_STATES.filter((state) => state !== "open"))) problems.push("RunnerSiteRequestClosed.state: must be core's closed States");
+  if (!CLOSE_OUTCOMES.length || CLOSE_OUTCOMES.some((outcome) => !SITE_STATES.includes(outcome) || ["open", "declined", "expired"].includes(outcome))) problems.push("crates/core: CLOSE_OUTCOMES must be closed States other than declined and expired");
+  if (!sameList(Object.keys(schemas.CloseRunnerSiteRequest?.properties ?? {}), ["outcome"])) problems.push("CloseRunnerSiteRequest: takes exactly outcome");
+  if (!sameList(schemas.CloseRunnerSiteRequest?.properties?.outcome?.enum, CLOSE_OUTCOMES)) problems.push(`CloseRunnerSiteRequest.outcome: must be core's CLOSE_OUTCOMES (${CLOSE_OUTCOMES.join(", ")})`);
   if (!sameList(schemas.RunnerSiteRequestFiled?.properties?.state?.enum, ["open"])) problems.push("RunnerSiteRequestFiled.state: must be open");
   if (!sameList(Object.keys(schemas.RunnerSiteRequestAttention?.properties ?? {}), SITE_ITEM)) problems.push(`RunnerSiteRequestAttention: holds exactly ${SITE_ITEM.join(", ")}`);
   if (!sameList(schemas.RunnerSiteRequestAttention?.properties?.task_title?.type, ["string", "null"])) problems.push("RunnerSiteRequestAttention.task_title: must be a string or null (decision 5)");

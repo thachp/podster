@@ -83,7 +83,7 @@ export interface Env {
    */
   RUNNER_ROOM_RULES?: string;
   /**
-   * Lists Runner's site request tool, request_runner_site, to Runner pairings that hold it, and answers people's site
+   * Lists Runner's site request tools, request_runner_site and close_runner_site_request, to Runner pairings that hold them, and answers people's site
    * request routes and Today's site request cards, when exactly "true" (issue 1046, RUNNER-POLICY.md section 12, ruling
    * 101); never to MCP, A2A or other Agent Auth clients. Unset everywhere until Runner's and the web's slices and the
    * security review.

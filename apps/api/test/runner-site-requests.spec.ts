@@ -6,7 +6,8 @@ import { rewindTo, schemaVersionOf, step } from "./schema-steps.ts";
 
 // Site requests to the machine's owner, the server slice (issue 1046, RUNNER-POLICY.md section 12; the architect's ruling
 // 101): the room step, filing through a Runner pairing, the host's grammar, the durable limits, expiry and deletion, the
-// controller's decline, Today's attention read and departure. SR-03 to SR-07 where they apply to the server.
+// controller's decline, Runner's own close, Today's attention read and departure. SR-03 to SR-07 where they apply to the
+// server.
 
 const BINDINGS = env as any;
 let key: any;
@@ -28,6 +29,14 @@ const RUNNER: Who = { id: "agt_srq_runner", org: ORG, pairing: { plugin_agent: P
 const RUNNER_BARE: Who = { id: RUNNER.id, org: ORG };
 /** The same pairing calling with the confirmation's capability: not this one. */
 const RUNNER_CONFIRMING: Who = { id: RUNNER.id, org: ORG, pairing: { plugin_agent: PLUGIN, capability: "confirm_runner_rules" } };
+/** The same pairing closing its own request (RUNNER-POLICY.md 12.2, step 5). */
+const RUNNER_CLOSING: Who = { id: RUNNER.id, org: ORG, pairing: { plugin_agent: PLUGIN, capability: "close_runner_site_request" } };
+/** Another agent with a Runner pairing of its own, closing: in the room or in another. */
+const OTHER_PLUGIN = "srq_other_runner_plugin";
+const OTHER_RUNNER: Who = { id: "agt_srq_other_runner", org: ORG, pairing: { plugin_agent: OTHER_PLUGIN, capability: "close_runner_site_request" } };
+/** A paired agent taking part only in another room. */
+const FAR_PLUGIN = "srq_far_runner_plugin";
+const FAR_RUNNER: Who = { id: "agt_srq_far_runner", org: ORG, pairing: { plugin_agent: FAR_PLUGIN, capability: "close_runner_site_request" } };
 /** An agent with no pairing on its Principal, claiming one. */
 const PLAIN: Who = { id: "agt_srq_plain", org: ORG, pairing: { plugin_agent: "srq_other_plugin", capability: CAPABILITY } };
 const HOST = "registry.npmjs.org";
@@ -77,11 +86,13 @@ async function seedPairing(agent: string, plugin: string) {
 beforeAll(async () => {
   key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
   for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
-  for (const who of [RUNNER, PLAIN]) {
+  for (const who of [RUNNER, PLAIN, OTHER_RUNNER, FAR_RUNNER]) {
     const res = await SELF.fetch(`https://api.internal/v1/agents/${who.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(CONTROLLER) }, body: JSON.stringify({ org_id: ORG, name: who.id }) });
     if (res.status !== 200) throw new Error(`register ${who.id}: ${res.status}`);
   }
   await seedPairing(RUNNER.id, PLUGIN);
+  await seedPairing(OTHER_RUNNER.id, OTHER_PLUGIN);
+  await seedPairing(FAR_RUNNER.id, FAR_PLUGIN);
 });
 
 const madeRooms: string[] = [];
@@ -123,6 +134,8 @@ const RUN = () => crypto.randomUUID();
 const sites = (id: string) => `/v1/workspaces/${id}/runner-site-requests`;
 const file = (id: string, task: string, fields: Record<string, unknown> = {}, who: Who = RUNNER, idempotencyKey?: string) =>
   api(who, "POST", sites(id), { task_id: task, run_id: RUN(), host: HOST, room_lists: "listed", ...fields }, idempotencyKey);
+const close = (id: string, request: string, outcome: unknown = "added", who: Who = RUNNER_CLOSING, idempotencyKey?: string, extra: Record<string, unknown> = {}) =>
+  api(who, "POST", `${sites(id)}/${request}/close`, { outcome, ...extra }, idempotencyKey);
 const decline = (id: string, request: string, who: Who = CONTROLLER, idempotencyKey?: string) => api(who, "POST", `${sites(id)}/${request}/decline`, {}, idempotencyKey);
 const attention = async (who: Who, id: string) => {
   const read = await api(who, "GET", "/v1/me/runner-rules/attention");
@@ -394,6 +407,126 @@ describe("the controller's decline (Leave it out)", () => {
   });
 });
 
+// RUNNER-POLICY.md 12.2 step 5: Runner closes its own request with the machine owner's answer.
+describe("Runner's close", () => {
+  const MISSING = "srq_00000000000000000000000000000000";
+  async function join(id: string, who: Who) {
+    const r = await api(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: who.id, kind: "agent", org_id: ORG, role: "member", policy_version: await version(id) });
+    expect(r.status, `add ${who.id}: ${r.text}`).toBe(200);
+  }
+
+  it("closes the filing Runner's own open request with each outcome, records no room event, and leaves Today", async () => {
+    const { id, task } = await room();
+    for (const [n, outcome] of (["added", "added_once", "left_out", "withdrawn"] as const).entries()) {
+      const host = `h${n}.example.com`;
+      const made = await file(id, task, { host });
+      expect(made.status, made.text).toBe(200);
+      const request = made.body.request_id as string;
+      expect((await attention(CONTROLLER, id)).map((r) => r.request_id)).toEqual([request]);
+      const events = (await all(id, "SELECT count(*) AS n FROM event"))[0].n;
+      const audits = (await all(id, "SELECT count(*) AS n FROM audit_event"))[0].n;
+      const done = await close(id, request, outcome);
+      expect([outcome, done.status, done.body], done.text).toEqual([outcome, 200, { request_id: request, state: outcome }]);
+      expect(done.text).not.toContain(host);
+      const [row] = await all(id, "SELECT state, closed_at FROM runner_site_request WHERE id = ?", request);
+      expect(row.state).toBe(outcome);
+      expect(row.closed_at).toEqual(expect.any(Number));
+      expect((await all(id, "SELECT count(*) AS n FROM event"))[0].n).toBe(events);
+      expect((await all(id, "SELECT count(*) AS n FROM audit_event"))[0].n).toBe(audits);
+      // A closed request leaves the controllers' Today read at once.
+      expect(await attention(CONTROLLER, id)).toEqual([]);
+      expect(await attention(OWNER, id)).toEqual([]);
+    }
+    // The machine owner's own Leave it out refuses the host for 30 days, as a decline does; the others don't.
+    expect((await file(id, task, { host: "h2.example.com" })).code).toBe("site_request_declined");
+    for (const host of ["h0.example.com", "h1.example.com", "h3.example.com"]) expect([host, (await file(id, task, { host })).status]).toEqual([host, 200]);
+  });
+
+  it("is idempotent: a repeat, its replay, and a late close after any closing answer the state unchanged", async () => {
+    const { id, task } = await room();
+    const request = (await file(id, task)).body.request_id as string;
+    const first = await close(id, request, "added_once", RUNNER_CLOSING, "srq-close");
+    expect(first.body).toEqual({ request_id: request, state: "added_once" });
+    // The same key replays; another outcome under the same key is refused; a new key answers the state unchanged.
+    expect((await close(id, request, "added_once", RUNNER_CLOSING, "srq-close")).body).toEqual(first.body);
+    expect((await close(id, request, "left_out", RUNNER_CLOSING, "srq-close")).code).toBe("idempotency_mismatch");
+    expect((await close(id, request, "left_out")).body).toEqual({ request_id: request, state: "added_once" });
+    const [{ closed_at }] = await all(id, "SELECT closed_at FROM runner_site_request WHERE id = ?", request);
+    // A request the controller declined, or that expired, keeps that state.
+    const declined = (await file(id, task, { host: "github.com" })).body.request_id as string;
+    expect((await decline(id, declined)).body.state).toBe("declined");
+    expect((await close(id, declined, "added")).body).toEqual({ request_id: declined, state: "declined" });
+    const ended = (await file(id, task, { host: "gitlab.com" })).body.request_id as string;
+    await inRoom(id, (sql) => sql.exec("UPDATE runner_site_request SET expires_at = ?, created_at = ? WHERE id = ?", Date.now() - 1, Date.now() - 7 * DAY - 1, ended));
+    expect((await close(id, ended, "added")).body).toEqual({ request_id: ended, state: "expired" });
+    expect(await all(id, "SELECT state, closed_at FROM runner_site_request WHERE id = ?", request)).toEqual([{ state: "added_once", closed_at }]);
+  });
+
+  it("refuses everyone but the filing Runner alike, whether or not the request exists, before a stored answer replays", async () => {
+    const { id, task } = await room();
+    await join(id, OTHER_RUNNER);
+    const request = (await file(id, task)).body.request_id as string;
+    // Another agent's own pairing, the filing agent through any other credential or capability, and people: not_allowed,
+    // for this request and for one that doesn't exist alike.
+    for (const who of [OTHER_RUNNER, RUNNER_BARE, RUNNER, RUNNER_CONFIRMING, PLAIN, MEMBER, ADMIN, OWNER]) {
+      for (const target of [request, MISSING]) {
+        const r = await close(id, target, "added", who);
+        expect([who.id, who.pairing?.capability, target === request, r.status, r.code]).toEqual([who.id, who.pairing?.capability, target === request, 403, "not_allowed"]);
+      }
+    }
+    // A stranger, and a controller with no place in the room, get the room's own refusal.
+    for (const who of [STRANGER, CONTROLLER]) expect([who.id, (await close(id, request, "added", who)).code]).toEqual([who.id, "workspace_not_found"]);
+    // Another room's Runner: outside this room it's a stranger; through its own room, this request doesn't exist there.
+    const other = await api(OWNER, "POST", "/v1/workspaces", { name: "Other sites room" });
+    madeRooms.push(other.body.id);
+    await manualAlarms(roomStub(other.body.id));
+    await join(other.body.id, FAR_RUNNER);
+    expect((await close(id, request, "added", FAR_RUNNER)).code).toBe("workspace_not_found");
+    for (const target of [request, MISSING]) expect([target === request, (await close(other.body.id, target, "added", FAR_RUNNER)).code]).toEqual([target === request, "not_allowed"]);
+    expect(await all(id, "SELECT state FROM runner_site_request")).toEqual([{ state: "open" }]);
+    // A stored answer never reaches another credential: the filing agent's bare credential replaying Runner's key.
+    expect((await close(id, request, "added", RUNNER_CLOSING, "srq-close-only")).status).toBe(200);
+    expect((await close(id, request, "added", RUNNER_BARE, "srq-close-only")).code).toBe("not_allowed");
+  });
+
+  it("refuses a Runner past the room's disconnect fence, in the transaction and before a replay", async () => {
+    const { id, task } = await room();
+    const request = (await file(id, task)).body.request_id as string;
+    const stored = await close(id, request, "withdrawn", RUNNER_CLOSING, "srq-close-fenced");
+    expect(stored.status).toBe(200);
+    const open = (await file(id, task, { host: "github.com" })).body.request_id as string;
+    await inRoom(id, (sql) => sql.exec("INSERT OR REPLACE INTO principal_fence (principal_id, min_generation) VALUES (?, 2)", RUNNER.id));
+    expect((await close(id, open, "added")).code).toBe("agent_disconnected");
+    expect((await close(id, request, "withdrawn", RUNNER_CLOSING, "srq-close-fenced")).code).toBe("agent_disconnected");
+    expect(await all(id, "SELECT state FROM runner_site_request WHERE id = ?", open)).toEqual([{ state: "open" }]);
+  });
+
+  it("checks outcome and the body's fields only after the caller may close, naming the field and never the value", async () => {
+    const { id, task } = await room();
+    const request = (await file(id, task)).body.request_id as string;
+    for (const outcome of ["declined", "expired", "open", "allowed", "Added", "", 1, null]) {
+      const r = await close(id, request, outcome);
+      expect([String(outcome), r.status, r.code, r.body?.error?.details?.field]).toEqual([String(outcome), 400, "invalid_argument", "outcome"]);
+    }
+    const unnamed = await close(id, request, "added", RUNNER_CLOSING, undefined, { host: HOST });
+    expect([unnamed.status, unnamed.body?.error?.details?.field]).toEqual([400, "request"]);
+    // Whoever may not close gets the same answer with a bad body as with a good one.
+    for (const who of [RUNNER_BARE, MEMBER, OTHER_RUNNER]) {
+      const plain = await close(id, request, "added", who);
+      const bad = await close(id, request, "declined", who, undefined, { host: HOST });
+      expect([who.id, bad.status, bad.code]).toEqual([who.id, plain.status, plain.code]);
+    }
+    expect(await all(id, "SELECT state FROM runner_site_request")).toEqual([{ state: "open" }]);
+  });
+
+  it("is taken in an archived room", async () => {
+    const { id, task } = await room();
+    const request = (await file(id, task)).body.request_id as string;
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);
+    expect((await close(id, request, "left_out")).body).toEqual({ request_id: request, state: "left_out" });
+  });
+});
+
 // SR-06 and ruling 89 (1): only controllers see a request; the room never does.
 describe("Today's attention read", () => {
   it("gives each open request to the agent's controllers only, with the task's title only to those who may read it", async () => {
@@ -467,6 +600,8 @@ describe("departure and logs", () => {
     const made = await file(id, task, { host: marker });
     expect(made.status).toBe(200);
     expect((await decline(id, made.body.request_id, CONTROLLER)).status).toBe(200);
+    const second = await file(id, task, { host: `two-${marker}` });
+    expect((await close(id, second.body.request_id, "added")).status).toBe(200);
     await alarmPass(roomStub(id));
     const lines = logs.flatMap((spy) => spy.mock.calls.map((call) => call.map(String).join(" ")));
     expect(lines.some((line) => line.includes(made.body.request_id))).toBe(true);

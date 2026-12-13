@@ -343,6 +343,13 @@ pub const CHECKOUT_PRODUCT_NAME: &str = "Podster task";
 /// to come back to. No email, name, metadata or customer: Stripe's page collects what it needs, and Podster keeps none of
 /// it. `None` if the record isn't a payment's ID, the amount isn't positive, the method isn't one of the two, or either
 /// URL isn't a plain `http(s)` URL.
+///
+/// **Before changing what this sends** (a field, its value, [`CHECKOUT_PRODUCT_NAME`], or the deployment's `APP_URL`, which
+/// makes the two URLs): every `checkout_open` record with no `task_payment_checkout_call` row (records from before room
+/// step 112) must be resolved, or its attempt's key older than 24 hours. Such a record counts as having sent nothing under
+/// its attempt, and Stripe answers a create under the same key with other parameters with `idempotency_error`, which a row
+/// would turn into a new attempt and a rowless record can't (PR 1034's review, L1; PAID-TASKS.md's "Fixed in P10").
+/// `the_checkout_create_body_is_pinned` below fails on any change here, so the change is a deliberate one.
 pub fn checkout_session_fields(
     payment_id: &str,
     amount_minor: i64,
@@ -779,6 +786,229 @@ pub fn error_word(value: Option<&str>) -> &str {
             word
         }
         Some(_) => "other",
+    }
+}
+
+/// The lists Podster reads on a payee's own connected account, to tell when a task's transfer reached their bank (issue
+/// 846, "Paid out"; docs/spec/PAID-TASKS.md section 2.4): the account's payouts made since the transfer, and the balance
+/// transactions one automatic payout carried. Each is sent with the `Stripe-Account` header naming that account, so it
+/// reads only that account's objects. Reads only: nothing here makes, changes or pays out anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectedList<'a> {
+    /// The account's payouts created at or after this Unix time in seconds, newest first, at most [`LIST_LIMIT`].
+    PayoutsSince(i64),
+    /// The next page of the same list: the payouts after (older than) this payout, `starting_after`.
+    PayoutsPage(i64, &'a str),
+    /// The balance transactions one automatic payout carried, at most [`BALANCE_LIST_LIMIT`].
+    BalanceOfPayout(&'a str),
+}
+
+/// The most balance transactions one payout's list asks for. A payee's payouts carry Podster's transfers, a few at a time.
+pub const BALANCE_LIST_LIMIT: u32 = 100;
+
+impl ConnectedList<'_> {
+    /// The path and query, or `None` if the time is negative or the payout's ID isn't one.
+    pub fn path(self) -> Option<String> {
+        match self {
+            // `created[gte]`, its brackets percent-encoded.
+            ConnectedList::PayoutsSince(since) => (since >= 0)
+                .then(|| format!("/v1/payouts?created%5Bgte%5D={since}&limit={LIST_LIMIT}")),
+            ConnectedList::PayoutsPage(since, after) => (since >= 0 && is_id_with(after, "po"))
+                .then(|| {
+                    format!("/v1/payouts?created%5Bgte%5D={since}&limit={LIST_LIMIT}&starting_after={after}")
+                }),
+            ConnectedList::BalanceOfPayout(payout) => is_id_with(payout, "po").then(|| {
+                format!("/v1/balance_transactions?payout={payout}&limit={BALANCE_LIST_LIMIT}")
+            }),
+        }
+    }
+
+    /// The `object` each item of the list must be.
+    pub fn item_object(self) -> &'static str {
+        match self {
+            ConnectedList::PayoutsSince(_) | ConnectedList::PayoutsPage(..) => "payout",
+            ConnectedList::BalanceOfPayout(_) => "balance_transaction",
+        }
+    }
+
+    /// A fixed label for this list, for a failure's log line.
+    pub fn endpoint(self) -> &'static str {
+        match self {
+            ConnectedList::PayoutsSince(_) | ConnectedList::PayoutsPage(..) => "payouts.list",
+            ConnectedList::BalanceOfPayout(_) => "balance_transactions.list",
+        }
+    }
+}
+
+/// A list read on `account`, a connected account's `acct_` ID, or `None` if the key isn't a test key, the account isn't
+/// one, or the list's filter isn't of its shape.
+pub fn connected_list(key: Option<&str>, account: &str, kind: ConnectedList<'_>) -> Option<Call> {
+    let key = test_key(key)?;
+    if !is_id_with(account, "acct") {
+        return None;
+    }
+    let mut headers = headers(key);
+    headers.push(("stripe-account", account.to_string()));
+    Some(Call {
+        method: "GET",
+        url: format!("{BASE}{}", kind.path()?),
+        headers,
+        body: None,
+    })
+}
+
+/// Whether one item of a connected account's list is of the kind listed and not live. A payout says `livemode: false`. A
+/// balance transaction isn't documented as having `livemode`, so one that leaves it out is taken, as an account is
+/// ([`read_answer_matches`]); one that says `true` never is, and only a restricted test key ever reads one.
+pub fn connected_item_matches(kind: ConnectedList<'_>, item: &Answer<'_>) -> bool {
+    item.object == Some(kind.item_object())
+        && match kind {
+            ConnectedList::PayoutsSince(_) | ConnectedList::PayoutsPage(..) => {
+                item.livemode == Some(false) && item.id.is_some_and(|id| is_id_with(id, "po"))
+            }
+            ConnectedList::BalanceOfPayout(_) => {
+                item.livemode != Some(true) && item.id.is_some_and(|id| is_id_with(id, "txn"))
+            }
+        }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod connected_tests {
+    use super::*;
+
+    const KEY: &str = concat!("rk_", "test_51Fake0000000000000000000000");
+
+    #[test]
+    fn a_connected_list_names_the_account_and_a_fixed_path() {
+        let call = connected_list(
+            Some(KEY),
+            "acct_1Ab",
+            ConnectedList::PayoutsSince(1_700_000_000),
+        )
+        .unwrap();
+        assert_eq!(call.method, "GET");
+        assert_eq!(
+            call.url,
+            "https://api.stripe.com/v1/payouts?created%5Bgte%5D=1700000000&limit=10"
+        );
+        assert!(call
+            .headers
+            .contains(&("stripe-account", "acct_1Ab".to_string())));
+        assert!(call
+            .headers
+            .contains(&("stripe-version", STRIPE_VERSION.to_string())));
+        assert_eq!(call.body, None);
+        let call = connected_list(
+            Some(KEY),
+            "acct_1Ab",
+            ConnectedList::PayoutsPage(5, "po_8Y"),
+        )
+        .unwrap();
+        assert_eq!(
+            call.url,
+            "https://api.stripe.com/v1/payouts?created%5Bgte%5D=5&limit=10&starting_after=po_8Y"
+        );
+        assert_eq!(
+            ConnectedList::PayoutsPage(5, "po_8Y").endpoint(),
+            "payouts.list"
+        );
+        for page in [
+            ConnectedList::PayoutsPage(-1, "po_1"),
+            ConnectedList::PayoutsPage(1, "tr_1"),
+            ConnectedList::PayoutsPage(1, "po_1&limit=100"),
+        ] {
+            assert_eq!(page.path(), None);
+        }
+        let call = connected_list(
+            Some(KEY),
+            "acct_1Ab",
+            ConnectedList::BalanceOfPayout("po_9Z"),
+        )
+        .unwrap();
+        assert_eq!(
+            call.url,
+            "https://api.stripe.com/v1/balance_transactions?payout=po_9Z&limit=100"
+        );
+    }
+
+    #[test]
+    fn a_connected_list_refuses_another_key_account_or_filter() {
+        let since = ConnectedList::PayoutsSince(1);
+        assert_eq!(connected_list(None, "acct_1", since), None);
+        assert_eq!(connected_list(Some("sk_test_x"), "acct_1", since), None);
+        let live = concat!("rk_", "live_51Fake0000000000000000000000");
+        assert_eq!(connected_list(Some(live), "acct_1", since), None);
+        // Each case by its position, so no account-shaped value is formatted into a message.
+        let refused: Vec<bool> = ["acct_", "acc_1", "acct_1/../x", "acct_1\r\nx: y"]
+            .iter()
+            .map(|account| connected_list(Some(KEY), account, since).is_none())
+            .collect();
+        assert_eq!(refused, [true; 4]);
+        assert_eq!(
+            connected_list(Some(KEY), "acct_1", ConnectedList::PayoutsSince(-1)),
+            None
+        );
+        for payout in ["tr_1", "po_", "po_1&payout=po_2", "po_1/x"] {
+            assert_eq!(
+                connected_list(Some(KEY), "acct_1", ConnectedList::BalanceOfPayout(payout)),
+                None,
+                "{payout}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_test_items_of_the_kind_listed_are_taken() {
+        let payouts = ConnectedList::PayoutsSince(1);
+        let balance = ConnectedList::BalanceOfPayout("po_1");
+        let item = |id, object, livemode| Answer {
+            id: Some(id),
+            object: Some(object),
+            livemode,
+        };
+        assert!(connected_item_matches(
+            payouts,
+            &item("po_1", "payout", Some(false))
+        ));
+        assert!(!connected_item_matches(
+            payouts,
+            &item("po_1", "payout", None)
+        ));
+        assert!(!connected_item_matches(
+            payouts,
+            &item("po_1", "payout", Some(true))
+        ));
+        assert!(!connected_item_matches(
+            payouts,
+            &item("tr_1", "payout", Some(false))
+        ));
+        assert!(!connected_item_matches(
+            payouts,
+            &item("po_1", "transfer", Some(false))
+        ));
+        assert!(connected_item_matches(
+            balance,
+            &item("txn_1", "balance_transaction", None)
+        ));
+        assert!(connected_item_matches(
+            balance,
+            &item("txn_1", "balance_transaction", Some(false))
+        ));
+        assert!(!connected_item_matches(
+            balance,
+            &item("txn_1", "balance_transaction", Some(true))
+        ));
+        assert!(!connected_item_matches(
+            balance,
+            &item("po_1", "balance_transaction", None)
+        ));
+        assert!(!connected_item_matches(
+            balance,
+            &item("txn_1", "payout", None)
+        ));
+        assert_eq!(payouts.endpoint(), "payouts.list");
+        assert_eq!(balance.endpoint(), "balance_transactions.list");
     }
 }
 
@@ -1325,6 +1555,34 @@ mod tests {
             // No case's values go into a failure message.
             assert!(!login_link_matches(object, url), "a bad link was taken");
         }
+    }
+
+    /// PR 1034's review, L1: changing this body is safe only once every rowless `checkout_open` record is resolved or its
+    /// key is older than 24 hours (see [`checkout_session_fields`]). Update the expected body only after checking that.
+    #[test]
+    fn the_checkout_create_body_is_pinned() {
+        let pay = "pay_0123456789abcdef0123456789abcdef";
+        let fields =
+            checkout_session_fields(pay, 2_500, "card", "https://a/r", "https://a/c").unwrap();
+        let expected: Vec<(&str, String)> = [
+            ("mode", "payment"),
+            ("line_items[0][quantity]", "1"),
+            ("line_items[0][price_data][currency]", "usd"),
+            ("line_items[0][price_data][unit_amount]", "2500"),
+            (
+                "line_items[0][price_data][product_data][name]",
+                "Podster task",
+            ),
+            ("allowed_payment_method_types[0]", "card"),
+            ("payment_intent_data[transfer_group]", pay),
+            ("client_reference_id", pay),
+            ("success_url", "https://a/r"),
+            ("cancel_url", "https://a/c"),
+        ]
+        .into_iter()
+        .map(|(n, v)| (n, v.to_string()))
+        .collect();
+        assert_eq!(fields, expected);
     }
 
     #[test]

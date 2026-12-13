@@ -1,5 +1,6 @@
 import type { Workroom } from "@/lib/workroom";
 import { membersOf, roleLabel } from "../team/model";
+import type { IdeaRewardLine } from "./reward-model";
 
 /**
  * Ideas (issue 919, docs/spec/IDEAS.md phase 1, slice I6), as the API answers it. Everything here is display: who may send,
@@ -43,6 +44,8 @@ export type Idea = IdeaSummary & {
   task: IdeaTaskRef | null;
   duplicate_of: IdeaTarget | null;
   history: IdeaChange[];
+  /** Idea rewards (slice R8): the reward line, for its sender and triagers only; absent when it never had one. */
+  reward?: IdeaRewardLine;
   can: IdeaCan;
 };
 
@@ -124,7 +127,7 @@ export function statusLabel(status: IdeaStatus, own: boolean): string {
 export type ChipMeaning = "needs-you" | "done" | "planned";
 export const statusMeaning = (status: IdeaStatus, own: boolean): ChipMeaning => (status === "new" ? (own ? "planned" : "needs-you") : status === "accepted" ? "done" : "planned");
 
-/** The month's line, above Send and on Your ideas (the demo's `ideaLimitLine`). No reward line (ruling 35). */
+/** The month's line, above Send and on Your ideas (the demo's `ideaLimitLine`). The reward line is its own (reward-model.ts). */
 export function limitLine(settings: Pick<IdeaSettings, "enabled" | "blocked" | "remaining" | "monthly_limit" | "resets_at">): string {
   if (settings.blocked) return "You can't send ideas in this workroom. The ones you sent stay here.";
   if (!settings.enabled) return "Ideas are off in this workroom, so you can't send new ones. The ones you sent stay here.";

@@ -1,6 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
 
 // `listRunnerRulesAttention` (issue 1046, Today's cards): a person's own controlled agents that rooms' Runner rules hold,
@@ -173,6 +173,28 @@ describe("listRunnerRulesAttention", () => {
     // One more well-formed organization is over the cap, and says so.
     const overCap: Who = { ...CONTROLLER, adminOrgs: [ORG, ...others, "org_rra_more_49"] };
     expect((await api(overCap, "GET", ATTENTION)).body.truncated).toBe(true);
+  });
+
+  it("logs a room that fails by its ID and how it failed only, and says the answer is incomplete (PR 1135)", async () => {
+    const id = await room(2);
+    const good = await room(2);
+    // Tools out of core's order: the table's CHECKs take it, core never wrote it, so the room's answer fails.
+    await inRoom(id, (sql) => sql.exec(`UPDATE runner_rules SET tools = 'edit,read'`));
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    try {
+      const read = await api(CONTROLLER, "GET", ATTENTION);
+      expect([read.status, read.body.incomplete], read.text).toEqual([200, true]);
+      expect(read.body.agents.some((r: any) => r.workspace_id === id)).toBe(false);
+      // The other room still answers.
+      expect(read.body.agents.filter((r: any) => r.workspace_id === good).map((r: any) => r.agent_id)).toEqual([FAILED.id, HELD.id]);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const logged = lines.filter((l) => l.includes("runner_rules_attention.room_unanswered")).map((l) => JSON.parse(l));
+    expect(logged).toEqual([{ event: "runner_rules_attention.room_unanswered", workspace_id: id, status: 500 }]);
+    // Nothing of the rules or the room's answer is in any line.
+    expect(lines.join("\n")).not.toContain("edit,read");
   });
 
   it("is people only: an agent credential gets person_only", async () => {

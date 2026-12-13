@@ -55,7 +55,7 @@ const MAX_EXAMINED: usize = 200;
 /// A UTC day, in milliseconds.
 const DAY_MS: i64 = 86_400_000;
 
-fn report_not_found() -> ApiError {
+pub(super) fn report_not_found() -> ApiError {
     ApiError::api(404, "report_not_found")
 }
 
@@ -74,7 +74,7 @@ fn refused(error: TestingError) -> ApiError {
 }
 
 /// The switch, the room's Testing page and erasure are people's: an agent credential is refused before anything else.
-fn person_only(caller: &Caller) -> R<()> {
+pub(super) fn person_only(caller: &Caller) -> R<()> {
     if caller.kind == PrincipalKind::Person {
         Ok(())
     } else {
@@ -160,7 +160,7 @@ fn is_named_tester(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<bool> 
 }
 
 /// A task the caller may read the reports of, or `task_not_found`, as for any task they can't see.
-fn readable_task(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<(Task, bool)> {
+pub(super) fn readable_task(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<(Task, bool)> {
     let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
     let named = is_named_tester(sql, caller, task_id)?;
     if !may_read_reports(caller, &task, named) {
@@ -336,7 +336,11 @@ impl RoomVersions {
 }
 
 /// Everything the room records of a task's versions (section 5).
-fn task_versions(sql: &SqlStorage, task_id: &str, named: Option<&str>) -> R<TaskVersions> {
+pub(super) fn task_versions(
+    sql: &SqlStorage,
+    task_id: &str,
+    named: Option<&str>,
+) -> R<TaskVersions> {
     RoomVersions::read(sql, named)?.of_task(sql, task_id)
 }
 
@@ -389,7 +393,7 @@ fn status_of(
 }
 
 /// The contract's `TaskTestingSummary` from a worked-out status, with the task's named testers. It gates nothing.
-fn summary_json(
+pub(super) fn summary_json(
     sql: &SqlStorage,
     task: &Task,
     (status, from, count): (TestingStatus, Option<String>, usize),
@@ -403,7 +407,7 @@ fn summary_json(
 }
 
 /// A task's testing summary, for one task's read.
-fn summary(sql: &SqlStorage, task: &Task) -> R<Value> {
+pub(super) fn summary(sql: &SqlStorage, task: &Task) -> R<Value> {
     let room = RoomVersions::read(sql, None)?;
     summary_json(sql, task, status_of(sql, task, &room)?)
 }
@@ -463,7 +467,12 @@ pub(super) fn tester_task_read(sql: &SqlStorage, who: &Participant, task_id: &st
 }
 
 /// One stored report as the contract's `TestReport`, for this reader. Linked tasks show only when they may read them.
-fn report_json(sql: &SqlStorage, who: &Participant, task: &Task, row: &Value) -> R<Value> {
+pub(super) fn report_json(
+    sql: &SqlStorage,
+    who: &Participant,
+    task: &Task,
+    row: &Value,
+) -> R<Value> {
     let id = row["id"].as_str().unwrap_or_default();
     let results: Vec<Value> = rows(
         sql,
@@ -514,7 +523,7 @@ fn report_json(sql: &SqlStorage, who: &Participant, task: &Task, row: &Value) ->
 }
 
 /// A report of this task, or `report_not_found`: an unknown ID and one on another task answer alike.
-fn report_row(sql: &SqlStorage, task_id: &str, report_id: &str) -> R<Value> {
+pub(super) fn report_row(sql: &SqlStorage, task_id: &str, report_id: &str) -> R<Value> {
     if !is_report_id(report_id) {
         return Err(report_not_found());
     }
@@ -529,7 +538,7 @@ fn report_row(sql: &SqlStorage, task_id: &str, report_id: &str) -> R<Value> {
 }
 
 /// A page size from the query: [`PAGE`] when absent, 1 to [`MAX_PAGE`].
-fn page_limit(url: &Url) -> R<i64> {
+pub(super) fn page_limit(url: &Url) -> R<i64> {
     match query_int(url, "limit")? {
         None => Ok(PAGE),
         Some(n) if (1..=MAX_PAGE).contains(&n) => Ok(n),

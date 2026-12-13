@@ -17,6 +17,7 @@ import type { DesignSettings } from "../design/model";
 import type { DeliverableSettings } from "../tasks/deliverable-model";
 import type { TestingSettings } from "../testing/model";
 import { IdeasLimit } from "./ideas-limit";
+import { ideaRewardsRow } from "./idea-rewards-row";
 import type { IdeaSettings } from "../ideas/model";
 import { ShipSwitch } from "./ship-switch";
 import { RoomControls } from "./room-controls";
@@ -81,6 +82,8 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
   const candidates = heirs.map((member) => ({ id: member.principal_id, name: names[member.principal_id] ?? null }));
 
   const isPublic = visibility.ok ? visibility.data.visibility === "public" : false;
+  // Idea rewards (issue 919 phase 2): under the Ideas rows while Ideas is on, and only while the API says rewards are on.
+  const rewardsRow = ideas?.enabled ? await ideaRewardsRow(id, isOwner, isPublic) : null;
   const suspended = visibility.ok && "suspension" in visibility.data ? visibility.data.suspension : null;
   // The whole visibility read comes only to the owner and admins. A member's carries the value alone, and offers no change.
   const full = manages && visibility.ok && "preview" in visibility.data ? visibility.data : null;
@@ -202,6 +205,7 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
               <IdeasLimit roomId={id} limit={ideas.monthly_limit} policyVersion={ideas.policy_version ?? null} mayChange={ideas.can.switch} archived={archived} />
             </CompactRow>
           ) : null}
+          {rewardsRow}
           {/* Decisions (issue 837, ruling 16): on unless the owner or a human admin turned it off. Off keeps every record. */}
           <CompactRow label="Decisions" description={decisionsText(room.decisions_enabled !== false)}>
             <PlanningSwitch setting="decisions" roomId={id} on={room.decisions_enabled !== false} policyVersion={room.policy_version} manages={manages} archived={archived} />

@@ -649,11 +649,14 @@ pub(super) fn kept_hold(sql: &SqlStorage, target: &str) -> R<bool> {
 /// under, which approving sends back; and `services_changes`, which services' names what would go live is bound to that
 /// the live release wasn't bound to (`added`), the other way round (`removed`), and which names both are bound to but to
 /// a different database (`repointed`; the review of PR 1018, item 1: a rename swap such as ORDERS and CARTS keeps every
-/// name and changes what each reaches). Databases are compared by D1's ID here, in the room, and only names leave it. Null
-/// when a record it compares can't be read.
+/// name and changes what each reaches), and which names what would go live has no made production database for, being
+/// made or failed (`not_ready`; the 1018 delta review, L2, and the architect's ruling of 2026-12-12: every such name,
+/// whether or not the live release bound it, since the release can't be given a database for it; such a name is never
+/// `repointed`, and a new one is still `added` too). Databases are compared by D1's ID here, in the room, and only names
+/// leave it. Null when a record it compares can't be read.
 ///
 /// What would go live is, for a release that carries code, the room's connected services now, each with its production
-/// database if one is made (one not made yet is a new, empty database, so a name the live release bound is repointed);
+/// database if one is made (one not made is `not_ready`);
 /// **for a rollback that, by the room's rows now, switches back to the kept script** (`services_switch` true; slice 4,
 /// owed from PR 991's security review, item 1), what that kept script's release recorded it was bound to, since the switch
 /// uploads nothing and binds nothing new. A rollback that has to be uploaded again gets the room's connected services, as
@@ -689,16 +692,23 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
         let mut repointed: Vec<&String> = after
             .iter()
             .filter(|(n, id)| {
-                live.iter()
-                    .any(|(l, live_id)| l == n && id.as_deref() != Some(live_id.as_str()))
+                id.as_ref().is_some_and(|id| {
+                    live.iter()
+                        .any(|(l, live_id)| l == n && id.as_str() != live_id.as_str())
+                })
             })
             .map(|(n, _)| n)
             .collect();
-        for list in [&mut added, &mut removed, &mut repointed] {
+        let mut not_ready: Vec<&String> = after
+            .iter()
+            .filter(|(_, id)| id.is_none())
+            .map(|(n, _)| n)
+            .collect();
+        for list in [&mut added, &mut removed, &mut repointed, &mut not_ready] {
             list.sort();
             list.dedup();
         }
-        json!({ "added": added, "removed": removed, "repointed": repointed })
+        json!({ "added": added, "removed": removed, "repointed": repointed, "not_ready": not_ready })
     });
     Ok(json!({
         "services_version": asked(sql, release_id)?,

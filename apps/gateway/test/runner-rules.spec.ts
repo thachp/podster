@@ -6,7 +6,7 @@
 import { generateKeypair, signAgentJWT, signHostJWT } from "@auth/agent";
 import { env } from "cloudflare:test";
 import { decodeJwt } from "jose";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { pair, type PairingDeps } from "../../runner/src/core/pairing";
 import { MemoryStateStore } from "../../runner/src/core/state";
 import { MemorySecretStore, RunnerStorage } from "../../runner/src/core/storage";
@@ -367,7 +367,9 @@ describe("site requests through a Runner pairing", () => {
     expect([filed.status, filed.data?.state], JSON.stringify(filed)).toEqual([200, "open"]);
     const request = filed.data.request_id as string;
     expect(request).toMatch(/^srq_[0-9a-f]{32}$/);
-    // Its controller (the person, an admin of the agent's organization) sees it, with the host and the task's title.
+    // Its controller (the person, an admin of the agent's organization) sees it, with the host and the task's title, once
+    // the listing read model names the room (the room's outbox writes it after the agent joins).
+    await vi.waitFor(async () => expect(await e.API_DB.prepare("SELECT 1 FROM membership_index WHERE workspace_id = ? AND principal_id = ? AND removed = 0").bind(room, runner.agent).first()).toBeTruthy(), { timeout: 5000 });
     const today = await dash(on, person, "GET", "/v1/me/runner-rules/attention");
     expect(today.body.site_requests).toEqual([expect.objectContaining({ workspace_id: room, agent_id: runner.agent, request_id: request, task_id: task, task_title: "Install the parser", host: HOST, room_lists: "no_limit" })]);
     // The switch off: the same read carries none, the decline answers 404, and the pairing can't run the tool.

@@ -215,7 +215,7 @@ describe("filing a request", () => {
     const body = { task_id: task, run_id: RUN(), host: "github.com", room_lists: "no_limit" };
     const first = await api(RUNNER, "POST", sites(id), body, "srq-replay");
     expect((await api(RUNNER, "POST", sites(id), body, "srq-replay")).body).toEqual(first.body);
-    expect((await api(RUNNER, "POST", sites(id), { ...body, host: "gitlab.com" }, "srq-replay")).status).toBe(409);
+    expect((await api(RUNNER, "POST", sites(id), { ...body, host: "gitlab.com" }, "srq-replay")).code).toBe("idempotency_mismatch");
   });
 
   it("only through that pairing: any other credential, a person and an outsider are refused (12.4)", async () => {

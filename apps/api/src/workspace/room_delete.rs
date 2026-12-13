@@ -260,6 +260,10 @@ pub(super) fn handle(sql: &SqlStorage, who: &Participant, body: &Value, now: i64
     // A room with a payment record that isn't final isn't deleted (issue 846, the architect's ruling of 2026-12-03; slice
     // P5): an unfunded budget is removed first, and a funded one ends in a payout or a refund.
     super::payments::require_none_open(sql)?;
+    // Nor one whose payment has a dispute open, whatever its status (`paid_out` or `refunded` included): a later dispute
+    // event must still find its record (the architect's ruling of 2026-12-13). Idea rewards already hold the room for a
+    // round's disputed charge (`idea_round_hold`, in `require_none_open`).
+    super::payments::require_no_open_dispute(sql)?;
 
     // Everyone in the room now, before any place ends. The owner hears it too: it ends their place as well.
     let everyone = room_people(sql)?;

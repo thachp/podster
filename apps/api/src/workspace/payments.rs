@@ -252,6 +252,23 @@ pub(super) fn require_none_open(sql: &SqlStorage) -> R<()> {
     super::idea_rewards::require_none_open(sql)
 }
 
+/// Whether any task payment here has a dispute recorded open, which keeps the room from being deleted (`payments_open`,
+/// the architect's ruling of 2026-12-13 on PR 1201's review). [`require_none_open`] reads only `status`, and a record
+/// `paid_out` or `refunded` can still carry an open dispute: erasing the room would leave that dispute's later events no
+/// record to find. Retired records count too. Only deletion asks this; it never widens anything.
+pub(super) fn require_no_open_dispute(sql: &SqlStorage) -> R<()> {
+    let open = rows(
+        sql,
+        "SELECT 1 FROM task_payment WHERE dispute_status = 'open' LIMIT 1",
+        vec![],
+    )?;
+    if open.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::api(409, "payments_open"))
+    }
+}
+
 /// The pilot's largest budget. Test builds only: a room holding `test_paid_tasks_max_budget` takes its amount instead, so a
 /// test can fund an amount over $1,000 and see ACH Direct Debit chosen. Everywhere else it's the pilot's 500 USD.
 fn max_budget(sql: &SqlStorage) -> R<i64> {

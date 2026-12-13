@@ -398,9 +398,11 @@ describe("assertions", () => {
 });
 
 describe("rooms", () => {
-  it("only people create rooms, and the creator owns it whatever the body says", async () => {
+  it("only people create rooms, the creator owns it, and a body naming an owner is refused", async () => {
     expect((await api(LEAD, "POST", "/v1/workspaces", { name: "x" })).code).toBe("not_allowed");
-    const r = await api(OWNER, "POST", "/v1/workspaces", { name: "x", owner: "per_mallory", owner_person_id: "per_mallory" });
+    const spoofed = await api(OWNER, "POST", "/v1/workspaces", { name: "x", owner: "per_mallory", owner_person_id: "per_mallory" });
+    expect([spoofed.status, spoofed.code]).toEqual([400, "invalid_argument"]);
+    const r = await api(OWNER, "POST", "/v1/workspaces", { name: "x" });
     expect(r.body.owner).toBe(OWNER.id);
   });
 

@@ -193,7 +193,10 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
   const presenceRevokes: { repo: number | null; status: number }[] = [];
   const readyRulesets = (): Ruleset[] => [
     { id: 1, name: "podster-review", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, bypass_actors: [], source_type: "Repository",
-      rules: [{ type: "pull_request", parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false } },
+      // As GitHub reads it back (podsterdev/hello-world's `podster-review`, ruleset 27664140, 2026-12-12): what setup sent,
+      // and GitHub's own defaults beside it.
+      rules: [{ type: "pull_request", parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false,
+          required_reviewers: [], allowed_merge_methods: ["merge", "squash", "rebase"], dismissal_restriction: { enabled: false, allowed_actors: [] }, require_extra_approval_for_unattributed_changes: true } },
         { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: "podster/review", integration_id: FAKE_GITHUB.mergeAppId }] } }] },
     { id: 2, name: "podster-update", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, bypass_actors: [{ actor_id: FAKE_GITHUB.mergeAppId, actor_type: "Integration", bypass_mode: "always" }], source_type: "Repository",
       rules: [{ type: "update" }] },
@@ -265,7 +268,8 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
       }
       if (url.pathname === "/ready-repo") {
         // Makes this test's repository as provisioning would have left it, or changes it: `actionsEnabled`, `archived`,
-        // `rulesets` (none, no_update, extra_bypass, inactive, extra, ready, covering), and a `script` for its reads.
+        // `rulesets` (none, no_update, extra_bypass, inactive, extra, ready, covering, fetch_merge, copy, copy_fetch_merge),
+        // and a `script` for its reads.
         const { id, script: readyScript, rulesets, ...patch } = (await request.json()) as { id: number; script?: ReadyScript; rulesets?: string } & Partial<Repo>;
         const repo = readyRepos.get(id) ?? { id, name: `repo-${id}`, ownerId: FAKE_GITHUB.orgId, private: false, archived: false, actionsEnabled: false, hasCommit: true, defaultBranch: "main", rulesets: readyRulesets(), settings: { ...ASKED }, workflow: { ...READ_ONLY_WORKFLOWS }, script: {} };
         Object.assign(repo, patch);
@@ -278,6 +282,16 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
           if (rulesets === "extra_bypass") repo.rulesets = [made[0], { ...made[1], bypass_actors: [...(made[1].bypass_actors ?? []), { actor_id: 1, actor_type: "OrganizationAdmin", bypass_mode: "always" }] }];
           if (rulesets === "extra") repo.rulesets = [...made, { ...made[1], id: 3, name: "someone-elses" }];
           if (rulesets === "ready") repo.rulesets = made;
+          // The update rule as GitHub reads it back with `update_allows_fetch_and_merge` on: anyone who may push could then
+          // move the default branch by fetch-and-merge, so it isn't the rule setup made.
+          const fetchMerge = { ...made[1], rules: [{ type: "update", parameters: { update_allows_fetch_and_merge: true } }] };
+          if (rulesets === "fetch_merge") repo.rulesets = [made[0], fetchMerge];
+          // A working copy's rulesets (issue 741, EXISTING-REPO.md section 4): `podster-update` on the default branch, as
+          // GitHub reads it back with its default parameter, and `podster-pr` on `podster/pr/*`; no review ruleset.
+          const pr: Ruleset = { id: 3, name: "podster-pr", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["refs/heads/podster/pr/*"], exclude: [] } }, bypass_actors: made[1].bypass_actors, source_type: "Repository",
+            rules: [{ type: "creation" }, { type: "update", parameters: { update_allows_fetch_and_merge: false } }, { type: "deletion" }] };
+          if (rulesets === "copy") repo.rulesets = [{ ...made[1], rules: [{ type: "update", parameters: { update_allows_fetch_and_merge: false } }] }, pr];
+          if (rulesets === "copy_fetch_merge") repo.rulesets = [fetchMerge, pr];
           // Both extended to a separate Release branch named `release`, as slice R4's setup leaves them (spike R1).
           if (rulesets === "covering") {
             const include = { ref_name: { include: ["~DEFAULT_BRANCH", "refs/heads/release"], exclude: [] } };

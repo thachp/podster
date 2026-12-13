@@ -281,6 +281,35 @@ describe("issuing a token", () => {
     expect(await minted()).toHaveLength(1);
   });
 
+  it("mints for a working copy through a full read-back of a copy's own rulesets, and names `source: upstream` (issue 741)", async () => {
+    // PR 885's test above reaches a copy through the held token. This one mints fresh: the read-back judges the fake's
+    // copy-shaped rulesets (`podster-update` and `podster-pr`, no review ruleset) as a copy's, from the room's link.
+    const r = await room();
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO repo_link_source (link_id, source, upstream_repo_id, upstream_owner_id, upstream_installation_id, upstream_default_branch, upstream_visibility) VALUES ('rl_1', 'upstream', 777, 31337, 55, 'main', 'public')"));
+    await ready({ rulesets: "copy" });
+    const copy = await access(AGENT, r.id, r.task);
+    expect(copy.status, copy.text).toBe(200);
+    expect(copy.body.source).toBe("upstream");
+    const paths = (await readBack()).reads.map((read) => read.path);
+    expect(paths).toContain(`/repositories/${REPO_ID}/rulesets/2`);
+    expect(paths).toContain(`/repositories/${REPO_ID}/rulesets/3`);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT status FROM repo_link").one().status)).toBe("ready");
+    expect(await minted()).toEqual([expect.objectContaining({ token: copy.body.token, live: true })]);
+  });
+
+  it("refuses a copy whose update rule allows fetch-and-merge, and a managed repository's, as a ruleset that differs", async () => {
+    for (const [rulesets, upstream] of [["copy_fetch_merge", true], ["fetch_merge", false]] as const) {
+      await freshRepo();
+      const r = await room();
+      if (upstream) await inRoom(r.id, (sql) => sql.exec("INSERT INTO repo_link_source (link_id, source, upstream_repo_id, upstream_owner_id, upstream_installation_id, upstream_default_branch, upstream_visibility) VALUES ('rl_1', 'upstream', 777, 31337, 55, 'main', 'public')"));
+      await ready({ rulesets });
+      const res = await access(AGENT, r.id, r.task);
+      expect([res.status, res.code], rulesets).toEqual([409, "repo_not_ready"]);
+      expect(await inRoom(r.id, (sql) => sql.exec("SELECT status, status_reason FROM repo_link").one()), rulesets).toEqual({ status: "degraded", status_reason: "ruleset_differs" });
+      expect(await minted(), rulesets).toEqual([]);
+    }
+  });
+
   it("can't mint two live tokens for concurrent calls: one waits for the other's lease", async () => {
     const r = await room();
     await script({ mode: "slow" });

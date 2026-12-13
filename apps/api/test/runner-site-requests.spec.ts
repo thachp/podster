@@ -267,6 +267,30 @@ describe("filing a request", () => {
     expect(await all(id, "SELECT host FROM runner_site_request")).toEqual([{ host: "xn--bcher-kva.example.de" }]);
   });
 
+  // Closed bodies (architect 2026-12-13): a field the contract doesn't name is refused only once the caller may file for this
+  // task, so whoever may not is answered as before, extra field or not.
+  it("refuses a field it doesn't name only after the caller may file for the task", async () => {
+    const { id, task } = await room();
+    const EXTRA = { note: "unnamed" };
+    const body = (t: string) => ({ task_id: t, run_id: RUN(), host: HOST, room_lists: "listed" });
+    async function sameRefusal(who: Who, sent: object) {
+      const plain = await api(who, "POST", sites(id), sent);
+      const extra = await api(who, "POST", sites(id), { ...sent, ...EXTRA });
+      expect([who.id, extra.status, extra.code], extra.text).toEqual([who.id, plain.status, plain.code]);
+      expect(plain.status, plain.text).toBeGreaterThanOrEqual(400);
+      expect(plain.code).not.toBe("invalid_argument");
+    }
+    const refused = await api(RUNNER, "POST", sites(id), { ...body(task), ...EXTRA });
+    expect([refused.status, refused.code, refused.body?.error?.details?.field], refused.text).toEqual([400, "invalid_argument", "request"]);
+    expect(await all(id, "SELECT id FROM runner_site_request")).toEqual([]);
+    for (const who of [RUNNER_BARE, RUNNER_CONFIRMING, PLAIN, MEMBER, OWNER, STRANGER]) await sameRefusal(who, body(task));
+    const offered = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Later", instructions: "Do it.", assignee: RUNNER.id });
+    const unassigned = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Nobody's", instructions: "Do it." });
+    for (const t of [offered.body.id, unassigned.body.id, "tsk_srq_none"]) await sameRefusal(RUNNER, body(t));
+    expect(await all(id, "SELECT id FROM runner_site_request")).toEqual([]);
+    expect((await file(id, task)).status).toBe(200);
+  });
+
   it("is refused in an archived room", async () => {
     const { id, task } = await room();
     expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);

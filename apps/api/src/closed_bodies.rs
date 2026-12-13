@@ -288,3 +288,5 @@ pub(crate) const SET_ROOM_VISIBILITY: &[&str] = &["visibility", "view_hash", "en
 pub(crate) const SET_PUBLIC_CLAIMS_PAUSED: &[&str] = &["paused"];
 /// `setPublicClaimsAutoAccept`
 pub(crate) const SET_PUBLIC_CLAIMS_AUTO_ACCEPT: &[&str] = &["auto_accept"];
+/// `createRunnerSiteRequest`
+pub(crate) const CREATE_RUNNER_SITE_REQUEST: &[&str] = &["task_id", "run_id", "host", "room_lists"];

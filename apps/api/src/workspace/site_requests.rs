@@ -24,8 +24,8 @@
 use super::runner_rules::Paired;
 use super::*;
 use podster_core::site_requests::{
-    check_keys, check_request, decide_decline, delete_due, expired, refuses_now, Counts,
-    CreateOutcome, DeclineOutcome, RequestDraft, SiteRequestError, State, DAY_MS,
+    check_request, decide_decline, delete_due, expired, refuses_now, Counts, CreateOutcome,
+    DeclineOutcome, RequestDraft, SiteRequestError, State, DAY_MS,
 };
 use podster_policy::site_requests::{
     authorize_decline, authorize_request, holds_task, sees_requests,
@@ -74,13 +74,12 @@ pub(super) fn recheck(sql: &SqlStorage, caller: &Caller, paired: &Paired) -> R<(
     require_past_fence(sql, &caller.id, generation)
 }
 
-/// A request's body as sent: exactly the four string fields, else `invalid_argument` naming the field (or `request` for
-/// an unknown one), never the value.
+/// A request's four string fields as sent, else `invalid_argument` naming the field, never the value. A field it doesn't
+/// name is refused only by [`refuse_unnamed`], once the task check has passed.
 fn draft_of(body: &Value) -> Result<RequestDraft, SiteRequestError> {
     let object = body
         .as_object()
         .ok_or(SiteRequestError::InvalidArgument("request"))?;
-    check_keys(object.keys().map(String::as_str))?;
     let field = |name: &'static str| {
         object
             .get(name)
@@ -94,6 +93,13 @@ fn draft_of(body: &Value) -> Result<RequestDraft, SiteRequestError> {
         host: field("host")?,
         room_lists: field("room_lists")?,
     })
+}
+
+/// A field the contract doesn't name, refused as core's own check refuses it (`invalid_argument` naming `request`). Asked
+/// only after the caller may file for this task, so someone who may not gets the same refusal with or without it.
+fn refuse_unnamed(body: &Value) -> R<()> {
+    crate::closed_bodies::only_keys(body, crate::closed_bodies::CREATE_RUNNER_SITE_REQUEST)
+        .map_err(|_| refusal(&SiteRequestError::InvalidArgument("request")))
 }
 
 fn state_of(row: &Value) -> R<State> {
@@ -216,9 +222,9 @@ fn counts(sql: &SqlStorage, agent: &str, host: &str, now: i64) -> R<Counts> {
     })
 }
 
-/// `createRunnerSiteRequest`, once [`recheck`] passed and no stored answer was replayed: checks the body, then that the
-/// agent holds the task now, closes what has ended, and decides against the agent's own rows (core's `decide_create`). A
-/// repeat for a host the agent already has open answers that request, with no new row. Answers `{ request_id, state,
+/// `createRunnerSiteRequest`, once [`recheck`] passed and no stored answer was replayed: checks the body's fields, then
+/// that the agent holds the task now, and only then refuses a field the contract doesn't name; closes what has ended, and
+/// decides against the agent's own rows (core's `decide_create`). A repeat for a host the agent already has open answers that request, with no new row. Answers `{ request_id, state,
 /// expires_at }`, never the host back.
 pub(super) fn handle_create(
     sql: &SqlStorage,
@@ -240,6 +246,7 @@ pub(super) fn handle_create(
     ) {
         return Err(ApiError::not_allowed());
     }
+    refuse_unnamed(body)?;
     sweep(sql, now)?;
     let counted = counts(sql, &caller.id, &request.host, now)?;
     let (id, expires_at) = match podster_core::site_requests::decide_create(&counted, now)

@@ -528,7 +528,88 @@ describe("Paid out: a transferred reward's payout (IDEAS.md section 11.11)", () 
     // B's own row still routes B's reward.
     expect((await readRow(b, tb.reward)).due_read_at).toBeLessThanOrEqual(Date.now());
     expect(beforeB).toBeGreaterThan(Date.now());
-    // An account nobody holds routes nowhere.
-    await nudge(`po_irp${unique()}`, "payout.paid", `acct_nobody${unique()}`);
+    // An account nobody holds routes nowhere: no room is asked, and no reward moves.
+    const dueB = (await readRow(b, tb.reward)).due_read_at;
+    const lines = capture();
+    const nobody = `po_irp${unique()}`;
+    await nudge(nobody, "payout.paid", `acct_nobody${unique()}`);
+    const routed = lines.filter((l) => l.includes('"stripe.nudge"')).map((l) => JSON.parse(l));
+    expect(routed.map((l) => [l.room, l.outcome])).toEqual([[null, "no_record"]]);
+    expect((await readRow(a, ta.reward)).due_read_at).toBe(beforeA);
+    expect((await readRow(b, tb.reward)).due_read_at).toBe(dueB);
+  });
+
+  it("keeps a paid reward transferred while a dispute nudge's charge read is still owed, even when that read fails (review L1)", async () => {
+    const r = await room();
+    const t = await transferredReward(r);
+    await payout(`po_irp${unique()}`, { account: t.account, status: "paid", carries: [t.payment] });
+    const dispute = `dp_IrpFake${unique()}`;
+    await script("dispute", { id: dispute, charge: r.charge, payment_intent: r.intent, status: "needs_response" });
+    await script("charge", { id: r.charge, disputed: true });
+    await nudge(dispute, "charge.dispute.created");
+    const owed = () => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT reason, read_owed FROM idea_round_hold WHERE round_id = ?", r.round).one() })) as Promise<any>;
+    expect(await owed()).toEqual({ reason: null, read_owed: 1 });
+    // The charge can't be read, so the owed read stays owed, and the paid payout is only recorded.
+    await script("fault", { id: r.charge, kind: "status", times: 20 });
+    await pass(r);
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    expect(await owed()).toEqual({ reason: null, read_owed: 1 });
+    expect(await rewardRow(r, t.reward)).toMatchObject({ status: "transferred", payout_status: "paid" });
+    expect(await rewardEvents(r, "idea_reward.paid_out")).toEqual([]);
+    // Nor does sixty days send it to review while the read is owed.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_reward SET transferred_at = ?, payout_status = NULL WHERE id = ?", Date.now() - 61 * 24 * HOUR, t.reward));
+    await payout(`po_irp${unique()}`, { account: t.account, status: "pending", carries: [`py_other${unique()}`] });
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    expect((await rewardRow(r, t.reward)).status).toBe("transferred");
+  });
+
+  it("applies the sixty-day rule when the transfer itself can't be read (review L2)", async () => {
+    const r = await room();
+    const t = await transferredReward(r);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_reward SET transferred_at = ? WHERE id = ?", Date.now() - 61 * 24 * HOUR, t.reward));
+    await script("fault", { id: t.transfer, kind: "status", times: 5 });
+    const lines = capture();
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    const codes = lines.filter((l) => l.includes('"idea_rewards.payout"') && l.includes(t.reward)).map((l) => JSON.parse(l).outcome);
+    expect(codes).toEqual(["transfer_unread"]);
+    expect(await rewardRow(r, t.reward)).toMatchObject({ status: "needs_review", review_reason: "payout_unmatched_sixty_days", payout_status: null });
+    expect((await readRow(r, t.reward)).due_read_at).toBeNull();
+    // Younger than sixty days, a failed transfer read moves nothing and waits its six hours.
+    const young = await room();
+    const u = await transferredReward(young);
+    await script("fault", { id: u.transfer, kind: "status", times: 5 });
+    await searchNow(young, u.reward);
+    await alarmPass(stub(young.id));
+    expect(await rewardRow(young, u.reward)).toMatchObject({ status: "transferred", payout_status: null });
+    expect((await readRow(young, u.reward)).due_read_at).toBeGreaterThan(Date.now());
+  });
+
+  it("takes from a payout nudge only its own transferred rewards, at most 50, for payout events it acts on", async () => {
+    const a = await room();
+    const ta = await transferredReward(a);
+    const b = await room();
+    const tb = await transferredReward(b);
+    const ask = async (id: string, body: object) => {
+      const res = await stub(id).fetch(new Request("https://workspace.internal/internal/stripe-nudge", { method: "POST", body: JSON.stringify({ event_id: `evt_${unique()}`, object_id: `po_irp${unique()}`, ...body }) }));
+      const text = await res.text();
+      return { status: res.status, outcome: text ? JSON.parse(text).outcome : undefined, code: text ? JSON.parse(text).error?.code : undefined };
+    };
+    const before = (await readRow(a, ta.reward)).due_read_at;
+    // More than 50 named: refused, nothing marked.
+    const many = [ta.reward, ...Array.from({ length: 50 }, (_, i) => `irw_${i.toString(16).padStart(32, "0")}`)];
+    expect(await ask(a.id, { event_type: "payout.paid", payout_account: ta.account, reward_ids: many })).toMatchObject({ status: 400, code: "invalid_argument" });
+    // A payout event the room doesn't act on, and an event that isn't a payout's.
+    expect((await ask(a.id, { event_type: "payout.reconciliation_completed", payout_account: ta.account, reward_ids: [ta.reward] })).outcome).toBe("event_not_used");
+    expect((await ask(a.id, { event_type: "transfer.created", payout_account: ta.account, reward_ids: [ta.reward] })).outcome).toBe("event_not_used");
+    // Another room's reward, even with its own account: nothing here.
+    expect((await ask(a.id, { event_type: "payout.paid", payout_account: tb.account, reward_ids: [tb.reward] })).outcome).toBe("no_record");
+    expect((await readRow(a, ta.reward)).due_read_at).toBe(before);
+    expect((await readRow(b, tb.reward)).due_read_at).toBeGreaterThan(Date.now());
+    // Exactly 50, its own among them: marked.
+    expect((await ask(a.id, { event_type: "payout.paid", payout_account: ta.account, reward_ids: many.slice(0, 50) })).outcome).toBe("marked_due");
+    expect((await readRow(a, ta.reward)).due_read_at).toBeLessThanOrEqual(Date.now());
   });
 });

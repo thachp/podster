@@ -1174,7 +1174,8 @@ pub const PAYOUT_RECHECK_MS: i64 = crate::payment_refunds::HOLDING_RECHECK_MS;
 
 /// What the payout a read found (`seen`, `None` when none carried the money) does to a reward in `status`, whose
 /// `payout_status` is `recorded`. Only a `transferred` reward moves. While the round's charge is held for a dispute
-/// (`dispute_held`, open or lost: the room's hold doesn't tell them apart, so it fails closed), a `paid` payout is only
+/// (`dispute_held`, open or lost: the room's hold doesn't tell them apart, so it fails closed; or a read of the charge a
+/// nudge owed is still to be made), a `paid` payout is only
 /// recorded and the reward stays `transferred`, not final, as a paid task with a dispute open does.
 pub fn observe_reward_payout(
     status: RewardStatus,

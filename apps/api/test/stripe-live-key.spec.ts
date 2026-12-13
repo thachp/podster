@@ -144,4 +144,37 @@ describe("a live key", () => {
     expect([answer.status, ((await answer.json()) as any).error?.code]).toEqual([404, "payments_off"]);
     expect((await stripeCalls("path=/v1/transfers")).filter((c) => (c.body ?? "").includes(pay))).toEqual([]);
   });
+
+  it("never searches a transferred idea reward's payout, however long it's been due (IDEAS.md section 11.11)", async () => {
+    const made = await SELF.fetch("https://api.internal/v1/workspaces", {
+      method: "POST",
+      headers: { "x-podster-assertion": await person(), "content-type": "application/json", "idempotency-key": `slk-reward-${Date.now()}` },
+      body: JSON.stringify({ name: "Live key rewards" }),
+    });
+    expect(made.status).toBe(200);
+    const id: string = ((await made.json()) as any).id;
+    madeRooms.push(id);
+    await manualAlarms(stub(id));
+    const round = `ird_${"5".repeat(32)}`;
+    const reward = `irw_${"6".repeat(32)}`;
+    const transfer = "tr_SlkReward";
+    await inRoom(id, (sql) => {
+      sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, version, created_at, updated_at) VALUES ('idea_slk_1', 1, 'Idea', 'Text', 'new', 'per_SlkSender', 1, 1, 1)");
+      sql.exec(
+        `INSERT INTO idea_round (id, funder_id, base_minor, budget_minor, currency, payment_method, status, version, funded_minor, committed_minor, received_minor, checkout_session_id, payment_intent_id, charge_id, opened_at, funded_at, closes_at, updated_at)
+           VALUES (?, ?, 1000, 2500, 'usd', 'card', 'funded', 2, 2500, 1000, 2500, 'cs_test_slkr', 'pi_slkr', 'ch_slkr', 1, 2, 9999999999999, 2)`, round, OWNER);
+      sql.exec(
+        `INSERT INTO idea_reward (id, idea_id, round_id, payee_person_id, line_state, shown_minor, final_minor, currency, status, version, committed_by, committed_at, release_confirmed_by, release_confirmed_at, payee_account_id, transfer_id, transferred_at, created_at, updated_at)
+           VALUES (?, 'idea_slk_1', ?, 'per_SlkSender', 'promised', 1000, 1000, 'usd', 'transferred', 4, ?, 2, 'per_operator_one', 3, 'acct_SlkPayee', ?, 3, 1, 3)`, reward, round, OWNER, transfer);
+      sql.exec("INSERT INTO idea_reward_payout_read (reward_id, due_read_at) VALUES (?, 1)", reward);
+    });
+    await alarmPass(stub(id));
+    expect(await stripeCalls(`id=${transfer}`)).toEqual([]);
+    expect((await stripeCalls("path=/v1/payouts")).filter((c) => c.account === "acct_SlkPayee")).toEqual([]);
+    const after = await inRoom(id, (sql) => ({
+      read: { ...sql.exec("SELECT due_read_at, last_read_at FROM idea_reward_payout_read WHERE reward_id = ?", reward).one() },
+      reward: { ...sql.exec("SELECT status, version, payout_status FROM idea_reward WHERE id = ?", reward).one() },
+    }));
+    expect(after).toEqual({ read: { due_read_at: 1, last_read_at: null }, reward: { status: "transferred", version: 4, payout_status: null } });
+  });
 });

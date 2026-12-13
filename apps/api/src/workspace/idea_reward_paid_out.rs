@@ -99,7 +99,8 @@ fn settle(sql: &SqlStorage, reward: &str, seen: Option<PayoutState>, now: i64) -
     let found = rows(
         sql,
         "SELECT w.status, w.payout_status, w.transferred_at, w.payee_person_id,
-           (SELECT h.reason FROM idea_round_hold h WHERE h.round_id = w.round_id) AS hold
+           (SELECT h.reason FROM idea_round_hold h WHERE h.round_id = w.round_id) AS hold,
+           (SELECT h.read_owed FROM idea_round_hold h WHERE h.round_id = w.round_id) AS read_owed
            FROM idea_reward w WHERE w.id = ? AND w.line_state = 'promised'",
         vec![reward.into()],
     )?;
@@ -113,8 +114,9 @@ fn settle(sql: &SqlStorage, reward: &str, seen: Option<PayoutState>, now: i64) -
     let recorded = row["payout_status"]
         .as_str()
         .and_then(PayoutState::from_name);
-    // The round's charge held for a dispute, open or lost: the hold doesn't tell them apart, so it fails closed.
-    let dispute_held = row["hold"].as_str() == Some("dispute");
+    // The round's charge held for a dispute, open or lost (the hold doesn't tell them apart), or a read of the charge a
+    // dispute or refund nudge owed and nobody has made yet: either fails closed, as `payments_open` does.
+    let dispute_held = row["hold"].as_str() == Some("dispute") || int(&row["read_owed"]) == 1;
     let payee = text(&row["payee_person_id"]).unwrap_or_default();
     let moved = observe_reward_payout(status, seen, recorded, dispute_held);
     // Sixty days transferred with no paid payout found: operators look in Stripe's Dashboard, and nothing searches it on a
@@ -228,8 +230,8 @@ impl Workspace {
     }
 
     /// One reward's search: its transfer read, then the payee's payouts, then what was found settled, and the next search
-    /// scheduled. A transfer read that fails moves nothing and tries again in six hours, or at the next nudge. Answers a
-    /// code for the log.
+    /// scheduled. A transfer read that fails finds nothing: only the 60-day rule can move the reward, and the search tries
+    /// again in six hours, or at the next nudge. Answers a code for the log.
     async fn reward_payout_pass(&self, stripe: &Stripe, reward: &str) -> R<&'static str> {
         let sql = self.state.storage().sql();
         let found = rows(
@@ -272,9 +274,13 @@ impl Workspace {
                 .await
             }
             Err(_) => {
+                // Nothing found, but the 60-day rule still applies, as it does to a paid task whose search failed: a
+                // transfer that can't be read for 60 days goes to operators too.
                 let store = sql.clone();
                 transaction_sync(&self.state, move || {
-                    reschedule(&store, &id, due_seen, now())
+                    let at = now();
+                    settle(&store, &id, None, at)?;
+                    reschedule(&store, &id, due_seen, at)
                 })?;
                 return Ok("transfer_unread");
             }

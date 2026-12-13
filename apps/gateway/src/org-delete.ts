@@ -1,6 +1,6 @@
 import type { Identity, OrgDeletionFacts } from "./assertion";
 import { callApi, denied, json, rateLimited, revokeCredentials, withinLimit, type Env } from "./index";
-import { deliverDeparture, NOT_DELETING, type DepartureRow } from "./organizations";
+import { deliverDeparture, namesOnly, NOT_DELETING, ORG_BODY_FIELDS, type DepartureRow } from "./organizations";
 import { endPairingsOf } from "./pairing";
 
 /**
@@ -153,7 +153,10 @@ export async function handleOrgDelete(request: Request, env: Env, person: string
   const key = request.headers.get("idempotency-key");
   if (!key || key.length > 200) return denied("idempotency_key_required", 400);
   const body = await request.json<Record<string, unknown>>().catch(() => null);
-  if (!body || typeof body.confirm_name !== "string" || Object.keys(body).some((field) => field !== "confirm_name")) return denied("invalid_argument", 400);
+  if (!body || typeof body.confirm_name !== "string") return denied("invalid_argument", 400);
+  // A field the body doesn't name is refused only to someone in the organization: anyone outside gets the same 404 either
+  // way, so it can't tell whether the organization exists or that a delete is under way (architect 2026-12-13).
+  if (!namesOnly(body, ORG_BODY_FIELDS.deleteOrgFromDashboard)) return (await factsFor(env, org, person))?.caller_is_member ? denied("invalid_argument", 400) : denied("not_found", 404);
   const now = Date.now();
   // Taken only where the rule holds, in this one statement, and only if no delete is under way.
   const locked = await env.DB.prepare(

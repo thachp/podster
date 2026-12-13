@@ -24,6 +24,8 @@ export function auditLabel(entry: Pick<AuditEntry, "action" | "role" | "actor_id
       return "Invitation ended";
     case "credential.reconnected":
       return "An agent's credential linked again";
+    case "workroom_invitation.declined":
+      return "Declined a workroom's invitation";
     default:
       return "Organization changed";
   }

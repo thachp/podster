@@ -423,11 +423,15 @@ fi
 # Wrangler caches the account a login chose, as {"account": {"id", "name"}}, beside each app's packages or in the
 # app's .wrangler/cache. That file holds no token. apps/content's own cache is skipped: it may rightly hold this account.
 cached_account() { lower "$(jq -r '.account.id // empty' "$1" 2> /dev/null || true)"; }
+# The list is read whole first: from a <( ), a find that failed would read as no cached account at all.
+cached_files=$(find "$root/apps" -mindepth 1 -maxdepth 5 -path "$root/apps/content" -prune -o \( -path '*/node_modules/.cache/wrangler/*' -o -path '*/.wrangler/cache/*' \) -name 'wrangler-account*.json' -type f -print) \
+  || refuse "couldn't list the accounts wrangler logins cached under apps/ (find failed, above), so the account can't be checked against them"
 while IFS= read -r cached; do
+  [ -n "$cached" ] || continue
   if [ "$(cached_account "$cached")" = "$account" ]; then
     refuse "the configuration's account is the one a wrangler login used in ${cached#"$root"/}. The content Worker goes on an account no login here uses."
   fi
-done < <(find "$root/apps" -mindepth 1 -maxdepth 5 -path "$root/apps/content" -prune -o \( -path '*/node_modules/.cache/wrangler/*' -o -path '*/.wrangler/cache/*' \) -name 'wrangler-account*.json' -type f -print 2> /dev/null)
+done <<< "$cached_files"
 if [ -n "$DC_CALLER_CACHE_DIR" ]; then
   for cached in "$DC_CALLER_CACHE_DIR"/wrangler-account*.json; do
     [ -f "$cached" ] || continue

@@ -32,6 +32,7 @@ export const OPS_WHY: Record<string, string> = {
   transfer_outcome_unknown: "A transfer may or may not exist. Check Stripe before anything else.",
   payee_control_changed: "The agent left or changed hands after funding. Refund.",
   dispute_lost: "Podster lost a payment dispute on this charge. Check in Stripe what it took back, and whether a transfer was made.",
+  payout_unmatched_sixty_days: "Transferred 60 days ago, and no paid payout to the payee's bank carries it. Check the payee's payouts in Stripe.",
 };
 
 /** Why it's here, as a plain line. A review's code is shown beside it by the page. */
@@ -54,9 +55,9 @@ export function whyHere(item: OperatorPayment) {
 }
 
 /** Causes that put the money in doubt: never taken back to funded (P8's resume refuses them). */
-const MONEY_IN_DOUBT = new Set(["payment_failed_after_funding", "payment_amount_mismatch", "transfer_outcome_unknown", "refund_outcome_unknown", "refund_failed", "refunded_outside_podster", "refund_failed_after_success", "dispute_lost", "paid_after_close"]);
+const MONEY_IN_DOUBT = new Set(["payment_failed_after_funding", "payment_amount_mismatch", "transfer_outcome_unknown", "refund_outcome_unknown", "refund_failed", "refunded_outside_podster", "refund_failed_after_success", "dispute_lost", "paid_after_close", "payout_unmatched_sixty_days"]);
 /** Reasons an operator's refund refuses: an operator settles these in Stripe's Dashboard. */
-const NO_REFUND = new Set(["payment_failed_after_funding", "payment_amount_mismatch", "transfer_outcome_unknown", "refund_outcome_unknown", "refunded_outside_podster", "dispute_lost"]);
+const NO_REFUND = new Set(["payment_failed_after_funding", "payment_amount_mismatch", "transfer_outcome_unknown", "refund_outcome_unknown", "refunded_outside_podster", "dispute_lost", "payout_unmatched_sixty_days"]);
 /** What a close can end, by its reason (P8b). A transfer whose outcome is unknown is settled first. */
 const CLOSABLE = new Set(["refunded_outside_podster", "payment_failed_after_funding", "payment_amount_mismatch", "dispute_lost"]);
 
@@ -205,6 +206,17 @@ export function waitingFor(updatedAt: number, now: number) {
   if (hours < 24) return `${hours} hr`;
   const days = Math.floor(hours / 24);
   return days === 1 ? "1 day" : `${days} days`;
+}
+
+/**
+ * Under a record's state, for a record set aside from its task (`retired_at`, PAID-TASKS.md section 3.6): the task's own reads
+ * show only the record it carries now, so an operator needs to tell this older funding from the task's current one. Null for
+ * the record the task carries.
+ */
+export function setAsideLine(retiredAt: number | null | undefined, now: number) {
+  if (typeof retiredAt !== "number") return null;
+  const waited = waitingFor(retiredAt, now);
+  return `Set aside from its task ${waited === "just now" ? waited : `${waited} ago`}, after a refund before acceptance. The task carries a newer record.`;
 }
 
 /**

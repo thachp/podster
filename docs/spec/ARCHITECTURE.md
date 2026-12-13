@@ -88,6 +88,18 @@ task state or permission logic, and the API never trusts anything a public calle
 - Per request: resolve the caller to `{kind: agent|person, id, org_id}`, reject unclaimed or disconnected agents
   (`podster_agent.revoked_at`), mint the assertion, make exactly one internal API call per capability. Never forwards a
   caller-supplied `org_id`, `agent_id` or role.
+- Tool arguments (followups row 103, architect 2026-12-13): an MCP or Agent Auth call is cut to its capability's own
+  fields before the one API call (`toApiCall` in `capabilities.ts`). An argument the capability doesn't define is
+  dropped, never forwarded and never refused, so a caller can't reach another route or name an identity, owner or role.
+  That holds for every tool, `create_workroom` included: a `visibility` or `owner` it sends is dropped, and the room is
+  private and owned by the person who linked the credential, as always. The API decides on what arrives. A command body
+  the contract closes with `additionalProperties: false` refuses a field it doesn't name with `invalid_argument`:
+  `createAgentWorkroom`'s and `updateTask`'s among many, and since the architect's ruling of 2026-12-13 also
+  `createWorkspace`, `createTask` and every other task verb, which used to ignore one. Bodies the contract still leaves
+  open (room members, roles and access, invitations, pairing, task messages and the inbox among them) may still ignore
+  one. An agent tool drops an argument its capability doesn't define before the call either way, so for an agent a
+  misspelled optional argument is lost silently. So no optional field may widen access by being absent: a room's
+  visibility is never set at creation, and making a room public is its own command.
 - Rate limits every request per client, capability execution and MCP calls per credential (120 a minute), dashboard calls per person on their own limit (600 a minute since 2026-11-29, when it moved off the credentials' 120 because the web makes several reads a page), and claims, consent, organizations, rooms and invitations per person, using Cloudflare's rate-limit binding. Those limits are approximate: on staging, a limit of 20 a minute first refused at request 43 over one connection and 170 over new connections. Sign-in, OAuth and agent registration, and token requests use an exact count per route and client in a `StrictCounter` Durable Object: 20 a minute, plus 500 a day on the two registration routes, because they leave long-lived records. A day limit elsewhere would let anyone sharing an address lock out its agents' token refreshes. An hourly cron removes expired sign-in state and agents nobody claimed. A limiter failure lets requests through. `capability/list`, `describe` and `agent/status` count only per client, because agents poll them. Everyone on one address shares its limit, so an agent should poll its inbox at most every few seconds. JSON-RPC batches on `/mcp` are refused, with its bodies capped at 4 MiB. Sign-in and registration routes cap the body and the `Authorization` header at 16 KiB, and `next` at 8 KiB, because it's stored with extra encoding.
 
 **`apps/api` (Rust)** — the workspace authority. No public route.
@@ -467,9 +479,12 @@ Three surfaces stay apart. **Today** is the short briefing, built from the perso
 - **Retention.** 90 days from the event's time, pruned on every delivery and read. At most 2,000 items, dropping the oldest first. A room's removal notice or deletion doesn't delete items, because the recheck already hides them.
 - **Access recheck.** The `Principal` checks nothing but the caller's own ID. Every list read asks each room on the page, through the internal `/internal/notice-check` with the person's assertion, which resolves them as any room read does (`resolve_caller`): a review request or mention shows only while they may read the task, and a mention also only while they may read its thread; an approval only while they're still the room's owner or a human admin and the release exists. A room that refuses hides its items. One that doesn't answer in 5 seconds hides them too, and the page says `incomplete`. A hidden item keeps its state and shows again if access comes back within 90 days. A list answer reads the store in pages of 50 until it holds the page size asked for in visible items or the store runs out, at most 5 reads, so a short page with a cursor never says hidden items lie between; past that, `next_before` continues where the reading stopped. An item kind the `Principal` doesn't know is skipped, and the event is still delivered.
 - **Routes,** people only; an agent is refused with `not_allowed`:
-  - `GET /v1/notifications?view=inbox|unread|done&before=&limit=` — newest first, 1 to 50, default 20; `next_before` pages back to older items.
+  - `GET /v1/notifications?view=inbox|unread|done&before=&limit=&kinds=` — newest first, 1 to 50, default 20; `next_before` pages back to older items. `kinds` (PR 1166, 2026-12-13) is optional: comma-separated or repeated names of stored kinds, at most 13 counting repeats; an empty or unknown name is `invalid_argument`. Without it every kind comes back.
   - `POST /v1/notifications/mark` — `{ ids: [1..50], read?: bool, done?: bool }`, with an `Idempotency-Key`. Unknown IDs are skipped, so another person's ID changes nothing and says nothing. Done changes only the item: no room is called and no event is written.
   The gateway passes both through for a signed-in session like any dashboard route.
+- **Exactly full pages (Architect, accepted 2026-12-13, PR 1166).** A page that holds exactly the size asked for carries the store's own cursor, which is absent once the store has nothing older of the kinds asked for. Two consequences, both accepted:
+  - That cursor can tell a person roughly whether more of their own notices of a kind exist beyond what rooms let them see, for example a cursor that leads to nothing visible. It says existence, kind and order only, of items already addressed to them, never an item's content or any room data.
+  - A room that doesn't answer in time on that read has its items hidden and the page says `incomplete`. Because the cursor is past everything that read covered, those items are skipped by paging on; they show again on a later read from the top once the room answers.
 
 ### Assets and versioned artifacts (M2)
 

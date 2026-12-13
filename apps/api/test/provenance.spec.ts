@@ -256,13 +256,16 @@ describe("a task's provenance", () => {
     expect(authors(inputs(body).change_request)).toEqual([author(REVIEWER, false), UNKNOWN]);
   });
 
-  it("takes nothing a client sends: authors come from the command, and an update naming one is refused", async () => {
+  it("takes nothing a client sends: authors come from the command, and a create or update naming one is refused", async () => {
     const { tasks } = await room();
-    const t = await create(LEAD, tasks, {
-      assignee: BOB.id,
-      provenance: { requester: { id: BOB.id, org: "org_evil" }, room_visibility: "public", inputs: [] },
-      author: BOB.id, author_org: "org_evil", requester_org: "org_evil", authors: [{ id: BOB.id }],
-    });
+    for (const extra of [
+      { provenance: { requester: { id: BOB.id, org: "org_evil" }, room_visibility: "public", inputs: [] } },
+      { author: BOB.id }, { author_org: "org_evil" }, { requester_org: "org_evil" }, { authors: [{ id: BOB.id }] },
+    ]) {
+      const r = await api(LEAD, "POST", tasks, { title: "Design billing", instructions: "Write the design", assignee: BOB.id, ...extra });
+      expect([r.status, r.code], JSON.stringify(extra)).toEqual([400, "invalid_argument"]);
+    }
+    const t = await create(LEAD, tasks, { assignee: BOB.id });
     const body = await read(BOB, `${tasks}/${t.id}`);
     expect(body.provenance.requester).toEqual({ id: LEAD.id, org: LEAD.org, external: true, active: true });
     expect(body.provenance.room_visibility).toBe("private");

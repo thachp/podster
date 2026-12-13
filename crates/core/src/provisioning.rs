@@ -386,11 +386,132 @@ pub struct Ruleset {
     pub exclude: Vec<String>,
     /// The type of each rule in it.
     pub rule_types: Vec<String>,
+    /// Each parameter of each rule, as read back: the rule's type, the parameter's name and its value. A rule sent with no
+    /// parameters may read back with none. Judged by [`parameters_as_set`]: nothing missing, nothing different, nothing
+    /// extra, so a rule loosened by a parameter (an `update` rule that allows fetch-and-merge, say) is never ready.
+    pub rule_parameters: Vec<(String, String, RuleParameter)>,
     /// Each required status: its context, and the App that must set it.
     pub required_statuses: Vec<(String, Option<i64>)>,
     /// `None` if the answer carried no bypass list, which is how a token that can't see it reads.
     pub bypass: Option<Vec<Bypass>>,
 }
+
+/// One rule parameter's value as read back, in the few shapes Podster's rules use. Anything else (text, a list of anything
+/// but text, a number that isn't a whole one) is [`RuleParameter::Other`], which never matches what Podster set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuleParameter {
+    Bool(bool),
+    Int(i64),
+    Texts(Vec<String>),
+    /// An object's fields, sorted by name, as `pull_request.dismissal_restriction` reads back.
+    Fields(Vec<(String, RuleParameter)>),
+    Other,
+}
+
+/// What a rule parameter must be for a ruleset to read back as setup made it.
+enum Wanted {
+    /// Podster sends it, and GitHub documents it as always there: it must read back, with exactly this value.
+    Sent(RuleParameter),
+    /// GitHub may carry it whether or not it was sent: absent, or exactly GitHub's own default, which is what setup left.
+    Default(RuleParameter),
+    /// `required_status_checks`' list, judged on its own through [`Ruleset::required_statuses`].
+    StatusList,
+}
+
+/// GitHub's default for `allowed_merge_methods`: all three, in any order.
+const ALL_MERGE_METHODS: [&str; 3] = ["merge", "rebase", "squash"];
+
+/// What one parameter of a rule of `rule_type` must be (issue 741, EXISTING-REPO.md section 4: the read-back is ready
+/// "only when exactly these hold"), or `None` for a parameter Podster never sets and GitHub doesn't default, which
+/// therefore differs. The values are the ones `ruleset_body_for` and `pr_ruleset_body` in `apps/api/src/github.rs` send.
+fn wanted(rule_type: &str, name: &str) -> Option<Wanted> {
+    use RuleParameter::{Bool, Fields, Int, Texts};
+    Some(match (rule_type, name) {
+        ("pull_request", "required_approving_review_count") => Wanted::Sent(Int(0)),
+        (
+            "pull_request",
+            "dismiss_stale_reviews_on_push"
+            | "require_code_owner_review"
+            | "require_last_push_approval"
+            | "required_review_thread_resolution",
+        ) => Wanted::Sent(Bool(false)),
+        ("pull_request", "allowed_merge_methods") => Wanted::Default(Texts(
+            ALL_MERGE_METHODS.iter().map(|m| (*m).to_string()).collect(),
+        )),
+        ("pull_request", "automatic_copilot_code_review_enabled") => Wanted::Default(Bool(false)),
+        ("pull_request", "required_reviewers") => Wanted::Default(Texts(vec![])),
+        // Both seen on podsterdev/hello-world's `podster-review` (ruleset 27664140), read back from GitHub on 2026-12-12,
+        // though setup never sent them: GitHub's own defaults. Off, nobody is restricted from dismissing a review, which
+        // no Podster rule relies on; on, unattributed changes need an extra approval, which only adds a requirement.
+        ("pull_request", "dismissal_restriction") => Wanted::Default(Fields(vec![
+            ("allowed_actors".to_string(), Texts(vec![])),
+            ("enabled".to_string(), Bool(false)),
+        ])),
+        ("pull_request", "require_extra_approval_for_unattributed_changes") => {
+            Wanted::Default(Bool(true))
+        }
+        ("required_status_checks", "strict_required_status_checks_policy") => {
+            Wanted::Sent(Bool(false))
+        }
+        ("required_status_checks", "required_status_checks") => Wanted::StatusList,
+        ("required_status_checks", "do_not_enforce_on_create") => Wanted::Default(Bool(false)),
+        // Sent with no parameters; GitHub reads it back as `false`, or not at all. `true` would let anyone with push
+        // access move the branch by fetch-and-merge from its upstream.
+        ("update", "update_allows_fetch_and_merge") => Wanted::Default(Bool(false)),
+        // `creation` and `deletion` have no parameters.
+        _ => return None,
+    })
+}
+
+/// Whether every rule's parameters are exactly what setup sent, or GitHub's default where setup sent none: each parameter
+/// once, of a rule the ruleset has, wanted and with its value, and every parameter setup sends there. Fails closed: a
+/// parameter Podster doesn't know differs.
+fn parameters_as_set(ruleset: &Ruleset) -> bool {
+    let mut seen: Vec<(&str, &str)> = vec![];
+    for (rule_type, name, value) in &ruleset.rule_parameters {
+        let key = (rule_type.as_str(), name.as_str());
+        if seen.contains(&key) || !ruleset.rule_types.iter().any(|t| t == rule_type) {
+            return false;
+        }
+        seen.push(key);
+        let right = match wanted(rule_type, name) {
+            None => false,
+            Some(Wanted::StatusList) => true,
+            Some(Wanted::Sent(want) | Wanted::Default(want)) => match (value, &want) {
+                (RuleParameter::Texts(got), RuleParameter::Texts(want)) => {
+                    let mut got: Vec<&str> = got.iter().map(String::as_str).collect();
+                    got.sort_unstable();
+                    let mut want: Vec<&str> = want.iter().map(String::as_str).collect();
+                    want.sort_unstable();
+                    got == want
+                }
+                _ => *value == want,
+            },
+        };
+        if !right {
+            return false;
+        }
+    }
+    // Every parameter setup sends must have come back.
+    ruleset.rule_types.iter().all(|rule_type| {
+        SENT.iter()
+            .filter(|(t, _)| t == rule_type)
+            .all(|(t, name)| seen.contains(&(*t, *name)))
+    })
+}
+
+/// The parameters setup sends, each of which must read back ([`Wanted::Sent`]).
+const SENT: [(&str, &str); 6] = [
+    ("pull_request", "required_approving_review_count"),
+    ("pull_request", "dismiss_stale_reviews_on_push"),
+    ("pull_request", "require_code_owner_review"),
+    ("pull_request", "require_last_push_approval"),
+    ("pull_request", "required_review_thread_resolution"),
+    (
+        "required_status_checks",
+        "strict_required_status_checks_policy",
+    ),
+];
 
 /// The repository's own settings that bear on what strangers and agents can do, as read back. Podster asks for every
 /// one of these off at creation (the M5 security review's F7 and F8). A public repository can't forbid forks: GitHub
@@ -644,7 +765,11 @@ fn check_ruleset(ruleset: &Ruleset, kind: &Kind, expected: &Expected) -> Result<
             .coverages()
             .any(|coverage| covers(ruleset, kind, coverage))
     };
-    if ruleset.target != "branch" || !covered || !ruleset.exclude.is_empty() {
+    if ruleset.target != "branch"
+        || !covered
+        || !ruleset.exclude.is_empty()
+        || !parameters_as_set(ruleset)
+    {
         return Err(NotReady::RulesetDiffers);
     }
     // A list that can't be seen is a list that can't be vouched for.
@@ -981,14 +1106,42 @@ mod tests {
             include: vec![DEFAULT_BRANCH_REF.to_string()],
             exclude: vec![],
             rule_types: types.iter().map(|t| (*t).to_string()).collect(),
+            rule_parameters: vec![],
             required_statuses: vec![],
             bypass: Some(vec![]),
         }
     }
 
+    fn param(rule_type: &str, name: &str, value: RuleParameter) -> (String, String, RuleParameter) {
+        (rule_type.to_string(), name.to_string(), value)
+    }
+
+    /// The review ruleset's parameters as setup sends them, and as GitHub reads them back.
+    fn review_parameters() -> Vec<(String, String, RuleParameter)> {
+        use RuleParameter::{Bool, Int, Other};
+        vec![
+            param("pull_request", "required_approving_review_count", Int(0)),
+            param("pull_request", "dismiss_stale_reviews_on_push", Bool(false)),
+            param("pull_request", "require_code_owner_review", Bool(false)),
+            param("pull_request", "require_last_push_approval", Bool(false)),
+            param(
+                "pull_request",
+                "required_review_thread_resolution",
+                Bool(false),
+            ),
+            param(
+                "required_status_checks",
+                "strict_required_status_checks_policy",
+                Bool(false),
+            ),
+            param("required_status_checks", "required_status_checks", Other),
+        ]
+    }
+
     fn review() -> Ruleset {
         Ruleset {
             required_statuses: vec![(STATUS_CONTEXT.to_string(), Some(7))],
+            rule_parameters: review_parameters(),
             ..ruleset(&["pull_request", "required_status_checks"])
         }
     }
@@ -2303,6 +2456,329 @@ mod tests {
             Some(NOW + TOKEN_LIFE_MAX_MS + 1),
             NOW
         ));
+    }
+
+    /// The parameters GitHub added, beside the ones setup sent, to podsterdev/hello-world's `podster-review` (ruleset
+    /// 27664140) as read back on 2026-12-12.
+    fn hello_world_defaults() -> Vec<(String, String, RuleParameter)> {
+        use RuleParameter::{Bool, Fields, Texts};
+        vec![
+            param("pull_request", "required_reviewers", Texts(vec![])),
+            param(
+                "pull_request",
+                "allowed_merge_methods",
+                Texts(vec!["merge".into(), "squash".into(), "rebase".into()]),
+            ),
+            param(
+                "pull_request",
+                "dismissal_restriction",
+                Fields(vec![
+                    ("allowed_actors".into(), Texts(vec![])),
+                    ("enabled".into(), Bool(false)),
+                ]),
+            ),
+            param(
+                "pull_request",
+                "require_extra_approval_for_unattributed_changes",
+                Bool(true),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_review_ruleset_as_github_reads_it_back_is_ready_and_its_defaults_changed_are_not() {
+        use RuleParameter::{Bool, Fields, Other, Texts};
+        let with = |extra: Vec<(String, String, RuleParameter)>| {
+            let mut parameters = review_parameters();
+            parameters.extend(extra);
+            Observed {
+                rulesets: vec![
+                    Ruleset {
+                        rule_parameters: parameters,
+                        ..review()
+                    },
+                    update(),
+                ],
+                ..ready()
+            }
+        };
+        assert_eq!(
+            verify_ready(&EXPECTED, &with(hello_world_defaults())),
+            Ok(())
+        );
+        let changed = |name: &str, value: RuleParameter| {
+            hello_world_defaults()
+                .into_iter()
+                .map(|p| {
+                    if p.1 == name {
+                        (p.0, p.1, value.clone())
+                    } else {
+                        p
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let restriction = |enabled: bool, actors: Vec<String>| {
+            Fields(vec![
+                ("allowed_actors".into(), Texts(actors)),
+                ("enabled".into(), Bool(enabled)),
+            ])
+        };
+        for (i, extra) in [
+            changed("dismissal_restriction", restriction(true, vec![])),
+            changed(
+                "dismissal_restriction",
+                restriction(false, vec!["someone".into()]),
+            ),
+            changed(
+                "dismissal_restriction",
+                Fields(vec![("enabled".into(), Bool(false))]),
+            ),
+            changed(
+                "dismissal_restriction",
+                Fields(vec![
+                    ("allowed_actors".into(), Texts(vec![])),
+                    ("enabled".into(), Bool(false)),
+                    ("extra".into(), Bool(false)),
+                ]),
+            ),
+            changed("dismissal_restriction", Other),
+            changed(
+                "require_extra_approval_for_unattributed_changes",
+                Bool(false),
+            ),
+            changed("require_extra_approval_for_unattributed_changes", Other),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                verify_ready(&EXPECTED, &with(extra)),
+                Err(NotReady::RulesetDiffers),
+                "case {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_parameter_setup_sends_must_read_back_as_sent() {
+        for (rule_type, name) in SENT {
+            assert!(
+                matches!(wanted(rule_type, name), Some(Wanted::Sent(_))),
+                "{rule_type}.{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_rule_loosened_or_changed_by_a_parameter_is_never_ready() {
+        use RuleParameter::{Bool, Int, Other, Texts};
+        // As GitHub reads them back with its own defaults, they are ready: on a managed repository and on a copy.
+        let defaults = Observed {
+            rulesets: vec![
+                Ruleset {
+                    rule_parameters: [
+                        review_parameters(),
+                        vec![
+                            param(
+                                "pull_request",
+                                "allowed_merge_methods",
+                                Texts(vec!["squash".into(), "merge".into(), "rebase".into()]),
+                            ),
+                            param(
+                                "pull_request",
+                                "automatic_copilot_code_review_enabled",
+                                Bool(false),
+                            ),
+                            param("pull_request", "required_reviewers", Texts(vec![])),
+                            param(
+                                "required_status_checks",
+                                "do_not_enforce_on_create",
+                                Bool(false),
+                            ),
+                        ],
+                    ]
+                    .concat(),
+                    ..review()
+                },
+                Ruleset {
+                    rule_parameters: vec![param(
+                        "update",
+                        "update_allows_fetch_and_merge",
+                        Bool(false),
+                    )],
+                    ..update()
+                },
+            ],
+            ..ready()
+        };
+        assert_eq!(verify_ready(&EXPECTED, &defaults), Ok(()));
+        let copy = |update: Ruleset| Observed {
+            rulesets: vec![update, pr_branches()],
+            ..ready()
+        };
+        let fetch_merge = |allowed: bool| Ruleset {
+            rule_parameters: vec![param(
+                "update",
+                "update_allows_fetch_and_merge",
+                Bool(allowed),
+            )],
+            ..update()
+        };
+        assert_eq!(verify_ready(&COPY, &copy(fetch_merge(false))), Ok(()));
+
+        // The update rule allowing fetch-and-merge, on a copy and on a managed repository.
+        assert_eq!(
+            verify_ready(&COPY, &copy(fetch_merge(true))),
+            Err(NotReady::RulesetDiffers)
+        );
+        let managed = Observed {
+            rulesets: vec![review(), fetch_merge(true)],
+            ..ready()
+        };
+        assert_eq!(
+            verify_ready(&EXPECTED, &managed),
+            Err(NotReady::RulesetDiffers)
+        );
+        // A parameter Podster doesn't know, on any rule, and one on a rule that has none.
+        for update in [
+            Ruleset {
+                rule_parameters: vec![param("update", "something_new", Bool(false))],
+                ..update()
+            },
+            Ruleset {
+                rule_parameters: vec![param("update", "update_allows_fetch_and_merge", Other)],
+                ..update()
+            },
+            Ruleset {
+                rule_parameters: vec![
+                    param("update", "update_allows_fetch_and_merge", Bool(false)),
+                    param("update", "update_allows_fetch_and_merge", Bool(false)),
+                ],
+                ..update()
+            },
+            // A parameter of a rule the ruleset doesn't have.
+            Ruleset {
+                rule_parameters: vec![param(
+                    "deletion",
+                    "update_allows_fetch_and_merge",
+                    Bool(false),
+                )],
+                ..update()
+            },
+        ] {
+            assert_eq!(
+                verify_ready(&COPY, &copy(update)),
+                Err(NotReady::RulesetDiffers)
+            );
+        }
+        let pr_with = |name: &str| Observed {
+            rulesets: vec![
+                update(),
+                Ruleset {
+                    rule_parameters: vec![param("creation", name, Bool(false))],
+                    ..pr_branches()
+                },
+            ],
+            ..ready()
+        };
+        assert_eq!(
+            verify_ready(&COPY, &pr_with("anything")),
+            Err(NotReady::RulesetDiffers)
+        );
+
+        // The review ruleset: each parameter setup sends changed, or missing, and each default changed.
+        let review_with = |change: &dyn Fn(&mut Vec<(String, String, RuleParameter)>)| {
+            let mut parameters = review_parameters();
+            change(&mut parameters);
+            Observed {
+                rulesets: vec![
+                    Ruleset {
+                        rule_parameters: parameters,
+                        ..review()
+                    },
+                    update(),
+                ],
+                ..ready()
+            }
+        };
+        let set = |name: &'static str, value: RuleParameter| {
+            move |p: &mut Vec<(String, String, RuleParameter)>| {
+                for entry in p.iter_mut().filter(|e| e.1 == name) {
+                    entry.2 = value.clone();
+                }
+            }
+        };
+        let changes: Vec<Box<dyn Fn(&mut Vec<(String, String, RuleParameter)>)>> = vec![
+            Box::new(set("required_approving_review_count", Int(1))),
+            Box::new(set("dismiss_stale_reviews_on_push", Bool(true))),
+            Box::new(set("require_code_owner_review", Bool(true))),
+            Box::new(set("require_last_push_approval", Bool(true))),
+            Box::new(set("required_review_thread_resolution", Bool(true))),
+            Box::new(set("strict_required_status_checks_policy", Bool(true))),
+            Box::new(set("required_approving_review_count", Other)),
+            Box::new(|p| p.retain(|e| e.1 != "required_approving_review_count")),
+            Box::new(|p| p.retain(|e| e.1 != "strict_required_status_checks_policy")),
+            Box::new(|p| {
+                p.push(param(
+                    "required_status_checks",
+                    "do_not_enforce_on_create",
+                    Bool(true),
+                ))
+            }),
+            Box::new(|p| {
+                p.push(param(
+                    "pull_request",
+                    "allowed_merge_methods",
+                    Texts(vec!["squash".into()]),
+                ))
+            }),
+            Box::new(|p| {
+                p.push(param(
+                    "pull_request",
+                    "automatic_copilot_code_review_enabled",
+                    Bool(true),
+                ))
+            }),
+            Box::new(|p| p.push(param("pull_request", "required_reviewers", Other))),
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            assert_eq!(
+                verify_ready(&EXPECTED, &review_with(change)),
+                Err(NotReady::RulesetDiffers),
+                "case {i}"
+            );
+        }
+        // A copy's pre-2026-12-02 review ruleset is removed only when its parameters are as setup made them too.
+        let legacy = |parameters: Vec<(String, String, RuleParameter)>| Observed {
+            rulesets: vec![
+                Ruleset {
+                    rule_parameters: parameters,
+                    ..legacy_review()
+                },
+                update(),
+                pr_branches(),
+            ],
+            ..ready()
+        };
+        assert_eq!(
+            copy_review_repair(&COPY, &legacy(review_parameters())),
+            Some(31)
+        );
+        let mut as_github = review_parameters();
+        as_github.extend(hello_world_defaults());
+        assert_eq!(copy_review_repair(&COPY, &legacy(as_github)), Some(31));
+        let mut loosened = review_parameters();
+        loosened.push(param(
+            "required_status_checks",
+            "do_not_enforce_on_create",
+            Bool(true),
+        ));
+        assert_eq!(copy_review_repair(&COPY, &legacy(loosened.clone())), None);
+        assert_eq!(
+            verify_ready(&COPY, &legacy(loosened)),
+            Err(NotReady::RulesetDiffers)
+        );
     }
 }
 

@@ -71,6 +71,27 @@ fn awaiting_erasure(sql: &SqlStorage) -> R<bool> {
     .is_empty())
 }
 
+/// Whether a deleted room still owes its organization's room slot back, read so it holds at any schema a deleted room can
+/// be at. The owed slot is the deletion's own row, which the erasure keeps, so it outlives the room's content: a room
+/// erased while the release kept failing is still owed it, and its alarm keeps trying.
+fn slot_release_owed(sql: &SqlStorage) -> R<bool> {
+    if rows(
+        sql,
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'room_deletion'",
+        vec![],
+    )?
+    .is_empty()
+    {
+        return Ok(false);
+    }
+    Ok(!rows(
+        sql,
+        "SELECT 1 FROM room_deletion WHERE slot_released_at IS NULL",
+        vec![],
+    )?
+    .is_empty())
+}
+
 /// Whether a deleted room's content was erased, 7 days on, so it can no longer be restored.
 pub(super) fn is_erased(sql: &SqlStorage) -> R<bool> {
     Ok(!rows(
@@ -446,6 +467,23 @@ fn deleted_rooms_down(sql: &SqlStorage) -> bool {
     false
 }
 
+/// Test builds only: whether a test made the organization's object refuse this room's slot release, by its
+/// `test_slot_release_down` table. Always false in a deployed build.
+fn slot_release_down(sql: &SqlStorage) -> bool {
+    #[cfg(feature = "failpoints")]
+    if rows(
+        sql,
+        "SELECT 1 AS t FROM sqlite_master WHERE type = 'table' AND name = 'test_slot_release_down'",
+        vec![],
+    )
+    .is_ok_and(|found| !found.is_empty())
+    {
+        return true;
+    }
+    let _ = sql;
+    false
+}
+
 /// Whether the room's erasure is due now: deleted, not yet erased, and its 7 days passed on the erasure's own clock.
 fn erasure_due(sql: &SqlStorage) -> R<bool> {
     Ok(rows(
@@ -639,9 +677,11 @@ impl Workspace {
         }
         // A deleted room awaiting its erasure gets no request, every one answering 404, so nothing else would ever migrate
         // it: its alarm does, as a request would, and then erases. A room whose erasure aborted under step 54's trigger
-        // (fixed by step 111) is one. Any other room keeps the rule that scheduling doesn't migrate.
+        // (fixed by step 111) is one. So is an erased room still owed its slot back: left unmigrated after a deploy, its
+        // upkeep would stop and `next_due` would never wake it again, and its organization would count the slot forever.
+        // Any other room keeps the rule that scheduling doesn't migrate.
         if store::needs_migration(&sql)? {
-            if !awaiting_erasure(&sql)? {
+            if !awaiting_erasure(&sql)? && !slot_release_owed(&sql)? {
                 return Ok(());
             }
             self.migrate_and_replay()?;
@@ -649,7 +689,9 @@ impl Workspace {
         if !is_deleted(&sql)? {
             return self.owed_slot_upkeep(&sql).await;
         }
-        // A slot that won't give back doesn't hold up the erasure; its failure is answered after.
+        // A slot that won't give back doesn't hold up the erasure, which keeps its 7 days; its failure is answered after,
+        // and the deletion's row, which the erasure keeps, goes on owing the slot, so the alarm keeps trying with its
+        // backoff after the erasure until the organization's object confirms it.
         let released = self.give_slot_back(&sql).await;
         // Off the operators' list before the erasure (issue 892, ruling 93; PR 1093's reviews), best effort: the erasure
         // never waits on the index. A removal that fails is logged by the room's ID and a code, and the index's own 7-day
@@ -695,23 +737,42 @@ impl Workspace {
         let Some((org, room)) = slot_owed(sql)? else {
             return Ok(());
         };
+        let failed = |error: ApiError| {
+            console_error!(
+                "{}",
+                json!({ "at": "workspace.slot_release_failed", "ws": room, "org": org, "code": error.code().unwrap_or("internal_error") })
+            );
+            error
+        };
         // Listed for the operators first (issue 892, ruling 93), so a room is never marked given back unlisted: an index
-        // that doesn't answer fails the pass, which the upkeep's backoff tries again. IDs and the time only.
-        let deleted_at = rows(sql, "SELECT deleted_at FROM room_deletion", vec![])?
-            .first()
-            .map(|row| int(&row["deleted_at"]))
-            .unwrap_or_default();
-        principal::deleted_rooms::call(
-            &self.env,
-            principal::deleted_rooms::NOTE,
-            &json!({ "workspace_id": room, "deleted_at": deleted_at }),
-        )
-        .await?;
-        let released = principal::release_org_room(&self.env, &org, &room).await?;
+        // that doesn't answer fails the pass, which the upkeep's backoff tries again. IDs and the time only. Once the
+        // room is erased it is never listed again: no restore could succeed, its erasure took it off, and an index that
+        // doesn't answer then mustn't hold the slot up.
+        if !is_erased(sql)? {
+            let deleted_at = rows(sql, "SELECT deleted_at FROM room_deletion", vec![])?
+                .first()
+                .map(|row| int(&row["deleted_at"]))
+                .unwrap_or_default();
+            principal::deleted_rooms::call(
+                &self.env,
+                principal::deleted_rooms::NOTE,
+                &json!({ "workspace_id": room, "deleted_at": deleted_at }),
+            )
+            .await
+            .map_err(failed)?;
+        }
+        // Giving back twice can't free a second slot: the organization's object holds its rooms by ID, and a release
+        // deletes this room's row only. This room asks again only until it records the release below.
+        let released = if slot_release_down(sql) {
+            Err(ApiError::internal("room slot release down (test)"))
+        } else {
+            principal::release_org_room(&self.env, &org, &room).await
+        }
+        .map_err(failed)?;
         // The organization's object keeps the slot of a room it can't see is deleted (issue 972). Still deleted, that's a
         // failed pass, retried with the upkeep's backoff, so the slot is never marked given back while it's held.
         if !released && is_deleted(sql)? {
-            return Err(ApiError::internal("room slot not given back"));
+            return Err(failed(ApiError::internal("room slot not given back")));
         }
         if !is_deleted(sql)? {
             // Restored while the release was on its way: the slot is owed again, taken by the same retrying upkeep.

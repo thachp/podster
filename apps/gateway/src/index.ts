@@ -7,7 +7,7 @@ import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { APIError } from "better-auth/api";
 import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
-import { deletingNow, handleOrgPeople, recordInvitationDecline, retryDepartures } from "./organizations";
+import { deletingNow, handleOrgPeople, namesOnly, ORG_BODY_FIELDS, recordInvitationDecline, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
 import { handleRepositoryRecheck } from "./repository-recheck";
 import { mintAssertion, mintHostTokenSpend, type AgentLink, type Identity } from "./assertion";
@@ -1401,9 +1401,11 @@ async function handleOrganizations(request: Request, env: Env, person: string): 
     return json({ organizations: results });
   }
   if (request.method !== "POST" || !sameOrigin(request, env)) return denied("not_allowed", 403);
-  const body = await request.json<{ name?: unknown }>().catch(() => null);
+  const body = await request.json<Record<string, unknown>>().catch(() => null);
   const name = typeof body?.name === "string" ? body.name.trim() : "";
-  if (!validName(name)) return denied("invalid_argument", 400);
+  // A field the body doesn't name is refused here, after the sign-in, origin and limit checks (architect 2026-12-13), so
+  // whoever they refuse gets the same answer with or without one.
+  if (!validName(name) || !namesOnly(body, ORG_BODY_FIELDS.createOrganization)) return denied("invalid_argument", 400);
   const id = newId("org");
   const now = Date.now();
   await env.DB.batch([

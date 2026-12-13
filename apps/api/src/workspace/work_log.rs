@@ -12,9 +12,9 @@
 //! or stored replay answer carries it. Every answer of the attach is IDs, a state and a version.
 use super::*;
 use podster_core::work_log::{
-    check, decide_attach, decide_move, draft_expired, edit_marks, recorded_commit, AttachFacts,
-    EditMarks, LogBody, MoveFacts, Reported, WorkLogError, WorkLogMove, WorkLogSource,
-    WorkLogState,
+    check, decide_attach, decide_move, draft_expired, edit_marks, recorded_commit, sweep_due,
+    AttachFacts, EditMarks, LogBody, MoveFacts, Reported, WorkLogError, WorkLogMove, WorkLogSource,
+    WorkLogState, DRAFT_TTL_MS,
 };
 use podster_policy::work_log::{
     may_attach, may_remove, may_review, may_withdraw, reads_log, LogFacts, WORK_LOG_DRAFTED,
@@ -542,6 +542,51 @@ pub(super) fn erase_ended_drafts(sql: &SqlStorage, task: &Task, now: i64) -> R<(
         }
     }
     Ok(())
+}
+
+/// The room alarm's sweep (AGENT-WORK-LOG.md section 5): erases every draft that may no longer be shared, as
+/// [`erase_ended_drafts`] does for one task, so a draft nobody reviewed goes at the end of its week even when nothing
+/// else happens in the room. A task's move already erases its drafts in `save_task`; the sweep takes those too, should any
+/// remain. The row goes whole, with no event, as for an attach: a draft nobody shared leaves no trace. One statement, so a
+/// run that fails part way erases nothing, and running it again erases only what is still due. Answers how many went.
+pub(super) fn sweep_expired_drafts(sql: &SqlStorage, now: i64) -> R<usize> {
+    let due = rows(
+        sql,
+        "SELECT l.task_id, l.submission_no, l.attached_at, t.status, t.submission_no AS latest
+         FROM submission_work_log l LEFT JOIN task t ON t.id = l.task_id WHERE l.state = 'draft'",
+        vec![],
+    )?
+    .into_iter()
+    .filter(|row| {
+        row["status"].as_str() != Some(TaskStatus::Submitted.name())
+            || int(&row["latest"]) != int(&row["submission_no"])
+            || draft_expired(int(&row["attached_at"]), now)
+    })
+    .count();
+    if due == 0 {
+        return Ok(0);
+    }
+    exec(
+        sql,
+        "DELETE FROM submission_work_log WHERE state = 'draft' AND (attached_at <= ?1
+           OR NOT EXISTS (SELECT 1 FROM task t WHERE t.id = submission_work_log.task_id AND t.status = 'submitted'
+                          AND t.submission_no = submission_work_log.submission_no))",
+        vec![now.saturating_sub(DRAFT_TTL_MS).into()],
+    )?;
+    Ok(due)
+}
+
+/// When the room's alarm should next sweep drafts: the oldest draft's week's end, after any backoff `failures` leaves
+/// (core's [`sweep_due`]), or never while no draft is held.
+pub(super) fn next_sweep(sql: &SqlStorage, now: i64, failures: u32) -> R<Option<i64>> {
+    let oldest = rows(
+        sql,
+        "SELECT min(attached_at) AS oldest FROM submission_work_log WHERE state = 'draft'",
+        vec![],
+    )?
+    .first()
+    .and_then(|row| row["oldest"].as_i64());
+    Ok(sweep_due(oldest, now, failures))
 }
 
 /// `GET …/tasks/{t}/submissions/{n}/work-log`: the log as the caller may read it, or `work_log_not_found`. The Recorded by

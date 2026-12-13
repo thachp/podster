@@ -94,6 +94,7 @@ mod held;
 mod hostname;
 mod hostname_recheck;
 mod idea_reward_lines;
+mod idea_reward_payouts;
 mod idea_rewards;
 mod ideas;
 mod label_retire;
@@ -108,6 +109,7 @@ mod payment_agents;
 mod payment_close;
 mod payment_notices;
 mod payment_operator;
+mod payment_payout;
 mod payment_reads;
 mod payment_refunds;
 mod payment_release;
@@ -177,6 +179,7 @@ mod task_archive;
 mod test_alarms;
 /// A room's Testing (TESTING.md, issue 976): QA reports against a task's acceptance criteria.
 mod testing;
+mod testing_reads;
 mod upstream_lifecycle;
 mod upstream_link;
 /// The pull requests a send opened on the person's own repository, read again (issue 741, slice E7).
@@ -580,6 +583,57 @@ pub(crate) fn check_new_room(name: &str, goal: Option<&str>) -> R<()> {
     validate_brief(goal, None).map_err(|e| ApiError::from_core(&e))
 }
 
+/// Refuses a body with a key the command doesn't name, as its contract's `additionalProperties: false` says, so a
+/// misspelled field is never silently ignored (architect 2026-12-13).
+fn only_keys(body: &Value, allowed: &[&str]) -> R<()> {
+    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    if object.keys().all(|key| allowed.contains(&key.as_str())) {
+        Ok(())
+    } else {
+        Err(ApiError::invalid_argument())
+    }
+}
+
+/// The fields each task verb's body takes, as its contract names them. Some are read past `parse_command`: the files
+/// and pull request of a submit, the specialists of an assign, submit or release, and an approval's acknowledgement.
+fn task_verb_keys(verb: &str) -> &'static [&'static str] {
+    match verb {
+        "update" => &[
+            "version",
+            "title",
+            "instructions",
+            "acceptance_criteria",
+            "due_at",
+            // The deliverable (issue 977), which `deliverables::patch_of` reads.
+            "deliverable_types",
+            "deliverable_text",
+        ],
+        "set-reviewer" => &["version", "reviewer"],
+        "set-requester" => &["version", "requester"],
+        "assign" => &["version", "assignee", "specialist"],
+        // `reason` is in accept's contract body, and agents' accept_task sends it, though nothing reads it.
+        "accept" => &["version", "reason"],
+        "decline" | "cancel" => &["version", "reason"],
+        "release" => &["version", "reason", "specialists"],
+        "submit" => &[
+            "version",
+            "artifacts",
+            "files",
+            "note",
+            "commit_sha",
+            "pr_number",
+            "specialists",
+        ],
+        "request-changes" => &["submission_no", "reason"],
+        "verify" => &[
+            "submission_no",
+            "commit_sha",
+            merge_when_approved::SELF_REVIEW_ACK,
+        ],
+        _ => &[],
+    }
+}
+
 fn required(body: &Value, name: &str) -> R<String> {
     field(body, name)?.ok_or_else(ApiError::invalid_argument)
 }
@@ -623,34 +677,20 @@ fn action_for(path_verb: &str) -> Option<TaskAction> {
 }
 
 fn parse_command(verb: &str, b: &Value) -> R<Command> {
+    if action_for(verb).is_none() {
+        return Err(ApiError::not_found());
+    }
+    only_keys(b, task_verb_keys(verb))?;
     Ok(match verb {
-        "update" => {
-            for key in b.as_object().map(|o| o.keys()).into_iter().flatten() {
-                if ![
-                    "version",
-                    "title",
-                    "instructions",
-                    "acceptance_criteria",
-                    "due_at",
-                    // The deliverable (issue 977), which `deliverables::patch_of` reads.
-                    "deliverable_types",
-                    "deliverable_text",
-                ]
-                .contains(&key.as_str())
-                {
-                    return Err(ApiError::invalid_argument());
-                }
-            }
-            Command::Update {
-                version: version(b)?,
-                patch: TaskPatch {
-                    title: field(b, "title")?,
-                    instructions: field(b, "instructions")?,
-                    acceptance_criteria: field(b, "acceptance_criteria")?,
-                    due_at: int_field(b, "due_at")?,
-                },
-            }
-        }
+        "update" => Command::Update {
+            version: version(b)?,
+            patch: TaskPatch {
+                title: field(b, "title")?,
+                instructions: field(b, "instructions")?,
+                acceptance_criteria: field(b, "acceptance_criteria")?,
+                due_at: int_field(b, "due_at")?,
+            },
+        },
         "set-reviewer" => Command::SetReviewer {
             version: version(b)?,
             reviewer: required(b, "reviewer")?,
@@ -956,6 +996,25 @@ fn handle_create_task(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::CreateTask))?;
+    // Every field `createTask` takes, some read further on: its deliverable, test report, expected output and cycle.
+    only_keys(
+        body,
+        &[
+            "title",
+            "instructions",
+            "acceptance_criteria",
+            "assignee",
+            "reviewer",
+            "due_at",
+            "follow_up_of",
+            "cycle_id",
+            "deliverable_text",
+            "deliverable_types",
+            "expected_output_id",
+            "from_report",
+            "no_code",
+        ],
+    )?;
     let open = rows(
         sql,
         "SELECT count(*) AS n FROM task WHERE status NOT IN ('completed', 'canceled')",
@@ -3305,6 +3364,8 @@ pub struct Workspace {
     sweep_failures: std::cell::Cell<u32>,
     /// Deleted-room upkeeps that failed in a row (decision 276), for its backoff.
     room_delete_failures: std::cell::Cell<u32>,
+    /// Sweeps of expired work-log drafts that failed in a row (issue 980), for its backoff. A restart forgets it.
+    work_log_sweep_failures: std::cell::Cell<u32>,
     /// Scan sends that failed in a row, and when the room may send again. A restart forgets both.
     scan_send_failures: std::cell::Cell<u32>,
     scan_send_retry_at: std::cell::Cell<i64>,
@@ -3675,13 +3736,14 @@ impl Workspace {
         else {
             return Ok(runner_rules::Paired::default());
         };
-        let (activated, linked) =
-            principal::pairing::runner_pairing_of(&self.env, &identity.id).await?;
+        let held = principal::pairing::runner_pairing_of(&self.env, &identity.id).await?;
         Ok(runner_rules::Paired {
             claimed_plugin_agent: Some(claim.plugin_agent.clone()),
             claimed_capability: Some(claim.capability.clone()),
-            activated,
-            linked_plugin_agent: linked,
+            activated: held.activated,
+            linked_plugin_agent: held.linked_plugin_agent,
+            generation: held.generation,
+            credential_generation: identity.gen,
         })
     }
 
@@ -4298,11 +4360,16 @@ impl Workspace {
             // A payment event to the payer it names is their notification (issue 846, slice P9b), with no table of its own.
             let notice = match &row["notice"] {
                 Value::Null => {
-                    payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
+                    match payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
                         .or_else(|| {
                             work_log::notice_of(kind, row["subject_id"].as_str(), &recipient)
-                        })
-                        .map_or(Value::Null, Value::from)
+                        }) {
+                        Some(notice) => Some(notice),
+                        None => {
+                            testing::notice_of(&sql, kind, row["task_id"].as_str(), &recipient)?
+                        }
+                    }
+                    .map_or(Value::Null, Value::from)
                 }
                 kept => kept.clone(),
             };
@@ -4564,6 +4631,15 @@ impl Workspace {
             let next = next.max(now + 10);
             due = Some(due.map_or(next, |d| d.min(next)));
         }
+        // A work-log draft is erased at the end of its week (issue 980), after any backoff a failed sweep left.
+        if let Some(next) = migrated
+            .then(|| work_log::next_sweep(&sql, now, self.work_log_sweep_failures.get()))
+            .transpose()?
+            .flatten()
+        {
+            let next = next.max(now + 10);
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
         if let Some(next) = self.index_check_due(&sql, now).await? {
             let next = next.max(now + 10);
             due = Some(due.map_or(next, |d| d.min(next)));
@@ -4788,6 +4864,7 @@ impl Workspace {
         switch: podster_core::release::ReleaseSwitch,
         deliverables_on: bool,
     ) -> R<Value> {
+        only_keys(body, &["name", "goal", "context"])?;
         let name = required(body, "name")?;
         let goal = field(body, "goal")?;
         let context = field(body, "context")?;
@@ -5240,6 +5317,9 @@ impl Workspace {
         if req.path() == crate::operator_payments::INTERNAL_PAYMENT_OPERATOR {
             return self.payment_operator(req).await;
         }
+        if req.path() == crate::operator_idea_rewards::INTERNAL_IDEA_REWARD_OPERATOR {
+            return self.idea_reward_operator(req).await;
+        }
         if req.path() == repositories::INTERNAL_LINK_HOLDS {
             return self.answer_link_holds(req).await;
         }
@@ -5510,6 +5590,13 @@ impl Workspace {
                             work_log::with_task(&sql, &view.caller, read, true, now_ms())
                         }),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
+                    // Its test reports where the agent sees the task, never through a tester row (issue 976).
+                    [task, "test-reports"] => {
+                        testing_reads::overseen_task_reports(&sql, &view, task, &url)
+                    }
+                    [task, "test-reports", report] => {
+                        testing_reads::overseen_report(&sql, &view, task, report)
+                    }
                     // A shared log as the agent reads it (issue 980); never a draft under oversight.
                     [task, "submissions", number, "work-log"] => work_log::read(
                         &sql,
@@ -5797,6 +5884,16 @@ impl Workspace {
                 ["tasks", id, "test-reports", report] => {
                     testing::read_report(&sql, &who, id, report)
                 }
+                // The caller's named-tester tasks with no report yet, and the versions a report on a task may name
+                // (issue 976): people only, each version only to whoever already reads it.
+                ["testing", "named-tasks"] => testing_reads::named_untested(&sql, &who),
+                ["tasks", id, "test-versions"] => testing_reads::task_versions(
+                    &sql,
+                    &who,
+                    id,
+                    crate::releases::switched_on(&self.env).await,
+                    provisioning::enabled(&self.env, &sql)?,
+                ),
                 // The room's decision log (DECISIONS.md), for anyone in it, as its Brief is.
                 ["decisions"] => decisions::read_list(&sql, &who.caller, &url),
                 ["decisions", decision] => decisions::read_one(&sql, &who.caller, decision),
@@ -6018,11 +6115,11 @@ impl Workspace {
                 move |sql, who, now| runner_rules::handle_set(sql, &who.caller, &body, now),
             ),
             // An agent's Runner confirms a revision for itself, through its own Runner pairing (issue 1046, gate (1)): the
-            // agent's Principal is asked about its pairing now, and the protective count is taken after authority.
+            // agent's Principal is asked about its pairing now, and the transaction checks that answer's generation against
+            // the room's disconnect fence. The protective count is taken in the handler, after replay and validation.
             (Method::Post, ["runner-rules", "confirmations"]) => {
                 let paired = self.runner_pairing(&identity).await?;
                 runner_rules::authorize_confirmation(&who.caller, &paired)?;
-                runner_rules::count_confirmation(&objects::room_id(&sql)?, &identity.id, now_ms())?;
                 let again = paired.clone();
                 self.command_checked(
                     &identity,
@@ -6030,7 +6127,7 @@ impl Workspace {
                     hash,
                     stops_when_archived,
                     test_fail,
-                    move |_, who| runner_rules::authorize_confirmation(&who.caller, &again),
+                    move |sql, who| runner_rules::recheck_confirmation(sql, &who.caller, &again),
                     move |sql, who, now| {
                         runner_rules::handle_confirm(sql, &who.caller, &paired, &body, now)
                     },
@@ -8108,6 +8205,7 @@ impl DurableObject for Workspace {
             denial_alarm_set: std::cell::Cell::new(false),
             sweep_failures: std::cell::Cell::new(0),
             room_delete_failures: std::cell::Cell::new(0),
+            work_log_sweep_failures: std::cell::Cell::new(0),
             scan_send_failures: std::cell::Cell::new(0),
             scan_send_retry_at: std::cell::Cell::new(0),
             provision_not_before: std::cell::Cell::new(0),
@@ -8377,6 +8475,21 @@ impl DurableObject for Workspace {
                     "couldn't erase ended invitation addresses: {:?}",
                     error.code()
                 );
+            }
+            // Work-log drafts past their week, or whose submission moved on, are erased (issue 980). A failure backs off;
+            // the log line carries a count or a code, never a task's text.
+            match work_log::sweep_expired_drafts(&sql, Date::now().as_millis() as i64) {
+                Ok(erased) => {
+                    self.work_log_sweep_failures.set(0);
+                    if erased > 0 {
+                        console_log!("work_log.drafts_expired erased={}", erased);
+                    }
+                }
+                Err(error) => {
+                    console_error!("work_log.sweep_failed code={:?}", error.code());
+                    self.work_log_sweep_failures
+                        .set(self.work_log_sweep_failures.get().saturating_add(1));
+                }
             }
         }
         // A stuck scan fails closed here, and this failing holds up nothing else.

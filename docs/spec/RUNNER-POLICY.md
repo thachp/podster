@@ -329,7 +329,7 @@ No cloud resource, secret or domain. One room migration and one new gateway vari
 
 ## 12. Site requests to the machine's owner
 
-Status: written 2026-12-12 for issue #1046's site-request slice. **The design is ruled:** the decisions in [12.11](#1211-decisions-for-the-architect) are Architect, accepted 2026-12-13 ([ruling 101](RULINGS.md#ruling-101)). **Build details stay Proposed:** the exact route shapes, field names, error codes, table layout and figures below may change in the build PRs, within those decisions. **The server slice is built** (table, `createRunnerSiteRequest`, `declineRunnerSiteRequest`, the limits, expiry and `site_requests[]` on `listRunnerRulesAttention`, behind the gateway's `RUNNER_SITE_REQUESTS`, unset everywhere); `packages/contracts` holds the built shapes. Runner's side, the web's card, `closeRunnerSiteRequest` and the `runner_site_request.closed` inbox event are not built yet.
+Status: written 2026-12-12 for issue #1046's site-request slice. **The design is ruled:** the decisions in [12.11](#1211-decisions-for-the-architect) are Architect, accepted 2026-12-13 ([ruling 101](RULINGS.md#ruling-101)). **Build details stay Proposed:** the exact route shapes, field names, error codes, table layout and figures below may change in the build PRs, within those decisions. **The server slice is built** (table, `createRunnerSiteRequest`, `declineRunnerSiteRequest`, the limits, expiry and `site_requests[]` on `listRunnerRulesAttention`, behind the gateway's `RUNNER_SITE_REQUESTS`, unset everywhere); `packages/contracts` holds the built shapes. Runner's side, the web's card, `closeRunnerSiteRequest` and the `runner_site_request.closed` inbox event are not built yet; [12.12](#1212-as-built-the-server-slice) records how the slice was built.
 
 ### 12.1 What's settled already
 
@@ -474,5 +474,16 @@ One contract PR, merged alone:
 13. **Today card only:** no email or push. *Recommended:* yes, because it doesn't amplify a phishing string by mail.
 14. **No room event or History entry.** *Recommended:* yes, because the room must not learn about the machine.
 15. **No request when the room alone forbids a host the local list allows.** *Recommended:* yes, because the machine owner can't change that. `podster explain` says so locally.
+
+### 12.12 As built: the server slice
+
+The server slice ([PR 1177](https://github.com/thachp/podster/pull/1177)) builds the table (room step 127, `runner_site_request`), `createRunnerSiteRequest`, `declineRunnerSiteRequest`, the server's limits, expiry and `site_requests[]` on `listRunnerRulesAttention`. All of it sits behind the gateway's `RUNNER_SITE_REQUESTS`, which is unset everywhere. Where it differs from the Proposed details above, these build choices were accepted by the architect on 2026-12-13:
+
+1. **Not built yet: `closeRunnerSiteRequest` and the `runner_site_request.closed` inbox event.** The room delivers to an inbox only through an `event` row and its outbox, and decision 14 rules out a room event. So a web decline doesn't notify the agent yet. Runner learns of it when it next files that host (`site_request_declined`). Both, with a delivery path that records no room event, belong to the Runner slice and its contract change.
+2. **The create always answers 200,** as every room command does, not 201 or 200. A repeat answers the same open `request_id`.
+3. **A declined or left-out host is refused per agent and host** in the room for 30 days, not for the whole room.
+4. **"A task it holds now"** means the agent is the task's assignee and the task is `accepted`. A request ends once the task is submitted, released, reassigned or cancelled.
+5. **A decline of a request already closed or ended** answers 200 with its state unchanged, not 409, since a decline only narrows.
+6. **Expiry runs from the room's alarm as well as at each request's and decline's write.** The alarm wakes only a room that holds rows: at the soonest expiry or deletion. A task leaving the agent has no time of its own, so reads leave such a request out at once and the next sweep closes it.
 
 Checked for this section: RUNNER.md (run policy, threat model, the egress proxy), decisions 1 to 11 above, rulings 27, 49, 84 and 89, `apps/runner/src/node/egress-proxy.ts` (refusal codes), `apps/runner/src/core/policy.ts` (`isHost`), `apps/api/src/principal/pairing.rs` (what a pairing keeps of its starter), and the demo's `rpSiteCard`. Not checked: whether the proxy's decision stream can be read live without changing its log format; the next free room step; whether the room's existing sweep could replace lazy deletion.

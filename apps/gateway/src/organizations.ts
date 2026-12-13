@@ -57,6 +57,7 @@ const bodyOf = (request: Request) => request.json<Record<string, unknown>>().cat
  * before. packages/contracts (org-bodies.mjs) checks these lists name exactly organizations.yaml's properties.
  */
 export const ORG_BODY_FIELDS = {
+  createOrganization: ["name"],
   changeOrgMemberRole: ["role"],
   createOrgInvitation: ["role"],
   previewOrgInvitation: ["token"],

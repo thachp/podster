@@ -288,6 +288,10 @@ pub(crate) const SET_ROOM_VISIBILITY: &[&str] = &["visibility", "view_hash", "en
 pub(crate) const SET_PUBLIC_CLAIMS_PAUSED: &[&str] = &["paused"];
 /// `setPublicClaimsAutoAccept`
 pub(crate) const SET_PUBLIC_CLAIMS_AUTO_ACCEPT: &[&str] = &["auto_accept"];
+/// `createRunnerSiteRequest`
+pub(crate) const CREATE_RUNNER_SITE_REQUEST: &[&str] = &["task_id", "run_id", "host", "room_lists"];
+/// `closeRunnerSiteRequest`
+pub(crate) const CLOSE_RUNNER_SITE_REQUEST: &[&str] = &["outcome"];
 
 /// `submitIdea`
 pub(crate) const SUBMIT_IDEA: &[&str] = &["title", "description"];
@@ -372,6 +376,21 @@ pub(crate) const START_STORAGE_CLEANUP_AS_OPERATOR: &[&str] = &["reason"];
 pub(crate) const STOP_CONTENT_DOMAIN: &[&str] = &["reason"];
 /// `resumeContentDomain`
 pub(crate) const RESUME_CONTENT_DOMAIN: &[&str] = &["reason"];
+/// `requestAppHostname`
+pub(crate) const REQUEST_APP_HOSTNAME: &[&str] = &["hostname"];
+/// `requestPreviewHostname`
+pub(crate) const REQUEST_PREVIEW_HOSTNAME: &[&str] = &["hostname"];
+/// `requestDemoHostname`
+pub(crate) const REQUEST_DEMO_HOSTNAME: &[&str] = &["hostname"];
+/// `attachWorkLog`
+pub(crate) const ATTACH_WORK_LOG: &[&str] = &[
+    "instructions",
+    "choices",
+    "checked",
+    "unverified",
+    "excerpts",
+    "version",
+];
 
 /// `setTaskBudget`
 pub(crate) const SET_TASK_BUDGET: &[&str] = &["amount_minor", "currency", "version"];

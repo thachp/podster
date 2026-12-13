@@ -310,38 +310,38 @@ describe("who may approve or decline", () => {
 });
 
 describe("approval reads every outside fact again, and runs core's whole recheck", () => {
-  it("ends the release failed with its code when a fact read now fails, told to people only", async () => {
-    const cases: [string, (r: Room) => Promise<unknown>, string][] = [
-      // Each of these was read and held when the release was asked for.
-      ["the requester has left their organization", (r) => departs(r.requester), "requester_lost_authority"],
-      ["the requester's grant was revoked", (r) => inRoom(r.room, (s) => void s.exec("UPDATE provider_grant SET revoked_at = 1")), "requester_lost_authority"],
-      ["the organization's provisioning delegation was taken back", (r) => inRoom(r.room, (s) => { s.exec("CREATE TABLE test_release_delegation_answer (answer TEXT)"); s.exec("INSERT INTO test_release_delegation_answer (answer) VALUES (?)", '{"granted":false}'); }), "release_not_delegated"],
-      ["the room was made private", (r) => inRoom(r.room, (s) => void s.exec("UPDATE workspace SET visibility = 'private'")), "release_needs_public_room"],
-      // Archived and suspended by direct writes, which move no epoch, so the recheck itself is what refuses.
-      ["the room was archived", (r) => inRoom(r.room, (s) => void s.exec("UPDATE workspace SET status = 'archived'")), "workspace_archived"],
-      ["the app was suspended by an operator", (r) => inRoom(r.room, (s) => void s.exec("UPDATE app_label SET suspended_at = 1, suspension_reason = 'abuse' WHERE label = ?", r.label)), "app_suspended"],
-      ["the repository's link isn't ready", (r) => inRoom(r.room, (s) => void s.exec("UPDATE repo_link SET status = 'degraded'")), "repo_not_ready"],
-      ["the room now requires a person as reviewer", (r) => inRoom(r.room, (s) => { s.exec("UPDATE workspace SET require_person_review = 1"); s.exec("UPDATE task_change SET reviewer_id = 'agt_ra_reviewer'"); }), "reviewer_rule_changed"],
-      // The release's configuration version and epoch must still be the room's current ones.
-      ["the room's release configuration changed", (r) => inRoom(r.room, (s) => void s.exec("UPDATE release_config SET version = 4")), "release_config_changed"],
-      ["the release's epoch isn't the room's", (r) => inRoom(r.room, (s) => void s.exec("UPDATE release SET release_epoch = 3 WHERE id = ?", r.release)), "release_epoch_moved"],
-      // Issue 835: another task merged on the Release branch between the request and the approval, so this release would
-      // omit it. A release of the newer merge is asked for instead.
-      ["a newer merge on the Release branch", (r) => inRoom(r.room, (s) => void s.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_ra_newer', 2)", "9d".repeat(20))), "release_candidate_stale"],
-    ];
-    for (const [why, change, code] of cases) {
-      const r = await room();
-      await inRoom(r.room, (s) => void s.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'admin', ?, 1)", AGENT.id, AGENT.org, r.owner.id));
-      await change(r);
-      const answer = await approve(r);
-      expect([answer.status, answer.body?.state, answer.body?.failure_code, answer.body?.approved_by], `${why}: ${answer.text}`).toEqual([200, "failed", code, null]);
-      expect(await releaseRow(r), why).toMatchObject({ state: "failed", failure_code: code, finished_at: T, approved_by: null });
-      // Nothing queued and nothing toward serving it.
-      expect(await all(r.room, "SELECT * FROM serve_state"), why).toEqual([]);
-      expect(await all(r.room, "SELECT action FROM audit_event WHERE action = 'release.approved'"), why).toEqual([]);
-      // Told to the people who may approve, and to whoever asked; not to the agent.
-      expect(await recipients(r, "release.failed"), why).toEqual([r.admin.id, r.requester.id].sort());
-    }
+  // One test per fact, each with its own room: as one test the eleven rooms ran past two thirds of the test's bound on
+  // a slow runner (CI run 49149161682).
+  const cases: [string, (r: Room) => Promise<unknown>, string][] = [
+    // Each of these was read and held when the release was asked for.
+    ["the requester has left their organization", (r) => departs(r.requester), "requester_lost_authority"],
+    ["the requester's grant was revoked", (r) => inRoom(r.room, (s) => void s.exec("UPDATE provider_grant SET revoked_at = 1")), "requester_lost_authority"],
+    ["the organization's provisioning delegation was taken back", (r) => inRoom(r.room, (s) => { s.exec("CREATE TABLE test_release_delegation_answer (answer TEXT)"); s.exec("INSERT INTO test_release_delegation_answer (answer) VALUES (?)", '{"granted":false}'); }), "release_not_delegated"],
+    ["the room was made private", (r) => inRoom(r.room, (s) => void s.exec("UPDATE workspace SET visibility = 'private'")), "release_needs_public_room"],
+    // Archived and suspended by direct writes, which move no epoch, so the recheck itself is what refuses.
+    ["the room was archived", (r) => inRoom(r.room, (s) => void s.exec("UPDATE workspace SET status = 'archived'")), "workspace_archived"],
+    ["the app was suspended by an operator", (r) => inRoom(r.room, (s) => void s.exec("UPDATE app_label SET suspended_at = 1, suspension_reason = 'abuse' WHERE label = ?", r.label)), "app_suspended"],
+    ["the repository's link isn't ready", (r) => inRoom(r.room, (s) => void s.exec("UPDATE repo_link SET status = 'degraded'")), "repo_not_ready"],
+    ["the room now requires a person as reviewer", (r) => inRoom(r.room, (s) => { s.exec("UPDATE workspace SET require_person_review = 1"); s.exec("UPDATE task_change SET reviewer_id = 'agt_ra_reviewer'"); }), "reviewer_rule_changed"],
+    // The release's configuration version and epoch must still be the room's current ones.
+    ["the room's release configuration changed", (r) => inRoom(r.room, (s) => void s.exec("UPDATE release_config SET version = 4")), "release_config_changed"],
+    ["the release's epoch isn't the room's", (r) => inRoom(r.room, (s) => void s.exec("UPDATE release SET release_epoch = 3 WHERE id = ?", r.release)), "release_epoch_moved"],
+    // Issue 835: another task merged on the Release branch between the request and the approval, so this release would
+    // omit it. A release of the newer merge is asked for instead.
+    ["a newer merge on the Release branch", (r) => inRoom(r.room, (s) => void s.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_ra_newer', 2)", "9d".repeat(20))), "release_candidate_stale"],
+  ];
+  it.each(cases)("ends the release failed with its code when a fact read now fails, told to people only: %s", async (why, change, code) => {
+    const r = await room();
+    await inRoom(r.room, (s) => void s.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'admin', ?, 1)", AGENT.id, AGENT.org, r.owner.id));
+    await change(r);
+    const answer = await approve(r);
+    expect([answer.status, answer.body?.state, answer.body?.failure_code, answer.body?.approved_by], `${why}: ${answer.text}`).toEqual([200, "failed", code, null]);
+    expect(await releaseRow(r), why).toMatchObject({ state: "failed", failure_code: code, finished_at: T, approved_by: null });
+    // Nothing queued and nothing toward serving it.
+    expect(await all(r.room, "SELECT * FROM serve_state"), why).toEqual([]);
+    expect(await all(r.room, "SELECT action FROM audit_event WHERE action = 'release.approved'"), why).toEqual([]);
+    // Told to the people who may approve, and to whoever asked; not to the agent.
+    expect(await recipients(r, "release.failed"), why).toEqual([r.admin.id, r.requester.id].sort());
   });
 
   it("fails it while the whole content domain is stopped, which the request never read", async () => {

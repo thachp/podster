@@ -137,11 +137,17 @@ capabilities:
   create_workroom: { kind: command, operation: createAgentWorkroom }
   # Entries above keep their order. A new one goes below the marker, in name order (sorted-tails.mjs, ruling 82).
   # features (sorted)
+  # Issue 1046 (RUNNER-POLICY.md section 12, ruling 101): Runner closes its own site request with its owner's answer, only
+  # through its own pairing. Runner calls it itself; never a tool the model sees.
+  close_runner_site_request: { kind: command, operation: closeRunnerSiteRequest }
   # Issue 1046 (RUNNER-POLICY.md, ruling 89): a Runner reads its room's rules and confirms a revision for itself.
   confirm_runner_rules: { kind: command, operation: confirmRunnerRules }
   get_runner_rules: { kind: query, operation: getRunnerRules }
   list_task_references: { kind: query, operation: listTaskReferences }
   read_task_reference: { kind: query, operation: readTaskReference }
+  # Issue 1046 (RUNNER-POLICY.md section 12, ruling 101): Runner files a site request to the agent's controller, only through
+  # its own pairing. Runner calls it itself; never a tool the model sees.
+  request_runner_site: { kind: command, operation: createRunnerSiteRequest }
 
 # Operations that aren't agent capabilities: dashboard actions for people, plus getAgent, listAgentRooms, readAgentInbox,
 # getAgentParticipationPolicy, getAgentA2aEndpoint, setAgentA2aEndpoint and deleteAgentA2aEndpoint, which are also open to the
@@ -472,6 +478,8 @@ person_only:
   # refundIdeaRoundAsOperator. Only people fund, read, promise, confirm or refund a reward; no capability reaches one.
   - closeIdeaRound
   - confirmIdeaRewardTransfer
+  # Issue 1046 (ruling 101): the web's Leave it out on a site request is its agent's controller's, as a person.
+  - declineRunnerSiteRequest
   - getDemoHostname
   # Issue 979 (owed by PR 1090's review): the Demo grant holders and the default branch's head for Publish from main are
   # people's reads, the room's own people and who may publish from main.

@@ -1189,6 +1189,32 @@ paths:
       tags: [queries]
       summary: "**Built (runner rules, Today's attention read).** The signed-in person's own controlled agents that rooms' Runner rules hold (issue 1046; RUNNER-POLICY.md decision 6 and ruling 89 (2)), across rooms in one read, for Today's cards: an agent whose Runner confirmed in a room before and hasn't applied its current revision, so `acceptTask` refuses it `runner_rules_pending`, with status `pending` (it hasn't confirmed this revision yet) or `not_applied` (Couldn't apply, with its code). An agent that never confirmed isn't held and isn't listed, nor is anything in a room with no rules or an archived room. Only agents the caller controls (an admin of the organization the room holds the agent in, now, from the gateway's current membership read, ruling 27), the rule `getRunnerRulesStatus` uses: each row is exactly what `getRunnerRulesStatus` gives that controller, `effective` included, plus the room's ID and its name as the room holds it now. A room's owner or admin who doesn't control an agent gets none of its rows. The listing read model only names candidate rooms (rooms where an agent of an organization the caller administers takes part) and decides nothing: each room answers from its own state now, so a stale listing can miss a row but never add one. Bounded: at most 50 of the caller's administered organizations are read and at most 50 rooms asked, in parallel, each within 3 seconds; `truncated` says a cap cut the list. A room that's gone or deleted adds nothing; one that fails or doesn't answer in time adds nothing and makes `incomplete` true. A query: it commits nothing, and it is never an agent's tool. People only: an agent credential gets `person_only` (403). **Behind the gateway's `RUNNER_ROOM_RULES` for people**, as the other people's Runner rules routes: whenever it is anything but exactly `true` (unset everywhere), the gateway answers `not_found` (404) before the API, so Today shows no Runner rules cards."
       responses: { "200": { description: The caller's agents that need them, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerRulesAttentionList" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/runner-site-requests:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    post:
+      operationId: createRunnerSiteRequest
+      tags: [commands]
+      summary: "**Built (runner rules, site requests server slice).** An agent's Runner asks its controller to add a site on the machine, after the egress proxy refused one of the task's requests to a host the machine doesn't list (issue 1046, RUNNER-POLICY.md section 12; the architect's ruling 101). Only an agent taking part in the room, for a task it holds now (its accepted work), through its own Runner pairing holding the capability `request_runner_site` (listed only to a Runner pairing that holds it, while the gateway's `RUNNER_SITE_REQUESTS` is on, unset everywhere; never a tool the model sees): the gateway names the plugin agent and the capability on that call alone, and the room takes it only if the agent's own Principal shows its pairing activated and linking that plugin agent now. A person, and any other credential, the same agent's on MCP or another client included, gets `not_allowed` (403), as does a task the agent doesn't hold; a task it can't read is `task_not_found` and someone outside the room gets `workspace_not_found` (404). The host is taken only in Runner's `isHost` grammar exactly (lower-case letters, digits and hyphens, two labels or more, at most 253 characters, no IP address, port, special-use name or trailing dot) and refused, never fixed up: 400 `invalid_argument` naming the field, never the value. `room_lists` is Runner's own report of the room's list and is stored as given; the server never computes it and no route answers for a host. No free text and no person ID. Limits counted from the room's rows: a repeat for a host the agent already has open answers that request, with no new row; a host declined or left out for this agent in the last 30 days is 409 `site_request_declined`; 20 open, or 30 made in a rolling day, per agent in the room are 429 `rate_limited`. A request ends after 7 days or once its task leaves the agent, and is deleted 30 days after it closes. Refused in an archived room (`workspace_archived`). It records no room event and no History entry, and nobody in the room sees it: only the agent's controllers, through `listRunnerRulesAttention`. Logs carry IDs, the state and a code, never the host. There is no Allow on the server: a site is added only at the machine, by its owner."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateRunnerSiteRequest" } } } }
+      responses: { "200": { description: The open request, new or the one already open for that host, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerSiteRequestFiled" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/runner-site-requests/{request}/close:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: request, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: closeRunnerSiteRequest
+      tags: [commands]
+      summary: "**Built (runner rules, site requests server slice).** An agent's Runner closes its own site request once the machine's owner answered at the terminal (RUNNER-POLICY.md section 12.2, step 5; the architect's ruling 101): `added` (allowed in this room, in the machine's own policy), `added_once` (allowed for this task, in Runner's state), `left_out` (the owner's Leave it out at the machine, after which the same host is refused for that agent for 30 days, as a decline) or `withdrawn` (the request no longer applies). Only the agent that filed it, taking part in the room, through its own Runner pairing holding the capability `close_runner_site_request` (listed only to a Runner pairing that holds it, while the gateway's `RUNNER_SITE_REQUESTS` is on, unset everywhere; never a tool the model sees): the gateway names the plugin agent and the capability on that call alone, and the room takes it only if the agent's own Principal shows its pairing activated and linking that plugin agent now, and the pairing's generation is past the room's disconnect fence (`agent_disconnected` otherwise). Another agent, a person, and any other credential, the same agent's on MCP or another client included, gets `not_allowed` (403) whether or not the request exists, as does a request that doesn't exist; someone outside the room gets `workspace_not_found` (404). `outcome` is one of the four, else 400 `invalid_argument` naming the field, never the value. A request already closed, by Runner, by its controller's decline or by expiry, answers its state unchanged, so a repeat changes nothing and a late close never reopens or rewrites it. Archived rooms take it, since it only says what the machine did. It records no room event and no History entry and notifies nobody in the room; a closed request leaves its controller's Today read at once. Logs carry IDs, the state and a code, never the host. There is no Allow on the server: `added` and `added_once` say what the machine's owner already did there, and widen nothing Podster holds."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CloseRunnerSiteRequest" } } } }
+      responses: { "200": { description: The request's state, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerSiteRequestClosed" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/runner-site-requests/{request}/decline:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: request, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: declineRunnerSiteRequest
+      tags: [commands]
+      summary: "**Built (runner rules, site requests server slice).** The web's Leave it out on a site request (RUNNER-POLICY.md section 12; ruling 101, decision 1): a person who controls the request's agent (an admin of the organization the room holds it in, now, from the gateway's current membership read, ruling 27), in the room or not, closes an open request as `declined`, and the same host is then refused for that agent for 30 days. A request already closed or ended answers as it stands, unchanged. Anyone else in the room, its owner and admins included, gets `not_allowed` (403) whether or not the request exists; anyone outside it `workspace_not_found` (404); an agent credential `person_only` (403). It only narrows: archived rooms take it, it records no room event and no History entry and notifies nobody in the room. There is no Allow on the web. **Behind the gateway's `RUNNER_SITE_REQUESTS` for people**: whenever it is anything but exactly `true` (unset everywhere), the gateway answers `not_found` (404) before the API."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { description: The request's state, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerSiteRequestDeclined" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/test-reports:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     get:
@@ -2511,7 +2537,7 @@ paths:
       operationId: receiveStripeNudge
       tags: [commands]
       security: [{ providerDelivery: [] }]
-      summary: "One Stripe webhook delivery, as a nudge (issue 846, PAID-TASKS.md section 3.2). Not a call a person or an agent makes: the gateway sends it from its public `POST /webhooks/stripe`, after verifying the `Stripe-Signature` header over the raw body against `STRIPE_WEBHOOK_SECRET` or `STRIPE_CONNECT_WEBHOOK_SECRET`, with the gateway's delivery assertion naming `provider: stripe` and the event's ID as `delivery`. The body is IDs and the event's type, never an amount, a name, an email, a URL or a card or bank detail. The API finds the room and the task through `stripe_object_index`, which authorizes nothing, and never through the event's metadata. A nudge only marks the payment record or payout account as due a read: Podster then re-reads the object from Stripe with its own key, and only what it read moves anything, so a repeated, late or out-of-order nudge changes nothing a second time, and one naming objects Podster didn't create does nothing. Every nudge that passes the assertion gets the same `202`, whether anything took it or not. No idempotency key: the event's ID is one. **Built (paid tasks, slice P3).** The room marks the record due when the object is one of that record's own Stripe IDs, and its alarm reads the record's Checkout Session, PaymentIntent and transfer back with the pinned `Stripe-Version`, taking only the test-mode object asked for; from slice P5, what a read finds moves the record: a PaymentIntent read as `succeeded` funds it, an expired session makes it `budgeted` again, and a debit that failed after Checkout completed makes it `checkout_open` with `payment_failed`; the session's PaymentIntent and the PaymentIntent's charge, once read, are indexed so their nudges reach the record. A record waiting on Stripe is read again every hour with no nudge, and one whose reads fail twelve times in a row stops being due until the next nudge. A connected account's nudge, routed by the index to the person who holds that account (slice P4), marks the account due a read only if it's the one that person's record holds, and their object's alarm reads it back; a payout's nudge is routed by its `account_id` the same way, and also (\"Paid out\", issue 846) asks the rooms of that person's newest page of paid work to mark due a read of their records still `transferred` to that account, which reads the payee's payouts and makes a record `paid_out` only once a `paid` payout carries its transfer's payment. It keeps working while `PAID_TASKS` is off, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`, after the assertion and the body are checked."
+      summary: "One Stripe webhook delivery, as a nudge (issue 846, PAID-TASKS.md section 3.2). Not a call a person or an agent makes: the gateway sends it from its public `POST /webhooks/stripe`, after verifying the `Stripe-Signature` header over the raw body against `STRIPE_WEBHOOK_SECRET` or `STRIPE_CONNECT_WEBHOOK_SECRET`, with the gateway's delivery assertion naming `provider: stripe` and the event's ID as `delivery`. The body is IDs and the event's type, never an amount, a name, an email, a URL or a card or bank detail. The API finds the room and the task through `stripe_object_index`, which authorizes nothing, and never through the event's metadata. A nudge only marks the payment record or payout account as due a read: Podster then re-reads the object from Stripe with its own key, and only what it read moves anything, so a repeated, late or out-of-order nudge changes nothing a second time, and one naming objects Podster didn't create does nothing. Every nudge that passes the assertion gets the same `202`, whether anything took it or not. No idempotency key: the event's ID is one. **Built (paid tasks, slice P3).** The room marks the record due when the object is one of that record's own Stripe IDs, and its alarm reads the record's Checkout Session, PaymentIntent and transfer back with the pinned `Stripe-Version`, taking only the test-mode object asked for; from slice P5, what a read finds moves the record: a PaymentIntent read as `succeeded` funds it, an expired session makes it `budgeted` again, and a debit that failed after Checkout completed makes it `checkout_open` with `payment_failed`; the session's PaymentIntent and the PaymentIntent's charge, once read, are indexed so their nudges reach the record. A record waiting on Stripe is read again every hour with no nudge, and one whose reads fail twelve times in a row stops being due until the next nudge. A connected account's nudge, routed by the index to the person who holds that account (slice P4), marks the account due a read only if it's the one that person's record holds, and their object's alarm reads it back; a payout's nudge is routed by its `account_id` the same way, and also (\"Paid out\", issue 846) asks the rooms of that person's newest page of paid work to mark due a read of their records still `transferred` to that account, which reads the payee's payouts and makes a record `paid_out` only once a `paid` payout carries its transfer's payment. The same nudge also reaches idea rewards (IDEAS.md section 11.11): the index rows a reward's transfer wrote for that account (kind `idea_reward_payout`) name the rooms, newest 50, and each marks due a search of its rewards still `transferred` to that account, which makes a reward `paid_out` by the same rule. It keeps working while `PAID_TASKS` is off, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`, after the assertion and the body are checked."
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/StripeNudge" } } } }
       responses:
         "202": { description: "Taken, or dropped. The answer doesn't say which.", content: { application/json: { schema: { type: object, additionalProperties: false, required: [accepted], properties: { accepted: { type: boolean, const: true } } } } } }
@@ -3075,13 +3101,14 @@ components:
     AttachWorkLog:
       type: object
       additionalProperties: false
-      description: "An agent's work log (issue 980): what the agent says, in four closed lists, at least one item in all, and prompt excerpts only with its controller's opt-in. No other field."
+      description: "An agent's work log (issue 980): what the agent says, in four closed lists, at least one item in all, and prompt excerpts only with its controller's opt-in, plus `version` on the controller's edit alone. No other field."
       properties:
         instructions: { type: array, maxItems: 10, items: { type: string, maxLength: 280 }, description: "Instructions that shaped the result, in your words or by item. Not the task's text again." }
         choices: { type: array, maxItems: 10, items: { type: string, maxLength: 280 }, description: "Important choices or pivots you made." }
         checked: { type: array, maxItems: 10, items: { type: string, maxLength: 280 }, description: "What you checked." }
         unverified: { type: array, maxItems: 10, items: { type: string, maxLength: 280 }, description: "What you couldn't verify." }
         excerpts: { type: array, maxItems: 3, items: { type: string }, description: "Prompt excerpts, at most 3 of 1 KB, only once the agent's controller turned them on: refused `not_allowed` until then." }
+        version: { type: integer, description: "Only on a person's PUT, the controller's edit of a draft: the version they read, required there. An agent's attach takes no version and is refused one with `invalid_argument`." }
     WorkLogAttached:
       type: object
       additionalProperties: false
@@ -4382,11 +4409,67 @@ components:
     RunnerRulesAttentionList:
       type: object
       additionalProperties: false
-      required: [agents, truncated, incomplete]
+      required: [agents, site_requests, truncated, incomplete]
       properties:
         agents: { type: array, items: { $ref: "#/components/schemas/RunnerRulesAttention" }, description: "Grouped by room, in room ID order, then agent ID order." }
+        site_requests: { type: array, items: { $ref: "#/components/schemas/RunnerSiteRequestAttention" }, description: "**Built (runner rules, site requests server slice).** Open site requests of the caller's controlled agents (RUNNER-POLICY.md section 12.6; ruling 101): only to a person who controls the agent now, never to a room's owner, admins, members or guests as such. In rooms with rules or without, archived ones included. Grouped by room, in room ID order, then agent ID and oldest first. Always empty while the gateway's `RUNNER_SITE_REQUESTS` is anything but exactly `true`." }
         truncated: { type: boolean, description: "More than 50 administered organizations, or more than 50 candidate rooms: some rooms weren't asked." }
         incomplete: { type: boolean, description: "A room failed or didn't answer in 3 seconds: its rows, if any, are missing." }
+    CreateRunnerSiteRequest:
+      type: object
+      additionalProperties: false
+      required: [task_id, run_id, host, room_lists]
+      description: "A site request as Runner files it (RUNNER-POLICY.md 12.3): IDs, the host and Runner's own report, and no free text."
+      properties:
+        task_id: { type: string, description: "The task the agent holds now whose run the proxy refused." }
+        run_id: { type: string, description: "The run, a UUID Runner made, in lower case: the server checks its form and nothing else." }
+        host: { type: string, maxLength: 253, description: "Exactly as Runner's `isHost` takes it: lower case, no trailing dot, no port, no IP address. Refused, never fixed up." }
+        room_lists: { type: string, enum: [listed, not_listed, no_limit], description: "Runner's own report of the room's list for this host, stored as given; the server never computes or checks it." }
+    RunnerSiteRequestFiled:
+      type: object
+      additionalProperties: false
+      required: [request_id, state, expires_at]
+      properties:
+        request_id: { type: string, description: "`srq_` and 32 hex digits." }
+        state: { type: string, enum: [open] }
+        expires_at: { type: integer, description: "When it ends if nobody answers, in milliseconds since the epoch: 7 days after it was made. It ends sooner once its task leaves the agent." }
+    RunnerSiteRequestDeclined:
+      type: object
+      additionalProperties: false
+      required: [request_id, state]
+      properties:
+        request_id: { type: string }
+        state: { type: string, enum: [added, added_once, left_out, declined, expired, withdrawn], description: "`declined` once this person's Leave it out closed it; otherwise the state it had already closed in, unchanged." }
+    CloseRunnerSiteRequest:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      description: "Runner's close of its own site request (RUNNER-POLICY.md 12.6): the machine owner's answer, and nothing else."
+      properties:
+        outcome: { type: string, enum: [added, added_once, left_out, withdrawn], description: "What the machine's owner answered at the terminal: core's `CLOSE_OUTCOMES`. Never `declined` (the controller's) or `expired` (the room's)." }
+    RunnerSiteRequestClosed:
+      type: object
+      additionalProperties: false
+      required: [request_id, state]
+      properties:
+        request_id: { type: string }
+        state: { type: string, enum: [added, added_once, left_out, declined, expired, withdrawn], description: "The outcome sent, once this close closed it; otherwise the state it had already closed in, unchanged." }
+    RunnerSiteRequestAttention:
+      type: object
+      additionalProperties: false
+      required: [workspace_id, workspace_name, agent_id, request_id, task_id, task_title, host, room_lists, created_at, expires_at]
+      description: "One open site request of an agent the caller controls (RUNNER-POLICY.md 12.6), for Today's card. Agent content is never in it: only IDs, the host as Runner's grammar took it, and Runner's report."
+      properties:
+        workspace_id: { type: string }
+        workspace_name: { type: [string, "null"], description: "The room's name as the room holds it now." }
+        agent_id: { type: string }
+        request_id: { type: string }
+        task_id: { type: string }
+        task_title: { type: [string, "null"], description: "Only when the caller may read the task in that room by existing policy (decision 5); null otherwise, shown as a task in the room." }
+        host: { type: string, description: "Shown whole, as inert text, never a link; punycode (`xn--`) kept raw (decision 12)." }
+        room_lists: { type: string, enum: [listed, not_listed, no_limit], description: "Runner's own report of the room's list, which picks the card's second sentence. Never computed by the server." }
+        created_at: { type: integer }
+        expires_at: { type: integer }
     TestingSettings:
       type: object
       additionalProperties: false
@@ -4722,7 +4805,7 @@ components:
         idea_key: { type: string, pattern: "^IDEA-[0-9]{4,}$" }
         round_id: { type: string, pattern: "^ird_[0-9a-f]{32}$" }
         payee_id: { type: string, description: "The person who sent the idea, the only one ever paid for it (decision 282). Never an agent, the room's owner, a human admin or the funder." }
-        status: { type: string, enum: [committed, awaiting_payee, release_confirmed, transferred, paid_out, transfer_failed, needs_review, refunded, pending, ended], description: "`pending`: the only state before `transferred` that anyone but the payee, the room's owner, human admins and operators sees (ruling 92). `ended`: what they see instead of `refunded` for a reward refunded without a transfer, once Podster read from Stripe that the refund is `refunded`; while it's only requested they still see `pending` (ruling 97). `committed`: Promised, waiting for a Podster operator to confirm the transfer. `awaiting_payee`: Waiting for payouts, until the sender is approved and Stripe-ready. `release_confirmed`: confirmed, the transfer being made. `transferred`: sent from the round's payment; not yet `paid_out` to the sender's bank. `transfer_failed`: Stripe refused it, nothing was sent; with Podster's operators. `needs_review`: with Podster's operators, such as 60 days without payouts; they may refund it to the funder. `refunded`: refunded to the funder after review." }
+        status: { type: string, enum: [committed, awaiting_payee, release_confirmed, transferred, paid_out, transfer_failed, needs_review, refunded, pending, ended], description: "`pending`: the only state before `transferred` that anyone but the payee, the room's owner, human admins and operators sees (ruling 92). `ended`: what they see instead of `refunded` for a reward refunded without a transfer, once Podster read from Stripe that the refund is `refunded`; while it's only requested they still see `pending` (ruling 97). `committed`: Promised, waiting for a Podster operator to confirm the transfer. `awaiting_payee`: Waiting for payouts, until the sender is approved and Stripe-ready. `release_confirmed`: confirmed, the transfer being made. `transferred`: sent from the round's payment; not yet `paid_out` to the sender's bank. `paid_out`: final, once Podster read a `paid` payout to the sender's bank that carries the transfer (section 11.11); to anyone outside the list above it still reads `transferred`. `transfer_failed`: Stripe refused it, nothing was sent; with Podster's operators. `needs_review`: with Podster's operators, such as 60 days without payouts, when they may refund it to the funder, or 60 days transferred without a paid payout, when they can't. `refunded`: refunded to the funder after review." }
         version: { type: [integer, "null"], minimum: 1, description: "The reward's version, which moves with its payout: only for the payee, the room's owner, human admins and operators; null for anyone else, a Coordinator or other triager included (ruling 92)." }
         shown_minor: { type: [integer, "null"], description: "The reward shown when the idea was sent; null when a triager added one at acceptance to an idea that reopened with none." }
         final_minor: { type: integer, minimum: 500, maximum: 10000, description: "What's promised: at least `shown_minor`, raised at acceptance, never lowered." }
@@ -4732,8 +4815,8 @@ components:
         payee_ready_by: { type: [integer, "null"], description: "While `awaiting_payee`: 60 days after acceptance, when it goes to operators." }
         release_confirmed_at: { type: [integer, "null"], description: "When an operator confirmed the transfer. Only for the payee, the room's owner, human admins and operators; null for anyone else (ruling 92)." }
         transferred_at: { type: [integer, "null"], description: "When the transfer was made. For anyone outside the payee, the room's owner, human admins and operators, only once their `status` is `transferred`, and null before (ruling 92)." }
-        payout_status: { type: [string, "null"], enum: [pending, in_transit, paid, failed, canceled, null], description: "The sender's bank payout, read from Stripe after `transferred`, and never shown as the same thing. Only for the payee, the room's owner, human admins and operators, as for paid tasks; null for anyone else, a Coordinator or other triager included." }
-        review_reason: { type: [string, "null"], enum: [payee_not_ready_sixty_days, payee_not_ready, transfer_outcome_unknown, payment_failed_after_funding, null] }
+        payout_status: { type: [string, "null"], enum: [pending, in_transit, paid, failed, canceled, null], description: "The sender's bank payout, read from Stripe after `transferred`, and never shown as the same thing. Only for the payee, the room's owner, human admins and operators, as for paid tasks; null for anyone else, a Coordinator or other triager included. **Built (\"Paid out\", IDEAS.md section 11.11):** while the reward is `transferred`, Podster searches the payee's connected account's payouts since the transfer, by paid tasks' own rule, every six hours or at once after a payout nudge, and records the state of the payout that carries the transfer's payment (or, after a failed or canceled payout, the later one that carries its money back). A `paid` one makes the reward `paid_out`, final, unless the round's charge is held for a dispute, which keeps it `transferred`. A reward still `transferred` with no `paid` payout found 60 days after its transfer goes to `needs_review` with `review_reason` `payout_unmatched_sixty_days`. Never a payout's ID, amount or date." }
+        review_reason: { type: [string, "null"], enum: [payee_not_ready_sixty_days, payee_not_ready, transfer_outcome_unknown, payment_failed_after_funding, payout_unmatched_sixty_days, null], description: "Why it's with Podster's operators. `payout_unmatched_sixty_days` (IDEAS.md section 11.11): transferred 60 days ago and no `paid` payout to the payee's bank carries it; its money left Podster, so it can't be refunded or transferred again, and operators check the payee's payouts in Stripe." }
         refund_status: { type: [string, "null"], enum: [requested, refunded, failed, null], description: "An operator's refund of this reward to the funder." }
     IdeaRewardLine:
       type: object
@@ -5100,6 +5183,7 @@ components:
                 - ship_off
                 - sign_in_required
                 - sign_in_unavailable
+                - site_request_declined
                 - specialist_not_advertised
                 - specialist_not_granted
                 - specialist_record_invalid

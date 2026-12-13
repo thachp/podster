@@ -217,7 +217,7 @@ export type RewardField = { kind: "raise"; shown: number } | { kind: "add" } | n
 
 /**
  * Which reward field the accept panel offers. `on` is what this reader's own reads say about rewards being on: true, false,
- * or null when they can't tell (a human admin's offer is `not_eligible`). Either field is offered only when they're known to
+ * or null when they can't tell (their read failed or was refused). Either field is offered only when they're known to
  * be on; an add also needs a funded round known to be open. Anyone else accepts at the amount shown. Rust decides again.
  */
 export function rewardFieldOf(line: IdeaRewardLine | undefined, on: boolean | null, roundOpen: boolean, agentIdea: boolean): RewardField {

@@ -146,8 +146,8 @@ beforeAll(async () => {
 
 describe("the reference reads' listing", () => {
   it("are appended to Runner's pairing list, and never in capabilitiesFor, which MCP and A2A read", () => {
-    // The Runner rules tools (issue 1046) come after them.
-    expect(RUNNER_CAPABILITIES.slice(-4, -2)).toEqual(NAMES);
+    // The Runner rules tools and the site request (issue 1046) come after them.
+    expect(RUNNER_CAPABILITIES.slice(-6, -4)).toEqual(NAMES);
     expect([...REFERENCES_CAPABILITIES].sort()).toEqual(NAMES);
     for (const environment of [{}, { MANAGED_REPOSITORIES: "true" }, { RUNNER_REFERENCES: "true" }, { MANAGED_REPOSITORIES: "true", RUNNER_REFERENCES: "true" }]) {
       const options = { releases: true, appEnv: true, appServices: true, design: true };

@@ -84,8 +84,8 @@ describe("starting a pairing, on the person's session", () => {
     expect(stored.enrollmentTokenHash).not.toBe(res.body.code);
     // Managed repositories are off here, so `get_repo_access` isn't listed and isn't a default (M7 step 10).
     // RUNNER_REFERENCES is off here too, so neither reference read is a default (issue 1029), nor, with RUNNER_ROOM_RULES
-    // off, either Runner rules tool (issue 1046).
-    const switched = ["get_repo_access", "list_task_references", "read_task_reference", "get_runner_rules", "confirm_runner_rules"];
+    // off, either Runner rules tool (issue 1046), nor, with RUNNER_SITE_REQUESTS off, Runner's site request.
+    const switched = ["get_repo_access", "list_task_references", "read_task_reference", "get_runner_rules", "confirm_runner_rules", "request_runner_site", "close_runner_site_request"];
     expect(JSON.parse(stored.defaultCapabilities).sort()).toEqual(RUNNER_CAPABILITIES.filter((c) => !switched.includes(c)).sort());
     // Decision 230: never a merge or a release.
     for (const withheld of ["merge_task", "deploy_release"]) {

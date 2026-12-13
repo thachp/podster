@@ -1289,6 +1289,9 @@ impl Workspace {
         transaction_sync(&self.state, move || {
             *slot.borrow_mut() = Some(if body.get("round_id").is_some() {
                 super::idea_rewards::mark_round_due(&store, &body, switches, now())?
+            } else if body.get("reward_ids").is_some() {
+                // A payout nudge for idea rewards ("Paid out", IDEAS.md section 11.11), routed by the rewards' index rows.
+                super::idea_reward_paid_out::mark_due(&store, &body, now())?
             } else if body.get("payout_account").is_some() {
                 // A payout nudge ("Paid out"), routed by the payee's paid work, never by an object of the record's.
                 super::payment_payout::mark_due(&store, &body, now())?

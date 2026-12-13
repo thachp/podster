@@ -20,15 +20,14 @@ export const EXEMPT = {
   // isn't tied to the contract by this guard, nor shown here to refuse every unnamed field; moving each into
   // closed_bodies.rs is a follow-up.
   "closed before the 2026-12-13 ruling, not yet moved to closed_bodies.rs": [
-    "acceptPublicApplication", "applyForPublicOpening", "attachWorkLog", "blockOrgFromPublicClaims", "claimPublicOpening",
+    "acceptPublicApplication", "applyForPublicOpening", "blockOrgFromPublicClaims", "claimPublicOpening",
     "confirmRunnerRules", "createAgentWorkroom", "createAppReport", "createReport", "createUpload",
     "declinePublicApplication", "deleteAppData", "deleteOrganization", "endPublicClaims", "getRepoAccess",
     "leaveWorkspace", "linkExistingRepository", "linkFile", "linkTestReportTask", "markNotifications", "mergeTask",
-    "publishDemoRevision", "removeAppEnvVar", "requestAppHostname", "requestDemoHostname", "requestPreviewAccess",
-    "requestPreviewHostname", "retireAppLabel", "setA2aEndpoint", "setAgentA2aEndpoint", "setAgentA2aNudge",
-    "setAgentParticipationPolicy", "setAgentWorkroomCreation", "setAppEnvVar", "setDemoAccess",
-    "setProvisioningDelegation", "setReleaseDelegation", "setSpecialists", "startStorageCleanup", "submitTestReport",
-    "withdrawPublicApplication",
+    "publishDemoRevision", "removeAppEnvVar", "requestPreviewAccess", "retireAppLabel", "setA2aEndpoint",
+    "setAgentA2aEndpoint", "setAgentA2aNudge", "setAgentParticipationPolicy", "setAgentWorkroomCreation",
+    "setAppEnvVar", "setDemoAccess", "setProvisioningDelegation", "setReleaseDelegation", "setSpecialists",
+    "startStorageCleanup", "submitTestReport", "withdrawPublicApplication",
   ],
 };
 

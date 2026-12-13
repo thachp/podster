@@ -428,9 +428,9 @@ Once the owner has run the wizard, an agent spikes in the sandbox with the restr
 
 ### Conflict-prone files and merge order
 
-- **Merge strictly in order** P1 → P2a → P2b → P2c → P3 → … → P10. Building in parallel is fine; merging isn't.
+- **Merge strictly in order** P1 → P2a → P2b → P3 → P4 → … → P10. Building in parallel is fine; merging isn't. P2c never merged on its own: the architect folded it into P4 on 2026-12-03, so P4 depended on P3 only and added the Principal's payout tables with its routes (corrected 2026-12-13).
 - **`packages/contracts/openapi.yaml`**: P1 adds every route at once so later slices don't touch it; a later correction is its own contracts PR, merged alone.
-- **Migrations merge alone**, one PR at a time, as CLAUDE.md requires: P2a (`apps/api/migrations/`, take the next free number when rebasing), P2b (the room's migration list in `apps/api/src/store.rs`, appended at the end), P2c (`apps/api/src/principal.rs`'s schema). No other migration PR from another task merges between them without a rebase.
+- **Migrations merge alone**, one PR at a time, as CLAUDE.md requires: P2a (`apps/api/migrations/`, take the next free number when rebasing), P2b (the room's migration list in `apps/api/src/store.rs`, appended at the end), P2c (`apps/api/src/principal.rs`'s schema, which went in with P4). No other migration PR from another task merges between them without a rebase.
 - **`apps/api/src/workspace.rs`, `apps/gateway/src/index.ts` and `crates/core/src/lib.rs`**: each slice adds only a route or module line there; the logic goes in new files (`apps/api/src/workspace/payments.rs`, `apps/api/src/stripe.rs`, `apps/gateway/src/stripe-webhook.ts`, `crates/core/src/payments.rs`, `crates/policy` beside the existing matrix).
 - **The two large test specs** (`apps/api/test/kernel.spec.ts`, `apps/gateway/test/gateway.spec.ts`): new tests go in new spec files (`payments.spec.ts`, `stripe-webhook.spec.ts`).
 - **`apps/api/wrangler.jsonc` and `apps/gateway/wrangler.jsonc`**: P3 adds the secret names to their comments and `PAID_TASKS` as `"false"`; only the owner's P10 switch changes it.

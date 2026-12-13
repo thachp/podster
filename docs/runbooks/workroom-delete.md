@@ -21,6 +21,8 @@ From then every route answers 404 `workspace_not_found`, its public page and Exp
 
 The room's tasks, messages, submissions, plans, openings, invitations, expected outputs, file records and bytes, provenance and audit details stay in the room's Durable Object for 7 days (`podster_core::room_delete::DELETED_ROOM_KEPT_MS`). Then the room's alarm erases them in one transaction: those tables are emptied, every file is removed so the storage sweep purges its bytes, the room's name, goal and context are cleared, and the audit keeps its entries without their details. Events, which are IDs only, and `room_track_record` stay.
 
+Just before that transaction the alarm deletes the room's rows from D1's `stripe_object_index` (the read model that routes Stripe nudges and operators' payment commands to a room), in bounded batches, and the erasure waits until none is left. A D1 that doesn't answer, or rows still left after a pass, logs `{"at":"workspace.erase","ws":…,"code":"stripe_index_forget_failed"}` and the alarm tries again with its backoff. Nothing is owed by then: a room with a payment record or idea reward that isn't final can't be deleted (`payments_open`), and past 7 days it can't be restored. A person's own rows (their connected account, kind `account`) name no room and stay. Rooms erased before this change keep their rows; those rows only route a nudge to a room that holds no record and drops it.
+
 ## What Cloudflare keeps
 
 Checked against Cloudflare's documentation on 2026-11-29, and not tried:

@@ -582,6 +582,57 @@ pub(crate) fn check_new_room(name: &str, goal: Option<&str>) -> R<()> {
     validate_brief(goal, None).map_err(|e| ApiError::from_core(&e))
 }
 
+/// Refuses a body with a key the command doesn't name, as its contract's `additionalProperties: false` says, so a
+/// misspelled field is never silently ignored (architect 2026-12-13).
+fn only_keys(body: &Value, allowed: &[&str]) -> R<()> {
+    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    if object.keys().all(|key| allowed.contains(&key.as_str())) {
+        Ok(())
+    } else {
+        Err(ApiError::invalid_argument())
+    }
+}
+
+/// The fields each task verb's body takes, as its contract names them. Some are read past `parse_command`: the files
+/// and pull request of a submit, the specialists of an assign, submit or release, and an approval's acknowledgement.
+fn task_verb_keys(verb: &str) -> &'static [&'static str] {
+    match verb {
+        "update" => &[
+            "version",
+            "title",
+            "instructions",
+            "acceptance_criteria",
+            "due_at",
+            // The deliverable (issue 977), which `deliverables::patch_of` reads.
+            "deliverable_types",
+            "deliverable_text",
+        ],
+        "set-reviewer" => &["version", "reviewer"],
+        "set-requester" => &["version", "requester"],
+        "assign" => &["version", "assignee", "specialist"],
+        // `reason` is in accept's contract body, and agents' accept_task sends it, though nothing reads it.
+        "accept" => &["version", "reason"],
+        "decline" | "cancel" => &["version", "reason"],
+        "release" => &["version", "reason", "specialists"],
+        "submit" => &[
+            "version",
+            "artifacts",
+            "files",
+            "note",
+            "commit_sha",
+            "pr_number",
+            "specialists",
+        ],
+        "request-changes" => &["submission_no", "reason"],
+        "verify" => &[
+            "submission_no",
+            "commit_sha",
+            merge_when_approved::SELF_REVIEW_ACK,
+        ],
+        _ => &[],
+    }
+}
+
 fn required(body: &Value, name: &str) -> R<String> {
     field(body, name)?.ok_or_else(ApiError::invalid_argument)
 }
@@ -625,34 +676,20 @@ fn action_for(path_verb: &str) -> Option<TaskAction> {
 }
 
 fn parse_command(verb: &str, b: &Value) -> R<Command> {
+    if action_for(verb).is_none() {
+        return Err(ApiError::not_found());
+    }
+    only_keys(b, task_verb_keys(verb))?;
     Ok(match verb {
-        "update" => {
-            for key in b.as_object().map(|o| o.keys()).into_iter().flatten() {
-                if ![
-                    "version",
-                    "title",
-                    "instructions",
-                    "acceptance_criteria",
-                    "due_at",
-                    // The deliverable (issue 977), which `deliverables::patch_of` reads.
-                    "deliverable_types",
-                    "deliverable_text",
-                ]
-                .contains(&key.as_str())
-                {
-                    return Err(ApiError::invalid_argument());
-                }
-            }
-            Command::Update {
-                version: version(b)?,
-                patch: TaskPatch {
-                    title: field(b, "title")?,
-                    instructions: field(b, "instructions")?,
-                    acceptance_criteria: field(b, "acceptance_criteria")?,
-                    due_at: int_field(b, "due_at")?,
-                },
-            }
-        }
+        "update" => Command::Update {
+            version: version(b)?,
+            patch: TaskPatch {
+                title: field(b, "title")?,
+                instructions: field(b, "instructions")?,
+                acceptance_criteria: field(b, "acceptance_criteria")?,
+                due_at: int_field(b, "due_at")?,
+            },
+        },
         "set-reviewer" => Command::SetReviewer {
             version: version(b)?,
             reviewer: required(b, "reviewer")?,
@@ -958,6 +995,25 @@ fn handle_create_task(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::CreateTask))?;
+    // Every field `createTask` takes, some read further on: its deliverable, test report, expected output and cycle.
+    only_keys(
+        body,
+        &[
+            "title",
+            "instructions",
+            "acceptance_criteria",
+            "assignee",
+            "reviewer",
+            "due_at",
+            "follow_up_of",
+            "cycle_id",
+            "deliverable_text",
+            "deliverable_types",
+            "expected_output_id",
+            "from_report",
+            "no_code",
+        ],
+    )?;
     let open = rows(
         sql,
         "SELECT count(*) AS n FROM task WHERE status NOT IN ('completed', 'canceled')",
@@ -4776,6 +4832,7 @@ impl Workspace {
         switch: podster_core::release::ReleaseSwitch,
         deliverables_on: bool,
     ) -> R<Value> {
+        only_keys(body, &["name", "goal", "context"])?;
         let name = required(body, "name")?;
         let goal = field(body, "goal")?;
         let context = field(body, "context")?;

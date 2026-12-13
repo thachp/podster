@@ -1,7 +1,7 @@
 // M7 step 11, results: what Runner makes of a run's structured result before anything of it is shown or submitted.
 // Pure: hidden characters made visible, secrets redacted, and the note built from Runner's fixed words around the agent's.
 import { describe, expect, it } from "vitest";
-import { cleanIdea, cleanResult, cleanWorkLog, ideaFitsReview, MAX_IDEA_REVIEW_LINES, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, redactSecrets } from "../src/core/results.js";
+import { cleanIdea, cleanResult, cleanWorkLog, ideaFitsReview, MAX_IDEA_REVIEW_LINES, codeBlock, codeSpan, composeNote, cutAgentWords, markHidden, MAX_NOTE_BYTES, NOTE_WORDS_BYTES, machinePaths, redactSecrets } from "../src/core/results.js";
 import { pullRequestUrl } from "../src/core/repository.js";
 import { checkRuns, emptyRuns, newEntry, owedReport, owedSubmission } from "../src/core/runs.js";
 import { publicationScreen, reviewScreen, SHOWN_CHARS, TerminalPrompter, visible } from "../src/node/prompter.js";
@@ -124,6 +124,61 @@ describe("secrets are redacted", () => {
   it("leaves ordinary words, commit IDs and paths alone", () => {
     const words = "Fixed src/build.ts at 0123456789abcdef0123456789abcdef01234567; the token budget is fine.";
     expect(redactSecrets(words)).toEqual({ text: words, count: 0 });
+  });
+});
+
+describe("machine paths in the agent's words (review L2 on PR 1077)", () => {
+  // The home folder is given, never read from the machine running the tests.
+  const mac = machinePaths({ path: "/Users/alice", platform: "darwin" });
+  const linux = machinePaths({ path: "/home/alice", platform: "linux" });
+  const windows = machinePaths({ path: "C:\\Users\\Alice Smith", platform: "win32" });
+  const generic = machinePaths();
+
+  it("writes this machine's home folder as ~, in either case on macOS, and through /System/Volumes/Data or a /Volumes name", () => {
+    expect(mac("/Users/alice/a and /users/ALICE/b")).toBe("~/a and ~/b");
+    expect(mac("/System/Volumes/Data/Users/alice/c")).toBe("~/c");
+    expect(mac("/Volumes/Macintosh HD/Users/alice/d")).toBe("~/d");
+  });
+
+  it("writes a Windows home as ~ in its WSL, Git Bash, UNC, long-path and JSON-escaped forms, surname and all", () => {
+    expect(windows("C:\\Users\\Alice Smith\\a and c:/users/alice smith/b")).toBe("~\\a and ~/b");
+    expect(windows("/mnt/c/Users/Alice Smith/wsl")).toBe("~/wsl");
+    expect(windows("/c/Users/Alice Smith/bash")).toBe("~/bash");
+    expect(windows("\\\\host\\c$\\Users\\Alice Smith\\unc")).toBe("~\\unc");
+    expect(windows("\\\\?\\C:\\Users\\Alice Smith\\long")).toBe("~\\long");
+    expect(windows(JSON.stringify("C:\\Users\\Alice Smith\\json"))).toBe('"~\\\\json"');
+  });
+
+  it("writes JSON's escaped slashes and a home hidden by zero-width characters as ~", () => {
+    expect(mac('"\\/Users\\/alice\\/e"')).toBe('"~\\/e"');
+    expect(mac("/Users/al\u200bice/f and /\u200bUsers/alice/g")).toBe("~/f and ~/g");
+    expect(linux("/home/ali\u200dce/h")).toBe("~/h");
+  });
+
+  it("writes any Users folder's user name as ~, on any drive, with a name of several words, without a machine's home", () => {
+    expect(generic("/Users/Bob Jones/x, C:\\Users\\Ann\\y, /mnt/d/Users/carl/z and see /Users/eve too")).toBe("~/x, ~\\y, ~/z and see ~ too");
+    expect(generic(JSON.stringify("C:\\Users\\dan\\w"))).toBe('"~\\\\w"');
+    expect(generic("x/Users/frank/v")).toBe("x~/v");
+  });
+
+  it("writes this machine's user name as [user] where it's a path segment elsewhere", () => {
+    expect(mac("/tmp/alice/g and /srv/ALICE")).toBe("/tmp/[user]/g and /srv/[user]");
+    expect(linux("/srv/alice/c, alice's notes and /srv/alicex")).toBe("/srv/[user]/c, alice's notes and /srv/alicex");
+  });
+
+  it("leaves routes, a Linux home that isn't this machine's, relative paths and /work alone", () => {
+    const words = "`/home/dashboard`, GET /home/feed, ?next=/home/x, /home/bob/y, src/home/z, /work/a.ts, https://example.com/home/alice";
+    expect(generic(words)).toBe(words);
+    expect(linux(words)).toBe(words.replace("https://example.com/home/alice", "https://example.com~"));
+  });
+
+  it("applies to every piece of the agent's words, and isn't counted as a secret", () => {
+    const empty = { instructions: [], choices: [], checked: [], unverified: [] };
+    expect(cleanResult({ status: "completed", summary: "Ran it in /home/alice/podster-work/x", files: ["/home/alice/a.ts"] }, linux)).toEqual({ ok: true, summary: "Ran it in ~/podster-work/x", files: ["~/a.ts"], redactions: 0 });
+    expect(cleanWorkLog({ ...empty, checked: ["Read /Users/alice/.ssh/config"] }, mac)).toEqual({ ok: true, log: { ...empty, checked: ["Read ~/.ssh/config"] }, redactions: 0 });
+    expect(cleanIdea({ title: "Move /Users/bob/cache", description: "From /Users/bob/cache to /work/.cache" })).toEqual({ ok: true, idea: { title: "Move ~/cache", description: "From ~/cache to /work/.cache" }, redactions: 0 });
+    // Marked after: a hidden character that was part of a home folder is gone with it, and any other is still marked.
+    expect(cleanResult({ status: "completed", summary: "/Users/al\u200bice/x \u200b", files: [] }, mac)).toMatchObject({ ok: true, summary: "~/x ⟨U+200B⟩" });
   });
 });
 

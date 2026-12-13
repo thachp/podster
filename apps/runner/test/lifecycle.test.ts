@@ -151,7 +151,7 @@ class FakePrompter {
   };
 }
 
-async function setup(config: unknown | (() => unknown) = policyConfig(), extra: { repository?: RepositoryPath; roles?: { pass(signal: AbortSignal): Promise<void> }; publicShare?: unknown; sightings?: LifecycleDeps["sightings"]; specialists?: LifecycleDeps["specialists"] } = {}) {
+async function setup(config: unknown | (() => unknown) = policyConfig(), extra: { repository?: RepositoryPath; roles?: { pass(signal: AbortSignal): Promise<void> }; publicShare?: unknown; sightings?: LifecycleDeps["sightings"]; specialists?: LifecycleDeps["specialists"]; machineHome?: LifecycleDeps["machineHome"] } = {}) {
   const clock = new TestClock();
   const gateway = new FakeGateway(clock);
   const secrets = new MemorySecretStore();
@@ -2383,7 +2383,7 @@ describe("a run's work log, attached to its submission as a draft (issue 980, W5
     expect(logLines(t).map((l) => l.outcome)).toEqual(["attached"]);
   });
 
-  it("attaches to the submission a lost submit answer made, read back from the task", async () => {
+  it("attaches to the submission a lost submit answer made, from Podster's answer to the same send asked again, never a later read (review L1 on PR 1077)", async () => {
     const t = await setup(config());
     withLog(t);
     t.offer(detail("tsk_one"));
@@ -2391,9 +2391,119 @@ describe("a run's work log, attached to its submission as a draft (issue 980, W5
     t.gateway.loseAnswers.push("submit_task", "submit_task", "submit_task", "submit_task");
     await t.pass();
     expect(t.commands("attach_work_log")).toHaveLength(0);
+    // A later read names another submission: the log still goes to the one this run's send made.
+    t.gateway.details.tsk_one.task.submission_no = 2;
     await t.pass();
     expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted" });
+    const sent = t.commands("submit_task");
+    expect(sent.at(-1)?.arguments).toEqual(sent[0].arguments);
+    expect(t.gateway.submissions).toHaveLength(1);
     expect(t.commands("attach_work_log").map((c) => c.arguments.submission_no)).toEqual(["1"]);
+  });
+
+  /** Runs a task whose submit answers are all lost, so the next pass finds it submitted and asks for the answer again. */
+  const lostSubmit = async (t: Awaited<ReturnType<typeof setup>>) => {
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    t.gateway.loseAnswers.push("submit_task", "submit_task", "submit_task", "submit_task");
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(4);
+    expect(t.gateway.submissions).toHaveLength(1);
+  };
+
+  it("asks again at the next pass when the replay can't reach Podster or is rate limited, and attaches to its answer's submission then", async () => {
+    const t = await setup(config());
+    await lostSubmit(t);
+    t.gateway.loseAnswers.push("submit_task");
+    await t.pass();
+    expect(t.entry("tsk_one").outcome).not.toBe("submitted");
+    t.gateway.onCall = (capability) => {
+      if (capability === "submit_task" && t.commands("submit_task").length === 6) t.gateway.executeScript.push(429);
+    };
+    await t.pass();
+    // A rate limit isn't a refusal: nothing is marked, nothing is attached, and nothing says refused.
+    expect(t.entry("tsk_one").outcome).not.toBe("submitted");
+    expect(t.logged.some((l) => l.includes("replay_refused"))).toBe(false);
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+    await t.pass();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { state: "submitted" } });
+    expect(t.gateway.submissions).toHaveLength(1);
+    expect(t.commands("attach_work_log").map((c) => c.arguments.submission_no)).toEqual(["1"]);
+  });
+
+  it("stops asking after three passes Podster can't be reached: submitted, the log left with work_log_submission_unknown, the request forgotten", async () => {
+    const t = await setup(config());
+    await lostSubmit(t);
+    t.gateway.loseAnswers.push("submit_task", "submit_task", "submit_task");
+    await t.pass();
+    await t.pass();
+    expect(t.entry("tsk_one").outcome).not.toBe("submitted");
+    await t.pass();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { state: "submitted" } });
+    expect(t.commands("submit_task")).toHaveLength(7);
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(t)).toEqual([{ at: "lifecycle.work_log", outcome: "not_attached", agent: AGENT, workspace: ROOM, task: "tsk_one", code: "work_log_submission_unknown" }]);
+    await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(7);
+  });
+
+  it("attaches nothing when Podster no longer holds the send, or holds another body under its key", async () => {
+    for (const change of ["gone", "mismatch"] as const) {
+      const t = await setup(config());
+      await lostSubmit(t);
+      const [key] = [...t.gateway.stored.keys()].filter((k) => k.startsWith("submit_task:"));
+      // Gone: the replay is a new send, refused as the task has moved on. Another body: `idempotency_mismatch`.
+      if (change === "gone") t.gateway.stored.clear();
+      else (t.gateway.stored.get(key as string) as { body: string }).body = "{}";
+      await t.pass();
+      expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted", submission: { state: "submitted" } });
+      expect(t.gateway.submissions).toHaveLength(1);
+      expect(t.commands("attach_work_log")).toHaveLength(0);
+      expect(logLines(t)).toEqual([{ at: "lifecycle.work_log", outcome: "not_attached", agent: AGENT, workspace: ROOM, task: "tsk_one", code: "work_log_submission_unknown" }]);
+      const replay = t.logged.map((l) => JSON.parse(l)).find((l) => l.outcome === "replay_refused");
+      expect(replay.code).toBe(change === "gone" ? "version_conflict" : "idempotency_mismatch");
+      expect(Object.keys(replay).sort()).toEqual(["agent", "at", "code", "outcome", "status", "task", "workspace"]);
+    }
+  });
+
+  it("after a restart the held request and the log are gone: marked submitted with no replay and nothing attached", async () => {
+    const t = await setup(config());
+    await lostSubmit(t);
+    const restarted = await Lifecycle.open(t.lifecycleDeps);
+    expect(await t.poller.pollOnce()).toBe("ok");
+    await restarted.tick(t.stop.signal);
+    expect(restarted.record.entries[`${ROOM}/tsk_one`]).toMatchObject({ outcome: "submitted", submission: { state: "submitted" } });
+    expect(t.commands("submit_task")).toHaveLength(4);
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+  });
+
+  it("writes the machine's home folder as ~ in the words and the log it sends", async () => {
+    const t = await setup(config(), { machineHome: { path: "/Users/alice", platform: "darwin" } });
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { ...RESULT, summary: "Built in /Users/alice/podster-work/x.", work_log: { instructions: [], choices: [], checked: ["Read /Users/alice/notes.md"], unverified: [] } } };
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    const note = String(t.gateway.submissions[0]?.note);
+    expect(note).toContain("~/podster-work/x.");
+    expect(t.commands("attach_work_log")[0]?.arguments.checked).toEqual(["Read ~/notes.md"]);
+    expect(JSON.stringify(t.gateway.calls)).not.toContain("alice");
+  });
+
+  it("attaches nothing when Podster's answer to the send names no submission", async () => {
+    const t = await setup(config());
+    withLog(t);
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    const request = t.poller.request.bind(t.poller);
+    t.poller.request = async (capability, args) => {
+      const answer = await request(capability, args);
+      return capability === "submit_task" ? { ...(answer as Record<string, unknown>), submission_no: undefined } : answer;
+    };
+    await t.pass();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "submitted" });
+    expect(t.commands("attach_work_log")).toHaveLength(0);
+    expect(logLines(t).map((l) => l.code)).toEqual(["work_log_submission_unknown"]);
   });
 
   it("calls nothing for a pairing made before Runner named attach_work_log, and says to pair again", async () => {
@@ -2406,7 +2516,7 @@ describe("a run's work log, attached to its submission as a draft (issue 980, W5
     expect(t.commands("submit_task")).toHaveLength(1);
     expect(t.commands("attach_work_log")).toHaveLength(0);
     expect(logLines(t).map((l) => l.code)).toEqual(["pair_again_for_work_log"]);
-    for (const code of ["pair_again_for_work_log", "work_log_policy_off", "work_log_words_withheld", "work_log_secret_hidden", "work_log_too_long", "work_log_record_invalid", "work_log_exists"]) expect(explain(code).known).toBe(true);
+    for (const code of ["pair_again_for_work_log", "work_log_policy_off", "work_log_words_withheld", "work_log_secret_hidden", "work_log_too_long", "work_log_record_invalid", "work_log_submission_unknown", "work_log_exists"]) expect(explain(code).known).toBe(true);
   });
 
   it("anything thrown while attaching, after the submission is recorded, is logged as unknown and never reaches the tick", async () => {

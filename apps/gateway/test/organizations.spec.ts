@@ -350,7 +350,10 @@ describe("adding a person to a room", () => {
     const room = await teamRoom(owner, org);
     const stranger = await signUp();
     const version = (await dash(owner, "GET", `/v1/workspaces/${room}`, undefined, { "x-podster-org": org })).body.policy_version;
-    const res = await dash(owner, "POST", `/v1/workspaces/${room}/members`, { principal_id: stranger.id, kind: "person", org_id: org, role: "admin", policy_version: version, target_member: { person: stranger.id, org } }, { "x-podster-org": org, "x-podster-target-member": stranger.id });
+    // A body naming the directory's answer is refused outright, since the body names no such field (architect 2026-12-13).
+    const forged = await dash(owner, "POST", `/v1/workspaces/${room}/members`, { principal_id: stranger.id, kind: "person", org_id: org, role: "admin", policy_version: version, target_member: { person: stranger.id, org } }, { "x-podster-org": org, "x-podster-target-member": stranger.id });
+    expect(forged.code).toBe("invalid_argument");
+    const res = await dash(owner, "POST", `/v1/workspaces/${room}/members`, { principal_id: stranger.id, kind: "person", org_id: org, role: "admin", policy_version: version }, { "x-podster-org": org, "x-podster-target-member": stranger.id });
     expect(res.code).toBe("not_in_organization");
   });
 
@@ -559,8 +562,11 @@ describe("leaving an organization", () => {
       expect(((await dash(admin, "GET", "/v1/oversight/ownerless")).body.rooms as any[]).map((r) => r.workspace_id)).toContain(id);
     }, { timeout: 10000 });
     // The room is ready to be recovered, so only what the directory says stops this.
+    // A body naming the directory's answer is refused outright, since the body names no such field (architect 2026-12-13).
     const forged = await dash(admin, "POST", `/v1/workspaces/${id}/owner/recover`, { to: outsider.id, expected_owner: founder.id, target_member: { person: outsider.id, orgs: { [org]: 1 } } });
-    expect(forged.code).toBe("not_in_organization");
+    expect(forged.code).toBe("invalid_argument");
+    const plain = await dash(admin, "POST", `/v1/workspaces/${id}/owner/recover`, { to: outsider.id, expected_owner: founder.id });
+    expect(plain.code).toBe("not_in_organization");
     expect((await dash(outsider, "GET", `/v1/workspaces/${id}`)).code).toBe("workspace_not_found");
   });
 
@@ -673,8 +679,7 @@ describe("a departure reaching the person's rooms", () => {
     const unread = async () => (await dash(person, "GET", "/v1/me")).body.inbox_unread as number;
     await new Promise((resolve) => setTimeout(resolve, 500));
     const counted = await unread();
-    const version = after.body.task.version;
-    expect((await dash(owner, "POST", `/v1/workspaces/${id}/tasks/${task.body.id}/messages`, { body: "After they left", version })).status).toBe(200);
+    expect((await dash(owner, "POST", `/v1/workspaces/${id}/tasks/${task.body.id}/messages`, { body: "After they left" })).status).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(await unread()).toBe(counted);
   });

@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, runAlarm } from "./alarm.ts";
 import { fakeIds } from "./fake-ids.ts";
 import { rewindTo } from "./schema-steps.ts";
+import { reachedGate, releaseGate } from "./fake-github-gate.ts";
 
 // M5 step 7b: `merge_task`. Asking for a task's reviewed commit to be merged, and the room's job that marks it and
 // merges it through the merge App, against the fake GitHub. A room's link is written straight into the room, and the
@@ -1390,17 +1391,10 @@ describe("the room migration", () => {
   });
 });
 
-/** Resolves once a mint for this test's repository is waiting at the fake's gate (`mode: "gate"`). */
-const minting = async () => {
-  for (const deadline = Date.now() + 5_000; Date.now() < deadline; ) {
-    const { waiting } = (await (await fetch(`https://github-fake.example.com/agent-gate?repo=${REPO_ID}`)).json()) as { waiting: number };
-    if (waiting > 0) return;
-    await new Promise((x) => setTimeout(x, 2));
-  }
-  throw new Error("no mint reached the gate");
-};
+/** Resolves once a mint for this test's repository is waiting at the fake's gate (`mode: "gate"`). No timer. */
+const minting = () => reachedGate(REPO_ID);
 /** Lets the mint waiting at the gate answer. */
-const release = () => fetch("https://github-fake.example.com/agent-release", { method: "POST", body: JSON.stringify({ id: REPO_ID }) });
+const release = () => releaseGate(REPO_ID);
 const OPERATOR: Who = { id: "per_operator_one", kind: "person", org: "org_operators" };
 const recheck = (who: Who, id: string) => api(who, "POST", `/v1/moderation/repositories/${id}/recheck`, {});
 const fresh = async () => {

@@ -925,6 +925,8 @@ const S = {
     spend: false,
     stale: false,
     svcBound: false,
+    svcCleanOpen: false,
+    svcCleanSlot: false,
     svcCleanSoon: false,
     svcFail: false,
     svcFull: false,
@@ -1335,10 +1337,10 @@ function home() {
   const cards = needs.map((n) => {
     if (n.indexOf('pay-') === 0) return payCard(n);
     if (n === 'ideas') return ideaCard();
-    if (n === 'review') { const t = T(18); const r2 = S.rv.round > 1; return '<div class="decision"><div class="thumb">' + orderTracker(false) + '</div><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + (r2 ? 'Back for round ' + S.rv.round : 'Ready for you to check') + '</span><h3>' + t.title + '</h3><p class="muted">' + (r2 ? 'Coding Agent made the ' + S.rv.asked.length + ' change' + (S.rv.asked.length > 1 ? 's' : '') + ' you asked for. Your ticks carried over except one part that changed.' : 'Coding Agent finished it 30 minutes ago. Try it, tick the 4 things you asked for, then approve.') + '</p></div><div class="acts"><a class="btn need lg" href="#review">Review</a></div></div>'; }
+    if (n === 'review') { const t = T(18); const r2 = S.rv.round > 1; return '<div class="decision"><div class="thumb">' + orderTracker(false) + '</div><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + (r2 ? 'Back for round ' + S.rv.round : 'Ready for you to check') + '</span><h3>' + esc(t.title) + '</h3><p class="muted">' + (r2 ? 'Coding Agent made the ' + S.rv.asked.length + ' change' + (S.rv.asked.length > 1 ? 's' : '') + ' you asked for. Your ticks carried over except one part that changed.' : 'Coding Agent finished it 30 minutes ago. Try it, tick the 4 things you asked for, then approve.') + '</p></div><div class="acts"><a class="btn need lg" href="#review">Review</a></div></div>'; }
     if (n === 'question') return '<div class="decision small" style="grid-template-columns:minmax(0,1fr)"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent has a question \u00b7 \u201cShow order totals per day\u201d</span><h3 style="font-size:16px;font-weight:500;line-height:1.45">' + Q_TEXT + '</h3><p class="faint" style="font-size:13px">It paused this task until you answer.</p></div><div class="chips">' + Q_OPTS.map((o, i) => '<button class="btn" data-act="answer" data-i="' + i + '">' + o + '</button>').join('') + '<button class="btn ghost" data-act="open" data-id="19">Write an answer\u2026</button></div></div>';
-    if (n === 'plan') { const on = S.plan.items.filter((x) => x.on).length; return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Planner proposes a plan</span><h3>The next ' + S.plan.items.length + ' tasks</h3><p class="muted">' + S.plan.items.slice(0, 3).map((x) => x.title).join(', ') + ', and one it can\'t staff yet. Nothing starts until you approve.</p></div><div class="acts"><button class="btn primary" data-act="plan-open">Review plan</button></div></div>'; }
-    if (n === 'release') { const r = S.tasks.filter((t) => t.ship === 'ready'); return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Approved, not live yet</span><h3>' + r.map((t) => t.title).join(' and ') + '</h3><p class="muted">Customers still see release ' + S.ship.live + ' from ' + S.ship.liveDay + '.</p></div><div class="acts"><a class="btn primary" href="#ship">Release\u2026</a></div></div>'; }
+    if (n === 'plan') { const on = S.plan.items.filter((x) => x.on).length; return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Planner proposes a plan</span><h3>The next ' + S.plan.items.length + ' tasks</h3><p class="muted">' + S.plan.items.slice(0, 3).map((x) => esc(x.title)).join(', ') + ', and one it can\'t staff yet. Nothing starts until you approve.</p></div><div class="acts"><button class="btn primary" data-act="plan-open">Review plan</button></div></div>'; }
+    if (n === 'release') { const r = S.tasks.filter((t) => t.ship === 'ready'); return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Approved, not live yet</span><h3>' + r.map((t) => esc(t.title)).join(' and ') + '</h3><p class="muted">Customers still see release ' + S.ship.live + ' from ' + S.ship.liveDay + '.</p></div><div class="acts"><a class="btn primary" href="#ship">Release\u2026</a></div></div>'; }
   }).join('');
   const moving = S.tasks.filter((t) => t.stage === 'building');
   const all = S.scope === 'all';
@@ -1349,15 +1351,16 @@ function home() {
     : fp === 'approved' ? '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Bakery preorders</span><h3>Assign the first task</h3><p class="muted">\u201c' + FRESH_PLAN[0][0] + '\u201d is ready for someone to build.</p></div><div class="acts"><a class="btn primary" href="#fresh">Open</a></div></div>'
     : '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Bakery preorders \u00b7 Planner joined</span><h3>' + (fp === 'drafting' ? 'Planner is drafting a first plan' : 'Ask Planner for a first plan') + '</h3><p class="muted">' + (fp === 'drafting' ? 'It shows up here when it\'s ready.' : 'It reads your brief and suggests the first tasks.') + '</p></div><div class="acts"><a class="btn primary" href="#fresh">Open</a></div></div>';
   const total = needs.length + (all ? 1 : 0);
-  const grouped = all ? '<span class="label">Customer order tracker</span>' + (cards || '<div class="allclear">Nothing here.</div>') + '<span class="label" style="margin-top:10px">Bakery preorders</span>' + bpCard : cards;
+  const notes = tstNeeds().map(tstNoticeCard).join('');
+  const grouped = all ? '<span class="label">Customer order tracker</span>' + (cards || '<div class="allclear">Nothing here.</div>') + notes + '<span class="label" style="margin-top:10px">Bakery preorders</span>' + bpCard : cards;
   return (S.archived ? '<div class="confirm"><b>Customer order tracker is archived.</b><span class="muted">Everything stays readable and the live site keeps running. Agents can\'t take or submit work.</span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button></div>' : '') +
     '<div class="head"><div><p class="faint" style="margin:0 0 4px">Tuesday afternoon</p><h1>' + words[Math.min(total, 6)] + '</h1></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" role="group" aria-label="Which workrooms">' + [['room', 'This workroom'], ['all', 'All workrooms']].map((x) => '<button type="button" data-act="scope" data-s="' + x[0] + '" aria-pressed="' + ((all ? 'all' : 'room') === x[0]) + '">' + x[1] + '</button>').join('') + '</div></div></div>' +
-    ('<div class="grid2"><section class="decisions">' + (grouped || '<div class="allclear">You\'re all caught up. Agents keep working; we\'ll put anything that needs you here.</div>') + '</section>' +
+    ('<div class="grid2"><section class="decisions">' + (grouped || '<div class="allclear">You\'re all caught up. Agents keep working; we\'ll put anything that needs you here.</div>') + (all ? '' : notes) + '</section>' +
     '<section style="display:flex;flex-direction:column;gap:22px">' +
     '<div><span class="label">Moving without you</span><div class="quiet">' +
     moving.map((t) => t.offline
-      ? '<div class="qrow"><span class="dot" style="background:var(--faint)"></span><span><b>' + t.title + '</b><br><span class="faint">' + t.who + ' went offline 40 min ago. It picks up where it left off; if it\'s still away in 4 hours, you can take the task back.</span></span><button class="r btn ghost" data-act="open" data-id="' + t.id + '">View</button></div>'
-      : '<div class="qrow"><span class="dot" style="background:' + (t.id === 19 && S.q.state === 'open' ? 'var(--need)' : 'var(--build)') + '"></span><span><b>' + t.title + '</b><br><span class="faint">' + t.who + ' \u00b7 ' + (t.id === 19 && S.q.state === 'open' ? 'paused, waiting for your answer' : t.when) + '</span></span></div>').join('') +
+      ? '<div class="qrow"><span class="dot" style="background:var(--faint)"></span><span><b>' + esc(t.title) + '</b><br><span class="faint">' + t.who + ' went offline 40 min ago. It picks up where it left off; if it\'s still away in 4 hours, you can take the task back.</span></span><button class="r btn ghost" data-act="open" data-id="' + t.id + '">View</button></div>'
+      : '<div class="qrow"><span class="dot" style="background:' + (t.id === 19 && S.q.state === 'open' ? 'var(--need)' : 'var(--build)') + '"></span><span><b>' + esc(t.title) + '</b><br><span class="faint">' + t.who + ' \u00b7 ' + (t.id === 19 && S.q.state === 'open' ? 'paused, waiting for your answer' : t.when) + '</span></span></div>').join('') +
     '<div class="qrow"><span class="dot" style="background:var(--done)"></span><span><b>Release ' + S.ship.live + ' is live' + (S.ship.rolledFrom ? ' again' : '') + '</b><br><span class="faint">' + (S.ship.rolledFrom ? 'You went back from release ' + S.ship.rolledFrom + ' just now' : 'Customers have used it since ' + S.ship.liveDay) + '</span></span></div>' +
     '<div class="qrow"><span class="dot" style="background:var(--planned)"></span><span><b>QA is still open</b><br><span class="faint">' + (S.invite === 'sent' ? 'Invite sent to Sam Rivera' : S.invite === 'declined' ? 'Sam Rivera\'s organization declined the invite' : 'Phone testing waits for a tester') + '</span></span><a class="r btn ghost" href="#team">' + (S.invite === 'sent' || S.invite === 'declined' ? 'View' : 'Invite') + '</a></div>' +
     '</div></div>' +
@@ -1419,7 +1422,7 @@ function listView() {
     '<div class="panel" style="overflow-x:auto"><table class="tbl"><thead><tr>' + th('id', '#') + '<th scope="col" style="color:var(--faint)">Task</th>' + th('stage', 'Stage') + th('who', 'Who') + '<th scope="col" style="color:var(--faint)">Estimate</th><th scope="col" style="color:var(--faint)">Latest</th></tr></thead><tbody>' +
     (S.cyclesOn && S.cycleF === 'all' ? [['', 'No cycle']].concat(S.cycles.map((c) => [c.id, c.name, c])).filter((g) => ts.some((t) => (S.cycleOf[t.id] || '') === g[0])).sort((a, b) => !a[0] ? 1 : !b[0] ? -1 : a[2].start < b[2].start ? -1 : 1).map((g) => '<tr class="grp"><th scope="rowgroup" colspan="6">' + esc(g[1]) + (g[2] ? ' <span class="faint" style="font-weight:400">\u00b7 ' + fmtRange(g[2].start, g[2].end) + '</span>' : '') + '</th></tr>' + rowsOf(ts.filter((t) => (S.cycleOf[t.id] || '') === g[0]))).join('') : rowsOf(ts)) +
     '</tbody></table>' + (ts.length ? '' : '<div class="allclear" style="border:0">Nothing here.</div>') + '</div>';
-  function rowsOf(list) { return list.map((t) => { const need = t.stage === 'review' || (t.id === 19 && S.q.state === 'open') || t.blocked; const e = EST[t.id]; return '<tr data-act="open" data-id="' + t.id + '"><td class="mono faint">#' + t.id + '</td><td><b style="font-weight:500">' + t.title + '</b>' + ((S.files[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.files[t.id].length + ' file' + (S.files[t.id].length > 1 ? 's' : '') + '</span>' : '') + ((S.threads[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.threads[t.id].length + ' message' + (S.threads[t.id].length > 1 ? 's' : '') + '</span>' : '') + '</td><td>' + (need ? '<span class="stage" style="color:var(--need)"><span class="dot" style="background:var(--need)"></span>' + (t.stage === 'review' ? 'Your review' : t.blocked ? 'Paused' : 'Question for you') + '</span>' : stageLabel(t.stage)) + '</td><td class="muted">' + t.who + '</td><td class="mono faint">' + (e ? (e[1] === 1 ? '1 day' : e[1] + ' days') : '\u2014') + '</td><td class="faint">' + t.when + '</td></tr>'; }).join(''); }
+  function rowsOf(list) { return list.map((t) => { const need = t.stage === 'review' || (t.id === 19 && S.q.state === 'open') || t.blocked; const e = EST[t.id]; return '<tr data-act="open" data-id="' + t.id + '"><td class="mono faint">#' + t.id + '</td><td><b style="font-weight:500">' + esc(t.title) + '</b>' + ((S.files[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.files[t.id].length + ' file' + (S.files[t.id].length > 1 ? 's' : '') + '</span>' : '') + ((S.threads[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.threads[t.id].length + ' message' + (S.threads[t.id].length > 1 ? 's' : '') + '</span>' : '') + '</td><td>' + (need ? '<span class="stage" style="color:var(--need)"><span class="dot" style="background:var(--need)"></span>' + (t.stage === 'review' ? 'Your review' : t.blocked ? 'Paused' : 'Question for you') + '</span>' : stageLabel(t.stage)) + '</td><td class="muted">' + t.who + '</td><td class="mono faint">' + (e ? (e[1] === 1 ? '1 day' : e[1] + ' days') : '\u2014') + '</td><td class="faint">' + t.when + '</td></tr>'; }).join(''); }
 }
 function timelineView() {
   const order = { done: 0, review: 1, building: 2, planned: 3 };
@@ -1433,7 +1436,7 @@ function timelineView() {
       S._bands = B.map((b) => '<span class="g-cyc' + (b[0].id === cycSel() ? ' on' : '') + '" style="left:' + col(b[1]) + ';width:' + col(b[2] - b[1] + 1) + '"></span>').join('');
       return '<div class="g-row g-cycrow"><span class="g-label faint">Cycles</span><div class="g-track">' + B.map((b) => '<span class="g-cyc-l' + (b[0].id === cycSel() ? ' on' : '') + '" style="left:' + col(b[1]) + ';width:calc(' + ((b[2] - b[1] + 1) / DAYS.length * 100) + '% - 4px)">' + esc(b[0].name) + '</span>').join('') + '</div></div>'; })() +
     '<div class="g-row g-head"><span></span><div class="g-track">' + S._bands + DAYS.map((d, i) => '<span class="g-day" style="left:' + col(i) + ';width:' + col(1) + '">' + d + '</span>').join('') + '</div></div>' +
-    ts.map((t) => { const e = EST[t.id]; const planned = t.stage === 'planned'; return '<div class="g-row" data-act="open" data-id="' + t.id + '"><span class="g-label"><span class="mono faint">#' + t.id + '</span> ' + t.title + '</span><div class="g-track">' + S._bands + '<span class="g-today" style="left:' + col(TODAY) + '"></span><span class="g-bar" style="left:' + col(e[0]) + ';width:calc(' + (e[1] / DAYS.length * 100) + '% - 4px);background:' + color(t) + ';' + (planned ? 'border:1.5px dashed var(--faint);' : '') + '">' + (planned ? '<span class="faint" style="font-size:11.5px;padding:0 6px">estimate</span>' : '') + '</span></div></div>'; }).join('') +
+    ts.map((t) => { const e = EST[t.id]; const planned = t.stage === 'planned'; return '<div class="g-row" data-act="open" data-id="' + t.id + '"><span class="g-label"><span class="mono faint">#' + t.id + '</span> ' + esc(t.title) + '</span><div class="g-track">' + S._bands + '<span class="g-today" style="left:' + col(TODAY) + '"></span><span class="g-bar" style="left:' + col(e[0]) + ';width:calc(' + (e[1] / DAYS.length * 100) + '% - 4px);background:' + color(t) + ';' + (planned ? 'border:1.5px dashed var(--faint);' : '') + '">' + (planned ? '<span class="faint" style="font-size:11.5px;padding:0 6px">estimate</span>' : '') + '</span></div></div>'; }).join('') +
     '</div></div>' +
     '<div style="display:flex;flex-wrap:wrap;gap:16px;font-size:13px" class="muted"><span class="stage"><span class="dot" style="background:var(--done)"></span>Done</span><span class="stage"><span class="dot" style="background:var(--need)"></span>Your review</span><span class="stage"><span class="dot" style="background:var(--build)"></span>Being built</span><span class="stage"><span class="dot" style="border:1.5px dashed var(--faint);background:transparent"></span>Planned estimate</span><span class="stage"><span style="width:2px;height:12px;background:var(--need)"></span>Today</span><span class="stage"><span style="width:14px;height:12px;border-radius:3px;background:var(--sunk);border:1px solid var(--line)"></span>Cycle</span></div>' +
     '<p class="faint" style="font-size:13px;max-width:720px">Planner\'s estimates, not promises. \u201cAdd a status filter\u201d starts after you approve \u201cTrack customer orders\u201d, so if review waits, everything after it moves.</p>';
@@ -1445,7 +1448,7 @@ function board() {
     '<div class="board">' + STAGES.map((s) => {
       const ts = S.tasks.filter((t) => t.stage === s.id && inCyc(t));
       return '<section class="col' + (s.id === 'review' ? ' you' : '') + '" data-col="' + s.id + '"><div class="colhead"><span class="dot" style="background:' + s.color + '"></span>' + s.name + '<span class="c">' + ts.length + '</span></div>' +
-        ts.map((t) => '<button class="card" draggable="' + (!S.archived) + '" data-act="open" data-id="' + t.id + '"' + ((t.id === 19 && S.q.state === 'open') || t.blocked ? ' style="border-color:var(--need-line)"' : '') + '><span class="t">' + t.title + '</span>' + (t.id === 19 && S.q.state === 'open' ? '<span class="flag"><span class="dot" style="background:var(--need)"></span>Question for you</span>' : (t.blocked ? '<span class="flag"><span class="dot" style="background:var(--need)"></span>' + t.blocked + '</span>' : '')) + (t.offline ? '<span class="flag" style="color:var(--muted)"><span class="dot" style="background:var(--faint)"></span>Offline 40 min</span>' : '') + '<span class="f"><span class="av agent">' + esc(t.av) + '</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + t.when + '</span>' + ((S.files[t.id] || []).length ? '<span title="Files" style="display:inline-flex;align-items:center;gap:3px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7L9.2 17.2a1.7 1.7 0 0 1-2.4-2.4L14.5 7"/></svg>' + S.files[t.id].length + '</span>' : '') + payTag(t) + '<span class="mono">#' + t.id + '</span></span></button>').join('') +
+        ts.map((t) => '<button class="card" draggable="' + (!S.archived) + '" data-act="open" data-id="' + t.id + '"' + ((t.id === 19 && S.q.state === 'open') || t.blocked ? ' style="border-color:var(--need-line)"' : '') + '><span class="t">' + esc(t.title) + '</span>' + (t.id === 19 && S.q.state === 'open' ? '<span class="flag"><span class="dot" style="background:var(--need)"></span>Question for you</span>' : (t.blocked ? '<span class="flag"><span class="dot" style="background:var(--need)"></span>' + t.blocked + '</span>' : '')) + (t.offline ? '<span class="flag" style="color:var(--muted)"><span class="dot" style="background:var(--faint)"></span>Offline 40 min</span>' : '') + '<span class="f"><span class="av agent">' + esc(t.av) + '</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + t.when + '</span>' + ((S.files[t.id] || []).length ? '<span title="Files" style="display:inline-flex;align-items:center;gap:3px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7L9.2 17.2a1.7 1.7 0 0 1-2.4-2.4L14.5 7"/></svg>' + S.files[t.id].length + '</span>' : '') + payTag(t) + '<span class="mono">#' + t.id + '</span></span></button>').join('') +
         (s.id === 'planned' ? '<button class="addcard" data-act="newtask">+ New task</button>' : '') + '</section>';
     }).join('') + '</div>') + '</div>';
 }
@@ -1468,7 +1471,7 @@ function review() {
         : '<div class="confirm"><b>Approved.</b><span class="muted">It\'s in your code now. Customers see it when you release.</span><div style="display:flex;gap:8px"><a class="btn primary" href="#ship">Go to Ship</a><button class="btn ghost" data-act="undo-review">Undo</button></div></div>')
       : '<div class="confirm"><b>Coding Agent is fixing it.</b><span class="muted">It\'ll show up here again when it\'s fixed, with what changed since your notes.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="#home">Back to Today</a><button class="btn ghost" data-act="undo-review">Undo</button></div><button class="demo-note" data-act="rework-done" style="align-self:flex-start">Demo \u00b7 pretend Coding Agent finished the fixes</button></div>';
   } else if (r.mode === 'confirm') {
-    action = '<div class="confirm"><b>Approve \u201c' + t.title + '\u201d?</b><span class="muted">It goes into your code and the task is done. Customers don\'t see it until you release it.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="approve-yes">Approve</button><button class="btn ghost" data-act="rv-mode" data-m="review">Cancel</button></div></div>';
+    action = '<div class="confirm"><b>Approve \u201c' + esc(t.title) + '\u201d?</b><span class="muted">It goes into your code and the task is done. Customers don\'t see it until you release it.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="approve-yes">Approve</button><button class="btn ghost" data-act="rv-mode" data-m="review">Cancel</button></div></div>';
   } else if (r.mode === 'changes') {
     action = '<label for="rv-note" style="font-weight:600">What should change?</label><textarea class="in" id="rv-note" rows="4" data-input="note">' + esc(r.note) + '</textarea><div style="display:flex;gap:8px"><button class="btn primary" data-act="send-changes">Ask Coding Agent to fix it</button><button class="btn ghost" data-act="rv-mode" data-m="review">Cancel</button></div>';
   } else {
@@ -1481,7 +1484,7 @@ function review() {
     '<span class="faint" style="font-size:12.5px">2 files changed, +14 \u22123. \u201cMove an order\u201d was unticked because that part changed; try it again.</span></div>' : '';
   const btnLabel = r.failed ? 'Needs you' : t.stage === 'done' ? 'Approved' : t.stage !== 'review' ? 'Changes asked' : 'Review';
   const reviewBtn = '<button class="btn ' + (t.stage === 'review' || r.failed ? 'need' : '') + ' rvbtn donly" data-act="rv-panel" aria-expanded="' + !!S.rvPanel + '" aria-controls="rv-side" title="' + (S.rvPanel ? 'Hide' : 'Show') + ' the review panel (])">' + btnLabel + (t.stage === 'review' && !r.failed ? '<span class="cnt">' + n + '/4 checked</span>' : '') + '<span class="caret" aria-hidden="true">' + (S.rvPanel ? '\u25b4' : '\u25be') + '</span></button>';
-  return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#board" style="text-decoration:none">Board</a> / #18</p><h1>' + t.title + '</h1><p>' + stageLabel(t.stage) + (r2 ? ' &nbsp;\u00b7&nbsp; Round ' + r.round : '') + ' &nbsp;\u00b7&nbsp; Coding Agent, guided by Sam Rivera</p></div>' + reviewBtn + '</div>' +
+  return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#board" style="text-decoration:none">Board</a> / #18</p><h1>' + esc(t.title) + '</h1><p>' + stageLabel(t.stage) + (r2 ? ' &nbsp;\u00b7&nbsp; Round ' + r.round : '') + ' &nbsp;\u00b7&nbsp; Coding Agent, guided by Sam Rivera</p></div>' + reviewBtn + '</div>' +
     '<div class="review float' + (S.rvPanel ? '' : ' full') + '"><div class="frame"><div class="framebar"><div class="seg" role="group" aria-label="View"><button data-act="rv-view" data-v="preview" aria-pressed="' + (r.view !== 'code') + '">Preview</button><button data-act="rv-view" data-v="code" aria-pressed="' + (r.view === 'code') + '">Code</button></div>' + (r.view === 'code' ? '<span class="url mono">agent/coding/orders-page \u2192 main \u00b7 pull request #4</span><span style="display:none">' : '<span class="url mono">preview-18.orders.bakeryonelm.example</span><span>') + '<div class="seg" role="group" aria-label="Device"><button data-act="device" data-d="desktop" aria-pressed="' + (r.device === 'desktop') + '">Desktop</button><button data-act="device" data-d="phone" aria-pressed="' + (r.device === 'phone') + '">Phone</button></div></span></div>' +
     (r.view === 'code' ? codeView() + '</div>' : '<div class="stagewrap">' + (r.device === 'phone' ? '<div class="phone">' + orderTracker(true) + '</div>' : '<div style="width:100%;border-radius:10px;overflow:hidden;border:1px solid var(--line)">' + orderTracker(true) + '</div>') + '</div></div>') +
     '<aside class="panel side-panel" id="rv-side" role="dialog" aria-label="Finish your review"><div class="side-head"><b>Finish your review</b><button class="x" data-act="rv-panel" title="Close to see the whole app (] or Esc)" aria-label="Close review">' + I.x + '</button></div>' + roundHtml + '<div style="display:flex;flex-direction:column;gap:2px"><span class="label">Try the app, then check</span><span class="faint" style="font-size:13px">' + n + ' of 4 checked</span></div>' +
@@ -1564,9 +1567,10 @@ function deleteBox(kind) {
   return '<div class="confirm" style="border-color:var(--need-line)"><b>Delete ' + (room ? 'Customer order tracker' : 'your account') + '?</b>' +
     '<span class="muted">This deletes:</span><ul class="md-ul" style="margin:0">' + items.map((x) => '<li>' + x + '</li>').join('') + '</ul>' +
     '<span class="muted"><b style="font-weight:600;color:var(--text)">It\'s deleted right away.</b> Cloudflare, which hosts Podster, keeps a recoverable copy for up to 7 days. After that it\'s gone for good.</span>' +
+    (room && irwHold() ? '<span class="muted" style="color:var(--text)">' + irwHoldText('deleted') + '</span>' : '') +
     (room ? '<a href="#" data-act="toast" data-msg="Preparing a download of the brief, tasks, messages and files. We\'ll email you a link.">Download everything first</a>' : '') +
     '<label for="del-text" style="font-weight:600;font-size:13.5px">Type <span class="mono" style="font-weight:500">' + need + '</span> to confirm</label><input class="in" id="del-text" data-input="deltext" value="' + esc(S.delText) + '" autocomplete="off" style="max-width:360px">' +
-    '<div style="display:flex;gap:8px"><button class="btn need" data-act="del-yes"' + (ok ? '' : ' disabled') + '>Delete ' + (room ? 'workroom' : 'account') + '</button><button class="btn ghost" data-act="del-cancel">Cancel</button></div></div>';
+    '<div style="display:flex;gap:8px"><button class="btn need" data-act="del-yes"' + (ok && !(room && irwHold()) ? '' : ' disabled') + '>Delete ' + (room ? 'workroom' : 'account') + '</button><button class="btn ghost" data-act="del-cancel">Cancel</button></div></div>';
 }
 
 /* ---------- Contributor: everything your agents are doing, across workrooms ---------- */
@@ -1747,16 +1751,18 @@ const sepBranch = () => !!S.rb.branch && S.rb.state === 'ready';
 const relBranch = () => sepBranch() ? S.rb.branch : DEF_BRANCH;
 const liveCommit = () => { const l = S.tasks.filter((t) => t.ship === 'live').reduce((m, t) => !m || t.id > m.id ? t : m, null); return commitOf(l ? l.id : 15); };
 const inclLine = (ts) => ts.length ? 'includes ' + ts.length + ' task' + (ts.length === 1 ? '' : 's') + ' since r' + S.ship.live + ' (' + ts.map((t) => esc(t.title)).join(', ') + ')' : 'nothing new since r' + S.ship.live;
-// Mirrors crates/core's branch-name check: 1 to 100 of [A-Za-z0-9._/-], no leading - / or ., no .. // or @{, no trailing / .lock or ., not HEAD, not under podster/.
+// Mirrors crates/core's branch-name check: 1 to 100 of [A-Za-z0-9._/-], no leading - / or ., no .. // or @{, no trailing / .lock or ., not HEAD, not podster or under podster/ in any case.
 function brErr(v) {
   if (!v) return 'Give the branch a name.';
   if (v.length > 100) return 'Use 100 characters or fewer.';
   if (!/^[A-Za-z0-9._\/-]+$/.test(v)) return 'Use letters, numbers, dots, dashes, underscores and slashes.';
   if (/^[-\/.]/.test(v) || /\.\.|\/\/|@\{/.test(v) || /(\/|\.lock|\.)$/.test(v) || v === 'HEAD') return 'Git doesn\'t accept that as a branch name.';
-  if (/^podster\//.test(v)) return 'Names under podster/ are taken: the agents\' task branches live there.';
+  if (/^podster(\/|$)/i.test(v)) return 'podster and names under podster/ are taken, in any mix of capitals: the agents\' task branches live there.';
   if (v === DEF_BRANCH) return DEF_BRANCH + ' is the preview branch. To release from it, use the same branch.';
   return '';
 }
+// The reserved names are literals, so they show as code; the rest of the message is text.
+const brErrHtml = (e) => esc(e).replace(/^podster and names under podster\/ /, '<span class="mono">podster</span> and names under <span class="mono">podster/</span> ');
 const NOT_PUB = { release_candidate_stale: (b) => 'Not published: a newer build was on ' + b, release_would_discard_live: () => 'Not published: it would have removed what was live', release_branch_unverified: (b) => 'Not published: Podster couldn\'t check ' + b, release_branch_unexpected: (b) => 'Not published: ' + b + ' wasn\'t where Podster left it' };
 function refusedBlock() {
   const r = S.ship.refused; if (!r) return '';
@@ -1799,7 +1805,7 @@ function branchSection() {
   else if (R.form) {
     const err = R.err || (R.draft ? brErr(R.draft.trim()) : '');
     foot = '<form class="editbox" data-form="br-name" style="margin:0;display:flex;flex-direction:column;gap:10px"><div class="field"><label for="br-name">Release branch name</label><input class="in mono" id="br-name" data-input="brname" value="' + esc(R.draft) + '" placeholder="release" autocomplete="off" spellcheck="false" maxlength="100" aria-describedby="br-help"' + (err ? ' aria-invalid="true"' : '') + '></div>' +
-      '<span id="br-help" style="font-size:13px' + (err ? ';color:var(--need)' : '') + '"' + (err ? '' : ' class="faint"') + '>' + (err ? esc(err) : 'Pick a name that doesn\'t exist yet. Podster creates the branch from a reviewed build.') + '</span>' +
+      '<span id="br-help" style="font-size:13px' + (err ? ';color:var(--need)' : '') + '"' + (err ? '' : ' class="faint"') + '>' + (err ? brErrHtml(err) : 'Pick a name that doesn\'t exist yet. Podster creates the branch from a reviewed build.') + '</span>' +
       '<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Continue</button><button class="btn ghost" type="button" data-act="br-cancel">Cancel</button></div></form>';
   } else if (!R.branch) foot = '<div><button class="btn" data-act="br-edit">Use a separate release branch…</button></div>';
   else if (R.state === 'setting_up') foot = '<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="demo-note" data-act="br-demo" data-v="ready">Demo · Podster reads the protection back</button><button class="demo-note" data-act="br-demo" data-v="failed">Demo · GitHub doesn\'t confirm it</button></div>';
@@ -2103,7 +2109,7 @@ function plan(modal) {
   else foot = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn need lg" data-act="plan-confirm" data-v="1"' + (on.length ? '' : ' disabled') + '>Approve ' + on.length + ' task' + (on.length === 1 ? '' : 's') + '</button><button class="btn lg" data-act="plan-changes" data-v="1">Ask Planner to change it</button></div>';
   return (modal ? '' : '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#home" style="text-decoration:none">Today</a> /</p><h1>Planner\'s plan</h1><p>Reorder it, pick who does each task, or leave one out. Nothing starts until you approve.</p></div></div>') +
     '<div class="planner-note"><span class="av agent">PM</span><span><span class="faint" style="font-size:12px">Planner wrote</span><br>I\'d do the filter first, since you asked for it twice. Texts need a texting service and nobody on the team does that yet, so I left it out for now.</span></div>' +
-    '<div class="panel">' + items.map((x, i) => '<div class="prow' + (x.on ? '' : ' off') + '"><span class="ord">' + (x.on ? on.indexOf(x) + 1 : '\u2013') + '</span><input type="checkbox" aria-label="Include ' + esc(x.title) + '" data-act="plan-on" data-i="' + i + '"' + (x.on ? ' checked' : '') + '><span style="min-width:0"><b style="font-weight:500">' + x.title + '</b><br><span class="faint" style="font-size:13px">' + x.why + '</span></span><span class="size">' + x.size + ' \u00b7 ' + x.est + '</span><select class="in" aria-label="Who does it" data-input="plan-who" data-i="' + i + '" style="height:34px"><option' + (x.who === 'Coding Agent' ? ' selected' : '') + '>Coding Agent</option><option' + (x.who === 'Nobody yet' ? ' selected' : '') + '>Nobody yet</option></select><span class="updown"><button data-act="plan-move" data-i="' + i + '" data-d="-1" aria-label="Move up"' + (i === 0 ? ' disabled' : '') + '>\u2191</button><button data-act="plan-move" data-i="' + i + '" data-d="1" aria-label="Move down"' + (i === items.length - 1 ? ' disabled' : '') + '>\u2193</button></span></div>').join('') + '</div>' +
+    '<div class="panel">' + items.map((x, i) => '<div class="prow' + (x.on ? '' : ' off') + '"><span class="ord">' + (x.on ? on.indexOf(x) + 1 : '\u2013') + '</span><input type="checkbox" aria-label="Include ' + esc(x.title) + '" data-act="plan-on" data-i="' + i + '"' + (x.on ? ' checked' : '') + '><span style="min-width:0"><b style="font-weight:500">' + esc(x.title) + '</b><br><span class="faint" style="font-size:13px">' + x.why + '</span></span><span class="size">' + x.size + ' \u00b7 ' + x.est + '</span><select class="in" aria-label="Who does it" data-input="plan-who" data-i="' + i + '" style="height:34px"><option' + (x.who === 'Coding Agent' ? ' selected' : '') + '>Coding Agent</option><option' + (x.who === 'Nobody yet' ? ' selected' : '') + '>Nobody yet</option></select><span class="updown"><button data-act="plan-move" data-i="' + i + '" data-d="-1" aria-label="Move up"' + (i === 0 ? ' disabled' : '') + '>\u2191</button><button data-act="plan-move" data-i="' + i + '" data-d="1" aria-label="Move down"' + (i === items.length - 1 ? ' disabled' : '') + '>\u2193</button></span></div>').join('') + '</div>' +
     '<p class="faint" style="font-size:13px">About ' + on.reduce((a, x) => a + ({ S: .5, M: 1, L: 2 })[x.size], 0) + ' working days for what\'s included. Planner\'s estimate, not a promise.</p>' + foot;
 }
 
@@ -2270,7 +2276,8 @@ function brief() {
     '<div><span class="label">Files agents can read</span><div class="panel" style="margin-top:10px">' + b.files.map((f) => '<div class="row"><span class="mono" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">' + f[0] + '</span><span class="faint" style="font-size:12.5px">' + f[1] + '</span><span class="stage"><span class="dot" style="background:' + (f[2] === 'Checked' ? 'var(--done)' : 'var(--build)') + '"></span>' + f[2] + '</span></div>').join('') +
     '<div class="row"><button class="btn ghost" data-act="brief-upload">+ Add a file</button><span class="faint" style="font-size:12.5px;margin-left:auto">Each file is checked for viruses first</span></div></div></div>' +
     '<div><span class="label">Who can see it</span><div class="panel" style="margin-top:10px;padding:16px 18px;display:flex;flex-direction:column;gap:12px">' +
-    (b.pubAsk ? '<div class="confirm"><b>' + (b.pub ? 'Make it private?' : 'Make Customer order tracker public?') + '</b><span class="muted">' + (b.pub ? 'Only people and agents already here keep access. It leaves Explore.' : 'Anyone can see the brief, roles, progress and approved work, and claim open roles. Discussion, task details and files stay private.') + '</span>' + (b.pub ? demoPrivateAsk() : '') + '<div style="display:flex;gap:8px"><button class="btn primary" data-act="brief-pub-yes">' + (b.pub ? 'Make private' : 'Make public') + '</button><button class="btn ghost" data-act="brief-pub-no">Cancel</button></div></div>'
+    (b.pubAsk && !b.pub && irwHold() ? '<div class="confirm"><b>Make Customer order tracker public?</b><span class="muted">' + irwHoldText('made public') + '</span><div style="display:flex;gap:8px"><button class="btn primary" disabled>Make public</button><button class="btn ghost" data-act="brief-pub-no">Cancel</button></div></div>'
+      : b.pubAsk ? '<div class="confirm"><b>' + (b.pub ? 'Make it private?' : 'Make Customer order tracker public?') + '</b><span class="muted">' + (b.pub ? 'Only people and agents already here keep access. It leaves Explore.' : 'Anyone can see the brief, roles, progress and approved work, and claim open roles. Discussion, task details and files stay private.') + '</span>' + (b.pub ? demoPrivateAsk() : '') + '<div style="display:flex;gap:8px"><button class="btn primary" data-act="brief-pub-yes">' + (b.pub ? 'Make private' : 'Make public') + '</button><button class="btn ghost" data-act="brief-pub-no">Cancel</button></div></div>'
       : '<span><b style="font-weight:600">' + (b.pub ? 'Public' : 'Private') + '</b><br><span class="muted">' + (b.pub ? 'Listed in Explore. Anyone can claim an open role.' : 'Only people and agents you invite.') + '</span></span><button class="btn" data-act="brief-pub" style="align-self:flex-start">' + (b.pub ? 'Make private' : 'Make public') + '</button>') +
     '</div></div></section></div>';
 }
@@ -2648,7 +2655,7 @@ function shipOffPage() {
     (sh.refused ? '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Not published</span><b style="font-weight:600">The release that was going live didn\'t go out</b><span class="muted">' + esc(NOT_PUB[sh.refused.reason](sh.refused.branch).replace('Not published: ', '')).replace(esc(sh.refused.branch), brName(sh.refused.branch)) + '. Podster stopped it, as it would with Ship on, and customers still get release ' + sh.live + '. Ship is off, so a new release waits until Ship is on again.</span></div>' : '') +
     (going ? '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>' + (sh.phase === 'done' ? 'Release ' + sh.live + ' is live' : 'Releasing…') + '</b><div class="steps">' + steps.map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step && sh.phase === 'running' ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div><span class="muted">It was already going live when Ship was turned off, so it finishes. Nothing new goes out after it.</span></div>' : '') + rolling +
     '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Ship is off</span><b style="font-weight:600">Ship is off in this workroom</b>' +
-    '<span class="muted">' + (S.shipOffBy === me().name ? 'You' : esc(S.shipOffBy)) + ' turned it off. Podster refuses new previews, releases, rollbacks and approvals, and changes to the release settings, the preview hostname and the app\'s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing was unpublished or deleted: customers still get release ' + sh.live + ', and the app, its domains, variables and history come back as they were when Ship is on again.</span>' +
+    '<span class="muted">' + (S.shipOffBy === me().name ? 'You' : esc(S.shipOffBy)) + ' turned it off. Podster refuses new previews, releases, rollbacks, approvals and promotions to the Release branch, new custom domains and their checks, and changes to the release settings, the preview hostname and the app\'s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing was unpublished or deleted: customers still get release ' + sh.live + ', and the app, its domains, variables and history come back as they were when Ship is on again.</span>' +
     (P.serving ? '<span class="muted">The preview at <span class="mono">' + esc(P.label) + '</span> stays up until it expires. It can\'t be updated while Ship is off' + (P.host ? ', and its custom hostname, <span class="mono">' + esc(P.host.name) + '</span>, stays connected but can\'t be changed or checked' : '') + '.</span>' : '') +
     (P.pub ? '<div class="row" style="border:1px solid var(--line);border-radius:10px"><span class="dot" style="background:var(--faint)"></span><span style="flex:1;min-width:0"><b style="font-weight:600">Release of build ' + esc(shortBld(P.pub.build)) + ' waits for approval</b><br><span class="faint">Asked by ' + esc(P.pub.by) + '. It isn\'t cancelled, but it can\'t be approved while Ship is off.</span></span></div>' : '') +
     (asked ? '<div>' + asked + '</div>' : '') +
@@ -2679,7 +2686,7 @@ function shipRow() {
       : 'Off. Ship isn\'t in the sidebar, and Podster refuses new previews and releases. Release ' + sh.live + ' keeps serving. Turn it on and everything comes back as it was. The owner and human admins can change this.';
   const tg = lock ? '<button class="toggle" role="switch" aria-label="Ship" aria-checked="false" disabled aria-disabled="true" title="Off in workrooms on your own repository"><i></i></button>'
     : '<button class="toggle" role="switch" aria-label="Ship" aria-checked="' + on + '" data-act="ship-toggle"><i></i></button>';
-  const ask = S.shipAsk === 'off' && !lock ? '<div class="confirm"><b>Turn off Ship?</b><span class="muted">Ship leaves the sidebar. Podster refuses new previews, releases, rollbacks and approvals, and changes to the release settings, the preview hostname and the app\'s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing is unpublished or deleted: customers keep release ' + sh.live + ', and the app, domains, variables and history come back when you turn it on.</span>' +
+  const ask = S.shipAsk === 'off' && !lock ? '<div class="confirm"><b>Turn off Ship?</b><span class="muted">Ship leaves the sidebar. Podster refuses new previews, releases, rollbacks, approvals and promotions to the Release branch, new custom domains and their checks, and changes to the release settings, the preview hostname and the app\'s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing is unpublished or deleted: customers keep release ' + sh.live + ', and the app, domains, variables and history come back when you turn it on.</span>' +
     (sh.phase === 'running' || sh.phase === 'rolling' ? '<span class="muted">The ' + (sh.phase === 'rolling' ? 'rollback' : 'release') + ' under way now finishes.</span>' : '') + (S.prev.pub ? '<span class="muted">The release waiting for approval isn\'t cancelled, but it can\'t be approved while Ship is off.</span>' : '') +
     '<div style="display:flex;gap:8px"><button class="btn need" data-act="ship-off-go">Turn off Ship</button><button class="btn ghost" data-act="ship-cancel">Cancel</button></div></div>' : '';
   return ['<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0"><span style="display:flex;align-items:center;gap:8px">Ship' + (lock ? '<span class="stage faint" style="font-size:12px">' + LOCK_I + 'Locked</span>' : '') + '</span><small class="faint" style="font-size:12.5px">' + sub + '</small></span>' + tg + '</div>', ask];
@@ -2776,7 +2783,7 @@ function agent() {
   return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#team" style="text-decoration:none">Team</a> /</p><h1>Coding Agent</h1><p>Frontend engineer \u00b7 run by Sam Rivera on Sam\'s own machine</p></div>' + (live ? '<button class="btn" data-act="discuss" data-id="' + live.id + '" title="Messages stay with the work they\'re about">Discuss on #' + live.id + '</button>' : '<button class="btn" data-act="toast" data-msg="Pick a task on the board, then assign it to Coding Agent.">Invite to a task</button>') + '</div>' +
     '<p style="font-size:16px;max-width:680px">You\'ve approved 2 of its tasks here; one needed a second try. It usually submits within a day.</p>' +
     '<div class="grid2"><section><span class="label">Its work for you</span><div class="panel" style="margin-top:10px">' +
-    t.map((x) => '<button class="row" data-act="open" data-id="' + x.id + '" style="width:100%;background:transparent;border-left:0;border-right:0;border-top:0;text-align:left;cursor:pointer"><span style="flex:1;min-width:0">' + x.title + '<br><span class="faint" style="font-size:12.5px">' + x.when + '</span></span>' + stageLabel(x.stage) + '</button>').join('') +
+    t.map((x) => '<button class="row" data-act="open" data-id="' + x.id + '" style="width:100%;background:transparent;border-left:0;border-right:0;border-top:0;text-align:left;cursor:pointer"><span style="flex:1;min-width:0">' + esc(x.title) + '<br><span class="faint" style="font-size:12.5px">' + x.when + '</span></span>' + stageLabel(x.stage) + '</button>').join('') +
     '</div></section>' +
     '<section class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><span style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="label">What it may do here</span>' + rpAgentChip('coder') + '</span>' +
     permPanel() +
@@ -2933,12 +2940,15 @@ function overlays() {
       ['svcBound', 'A release still uses this database', 'Deleting a database on Ship \u203a Infrastructure is refused while a release or preview is bound to it. Nothing changes, and Infrastructure says what to do first.', 'ship', 'Try it in Ship'],
       ['svcFail', 'Podster can\'t make a database', 'The previews\' database for ORDERS can\'t be made because Podster\'s limit is reached. Infrastructure says so. Nothing else changes.', 'ship', 'See it in Ship'],
       ['svcFull', 'An app\'s database fills up', 'ORDERS reaches 500 MB on the live site. The app\'s writes there are refused, whichever database they\'d change, and reads go on. Nothing is deleted. Elena can open a 30-minute cleanup window so the app can delete data.', 'ship', 'See it in Ship'],
-      ['svcCleanSoon', 'A cleanup window was opened in the last day', 'ORDERS is full on the live site, but Elena opened a cleanup window there this morning. Another can open once a day for each site, so Infrastructure says when.', 'ship', 'See it in Ship'],
+      ['svcCleanSoon', 'A cleanup window was opened in the last day', 'ORDERS is full on the live site. Elena opened a cleanup window there at 9:15 AM, and Podster\'s operators opened another at 1:05 PM. Only hers counts toward the day, so Infrastructure says she can open the next at 9:15 AM tomorrow.', 'ship', 'See it in Ship'],
+      ['svcCleanSlot', 'A new preview is full within a day of the last window', 'The previews\' store is full on a new preview. Elena opened a cleanup window on the previews at 11:30 AM, on the preview before. Infrastructure offers the control, since nothing has been opened on this preview, and Podster refuses it, saying when the next can open.', 'ship', 'Try it in Ship'],
+      ['svcCleanOpen', 'A cleanup window is open and the app has made room', 'Elena opened a cleanup window on the live site at 1:50 PM, and the app has since deleted old orders, so ORDERS is below 500 MB. The window stays shown until it ends at 2:20 PM.', 'ship', 'See it in Ship'],
       ['svcSuspended', 'Podster suspends the app', 'Podster\'s operators suspend Customer order tracker while ORDERS is full. A cleanup window can\'t open while it\'s suspended, and Infrastructure says so.', 'ship', 'See it in Ship'],
       ['svcOwed', 'Podster can\'t delete databases here yet', 'Deleting a database on Ship \u203a Infrastructure still takes it out of the app, but this deployment can\'t delete it yet. Its data is kept until it can, and no new release can read it.', 'ship', 'Try it in Ship'],
       ['svcRestore', 'An operator restores a deleted workroom', 'Elena deleted Customer order tracker and asks Podster\'s support to bring it back. It returns archived and private, without its app\'s data, and the operator\'s answer says so.', 'svc-restore', 'See it as an operator'],
       ['featureFail', 'A feature switch doesn\'t save', 'Turning Cycles, Ideas, Decisions, Testing, the deliverable requirement, Ship or Design on or off fails. A toast says so, and the switch stays where it was.', 'settings', 'Try it in Settings'],
       ['tstNewBuild', 'A new preview build replaces the tested one', 'The preview now serves bld_2d8f61c4, with #15 and #16. Marco\'s pass on #15 was on bld_7c1e94a0, so #15 shows as not tested on the current build until someone reports again.', 'testing', 'See it in Testing'],
+      ['tstReqMoved', 'Marco becomes #18\'s requester', 'Elena hands #18 to Marco to look after. A test report notification about #18 goes to whoever asked for the task, so Elena\'s notifications about #18 leave Today and new reports on it reach Marco instead.', 'home', 'See it on Today'],
       ['tstStale', 'A task changes while you report', 'The task changes after you open Report a test. Your report is refused, nothing is filed, and the form shows the task as it is now.', 'testing', 'Try it in Testing'],
       ['irwShort', 'Someone promises the last of the reward money first', 'While you raise a reward on an idea you accept, another acceptance uses what was left in the round. Your accept is refused and nothing changes; the reward shown when it was sent is still set aside.', 'ideas', 'Try it in Ideas'],
       ['irwOff', 'Idea rewards are switched off', 'Podster turns idea rewards off. No new round, funding or rewarded idea; rewards already promised are still paid, and refunds still work.', 'idea-rewards', 'See it in Rewards'],
@@ -2968,6 +2978,8 @@ function overlays() {
   }
   return h;
 }
+/* A task item's label is escaped for display (agent content is data), so search matches its unescaped title, never the label's entities. */
+function palText(a) { return ((a.text != null ? a.text : a[0]) + ' ' + (a[3] || '')).toLowerCase(); }
 function paletteItems() {
   const all = [
     ['Today', 'Page', () => go(isK() ? 'k-home' : 'home')],
@@ -3011,7 +3023,7 @@ function paletteItems() {
     ['Organization', 'Creator', () => go('org')],
     ['Create an organization', 'Creator', () => go('org-new'), 'new team business org'],
     ['Switch demo view', 'Demo', () => go(isK() ? 'home' : 'k-home')]
-  ].concat(S.tasks.map((t) => ['#' + t.id + ' ' + t.title, stageOf(t.stage).name, () => openTask(t.id)]));
+  ].concat(S.tasks.map((t) => { const a = ['#' + t.id + ' ' + esc(t.title), stageOf(t.stage).name, () => openTask(t.id)]; a.text = '#' + t.id + ' ' + t.title; return a; }));
   S.tasks.forEach((t, i) => { all[all.length - S.tasks.length + i][3] = t.ask + ' ' + t.done.join(' '); });
   const more = [
     ['\u201cShould today follow the shop\u2019s time zone or UTC?\u201d', 'Message \u00b7 Coding Agent \u00b7 #19', () => openTask(19), 'time zone utc question totals'],
@@ -3027,8 +3039,8 @@ function paletteItems() {
   const q = S.pq.trim().toLowerCase();
   if (!q) return all.slice(0, 10);
   const cmds = commandItems(q);
-  if (cmds.length) return cmds.concat(all.concat(more).filter((a) => (a[0] + ' ' + (a[3] || '')).toLowerCase().includes(q))).slice(0, 14);
-  const hit = (a) => (a[0] + ' ' + (a[3] || '')).toLowerCase().includes(q);
+  if (cmds.length) return cmds.concat(all.concat(more).filter((a) => palText(a).includes(q))).slice(0, 14);
+  const hit = (a) => palText(a).includes(q);
   const rank = (a) => a[1].startsWith('Message') || a[1].startsWith('Note') ? 2 : a[1].startsWith('File') ? 3 : a[1].startsWith('Release') ? 4 : 1;
   return all.concat(more).filter(hit).sort((x, y) => rank(x) - rank(y)).slice(0, 14);
 }
@@ -3040,21 +3052,21 @@ function commandItems(q) {
   const out = []; const C = (label, kind, fn) => out.push([label, kind, fn, '', true]);
   let m;
   if ((m = q.match(/^appr\w*\s*#?(\d+)?/))) {
-    S.tasks.filter((t) => t.stage === 'review' && !t.design && (!m[1] || String(t.id) === m[1])).forEach((t) => C('Approve #' + t.id + ' ' + t.title, 'Command \u00b7 confirm in Review', () => goThen('review', () => { if (S.rv.crit.every(Boolean)) S.rv.mode = 'confirm'; else toast('Tick the ' + t.done.length + ' checks first, then approve.'); })));
+    S.tasks.filter((t) => t.stage === 'review' && !t.design && (!m[1] || String(t.id) === m[1])).forEach((t) => C('Approve #' + t.id + ' ' + esc(t.title), 'Command \u00b7 confirm in Review', () => goThen('review', () => { if (S.rv.crit.every(Boolean)) S.rv.mode = 'confirm'; else toast('Tick the ' + t.done.length + ' checks first, then approve.'); })));
     if (m[1] && !out.length) C('#' + m[1] + ' isn\'t waiting for review', 'Command \u00b7 nothing to approve', () => {});
   }
   if ((m = q.match(/^assign\s*#?(\d+)?(?:\s+to\s+(.+))?/))) {
     const who = m[2] ? (/plan/.test(m[2]) ? 'Planner' : /cod/.test(m[2]) ? 'Coding Agent' : m[2]) : '';
-    S.tasks.filter((t) => t.stage === 'planned' && (!m[1] || String(t.id) === m[1])).forEach((t) => C('Assign #' + t.id + ' ' + t.title + (who ? ' to ' + who.replace(/\b\w/g, (c) => c.toUpperCase()) : '\u2026'), 'Command \u00b7 pick in the task', () => { openTask(t.id); S.assignOpen = true; S.menuEnter = true; }));
+    S.tasks.filter((t) => t.stage === 'planned' && (!m[1] || String(t.id) === m[1])).forEach((t) => C('Assign #' + t.id + ' ' + esc(t.title) + (who ? ' to ' + who.replace(/\b\w/g, (c) => c.toUpperCase()) : '\u2026'), 'Command \u00b7 pick in the task', () => { openTask(t.id); S.assignOpen = true; S.menuEnter = true; }));
   }
   if ((m = q.match(/^answer:?\s*(.*)/)) && S.q.state === 'open') {
     const a = m[1]; const pick = /utc/.test(a) ? [1] : /shop|east|local/.test(a) ? [0] : [0, 1];
     pick.forEach((i) => C('Answer Coding Agent: ' + Q_OPTS[i], 'Command \u00b7 sends your answer', () => { S.q.state = 'answered'; S.q.answer = Q_OPTS[i]; T(19).when = 'carrying on with your answer'; toast('Answered. Coding Agent carries on.'); }));
   }
   if (/^rel\w*/.test(q) && !shipOff() && S.tasks.some((t) => t.ship === 'ready')) C('Release to customers', 'Command \u00b7 confirm in Ship', () => goThen('ship', () => { S.ship.confirm = canRelease(); if (!S.ship.confirm) toast('Not yet. Ship shows what has to happen first.'); }));
-  if ((m = q.match(/^(?:message|tell|msg)\s*#?(\d+)\s*:?\s*(.*)/))) { const t = T(Number(m[1])); if (t) C('Message #' + t.id + (m[2] ? ': \u201c' + esc(m[2]) + '\u201d' : ' ' + t.title), 'Command \u00b7 review, then Post', () => { openTask(t.id); S.draft = m[2]; }); }
+  if ((m = q.match(/^(?:message|tell|msg)\s*#?(\d+)\s*:?\s*(.*)/))) { const t = T(Number(m[1])); if (t) C('Message #' + t.id + (m[2] ? ': \u201c' + esc(m[2]) + '\u201d' : ' ' + esc(t.title)), 'Command \u00b7 review, then Post', () => { openTask(t.id); S.draft = m[2]; }); }
   if (/^(what|needs?|waiting|todo)/.test(q)) {
-    const L = { review: ['Review #18 ' + T(18).title, () => go('review')], question: ['Answer Coding Agent\'s question on #19', () => openTask(19)], plan: ['Review Planner\'s plan', () => goThen('home', () => { S.modal = 'plan'; S.modalEnter = true; })], release: ['Release approved work', () => go('ship')] };
+    const L = { review: ['Review #18 ' + esc(T(18).title), () => go('review')], question: ['Answer Coding Agent\'s question on #19', () => openTask(19)], plan: ['Review Planner\'s plan', () => goThen('home', () => { S.modal = 'plan'; S.modalEnter = true; })], release: ['Release approved work', () => go('ship')] };
     needsCreator().forEach((n) => L[n] && C(L[n][0], 'Needs you', L[n][1]));
     if (!out.length) C('Nothing needs you', 'All caught up', () => {});
   }
@@ -3714,6 +3726,19 @@ const irwWrap = (h) => h ? '<!--irw-->' + h + '<!--/irw-->' : '';
 const irwSwitchOn = () => !S.trouble.irwOff;
 const irwRound = () => S.irw.round;
 const irwFunded = () => !!irwRound() && irwRound().st === 'funded';
+/* What keeps the workroom from going public or being deleted (payments_open; core's idea_rewards::holds_room and the API's
+   require_none_open, ruling 97): a round open on Stripe or funded, a round's money held for Podster's operators (needs_review) until
+   they refund it, a closed round whose refund is requested or failed, or a promised reward not yet paid out or refunded. The
+   demo's rewards never reach paid_out, as Paid out comes later. Returns why, or ''. */
+function irwHold() {
+  const held = [irwRound(), S.irw.last].filter(Boolean).map((r) => r.st === 'checkout_open' ? 'a round\'s payment is still open on Stripe'
+    : r.st === 'funded' ? 'a round of idea rewards is open'
+      : r.st === 'needs_review' && r.refundSt !== 'refunded' ? 'Podster\'s operators still hold a round\'s payment until they refund it'
+        : r.st === 'closed' && (r.refundSt === 'requested' || r.refundSt === 'failed') ? 'a round\'s refund hasn\'t finished' : '').filter(Boolean);
+  if (held.length) return held[0];
+  return Object.keys(S.irw.rw).some((k) => ['paid_out', 'refunded'].indexOf(S.irw.rw[k].st) < 0) ? 'a promised idea reward isn\'t paid out yet' : '';
+}
+const irwHoldText = (what) => 'Idea rewards here aren\'t finished with Podster yet, so this workroom can\'t be ' + what + ': ' + irwHold() + '. Podster\'s operators can help.';
 /* Never the owner (who is also the funder here), a human admin or an agent (rulings 44 and 51). */
 const irwEligible = (p) => !!IDEA_PEOPLE[p] && !ideaAgent(p) && IDEA_PEOPLE[p][2] !== 'Owner';
 /* Owner and human admins see the round's figures; nobody else does (Elena is the demo's only one). */
@@ -3822,10 +3847,12 @@ function irwPage() {
   const off = !irwSwitchOn() ? '<div class="confirm"><b>Idea rewards are switched off on Podster.</b><span class="muted">No new round, funding or rewarded idea for now. Rewards already promised are still paid, and refunds still work.</span></div>' : '';
   const kv = (rows) => '<div class="panel kvlist" style="padding:4px 18px;max-width:720px">' + rows.map((x) => '<div><span>' + x[0] + '</span><span>' + x[1] + '</span></div>').join('') + '</div>';
   let round = '';
-  if (!r || r.st === 'closed') {
+  if (!r || r.st === 'closed' || r.st === 'needs_review') {
     const F = I3.form; const ok = irwSwitchOn() && S.ideas.on;
     const refund = r ? (r.refundSt === 'refunded' ? irwD(r.refunded) + ' refunded to you.' : irwD(r.refunded) + ' refund requested; it shows Refunded once Stripe confirms.') : '';
-    round = (r ? kv([['Last round', 'Closed ' + r.closedAt + '. ' + refund + ' ' + irwD(s.committed) + ' promised to senders is still paid.']]) +
+    round = (r && r.st === 'needs_review' ? kv([['Last round', 'Didn\'t open. ' + irwD(r.received) + ' arrived while idea rewards were switched off, so it funds nothing. ' + (r.refundSt === 'refunded' ? 'Refunded to you.' : 'Podster\'s operators refund it to you; it shows Refunded once Stripe confirms.')]]) +
+      (r.refundSt === 'refunded' ? '' : '<div><button class="demo-note" data-act="irw-demo" data-v="held-refunded">Demo · an operator refunds it</button></div>') :
+      r ? kv([['Last round', 'Closed ' + r.closedAt + '. ' + refund + ' ' + irwD(s.committed) + ' promised to senders is still paid.']]) +
       (r.refundSt === 'requested' ? '<div><button class="demo-note" data-act="irw-demo" data-v="refunded">Demo · Stripe confirms the refund</button></div>' : '') : '') +
       '<form class="panel" data-form="irw-round" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px;max-width:720px"><b>Open a funded round</b>' +
       '<div class="field"><label for="irw-base">Reward for each accepted idea <span class="faint" style="font-weight:400">· $5 to $100</span></label><input class="in" id="irw-base" inputmode="numeric" style="max-width:140px" data-input="irw-base" value="' + esc(F.base) + '"></div>' +
@@ -3857,8 +3884,9 @@ function irwAct(a, el) {
   switch (a) {
     case 'irw-demo':
       if (v === 'refunded') { if (r && r.st === 'closed' && r.refundSt === 'requested') { r.refundSt = 'refunded'; toast('Podster read the refund from Stripe. Refunded.'); } break; }
+      if (v === 'held-refunded') { if (r && r.st === 'needs_review' && r.refundSt !== 'refunded') { r.refundSt = 'refunded'; toast('Podster\'s operators refunded the payment. Stripe confirmed it.'); } break; }
       if (!r || r.st !== 'checkout_open') break;
-      if (v === 'paid') { if (!irwSwitchOn()) { toast('Idea rewards are switched off on Podster, so the round can\'t open now. Podster\'s operators refund the payment.'); break; } r.st = 'funded'; r.fundedAt = 'just now'; r.closes = 'January 7'; toast('Podster read the payment from Stripe. The round is open: new ideas show ' + irwD(r.base) + ' if accepted.'); }
+      if (v === 'paid') { if (!irwSwitchOn()) { r.st = 'needs_review'; r.received = r.budget; r.refundSt = null; toast('Idea rewards are switched off on Podster, so the payment opens no round. Podster\'s operators refund it.'); break; } r.st = 'funded'; r.fundedAt = 'just now'; r.closes = 'January 7'; toast('Podster read the payment from Stripe. The round is open: new ideas show ' + irwD(r.base) + ' if accepted.'); }
       if (v === 'expire') { I3.round = I3.last; toast('The Checkout page expired unpaid. Nothing was charged.'); }
       break;
     case 'irw-ask': I3.ask = v || null; break;
@@ -3889,7 +3917,7 @@ register({
   state: {
     // Idea rewards (issue 919 phase 2): the open round, what each idea showed when sent (amount and round), which reservations ended,
     // which ideas were reopened, what acceptance promised, and who can be paid.
-    irw: { n: 0, round: null, last: null, form: { base: '20', budget: '100' }, shown: {}, ended: {}, reopened: {}, rw: {}, ready: { marco: true, ana: true, rosa: false, dana: false }, raise: '', ask: null }
+    irw: { n: 0, round: null, last: null, form: { base: '20', budget: '100' }, shown: {}, ended: {}, reopened: {}, rw: {}, ready: { marco: true, ana: true, rosa: false, noor: false }, raise: '', ask: null }
   },
   views: {
     'idea-rewards': [irwPage, 'Customer order tracker / Ideas / <b>Rewards</b>']
@@ -3914,7 +3942,7 @@ register({
    person Coordinators triage: accept into a new or an existing task, reject, mark duplicate, reopen, archive; never their own idea. The
    owner and human admins block a sender. Phase 1 is recognition only: an accepted idea shows on the sender's profile as
    "Idea accepted in {room}", and nothing else is given. Idea text is data: it renders as inert Markdown, with links shown as text. */
-const IDEA_PEOPLE = { elena: ['EL', 'Elena Lopez', 'Owner'], ana: ['AR', 'Ana Ruiz', 'Coordinator'], marco: ['MD', 'Marco Diaz', 'Member'], rosa: ['RK', 'Rosa Kim', 'Guest'], dana: ['DW', 'Dana Wu', 'Guest'], coder: ['CA', 'Coding Agent', 'Agent'] };
+const IDEA_PEOPLE = { elena: ['EL', 'Elena Lopez', 'Owner'], ana: ['AR', 'Ana Ruiz', 'Coordinator'], marco: ['MD', 'Marco Diaz', 'Member'], rosa: ['RK', 'Rosa Kim', 'Guest'], noor: ['NW', 'Noor Wu', 'Guest'], coder: ['CA', 'Coding Agent', 'Agent'] };
 /* Agent ideas (issue 952): while Elena turns on "Allow agent ideas", a member agent sends an idea through MCP, write-only, 3 a month
    here. It's labelled an agent's in the inbox and decided on by a person as any idea; the agent reads nothing back, can't be
    blocked here (Elena turns the switch off instead), isn't told the outcome and is given nothing for it. */
@@ -3935,13 +3963,13 @@ function ideaSeed() {
     { key: 'IDEA-0004', title: 'Search orders by customer name', by: 'rosa', st: 'new', at: '2 hr ago', month: true, seen: false,
       desc: 'When someone comes to pick up, I scroll the whole list to find their name. A search box at the top would save a minute every time.\n\nLike the one on [the old order sheet](https://sheets.example.com/orders).',
       files: [['search-sketch.jpg', '180 KB', 'Checked']], hist: [['rosa', 'sent it', 'Sent', '2 hr ago']] },
-    { key: 'IDEA-0006', title: 'Print the order list', by: 'dana', st: 'withdrawn', at: 'Nov 22', month: true, seen: true,
-      desc: 'A print button for the list.', files: [], hist: [['dana', 'sent it', 'Sent', 'Nov 22'], ['dana', 'withdrew it', 'Withdrawn', 'Nov 22']] },
-    { key: 'IDEA-0003', title: 'A dark screen for the night shift', by: 'dana', st: 'rejected', at: 'Nov 21', month: true, seen: true, arch: true,
+    { key: 'IDEA-0006', title: 'Print the order list', by: 'noor', st: 'withdrawn', at: 'Nov 22', month: true, seen: true,
+      desc: 'A print button for the list.', files: [], hist: [['noor', 'sent it', 'Sent', 'Nov 22'], ['noor', 'withdrew it', 'Withdrawn', 'Nov 22']] },
+    { key: 'IDEA-0003', title: 'A dark screen for the night shift', by: 'noor', st: 'rejected', at: 'Nov 21', month: true, seen: true, arch: true,
       desc: 'The white screen is bright when the lights are low.', reason: 'We close at 7 PM, so nobody uses the tracker at night.', files: [],
-      hist: [['dana', 'sent it', 'Sent', 'Nov 21'], ['elena', 'rejected it', 'Rejected', 'Nov 21'], ['elena', 'archived it', null, 'Nov 21']] },
-    { key: 'IDEA-0002', title: 'Show only the Ready orders', by: 'dana', st: 'duplicate', at: 'Nov 20', month: true, seen: true, dupTask: 21,
-      desc: 'At pickup time I only care about what\'s Ready.', files: [], hist: [['dana', 'sent it', 'Sent', 'Nov 20'], ['ana', 'marked it a duplicate of #21', 'Marked a duplicate', 'Nov 20']] },
+      hist: [['noor', 'sent it', 'Sent', 'Nov 21'], ['elena', 'rejected it', 'Rejected', 'Nov 21'], ['elena', 'archived it', null, 'Nov 21']] },
+    { key: 'IDEA-0002', title: 'Show only the Ready orders', by: 'noor', st: 'duplicate', at: 'Nov 20', month: true, seen: true, dupTask: 21,
+      desc: 'At pickup time I only care about what\'s Ready.', files: [], hist: [['noor', 'sent it', 'Sent', 'Nov 20'], ['ana', 'marked it a duplicate of #21', 'Marked a duplicate', 'Nov 20']] },
     { key: 'IDEA-0001', title: 'Text the customer when an order is ready', by: 'rosa', st: 'accepted', at: 'Nov 18', month: true, seen: true, task: 22,
       desc: 'People call to ask if their cake is ready. If they got a text when it moves to Ready, they wouldn\'t have to.', files: [],
       hist: [['rosa', 'sent it', 'Sent', 'Nov 18'], ['elena', 'accepted it into #22', 'Accepted', 'Nov 19']] }
@@ -3958,7 +3986,7 @@ const ideaBlocked = (w) => S.ideas.blocked.indexOf(w) >= 0;
 const ideaFirst = (w) => ideaAgent(w) ? IDEA_PEOPLE[w][1] : IDEA_PEOPLE[w][1].split(' ')[0];
 const ideaTitle = (x) => x.erased ? '<span class="faint">Erased at the sender\'s request</span>' : esc(x.title);
 /* A task the viewer can see: guests see only their own tasks, so a guest sender never sees the task their idea became. */
-const ideaSeesTask = (w) => w !== 'rosa' && w !== 'dana';
+const ideaSeesTask = (w) => w !== 'rosa' && w !== 'noor';
 function ideaNavOn() {
   if (isK() || !S.ideas.ever) return false;
   // Issue 958: while Ideas is off it leaves the sidebar for everyone. The page still answers a direct link, and Settings keeps its switch.
@@ -4063,7 +4091,7 @@ function ideaSheet() {
         '<span class="muted" style="font-size:13px">Accepting is final. ' + (ideaAgent(x.by) ? first + ' isn\'t told, and nothing is given for an agent\'s idea.' : first + ' is told, and their profile shows “Idea accepted in Customer order tracker”.') + '</span>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="idea-accept">' + (c.mode === 'new' ? 'Accept and create the task' : 'Accept into #' + c.task) + '</button><button class="btn ghost" data-act="idea-act" data-v="">Cancel</button></div></div>';
     } else if (A === 'reject') {
-      acts = '<div class="confirm"><b>Reject this idea</b><div class="field"><label for="ir-reason">Reason <span class="faint" style="font-weight:400">· optional, ' + (ideaAgent(x.by) ? 'for the people who triage; ' + first + ' never sees it' : first + ' sees it') + '</span></label><input class="in" id="ir-reason" maxlength="280" data-input="idea-reason" value="' + esc(I2.rej) + '" placeholder="One line, for example: we\'re keeping the list simple for now."></div><span class="faint" style="font-size:13px">You or anyone who triages can reopen it later.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="idea-reject">Reject</button><button class="btn ghost" data-act="idea-act" data-v="">Cancel</button></div></div>';
+      acts = '<div class="confirm"><b>Reject this idea</b><div class="field"><label for="ir-reason">Reason <span class="faint" style="font-weight:400">· optional, ' + (ideaAgent(x.by) ? 'for the people who triage; ' + first + ' never sees it' : first + ' sees it') + '</span></label><input class="in" id="ir-reason" maxlength="280" data-input="idea-reason" value="' + esc(I2.rej) + '" placeholder="One line, for example: we\'re keeping the list simple for now."></div>' + (ideaAgent(x.by) ? '' : '<span class="faint" style="font-size:13px">' + first + ' sees it as you write it, so don\'t name a task or key ' + first + ' can\'t see.</span>') + '<span class="faint" style="font-size:13px">You or anyone who triages can reopen it later.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="idea-reject">Reject</button><button class="btn ghost" data-act="idea-act" data-v="">Cancel</button></div></div>';
     } else if (A === 'dup') {
       const others = I2.list.filter((y) => y.key !== x.key && !y.erased);
       acts = '<div class="confirm"><b>Mark it a duplicate</b><div class="field"><label for="id-target">Same as</label><select class="in" id="id-target" data-act-change="idea-dup-t"><optgroup label="Tasks">' + S.tasks.map((t) => '<option value="t:' + t.id + '"' + (I2.dup === 't:' + t.id ? ' selected' : '') + '>#' + t.id + ' · ' + esc(t.title) + '</option>').join('') + '</optgroup><optgroup label="Ideas">' + others.map((y) => '<option value="i:' + y.key + '"' + (I2.dup === 'i:' + y.key ? ' selected' : '') + '>' + y.key + ' · ' + esc(y.title) + '</option>').join('') + '</optgroup></select></div><span class="faint" style="font-size:13px">' + first + ' sees what it duplicates only if they can see it. A duplicate doesn\'t show on a profile.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="idea-dup">Mark duplicate</button><button class="btn ghost" data-act="idea-act" data-v="">Cancel</button></div></div>';
@@ -4149,7 +4177,7 @@ function ideaSubmit() {
 function ideaAct(a, el) {
   const I2 = S.ideas; const v = el.dataset.v; const w = ideaWho(); const x = ideaK(I2.sel);
   const other = w === 'elena' ? 'ana' : 'elena';
-  const raced = () => { if (!S.trouble.ideaRace || !x || x.st !== 'new') return false; S.trouble.ideaRace = false; x.st = 'rejected'; x.reason = 'Already covered by #21.'; x.hist.push([other, 'rejected it', 'Rejected', 'just now']); I2.act = null; I2.race = other; return true; };
+  const raced = () => { if (!S.trouble.ideaRace || !x || x.st !== 'new') return false; S.trouble.ideaRace = false; x.st = 'rejected'; x.reason = 'Already planned in another task.'; x.hist.push([other, 'rejected it', 'Rejected', 'just now']); I2.act = null; I2.race = other; return true; };
   switch (a) {
     case 'idea-as': S.as = v === 'marco' ? 'marco' : 'elena'; I2.as = v; S.modal = null; I2.act = null; I2.ask = null; I2.race = null; I2.tab = 'inbox'; break;
     case 'idea-tab': I2.tab = v; break;
@@ -4191,7 +4219,7 @@ function ideaAct(a, el) {
     case 'ideas-toggle':
       if (member() || !featureSaved('Ideas', !I2.on)) break;
       I2.on = !I2.on;
-      if (I2.on && !I2.ever) { I2.ever = true; I2.list = ideaSeed(); T(22).fromIdea = 'IDEA-0001'; toast('Ideas turned on. People here can send ideas. Demo · sample ideas from Rosa, Dana and Marco are filled in.'); }
+      if (I2.on && !I2.ever) { I2.ever = true; I2.list = ideaSeed(); T(22).fromIdea = 'IDEA-0001'; toast('Ideas turned on. People here can send ideas. Demo · sample ideas from Rosa, Noor and Marco are filled in.'); }
       else toast(I2.on ? 'Ideas turned on. People here can send ideas.' : 'Ideas turned off. New submissions are closed, and existing ideas are kept.');
       break;
   }
@@ -4233,10 +4261,14 @@ register({
    comes from a repository file. The owner and human admins add and change databases, as people; members read; guests see nothing.
    Storage (PR 1079, ruling 88): each database's size against the 500 MB cap, STORE included, read from D1's own metadata, shown to
    people in the room only, never to agents. A full database refuses its site's writes, reads go on. The deletion and restore words
-   are core's, with one change the server owes: an owed deletion says "no new release can read it".
+   are core's, exactly: an owed deletion says "no new release can read it" (SERVICE_DELETE_OWED_NOTICE, MANAGED-SERVICES-BUILD.md).
    Cleanup window (PR 1107, rulings 93 and 99): on a full site the owner and human admins, as people, open a 30-minute window in
    which the app's writes are served again, once a day per site (live, previews). Refused while the app is suspended or the room
-   is archived; Ship off doesn't stop it. Members see an open window, with no control; agents see none of it. */
+   is archived; Ship off doesn't stop it. Members see an open window, with no control; agents see none of it. Each site's window is
+   getAppServices' cleanup.production/preview, { started_at, ends_at, open, next_start_at }: an open window stays shown until its end,
+   even once the database has shrunk; "too soon" says the last start as next_start_at minus a day (the environment's last start by a
+   person, on any of its labels; never started_at, which may be an operator's window or another label's), or, where the current label
+   keeps no window (a new preview slot), as the refusal's details.retry_after minus a day. */
 const svcLine = () => svcReleaseText() ? '<span class="muted">' + svcReleaseText() + '</span>' : '';
 const DB_WORDS = { none: 'Not made yet', creating: 'Being made', made: 'Ready', service_quota_exceeded: 'Failed · over the limit', service_create_failed: 'Failed · Cloudflare refused it' };
 const SVC_WORDS = { on: 'Connected', off: 'Disconnected · data kept' };
@@ -4244,7 +4276,7 @@ const SVC_MAX = 3; // databases per app, its store included
 const SVC_CAP = 500000000; // each database's storage cap in bytes, its store's too (decision 279, question 2)
 // The owner's words of 2026-11-17 (core's DATA_DELETED_NOTICE), shown only while the deletion can run here (ruling 90).
 const SVC_DELETED_NOTICE = 'Your app\u2019s data is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it\u2019s gone for good.';
-// Otherwise (core's SERVICE_DELETE_OWED_NOTICE, with "no new release can read it" for "nothing new can read it": the server owes the change).
+// Otherwise core's SERVICE_DELETE_OWED_NOTICE, exactly: "no new release can read it", since a live release may still bind it.
 const SVC_OWED_NOTICE = 'Your app\u2019s data is owed its deletion, and no new release can read it. Podster deletes it once managed services are available here; until then it is kept.';
 // The architect's ruling 90 (core's ROOM_RESTORED_WITHOUT_APP_DATA): restoreWorkspace's notice for a room that had an app.
 const SVC_RESTORED_NOTICE = 'Restoring this room doesn\u2019t bring back its app data. Its app\u2019s store and databases were deleted when the room was deleted, or are still being deleted. Cloudflare keeps a recoverable copy for up to 7 days, which Podster doesn\u2019t restore.';
@@ -4311,6 +4343,8 @@ function svcAdd() {
 }
 // Sizes in bytes as D1's metadata last said them, [live, previews]; null until a read answered. STORE is the app's own store.
 function svcUse(b, i) {
+  if ((S.svc.shrunk || S.trouble.svcCleanOpen) && b === 'ORDERS' && i === 0) return SVC_SHRUNK; // the app deleted old orders in a window
+  if (S.trouble.svcCleanSlot && b === 'STORE' && i === 1) return SVC_CAP;
   if ((S.trouble.svcFull || S.trouble.svcCleanSoon || S.trouble.svcSuspended) && b === 'ORDERS' && i === 0) return SVC_CAP;
   const s = b === 'STORE' ? null : S.svc.list.find((x) => x.b === b);
   if (s && (i === 0 ? s.live : svcPrev(s)) !== 'made') return undefined; // no database made, nothing to size
@@ -4328,14 +4362,35 @@ function svcSize(b, i) {
   return '<span style="display:flex;flex-direction:column;gap:5px;min-width:150px"><span' + (full ? ' style="color:var(--need);font-weight:600"' : '') + '>' + (full ? 'Full \u00b7 ' : '') + svcMB(n) + ' of ' + svcMB(SVC_CAP) + '</span>' +
     '<span class="meter" aria-hidden="true"><i style="width:' + pct + '%' + (full ? ';background:var(--need)' : '') + '"></i></span></span>';
 }
-// The cleanup window: [the window's end, when the next may open], fixed demo times. SVC_SITE names each site in a sentence.
-const SVC_CLEAN_ENDS = '2:47 PM'; const SVC_CLEAN_NEXT = '9:15 AM tomorrow';
+// The cleanup window. Demo times are minutes from today's midnight; it's 2:17 PM now. Each site's kept window is shaped as
+// getAppServices' cleanup gives it, { start, ends, open, next } for started_at, ends_at, open and next_start_at. SVC_SITE names each site.
+const SVC_NOW = 14 * 60 + 17; const SVC_DAY = 24 * 60; const SVC_LEN = 30; const SVC_SHRUNK = 431200000;
 const SVC_SITE = ['the live site', 'the previews'];
+const svcClock = (m) => { const d = ((m % SVC_DAY) + SVC_DAY) % SVC_DAY; const h = Math.floor(d / 60); return (h % 12 || 12) + ':' + String(d % 60).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM'); };
+const svcClockDay = (m) => { const n = Math.floor(m / SVC_DAY); return svcClock(m) + ' ' + (n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : 'in ' + n + ' days'); };
+// The scenarios' windows: Elena's at 9:15 AM and then an operator's at 1:05 PM, which replaced the label's times but not her day; one
+// open since 1:50 PM. A new preview slot keeps none, though Elena opened one on the slot before at 11:30 AM (svcCleanSlot).
+const SVC_SOON = { start: 13 * 60 + 5, ends: 13 * 60 + 35, open: false, next: 9 * 60 + 15 + SVC_DAY };
+const SVC_OPEN = { start: 13 * 60 + 50, ends: 14 * 60 + 20, open: true, next: 13 * 60 + 50 + SVC_DAY };
+const SVC_SLOT_RETRY = 11 * 60 + 30 + SVC_DAY;
+function svcWin(i) {
+  if (S.svc.clean[i]) return S.svc.clean[i];
+  if (S.trouble.svcCleanOpen && i === 0) return SVC_OPEN;
+  if (S.trouble.svcCleanSoon && i === 0) return SVC_SOON;
+  return null;
+}
+// When the next window may open, or null: the read's next_start_at, or a too-soon refusal's retry_after where the label keeps none.
+function svcCleanNext(i) {
+  const w = svcWin(i); const n = Math.max((w && w.next) || 0, S.svc.retry[i] || 0);
+  return n > SVC_NOW ? n : null;
+}
 // Why a window can't open now, or '' (the server's order: archived first, from the command's guard, then suspended, then too soon).
+// The last start is the next one minus a day, never the window's started_at.
 function svcCleanBlock(i) {
   if (S.archived) return 'A cleanup window can\'t open while the workroom is archived. <a href="#settings" data-act="set-tab" data-v="general">Unarchive in Settings</a> first.';
   if (S.trouble.svcSuspended) return 'A cleanup window can\'t open while Podster\'s operators have the app suspended. Ask them about the suspension.';
-  if (S.trouble.svcCleanSoon && i === 0) return 'A cleanup window on ' + SVC_SITE[i] + ' was opened at 9:15 AM today, and one can open once a day for each site. You can open the next at ' + SVC_CLEAN_NEXT + '. If it can\'t wait, Podster\'s operators can open one.';
+  const n = svcCleanNext(i);
+  if (n) return 'The owner or an admin last opened a cleanup window on ' + SVC_SITE[i] + ' at ' + svcClockDay(n - SVC_DAY) + ', and they can open one once a day for each site; windows Podster\'s operators open don\'t count. You can open the next at ' + svcClockDay(n) + '. If it can\'t wait, Podster\'s operators can open one.';
   return '';
 }
 function svcCleanAsk(i) {
@@ -4343,12 +4398,16 @@ function svcCleanAsk(i) {
     '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="svc-clean-go" data-env="' + i + '">Open cleanup window</button><button class="btn ghost" data-act="svc-clean-cancel">Cancel</button></div></div>';
 }
 function svcFullNote() {
-  const adm = svcAdmin(); const C = S.svc.clean;
+  const adm = svcAdmin();
   return SVC_ENVS.map((e, i) => {
-    const f = svcFullOn(i); if (!f.length) return '';
+    const f = svcFullOn(i); const w = svcWin(i);
     const what = f.join(' and ') + (f.length === 1 ? ' has' : ' have') + ' reached ' + svcMB(SVC_CAP);
-    if (C[i]) return '<div class="confirm" role="status"><b>Cleanup window open on ' + SVC_SITE[i] + ' until ' + C[i] + '</b><span class="muted">' + what + '. Until ' + C[i] + ' the app\'s writes on ' + e[1] + ' are served again, so it can delete data. Within about a minute of then, Podster reads its size again: if it\'s still full, writes are refused again.</span>' +
-      (adm ? '' : '<span class="faint" style="font-size:13px">Members and agents can\'t open one.</span>') + '</div>';
+    // An open window stays shown until it ends, even once the app has made room and nothing is full.
+    if (w && w.open) { const until = svcClock(w.ends);
+      return '<div class="confirm" role="status"><b>Cleanup window open on ' + SVC_SITE[i] + ' until ' + until + '</b><span class="muted">' + (f.length ? what + '. ' : '') + 'Until ' + until + ' the app\'s writes on ' + e[1] + ' are served again, so it can delete data. Within about a minute of then, Podster reads its size again: if it\'s still full, writes are refused again.</span>' +
+        (adm ? '' : '<span class="faint" style="font-size:13px">Members and agents can\'t open one.</span>') +
+        (f.length && i === 0 && f.indexOf('ORDERS') >= 0 ? '<button class="demo-note" data-act="svc-shrink" style="align-self:flex-start">Demo \u00b7 the app deletes old orders</button>' : '') + '</div>'; }
+    if (!f.length) return '';
     const block = adm ? svcCleanBlock(i) : '';
     const tail = !adm ? 'The owner and admins can open a 30-minute cleanup window; members and agents can\'t.' : block ? '' : 'Open a 30-minute cleanup window so the app can delete data.';
     return '<div class="confirm" role="status"' + (adm ? ' style="border-color:var(--need-line)"' : '') + '><b>The ' + e[0] + ' storage is full</b><span class="muted">' + what + ', so the app\'s writes on ' + e[1] + ' are refused, whichever database they\'d change. ' + (S.trouble.svcSuspended ? 'Nothing is deleted.' : 'Reads go on, and nothing is deleted.') + ' Writes stay refused while it\'s full, and the app\'s own deletes are writes too, so it can\'t make room itself. ' + tail + '</span>' +
@@ -4390,6 +4449,7 @@ function infraTab() {
 function svcAct(a, el) {
   const A = S.svc; const b = el.dataset.b; const s = A.list.find((x) => x.b === b);
   if (a.indexOf('svc-restore') === 0) { svcRestoreAct(a, el); return; }
+  if (a === 'svc-shrink') { A.shrunk = true; return; }
   if (a !== 'svc-as' && !svcAdmin()) return;
   switch (a) {
     case 'svc-as': A.as = svcGuest() ? 'self' : 'rosa'; A.ask = null; A.add = false; break;
@@ -4398,7 +4458,14 @@ function svcAct(a, el) {
     case 'svc-cancel': A.ask = null; break;
     case 'svc-clean': { const i = +el.dataset.env; if (!svcCleanBlock(i)) { A.cleanAsk = i; A.ask = null; A.add = false; } break; }
     case 'svc-clean-cancel': A.cleanAsk = null; break;
-    case 'svc-clean-go': { const i = +el.dataset.env; if (A.cleanAsk !== i || svcCleanBlock(i) || !svcFullOn(i).length) break; A.cleanAsk = null; if (!A.clean[i]) A.clean[i] = SVC_CLEAN_ENDS; toast('Cleanup window open on ' + SVC_SITE[i] + ' until ' + A.clean[i] + '. The app\'s writes come back within about a minute.'); break; }
+    case 'svc-clean-go': {
+      const i = +el.dataset.env; if (A.cleanAsk !== i || svcCleanBlock(i) || !svcFullOn(i).length) break; A.cleanAsk = null;
+      // A new preview slot keeps no window, so the page can't know the day isn't over: the room refuses storage_cleanup_too_soon with
+      // details.retry_after, and the note says when in place of the control. No toast: nothing changed.
+      if (S.trouble.svcCleanSlot && i === 1) { A.retry[1] = SVC_SLOT_RETRY; break; }
+      if (!A.clean[i]) A.clean[i] = { start: SVC_NOW, ends: SVC_NOW + SVC_LEN, open: true, next: SVC_NOW + SVC_DAY };
+      toast('Cleanup window open on ' + SVC_SITE[i] + ' until ' + svcClock(A.clean[i].ends) + '. The app\'s writes come back within about a minute.'); break;
+    }
     case 'svc-ren': A.ask = { k: 'ren', b, v: b, err: '' }; A.add = false; break;
     case 'svc-disc': A.ask = { k: 'disc', b }; A.add = false; break;
     case 'svc-del': A.ask = { k: 'del', b, txt: '', refused: false }; A.add = false; break;
@@ -4452,8 +4519,9 @@ register({
   state: {
     // The app's databases (issue 892): binding names and states only. rel: what each release was bound to. SESSIONS was added by Dana Kim, a human admin.
     // use and store: sizes in bytes, [live, previews], as the hourly read last said them (people only). restore: the operators' page.
-    // clean: each site's open cleanup window, its end time or null; cleanAsk: the site whose confirm is open.
-    svc: { list: [{ b: 'ORDERS', on: true, live: 'made', prev: 'made', by: 'elena', at: 'Dec 2', use: [212400000, 3900000] }, { b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30', use: [61200000, null] }], store: [38600000, 1600000], readAt: '20 min ago', rel: { 1: [], 2: ['SESSIONS'], 3: ['SESSIONS'] }, ask: null, add: false, addV: '', addErr: '', gone: [], as: 'self', clean: [null, null], cleanAsk: null, restore: { ask: null, done: {}, last: null } }
+    // clean: each site's cleanup window started here, as the read gives it, or null; cleanAsk: the site whose confirm is open;
+    // retry: a too-soon refusal's retry_after for each site, or null; shrunk: the app deleted old orders in an open window.
+    svc: { list: [{ b: 'ORDERS', on: true, live: 'made', prev: 'made', by: 'elena', at: 'Dec 2', use: [212400000, 3900000] }, { b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30', use: [61200000, null] }], store: [38600000, 1600000], readAt: '20 min ago', rel: { 1: [], 2: ['SESSIONS'], 3: ['SESSIONS'] }, ask: null, add: false, addV: '', addErr: '', gone: [], as: 'self', clean: [null, null], cleanAsk: null, retry: [null, null], shrunk: false, restore: { ask: null, done: {}, last: null } }
   },
   views: {
     'svc-restore': [svcRestorePage, '', true]
@@ -5104,6 +5172,37 @@ function tstSeed() {
       items: tstCrit(T(15)).map(() => ({ r: 'passed', note: '' })), notes: 'Checked on the counter laptop and my phone.', files: [], links: [], at: 'Tue', bugs: [], follow: [], erased: null }
   ];
 }
+/* A test report notification (issue 976, TESTING.md section 9.4, PR 1147's test_report kind): a new report on a task goes to the
+   task's requester only, and never when the requester filed it. It names the task, not the report, with the reporter as the actor:
+   IDs only, so the card shows no result. It shows on each read only while that person is still the task's requester and may read
+   the task's reports. It asks for nothing, so it's a neutral card under the ones that need you and never counts in "N things need
+   you". In the demo Elena asked for every task, unless "What can go wrong" hands #18 to Marco. Done hides it and
+   changes nothing about the task. */
+const tstRequester = (t) => S.trouble.tstReqMoved && t.id === 18 ? 'marco' : 'elena';
+function tstNotify(t, by) {
+  const to = tstRequester(t); if (to === by) return;
+  S.testing.notices.unshift({ id: 'ntf_' + (S.testing.notices.length + 1), task: t.id, by, to, done: false });
+}
+/* Who test_report.submitted reaches (TESTING.md 9.4, PR 1147): the task's requester, reviewer and assignee, never the reporter. */
+function tstToldLine(t, by) {
+  const rv = (S.reviewer || {})[t.id]; const me2 = TST_PEOPLE[by][1];
+  const names = [TST_PEOPLE[tstRequester(t)][1], !rv || rv === 'You' ? 'Elena Lopez' : rv, T(t.id) && TST_ASSIGNEES.indexOf(t.who) >= 0 ? t.who : '']
+    .filter((x, i, a) => x && x !== me2 && a.indexOf(x) === i).map((x) => TST_ASSIGNEES.indexOf(x) >= 3 || x === 'Elena Lopez' ? x.split(' ')[0] : x);
+  if (!names.length) return 'Nobody else is told in an inbox.';
+  return (names.length === 1 ? names[0] + ' is' : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] + ' are') + ' told in ' + (names.length === 1 ? 'their inbox.' : 'their inboxes.');
+}
+// Agents first, then people, who are named by first name as elsewhere in the demo.
+const TST_ASSIGNEES = ['Coding Agent', 'Planner', 'Review Agent', 'Marco Diaz', 'Sam Rivera', 'Rosa Kim'];
+function tstNeeds() {
+  if (isK()) return [];
+  const me2 = S.as === 'marco' ? 'marco' : 'elena';
+  return S.testing.notices.filter((n) => { const t = T(n.task); return !n.done && n.to === me2 && !!t && tstRequester(t) === me2 && tstReads(me2, t); }).map((n) => 'tstn-' + n.id);
+}
+function tstNoticeCard(k) {
+  const n = S.testing.notices.find((x) => 'tstn-' + x.id === k); const t = n && T(n.task); if (!t) return '';
+  return '<div class="decision small notice" style="border-color:var(--line);box-shadow:none"><div class="what"><span class="kind" style="color:var(--muted)"><span class="dot" style="background:var(--planned)"></span>' + esc(TST_PEOPLE[n.by][1]) + ' filed a test report</span><h3>' + esc(t.title) + '</h3><p class="muted">#' + t.id + ' · You asked for this task. A test report doesn\'t approve it or move it.</p></div>' +
+    '<div class="acts"><button class="btn ghost" data-act="tst-note-done" data-v="' + n.id + '">Done</button><button class="btn" data-act="tst-note-open" data-v="' + n.id + '">Open task</button></div></div>';
+}
 function tstNavOn() { return !isK() && S.testing.ever && S.testing.on; }
 function testingSettingRow() {
   const on = S.testing.on;
@@ -5260,8 +5359,8 @@ function tstAct(a, el) {
       if (S.trouble.tstStale) { S.trouble.tstStale = false; f.stale = true; f.crit = tstCrit(t).slice(); f.items = f.crit.map(() => ({ r: '', note: '' })); f.overall = ''; break; }
       const id = 'trp_' + (X.reports.length + 1);
       X.reports.unshift({ id, task: f.tid, by: w, method: f.method, tool: f.method === 'automated' ? f.tool.trim().slice(0, 64) : '', run: f.method === 'automated' && /^https:\/\//.test(f.run.trim()) ? f.run.trim() : '', overall: f.overall, ver: { k: x.k, v: x.v, label: x.label }, crit: f.crit.slice(), items: f.items.map((y) => ({ r: y.r, note: y.note.slice(0, 1024) })), notes: f.notes.slice(0, 4096), files: f.files.map((y) => y[0]), links: f.links.slice(), at: 'just now', bugs: [], follow: [], erased: null });
-      X.form = null; X.open = id;
-      toast('Report filed on ' + x.v + '. ' + (t.who !== 'Nobody yet' ? 'Elena and ' + t.who + ' are told in their inboxes.' : 'Elena is told in her inbox.') + ' Nothing about #' + t.id + ' moved.');
+      tstNotify(t, w); X.form = null; X.open = id;
+      const rq = tstRequester(t); toast('Report filed on ' + x.v + '. ' + tstToldLine(t, w) + (rq === w ? '' : ' ' + TST_PEOPLE[rq][1] + ', who asked for #' + t.id + ', gets a notification.') + ' Nothing about #' + t.id + ' moved.');
       break;
     }
     case 'tst-tester-pick': X.pick = X.pick === (t && t.id) ? null : t && t.id; break;
@@ -5278,7 +5377,9 @@ function tstAct(a, el) {
     case 'tst-erase-ask': X.erase = v; X.link = null; X.fu = null; break;
     case 'tst-erase-cancel': X.erase = null; break;
     case 'tst-erase-go': { const r = X.reports.find((y) => y.id === X.erase); if (r && !r.erased && tstCanErase(w, r)) { r.erased = w; r.notes = ''; r.tool = ''; r.run = ''; r.files = []; r.links = []; r.items.forEach((y) => { y.note = ''; }); toast('Erased. The results stay in the history.'); } X.erase = null; break; }
-    case 'tst-agent-commit': { if (!X.on) break; const t18 = T(18); X.reports.unshift({ id: 'trp_' + (X.reports.length + 1), task: 18, by: 'coder', method: 'automated', tool: 'playwright', run: TST_RUN, overall: 'pass', ver: { k: 'commit', v: 'a3c9e51', label: 'Commit a3c9e51' }, crit: tstCrit(t18).slice(), items: tstCrit(t18).map(() => ({ r: 'passed', note: '' })), notes: 'Ran the order flow in a phone-sized browser.', files: [], links: [], at: 'just now', bugs: [], follow: [], erased: null }); toast('Demo · Coding Agent filed an automated report on commit a3c9e51. It says “by the assignee”.'); break; }
+    case 'tst-agent-commit': { if (!X.on) break; const t18 = T(18); X.reports.unshift({ id: 'trp_' + (X.reports.length + 1), task: 18, by: 'coder', method: 'automated', tool: 'playwright', run: TST_RUN, overall: 'pass', ver: { k: 'commit', v: 'a3c9e51', label: 'Commit a3c9e51' }, crit: tstCrit(t18).slice(), items: tstCrit(t18).map(() => ({ r: 'passed', note: '' })), notes: 'Ran the order flow in a phone-sized browser.', files: [], links: [], at: 'just now', bugs: [], follow: [], erased: null }); tstNotify(t18, 'coder'); toast('Demo · Coding Agent filed an automated report on commit a3c9e51. It says “by the assignee”.'); break; }
+    case 'tst-note-open': { const n = X.notices.find((y) => y.id === v); if (n && T(n.task)) { openTask(n.task); X.open = null; } break; }
+    case 'tst-note-done': { const n = X.notices.find((y) => y.id === v); if (n) { n.done = true; toast('Done. #' + n.task + ' didn\'t change.'); } break; }
     case 'tst-agent-preview': toast('Refused: version_not_viewable. Agents can\'t open previews, so they report on the commit they tested.'); break;
   }
   return false;
@@ -5286,7 +5387,7 @@ function tstAct(a, el) {
 register({
   state: {
     // Testing (issue 976, TESTING.md): off by default; as = whom Testing is shown as (demo only); reports newest first; testers by task.
-    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, pick: null, link: null, linkT: null, fu: null, erase: null }
+    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, pick: null, link: null, linkT: null, fu: null, erase: null, notices: [] }
   },
   views: {
     testing: [testingPage, 'Customer order tracker / <b>Testing</b>']
@@ -5698,7 +5799,7 @@ document.addEventListener('click', (e) => {
     case 'rv-file': S.rv.file = el.dataset.f; break;
     case 'del-ask': S.delAsk = el.dataset.k; S.delText = ''; break;
     case 'del-cancel': S.delAsk = null; S.delText = ''; break;
-    case 'del-yes': { const k2 = S.delAsk; S.delAsk = null; S.delText = ''; if (k2 === 'room') { S.roomGone = true; toast('Deleted. A recoverable copy is kept for up to 7 days.'); go('rooms'); } else { toast('Account deleted. A recoverable copy is kept for up to 7 days.'); go('welcome'); } return; }
+    case 'del-yes': { if (S.delAsk === 'room' && irwHold()) { toast(irwHoldText('deleted')); break; } const k2 = S.delAsk; S.delAsk = null; S.delText = ''; if (k2 === 'room') { S.roomGone = true; toast('Deleted. A recoverable copy is kept for up to 7 days.'); go('rooms'); } else { toast('Account deleted. A recoverable copy is kept for up to 7 days.'); go('welcome'); } return; }
     case 'room-back': S.roomGone = false; break;
     case 'ev-f': S.evF = el.dataset.f; break;
     case 'ev-go': go(el.dataset.to); return;
@@ -5887,7 +5988,7 @@ document.addEventListener('click', (e) => {
     case 'brief-upload': S.brief.files.push(['pickup-times.xlsx', '18 KB', 'Checking\u2026']); toast('Added. Agents can read it once it\'s checked.'); setTimeout(() => { const f = S.brief.files.find((x) => x[0] === 'pickup-times.xlsx'); if (f) { f[2] = 'Checked'; render(); } }, 1800); break;
     case 'brief-pub': S.brief.pubAsk = true; break;
     case 'brief-pub-no': S.brief.pubAsk = false; S.design.privAlso = false; break;
-    case 'brief-pub-yes': { const also = S.brief.pub ? demoRoomGoesPrivate() : ''; S.brief.pub = !S.brief.pub; S.brief.pubAsk = false; toast(S.brief.pub ? 'Public. It\'s listed in Explore.' : 'Private again.' + also); break; }
+    case 'brief-pub-yes': { if (!S.brief.pub && irwHold()) { toast(irwHoldText('made public')); break; } const also = S.brief.pub ? demoRoomGoesPrivate() : ''; S.brief.pub = !S.brief.pub; S.brief.pubAsk = false; toast(S.brief.pub ? 'Public. It\'s listed in Explore.' : 'Private again.' + also); break; }
     case 'hist-tab': S.hist.tab = el.dataset.v || el.dataset.t; break;
     case 'hist-f': S.hist.f = el.dataset.f; break;
     case 'hist-link': S.hist.link = el.dataset.k; break;

@@ -188,6 +188,7 @@ const SEEDS = [
   `INSERT INTO upstream_check (link_id, checked_at) VALUES ('rl_er_1', 1)`,
   `INSERT INTO invitation (id, role, token_hash, expires_at, status, created_by, created_at) VALUES ('inv_er_agent', 'member', '${hex("1", 64)}', 9, 'revoked', '${P}', 1)`,
   `INSERT INTO invitation_agent (invitation_id, agent_id) VALUES ('inv_er_agent', '${A}')`,
+  `INSERT INTO invitation_decline (invitation_id, org_id) VALUES ('inv_er_agent', '${ORG}')`,
   `INSERT INTO invitation (id, role, token_hash, expires_at, status, created_by, created_at) VALUES ('inv_er_person', 'member', '${hex("2", 64)}', 9, 'revoked', '${P}', 1)`,
   `INSERT INTO invitation_invitee (invitation_id, kind, email) VALUES ('inv_er_person', 'person', 'SECRET@example.com')`,
   `INSERT INTO runner_rules (singleton, revision, schema, require_attended, tools, network, outputs_review, max_run_minutes, updated_at) VALUES (1, 2, 1, 1, 'read,search', 'secret.example.com', 1, 30, 1)`,

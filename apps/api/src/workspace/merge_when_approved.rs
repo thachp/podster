@@ -68,13 +68,7 @@ pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now
     authorize_merge_setting(caller).map_err(repositories::denied)?;
     require_policy_version(sql, body)?;
     // No other field is taken, so a misspelled one is never silently ignored.
-    if body.as_object().is_none_or(|fields| {
-        fields
-            .keys()
-            .any(|key| key != "policy_version" && key != "merge_when_approved")
-    }) {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(body, crate::closed_bodies::SET_MERGE_WHEN_APPROVED)?;
     let on = body
         .get("merge_when_approved")
         .and_then(Value::as_bool)

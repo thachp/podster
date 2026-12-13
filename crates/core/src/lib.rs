@@ -41,6 +41,7 @@ pub mod pairing;
 pub mod payment_close;
 pub mod payment_notices;
 pub mod payment_operator;
+pub mod payment_payout;
 pub mod payment_refunds;
 pub mod payment_release;
 pub mod payment_remainder;

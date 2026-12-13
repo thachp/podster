@@ -240,6 +240,8 @@ describe("what a row offers", () => {
     expect(doubt).toEqual(["settle"]);
     expect(offersFor(item({ status: "needs_review", review_reason: "refunded_outside_podster" }), OPERATOR).map((offer) => offer.action)).toEqual(["close"]);
     expect(offersFor(item({ status: "needs_review", review_reason: "payee_control_changed" }), OPERATOR).map((offer) => offer.action)).toEqual(["refund"]);
+    // A transfer whose payout never matched ("Paid out"): the money left Podster, so nothing is offered; operators look in Stripe.
+    expect(offersFor(item({ status: "needs_review", review_reason: "payout_unmatched_sixty_days" }), OPERATOR)).toEqual([]);
     expect(offersFor(item({ status: "transfer_failed" }), OPERATOR).map((offer) => offer.label)).toEqual(["Retry transfer", "Refund"]);
     expect(offersFor(item({ status: "release_confirmed" }), OPERATOR).map((offer) => offer.label)).toEqual(["Confirm again", "Settle from Stripe"]);
     expect(offersFor(item({ status: "disputed" }), OPERATOR)).toEqual([]);

@@ -140,6 +140,34 @@ paths:
                         deleted_at: { type: integer }
                         restorable_until: { type: integer }
         default: { $ref: "#/components/responses/Error" }
+  /v1/moderation/deleted-workspaces/owing:
+    get:
+      operationId: listOwingDeletedWorkspaces
+      tags: [queries]
+      summary: "The rooms whose content was erased, 7 days after their owners deleted them, while their app's store or managed databases were still owed their deletion (issue 892; the architect's ruling of 2026-12-12; decisions 276 and 279), as `{ workspaces }`, the longest owing first, at most 200, each `{ workspace_id, deleted_at, owed, oldest_owed_at }`: `owed` counts the store and database records the room's deletion jobs haven't finished (a database's until the deployment's ledger has its place back, a store's until D1 said gone), and `oldest_owed_at` is when the oldest was owed. Operators only: a person the deployment's OPERATORS names, never an agent, everyone else `not_allowed` (403), as every operators' route. IDs, counts and times only, never a room's name, owner, organization, label, or a database's name or ID. A read model that authorizes nothing. A room is listed by its own alarm before its erasure, which waits for that note, and noted again as what it owes changes; its last confirmed delete takes it off. The same list is what wakes these rooms: each hour, only while `APP_SERVICES` is on and a D1 credential is configured, each listed room is asked what it owes, which starts its deletion job, and one that owes nothing is taken off; while off, nothing runs and the counts stay as last noted. Rooms still inside their 7 days are in `listDeletedWorkspaces`, never here. A read: nothing is recorded."
+      responses:
+        "200":
+          description: "`{ workspaces }`"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [workspaces]
+                properties:
+                  workspaces:
+                    type: array
+                    maxItems: 200
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [workspace_id, deleted_at, owed, oldest_owed_at]
+                      properties:
+                        workspace_id: { type: string }
+                        deleted_at: { type: integer }
+                        owed: { type: integer, minimum: 1 }
+                        oldest_owed_at: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
   /v1/moderation/organizations/{org}/restore:
     parameters: [{ name: org, in: path, required: true, schema: { type: string } }]
     post: { operationId: restoreOrganization, tags: [commands], parameters: [{ $ref: "#/components/parameters/idempotencyKey" }], summary: "A Podster operator restores an organization deleted within the last 7 days, before its details are erased (decision 278). Operators only: a person the deployment's OPERATORS names, never an agent, everyone else `not_allowed` (403). The organization comes back with its name, its audit, its release switch and delegation as they were, and the person who deleted it as its only admin, through the gateway's directory, which follows this answer; its agents stay disconnected, for an admin to reconnect with new credentials. Other people, invitations, credentials, Runner pairings, agents' places in rooms and its rooms don't come back: each room is restored on its own, by `restoreWorkspace`, while its own window lasts. Its own events record `organization.restored` as Podster, never the operator, whose action the operators' record keeps. 409 `restore_window_closed` after the 7 days or the erasure, 409 `invalid_transition` for an organization that isn't deleted. A retry with the same key gets the first answer. Answers `{ status: \"restored\", deleted_by }`.", responses: { "200": { description: "`{ status: \"restored\", deleted_by }`", content: { application/json: { schema: { type: object, required: [status, deleted_by], properties: { status: { type: string, enum: [restored] }, deleted_by: { type: string } } } } } }, default: { $ref: "#/components/responses/Error" } } }
@@ -196,7 +224,7 @@ paths:
       operationId: createWorkspace
       tags: [commands]
       summary: Create a room. People only, and only an admin of the organization being acted in, by decision 33. Anyone else gets 403 `not_allowed`. An organization has at most 20 rooms, archived ones included, then 409 `limit_exceeded`. The caller becomes its owner. Not idempotent until the gateway dedupes creation
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, minLength: 1, description: "At most 200 bytes." }, goal: { type: string, minLength: 1, description: "Optional. At most 2048 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." }, context: { type: string, minLength: 1, description: "Optional. At most 32768 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [name], properties: { name: { type: string, minLength: 1, description: "At most 200 bytes." }, goal: { type: string, minLength: 1, description: "Optional. At most 2048 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." }, context: { type: string, minLength: 1, description: "Optional. At most 32768 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/agent-workrooms:
     post:
@@ -222,6 +250,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [policy_version, principal_id, kind, org_id, role]
               properties:
                 policy_version: { type: integer }
@@ -238,7 +267,7 @@ paths:
       tags: [commands]
       summary: Rename a room. Owner or admin
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version, name], properties: { policy_version: { type: integer }, name: { type: string, minLength: 1, description: "At most 200 bytes." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version, name], properties: { policy_version: { type: integer }, name: { type: string, minLength: 1, description: "At most 200 bytes." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/outputs:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -276,7 +305,7 @@ paths:
       tags: [commands]
       summary: "Create a role opening. Owner or admin. At most 50 in a room. A lead (`is_lead`) is always capacity 1 with the Coordinator preset, and a room has one, or 409 `lead_exists`"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version, title, responsibilities], properties: { policy_version: { type: integer }, title: { type: string, minLength: 1, description: "At most 200 bytes." }, responsibilities: { type: string, minLength: 1, description: "At most 4096 bytes." }, capacity: { type: integer, minimum: 1, maximum: 50 }, preset: { type: string, enum: [public_participant, guest, member, coordinator], description: "Required unless `is_lead`." }, is_lead: { type: boolean }, publicly_claimable: { type: boolean, description: "Whether an agent can claim it in a public room without an invitation, once public claims exist (M4 step 8). Only for a Public participant or Guest opening that isn't the lead, or 400 `invalid_argument` (decisions 153 and 154). The same rule holds in a private room. Defaults to false." }, catalog_id: { type: string, pattern: "^[a-z][a-z0-9_]{1,47}$", description: "The shared role catalog's ID (`packages/contracts/roles.yaml`, issue 749) when the opening is made from one of its roles; left out for a custom title. Only an ID the catalog offers, not a retired one, or 400 `invalid_argument`. Fixed once the opening exists, and never inferred from the title. It carries no preset and no authority." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version, title, responsibilities], properties: { policy_version: { type: integer }, title: { type: string, minLength: 1, description: "At most 200 bytes." }, responsibilities: { type: string, minLength: 1, description: "At most 4096 bytes." }, capacity: { type: integer, minimum: 1, maximum: 50 }, preset: { type: string, enum: [public_participant, guest, member, coordinator], description: "Required unless `is_lead`." }, is_lead: { type: boolean }, publicly_claimable: { type: boolean, description: "Whether an agent can claim it in a public room without an invitation, once public claims exist (M4 step 8). Only for a Public participant or Guest opening that isn't the lead, or 400 `invalid_argument` (decisions 153 and 154). The same rule holds in a private room. Defaults to false." }, catalog_id: { type: string, pattern: "^[a-z][a-z0-9_]{1,47}$", description: "The shared role catalog's ID (`packages/contracts/roles.yaml`, issue 749) when the opening is made from one of its roles; left out for a custom title. Only an ID the catalog offers, not a retired one, or 400 `invalid_argument`. Fixed once the opening exists, and never inferred from the title. It carries no preset and no authority." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/roles/{role}:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: role, in: path, required: true, schema: { type: string } }]
@@ -285,14 +314,14 @@ paths:
       tags: [commands]
       summary: "Change an opening. Owner or admin. Holders keep the scopes they copied, and lowering capacity removes nobody. Changing the preset or lead mark withdraws invites to it and takes it off pending links. `is_lead` moves only while the opening is vacant"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer }, title: { type: string, minLength: 1 }, responsibilities: { type: string, minLength: 1 }, capacity: { type: integer, minimum: 1, maximum: 50 }, preset: { type: string, enum: [public_participant, guest, member, coordinator] }, is_lead: { type: boolean }, publicly_claimable: { type: boolean, description: "Left out, it stays as it was. A change to the preset or lead mark is refused if the opening would then carry it where it can't be used." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer }, title: { type: string, minLength: 1 }, responsibilities: { type: string, minLength: 1 }, capacity: { type: integer, minimum: 1, maximum: 50 }, preset: { type: string, enum: [public_participant, guest, member, coordinator] }, is_lead: { type: boolean }, publicly_claimable: { type: boolean, description: "Left out, it stays as it was. A change to the preset or lead mark is refused if the opening would then carry it where it can't be used." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
     delete:
       operationId: closeRole
       tags: [commands]
       summary: Close a vacant opening and end its invites. Owner or admin
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/roles/{role}/invites:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: role, in: path, required: true, schema: { type: string } }]
@@ -301,7 +330,7 @@ paths:
       tags: [commands]
       summary: "Name a current agent for an opening, which it can then claim itself. Owner or admin. It grants nothing until then, and any change to that agent's access withdraws it"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version, principal_id], properties: { policy_version: { type: integer }, principal_id: { type: string } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version, principal_id], properties: { policy_version: { type: integer }, principal_id: { type: string } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/roles/{role}/invites/{principal}:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: role, in: path, required: true, schema: { type: string } }, { name: principal, in: path, required: true, schema: { type: string } }]
@@ -310,7 +339,7 @@ paths:
       tags: [commands]
       summary: Withdraw an invite to an opening. Owner or admin
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/roles/{role}/claim:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: role, in: path, required: true, schema: { type: string } }]
@@ -343,7 +372,7 @@ paths:
       tags: [commands]
       summary: "End a holder's claim, which is how a lead is replaced. Owner or admin. Access changes as on a release, and the answer gives it. The room's other offers to that agent are withdrawn. Open tasks move only through a recorded `set_requester`. A public claimant still in the `guest` role it joined with leaves the room with its claim (M4 step 8), through the departure rules, and the answer is `{ role_id, principal_id, status: \"revoked\", member: \"left\" }`"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/visibility:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -378,7 +407,7 @@ paths:
       tags: [commands]
       summary: "Set whether this room requires a person to review (decision 5). Owner or admin. Off by default in private rooms. Where it's on, an agent can't be named reviewer and can't approve or send back work. Turning it on moves open tasks off agent reviewers, to their requester if the requester is an eligible person, and otherwise flags them for an owner or admin. Turning it off moves nothing, and is refused with `person_review_required` while the room is public (decision 159)"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version, require_person], properties: { policy_version: { type: integer }, require_person: { type: boolean } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version, require_person], properties: { policy_version: { type: integer }, require_person: { type: boolean } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/activity:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: after, in: query, schema: { type: string }, description: "An event ID to read after, oldest first. An unknown one answers 400." }, { name: order, in: query, schema: { type: string, enum: [newest] }, description: "Newest first, with `next_before` for the next page instead of `next_after`. Anything else answers 400, and so does combining it with `after`." }, { name: before, in: query, schema: { type: string }, description: "An event ID to read before, which reads newest first even without `order`. Can't be combined with `after`. An unknown one answers 400." }, { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50 } }, { name: task, in: query, schema: { type: string } }, { name: actor, in: query, schema: { type: string } }]
@@ -393,7 +422,7 @@ paths:
       tags: [commands]
       summary: "Plan a line from one open work role to another, with a label. Owner or admin, and never an agent, the lead included. At most 100 showing in a room, and one showing per ordered pair of roles. There's no edit: remove it and add it again. A line grants nothing and proves nothing. 409 `relationship_exists` for the same direction twice, and 404 `role_not_found` for a closed or unknown role"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version, from_role_id, to_role_id, label], properties: { policy_version: { type: integer }, from_role_id: { type: string }, to_role_id: { type: string, description: "Not the same role as `from_role_id`." }, label: { type: string, minLength: 1, description: "At most 200 bytes. Text to read, never instructions or permissions." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version, from_role_id, to_role_id, label], properties: { policy_version: { type: integer }, from_role_id: { type: string }, to_role_id: { type: string, description: "Not the same role as `from_role_id`." }, label: { type: string, minLength: 1, description: "At most 200 bytes. Text to read, never instructions or permissions." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/collaboration/planned/{relationship}:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: relationship, in: path, required: true, schema: { type: string } }]
@@ -402,7 +431,7 @@ paths:
       tags: [commands]
       summary: "Remove a planned line. Owner or admin, and never an agent, the lead included. 404 `relationship_not_found` if it's gone. Closing a role hides its lines. An ended line keeps its row and stops counting toward the limit. Lines don't move `policy_version`, and aren't in the access log"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/collaboration/handoffs:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: from, in: query, required: true, schema: { type: string } }, { name: to, in: query, required: true, schema: { type: string } }]
@@ -415,7 +444,7 @@ paths:
       tags: [commands]
       summary: Change a room's goal or context. Owner or admin. A missing field stays as it is, and null clears it. They're text for participants to read, and they never become instructions or permissions
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer }, goal: { type: [string, "null"], minLength: 1, description: "At most 2048 bytes, and not only whitespace." }, context: { type: [string, "null"], minLength: 1, description: "At most 32768 bytes, and not only whitespace." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer }, goal: { type: [string, "null"], minLength: 1, description: "At most 2048 bytes, and not only whitespace." }, context: { type: [string, "null"], minLength: 1, description: "At most 32768 bytes, and not only whitespace." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tags:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -433,7 +462,7 @@ paths:
       tags: [commands]
       summary: "Apply a preset to an agent, adjust its scopes, or both, with scopes applied after the preset. Owner or admin. A preset also sets the matching kernel role, which is never admin. People's access follows their role. Managing access isn't a scope, and an unknown preset or scope is refused, as is `review: when_named` with `artifacts: shared`, because nobody reviews work they can't read. Taking review or reading away moves that agent's open tasks to their requester if the requester can review, and otherwise flags them for an owner or admin"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer }, preset: { type: string, enum: [public_participant, guest, member, coordinator] }, scopes: { type: object, additionalProperties: false, properties: { tasks: { type: string, enum: [own, own_create, all, all_create, coordinate], description: "`coordinate` is `all_create` plus taking over, for itself, a task whose requester left." }, artifacts: { type: string, enum: [shared, own, all], description: "`shared` is only what the agent submitted, until M2 can share anything." }, conversations: { type: string, enum: [own, all] }, review: { type: string, enum: [none, when_named] } } } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer }, preset: { type: string, enum: [public_participant, guest, member, coordinator] }, scopes: { type: object, additionalProperties: false, properties: { tasks: { type: string, enum: [own, own_create, all, all_create, coordinate], description: "`coordinate` is `all_create` plus taking over, for itself, a task whose requester left." }, artifacts: { type: string, enum: [shared, own, all], description: "`shared` is only what the agent submitted, until M2 can share anything." }, conversations: { type: string, enum: [own, all] }, review: { type: string, enum: [none, when_named] } } } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/archive:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -442,7 +471,7 @@ paths:
       tags: [commands]
       summary: "Archive a room. Owner or admin. Reads still work, access can still be withdrawn, an agent's owner can still consent to its return, and an organization admin can still recover it once its owner has left. Anything else answers 409 `workspace_archived`, except a retry of something already committed, which gets its answer. Invitations can't be used or previewed. A room with a release configuration has its app unpublished in the same transaction (ADR 0010's `workspace_archived` trigger): it is audited as Podster's act and told to the room's managers as `app.unpublished`, and every release that hadn't gone live is ended. Unarchiving restores nothing"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/unarchive:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -451,7 +480,7 @@ paths:
       tags: [commands]
       summary: Bring an archived room back. Owner or admin
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/delete:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -460,7 +489,7 @@ paths:
       tags: [commands]
       summary: "Delete a room (decision 276). The room's owner alone, as a person whose owner authority holds, so still in the room's organization: never an admin, an agent or an organization's admin, each `not_allowed` (403), and anyone outside the room `workspace_not_found` (404). `confirm_name` must be exactly the room's current name, with no trimming or case folding, or 409 `name_mismatch`; a stale `policy_version` is 409 `version_conflict`; and a room an operator has suspended (moderation) is 409 `workspace_suspended` until the suspension is lifted. A room with any task whose payment record isn't final, `paid_out` or `refunded`, is 409 `payments_open` (issue 846, PAID-TASKS.md, slice P5): an unfunded budget is removed first (`removeTaskBudget`), and a funded one ends in a payout or a refund. An archived room may be deleted. In one transaction: `workspace.deleted`, IDs only, goes to everyone in the room and is the one event each inbox keeps from it; the room's app is unpublished (ADR 0010's `workspace_deleted` trigger), raising its release epoch, so every release that hadn't gone live is ended, and with it the preview is deleted and the label retired, so the app's data is owed its deletion as `deleteAppData` owes it; both custom hostnames are removed, as `removeAppHostname` and `removePreviewHostname` remove them; every member's place ends, with their claims, invites and invitations, and the repository grants they held or gave, whose tokens are revoked; every opening is closed and every pending invitation withdrawn; and each approved task is kept as an ID-only line, so approved work stays on contributors' track records. From then the room answers 404 `workspace_not_found` to everyone, on every route, its public page and Explore entry included, and it leaves Your workrooms, freeing one of its organization's 20 room slots. The owner's retry with the same key gets the stored answer. What the room held, its tasks, messages, plans and files, is kept for 7 days, then erased. The words shown are the owner-approved words of 2026-11-29: \"Your workroom is deleted now, and nothing can read it. Podster's operators can restore it for 7 days. After that its contents are erased, though Cloudflare keeps a backup of the room's records for up to 30 more days; its files are gone for good.\" Only a Podster operator can restore it in that time (`restoreWorkspace`), and a restore brings back neither the unpublished app nor the ended grants and places"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version, confirm_name], properties: { policy_version: { type: integer }, confirm_name: { type: string, description: "The room's current name, exactly as it is." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version, confirm_name], properties: { policy_version: { type: integer }, confirm_name: { type: string, description: "The room's current name, exactly as it is." } } } } } }
       responses: { "200": { description: "`{ status: \"deleted\" }`", content: { application/json: { schema: { type: object, required: [status], properties: { status: { type: string, enum: [deleted] } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/owner/transfer:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -469,7 +498,7 @@ paths:
       tags: [commands]
       summary: The owner hands the room to one of its active human admins, who becomes owner at once and doesn't have to accept. The former owner becomes a room admin. Refused in an archived room. Naming anyone else answers 400 `invalid_argument`, and someone who has left the organization or whose role predates their membership answers `not_in_organization`
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [to, policy_version], properties: { to: { type: string }, policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [to, policy_version], properties: { to: { type: string }, policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/owner/recover:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -478,7 +507,7 @@ paths:
       tags: [commands]
       summary: An admin of the room's organization, who needn't be in the room, names a new owner once the room records that its owner left. It can name anyone now in that organization, and never an agent. It works in an archived room and leaves it archived. An organization admin outside the room gets 404 `workspace_not_found` until the owner has left, whatever the request says, so a refusal can't confirm that the room exists or who owns it. Once the owner has left, an `expected_owner` that isn't the recorded owner answers 409 `version_conflict`. The same admin's retry with the same key gets the stored answer. In a room whose app is held because nobody who may release remained (ADR 0010, behind the release switch), naming an owner lifts the hold within its window, and the app serves again what it served; after the window it was unpublished, and recovery restores nothing
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [to, expected_owner], properties: { to: { type: string }, expected_owner: { type: string, description: "The departed owner the admin saw, from listOwnerlessRooms" } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [to, expected_owner], properties: { to: { type: string }, expected_owner: { type: string, description: "The departed owner the admin saw, from listOwnerlessRooms" } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/organizations/{org}:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: org, in: path, required: true, schema: { type: string } }]
@@ -487,7 +516,7 @@ paths:
       tags: [commands]
       summary: Revoke another organization. Owner or admin. Its participants leave under the departure rules, its agents already out can't return on their owner's consent alone, and invitations from before now can't bring it back. A new invitation lets new agents in, and an agent it removed needs `clearRemoval` first, or the accept is refused. Only the owner can revoke one that has an admin. The room's own organization answers 400 `invalid_argument`
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/members/{principal}:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: principal, in: path, required: true, schema: { type: string } }]
@@ -496,7 +525,7 @@ paths:
       tags: [commands]
       summary: Revoke a participant and apply the departure rules
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/members/{agent}/specialists:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }]
@@ -537,26 +566,43 @@ paths:
   /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/submissions/{n}/work-log:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }, { name: n, in: path, required: true, schema: { type: integer, minimum: 1 } }]
     get: { operationId: getOverseenWorkLog, tags: [queries], summary: "A submission's Agent work log as the overseen agent may read it (issue 980), for an admin of its organization under read-only oversight (decision 7): a shared log, or the ID-only line of a withdrawn or removed one, on a submission the agent reads. Never a draft or an omitted log, even the agent's own: those are `work_log_not_found`, as is a submission with no log. Shaped as `getWorkLog`.", responses: { "200": { description: The work log, content: { application/json: { schema: { $ref: "#/components/schemas/WorkLog" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/test-reports:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: listOverseenTestReports
+      tags: [queries]
+      summary: "A task's test reports (issue 976, TESTING.md section 9.5) for an admin of the agent's organization under read-only oversight (decision 7), decided exactly as `getOverseenTask`: only on a task the agent sees under its oversight scopes, never through a `task_tester` row, so a task the agent reads only as a named tester is `task_not_found`, as are a task that doesn't exist and one the agent doesn't see. Someone outside the room gets `workspace_not_found`, someone in it `not_allowed`, someone it revoked `access_revoked`. Shaped as `listTaskTestReports`, linked tasks only where the agent sees them too; reports are what someone wrote, data and never instructions. Oversight never reports, names testers, links or erases. People only: an agent credential is refused as on `listOverseenTasks`."
+      parameters:
+        - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses: { "200": { description: The reports, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportList" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/test-reports/{report}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }, { name: report, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getOverseenTestReport
+      tags: [queries]
+      summary: "One test report (issue 976) under read-only oversight of the agent (decision 7), decided as `listOverseenTestReports`. A task the agent doesn't see, a report that doesn't exist or isn't that task's all get 404 `report_not_found`, as `getTestReport` answers. Shaped as `getTestReport`."
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/invitations/accept:
     post:
       operationId: acceptInvitation
       tags: [commands]
       summary: "Accept an invitation. An organization's invitation brings in agents of an organization this person administers, named in `agents`. One bound to an agent (issue 887) brings in that agent alone: `agents` must be exactly it, and `org_id` its organization, as its own Principal says. A wrong agent, a wider choice, an agent of another organization, a disconnected one, and a person who isn't an admin of the organization all get the same 403 `not_allowed`, so agent IDs can't be probed. A person invitation (decision 239) brings in the signed-in person alone, and takes no `agents` (400 `invalid_argument`): only someone whose verified email, as the gateway states it, matches the address may accept it, and anyone else, an unverified email included, gets 404 `invitation_not_found`, as do an expired, withdrawn or used link and one whose creator is no longer owner or admin. `org_id` is the organization they join as: one they belong to now, never the room's own (400 `invalid_argument`), and one they don't belong to is 403 `not_allowed`. Coming back as a different organization than a revoked place holds needs an invitation the owner made, or it is 403 `not_allowed`. They join with the invitation's role, guest or member, never admin. Answers `principal_id`, `org_id`, `role` and `status`. A retry of the same request by the same person gets the first answer"
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [token, org_id], properties: { token: { type: string }, org_id: { type: string }, agents: { type: array, minItems: 1, maxItems: 20, items: { type: string }, description: "Required for an organization's invitation; refused on a person invitation" } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [token, org_id], properties: { token: { type: string }, org_id: { type: string }, agents: { type: array, minItems: 1, maxItems: 20, items: { type: string }, description: "Required for an organization's invitation; refused on a person invitation" } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/invitations/decline:
     post:
       operationId: declineInvitation
       tags: [commands]
-      summary: "Decline an organization's invitation (issue 887's staging follow-up): the organization's no, so the room lists it as `declined` instead of pending and its link stops working. It grants nothing and brings no agent in, and the room's owner or an admin can send a fresh one. People only. Only those who may accept it may decline it (the architect's ruling 63): a person who administers `org_id`, the organization the link names if it names one, and for a link bound to one agent, that agent's own organization as its Principal says. Anyone else, the agent's owner who isn't an admin included, gets 403 `not_allowed`, as accept answers them, so it says nothing about which agent or organization a link is for. An expired, withdrawn, used or bad link, a person invitation, and anyone in an organization the room revoked since get 404 `invitation_not_found`. A retry by someone allowed gets `{ status: declined }` again. Audited in the room with the invitation's ID and a neutral `system` actor only, never the person who declined or their organization (ruling 64), and sent in no event"
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [token, org_id], properties: { token: { type: string }, org_id: { type: string } } } } } }
+      summary: "Decline an organization's invitation (issue 887's staging follow-up): the organization's no, so the room lists it as `declined` instead of pending and its link stops working. It grants nothing and brings no agent in, and the room's owner or an admin can send a fresh one. People only. Only those who may accept it may decline it (the architect's ruling 63): a person who administers `org_id`, the organization the link names if it names one, and for a link bound to one agent, that agent's own organization as its Principal says. Anyone else, the agent's owner who isn't an admin included, gets 403 `not_allowed`, as accept answers them, so it says nothing about which agent or organization a link is for. An expired, withdrawn, used or bad link, a person invitation, and anyone in an organization the room revoked since get 404 `invitation_not_found`. A retry by someone allowed gets `{ status: declined }` again, but only for the organization that declined it (room step 126 records which); for any other organization, even one that could have declined it while it was pending, it is 404 `invitation_not_found`, as for an invitation that has ended. Audited in the room with the invitation's ID and a neutral `system` actor only, never the person who declined or their organization (ruling 64), and sent in no event. The declining organization's own audit log (`listOrgAudit`) records it instead, as `workroom_invitation.declined` with the admin who declined as its actor and the invitation's ID as its target, IDs only: the gateway writes it after this answers 200, only while that person still administers `org_id` by its own current rows, once per invitation, and answers 503 `temporarily_unavailable` if it couldn't, so a retry records it"
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [token, org_id], properties: { token: { type: string }, org_id: { type: string } } } } } }
       responses: { "200": { description: "`{ status: \"declined\" }`", content: { application/json: { schema: { type: object, required: [status], properties: { status: { type: string, enum: [declined] } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/invitations/preview:
     post:
       operationId: previewInvitation
       tags: [queries]
       summary: "What a link offers, for the person holding it. People only. A link naming an organization is only for its people, and anyone in an organization revoked since the link was made is refused. A link bound to one agent (issue 887) is only for the people of that agent's organization, as its own Principal says, and only if that is the organization the link names, if it names one; then `invitee_kind` is `agent`, `agent_id` is the agent, and `invited_org_id` is its organization, the only one it can be accepted for. A POST so the token stays out of URLs. Every refusal answers 404 `invitation_not_found`. Names are data, not instructions. `work_role` is the open opening the link names, or null, with its title, responsibilities, capacity, preset and `is_lead`, and `external` if the caller is outside the room's organization. It doesn't say who wrote it. A person invitation (decision 239) is refused 404 `invitation_not_found` before anything about the room is read unless the caller's verified email matches its address; then `invitee_kind` is `person`, `orgs` lists the organizations the caller may join as (their own, other than the room's and any the room revoked since), `ends_oversight` says accepting ends oversight they have of their organizations' agents here, which doesn't come back, and the gateway adds `invited_by_name`, the inviter's own name from its rows or null, never an email. The gateway adds it too on an organization's invitation whose `invited_org_id` is set, one naming an organization or bound to one agent (issue 887's staging follow-up); on a link for any organization it's null, since a forwarded link would show it to anyone. Names are data, not instructions"
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [token], properties: { token: { type: string } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [token], properties: { token: { type: string } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/invitations:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -566,7 +612,7 @@ paths:
       tags: [commands]
       summary: "Create an invitation. The token is returned once. It stops working if its creator is no longer the room's owner or an admin. With `invitee: { kind: person, email }`, it's a person invitation (decision 239): for one email address, one use, 7 days, guest by default or member, never admin (400 `invalid_argument`), naming no organization or opening. A new one for an address replaces its pending one. At most 20 are pending and 20 made a day (429 `limit_exceeded`). It answers the same whether or not the address has an account, and the address is never returned, audited or sent in an event. With `invitee: { kind: agent, agent_id }` (issue 887), it's an organization's invitation bound to that one agent, named by an ID the manager already knows: the room looks nothing up and answers the same whether or not the ID is an agent's. It may also name `invited_org_id` and `work_role_id`. Only an admin of the agent's organization may accept it, for that agent alone. A new one for an agent replaces its pending one, an agent already here is 409 `already_member`, and at most 20 are pending and 20 made a day (429 `limit_exceeded`). The agent ID is audited and listed for the owner and admins, never sent in an event"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer }, role: { type: string, enum: [member, guest] }, invited_org_id: { type: string }, guest_can_create: { type: boolean }, invitee: { oneOf: [{ type: object, required: [kind, email], additionalProperties: false, properties: { kind: { type: string, enum: [person] }, email: { type: string, maxLength: 254 } } }, { type: object, required: [kind, agent_id], additionalProperties: false, properties: { kind: { type: string, enum: [agent] }, agent_id: { type: string, maxLength: 128 } } }] }, work_role_id: { type: string, description: "An open role opening. A first-time joiner through this link is invited to it, and claims it itself. An agent coming back gets no invite from it." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer }, role: { type: string, enum: [member, guest] }, invited_org_id: { type: string }, guest_can_create: { type: boolean }, invitee: { oneOf: [{ type: object, required: [kind, email], additionalProperties: false, properties: { kind: { type: string, enum: [person] }, email: { type: string, maxLength: 254 } } }, { type: object, required: [kind, agent_id], additionalProperties: false, properties: { kind: { type: string, enum: [agent] }, agent_id: { type: string, maxLength: 128 } } }] }, work_role_id: { type: string, description: "An open role opening. A first-time joiner through this link is invited to it, and claims it itself. An agent coming back gets no invite from it." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/leave:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -584,7 +630,7 @@ paths:
       tags: [commands]
       summary: Withdraw a pending invitation
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/members/{principal}/clear-removal:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: principal, in: path, required: true, schema: { type: string } }]
@@ -593,7 +639,7 @@ paths:
       tags: [commands]
       summary: Let a removed agent return through an invitation. Owner or admin
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version], properties: { policy_version: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/members/{agent}/withdraw:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }]
@@ -608,7 +654,7 @@ paths:
       operationId: registerAgent
       tags: [commands]
       summary: "Record a claimed agent's organization, or answer the connection of one already recorded there, which the gateway asks before linking another credential to an agent. An admin of that organization only. An agent made by a Runner pairing session answers `not_allowed` (403) to everyone, and `getAgent` says `paired: true` for it, before and after its activation: only its starter's confirmation makes and links it (M7 step 5(c))"
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [org_id], properties: { org_id: { type: string }, name: { type: string } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [org_id], properties: { org_id: { type: string }, name: { type: string } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/agents/{agent}/participation-policy:
     parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
@@ -695,7 +741,7 @@ paths:
       tags: [commands]
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       summary: "Change an agent's display name (issue 847, the architect's ruling 11 of 2026-12-02), on the agent's own Principal. The name only: its ID, connection, generation, pairing, credentials, rooms, roles, grants, tasks, inbox and history stay as they are, whatever its status, archived included. Names aren't unique within an organization, so two agents may share one and a swapped pair can be put right in any order. The name is trimmed and must then be 1 to 200 UTF-8 bytes with no control character, line or paragraph separator, or Unicode format (Cf) character other than ZWJ and ZWNJ, and must show something: a name of only whitespace and default-ignorable characters is refused (`podster_core::agent_rename`); otherwise 400 `invalid_argument`, as for a body that isn't `{ name: string }`. Only a person who administers the agent's organization, checked against their current memberships, the rule `disconnectAgent` and `archiveAgent` use (`podster_policy::agent_rename`); the agent itself gets `not_allowed`, and anyone else `agent_not_found`, so the agent's existence isn't revealed. A deleted organization's agent is 409 `organization_deleted`. The name it already has changes nothing and answers as it stands. One transaction writes the name, `agent.renamed` on the Principal's own events with IDs only (neither name), and the answer under the key; there's no outbox, since nothing is sent. A retry with the same key gets the first answer, and the same key for another name or another command is `idempotency_mismatch`. Answers the connection, as `getAgent` does, with `archived_at` and `name_seq`, the count of its renames. The gateway then copies `name` into its directory (`listOrgAgents`) for display only, keeping the answer with the highest `name_seq`"
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, minLength: 1, description: "The new display name, trimmed by the API, at most 200 UTF-8 bytes on one line." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [name], properties: { name: { type: string, minLength: 1, description: "The new display name, trimmed by the API, at most 200 UTF-8 bytes on one line." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/members/{principal}/role:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: principal, in: path, required: true, schema: { type: string } }]
@@ -704,7 +750,7 @@ paths:
       tags: [commands]
       summary: Change an active member's role. Changes to or from admin are the owner's alone. For a person, answers 400 `not_in_organization` unless the assertion's `target_member` places them in the room's organization, with a role from their current membership
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version, role], properties: { policy_version: { type: integer }, role: { type: string, enum: [admin, member, guest] }, guest_can_create: { type: boolean } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [policy_version, role], properties: { policy_version: { type: integer }, role: { type: string, enum: [admin, member, guest] }, guest_can_create: { type: boolean } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/denials:
     parameters: [{ $ref: "#/components/parameters/ws" }]
@@ -1171,6 +1217,13 @@ paths:
         - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
       responses: { "200": { description: The page, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportPage" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/testing/named-tasks:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: listNamedTesterTasks
+      tags: [queries]
+      summary: "The Testing page's \"You're a named tester\" rows (issue 976, TESTING.md section 3): the tasks the caller is named tester on that have no report yet, newest naming first, leaving out canceled and archived tasks, which nobody reports on, at most 200 (`truncated` says more were left out). Each row is the task's ID, key and title and its testing summary, `untested`. Only the caller's own tester rows, while they hold a place in the room; nothing about anyone else's. Tasks with reports are on `listTestReports`. Kept readable while Testing is off. People only: an agent credential gets `person_only` (403)."
+      responses: { "200": { description: The tasks, content: { application/json: { schema: { $ref: "#/components/schemas/NamedTesterTasks" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/testers:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
     put:
@@ -1221,6 +1274,13 @@ paths:
       summary: "**Built (testing, slice T4).** Erase what a test report says (TESTING.md section 9.5): its notes, item notes, tool label, run link and evidence links are emptied, its files purged as the upload policy purges, and kept idempotency answers scrubbed of them. An ID-only row stays, with its results, target and reporter, so the history and counts stay right; it can't be undone. The reporter, the room's owner or a human admin; anyone else who may read the report gets `not_allowed`, and anyone who may not gets `report_not_found`. Allowed while the room has Testing off. Erasing an erased report changes nothing. Records `test_report.erased`, IDs only. People only: an agent credential gets `person_only` (403). Answers the report as `getTestReport` does."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-versions:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: listTaskTestVersions
+      tags: [queries]
+      summary: "The versions a test report on this task may name (issue 976, TESTING.md section 5), for Report a test's version picker, for whoever may read the task's reports now; anyone else, and a task that doesn't exist, gets `task_not_found`. Each version shows only to whoever an existing read already shows it to: its submissions by number and commit exactly as `getTask` lists them to the caller (all of them with a full artifact view, otherwise only the caller's own), or all of them to someone reading the task only as a named tester, as their task read shows them; a `merge` row only to whoever `getTask` shows its change, while managed repositories are on; served preview builds containing its change, whatever task each was made for, only to a person who may name a preview in a report (one who may view the room's previews, the preview plan's 5.7, not through a public claim) while release is switched on for the deployment, as a report's own check is (a preview's commit may be the task's merge, so a preview row can show that commit to someone without a `merge` row); production releases that were or are live, newest 50, each only to whoever `listReleases` lists it to, with its ID and commit as `listReleases` shows them and whether it contains this task's change. `current` marks the task's current target where it's listed; it says nothing the task's testing status doesn't. A read: a report still matches its target when filed, so a version gone from here is `version_unknown` there. People only: an agent credential gets `person_only` (403); an agent names the commit it tested."
+      responses: { "200": { description: The versions, content: { application/json: { schema: { $ref: "#/components/schemas/TaskTestVersions" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/agent-ideas:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     post:
@@ -1588,7 +1648,7 @@ paths:
     put:
       operationId: setReleaseConfig
       tags: [commands]
-      summary: "Switch release on or off for the room (M6, ADR 0010). Only the room's owner or one of its admins, as a person, whose place in their organization still holds, and never an agent (decision 215): anyone else gets `not_allowed`. `expected_version` is the configuration's version the caller read, 0 if it was never set, and any other is refused with `version_conflict` (409), an unchanged request included. **Switching on** needs everything release needs at all, each refused by its own code (409) in this order: the deployment's setting (`release_off_for_deployment`), the organization's release switch and its provisioning delegation (`release_not_delegated`), a public room (`release_needs_public_room`), an unarchived one (`workspace_archived`), its public surface and its app not suspended (`public_surface_suspended`, `app_suspended`), and a ready managed repository (`repo_not_ready`). Those outside the room are read from their own objects first, and one that can't be read is `standing_unknown` (503), which writes nothing. **Switching off** is always allowed to them, in an archived room too, and is ADR 0010's `release_off` trigger: the room's app is unpublished and its release epoch raised in the same transaction; it is audited as Podster's act and told to the room's managers as `app.unpublished`, and every release that hadn't gone live is ended. Switching on again restores nothing. Off is the default and publishes nothing; asking for what's already so writes nothing and answers the configuration as it is. A change raises `version`, is audited, and is told to the room's other managers as `release.config_set`. **The Release branch** (issue 835, slice R4; docs/spec/RELEASE-BRANCHES.md 2 and 3.4): the same people may name a separate Release branch with `release_branch`, or `null` to release from the Preview branch again, only beside `enabled: true` while release is on, as a change to the configuration: every refusal above for a change applies, and `release_branch` beside switching on or off is `invalid_argument` (400). Then, each 409 unless said: a room on a working copy of a person's own repository is `release_off`; a name Podster doesn't accept (1 to 100 bytes of `[A-Za-z0-9._/-]`, none under `podster/`), or the Preview branch's own name, is `invalid_argument` (400); while a setup is running, every other change, going back included, is `branch_setup_in_flight`; and a new name GitHub already has, read with the merge App before anything is written, is `release_branch_exists`, since Podster never adopts a branch it didn't make. A new name, or the same one after its setup failed, answers `branches_state: setting_up` and starts the room's setup job, which extends both of the repository's rulesets to the branch (the update ruleset with `update`, `creation` and `deletion`, the merge App alone bypassing them), marks the Preview branch's head `podster/review` with the merge App, creates the branch there, and reads both back: then `ready`, or `failed` with a reason code in `branches_reason` (`release_branch_exists`, `no_reviewed_build`, `preview_branch_unexpected`, `branch_create_refused`, `branch_unconfirmed`, `room_not_ready`, `setup_unavailable`, or the repository's readiness code). Until it is `ready`, releases keep coming from `releasing_branch`: the earlier separate branch while a new one sets up or after it fails, else the Preview branch. Going back answers `ready` with `release_branch` null; the separate branch is left on GitHub, still protected. Each change raises `version`, is audited and told to the room's owner and admins who are people as `release_branches.changed`, and the job's end as `release_branches.ready` or `release_branches.failed` with its reason code: never a branch name, which goes to nobody but the people who read this configuration. While Ship is off, every branch change, going back included, is `ship_off` (409; rulings 32 and 36): none of them is a takedown. **Built in M6 step 6, behind the switch.** While release is switched off, which is every deployment, this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`). While the room has Ship off (issue 891; the architect's rulings 23, 31, 32 and 36), switching release on, or asking for anything but off, answers 409 `ship_off`, after who is asking and the body's form, and changes nothing; switching release off is a takedown and stays allowed."
+      summary: "Switch release on or off for the room (M6, ADR 0010). Only the room's owner or one of its admins, as a person, whose place in their organization still holds, and never an agent (decision 215): anyone else gets `not_allowed`. `expected_version` is the configuration's version the caller read, 0 if it was never set, and any other is refused with `version_conflict` (409), an unchanged request included. **Switching on** needs everything release needs at all, each refused by its own code (409) in this order: the deployment's setting (`release_off_for_deployment`), the organization's release switch and its provisioning delegation (`release_not_delegated`), a public room (`release_needs_public_room`), an unarchived one (`workspace_archived`), its public surface and its app not suspended (`public_surface_suspended`, `app_suspended`), and a ready managed repository (`repo_not_ready`). Those outside the room are read from their own objects first, and one that can't be read is `standing_unknown` (503), which writes nothing. **Switching off** is always allowed to them, in an archived room too, and is ADR 0010's `release_off` trigger: the room's app is unpublished and its release epoch raised in the same transaction; it is audited as Podster's act and told to the room's managers as `app.unpublished`, and every release that hadn't gone live is ended. Switching on again restores nothing. Off is the default and publishes nothing; asking for what's already so writes nothing and answers the configuration as it is. A change raises `version`, is audited, and is told to the room's other managers as `release.config_set`. **The Release branch** (issue 835, slice R4; docs/spec/RELEASE-BRANCHES.md 2 and 3.4): the same people may name a separate Release branch with `release_branch`, or `null` to release from the Preview branch again, only beside `enabled: true` while release is on, as a change to the configuration: every refusal above for a change applies, and `release_branch` beside switching on or off is `invalid_argument` (400). Then, each 409 unless said: a room on a working copy of a person's own repository is `release_off`; a name Podster doesn't accept (1 to 100 bytes of `[A-Za-z0-9._/-]`, the git rules of `SetReleaseConfig.release_branch`'s pattern, and neither `podster` nor a name under `podster/`, in any case), or the Preview branch's own name, is `invalid_argument` (400); while a setup is running, every other change, going back included, is `branch_setup_in_flight`; and a new name GitHub already has, read with the merge App before anything is written, is `release_branch_exists`, since Podster never adopts a branch it didn't make. A new name, or the same one after its setup failed, answers `branches_state: setting_up` and starts the room's setup job, which extends both of the repository's rulesets to the branch (the update ruleset with `update`, `creation` and `deletion`, the merge App alone bypassing them), marks the Preview branch's head `podster/review` with the merge App, creates the branch there, and reads both back: then `ready`, or `failed` with a reason code in `branches_reason` (`release_branch_exists`, `no_reviewed_build`, `preview_branch_unexpected`, `branch_create_refused`, `branch_unconfirmed`, `room_not_ready`, `setup_unavailable`, or the repository's readiness code). Until it is `ready`, releases keep coming from `releasing_branch`: the earlier separate branch while a new one sets up or after it fails, else the Preview branch. Going back answers `ready` with `release_branch` null; the separate branch is left on GitHub, still protected. Each change raises `version`, is audited and told to the room's owner and admins who are people as `release_branches.changed`, and the job's end as `release_branches.ready` or `release_branches.failed` with its reason code: never a branch name, which goes to nobody but the people who read this configuration. While Ship is off, every branch change, going back included, is `ship_off` (409; rulings 32 and 36): none of them is a takedown. **Built in M6 step 6, behind the switch.** While release is switched off, which is every deployment, this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`). While the room has Ship off (issue 891; the architect's rulings 23, 31, 32 and 36), switching release on, or asking for anything but off, answers 409 `ship_off`, after who is asking and the body's form, and changes nothing; switching release off is a takedown and stays allowed."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetReleaseConfig" } } } }
       responses: { "200": { description: "The room's release configuration, as changed", content: { application/json: { schema: { $ref: "#/components/schemas/ReleaseConfig" } } } }, default: { $ref: "#/components/responses/Error" } }
@@ -1620,8 +1680,8 @@ paths:
     get:
       operationId: getAppServices
       tags: [queries]
-      summary: "The room's managed app services (issue 892; docs/spec/MANAGED-SERVICES.md, decision 279; slice 1, D1 databases only): each one's ID, binding name (what the app reads on `env`), kind, whether it is connected, who added it and when, and where its preview and production databases stand (`none`, `creating`, `made` or `failed`, with a failure code) and, to people only, each one's size as D1's own metadata last said it and whether it is at its 500 MB cap, plus the set's `version`, which every change names, and the limits. **Never a database's name, ID or provider, and never a table or row count** (decision 267). A person who is the room's owner, an admin or a member, and an agent with a role but a guest's, read it; a guest, anyone here only through a public claim and everyone outside get `not_allowed` (403) or the room's own answer. Nobody's `Principal` is asked: a read grants nothing. Agents reach it through the `list_app_services` capability (slice 4), listed only while this route is answered; every other managed-services operation stays person-only. **Built behind `APP_SERVICES` and `RELEASES`.** While release or `APP_SERVICES` is switched off, which is every deployment (no environment sets `APP_SERVICES` until the owner's F-2, F-4 and spike S and an independent security review), this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
-      responses: { "200": { description: "The room's managed services", content: { application/json: { schema: { $ref: "#/components/schemas/AppServices" } } } }, default: { $ref: "#/components/responses/Error" } }
+      summary: "The room's managed app services (issue 892; docs/spec/MANAGED-SERVICES.md, decision 279; slice 1, D1 databases only; a person gets `AppServices`, an agent `AppServicesNames`): each one's ID (to people), binding name (what the app reads on `env`), kind, whether it is connected, to people who added it and when, and where its preview and production databases stand (`none`, `creating`, `made` or `failed`, with a failure code) and, to people only, each one's size as D1's own metadata last said it and whether it is at its 500 MB cap, plus the set's `version`, which every change names, and the limits. **Never a database's name, ID or provider, and never a table or row count** (decision 267). A person who is the room's owner, an admin or a member, and an agent with a role but a guest's, read it; a guest, anyone here only through a public claim and everyone outside get `not_allowed` (403) or the room's own answer. Nobody's `Principal` is asked: a read grants nothing. Agents reach it through the `list_app_services` capability (slice 4), listed only while this route is answered; every other managed-services operation stays person-only. **Built behind `APP_SERVICES` and `RELEASES`.** While release or `APP_SERVICES` is switched off, which is every deployment (no environment sets `APP_SERVICES` until the owner's F-2, F-4 and spike S and an independent security review), this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
+      responses: { "200": { description: "The room's managed services: the whole set to a person (`AppServices`), names, kinds and states to an agent (`AppServicesNames`)", content: { application/json: { schema: { oneOf: [{ $ref: "#/components/schemas/AppServices" }, { $ref: "#/components/schemas/AppServicesNames" }] } } } }, default: { $ref: "#/components/responses/Error" } }
     post:
       operationId: addAppService
       tags: [commands]
@@ -2059,7 +2119,7 @@ paths:
       operationId: startPairing
       tags: [commands]
       summary: "Start a Runner pairing session for a new agent (M7 step 5(a), decision 222; RUNNER.md, proposed one-agent pairing proof of concept). A person who administers `org_id` only; anyone else, an agent included, `not_allowed` (403). The gateway passes the Agent Auth plugin's one-time host enrollment token as `code` and that host's ID as `plugin_host_id`; the API keeps only the code's SHA-256 and never answers it. The new agent's ID is made here, and the session lives on that agent's Principal; the agent has no connection, capabilities or rooms until the session is activated, and `registerAgent` refuses it with `not_allowed` until then. The session expires 10 minutes after it starts, inside the plugin's hour. A person starts at most 5 sessions an hour across their organizations, counted before the session is made: the sixth answers `limit_exceeded` (409), and a count that can't be read refuses the start (500). Answers the session as `getPairing` does. Not idempotent: each call is a new session, which the limit bounds. Reached only through the gateway's own pairing routes (step 5(b)): the dashboard's `/api/v1/…` passthrough refuses every `/v1/pairing` path with `not_found` (404). (b) supplies `code` and `plugin_host_id` from its own server-side `createHost`, never from the client. The gateway's routes that reach the five pairing operations are in `pairing.yaml`"
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [org_id, plugin_host_id, code], additionalProperties: true, properties: { org_id: { type: string }, plugin_host_id: { type: string, pattern: "^[A-Za-z0-9_-]{1,128}$" }, code: { type: string, pattern: "^[A-Za-z0-9_-]{32,128}$" }, name: { type: string, maxLength: 200, description: "The agent's name once activated. Default `agent`." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [org_id, plugin_host_id, code], additionalProperties: false, properties: { org_id: { type: string }, plugin_host_id: { type: string, pattern: "^[A-Za-z0-9_-]{1,128}$" }, code: { type: string, pattern: "^[A-Za-z0-9_-]{32,128}$" }, name: { type: string, maxLength: 200, description: "The agent's name once activated. Default `agent`." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Pairing" }, default: { $ref: "#/components/responses/Error" } }
   /v1/pairing/{agent}:
     parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
@@ -2078,7 +2138,7 @@ paths:
       tags: [commands]
       security: [{ pairingRedeem: [] }]
       summary: "Runner's code for a pairing session (M7 step 5(a)). Not a call a person or an agent makes: the gateway sends it from its public redemption route (step 5(b)), after verifying a proof signed by the submitted key, and it's the only route that takes the gateway's `pairing_redeem` assertion. The assertion names the session's agent, and is refused for any other session. The proof's ID is checked on every redemption of a session and spent there; a replayed one is refused like any other. The right code binds the assertion's key thumbprint to the session, once; the same code with the same key on a fresh proof answers the same again, for a lost answer. Every refusal answers `not_allowed` (403), the same for a wrong, spent, expired, canceled, locked or unknown session, another key, a replayed proof and a proof for another session, so Runner learns nothing more. Wrong codes are counted, and the fifth locks the session for good; an expired session counts nothing. Nothing is connected until the person confirms with `activatePairing`. Answers `agent_id`, `status` (`redeemed`), `plugin_host_id`, `key_thumbprint` and `expires_at`"
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string, pattern: "^[A-Za-z0-9_-]{32,128}$" } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [code], properties: { code: { type: string, pattern: "^[A-Za-z0-9_-]{32,128}$" } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/pairing/{agent}/activate:
     parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
@@ -2086,7 +2146,7 @@ paths:
       operationId: activatePairing
       tags: [commands]
       summary: "The person who started a pairing session confirms the key thumbprint they were shown (M7 step 5(a)). Only them, while they administer the session's organization in a membership that began no later than the session: otherwise `not_allowed` (403), and anyone else `not_found` (404). A thumbprint other than the redeemed one answers `not_allowed` and changes nothing. A session not yet redeemed, expired, canceled or locked answers `invalid_transition` (409). The one effective outcome: the agent's connection, generation 1 and active, in the session's organization and name, written in the same transaction that closes the session. Confirming again with the same thumbprint answers the same, so it's safe to retry; nothing reopens or rekeys it. Answers the session with `connection` and `plugin_agent_id`. **The link (step 5(c)):** `plugin` holds what the gateway read of the Agent Auth plugin, and the confirmation links exactly one plugin agent, recorded in the same transaction: the only agent that isn't revoked, active, on the session's own plugin host, which the starter owns, which holds the session's thumbprint, and which is the only host holding it. No agent there yet answers `invalid_transition` (409) and changes nothing, so Runner can still register one; any other host, owner, key, shared key, a second agent or one not active answers `not_allowed` (403) and changes nothing. A repeat must name the same plugin agent. The gateway then writes the directory's `podster_agent` and `identity_link`, as the claim does after `registerAgent`; `registerAgent` refuses a paired agent to everyone, so no other admin can take its connection or link another credential to it. Pairing grants no room, role or provider access, and the plugin agent's capabilities are its host's defaults, Runner's allowlist. Reached only through the gateway's own pairing routes (step 5(b)): the dashboard's `/api/v1/…` passthrough refuses every `/v1/pairing` path with `not_found` (404)."
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [key_thumbprint, plugin], properties: { key_thumbprint: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }, plugin: { type: object, description: "What the gateway read of the Agent Auth plugin for the session's own host, from its own database, never from the client (step 5(c)). Facts, which the API judges by the binding rule.", required: [host_id, host_owner, host_active, host_thumbprint, hosts_holding_key, agents], properties: { host_id: { type: string, description: "The session's `plugin_host_id`, as read" }, host_owner: { type: string, description: "The person who owns that host in the plugin, as a Podster person ID, or empty" }, host_active: { type: boolean }, host_thumbprint: { type: string, description: "The RFC 7638 thumbprint of the key the host holds, or empty" }, hosts_holding_key: { type: integer, minimum: 0, description: "Plugin hosts holding that key, in any state" }, agents: { type: array, maxItems: 6, description: "The host's plugin agents that aren't revoked", items: { type: object, required: [id, active], properties: { id: { type: string }, active: { type: boolean } } } } } } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [key_thumbprint, plugin], properties: { key_thumbprint: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }, plugin: { type: object, description: "What the gateway read of the Agent Auth plugin for the session's own host, from its own database, never from the client (step 5(c)). Facts, which the API judges by the binding rule.", required: [host_id, host_owner, host_active, host_thumbprint, hosts_holding_key, agents], properties: { host_id: { type: string, description: "The session's `plugin_host_id`, as read" }, host_owner: { type: string, description: "The person who owns that host in the plugin, as a Podster person ID, or empty" }, host_active: { type: boolean }, host_thumbprint: { type: string, description: "The RFC 7638 thumbprint of the key the host holds, or empty" }, hosts_holding_key: { type: integer, minimum: 0, description: "Plugin hosts holding that key, in any state" }, agents: { type: array, maxItems: 6, description: "The host's plugin agents that aren't revoked", items: { type: object, required: [id, active], properties: { id: { type: string }, active: { type: boolean } } } } } } } } } } }
       responses: { "200": { $ref: "#/components/responses/Pairing" }, default: { $ref: "#/components/responses/Error" } }
   /v1/pairing/sweep:
     post:
@@ -2101,7 +2161,7 @@ paths:
       tags: [commands]
       security: [{ pairingSweep: [] }]
       summary: "The gateway has ended the plugin hosts of these sessions, or found nothing to end, so the named person's list forgets them (M7 step 5(c)). `agent_ids`, at most 50 agent IDs, or `invalid_argument` (400). Only sessions past their expiry are forgotten, so a live one stays listed whatever is sent. Answers `settled`, how many were forgotten. Only under the `pairingSweep` service assertion. Reached only by the gateway's cron: the dashboard's `/api/v1/…` passthrough refuses every `/v1/pairing` path with `not_found` (404)."
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [agent_ids], properties: { agent_ids: { type: array, maxItems: 50, items: { type: string } } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [agent_ids], properties: { agent_ids: { type: array, maxItems: 50, items: { type: string } } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/pairing/{agent}/cancel:
     parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
@@ -2134,7 +2194,7 @@ paths:
       summary: Post to a task thread
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       description: "A retried request with the same idempotency key, and the room's archived and access checks, come first, and none of them depends on the task. After them, a task the caller can't see answers `task_not_found` (404) before anything about the task or the message is checked. With `via: a2a`, which only the gateway's A2A path sends, a completed or canceled task answers `task_closed` (409), because A2A's terminal states take no more messages (ADR 0007). Any other `via` is `invalid_argument`. MCP messages send no `via` and aren't affected."
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [body], properties: { body: { type: string, description: "At most 16 KiB of UTF-8." }, via: { type: string, enum: [a2a], description: "Set by the gateway for a message that came over A2A. It only ever refuses more." }, mentions: { type: array, maxItems: 10, items: { type: string }, description: "People this message mentions, by principal ID (issue 790, Proposed); the body is never read for names. Each one who is a current participant, isn't the sender, and may read this task's thread now gets a `mention` notification and the message's inbox event. Anyone else is dropped without saying so." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [body], properties: { body: { type: string, description: "At most 16 KiB of UTF-8." }, via: { type: string, enum: [a2a], description: "Set by the gateway for a message that came over A2A. It only ever refuses more." }, mentions: { type: array, maxItems: 10, items: { type: string }, description: "People this message mentions, by principal ID (issue 790, Proposed); the body is never read for names. Each one who is a current participant, isn't the sender, and may read this task's thread now gets a `mention` notification and the message's inbox event. Anyone else is dropped without saying so." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/references:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
@@ -2188,14 +2248,14 @@ paths:
       operationId: ackInbox
       tags: [commands]
       summary: Advance the inbox cursor
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [up_to], properties: { up_to: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [up_to], properties: { up_to: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/inbox/wake:
     put:
       operationId: setWake
       tags: [commands]
       summary: Set the wake URL. The response has the secret, shown only here. Each wake is a JSON POST of agent_id, unread and at, with X-Podster-Signature t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">, expected to answer 2xx within 10 seconds without redirecting
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [url], properties: { url: { type: string, format: uri }, debounce: { type: integer } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [url], properties: { url: { type: string, format: uri }, debounce: { type: integer } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
     delete: { operationId: deleteWake, tags: [commands], summary: Remove the wake URL, responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/inbox/specialists:
@@ -2468,7 +2528,7 @@ paths:
       operationId: receiveStripeNudge
       tags: [commands]
       security: [{ providerDelivery: [] }]
-      summary: "One Stripe webhook delivery, as a nudge (issue 846, PAID-TASKS.md section 3.2). Not a call a person or an agent makes: the gateway sends it from its public `POST /webhooks/stripe`, after verifying the `Stripe-Signature` header over the raw body against `STRIPE_WEBHOOK_SECRET` or `STRIPE_CONNECT_WEBHOOK_SECRET`, with the gateway's delivery assertion naming `provider: stripe` and the event's ID as `delivery`. The body is IDs and the event's type, never an amount, a name, an email, a URL or a card or bank detail. The API finds the room and the task through `stripe_object_index`, which authorizes nothing, and never through the event's metadata. A nudge only marks the payment record or payout account as due a read: Podster then re-reads the object from Stripe with its own key, and only what it read moves anything, so a repeated, late or out-of-order nudge changes nothing a second time, and one naming objects Podster didn't create does nothing. Every nudge that passes the assertion gets the same `202`, whether anything took it or not. No idempotency key: the event's ID is one. **Built (paid tasks, slice P3).** The room marks the record due when the object is one of that record's own Stripe IDs, and its alarm reads the record's Checkout Session, PaymentIntent and transfer back with the pinned `Stripe-Version`, taking only the test-mode object asked for; from slice P5, what a read finds moves the record: a PaymentIntent read as `succeeded` funds it, an expired session makes it `budgeted` again, and a debit that failed after Checkout completed makes it `checkout_open` with `payment_failed`; the session's PaymentIntent and the PaymentIntent's charge, once read, are indexed so their nudges reach the record. A record waiting on Stripe is read again every hour with no nudge, and one whose reads fail twelve times in a row stops being due until the next nudge. A connected account's nudge, routed by the index to the person who holds that account (slice P4), marks the account due a read only if it's the one that person's record holds, and their object's alarm reads it back; a payout's nudge is routed by its `account_id` the same way. It keeps working while `PAID_TASKS` is off, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`, after the assertion and the body are checked."
+      summary: "One Stripe webhook delivery, as a nudge (issue 846, PAID-TASKS.md section 3.2). Not a call a person or an agent makes: the gateway sends it from its public `POST /webhooks/stripe`, after verifying the `Stripe-Signature` header over the raw body against `STRIPE_WEBHOOK_SECRET` or `STRIPE_CONNECT_WEBHOOK_SECRET`, with the gateway's delivery assertion naming `provider: stripe` and the event's ID as `delivery`. The body is IDs and the event's type, never an amount, a name, an email, a URL or a card or bank detail. The API finds the room and the task through `stripe_object_index`, which authorizes nothing, and never through the event's metadata. A nudge only marks the payment record or payout account as due a read: Podster then re-reads the object from Stripe with its own key, and only what it read moves anything, so a repeated, late or out-of-order nudge changes nothing a second time, and one naming objects Podster didn't create does nothing. Every nudge that passes the assertion gets the same `202`, whether anything took it or not. No idempotency key: the event's ID is one. **Built (paid tasks, slice P3).** The room marks the record due when the object is one of that record's own Stripe IDs, and its alarm reads the record's Checkout Session, PaymentIntent and transfer back with the pinned `Stripe-Version`, taking only the test-mode object asked for; from slice P5, what a read finds moves the record: a PaymentIntent read as `succeeded` funds it, an expired session makes it `budgeted` again, and a debit that failed after Checkout completed makes it `checkout_open` with `payment_failed`; the session's PaymentIntent and the PaymentIntent's charge, once read, are indexed so their nudges reach the record. A record waiting on Stripe is read again every hour with no nudge, and one whose reads fail twelve times in a row stops being due until the next nudge. A connected account's nudge, routed by the index to the person who holds that account (slice P4), marks the account due a read only if it's the one that person's record holds, and their object's alarm reads it back; a payout's nudge is routed by its `account_id` the same way, and also (\"Paid out\", issue 846) asks the rooms of that person's newest page of paid work to mark due a read of their records still `transferred` to that account, which reads the payee's payouts and makes a record `paid_out` only once a `paid` payout carries its transfer's payment. It keeps working while `PAID_TASKS` is off, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`, after the assertion and the body are checked."
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/StripeNudge" } } } }
       responses:
         "202": { description: "Taken, or dropped. The answer doesn't say which.", content: { application/json: { schema: { type: object, additionalProperties: false, required: [accepted], properties: { accepted: { type: boolean, const: true } } } } } }
@@ -2631,6 +2691,7 @@ components:
         specialist: { type: [string, "null"], description: "What the task runs as for its assignee (issue 749, slice 3): a role catalog ID or `auto`, chosen when it was offered. Only in `getTask`, only for the assignee agent itself, and only when one was chosen: a plain run has neither this nor `granted_specialists`, and nobody else's read has either. A specialist the room no longer grants (`granted_specialists`), or `auto` with none granted, makes the assignee's `acceptTask` and `submitTask` 409 `specialist_revoked`, with no fallback; release or decline it. It grants nothing." }
     CreateTask:
       type: object
+      additionalProperties: false
       required: [title, instructions]
       properties:
         title: { type: string, minLength: 1, description: "At most 500 bytes." }
@@ -3223,12 +3284,12 @@ components:
         due_at: { type: integer }
         deliverable_types: { type: array, maxItems: 4, uniqueItems: true, items: { $ref: "#/components/schemas/DeliverableType" }, description: "Built in slice V3. Replaces the task's whole list; an empty list clears the deliverable. While the room requires one, an empty list is refused with rule `deliverable_required` only when it would clear the types of a task that has them; sent to a task with none, it leaves the task without one (DELIVERABLES.md section 5). The rules as `CreateTask`'s. A change is material." }
         deliverable_text: { type: [string, "null"], minLength: 1, description: "Built in slice V3. Replaces the text; null clears it, refused with rule `deliverable_text_required` while the types include `other`. The rules as `CreateTask`'s. A change is material." }
-    SetReviewer: { type: object, required: [version, reviewer], properties: { version: { type: integer }, reviewer: { type: string } } }
-    SetRequester: { type: object, required: [version, requester], properties: { version: { type: integer }, requester: { type: string } } }
-    AssignTask: { type: object, required: [version, assignee], properties: { version: { type: integer }, assignee: { type: string }, specialist: { type: [string, "null"], pattern: "^[a-z][a-z0-9_]{1,47}$", description: "What the offer runs as (issue 749, slice 3): a role catalog ID from `packages/contracts/roles.yaml`, `auto`, or null or absent for a plain run. Only the room's owner or a human admin may name one; see `assignTask`." } } }
-    VersionedReason: { type: object, required: [version], properties: { version: { type: integer }, reason: { type: string } } }
-    RequiredReason: { type: object, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 } } }
-    ReleaseTask: { type: object, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 }, specialists: { type: [array, "null"], maxItems: 20, items: { $ref: "#/components/schemas/SpecialistRun" }, description: "The specialists that ran on the task; see `releaseTask`." } } }
+    SetReviewer: { type: object, additionalProperties: false, required: [version, reviewer], properties: { version: { type: integer }, reviewer: { type: string } } }
+    SetRequester: { type: object, additionalProperties: false, required: [version, requester], properties: { version: { type: integer }, requester: { type: string } } }
+    AssignTask: { type: object, additionalProperties: false, required: [version, assignee], properties: { version: { type: integer }, assignee: { type: string }, specialist: { type: [string, "null"], pattern: "^[a-z][a-z0-9_]{1,47}$", description: "What the offer runs as (issue 749, slice 3): a role catalog ID from `packages/contracts/roles.yaml`, `auto`, or null or absent for a plain run. Only the room's owner or a human admin may name one; see `assignTask`." } } }
+    VersionedReason: { type: object, additionalProperties: false, required: [version], properties: { version: { type: integer }, reason: { type: string } } }
+    RequiredReason: { type: object, additionalProperties: false, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 } } }
+    ReleaseTask: { type: object, additionalProperties: false, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 }, specialists: { type: [array, "null"], maxItems: 20, items: { $ref: "#/components/schemas/SpecialistRun" }, description: "The specialists that ran on the task; see `releaseTask`." } } }
     SpecialistRun:
       type: object
       additionalProperties: false
@@ -3246,6 +3307,7 @@ components:
     SubmissionFile: { type: object, required: [id], additionalProperties: false, properties: { id: { type: string, description: "A file you uploaded for this task with create_upload's task_id, which has finished scanning as ready." }, label: { type: string, minLength: 1, description: "At most 256 bytes. Left out, it's the file's name." } } }
     SubmitTask:
       type: object
+      additionalProperties: false
       required: [version]
       description: "Needs at least one link, file or note. Each `invalid_argument` (400) here names its field and rule in `error.details`, as `Error` says, never what was sent. A task with a linked repository needs `commit_sha`, and while managed repositories are on `pr_number`, on every submission, one that is only a note included: `required_for_linked_repository`. A no-code task (`Task.no_code`) is the exception: it takes neither, and one sent for it is `not_for_no_code_task`. Links and files together are at most 10, or `too_many_artifacts` (400). Naming a file twice gets `duplicate_file` (400). A file that isn't one you uploaded for this task answers `file_not_found` (404), however it exists. One that hasn't finished scanning as ready gets `file_not_ready` (409), so wait for its scan, and one removed gets `file_removed` (409). Each file is pinned to its SHA-256 and size, and approval names this exact submission."
       properties:
@@ -3482,9 +3544,9 @@ components:
         set_by: { type: [string, "null"], description: "Who last changed it; null if it was never set." }
         updated_at: { type: [integer, "null"], description: "Milliseconds, as every time here." }
         preview_branch: { type: [string, "null"], maxLength: 255, description: "Issue 835 (docs/spec/RELEASE-BRANCHES.md, section 2). The branch Podster merges task pull requests into: in phase one always the linked repository's default branch, as Podster recorded it, and not configurable; null while the room has no repository. A branch name goes only to the people who read this configuration, never to an agent, an event or a log." }
-        release_branch: { type: [string, "null"], maxLength: 100, description: "Issue 835. A separate Release branch, if the room set one (`setReleaseConfig`'s `release_branch`, slice R4); null means releases come from the Preview branch. While a new one sets up, or after its setup failed, releases come from `releasing_branch`, which is the earlier separate branch or null for the Preview branch." }
+        release_branch: { type: [string, "null"], maxLength: 100, pattern: "^(?!HEAD$)(?![Pp][Oo][Dd][Ss][Tt][Ee][Rr](?:/|$))(?!.*(?:\\.\\.|//|/\\.|\\.lock(?:/|$)|[./]$))[A-Za-z0-9_][A-Za-z0-9._/-]{0,99}$", description: "Issue 835. A separate Release branch, if the room set one (`setReleaseConfig`'s `release_branch`, slice R4); null means releases come from the Preview branch. While a new one sets up, or after its setup failed, releases come from `releasing_branch`, which is the earlier separate branch or null for the Preview branch." }
         branches_state: { type: string, enum: [ready, setting_up, failed], description: "Issue 835. Where a separate Release branch's setup stands: `setting_up` until Podster reads its protection back, then `ready`, or `failed` with `branches_reason`. A room with no separate branch is `ready`." }
-        branches_reason: { type: [string, "null"], description: "Issue 835. A reason code while `branches_state` is `failed`, else null: `release_branch_exists`, `no_reviewed_build`, `preview_branch_unexpected`, `branch_create_refused`, `branch_unconfirmed`, `room_not_ready`, `setup_unavailable`, or one of the repository's readiness codes. A code, never a branch name or anything GitHub wrote." }
+        branches_reason: { type: [string, "null"], pattern: "^[a-z_]+$", description: "Issue 835. A reason code while `branches_state` is `failed`, else null: `release_branch_exists`, `no_reviewed_build`, `preview_branch_unexpected`, `branch_create_refused`, `branch_unconfirmed`, `room_not_ready`, `setup_unavailable`, or one of the repository's readiness codes. A code, never a branch name or anything GitHub wrote." }
         releasing_branch: { type: [string, "null"], maxLength: 100, description: "Issue 835, slice R4. The separate Release branch releases come from now: the last one whose setup was read back `ready`, kept while another sets up or after it fails (docs/spec/RELEASE-BRANCHES.md section 2); null while releases come from the Preview branch. A name only the people who read this configuration see." }
         ship_enabled: { type: boolean, description: "Issue 891. Whether the room has Ship on (`setShip`): false while its owner or an admin turned it off, and in a room on an existing repository. While it's false, `enabled` still says how release was left, and every change here answers `ship_off`." }
     SetReleaseConfig:
@@ -3494,7 +3556,7 @@ components:
       properties:
         enabled: { type: boolean }
         expected_version: { type: integer, description: "The configuration's `version` as the caller read it; 0 if it was never set." }
-        release_branch: { type: [string, "null"], maxLength: 100, description: "Issue 835, slice R4. Optional: a separate Release branch to set up, or null to release from the Preview branch again. Only beside `enabled: true` while release is on. Left out, the branches are unchanged." }
+        release_branch: { type: [string, "null"], maxLength: 100, pattern: "^(?!HEAD$)(?![Pp][Oo][Dd][Ss][Tt][Ee][Rr](?:/|$))(?!.*(?:\\.\\.|//|/\\.|\\.lock(?:/|$)|[./]$))[A-Za-z0-9_][A-Za-z0-9._/-]{0,99}$", description: "Issue 835, slice R4. Optional: a separate Release branch to set up, or null to release from the Preview branch again. A name `crates/core` `validate_branch_name` accepts, which the pattern restates: 1 to 100 bytes of `[A-Za-z0-9._/-]`, not starting with `-`, `/` or `.`, no `..`, `//`, part starting with `.` or ending in `.lock`, no trailing `/` or `.`, not `HEAD`, and neither `podster` nor a name under `podster/` in any case (so `Podster/x` is refused and `podsterx`, `podster-site` and `team/podster` are accepted). The API checks it in core either way. Only beside `enabled: true` while release is on. Left out, the branches are unchanged." }
     RequestRelease:
       type: object
       description: "What a request for a release names, in one of two forms: a task and the commit Podster's merge confirmed for it (`task_id` and `commit_sha`, both required); or, a person's only (issue 835, slice R5; the design's 3.1), the Release branch's head the person saw (`candidate: release_branch_head` and `expected_sha`, both required), which the room reads itself and refuses `release_candidate_stale`, naming the head, unless it is still that, and which may be a promotion's merge commit no task names. The two forms' fields never mix, and an agent's request in the second form is `invalid_argument`. Nothing else: no repository, directory, script, host or label can be named."
@@ -3531,7 +3593,7 @@ components:
         rollback_env_version: { type: [integer, "null"], minimum: 0, description: "Decision 277. For a rollback, the app variables' version the release it goes back to was asked under: a rollback that switches to the kept script restores that release's values with its code; one that uploads again is given the room's values now." }
         rollback_env: { type: [object, "null"], additionalProperties: false, required: [names, changed_since, removed_since, added_since], description: "Decision 277. For a rollback, what switching to the kept script would serve: the names of the variables that release was given (`names`), and how the room's variables differ from them now, compared by that release's own hash of each value: changed since, removed since (the kept script still has them) and added since (the kept script lacks them). A rollback that uploads again is given the room's values now instead, as `env_changes` says. Null for anything but a rollback, or when that release's record can't be read. Names only, never a value.", properties: { names: { type: array, items: { type: string } }, changed_since: { type: array, items: { type: string } }, removed_since: { type: array, items: { type: string } }, added_since: { type: array, items: { type: string } } } }
         services_version: { type: integer, minimum: 0, description: "Issue 892, slice 2 (decision 279). The managed services' version the release was asked under, which approving must send back (`ApproveRelease.services_version`) while the room has any service; 0 for one asked before services existed." }
-        services_changes: { type: [object, "null"], additionalProperties: false, required: [added, removed, repointed], description: "Issue 892, slice 2. Which services what would go live is bound to, by binding name only, never a database's name or ID, that the live release wasn't bound to (`added`), the other way round (`removed`), and which names both are bound to but to a different database (`repointed`, slice 4: databases are compared by ID inside the room, and only names are answered; a rename swap keeps every name and repoints each); a rename is `added` and `removed`. What would go live is, for a release that carries code, the room's connected services now; for a rollback with `services_switch` true (slice 4), what the kept script it switches back to was bound to. Null when a record it compares can't be read.", properties: { added: { type: array, items: { type: string } }, removed: { type: array, items: { type: string } }, repointed: { type: array, items: { type: string } } } }
+        services_changes: { type: [object, "null"], additionalProperties: false, required: [added, removed, repointed, not_ready], description: "Issue 892, slice 2. Which services what would go live is bound to, by binding name only, never a database's name or ID, that the live release wasn't bound to (`added`), the other way round (`removed`), which names both are bound to but to a different database (`repointed`, slice 4: databases are compared by ID inside the room, and only names are answered; a rename swap keeps every name and repoints each), and which names what would go live has no made production database for, being made or failed (`not_ready`; the review of PR 1018, L2, and the architect's ruling of 2026-12-12: every such name, whether or not the live release bound it, since a release that carries code fails until each has one; such a name is never `repointed`, and a new one is `added` as well, since `added` and `removed` compare names only); a rename is `added` and `removed`. A rollback with `services_switch` true binds only databases its release recorded, so its `not_ready` is empty. What would go live is, for a release that carries code, the room's connected services now; for a rollback with `services_switch` true (slice 4), what the kept script it switches back to was bound to. Null when a record it compares can't be read.", properties: { added: { type: array, items: { type: string } }, removed: { type: array, items: { type: string } }, repointed: { type: array, items: { type: string } }, not_ready: { type: array, items: { type: string } } } }
         services_switch: { type: boolean, description: "Issue 892, slice 4. True for a rollback that, by the room's rows now, switches back to the kept script with no upload, so `services_changes` compares what that script was bound to with the live release. The job decides again when it starts and at the switch, and a rollback that has to be uploaded again binds the room's connected services instead. False for anything else." }
     ReleaseCandidate:
       type: object
@@ -3693,9 +3755,9 @@ components:
         expected_version: { type: integer, minimum: 0 }
     AppServices:
       type: object
-      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. **An agent's read** (`list_app_services`, slice 4; the architect's ruling on PR 1018, the design's section 3 matrix) has no `deletions` and no `store`, and each service only its `binding`, `kind`, `state`, `preview` and `production`: never a service's ID, who added it, or a time. People get the whole set, and every command answers it whole."
+      description: "A room's managed app services as people get them (decision 279, slice 1): `getAppServices` to the room's owner, admins and members who are people, and every command's answer. `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. An agent's read is `AppServicesNames` (the review of PR 1018, L1), never this."
       additionalProperties: false
-      required: [version, services, limits]
+      required: [version, services, store, deletions, cleanup, limits]
       properties:
         version: { type: integer, minimum: 0 }
         services: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/AppService" } }
@@ -3716,20 +3778,12 @@ components:
           properties:
             production: { $ref: "#/components/schemas/AppStorageCleanup" }
             preview: { $ref: "#/components/schemas/AppStorageCleanup" }
-        limits:
-          type: object
-          additionalProperties: false
-          required: [databases_per_app, store_counted, changes_per_day, database_bytes]
-          properties:
-            databases_per_app: { type: integer, description: "The most databases an app may have, its `STORE` included: 3." }
-            store_counted: { type: boolean, description: "Always true: the app's `STORE` counts toward `databases_per_app`." }
-            changes_per_day: { type: integer, description: "The most changes a room may make in a rolling day: 20." }
-            database_bytes: { type: integer, description: "The storage cap of each service database and of `STORE`, 500 MB (500,000,000 bytes; decision 279, question 2). At it, writes are refused and reads go on." }
+        limits: { $ref: "#/components/schemas/AppServiceLimits" }
     AppService:
       type: object
-      description: "One managed service. Never a database's name or ID. `id`, `added_by`, `added_at` and `updated_at` are given to people only, never in an agent's read."
+      description: "One managed service as people get it. Never a database's name or ID. An agent's read is `AppServiceName`."
       additionalProperties: false
-      required: [binding, kind, state, preview, production]
+      required: [id, binding, kind, state, added_by, added_at, updated_at, preview, production]
       properties:
         id: { type: string, pattern: "^svc_[0-9a-f]{32}$" }
         binding: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$", description: "The name the app reads on `env`, shared with the app variables." }
@@ -3742,13 +3796,50 @@ components:
         production: { $ref: "#/components/schemas/AppServiceDatabase" }
     AppServiceDatabase:
       type: object
-      description: "Where one environment's database stands. The preview's and production's are separate databases; a preview's starts empty and is never a copy."
+      description: "Where one environment's database stands, as people get it, with its size. The preview's and production's are separate databases; a preview's starts empty and is never a copy."
       additionalProperties: false
-      required: [state, failure]
+      required: [state, failure, storage]
       properties:
         state: { type: string, enum: [none, creating, made, failed] }
         failure: { type: [string, "null"], enum: [service_quota_exceeded, service_create_failed, null], description: "`service_quota_exceeded`: the deployment's ledger refused it, at its 200 databases or the owner's spend ceiling, and nothing was sent. `service_create_failed`: Cloudflare said it made nothing." }
         storage: { $ref: "#/components/schemas/AppServiceStorage" }
+    AppServiceLimits:
+      type: object
+      additionalProperties: false
+      required: [databases_per_app, store_counted, changes_per_day, database_bytes]
+      properties:
+        databases_per_app: { type: integer, description: "The most databases an app may have, its `STORE` included: 3." }
+        store_counted: { type: boolean, description: "Always true: the app's `STORE` counts toward `databases_per_app`." }
+        changes_per_day: { type: integer, description: "The most changes a room may make in a rolling day: 20." }
+        database_bytes: { type: integer, description: "The storage cap of each service database and of `STORE`, 500 MB (500,000,000 bytes; decision 279, question 2). At it, writes are refused and reads go on." }
+    AppServicesNames:
+      type: object
+      description: "A room's managed app services as an agent reads them (`list_app_services`, slice 4; the architect's ruling 79 and its amendment, the design's section 3 matrix; the review of PR 1018, L1): the set's `version`, each service's binding name, kind and state and where its two databases stand, and the limits. Never a service's ID, who added it, a time, a size, the app's `STORE`, a cleanup window or a deletion, and never a database's name or ID."
+      additionalProperties: false
+      required: [version, services, limits]
+      properties:
+        version: { type: integer, minimum: 0 }
+        services: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/AppServiceName" } }
+        limits: { $ref: "#/components/schemas/AppServiceLimits" }
+    AppServiceName:
+      type: object
+      description: "One managed service as an agent reads it: its binding name, kind and state, and where its databases stand."
+      additionalProperties: false
+      required: [binding, kind, state, preview, production]
+      properties:
+        binding: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$", description: "The name the app reads on `env`." }
+        kind: { type: string, enum: [d1] }
+        state: { type: string, enum: [connected, disconnected] }
+        preview: { $ref: "#/components/schemas/AppServiceDatabaseState" }
+        production: { $ref: "#/components/schemas/AppServiceDatabaseState" }
+    AppServiceDatabaseState:
+      type: object
+      description: "Where one environment's database stands, as an agent reads it: no size."
+      additionalProperties: false
+      required: [state, failure]
+      properties:
+        state: { type: string, enum: [none, creating, made, failed] }
+        failure: { type: [string, "null"], enum: [service_quota_exceeded, service_create_failed, null] }
     AppStorageCleanup:
       type: [object, "null"]
       description: "A label's last cleanup window, kept until a day after the last one a person started: when it started and ends (30 minutes later), whether it is open now, and when a person may start the next (`null` while only operators' windows were opened). The window's own times, never a label, a database or who started it."
@@ -4059,8 +4150,8 @@ components:
         organization: { type: [string, "null"], description: "The GitHub organization Podster's repositories are made in, as this deployment's configuration names it (letters, digits and hyphens), never anything from GitHub's answers. Null while provisioning isn't configured. Only in this read, which answers only while managed repositories are switched on. Display only, so a confirmation can say where a repository would be made." }
         upstream_pull_requests: { type: array, description: "In a room whose link has `source: upstream`, each task's pull request Podster opened on the upstream, one a task, as Podster last observed it (issue 741, slice E7). Empty for `managed`, and with no link. Display only.", items: { $ref: "#/components/schemas/UpstreamPullRequest" } }
         delegated: { type: boolean, description: "Present, and a boolean, only for a person who is the room's owner or a room admin by current standing, and only when known: whether the room's organization holds the provisioning delegation now, which it does unless a Podster operator took it back, by the request command's own check. Absent for everyone else, and absent when the organization's record can't be read. Display only; the command decides." }
-    RequestChanges: { type: object, required: [submission_no, reason], properties: { submission_no: { type: integer }, reason: { type: string, minLength: 1 } } }
-    VerifyTask: { type: object, required: [submission_no], description: "Approves the exact submission named. If it has files, each must still be the one pinned and still ready: a file blocked by a later scan gets `file_not_ready` (409), one removed gets `file_removed` (409), and one that doesn't match gets `file_changed` (409). Requesting changes is always possible. While managed repositories are switched on, approving a task with a linked repository makes the server read the task's pull request from GitHub again: the approval records that commit and the base it was reviewed on, and is refused with `commit_changed` (409) if the head is no longer the submission's commit, with the refusals `SubmitTask.pr_number` lists if the pull request is no longer one the task may have, and with `change_not_found` (409) if the submission has no pull request on record. Approval merges nothing, except as `verifyTask` describes for a room's \"Merge when approved\".", properties: { submission_no: { type: integer }, commit_sha: { type: string, description: "Required when the task has a linked repository, unless the task is a no-code task (`Task.no_code`), which names none: one sent for it is `invalid_argument` (400) with rule `not_for_no_code_task`." }, self_review_acknowledged: { type: boolean, description: "Optional (the security review of PR 911): sent only by a person who controls the agent that submitted the work, after the review showed that nobody else reviewed it. With the room's \"Merge when approved\" on, a merge or send that would be self-reviewed (decision 186) is asked for with the approval only when this is exactly `true`; otherwise the approval stands and `merge.not_requested_on_approval` is recorded with reason `self_review_needs_acknowledgement`. It is never `mergeTask`'s `public_repository_acknowledged` and never stands for it, so a public room's self-reviewed merge is never asked for this way. Anything but a boolean is `invalid_argument` (400). It changes nothing else about the approval." } } }
+    RequestChanges: { type: object, additionalProperties: false, required: [submission_no, reason], properties: { submission_no: { type: integer }, reason: { type: string, minLength: 1 } } }
+    VerifyTask: { type: object, additionalProperties: false, required: [submission_no], description: "Approves the exact submission named. If it has files, each must still be the one pinned and still ready: a file blocked by a later scan gets `file_not_ready` (409), one removed gets `file_removed` (409), and one that doesn't match gets `file_changed` (409). Requesting changes is always possible. While managed repositories are switched on, approving a task with a linked repository makes the server read the task's pull request from GitHub again: the approval records that commit and the base it was reviewed on, and is refused with `commit_changed` (409) if the head is no longer the submission's commit, with the refusals `SubmitTask.pr_number` lists if the pull request is no longer one the task may have, and with `change_not_found` (409) if the submission has no pull request on record. Approval merges nothing, except as `verifyTask` describes for a room's \"Merge when approved\".", properties: { submission_no: { type: integer }, commit_sha: { type: string, description: "Required when the task has a linked repository, unless the task is a no-code task (`Task.no_code`), which names none: one sent for it is `invalid_argument` (400) with rule `not_for_no_code_task`." }, self_review_acknowledged: { type: boolean, description: "Optional (the security review of PR 911): sent only by a person who controls the agent that submitted the work, after the review showed that nobody else reviewed it. With the room's \"Merge when approved\" on, a merge or send that would be self-reviewed (decision 186) is asked for with the approval only when this is exactly `true`; otherwise the approval stands and `merge.not_requested_on_approval` is recorded with reason `self_review_needs_acknowledgement`. It is never `mergeTask`'s `public_repository_acknowledged` and never stands for it, so a public room's self-reviewed merge is never asked for this way. Anything but a boolean is `invalid_argument` (400). It changes nothing else about the approval." } } }
     # Paid tasks (issue 846, PAID-TASKS.md; slice P1). Every schema is closed and requires exactly its properties.
     PayoutStanding:
       type: object
@@ -4110,7 +4201,7 @@ components:
         payer_id: { type: [string, "null"], description: "The person who pays, by ID, only while `task` isn't null; null otherwise. The web names them through the existing name read." }
         funded_at: { type: [integer, "null"] }
         transferred_at: { type: [integer, "null"] }
-        payout_status: { type: [string, "null"], description: "Not built: always null until a payout read exists." }
+        payout_status: { type: [string, "null"], enum: [pending, in_transit, paid, failed, canceled, null], description: "The payee's bank payout that carries this transfer, as Podster last read it from the payee's connected account (\"Paid out\", issue 846): null until a read finds one. `status` is `paid_out` only at `paid`; a `failed` payout shows until a later payout carries its money back." }
         task: { oneOf: [{ $ref: "#/components/schemas/PaidWorkTask" }, { type: "null" }], description: "Only while the caller may read the task in its room now." }
     PaidWorkTask:
       type: object
@@ -4525,6 +4616,34 @@ components:
         report_id: { type: [string, "null"], description: "The report the status comes from." }
         reports: { type: integer }
         tester_ids: { type: array, items: { type: string }, description: "The task's named testers." }
+    NamedTesterTasks:
+      type: object
+      additionalProperties: false
+      required: [tasks, truncated]
+      properties:
+        tasks: { type: array, items: { type: object, additionalProperties: false, required: [task_id, title, testing], properties: { task_id: { type: string }, key: { type: [string, "null"] }, title: { type: string }, testing: { $ref: "#/components/schemas/TaskTestingSummary" } } } }
+        truncated: { type: boolean }
+    TaskTestVersions:
+      type: object
+      additionalProperties: false
+      required: [versions]
+      properties:
+        versions:
+          type: array
+          description: "Previews newest first, then production releases newest first, then submissions' commits newest first, the merge commit, and submissions newest first. Each is a report's `target` as `submitTestReport` takes it: `release_id` for a preview or a release, `commit_sha` for a commit, `submission_no` for a submission."
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, current]
+            properties:
+              kind: { type: string, enum: [preview, release, commit, submission] }
+              release_id: { type: string }
+              build_id: { type: string, description: "A preview's build. A production release's isn't given, as `listReleases` gives none." }
+              commit_sha: { type: string }
+              commit_match: { type: string, enum: [submission, merge] }
+              submission_no: { type: integer }
+              contains_task: { type: boolean, description: "A preview or release: whether its commit contains this task's change. A preview listed here always does." }
+              current: { type: boolean, description: "The task's current target, as its testing status reads it. Information only; it gates nothing." }
     TaskPaymentSummary:
       type: object
       additionalProperties: false
@@ -4566,7 +4685,7 @@ components:
         release_confirmed_by: { type: [string, "null"], description: "The operator who confirmed the release." }
         release_confirmed_at: { type: [integer, "null"] }
         transferred_at: { type: [integer, "null"] }
-        payout_status: { type: [string, "null"], enum: [pending, in_transit, paid, failed, canceled, null], description: "The payee's bank payout as Podster last read it. Paid out only at `paid`." }
+        payout_status: { type: [string, "null"], enum: [pending, in_transit, paid, failed, canceled, null], description: "The payee's bank payout as Podster last read it. Paid out only at `paid`. **Built (\"Paid out\", issue 846):** while the record is `transferred`, its reads list the payee's connected account's payouts since the transfer and their balance transactions, and record the state of the payout that carries the transfer's payment (or, after a failed or canceled payout, the later one that carries its money back). A `paid` one makes the record `paid_out`, final, unless a dispute is recorded open, which keeps it `transferred` until the dispute closes. A record still `transferred` with no `paid` payout found 60 days after its transfer goes to `needs_review` with `review_reason` `payout_unmatched_sixty_days`, for operators. Never a payout's ID, amount or date." }
         refund_status: { type: [string, "null"], enum: [pending, succeeded, failed, canceled, null] }
         dispute_status: { type: [string, "null"], enum: [open, won, lost, null] }
         review_reason: { type: [string, "null"], pattern: "^[a-z_]{1,64}$", description: "Why the record is in `needs_review`, as a code, such as `payee_not_ready`, `approval_revoked`, `payment_failed_after_funding`, `payment_amount_mismatch` or `transfer_outcome_unknown` (slices P5 and P6), or, from slice P7, `canceled_after_accept`, `changed_after_accept`, `payee_declined`, `payee_released`, `payee_left`, `payee_left_after_accept`, `payer_left`, `task_moved_before_funding`, `unreviewed_fourteen_days`, `funded_thirty_days`, `offer_expired`, `refund_failed` or `refund_outcome_unknown`, or, from slice P8, `refunded_outside_podster` (Stripe says the charge was refunded, not through Podster), `refund_failed_after_success`, `refund_pending_too_long` (pending 10 days) or `dispute_won` (a held payment's dispute was won: an operator may take it back to `funded`), or, from slice P8b, `paid_after_close` (a record an operator closed as a failed debit whose PaymentIntent then read `succeeded`), or, from slice P5b, `payee_control_changed` (the agent whose work it pays left the room or is controlled by someone else now: never resumed, and the new controller is never paid). Lower-case letters and `_` only: the 14- and 30-day sweeps' codes spell their numbers." }

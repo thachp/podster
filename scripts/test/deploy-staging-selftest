@@ -922,6 +922,24 @@ git -C "$tmp/seed" add -A && commit "$tmp/seed" "a const read as a secret too" &
 quiet git -C "$work" fetch origin && quiet git -C "$work" checkout --detach origin/main
 refused "a const read both as a secret and as plain configuration" 'reads PUBLIC_SUFFIX_RULES both as a secret and as plain configuration'
 check "the real source reads no name both ways" bash -c 'node "$1" names "$2" > /dev/null' _ "$scripts/setting-names.mjs" "$scripts/../apps/api/src"
+# Only the API's own reader makes a file's consts settings: a wrapper named `setting` that takes only the env, a
+# definition and the word in a comment don't (followups audit, 2026-12-12), while `crate::setting(&self.env, …)` and
+# `env.var(` still do.
+reads_check='const { settingNames } = await import(process.env.SETTING_NAMES);
+const got = (text) => settingNames({ "a.rs": text }).join(",");
+const cases = [
+  ["const KEY: &str = \"WRAPPED\";\nfn f(env: &Env) { crate::previews::setting(env); }", ""],
+  ["const KEY: &str = \"WRAPPED\";\nfn f(env: &Env) { crate::releases::setting(&self.env); }", ""],
+  ["const KEY: &str = \"DEFINED\";\npub(crate) fn setting(env: &Env, name: &str) -> Setting { todo!() }", ""],
+  ["const KEY: &str = \"PROSE\";\n// waits for the controller setting (owner Q1)", ""],
+  ["const KEY: &str = \"PROSE\";\nfn f(x: &X) { x.setting(a, KEY); }", ""],
+  ["const KEY: &str = \"READ\";\nfn f(env: &Env) { crate::setting(&self.env, KEY); }", "READ"],
+  ["const KEY: &str = \"READ\";\nfn f(env: &Env) { setting(env, KEY); }", "READ"],
+  ["const KEY: &str = \"READ\";\nfn f(env: &Env) { env.var(KEY); }", "READ"],
+];
+const wrong = cases.filter(([text, want]) => got(text) !== want);
+if (wrong.length) { console.log(wrong.map(([text]) => text).join("\n---\n")); process.exit(1); }'
+check "only the API's own setting reader makes a file's consts settings" env SETTING_NAMES="$scripts/setting-names.mjs" node --input-type=module -e "$reads_check"
 
 printf 'wrangler-fails\n' > "$fix/secret-list"
 check "a secret list wrangler can't give is refused, exit 1" deploy 1

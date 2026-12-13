@@ -61,6 +61,7 @@ fn role_is_open(sql: &SqlStorage, id: &str) -> R<()> {
 
 pub(super) fn handle_add(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::PlanRelationship))?;
+    only_keys(body, crate::closed_bodies::ADD_PLANNED_RELATIONSHIP)?;
     require_policy_version(sql, body)?;
     let from = required(body, "from_role_id")?;
     let to = required(body, "to_role_id")?;
@@ -134,6 +135,7 @@ pub(super) fn handle_remove(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::PlanRelationship))?;
+    only_keys(body, crate::closed_bodies::REMOVE_PLANNED_RELATIONSHIP)?;
     require_policy_version(sql, body)?;
     let found = rows(
         sql,

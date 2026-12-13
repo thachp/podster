@@ -119,7 +119,29 @@ module.exports = ({ src: page0, section }) => {
   go('settings'); want('off settings', html, 'Switched off on Podster');
   // With the switch off, a payment read can't open a round.
   S.trouble.irwOff = false; go('idea-rewards'); click({ act: 'irw-ask', v: 'close' }); click({ act: 'irw-close' }); input('irw-base', '20'); input('irw-budget', '50'); submit('irw-round'); eq('third checkout', S.irw.round.st, 'checkout_open');
-  S.trouble.irwOff = true; click({ act: 'irw-demo', v: 'paid' }); eq('off: not funded', S.irw.round.st, 'checkout_open');
+  // A payment that lands while it's off is held for operators (core decide_funding: needs_review, rewards_off): it funds nothing,
+  // and the round stops counting as open, so it never leaves the page on "Waiting for Stripe" or blocks the next round.
+  S.trouble.irwOff = true; click({ act: 'irw-demo', v: 'paid' }); eq('off: held, not funded', S.irw.round.st, 'needs_review');
+  c = go('idea-rewards'); none('off: held', c, 'Waiting for Stripe', '>Funded<'); want('off: held', c, 'Didn\'t open. $50 arrived while idea rewards were switched off', 'data-act="irw-demo" data-v="held-refunded"', 'data-form="irw-round"');
+  // While operators hold that payment, the workroom can't go public or be deleted (payments_open; core's holds_room, ruling 97),
+  // until they refund it. The promised rewards and the earlier round are set aside here, so only the held round counts.
+  const keepRw = S.irw.rw, keepLast = S.irw.last; S.irw.rw = {}; S.irw.last = null;
+  const holdCheck = (held) => {
+    const pubHold = 'this workroom can\'t be made public: Podster\'s operators still hold a round\'s payment until they refund it';
+    const delHold = 'this workroom can\'t be deleted: Podster\'s operators still hold a round\'s payment until they refund it';
+    const was = S.brief.pub; S.brief.pub = false; S.brief.pubAsk = true; let b = go('brief');
+    (held ? want : none)('hold public ' + held, b, pubHold); if (held) want('hold public button', b, '<button class="btn primary" disabled>Make public</button>');
+    click({ act: 'brief-pub-yes' }); eq('hold public refused ' + held, S.brief.pub, !held); S.brief.pub = was; S.brief.pubAsk = false;
+    S.setTab = 'general'; go('settings'); click({ act: 'del-ask', k: 'room' }); input('deltext', 'Customer order tracker'); b = content();
+    (held ? want : none)('hold delete ' + held, b, delHold); if (held) want('hold delete button', b, 'data-act="del-yes" disabled');
+    if (held) { click({ act: 'del-yes' }); eq('hold delete refused', !!S.roomGone, false); }
+    click({ act: 'del-cancel' });
+  };
+  holdCheck(true);
+  click({ act: 'irw-demo', v: 'held-refunded' }); eq('held refunded', S.irw.round.refundSt, 'refunded');
+  holdCheck(false); S.irw.rw = keepRw; S.irw.last = keepLast; want('held refunded', go('idea-rewards'), 'Refunded to you.');
+  S.trouble.irwOff = false; input('irw-base', '20'); input('irw-budget', '50'); submit('irw-round'); eq('a new round after a held payment', S.irw.round.st, 'checkout_open');
+  click({ act: 'irw-demo', v: 'paid' }); eq('the new round funds', S.irw.round.st, 'funded');
   S.trouble.irwOff = false; S.as = 'elena'; S.ideas.as = 'elena';
   console.log('IDEA-REWARDS-OK');
 }

@@ -310,6 +310,9 @@ pub(super) fn handle_set(sql: &SqlStorage, caller: &Caller, body: &Value, now: i
     if !may_set_rules(caller) {
         return Err(ApiError::not_allowed());
     }
+    // The contract's fields, answered as core's own check answers an unknown key.
+    only_keys(body, crate::closed_bodies::SET_RUNNER_RULES)
+        .map_err(|_| refusal(&RulesError::InvalidArgument("rules")))?;
     let next = draft_of(body)
         .and_then(|draft| check_rules(&draft))
         .map_err(|e| refusal(&e))?;

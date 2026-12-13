@@ -205,7 +205,9 @@ pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STAT
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
 #[cfg(feature = "failpoints")]
 pub(crate) use room_delete::erased_tables;
-pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
+pub(crate) use room_delete::{
+    INTERNAL_ROOM_DELETION_OWING, INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK,
+};
 pub(crate) use service_delete::INTERNAL_APP_SERVICES_DELETE;
 pub(crate) use storage_cleanup::INTERNAL_STORAGE_CLEANUP;
 pub(crate) use store_delete::INTERNAL_APP_DATA_DELETE;
@@ -583,53 +585,26 @@ pub(crate) fn check_new_room(name: &str, goal: Option<&str>) -> R<()> {
     validate_brief(goal, None).map_err(|e| ApiError::from_core(&e))
 }
 
-/// Refuses a body with a key the command doesn't name, as its contract's `additionalProperties: false` says, so a
-/// misspelled field is never silently ignored (architect 2026-12-13).
-fn only_keys(body: &Value, allowed: &[&str]) -> R<()> {
-    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if object.keys().all(|key| allowed.contains(&key.as_str())) {
-        Ok(())
-    } else {
-        Err(ApiError::invalid_argument())
-    }
-}
+use crate::closed_bodies as closed;
+pub(crate) use crate::closed_bodies::only_keys;
 
-/// The fields each task verb's body takes, as its contract names them. Some are read past `parse_command`: the files
-/// and pull request of a submit, the specialists of an assign, submit or release, and an approval's acknowledgement.
+/// The fields each task verb's body takes, as its contract names them (`closed_bodies`). Some are read past
+/// `parse_command`: the deliverable of an update, the files and pull request of a submit, the specialists of an assign,
+/// submit or release, and an approval's acknowledgement. `reason` is in accept's contract body, and agents' accept_task
+/// sends it, though nothing reads it.
 fn task_verb_keys(verb: &str) -> &'static [&'static str] {
     match verb {
-        "update" => &[
-            "version",
-            "title",
-            "instructions",
-            "acceptance_criteria",
-            "due_at",
-            // The deliverable (issue 977), which `deliverables::patch_of` reads.
-            "deliverable_types",
-            "deliverable_text",
-        ],
-        "set-reviewer" => &["version", "reviewer"],
-        "set-requester" => &["version", "requester"],
-        "assign" => &["version", "assignee", "specialist"],
-        // `reason` is in accept's contract body, and agents' accept_task sends it, though nothing reads it.
-        "accept" => &["version", "reason"],
-        "decline" | "cancel" => &["version", "reason"],
-        "release" => &["version", "reason", "specialists"],
-        "submit" => &[
-            "version",
-            "artifacts",
-            "files",
-            "note",
-            "commit_sha",
-            "pr_number",
-            "specialists",
-        ],
-        "request-changes" => &["submission_no", "reason"],
-        "verify" => &[
-            "submission_no",
-            "commit_sha",
-            merge_when_approved::SELF_REVIEW_ACK,
-        ],
+        "update" => closed::UPDATE_TASK,
+        "set-reviewer" => closed::SET_REVIEWER,
+        "set-requester" => closed::SET_REQUESTER,
+        "assign" => closed::ASSIGN_TASK,
+        "accept" => closed::ACCEPT_TASK,
+        "decline" => closed::DECLINE_TASK,
+        "cancel" => closed::CANCEL_TASK,
+        "release" => closed::RELEASE_TASK,
+        "submit" => closed::SUBMIT_TASK,
+        "request-changes" => closed::REQUEST_CHANGES,
+        "verify" => closed::VERIFY_TASK,
         _ => &[],
     }
 }
@@ -997,24 +972,7 @@ fn handle_create_task(
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::CreateTask))?;
     // Every field `createTask` takes, some read further on: its deliverable, test report, expected output and cycle.
-    only_keys(
-        body,
-        &[
-            "title",
-            "instructions",
-            "acceptance_criteria",
-            "assignee",
-            "reviewer",
-            "due_at",
-            "follow_up_of",
-            "cycle_id",
-            "deliverable_text",
-            "deliverable_types",
-            "expected_output_id",
-            "from_report",
-            "no_code",
-        ],
-    )?;
+    only_keys(body, closed::CREATE_TASK)?;
     let open = rows(
         sql,
         "SELECT count(*) AS n FROM task WHERE status NOT IN ('completed', 'canceled')",
@@ -1082,6 +1040,7 @@ fn handle_send_message(
     let caller = &who.caller;
     let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::PostMessage))?;
+    only_keys(body, closed::SEND_MESSAGE)?;
     // Where the message came from, as the gateway says. Only A2A is named, and it can only refuse more (ADR 0007).
     match field(body, "via")?.as_deref() {
         None => {}
@@ -1336,6 +1295,7 @@ fn handle_add_member(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, closed::ADD_MEMBER)?;
     require_policy_version(sql, body)?;
     let principal = required(body, "principal_id")?;
     let kind = required(body, "kind")?;
@@ -1477,6 +1437,9 @@ fn handle_create_invitation(
     body: &Value,
     now: i64,
 ) -> R<Value> {
+    // All three kinds are the owner's or an admin's, so whoever isn't is refused before the body is read.
+    ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, closed::CREATE_INVITATION)?;
     // An organization's invitation bound to one agent (issue 887), or a person invitation, addressed to one email
     // (decision 239).
     if body.get("invitee").is_some() {
@@ -1546,6 +1509,7 @@ fn handle_withdraw_invitation(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, closed::WITHDRAW_INVITATION)?;
     require_policy_version(sql, body)?;
     let found = rows(
         sql,
@@ -1615,6 +1579,7 @@ fn handle_change_role(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, closed::CHANGE_MEMBER_ROLE)?;
     require_policy_version(sql, body)?;
     let role = required(body, "role")?;
     if !["admin", "member", "guest"].contains(&role.as_str()) {
@@ -1827,6 +1792,7 @@ fn handle_change_access(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, closed::SET_MEMBER_ACCESS)?;
     require_policy_version(sql, body)?;
     let found = rows(sql, "SELECT kind, org_id, role, guest_can_create FROM member WHERE principal_id = ? AND revoked_at IS NULL", vec![principal.into()])?;
     let member = found.first().ok_or_else(ApiError::invalid_argument)?;
@@ -1927,6 +1893,7 @@ fn brief_change(body: &Value, name: &str) -> R<Option<Option<String>>> {
 /// audit entry and the event say only what changed, never what it says.
 fn handle_set_brief(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
+    only_keys(body, closed::SET_WORKSPACE_BRIEF)?;
     require_policy_version(sql, body)?;
     let goal = brief_change(body, "goal")?;
     let context = brief_change(body, "context")?;
@@ -1979,6 +1946,7 @@ fn handle_set_brief(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -
 /// it off moves nothing.
 fn handle_set_review_policy(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
+    only_keys(body, closed::SET_REVIEW_POLICY)?;
     require_policy_version(sql, body)?;
     let require_person = body
         .get("require_person")
@@ -2252,6 +2220,7 @@ fn handle_revoke_member(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, closed::REVOKE_MEMBER)?;
     require_policy_version(sql, body)?;
     let found = rows(
         sql,
@@ -2308,6 +2277,7 @@ fn handle_revoke_organization(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, closed::REVOKE_ORGANIZATION)?;
     require_policy_version(sql, body)?;
     require_id(org)?;
     // The room's own organization holds its owner and admins. Its people leave through that organization instead.
@@ -2456,6 +2426,7 @@ fn requeue_listing(sql: &SqlStorage, now: i64) -> R<()> {
 
 fn handle_rename_room(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
+    only_keys(body, closed::RENAME_WORKSPACE)?;
     require_policy_version(sql, body)?;
     let name = required(body, "name")?;
     if name.trim().is_empty() || name.len() > MAX_NAME_BYTES {
@@ -2490,6 +2461,14 @@ fn handle_set_room_status(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
+    only_keys(
+        body,
+        if status == ARCHIVED {
+            closed::ARCHIVE_WORKSPACE
+        } else {
+            closed::UNARCHIVE_WORKSPACE
+        },
+    )?;
     require_policy_version(sql, body)?;
     if room_archived(sql)? == (status == ARCHIVED) {
         return Err(ApiError::from_core(
@@ -2577,6 +2556,7 @@ fn handle_transfer_owner(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::TransferOwner))?;
+    only_keys(body, closed::TRANSFER_OWNER)?;
     require_policy_version(sql, body)?;
     let to = required(body, "to")?;
     let found = rows(
@@ -2733,6 +2713,7 @@ fn handle_clear_removal(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, closed::CLEAR_REMOVAL)?;
     require_policy_version(sql, body)?;
     let found = rows(
         sql,
@@ -3627,6 +3608,7 @@ impl Workspace {
                 resolve_caller(&sql, &identity)?;
                 return Err(ApiError::not_allowed());
             }
+            only_keys(&body, closed::RECOVER_OWNER)?;
             let key = key.ok_or_else(ApiError::idempotency_required)?;
             // Recovery naming an owner lifts a hold on the room's app (M6 step 6, `releasers`).
             let value = releasers::watching(&sql, "owner_recovered", || {
@@ -3803,7 +3785,11 @@ impl Workspace {
             .ok_or_else(ApiError::invitation_not_found)?;
         // A person invitation shows nothing to anyone but the person it's addressed to (decision 241).
         if let Some(address) = person_invitations::invitee(&sql, &id)? {
-            return person_invitations::preview(&sql, identity, &invitation, address.as_deref());
+            let preview =
+                person_invitations::preview(&sql, identity, &invitation, address.as_deref())?;
+            // Only to the person it's for, as every refusal before it decides: anyone else learns nothing of the link.
+            only_keys(body, closed::PREVIEW_INVITATION)?;
+            return Ok(preview);
         }
         // A link naming an organization is for that organization's people. Anyone in an organization revoked since the link
         // was made learns nothing, like any other bad link. A link bound to one agent is for its organization's people
@@ -3848,6 +3834,8 @@ impl Workspace {
             preview["invitee_kind"] = json!("agent");
             preview["agent_id"] = json!(agent);
         }
+        // Only to someone every check above let see the link, so a refusal says nothing about it to anyone else.
+        only_keys(body, closed::PREVIEW_INVITATION)?;
         Ok(preview)
     }
 
@@ -3898,6 +3886,7 @@ impl Workspace {
         ) {
             return Err(ApiError::not_allowed());
         }
+        only_keys(body, closed::DECLINE_INVITATION)?;
         transaction_sync(&self.state, move || {
             let now = now_ms();
             // Again here: an accept or a withdrawal may have committed since the check above.
@@ -3992,6 +3981,7 @@ impl Workspace {
             Err(ApiError::invitation_not_found())
         };
         if let Some(answer) = replay(&invitation)? {
+            only_keys(body, closed::ACCEPT_INVITATION)?;
             return Ok(answer);
         }
         if barred_by_revocation(&sql, &org, &invitation)? {
@@ -4014,6 +4004,14 @@ impl Workspace {
         ) {
             return Err(ApiError::not_allowed());
         }
+        // A link bound to one agent is for that agent's own organization, as its Principal says, the check decline makes:
+        // otherwise a right guess at the agent would be answered differently from a wrong one by the field check below.
+        if let Some(agent) = &bound {
+            if principal::org_of(&self.env, agent).await?.as_deref() != Some(org.as_str()) {
+                return Err(ApiError::not_allowed());
+            }
+        }
+        only_keys(body, closed::ACCEPT_INVITATION)?;
         let test_generation = if cfg!(feature = "failpoints") {
             self.test_generation.borrow().to_owned()
         } else {
@@ -4833,18 +4831,19 @@ impl Workspace {
         switch: podster_core::release::ReleaseSwitch,
         deliverables_on: bool,
     ) -> R<Value> {
-        only_keys(body, &["name", "goal", "context"])?;
-        let name = required(body, "name")?;
-        let goal = field(body, "goal")?;
-        let context = field(body, "context")?;
         let sql = self.state.storage().sql();
-        // Decision 33: only an admin of the organization the room would belong to can create it.
+        // Decision 33: only an admin of the organization the room would belong to can create it. Anyone else is refused
+        // before the body is read, whatever it holds.
         if !identity.admin_orgs.contains(&identity.org) {
             return Err(ApiError::not_allowed());
         }
         if store::is_initialized(&sql)? {
             return Err(ApiError::not_allowed());
         }
+        only_keys(body, closed::CREATE_WORKSPACE)?;
+        let name = required(body, "name")?;
+        let goal = field(body, "goal")?;
+        let context = field(body, "context")?;
         check_new_room(&name, goal.as_deref())?;
         validate_brief(goal.as_deref(), context.as_deref()).map_err(|e| ApiError::from_core(&e))?;
         let id = identity.clone();
@@ -5186,6 +5185,9 @@ impl Workspace {
             || req.path() == room_delete::INTERNAL_ROOM_RESTORE
         {
             return self.operator_restore(req).await;
+        }
+        if req.path() == room_delete::INTERNAL_ROOM_DELETION_OWING {
+            return self.deletion_owing();
         }
         if req.path() == merges::INTERNAL_REPOSITORY_RECHECK {
             return self.operator_recheck(req).await;
@@ -6385,6 +6387,8 @@ impl Workspace {
                         &who.caller,
                         WorkroomAction::ManageAccess,
                     ))?;
+                    // Refused before its Principal is asked, so a refused body changes nothing anywhere.
+                    only_keys(&body, closed::ADD_MEMBER)?;
                     require_id(agent)?;
                     let org = field(&body, "org_id")?.ok_or_else(ApiError::invalid_argument)?;
                     // Other organizations join by invitation, so this route never touches their agents' Principals.
@@ -8291,6 +8295,8 @@ impl DurableObject for Workspace {
         if let Err(error) = self.custom_marker_upkeep().await {
             console_error!("custom marker upkeep failed: {:?}", error.code());
         }
+        // What an erased room still owes, before its deletion jobs, so a change they make is noted (ruling of 2026-12-12).
+        let owing_before = room_delete::owing_if_erased(&self.state.storage().sql());
         // An app's data owed a deletion (S4 of the store plan), after the applier and the script deletes.
         if let Err(error) = self.store_delete_upkeep().await {
             console_error!("store delete upkeep failed: {:?}", error.code());
@@ -8299,6 +8305,7 @@ impl DurableObject for Workspace {
         if let Err(error) = self.service_delete_upkeep().await {
             console_error!("service delete upkeep failed: {:?}", error.code());
         }
+        self.note_owing_change(owing_before).await;
         // A managed database's size read again, and its label's storage-cap key written or removed (issue 892), after
         // the deletion job, so a database just owed is no longer counted.
         if let Err(error) = self.service_size_upkeep().await {

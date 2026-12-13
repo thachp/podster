@@ -122,5 +122,14 @@ const standIn = fileURLToPath(new URL("./bounded-selftest-child.mjs", import.met
 // run-a11y.mjs uses it, so its bound is this one.
 check(/const checks = startBounded\(\{/.test(readFileSync(new URL("./run-a11y.mjs", import.meta.url), "utf8")), "run-a11y.mjs starts a11y.mjs with this bound");
 
+// What a failed heavy keyboard path keeps beside its trace (the Workers' request log and its part of the NetLog) has its
+// own selftest, run here because this is the accessibility run's selftest that CI runs.
+{
+  const { spawnSync } = await import("node:child_process");
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL("./request-log-selftest.mjs", import.meta.url))], { encoding: "utf8" });
+  process.stdout.write(run.stdout.replace(/^/gm, "  "));
+  check(run.status === 0 && /\nall passed\n?$/.test(run.stdout), "request-log-selftest.mjs passes", run.status === 0 ? "" : `exit ${run.status} ${run.stderr.split("\n")[0]}`);
+}
+
 console.log(failed ? `\n${failed} failed` : "\nall passed");
 process.exit(failed ? 1 : 0);

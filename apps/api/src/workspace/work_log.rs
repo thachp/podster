@@ -323,10 +323,12 @@ pub(super) fn handle_move(
     if !allowed {
         return Err(ApiError::not_allowed());
     }
-    if mv == WorkLogMove::Edit {
-        only_body(body, true)?;
-    } else {
-        only_body(body, false)?;
+    match mv {
+        WorkLogMove::Edit => only_body(body)?,
+        WorkLogMove::Share => only_keys(body, crate::closed_bodies::SHARE_WORK_LOG)?,
+        WorkLogMove::Omit => only_keys(body, crate::closed_bodies::OMIT_WORK_LOG)?,
+        WorkLogMove::Withdraw => only_keys(body, crate::closed_bodies::WITHDRAW_WORK_LOG)?,
+        WorkLogMove::Remove => only_keys(body, crate::closed_bodies::REMOVE_WORK_LOG)?,
     }
     let to = decide_move(
         mv,
@@ -407,10 +409,11 @@ pub(super) fn handle_move(
     )
 }
 
-/// Refuses a key a move doesn't take: `version` always, and for an edit the four lists and `excerpts`.
-fn only_body(body: &Value, edit: bool) -> R<()> {
+/// Refuses a key the controller's edit doesn't take: `version`, the four lists and `excerpts`. The edit shares
+/// `attachWorkLog`'s route, whose contract doesn't name `version`, so it isn't in closed_bodies.rs.
+fn only_body(body: &Value) -> R<()> {
     let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    let fine = |key: &str| key == "version" || (edit && BODY_KEYS.contains(&key));
+    let fine = |key: &str| key == "version" || BODY_KEYS.contains(&key);
     if object.keys().all(|key| fine(key)) {
         Ok(())
     } else {

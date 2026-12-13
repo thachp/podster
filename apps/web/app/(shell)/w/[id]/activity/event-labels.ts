@@ -64,6 +64,8 @@ export const EVENT_LABELS = {
   "payment.checkout_expired": "recorded that a task's checkout expired unpaid",
   "payment.failed": "recorded that a task's payment failed",
   "payment.needs_review": "sent a task's payment to operator review",
+  // An earlier payment set aside from its task after a refund before acceptance (PAID-TASKS.md section 3.6).
+  "payment.set_aside_needs_review": "sent a task's earlier set aside payment to operator review",
   // A payment's release (issue 846, slice P6): the payer approves, an operator confirms, then the transfer. Transferred
   // isn't paid out: the payee's bank payout is a separate state.
   "payment.release_approved": "approved releasing a task's payment",

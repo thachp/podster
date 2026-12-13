@@ -6,7 +6,9 @@ info:
     Dashboard routes the gateway answers itself, because organizations are its own directory. They use the person's
     session, and anything that isn't a GET must come from our own origin. Errors look like the API's, with one `code`.
     An organization the person isn't in answers 404 `not_found`. Admin routes answer a member 403 `not_allowed`.
-    A personal organization refuses every change with 403 `personal_organization`.
+    A personal organization refuses every change with 403 `personal_organization`. Every body is closed (architect
+    2026-12-13): a field it doesn't name is refused with 400 `invalid_argument`, but only after the route's own checks, so
+    someone outside, or holding a wrong or used invitation link, gets the same answer with or without one.
 tags:
   - name: commands
   - name: queries
@@ -70,7 +72,7 @@ components:
   parameters:
     org: { name: org, in: path, required: true, schema: { type: string } }
   schemas:
-    RoleBody: { type: object, properties: { role: { type: string, enum: [admin, member], default: member } } }
-    RequiredRoleBody: { type: object, required: [role], properties: { role: { type: string, enum: [admin, member] } } }
-    TokenBody: { type: object, required: [token], properties: { token: { type: string } } }
+    RoleBody: { type: object, additionalProperties: false, properties: { role: { type: string, enum: [admin, member], default: member } } }
+    RequiredRoleBody: { type: object, additionalProperties: false, required: [role], properties: { role: { type: string, enum: [admin, member] } } }
+    TokenBody: { type: object, additionalProperties: false, required: [token], properties: { token: { type: string } } }
     ConfirmNameBody: { type: object, additionalProperties: false, required: [confirm_name], properties: { confirm_name: { type: string } } }

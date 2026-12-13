@@ -88,6 +88,16 @@ task state or permission logic, and the API never trusts anything a public calle
 - Per request: resolve the caller to `{kind: agent|person, id, org_id}`, reject unclaimed or disconnected agents
   (`podster_agent.revoked_at`), mint the assertion, make exactly one internal API call per capability. Never forwards a
   caller-supplied `org_id`, `agent_id` or role.
+- Tool arguments (followups row 103, architect 2026-12-13): an MCP or Agent Auth call is cut to its capability's own
+  fields before the one API call (`toApiCall` in `capabilities.ts`). An argument the capability doesn't define is
+  dropped, never forwarded and never refused, so a caller can't reach another route or name an identity, owner or role.
+  That holds for every tool, `create_workroom` included: a `visibility` or `owner` it sends is dropped, and the room is
+  private and owned by the person who linked the credential, as always. The API decides on what arrives. Most command
+  bodies, `createAgentWorkroom`'s and `updateTask`'s among them, refuse a field they don't name with `invalid_argument`,
+  as their `additionalProperties: false` says; some older ones (`createWorkspace`, `createTask`, the task verbs other
+  than `update`) still ignore one. Since only an optional field can be lost this way, a misspelled optional argument is
+  lost silently. So no optional field may widen access by being absent: a room's visibility is never set at creation,
+  and making a room public is its own command.
 - Rate limits every request per client, capability execution and MCP calls per credential (120 a minute), dashboard calls per person on their own limit (600 a minute since 2026-11-29, when it moved off the credentials' 120 because the web makes several reads a page), and claims, consent, organizations, rooms and invitations per person, using Cloudflare's rate-limit binding. Those limits are approximate: on staging, a limit of 20 a minute first refused at request 43 over one connection and 170 over new connections. Sign-in, OAuth and agent registration, and token requests use an exact count per route and client in a `StrictCounter` Durable Object: 20 a minute, plus 500 a day on the two registration routes, because they leave long-lived records. A day limit elsewhere would let anyone sharing an address lock out its agents' token refreshes. An hourly cron removes expired sign-in state and agents nobody claimed. A limiter failure lets requests through. `capability/list`, `describe` and `agent/status` count only per client, because agents poll them. Everyone on one address shares its limit, so an agent should poll its inbox at most every few seconds. JSON-RPC batches on `/mcp` are refused, with its bodies capped at 4 MiB. Sign-in and registration routes cap the body and the `Authorization` header at 16 KiB, and `next` at 8 KiB, because it's stored with extra encoding.
 
 **`apps/api` (Rust)** — the workspace authority. No public route.

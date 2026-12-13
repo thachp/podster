@@ -1609,6 +1609,8 @@ impl Principal {
                 if !active {
                     return Err(ApiError::agent_disconnected());
                 }
+                // The agent itself, or a person its route let through, so a refusal tells nobody else anything.
+                crate::closed_bodies::only_keys(&body, crate::closed_bodies::SET_WAKE)?;
                 set_wake(&sql, &body, now_ms())
             }
             Method::Delete => delete_wake(&sql, now_ms()),
@@ -3060,6 +3062,8 @@ impl Principal {
             (["v1", "inbox", "ack"], Method::Post) => {
                 let body: Value = serde_json::from_str(&req.text().await?)
                     .map_err(|_| ApiError::invalid_argument())?;
+                // Its own inbox only, so whoever sends this may act on it.
+                crate::closed_bodies::only_keys(&body, crate::closed_bodies::ACK_INBOX)?;
                 let up_to = body["up_to"]
                     .as_i64()
                     .ok_or_else(ApiError::invalid_argument)?;
@@ -3144,6 +3148,8 @@ impl Principal {
             {
                 return Err(ApiError::not_allowed());
             }
+            // An admin of the organization named, as above, so nobody else is told about the body.
+            crate::closed_bodies::only_keys(&body, crate::closed_bodies::REGISTER_AGENT)?;
             // A pairing session's agent is made only by its activation, and linked only by its starter's confirmation
             // (M7 step 5(a) and (c)): no admin registers it, or gets its connection to link another credential to it.
             if pairing::holds_session(&sql)? {
@@ -3434,6 +3440,7 @@ impl Principal {
                 }
                 let body: Value = serde_json::from_str(&req.text().await?)
                     .map_err(|_| ApiError::invalid_argument())?;
+                crate::closed_bodies::only_keys(&body, crate::closed_bodies::RENAME_AGENT)?;
                 // A deleted organization's agents keep the names they had, so its erasure can clear them (decision 278).
                 if crate::org_delete::is_deleted(&self.env, org).await? {
                     return Err(ApiError::api(409, "organization_deleted"));

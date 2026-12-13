@@ -155,6 +155,7 @@ pub(super) fn handle_create_role(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, crate::closed_bodies::CREATE_ROLE)?;
     require_policy_version(sql, body)?;
     let title = required(body, "title")?;
     let responsibilities = required(body, "responsibilities")?;
@@ -244,6 +245,7 @@ pub(super) fn handle_update_role(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, crate::closed_bodies::UPDATE_ROLE)?;
     require_policy_version(sql, body)?;
     let role = open_role(sql, id)?;
     let was_lead = int(&role["is_lead"]) != 0;
@@ -335,6 +337,7 @@ pub(super) fn handle_close_role(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, crate::closed_bodies::CLOSE_ROLE)?;
     require_policy_version(sql, body)?;
     open_role(sql, id)?;
     if active_claims(sql, id)? > 0 {
@@ -374,6 +377,7 @@ pub(super) fn handle_invite_to_role(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, crate::closed_bodies::INVITE_TO_ROLE)?;
     require_policy_version(sql, body)?;
     open_role(sql, id)?;
     let principal = required(body, "principal_id")?;
@@ -432,6 +436,7 @@ pub(super) fn handle_withdraw_role_invite(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, crate::closed_bodies::WITHDRAW_ROLE_INVITE)?;
     require_policy_version(sql, body)?;
     let found = rows(
         sql,
@@ -869,6 +874,7 @@ pub(super) fn handle_end_claim(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
+    only_keys(body, crate::closed_bodies::END_ROLE_CLAIM)?;
     require_policy_version(sql, body)?;
     open_role(sql, id)?;
     let held = rows(

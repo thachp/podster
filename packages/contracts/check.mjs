@@ -18,6 +18,7 @@ import { runnerRulesProblems } from "./runner-rules.mjs";
 import { readRunnerSources, runnerAnswerProblems, runnerKeys } from "./runner-answers.mjs";
 import { ideaRewardProblems } from "./idea-rewards.mjs";
 import { checkLock } from "./operations-lock.mjs";
+import { orgBodyProblems } from "./org-bodies.mjs";
 import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
 import { contractTailProblems } from "./sorted-tails.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
@@ -110,6 +111,8 @@ for (const [path, item] of Object.entries(organizations.paths)) {
     if (id && operations.has(id)) problems.push(`organizations.yaml: ${id} is also an API operation`);
   }
 }
+// Each of their bodies is closed, and the gateway's ORG_BODY_FIELDS names exactly its properties (architect 2026-12-13).
+problems.push(...orgBodyProblems(organizations, readFileSync(new URL("../../apps/gateway/src/organizations.ts", import.meta.url), "utf8")));
 
 // The gateway's own pairing routes (M7 step 5(b)): each reaches exactly one of the API's pairing operations, every one is
 // reached, the person's are on their session under `/api/pairing`, and Runner's redeem alone takes a host proof, off

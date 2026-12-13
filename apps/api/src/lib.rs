@@ -9,6 +9,7 @@ mod agent_workrooms;
 mod app_env;
 mod app_services;
 mod app_stores;
+mod closed_bodies;
 mod content_provider;
 mod content_stop;
 mod custom_hostnames;

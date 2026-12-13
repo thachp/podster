@@ -235,6 +235,7 @@ pub(crate) fn erased_tables() -> Vec<&'static str> {
 pub(super) fn handle(sql: &SqlStorage, who: &Participant, body: &Value, now: i64) -> R<Value> {
     let caller = &who.caller;
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::DeleteRoom))?;
+    only_keys(body, crate::closed_bodies::DELETE_WORKSPACE)?;
     require_policy_version(sql, body)?;
     let confirm_name = body
         .get("confirm_name")

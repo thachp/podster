@@ -376,7 +376,10 @@ fn plan_read(
     if !task.is_code_task() || authorize_task(&who.caller, &task, action) != Verdict::Allow {
         return Ok(None);
     }
-    if !podster_core::repositories::names_commit(&text(&body["commit_sha"])) {
+    // A body the command refuses for a field it doesn't name spends no GitHub read.
+    if !podster_core::repositories::names_commit(&text(&body["commit_sha"]))
+        || super::only_keys(body, super::task_verb_keys(verb)).is_err()
+    {
         return Ok(None);
     }
     let Some(link) = link(sql)?.filter(|link| link.status == Some(LinkStatus::Ready)) else {

@@ -570,7 +570,7 @@ if [[ "$keep" != yes ]]; then
   step "Key name: $ST_KEY_NAME. If asked what it's for, it's your own server, not an agent."
   step "Write: Checkout Sessions, Refunds, Transfers, Accounts (Connect), Account Links (Connect)."
   step "Read: PaymentIntents, Charges, Balance, Disputes, Events."
-  step "Connected accounts column: Payouts Read. Everything else None."
+  step "Connected accounts column: Payouts Read, Balance Read (a payout's balance transactions, for Paid out). Everything else None."
   note "If Stripe groups Charges and Refunds in one row, set that row to Write (Refunds need it). Write includes Read."
   note "The spike before P3 confirms the exact set; a refused call names the permission it lacks."
   step "Create key → complete Stripe's two-factor check → click the key to copy it."

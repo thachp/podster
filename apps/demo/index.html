@@ -925,6 +925,8 @@ const S = {
     spend: false,
     stale: false,
     svcBound: false,
+    svcCleanOpen: false,
+    svcCleanSlot: false,
     svcCleanSoon: false,
     svcFail: false,
     svcFull: false,
@@ -2933,7 +2935,9 @@ function overlays() {
       ['svcBound', 'A release still uses this database', 'Deleting a database on Ship \u203a Infrastructure is refused while a release or preview is bound to it. Nothing changes, and Infrastructure says what to do first.', 'ship', 'Try it in Ship'],
       ['svcFail', 'Podster can\'t make a database', 'The previews\' database for ORDERS can\'t be made because Podster\'s limit is reached. Infrastructure says so. Nothing else changes.', 'ship', 'See it in Ship'],
       ['svcFull', 'An app\'s database fills up', 'ORDERS reaches 500 MB on the live site. The app\'s writes there are refused, whichever database they\'d change, and reads go on. Nothing is deleted. Elena can open a 30-minute cleanup window so the app can delete data.', 'ship', 'See it in Ship'],
-      ['svcCleanSoon', 'A cleanup window was opened in the last day', 'ORDERS is full on the live site, but Elena opened a cleanup window there this morning. Another can open once a day for each site, so Infrastructure says when.', 'ship', 'See it in Ship'],
+      ['svcCleanSoon', 'A cleanup window was opened in the last day', 'ORDERS is full on the live site. Elena opened a cleanup window there at 9:15 AM, and Podster\'s operators opened another at 1:05 PM. Only hers counts toward the day, so Infrastructure says she can open the next at 9:15 AM tomorrow.', 'ship', 'See it in Ship'],
+      ['svcCleanSlot', 'A new preview is full within a day of the last window', 'The previews\' store is full on a new preview. Elena opened a cleanup window on the previews at 11:30 AM, on the preview before. Infrastructure offers the control, since nothing has been opened on this preview, and Podster refuses it, saying when the next can open.', 'ship', 'Try it in Ship'],
+      ['svcCleanOpen', 'A cleanup window is open and the app has made room', 'Elena opened a cleanup window on the live site at 1:50 PM, and the app has since deleted old orders, so ORDERS is below 500 MB. The window stays shown until it ends at 2:20 PM.', 'ship', 'See it in Ship'],
       ['svcSuspended', 'Podster suspends the app', 'Podster\'s operators suspend Customer order tracker while ORDERS is full. A cleanup window can\'t open while it\'s suspended, and Infrastructure says so.', 'ship', 'See it in Ship'],
       ['svcOwed', 'Podster can\'t delete databases here yet', 'Deleting a database on Ship \u203a Infrastructure still takes it out of the app, but this deployment can\'t delete it yet. Its data is kept until it can, and no new release can read it.', 'ship', 'Try it in Ship'],
       ['svcRestore', 'An operator restores a deleted workroom', 'Elena deleted Customer order tracker and asks Podster\'s support to bring it back. It returns archived and private, without its app\'s data, and the operator\'s answer says so.', 'svc-restore', 'See it as an operator'],
@@ -4233,10 +4237,14 @@ register({
    comes from a repository file. The owner and human admins add and change databases, as people; members read; guests see nothing.
    Storage (PR 1079, ruling 88): each database's size against the 500 MB cap, STORE included, read from D1's own metadata, shown to
    people in the room only, never to agents. A full database refuses its site's writes, reads go on. The deletion and restore words
-   are core's, with one change the server owes: an owed deletion says "no new release can read it".
+   are core's, exactly: an owed deletion says "no new release can read it" (SERVICE_DELETE_OWED_NOTICE, MANAGED-SERVICES-BUILD.md).
    Cleanup window (PR 1107, rulings 93 and 99): on a full site the owner and human admins, as people, open a 30-minute window in
    which the app's writes are served again, once a day per site (live, previews). Refused while the app is suspended or the room
-   is archived; Ship off doesn't stop it. Members see an open window, with no control; agents see none of it. */
+   is archived; Ship off doesn't stop it. Members see an open window, with no control; agents see none of it. Each site's window is
+   getAppServices' cleanup.production/preview, { started_at, ends_at, open, next_start_at }: an open window stays shown until its end,
+   even once the database has shrunk; "too soon" says the last start as next_start_at minus a day (the environment's last start by a
+   person, on any of its labels; never started_at, which may be an operator's window or another label's), or, where the current label
+   keeps no window (a new preview slot), as the refusal's details.retry_after minus a day. */
 const svcLine = () => svcReleaseText() ? '<span class="muted">' + svcReleaseText() + '</span>' : '';
 const DB_WORDS = { none: 'Not made yet', creating: 'Being made', made: 'Ready', service_quota_exceeded: 'Failed · over the limit', service_create_failed: 'Failed · Cloudflare refused it' };
 const SVC_WORDS = { on: 'Connected', off: 'Disconnected · data kept' };
@@ -4244,7 +4252,7 @@ const SVC_MAX = 3; // databases per app, its store included
 const SVC_CAP = 500000000; // each database's storage cap in bytes, its store's too (decision 279, question 2)
 // The owner's words of 2026-11-17 (core's DATA_DELETED_NOTICE), shown only while the deletion can run here (ruling 90).
 const SVC_DELETED_NOTICE = 'Your app\u2019s data is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it\u2019s gone for good.';
-// Otherwise (core's SERVICE_DELETE_OWED_NOTICE, with "no new release can read it" for "nothing new can read it": the server owes the change).
+// Otherwise core's SERVICE_DELETE_OWED_NOTICE, exactly: "no new release can read it", since a live release may still bind it.
 const SVC_OWED_NOTICE = 'Your app\u2019s data is owed its deletion, and no new release can read it. Podster deletes it once managed services are available here; until then it is kept.';
 // The architect's ruling 90 (core's ROOM_RESTORED_WITHOUT_APP_DATA): restoreWorkspace's notice for a room that had an app.
 const SVC_RESTORED_NOTICE = 'Restoring this room doesn\u2019t bring back its app data. Its app\u2019s store and databases were deleted when the room was deleted, or are still being deleted. Cloudflare keeps a recoverable copy for up to 7 days, which Podster doesn\u2019t restore.';
@@ -4311,6 +4319,8 @@ function svcAdd() {
 }
 // Sizes in bytes as D1's metadata last said them, [live, previews]; null until a read answered. STORE is the app's own store.
 function svcUse(b, i) {
+  if ((S.svc.shrunk || S.trouble.svcCleanOpen) && b === 'ORDERS' && i === 0) return SVC_SHRUNK; // the app deleted old orders in a window
+  if (S.trouble.svcCleanSlot && b === 'STORE' && i === 1) return SVC_CAP;
   if ((S.trouble.svcFull || S.trouble.svcCleanSoon || S.trouble.svcSuspended) && b === 'ORDERS' && i === 0) return SVC_CAP;
   const s = b === 'STORE' ? null : S.svc.list.find((x) => x.b === b);
   if (s && (i === 0 ? s.live : svcPrev(s)) !== 'made') return undefined; // no database made, nothing to size
@@ -4328,14 +4338,35 @@ function svcSize(b, i) {
   return '<span style="display:flex;flex-direction:column;gap:5px;min-width:150px"><span' + (full ? ' style="color:var(--need);font-weight:600"' : '') + '>' + (full ? 'Full \u00b7 ' : '') + svcMB(n) + ' of ' + svcMB(SVC_CAP) + '</span>' +
     '<span class="meter" aria-hidden="true"><i style="width:' + pct + '%' + (full ? ';background:var(--need)' : '') + '"></i></span></span>';
 }
-// The cleanup window: [the window's end, when the next may open], fixed demo times. SVC_SITE names each site in a sentence.
-const SVC_CLEAN_ENDS = '2:47 PM'; const SVC_CLEAN_NEXT = '9:15 AM tomorrow';
+// The cleanup window. Demo times are minutes from today's midnight; it's 2:17 PM now. Each site's kept window is shaped as
+// getAppServices' cleanup gives it, { start, ends, open, next } for started_at, ends_at, open and next_start_at. SVC_SITE names each site.
+const SVC_NOW = 14 * 60 + 17; const SVC_DAY = 24 * 60; const SVC_LEN = 30; const SVC_SHRUNK = 431200000;
 const SVC_SITE = ['the live site', 'the previews'];
+const svcClock = (m) => { const d = ((m % SVC_DAY) + SVC_DAY) % SVC_DAY; const h = Math.floor(d / 60); return (h % 12 || 12) + ':' + String(d % 60).padStart(2, '0') + ' ' + (h < 12 ? 'AM' : 'PM'); };
+const svcClockDay = (m) => { const n = Math.floor(m / SVC_DAY); return svcClock(m) + ' ' + (n === 0 ? 'today' : n === 1 ? 'tomorrow' : n === -1 ? 'yesterday' : 'in ' + n + ' days'); };
+// The scenarios' windows: Elena's at 9:15 AM and then an operator's at 1:05 PM, which replaced the label's times but not her day; one
+// open since 1:50 PM. A new preview slot keeps none, though Elena opened one on the slot before at 11:30 AM (svcCleanSlot).
+const SVC_SOON = { start: 13 * 60 + 5, ends: 13 * 60 + 35, open: false, next: 9 * 60 + 15 + SVC_DAY };
+const SVC_OPEN = { start: 13 * 60 + 50, ends: 14 * 60 + 20, open: true, next: 13 * 60 + 50 + SVC_DAY };
+const SVC_SLOT_RETRY = 11 * 60 + 30 + SVC_DAY;
+function svcWin(i) {
+  if (S.svc.clean[i]) return S.svc.clean[i];
+  if (S.trouble.svcCleanOpen && i === 0) return SVC_OPEN;
+  if (S.trouble.svcCleanSoon && i === 0) return SVC_SOON;
+  return null;
+}
+// When the next window may open, or null: the read's next_start_at, or a too-soon refusal's retry_after where the label keeps none.
+function svcCleanNext(i) {
+  const w = svcWin(i); const n = Math.max((w && w.next) || 0, S.svc.retry[i] || 0);
+  return n > SVC_NOW ? n : null;
+}
 // Why a window can't open now, or '' (the server's order: archived first, from the command's guard, then suspended, then too soon).
+// The last start is the next one minus a day, never the window's started_at.
 function svcCleanBlock(i) {
   if (S.archived) return 'A cleanup window can\'t open while the workroom is archived. <a href="#settings" data-act="set-tab" data-v="general">Unarchive in Settings</a> first.';
   if (S.trouble.svcSuspended) return 'A cleanup window can\'t open while Podster\'s operators have the app suspended. Ask them about the suspension.';
-  if (S.trouble.svcCleanSoon && i === 0) return 'A cleanup window on ' + SVC_SITE[i] + ' was opened at 9:15 AM today, and one can open once a day for each site. You can open the next at ' + SVC_CLEAN_NEXT + '. If it can\'t wait, Podster\'s operators can open one.';
+  const n = svcCleanNext(i);
+  if (n) return 'The owner or an admin last opened a cleanup window on ' + SVC_SITE[i] + ' at ' + svcClockDay(n - SVC_DAY) + ', and they can open one once a day for each site; windows Podster\'s operators open don\'t count. You can open the next at ' + svcClockDay(n) + '. If it can\'t wait, Podster\'s operators can open one.';
   return '';
 }
 function svcCleanAsk(i) {
@@ -4343,12 +4374,16 @@ function svcCleanAsk(i) {
     '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="svc-clean-go" data-env="' + i + '">Open cleanup window</button><button class="btn ghost" data-act="svc-clean-cancel">Cancel</button></div></div>';
 }
 function svcFullNote() {
-  const adm = svcAdmin(); const C = S.svc.clean;
+  const adm = svcAdmin();
   return SVC_ENVS.map((e, i) => {
-    const f = svcFullOn(i); if (!f.length) return '';
+    const f = svcFullOn(i); const w = svcWin(i);
     const what = f.join(' and ') + (f.length === 1 ? ' has' : ' have') + ' reached ' + svcMB(SVC_CAP);
-    if (C[i]) return '<div class="confirm" role="status"><b>Cleanup window open on ' + SVC_SITE[i] + ' until ' + C[i] + '</b><span class="muted">' + what + '. Until ' + C[i] + ' the app\'s writes on ' + e[1] + ' are served again, so it can delete data. Within about a minute of then, Podster reads its size again: if it\'s still full, writes are refused again.</span>' +
-      (adm ? '' : '<span class="faint" style="font-size:13px">Members and agents can\'t open one.</span>') + '</div>';
+    // An open window stays shown until it ends, even once the app has made room and nothing is full.
+    if (w && w.open) { const until = svcClock(w.ends);
+      return '<div class="confirm" role="status"><b>Cleanup window open on ' + SVC_SITE[i] + ' until ' + until + '</b><span class="muted">' + (f.length ? what + '. ' : '') + 'Until ' + until + ' the app\'s writes on ' + e[1] + ' are served again, so it can delete data. Within about a minute of then, Podster reads its size again: if it\'s still full, writes are refused again.</span>' +
+        (adm ? '' : '<span class="faint" style="font-size:13px">Members and agents can\'t open one.</span>') +
+        (f.length && i === 0 && f.indexOf('ORDERS') >= 0 ? '<button class="demo-note" data-act="svc-shrink" style="align-self:flex-start">Demo \u00b7 the app deletes old orders</button>' : '') + '</div>'; }
+    if (!f.length) return '';
     const block = adm ? svcCleanBlock(i) : '';
     const tail = !adm ? 'The owner and admins can open a 30-minute cleanup window; members and agents can\'t.' : block ? '' : 'Open a 30-minute cleanup window so the app can delete data.';
     return '<div class="confirm" role="status"' + (adm ? ' style="border-color:var(--need-line)"' : '') + '><b>The ' + e[0] + ' storage is full</b><span class="muted">' + what + ', so the app\'s writes on ' + e[1] + ' are refused, whichever database they\'d change. ' + (S.trouble.svcSuspended ? 'Nothing is deleted.' : 'Reads go on, and nothing is deleted.') + ' Writes stay refused while it\'s full, and the app\'s own deletes are writes too, so it can\'t make room itself. ' + tail + '</span>' +
@@ -4390,6 +4425,7 @@ function infraTab() {
 function svcAct(a, el) {
   const A = S.svc; const b = el.dataset.b; const s = A.list.find((x) => x.b === b);
   if (a.indexOf('svc-restore') === 0) { svcRestoreAct(a, el); return; }
+  if (a === 'svc-shrink') { A.shrunk = true; return; }
   if (a !== 'svc-as' && !svcAdmin()) return;
   switch (a) {
     case 'svc-as': A.as = svcGuest() ? 'self' : 'rosa'; A.ask = null; A.add = false; break;
@@ -4398,7 +4434,14 @@ function svcAct(a, el) {
     case 'svc-cancel': A.ask = null; break;
     case 'svc-clean': { const i = +el.dataset.env; if (!svcCleanBlock(i)) { A.cleanAsk = i; A.ask = null; A.add = false; } break; }
     case 'svc-clean-cancel': A.cleanAsk = null; break;
-    case 'svc-clean-go': { const i = +el.dataset.env; if (A.cleanAsk !== i || svcCleanBlock(i) || !svcFullOn(i).length) break; A.cleanAsk = null; if (!A.clean[i]) A.clean[i] = SVC_CLEAN_ENDS; toast('Cleanup window open on ' + SVC_SITE[i] + ' until ' + A.clean[i] + '. The app\'s writes come back within about a minute.'); break; }
+    case 'svc-clean-go': {
+      const i = +el.dataset.env; if (A.cleanAsk !== i || svcCleanBlock(i) || !svcFullOn(i).length) break; A.cleanAsk = null;
+      // A new preview slot keeps no window, so the page can't know the day isn't over: the room refuses storage_cleanup_too_soon with
+      // details.retry_after, and the note says when in place of the control. No toast: nothing changed.
+      if (S.trouble.svcCleanSlot && i === 1) { A.retry[1] = SVC_SLOT_RETRY; break; }
+      if (!A.clean[i]) A.clean[i] = { start: SVC_NOW, ends: SVC_NOW + SVC_LEN, open: true, next: SVC_NOW + SVC_DAY };
+      toast('Cleanup window open on ' + SVC_SITE[i] + ' until ' + svcClock(A.clean[i].ends) + '. The app\'s writes come back within about a minute.'); break;
+    }
     case 'svc-ren': A.ask = { k: 'ren', b, v: b, err: '' }; A.add = false; break;
     case 'svc-disc': A.ask = { k: 'disc', b }; A.add = false; break;
     case 'svc-del': A.ask = { k: 'del', b, txt: '', refused: false }; A.add = false; break;
@@ -4452,8 +4495,9 @@ register({
   state: {
     // The app's databases (issue 892): binding names and states only. rel: what each release was bound to. SESSIONS was added by Dana Kim, a human admin.
     // use and store: sizes in bytes, [live, previews], as the hourly read last said them (people only). restore: the operators' page.
-    // clean: each site's open cleanup window, its end time or null; cleanAsk: the site whose confirm is open.
-    svc: { list: [{ b: 'ORDERS', on: true, live: 'made', prev: 'made', by: 'elena', at: 'Dec 2', use: [212400000, 3900000] }, { b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30', use: [61200000, null] }], store: [38600000, 1600000], readAt: '20 min ago', rel: { 1: [], 2: ['SESSIONS'], 3: ['SESSIONS'] }, ask: null, add: false, addV: '', addErr: '', gone: [], as: 'self', clean: [null, null], cleanAsk: null, restore: { ask: null, done: {}, last: null } }
+    // clean: each site's cleanup window started here, as the read gives it, or null; cleanAsk: the site whose confirm is open;
+    // retry: a too-soon refusal's retry_after for each site, or null; shrunk: the app deleted old orders in an open window.
+    svc: { list: [{ b: 'ORDERS', on: true, live: 'made', prev: 'made', by: 'elena', at: 'Dec 2', use: [212400000, 3900000] }, { b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30', use: [61200000, null] }], store: [38600000, 1600000], readAt: '20 min ago', rel: { 1: [], 2: ['SESSIONS'], 3: ['SESSIONS'] }, ask: null, add: false, addV: '', addErr: '', gone: [], as: 'self', clean: [null, null], cleanAsk: null, retry: [null, null], shrunk: false, restore: { ask: null, done: {}, last: null } }
   },
   views: {
     'svc-restore': [svcRestorePage, '', true]

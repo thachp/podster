@@ -25,13 +25,15 @@
 //! routes it: Podster reads the dispute from Stripe with its own key and routes the nudge by the charge or PaymentIntent
 //! that read names, each only through its own row. A round of idea rewards' object (issue 919, slice R6) is indexed under
 //! [`ROUND_KIND`], the round's ID in the row's task column, and goes to its room as the round's, never as a task's: the
-//! room marks the round due its read only if the object is one the round holds. Logs carry the event's ID, the room's ID
-//! and a fixed code.
+//! room marks the round due its read only if the object is one the round holds. A payout's nudge ("Paid out") names a
+//! payout Podster never made: it goes to the person who holds the account, as above, and then the rooms of that person's
+//! newest paid work are asked to mark due their records still `transferred` to that account (`workspace::payment_payout`).
+//! Logs carry the event's ID, the room's ID and a fixed code.
 use crate::error::ApiError;
 use futures_util::future::{select, Either};
 use podster_assertion::{verify_provider_delivery, KeySet};
 use podster_core::stripe_nudges::{acts_on, is_well_formed, Nudge};
-use podster_egress::stripe::{self as policy, Answer, Call, ListKind, ReadKind};
+use podster_egress::stripe::{self as policy, Answer, Call, ConnectedList, ListKind, ReadKind};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -265,6 +267,47 @@ impl Stripe {
         Ok((items.clone(), answer["has_more"].as_bool()))
     }
 
+    /// Reads one list on a payee's connected account ("Paid out"), sent with `Stripe-Account` naming `account`, and takes it
+    /// only if Stripe answered a `list` whose every item is of the kind listed and not live. Answers the items and the
+    /// list's own `has_more`.
+    pub async fn connected_list(
+        &self,
+        account: &str,
+        kind: ConnectedList<'_>,
+    ) -> std::result::Result<(Vec<Value>, Option<bool>), Failure> {
+        let fail = |failure, answered| self.failed(kind.endpoint(), None, failure, answered);
+        let call = policy::connected_list(Some(&self.key), account, kind)
+            .ok_or_else(|| fail(Failure::Refused, NOT_ANSWERED))?;
+        let (status, answer) = send(call)
+            .await
+            .map_err(|failure| fail(failure, NOT_ANSWERED))?;
+        let answered = || Answered {
+            status: Some(status),
+            error: Some(&answer["error"]),
+        };
+        if status != 200 {
+            return Err(fail(Failure::Status(status), answered()));
+        }
+        let items = answer["data"]
+            .as_array()
+            .ok_or_else(|| fail(Failure::Unreadable, answered()))?;
+        let taken = answer["object"].as_str() == Some("list")
+            && items.iter().all(|item| {
+                policy::connected_item_matches(
+                    kind,
+                    &Answer {
+                        id: item["id"].as_str(),
+                        object: item["object"].as_str(),
+                        livemode: item["livemode"].as_bool(),
+                    },
+                )
+            });
+        if !taken {
+            return Err(fail(Failure::Unreadable, answered()));
+        }
+        Ok((items.clone(), answer["has_more"].as_bool()))
+    }
+
     /// One write to a fixed `/v1/…` path, keyed by Podster's record and the step, so a retry makes one Stripe object.
     /// Its answer is taken only as a test-mode object. Slice P5 expires an orphaned Checkout Session with it; test builds
     /// also call it through `/test/stripe-write`.
@@ -470,6 +513,82 @@ async fn dispute_route(env: &Env, db: &D1Database, dispute: &str) -> R<Option<(V
     Ok(None)
 }
 
+/// A payout nudge's fan-out ("Paid out"): the person's index of their paid work (its newest page, routing only) names the
+/// records and their rooms; each room is asked, at once and within the nudge's time, to mark due those of them still
+/// `transferred` to `account`. The payout itself routes nothing, and each room checks its own records. Answers
+/// `marked_due` if any room marked one. A room that fails or doesn't answer in time is left to its six-hourly read.
+async fn payout_rooms(env: &Env, person: &str, account: &str, nudge: &Nudge) -> &'static str {
+    use crate::principal::paid_work::{call, LIST};
+    let Ok(mut answer) = call(
+        env,
+        person,
+        LIST,
+        &json!({ "person": person, "before": null }),
+    )
+    .await
+    else {
+        return "no_record";
+    };
+    if answer.status_code() != 200 {
+        return "no_record";
+    }
+    let Ok(index) = answer.json::<Value>().await else {
+        return "no_record";
+    };
+    let mut by_room: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
+    for entry in index["items"].as_array().into_iter().flatten() {
+        let room = entry["workspace_id"]
+            .as_str()
+            .filter(|r| crate::valid_id(r));
+        let payment = entry["payment_id"]
+            .as_str()
+            .filter(|p| policy::is_id_of(p, "pay"));
+        if let (Some(room), Some(payment)) = (room, payment) {
+            by_room
+                .entry(room.to_string())
+                .or_default()
+                .push(Value::from(payment));
+        }
+    }
+    let asks = by_room.into_iter().map(|(room, payments)| async move {
+        let stub = env
+            .durable_object("WORKSPACE")?
+            .id_from_name(&room)?
+            .get_stub()?;
+        let message = json!({
+            "event_id": nudge.event_id,
+            "event_type": nudge.event_type,
+            "object_id": nudge.object_id,
+            "payout_account": account,
+            "payment_ids": payments,
+        });
+        let mut answer = crate::forward(
+            stub,
+            INTERNAL_STRIPE_NUDGE,
+            "",
+            Headers::new(),
+            Method::Post,
+            Some(message.to_string()),
+        )
+        .await?;
+        if answer.status_code() >= 400 {
+            log(&nudge.event_id, Some(&room), "room_error");
+            return Ok::<bool, ApiError>(false);
+        }
+        let outcome: Value = answer.json().await?;
+        let outcome = outcome["outcome"].as_str().unwrap_or("unknown").to_string();
+        log(&nudge.event_id, Some(&room), &outcome);
+        Ok(outcome == "marked_due")
+    });
+    let all = Box::pin(futures_util::future::join_all(asks));
+    let limit = Box::pin(Delay::from(Duration::from_millis(ROOM_TIMEOUT_MS)));
+    match select(all, limit).await {
+        Either::Left((answers, _)) if answers.iter().any(|a| matches!(a, Ok(true))) => "marked_due",
+        Either::Left(_) => "no_record",
+        Either::Right(_) => "room_unavailable",
+    }
+}
+
 pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
     let token = req
         .headers()
@@ -540,7 +659,15 @@ pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
             .and_then(|r| r["person_id"].as_str())
             .filter(|person| crate::payouts::is_person_id(person));
         let outcome = match person {
-            Some(person) => crate::payouts::nudge(&env, person, &nudge).await?,
+            Some(person) => {
+                let outcome = crate::payouts::nudge(&env, person, &nudge).await?;
+                // A payout of the person's account ("Paid out"): the rooms of their latest paid work are asked to read
+                // the records transferred to that account. Nothing else routes a payout, which Podster never made.
+                match (&nudge.account_id, nudge.event_type.starts_with("payout.")) {
+                    (Some(account), true) => payout_rooms(&env, person, account, &nudge).await,
+                    _ => outcome,
+                }
+            }
             None => "no_record",
         };
         log(&nudge.event_id, None, outcome);

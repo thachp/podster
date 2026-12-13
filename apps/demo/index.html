@@ -3738,10 +3738,10 @@ function irwHold() {
   if (held.length) return held[0];
   return Object.keys(S.irw.rw).some((k) => ['paid_out', 'refunded'].indexOf(S.irw.rw[k].st) < 0) ? 'a promised idea reward isn\'t paid out yet' : '';
 }
-const irwHoldText = (what) => 'Idea rewards here aren\'t finished with Podster yet, so this workroom can\'t be ' + what + ': ' + irwHold() + '. Podster\'s operators can help.';
+const irwHoldText = (what) => 'Idea reward payments here haven\'t settled yet, so this workroom can\'t be ' + what + ' until they do: ' + irwHold() + '. Podster\'s operators can help.';
 /* Never the owner (who is also the funder here), a human admin or an agent (rulings 44 and 51). */
 const irwEligible = (p) => !!IDEA_PEOPLE[p] && !ideaAgent(p) && IDEA_PEOPLE[p][2] !== 'Owner';
-/* Owner and human admins see the round's figures; nobody else does (Elena is the demo's only one). */
+/* Only the owner sees the round's figures (getIdeaRewards is the owner's alone): not a human admin, a Coordinator or anyone else. */
 const irwSeesFigures = () => !member() && ideaWho() === 'elena';
 /* A reward set aside from the open round and still holding: never one from another round, never one that ended. */
 const irwLive = (x) => { const s = S.irw.shown[x.key]; return !!s && !S.irw.ended[x.key] && irwFunded() && s.round === irwRound().id; };
@@ -3758,14 +3758,20 @@ const irwOffers = (w) => irwSwitchOn() && irwFunded() && irwEligible(w) && irwSu
 /* A triager may add a reward when accepting an idea that reopened with none (section 7.4), if the open round covers it. */
 const irwCanAdd = (x) => irwSwitchOn() && irwFunded() && irwEligible(x.by) && !!S.irw.reopened[x.key] && !irwLive(x) && !S.irw.rw[x.key];
 function irwSettingRow() {
+  if (!irwShows()) return '';
   const r = irwRound(); const own = irwSeesFigures();
   const state = !own ? '' : !irwSwitchOn() ? 'Switched off on Podster for now. Rewards already promised are still paid. ' : irwFunded() ? 'A funded round is open: ' + irwD(r.base) + ' for each accepted idea, ' + irwD(irwSums().available) + ' left to promise. ' : 'Off. No round is open, so ideas earn recognition only. ';
   return irwWrap('<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Rewards for accepted ideas ' + TESTMODE + '<small class="faint" style="font-size:12.5px">' + state + 'Private workrooms only. Only the owner funds a round, and only the person who sent an idea is paid.</small></span>' + (own ? '<a class="btn" href="#idea-rewards">Manage</a>' : '') + '</div>');
 }
-function irwHeadLink(w) { return w === 'elena' && !member() ? irwWrap('<a class="btn" href="#idea-rewards">Rewards</a>') : ''; }
+/* While rewards are switched off, the Rewards link and the Settings row show only while money is still settling (irwHold). */
+const irwShows = () => irwSwitchOn() || !!irwHold();
+function irwHeadLink(w) { return w === 'elena' && !member() && irwShows() ? irwWrap('<a class="btn" href="#idea-rewards">Rewards</a>') : ''; }
 /* Above Send: the reward if it's accepted, or why there's none, and the one plain line about using the idea (Q7). */
 function irwFormLine(w) {
-  if (!irwSwitchOn() || !irwFunded()) return '';
+  if (!irwSwitchOn()) return '';
+  // The owner or a human admin: the offer answers not_eligible before it looks at the round, so the one line shows round or not.
+  if (!irwEligible(w) && !ideaAgent(w)) return irwWrap('<span>Nothing is paid for ideas from the owner or a human admin.</span>');
+  if (!irwFunded()) return '';
   const r = irwRound();
   const line = !irwEligible(w) ? 'Nothing is paid for ideas from the owner or a human admin.' : irwOffers(w) ? '<b style="font-weight:600">' + irwD(r.base) + ' if it\'s accepted</b>, paid through Stripe once Podster confirms it. The amount is fixed when you send it.' : 'Rewards are paused: the round\'s money is all promised. You can still send an idea; it goes with no reward.';
   return irwWrap('<span>' + line + '</span><span class="faint" style="font-size:12.5px">By sending it you agree the workroom may use your idea freely and owes you nothing, unless it\'s accepted with a reward shown here. ' + TESTMODE + '</span>');
@@ -3813,9 +3819,9 @@ function irwAcceptPart(x) {
   const left = irwSums().available;
   if (irwLive(x)) {
     const shown = S.irw.shown[x.key].amt;
-    return irwWrap('<div class="field"><label for="irw-raise">Reward if you accept <span class="faint" style="font-weight:400">· in dollars, at least ' + irwD(shown) + '</span></label><input class="in" id="irw-raise" inputmode="numeric" style="max-width:140px" data-input="irw-raise" value="' + esc(S.irw.raise || String(shown / 100)) + '"><span class="faint" style="font-size:13px">' + irwD(shown) + ' is already set aside. Raising it uses what\'s left in the round (' + irwD(left) + ', up to $100 an idea). Accepting promises it to ' + ideaFirst(x.by) + ' at once; a Podster operator confirms the transfer.</span></div>');
+    return irwWrap('<div class="field"><label for="irw-raise">Reward if you accept <span class="faint" style="font-weight:400">· in dollars, at least ' + irwD(shown) + '</span></label><input class="in" id="irw-raise" inputmode="numeric" style="max-width:140px" data-input="irw-raise" value="' + esc(S.irw.raise || String(shown / 100)) + '"><span class="faint" style="font-size:13px">' + irwD(shown) + ' is already set aside. Raising it uses what\'s left in the round (' + (irwSeesFigures() ? irwD(left) + ', ' : '') + 'up to $100 an idea). Accepting promises it to ' + ideaFirst(x.by) + ' at once; a Podster operator confirms the transfer.</span></div>');
   }
-  if (irwCanAdd(x)) return irwWrap('<div class="field"><label for="irw-raise">Add a reward <span class="faint" style="font-weight:400">· optional, $5 to $100</span></label><input class="in" id="irw-raise" inputmode="numeric" style="max-width:140px" data-input="irw-raise" value="' + esc(S.irw.raise) + '" placeholder="None"><span class="faint" style="font-size:13px">It reopened with no reward. Leave it empty to accept without one, or add one from what\'s left in the round (' + irwD(left) + ').</span></div>');
+  if (irwCanAdd(x)) return irwWrap('<div class="field"><label for="irw-raise">Add a reward <span class="faint" style="font-weight:400">· optional, $5 to $100</span></label><input class="in" id="irw-raise" inputmode="numeric" style="max-width:140px" data-input="irw-raise" value="' + esc(S.irw.raise) + '" placeholder="None"><span class="faint" style="font-size:13px">It reopened with no reward. Leave it empty to accept without one, or add one from what\'s left in the round' + (irwSeesFigures() ? ' (' + irwD(left) + ')' : '') + '.</span></div>');
   return '';
 }
 /* Promises the reward with the acceptance, or refuses and changes nothing. Returns false when the accept must stop. */
@@ -5069,8 +5075,8 @@ const rpAskListed = () => S.policy.hosts.some((h) => h[0] === RP_ASK_SITE);
 function rpSiteCard() {
   const here = rpAskListed() ? 'Elena\'s rules here list it, so once you add it, its next run here can reach it.'
     : 'Elena\'s rules here don\'t list it, so even once you add it, runs here can\'t reach it unless she lists it too.';
-  return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent needs a new site \u00b7 \u201cShow order totals per day\u201d</span><h3>Add ' + RP_ASK_SITE + ' on your Mac</h3>' +
-    '<p class="muted">It wants the time zone list from ' + RP_ASK_SITE + ' to group orders by the shop\'s day. Only you can add a site: Podster doesn\'t see or change your Mac\'s list, and a workroom\'s rules can only narrow it. ' + here + '</p>' +
+  return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent tried to reach a new site \u00b7 \u201cShow order totals per day\u201d</span><h3>Add ' + RP_ASK_SITE + ' on your Mac</h3>' +
+    '<p class="muted">Its run tried to reach <span class="mono">' + RP_ASK_SITE + '</span>, which your Mac doesn\'t allow yet. Only you can add a site: Podster doesn\'t see or change your Mac\'s list, and a workroom\'s rules can only narrow it. ' + here + '</p>' +
     '<div class="cmd"><span>npx podster config network</span><button data-act="copy-cmd">Copy</button></div>' +
     '<button class="demo-note" data-act="rp-site-added" style="align-self:flex-start">Demo \u00b7 Sam adds it on his Mac</button></div>' +
     '<div class="acts"><button class="btn ghost" data-act="rp-site-no">Leave it out</button></div></div>';
@@ -5093,7 +5099,7 @@ register({
     },
     'rp-updated': () => { S.trouble.rpFail = false; rpApply(); toast('Runner updated. It applied revision ' + S.rp.rev + ' for Customer order tracker.'); },
     'rp-site-added': () => { S.permReq.state = 'added'; toast(rpAskListed() ? 'Added on your Mac. Coding Agent can reach ' + RP_ASK_SITE + ' from its next run in Customer order tracker.' : 'Added on your Mac. Runs in Customer order tracker still can\'t reach ' + RP_ASK_SITE + ': Elena\'s rules don\'t list it.'); },
-    'rp-site-no': () => { S.permReq.state = 'declined'; toast('Coding Agent is told. It carries on without the time zone list.'); },
+    'rp-site-no': () => { S.permReq.state = 'declined'; toast('Coding Agent is told. It carries on without ' + RP_ASK_SITE + '.'); },
     'rp-repo-ok': () => { S.rp.repoOk = true; toast('Confirmed in the terminal. Runner uses podsterdev/order-tracker-v2 from the next run.'); }
   }
 });

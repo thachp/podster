@@ -29,6 +29,9 @@ pub const KEPT_CLOSED_MS: i64 = 30 * DAY_MS;
 pub const MAX_OPEN: u32 = 20;
 /// At most this many requests made per agent per room in [`DAY_MS`] (decision 8).
 pub const MAX_PER_DAY: u32 = 30;
+/// At most this many open requests per room in one attention read (`listRunnerRulesAttention`); the rest are counted, not
+/// listed. Every room holds at most 20 open per agent, so a room with a few agents is never cut.
+pub const ATTENTION_PER_ROOM: u32 = 50;
 pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// The longest task ID taken, as every room ID.
 pub const MAX_ID_BYTES: usize = 128;

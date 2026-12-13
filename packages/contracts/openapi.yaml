@@ -4399,10 +4399,11 @@ components:
     RunnerRulesAttentionList:
       type: object
       additionalProperties: false
-      required: [agents, site_requests, truncated, incomplete]
+      required: [agents, site_requests, site_requests_left_out, truncated, incomplete]
       properties:
         agents: { type: array, items: { $ref: "#/components/schemas/RunnerRulesAttention" }, description: "Grouped by room, in room ID order, then agent ID order." }
         site_requests: { type: array, items: { $ref: "#/components/schemas/RunnerSiteRequestAttention" }, description: "**Built (runner rules, site requests server slice).** Open site requests of the caller's controlled agents (RUNNER-POLICY.md section 12.6; ruling 101): only to a person who controls the agent now, never to a room's owner, admins, members or guests as such. In rooms with rules or without, archived ones included. Grouped by room, in room ID order, then agent ID and oldest first. Always empty while the gateway's `RUNNER_SITE_REQUESTS` is anything but exactly `true`." }
+        site_requests_left_out: { type: integer, minimum: 0, description: "Open site requests the caller would see that aren't listed: each room lists at most 50, in the order above, and counts the rest here, summed over the rooms that answered. 0 while the gateway's `RUNNER_SITE_REQUESTS` is anything but exactly `true`." }
         truncated: { type: boolean, description: "More than 50 administered organizations, or more than 50 candidate rooms: some rooms weren't asked." }
         incomplete: { type: boolean, description: "A room failed or didn't answer in 3 seconds: its rows, if any, are missing." }
     CreateRunnerSiteRequest:

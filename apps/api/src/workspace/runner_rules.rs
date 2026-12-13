@@ -741,11 +741,13 @@ pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
         .unwrap_or(Value::Null);
     let mut agents = Vec::new();
     // Site requests (RUNNER-POLICY.md 12.6) don't depend on the room having rules: `no_limit` is one of their wordings.
-    let site_requests = super::site_requests::attention(sql, identity, now_ms())?;
+    let (site_requests, site_requests_left_out) =
+        super::site_requests::attention(sql, identity, now_ms())?;
     let revision = current(sql)?.revision;
     if revision == 0 || room_archived(sql)? {
         return Ok(
-            json!({ "workspace_name": name, "agents": agents, "site_requests": site_requests }),
+            json!({ "workspace_name": name, "agents": agents, "site_requests": site_requests,
+            "site_requests_left_out": site_requests_left_out }),
         );
     }
     let here = rows(
@@ -773,5 +775,8 @@ pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
         }
         agents.push(answer);
     }
-    Ok(json!({ "workspace_name": name, "agents": agents, "site_requests": site_requests }))
+    Ok(
+        json!({ "workspace_name": name, "agents": agents, "site_requests": site_requests,
+            "site_requests_left_out": site_requests_left_out }),
+    )
 }

@@ -21,7 +21,7 @@ Companions: [Runner](RUNNER.md) · [Runner reference reads](RUNNER-REFERENCES.md
 9. [Alternatives considered](#9-alternatives-considered)
 10. [Cost and risks](#10-cost-and-risks)
 11. [What this design checked, and what it didn't](#11-what-this-design-checked-and-what-it-didnt)
-12. [Site requests to the machine's owner](#12-site-requests-to-the-machines-owner) (**Proposed**, 2026-12-12)
+12. [Site requests to the machine's owner](#12-site-requests-to-the-machines-owner) (decisions accepted 2026-12-13; build details Proposed)
 
 ## 1. Problem
 
@@ -329,7 +329,7 @@ No cloud resource, secret or domain. One room migration and one new gateway vari
 
 ## 12. Site requests to the machine's owner
 
-Status: **Proposed.** Written 2026-12-12 for issue #1046's site-request slice. Nothing in this section is built or ruled, and it changes no contract, migration or capability by itself. The decisions it needs are in [12.11](#1211-decisions-for-the-architect).
+Status: written 2026-12-12 for issue #1046's site-request slice. **The design is ruled:** the decisions in [12.11](#1211-decisions-for-the-architect) are Architect, accepted 2026-12-13 ([ruling 101](RULINGS.md#ruling-101)). **Build details stay Proposed:** the exact route shapes, field names, error codes, table layout and figures below may change in the build PRs, within those decisions. Nothing here is built, and this section changes no contract, migration or capability by itself.
 
 ### 12.1 What's settled already
 
@@ -456,6 +456,8 @@ One contract PR, merged alone:
 | SR-07 | Erase empties the table, removal deletes the agent's rows, and the step runs on a populated room | API tests |
 
 ### 12.11 Decisions for the architect
+
+**Architect, accepted 2026-12-13** ([ruling 101](RULINGS.md#ruling-101)): all 15 as recommended. On decision 3, the room's rules are already on the machine, so Runner's `listed`/`not_listed`/`no_limit` exposes nothing new; the server still never computes it and never answers per host. Decision 4's demo change is a design-agent follow-up. Decision 7 needs a security review in its build PR.
 
 1. **Allow only at the terminal; the web has Leave it out only.** *Recommended:* yes. This matches the demo, and a server-relayed Allow is the widening path section 9 rejects.
 2. **Who receives the request: the agent's controllers** (organization admins), as in ruling 89 (1). *Recommended:* yes. Storing the pairing's starter to narrow it to one person can come later if the owner wants it.

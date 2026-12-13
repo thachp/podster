@@ -33,6 +33,7 @@ import { TRUST_STATEMENT_SHA256, TRUST_STATEMENT_VERSION } from "../src/core/tru
 import { notListedHosts } from "../src/node/egress-network.js";
 import { runConfigNetwork, type ConfigNetworkDeps } from "../src/node/config-network-command.js";
 import { policyText } from "../src/node/policy-file.js";
+import { trustFile } from "../src/node/trust-file.js";
 import type { Terminal } from "../src/node/prompter.js";
 import { AGENT, CODE, FakeGateway, ORIGIN, TestClock, type Detail } from "./fake-gateway.js";
 
@@ -408,7 +409,7 @@ function terminal(replies: string[], tty = true): Terminal & { shown: string[]; 
   return { inputIsTTY: tty, outputIsTTY: tty, shown, asked, write: (text) => void shown.push(text), question: async (prompt) => (asked.push(prompt), replies.shift() ?? "") };
 }
 
-async function command(replies: string[], requests: SiteRequest[], opts: { tty?: boolean; answers?: unknown; policy?: string } = {}) {
+async function command(replies: string[], requests: SiteRequest[], opts: { tty?: boolean; answers?: unknown; policy?: string; readAnswers?: () => Promise<unknown> } = {}) {
   // Under this worktree, never the owner's real Runner home.
   const home = await mkdtemp(join(new URL(".", import.meta.url).pathname, ".tmp-config-network-"));
   made.push(home);
@@ -426,7 +427,7 @@ async function command(replies: string[], requests: SiteRequest[], opts: { tty?:
     say: (line) => void said.push(line),
     runs: async () => runs,
     policy: policyText(home),
-    answers: { read: async () => stored, write: async (record) => void (written.push(record), (stored = record)) },
+    answers: { read: opts.readAnswers ?? (async () => stored), write: async (record) => void (written.push(record), (stored = record)) },
   };
   return { home, term, said, written, text, code: await runConfigNetwork(deps), policy: async () => readFile(join(home, "policy.json"), "utf8") };
 }
@@ -437,6 +438,16 @@ describe("podster config network", () => {
     const bad = await command([], [request()], { answers: { version: 1, answers: [{ key: "x" }] } });
     expect(bad.code).toBe(1);
     expect(bad.written).toEqual([]);
+    // A corrupt file, or a read that fails, is never taken as empty: nothing is asked or written, so no answer is lost.
+    const home = await mkdtemp(join(new URL(".", import.meta.url).pathname, ".tmp-config-network-"));
+    made.push(home);
+    await writeFile(join(home, "site-answers.json"), '{"version": 1, "answers": [');
+    for (const readAnswers of [trustFile(home, "site-answers.json"), async () => Promise.reject(new Error("EACCES"))]) {
+      const failed = await command(["l"], [request()], { readAnswers });
+      expect([failed.code, failed.written, failed.term.asked]).toEqual([1, [], []]);
+      expect(failed.said.join("\n")).toContain("won't write over it");
+    }
+    expect(await readFile(join(home, "site-answers.json"), "utf8")).toBe('{"version": 1, "answers": [');
     const none = await command([], []);
     expect([none.code, none.said]).toEqual([0, ["No site requests are waiting on this machine."]]);
   });
@@ -467,6 +478,21 @@ describe("podster config network", () => {
     expect(yes.written.at(-1)?.answers.map((a) => a.outcome)).toEqual(["added"]);
     // The file stays the owner's alone to read.
     expect(await readdir(yes.home)).toEqual(["policy.json"]);
+  });
+
+  it("never lets a host with an escape or other control character reach the prompt or a file", async () => {
+    for (const host of ["\x1b[31mpypi.org", "pypi.org\x1b]0;x\x07", "py\rpi.org", "pypi\u0000.org", "pypi.org\n", "\u009bpypi.org"]) {
+      // Runner never stores it, never files it, and never writes it into policy.json.
+      expect(checkSiteRequests([request({ host })])).toBe("site_requests[0]");
+      expect(plan({ hosts: [host] })).toEqual({ file: [], skipped: ["host_invalid"] });
+      expect(applyNetworkAllow(`${JSON.stringify(policyConfig())}\n`, ROOM, host, "/home/owner/.podster-runner")).toEqual({ ok: false, problem: "host_invalid" });
+      expect(parseSiteAnswers({ version: 1, answers: [answer({ host })] })).toBeNull();
+      // And a record that somehow holds one is never shown or answered.
+      const r = await command(["r", "y"], [request({ host })]);
+      expect([r.code, r.written, r.term.asked]).toEqual([0, [], []]);
+      expect([...r.term.shown, ...r.said].join("")).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+      expect(await r.policy()).toBe(r.text);
+    }
   });
 
   it("Leave it out is recorded; skip records nothing; a room the policy doesn't hold adds nothing", async () => {

@@ -86,7 +86,10 @@ export async function runConfigNetwork(deps: ConfigNetworkDeps): Promise<number>
     say(error instanceof Error ? error.message : "Runner's run record can't be read. Nothing was changed.");
     return 1;
   }
-  let record = parseSiteAnswers(await deps.answers.read().catch(() => undefined));
+  // A file that can't be read, or isn't JSON, is never taken as no answers: the next write would replace what it holds.
+  const UNREADABLE = Symbol("unreadable");
+  const raw = await deps.answers.read().catch(() => UNREADABLE);
+  let record = raw === UNREADABLE ? null : parseSiteAnswers(raw);
   if (record === null) {
     say(`Runner can't read ${SITE_ANSWERS_FILE} in its home as its own record, so it won't write over it. Move it aside, then run \`podster config network\` again. Nothing was changed.`);
     return 1;

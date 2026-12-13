@@ -12,6 +12,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainIdea, IdeaForm } from "./idea-form";
 import { limitLine, pageHref, type IdeaSettings, type Show } from "./model";
+import type { IdeaRewardOffer } from "./reward-model";
 
 /** The inbox's "Show ▾" (the demo's `showFilter`): New, Decided, Everything or Archived, as the page's own query. */
 export function ShowPicker({ roomId, value, items }: { roomId: string; value: Show; items: { value: Show; label: string }[] }) {
@@ -30,7 +31,7 @@ export const sentText = (settings: Pick<IdeaSettings, "remaining" | "monthly_lim
  * person may send. With none left this month it shows, disabled; while Ideas is off or the person is blocked, nothing shows,
  * and the page says why. A triager who sends one is taken to Your ideas, as the demo does.
  */
-export function IdeaComposer({ roomId, settings, ownerName, roomName, triager, archived }: { roomId: string; settings: IdeaSettings; ownerName: string; roomName: string; triager: boolean; archived: boolean }) {
+export function IdeaComposer({ roomId, settings, ownerName, roomName, triager, archived, offer = null }: { roomId: string; settings: IdeaSettings; ownerName: string; roomName: string; triager: boolean; archived: boolean; offer?: IdeaRewardOffer | null }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [sent, setSent] = useState<string | null>(null);
@@ -64,6 +65,7 @@ export function IdeaComposer({ roomId, settings, ownerName, roomName, triager, a
               roomId={roomId}
               idea={null}
               limitText={limitLine(settings)}
+              offer={offer}
               ownerName={ownerName}
               roomName={roomName}
               onCancel={() => setOpen(false)}

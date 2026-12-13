@@ -205,3 +205,59 @@ describe("an idea, for its sender", () => {
     expect(sent[0]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/update", body: { version: 2, title: "Search by name", description: "I scroll the whole list. See [this](https://evil.example/x)." } });
   });
 });
+
+describe("an idea's reward (issue 919 phase 2, slice R8)", () => {
+  const reward = (over: Record<string, unknown> = {}) => ({
+    id: "irw_1", idea_id: "idea_1", idea_key: "IDEA-0004", round_id: "ird_1", payee_id: "per_Rosa", status: "pending", version: null, shown_minor: 2000, final_minor: 2500, currency: "usd" as const,
+    committed_by: "per_Owner", committed_at: 0, payee_ready_by: null, release_confirmed_at: null, transferred_at: null, payout_status: null, review_reason: null, refund_status: null, ...over,
+  });
+  const promised = (over: Record<string, unknown> = {}) => ({ status: "accepted" as const, can: { triage: false }, reward: { state: "promised" as const, shown_minor: 2000, currency: "usd" as const, round_id: "ird_1", reward: reward(over) as never } });
+
+  it("shows nothing about rewards on an idea that never had one", async () => {
+    sheet();
+    await screen.findByRole("dialog");
+    expect(screen.queryByRole("region", { name: "Reward" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Accept…" }));
+    expect(screen.queryByRole("textbox", { name: /reward/i })).toBeNull();
+  });
+
+  it("gives a Coordinator only the neutral Pending the server sends (ruling 92), with no word about payouts", async () => {
+    sheet(promised(), { me: "per_Ana" });
+    const part = await screen.findByRole("region", { name: "Reward" });
+    expect(part).toHaveTextContent("$25 · Pending");
+    expect(part).toHaveTextContent("Raised from the $20 shown when it was sent. Promised to Rosa. Podster pays it through Stripe.");
+    expect(part).not.toHaveTextContent(/payouts/);
+  });
+
+  it("tells the owner the sender hasn't set up payouts, from the whole reward the server gave them", async () => {
+    sheet(promised({ status: "awaiting_payee", version: 3 }), { rewards: { on: true, roundOpen: true, left: 5500, funder: "you" } });
+    const part = await screen.findByRole("region", { name: "Reward" });
+    expect(part).toHaveTextContent("$25 · Waiting for payouts");
+    expect(part).toHaveTextContent("Rosa hasn't set up payouts yet. After 60 days Podster's operators review it, and they may refund the amount to you.");
+  });
+
+  it("raises a set-aside reward with the accept, never below what was shown", async () => {
+    const setAside = { reward: { state: "set_aside" as const, shown_minor: 2000, currency: "usd" as const, round_id: "ird_1", reward: null } };
+    sheet(setAside, { rewards: { on: true, roundOpen: true, left: 5500, funder: "you" } });
+    expect(await screen.findByRole("region", { name: "Reward" })).toHaveTextContent("$20 if it's accepted. Shown to Rosa when it was sent.");
+    await userEvent.click(screen.getByRole("button", { name: "Accept…" }));
+    const field = screen.getByRole("textbox", { name: /Reward if you accept/ });
+    expect(field).toHaveValue("20");
+    expect(screen.getByText(/Raising it uses what's left in the round \(\$55\), up to \$100 an idea./)).toBeInTheDocument();
+    await userEvent.clear(field);
+    await userEvent.type(field, "15");
+    await userEvent.click(screen.getByRole("button", { name: "Accept and create the task" }));
+    expect(screen.getByText("A reward can't go below the $20 shown when it was sent. Nothing changed.")).toBeInTheDocument();
+    expect(sent).toEqual([]);
+    await userEvent.clear(field);
+    await userEvent.type(field, "30");
+    await userEvent.click(screen.getByRole("button", { name: "Accept and create the task" }));
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/accept", body: { version: 2, title: "Search orders by customer name", instructions: "I scroll the whole list. See [this](https://evil.example/x).", reward_minor: 3000 } }]);
+  });
+
+  it("offers no reward field while this reader's reads say rewards are off", async () => {
+    sheet({ reward: { state: "set_aside", shown_minor: 2000, currency: "usd", round_id: "ird_1", reward: null } }, { rewards: { on: false, roundOpen: false, left: null, funder: "the round's funder" } });
+    await userEvent.click(await screen.findByRole("button", { name: "Accept…" }));
+    expect(screen.queryByRole("textbox", { name: /reward/i })).toBeNull();
+  });
+});

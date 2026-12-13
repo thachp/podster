@@ -17,6 +17,7 @@ import type { DesignSettings } from "../design/model";
 import type { DeliverableSettings } from "../tasks/deliverable-model";
 import type { TestingSettings } from "../testing/model";
 import { IdeasLimit } from "./ideas-limit";
+import { ideaRewardsRow } from "./idea-rewards-row";
 import type { IdeaSettings } from "../ideas/model";
 import { ShipSwitch } from "./ship-switch";
 import { RoomControls } from "./room-controls";
@@ -70,6 +71,8 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
   // A refusal says this deployment or this person has no Ideas to show: the rows stay out. An outage says so in the row.
   const ideasOutage = !ideasResult.ok && (ideasResult.status === 0 || ideasResult.status === 429 || ideasResult.status >= 500);
   const isOwner = identity.ok && identity.data.id === room.owner;
+  // Idea rewards (issue 919 phase 2): under the Ideas rows while Ideas is on, and only while the API says rewards are on.
+  const rewardsRow = ideas?.enabled ? await ideaRewardsRow(id, isOwner) : null;
   // The room's Ship switch (issue 891): on unless turned off, and off and locked on an existing repository.
   const shipLocked = room.ship_locked === true;
   const shipOn = room.ship_enabled !== false && !shipLocked;
@@ -202,6 +205,7 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
               <IdeasLimit roomId={id} limit={ideas.monthly_limit} policyVersion={ideas.policy_version ?? null} mayChange={ideas.can.switch} archived={archived} />
             </CompactRow>
           ) : null}
+          {rewardsRow}
           {/* Decisions (issue 837, ruling 16): on unless the owner or a human admin turned it off. Off keeps every record. */}
           <CompactRow label="Decisions" description={decisionsText(room.decisions_enabled !== false)}>
             <PlanningSwitch setting="decisions" roomId={id} on={room.decisions_enabled !== false} policyVersion={room.policy_version} manages={manages} archived={archived} />

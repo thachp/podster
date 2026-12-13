@@ -17,6 +17,9 @@ import { CommandNotice, useCommands, type Outcome } from "../team/commands";
 import { explainIdea, IdeaForm } from "./idea-form";
 import { IdeaStatusChip } from "./idea-bits";
 import { AGENT_ACCEPT_NOTE, acceptPrefill, AGENT_SENDER, dateOf, DECIDED_FIRST, fromAgent, historyLine, LINKS_AS_TEXT, REASON_MAX, TITLE_MAX, type Idea } from "./model";
+import { RewardChip } from "./reward-bits";
+import { dollars, fullView, lineText, neutralWhy, raisedNote, rewardFieldOf, rewardOf, rewardWhy, type RewardField } from "./reward-model";
+import { TestModeTag } from "../tasks/task-payment";
 
 export type Choice = { id: string; key: string | null; title: string };
 
@@ -38,6 +41,11 @@ export type IdeaSheetContext = {
   openTasks: Choice[];
   allTasks: Choice[];
   otherIdeas: { id: string; key: string; title: string }[];
+  /**
+   * Idea rewards (slice R8), from this reader's own reads: whether rewards are on (null when they can't tell), whether a
+   * funded round is open, what's left in it (the owner's read only), and how the round's funder is named to them.
+   */
+  rewards?: { on: boolean | null; roundOpen: boolean; left: number | null; funder: string };
 };
 
 const LABEL = "text-xs font-semibold tracking-wide text-faint uppercase";
@@ -235,6 +243,7 @@ function IdeaBody({ context, titleRef }: { context: IdeaSheetContext; titleRef: 
             {deciding ? <p className="text-[12.5px] text-faint">{LINKS_AS_TEXT}</p> : null}
           </Section>
         )}
+        <RewardSection context={context} first={first} own={own} />
         {outcome ? (
           <Section label="Outcome">
             <div className="text-sm">{outcome}</div>
@@ -403,10 +412,18 @@ function AcceptForm({ context, busy, send, base, first, onCancel }: { context: I
   const [task, setTask] = useState(openTasks[0]?.id ?? "");
   const chosen = openTasks.find((choice) => choice.id === task);
   const ready = mode === "new" ? title.trim() !== "" && instructions.trim() !== "" : chosen !== undefined;
+  const field = rewardFieldOf(idea.reward, context.rewards?.on ?? null, context.rewards?.roundOpen ?? false, fromAgent(idea));
+  const [rewardText, setRewardText] = useState(field?.kind === "raise" ? String(field.shown / 100) : "");
+  const [rewardProblem, setRewardProblem] = useState<string | null>(null);
   const accept = () => {
     if (!ready) return;
+    const reward = rewardOf(field, rewardText);
+    setRewardProblem(reward.problem ?? null);
+    if (reward.problem) return;
     const success = mode === "new" ? `Accepted. The task is on the Board, unassigned. ${toldOf(idea, first)}` : `Accepted into ${chosen?.key ?? chosen?.id}. ${toldOf(idea, first)}`;
-    void send(`${base}/accept`, mode === "new" ? { version: idea.version, title: title.trim(), instructions: instructions.trim() } : { version: idea.version, task_id: task }, success);
+    const body: Record<string, unknown> = mode === "new" ? { version: idea.version, title: title.trim(), instructions: instructions.trim() } : { version: idea.version, task_id: task };
+    if (reward.minor !== undefined) body.reward_minor = reward.minor;
+    void send(`${base}/accept`, body, success);
   };
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-border p-4">
@@ -465,6 +482,7 @@ function AcceptForm({ context, busy, send, base, first, onCancel }: { context: I
           <p className={HINT}>The task stays as it is and gets a link to this idea. Completed and canceled tasks aren&apos;t offered.</p>
         </>
       )}
+      {field ? <RewardInput ids={ids} field={field} value={rewardText} onChange={setRewardText} busy={busy} problem={rewardProblem} left={context.rewards?.left ?? null} first={first} /> : null}
       <p className="text-[13px] text-muted-foreground">
         {fromAgent(idea) ? `Accepting is final. ${first} isn't told, and nothing is given for an agent's idea.` : `Accepting is final. ${first} is told, and their profile shows “Idea accepted in ${roomName}”.`}
       </p>
@@ -663,5 +681,80 @@ function BlockRow({ context, ask, setAsk, busy, send, senderName, first }: { con
         Block {first} from sending ideas…
       </Button>
     </div>
+  );
+}
+
+/**
+ * The accept panel's reward (the demo's `irwAcceptPart`): raise a set-aside reward, never below what was shown, or add one to
+ * an idea that reopened with none. What's left in the round is named only to the owner, who reads the round's figures.
+ */
+function RewardInput({ ids, field, value, onChange, busy, problem, left, first }: { ids: string; field: NonNullable<RewardField>; value: string; onChange: (value: string) => void; busy: boolean; problem: string | null; left: number | null; first: string }) {
+  const what = left === null ? "what's left in the round" : `what's left in the round (${dollars(left)})`;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={`${ids}-reward`} className={FIELD_LABEL}>
+        {field.kind === "raise" ? "Reward if you accept" : "Add a reward"}{" "}
+        <span className="font-normal text-faint">· {field.kind === "raise" ? `in dollars, at least ${dollars(field.shown)}` : "optional, $5 to $100"}</span>
+      </label>
+      <input
+        id={`${ids}-reward`}
+        className={cn(FIELD, "max-w-[140px]")}
+        inputMode="decimal"
+        value={value}
+        placeholder={field.kind === "add" ? "None" : undefined}
+        readOnly={busy}
+        aria-invalid={problem ? true : undefined}
+        aria-describedby={`${ids}-reward-hint`}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      {problem ? (
+        <p role="alert" className="text-xs font-medium text-foreground">
+          {problem} Nothing changed.
+        </p>
+      ) : null}
+      <p id={`${ids}-reward-hint`} className={HINT}>
+        {field.kind === "raise"
+          ? `${dollars(field.shown)} is already set aside. Raising it uses ${what}, up to $100 an idea. Accepting promises it to ${first === "You" ? "you" : first} at once; a Podster operator confirms the transfer.`
+          : `It reopened with no reward. Leave it empty to accept without one, or add one from ${what}.`}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The idea's Reward (the demo's `irwSheetPart`), for its sender and triagers only: the server leaves `reward` out for anyone
+ * else and for an idea that never had one. A promised reward shows its state; ruling 92 is the server's, which sends a
+ * Coordinator or any reader outside the payee, the owner and human admins only `pending`, `transferred` or `ended`.
+ */
+function RewardSection({ context, first, own }: { context: IdeaSheetContext; first: string; own: boolean }) {
+  const { idea } = context;
+  const line = idea.reward;
+  if (!line || fromAgent(idea)) return null;
+  const reward = line.reward;
+  const funder = context.rewards?.funder ?? "the round's funder";
+  let body: React.ReactNode;
+  if (reward) {
+    const why = fullView(reward) ? rewardWhy(reward, own, first, funder) : neutralWhy(reward, own ? "you" : first);
+    body = (
+      <>
+        <RewardChip reward={reward} own={own} />
+        <span className="text-[13px] text-faint">
+          {raisedNote(reward)}
+          {why}
+        </span>
+      </>
+    );
+  } else {
+    const text = lineText(line, idea.status, own, first);
+    if (!text) return null;
+    body = <span className="text-sm">{text}</span>;
+  }
+  return (
+    <section aria-label="Reward" className="flex flex-col gap-2">
+      <h3 className={cn(LABEL, "flex items-center gap-2")}>
+        Reward <TestModeTag />
+      </h3>
+      {body}
+    </section>
   );
 }

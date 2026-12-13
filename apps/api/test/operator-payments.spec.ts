@@ -162,8 +162,8 @@ const sweepAt = (r: Room, ms: number) => inRoom(r.id, (sql) => {
 });
 
 type Funded = { task: string; pay: string; intent: string; charge: string };
-/** A no-code task offered to the payee, funded by a card payment Podster read as succeeded, then accepted. */
-async function funded(r: Room, amount = 2500): Promise<Funded> {
+/** A no-code task offered to the payee, funded by a card payment Podster read as succeeded, then accepted (unless `accept` is false). */
+async function funded(r: Room, amount = 2500, accept = true): Promise<Funded> {
   const made = await api(r.owner, "POST", at(r, "/tasks"), { title: "Write the order page copy", instructions: "Write it.", assignee: r.payee.id, reviewer: r.admin.id });
   expect([made.status, made.body?.status], made.text).toEqual([200, "offered"]);
   const task = made.body.id as string;
@@ -179,8 +179,10 @@ async function funded(r: Room, amount = 2500): Promise<Funded> {
   await nudge(session, "checkout.session.completed");
   await alarmPass(stub(r.id));
   expect((await row(r, task)).status).toBe("funded");
-  const accepted = await api(r.payee, "POST", at(r, `/tasks/${task}/accept`), { version: made.body.version });
-  expect(accepted.status, accepted.text).toBe(200);
+  if (accept) {
+    const accepted = await api(r.payee, "POST", at(r, `/tasks/${task}/accept`), { version: made.body.version });
+    expect(accepted.status, accepted.text).toBe(200);
+  }
   return { task, pay: set.body.id as string, intent, charge };
 }
 
@@ -431,6 +433,37 @@ describe("back to funded", () => {
     await sweepAt(r, Date.now() + DAY);
     await alarmPass(stub(r.id));
     expect((await row(r, f.task)).status).toBe("funded");
+  });
+
+  it("is refused for a record set aside from its task, whose refund then failed: in review under its own event, set aside in the queue (PAID-TASKS.md section 3.6)", async () => {
+    const r = await room();
+    // Refunded before acceptance: only such a record is ever set aside.
+    const f = await funded(r, 2500, false);
+    await operatorRefund(r, f);
+    const refund = (await inRoom(r.id, (sql) => sql.exec("SELECT refund_id FROM task_payment_refund WHERE payment_id = ?", f.pay).one())).refund_id as string;
+    await alarmPass(stub(r.id));
+    expect((await row(r, f.task)).status).toBe("refunded");
+    // Its watch over, the payer sets it aside: the task carries no record now.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment_refund_watch SET watch_until = 1 WHERE payment_id = ?", f.pay));
+    const removed = await api(r.owner, "DELETE", at(r, `/tasks/${f.task}/payment`), { version: (await row(r, f.task)).version });
+    expect([removed.status, removed.body], removed.text).toEqual([200, { paid: false, funded: false }]);
+    // A late nudge finds its refund failed after all: the money is Podster's again, and an operator decides.
+    await script("refund", { id: refund, status: "failed" });
+    await nudge(refund, "refund.failed");
+    await alarmPass(stub(r.id));
+    const held = await inRoom(r.id, (sql) => ({ ...sql.exec("SELECT status, review_reason, retired_at, version FROM task_payment WHERE id = ?", f.pay).one() }) as any);
+    expect(held).toMatchObject({ status: "needs_review", review_reason: "refund_failed_after_success" });
+    expect(held.retired_at).toBeGreaterThan(0);
+    expect(await events(r, "payment.set_aside_needs_review")).toEqual(["podster"]);
+    expect(await events(r, "payment.needs_review")).toEqual([]);
+    // The queue says it's the set-aside funding.
+    const item = await ours(f.pay);
+    expect(item.payment).toMatchObject({ id: f.pay, status: "needs_review" });
+    expect(item.payment.retired_at).toBe(held.retired_at);
+    // Never funded again: it ends refunded or closed.
+    expect(refused(await action(f.pay, "resume", { version: held.version, reason: "reviewed" }))).toEqual([409, "payment_locked"]);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT status FROM task_payment WHERE id = ?", f.pay).one().status)).toBe("needs_review");
+    expect((await api(AGENT, "GET", at(r, `/tasks/${f.task}`))).body.payment).toEqual({ paid: false, funded: false });
   });
 
   it("is refused once the charge was refunded in Stripe's Dashboard, and for a review that puts the money in doubt", async () => {

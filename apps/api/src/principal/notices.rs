@@ -17,7 +17,7 @@ const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notice (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
   workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
     'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened', 'payment_fund', 'payment_release',
-    'payment_failed', 'work_log_review')), task_id TEXT,
+    'payment_failed', 'work_log_review', 'test_report')), task_id TEXT,
   release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT);
 CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
 CREATE TABLE IF NOT EXISTS notice_idempotency (key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, response_json TEXT NOT NULL,
@@ -76,6 +76,23 @@ ALTER TABLE notice_next RENAME TO notice;
 CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
 ";
 
+/// The rebuild of a store of the work-log shape before the test-report kind (issue 976, TESTING.md section 9.4): its check
+/// doesn't allow `test_report`. As [`REBUILD_WORK_LOG`] does, the rows move to a table of the new shape keeping each `seq`,
+/// every mark and `idea_id`, in the caller's transaction; a store already rebuilt or never made is left alone, and an older
+/// store takes the earlier rebuilds first, in order. Forward-only.
+const REBUILD_TEST_REPORT: &str = "
+CREATE TABLE notice_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
+  workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
+    'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened', 'payment_fund', 'payment_release',
+    'payment_failed', 'work_log_review', 'test_report')), task_id TEXT,
+  release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT);
+INSERT INTO notice_next (seq, id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at, read_at, done_at, idea_id)
+  SELECT seq, id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at, read_at, done_at, idea_id FROM notice;
+DROP TABLE notice;
+ALTER TABLE notice_next RENAME TO notice;
+CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
+";
+
 /// Makes the store, or brings an older one to the current shape, before anything reads or writes it.
 fn ensure(sql: &SqlStorage) -> R<()> {
     let found = rows(
@@ -94,11 +111,14 @@ fn ensure(sql: &SqlStorage) -> R<()> {
         if !shape.contains("work_log_review") {
             exec(sql, REBUILD_WORK_LOG, vec![])?;
         }
+        if !shape.contains(&format!("'{}'", crate::store::NOTICE_TEST_REPORT)) {
+            exec(sql, REBUILD_TEST_REPORT, vec![])?;
+        }
     }
     exec(sql, SCHEMA, vec![])
 }
 
-const KINDS: [&str; 12] = [
+const KINDS: [&str; 13] = [
     crate::store::NOTICE_MENTION,
     crate::store::NOTICE_REVIEW_REQUEST,
     crate::store::NOTICE_APPROVAL,
@@ -111,6 +131,7 @@ const KINDS: [&str; 12] = [
     crate::store::NOTICE_PAYMENT_RELEASE,
     crate::store::NOTICE_PAYMENT_FAILED,
     crate::store::NOTICE_WORK_LOG_REVIEW,
+    crate::store::NOTICE_TEST_REPORT,
 ];
 /// Items are kept 90 days from their event (the architect's ruling 8, 2026-12-01).
 pub(crate) const KEPT_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -187,11 +208,37 @@ pub(super) fn store(sql: &SqlStorage, body: &Value, now: i64) -> R<()> {
     )
 }
 
-/// Which items a list read asks for: `inbox` (not done), `unread` (not done and not read) or `done`.
+/// Which items a list read asks for: `inbox` (not done), `unread` (not done and not read) or `done`, and, when `kinds` is
+/// named, only items of those kinds, so a screen that shows some kinds pages and counts only those. It narrows the
+/// person's own items and nothing else.
 pub(super) struct Page {
     view: &'static str,
     before: Option<i64>,
     limit: i64,
+    kinds: Option<Vec<&'static str>>,
+}
+
+/// The most kinds one read may name, counting repeats: every kind there is, once.
+const KINDS_MAX: usize = KINDS.len();
+
+/// Adds the kinds one `kinds` value names, comma-separated, to those already named. An empty name, a kind this object
+/// doesn't know, or more names than there are kinds is refused.
+fn add_kinds(named: &mut Vec<&'static str>, count: &mut usize, value: &str) -> R<()> {
+    for name in value.split(',') {
+        *count += 1;
+        if *count > KINDS_MAX {
+            return Err(ApiError::invalid_argument());
+        }
+        let kind = KINDS
+            .iter()
+            .copied()
+            .find(|kind| *kind == name)
+            .ok_or_else(ApiError::invalid_argument)?;
+        if !named.contains(&kind) {
+            named.push(kind);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn parse_page(url: &Url) -> R<Page> {
@@ -199,7 +246,10 @@ pub(super) fn parse_page(url: &Url) -> R<Page> {
         view: "inbox",
         before: None,
         limit: PAGE_DEFAULT,
+        kinds: None,
     };
+    let mut named = Vec::new();
+    let mut count = 0;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
             "view" => {
@@ -226,6 +276,11 @@ pub(super) fn parse_page(url: &Url) -> R<Page> {
                     .filter(|n| (1..=PAGE_MAX).contains(n))
                     .ok_or_else(ApiError::invalid_argument)?
             }
+            // Repeated, comma-separated, or both.
+            "kinds" => {
+                add_kinds(&mut named, &mut count, &value)?;
+                page.kinds = Some(named.clone());
+            }
             _ => return Err(ApiError::invalid_argument()),
         }
     }
@@ -247,11 +302,21 @@ pub(super) fn list(sql: &SqlStorage, page: &Page, now: i64) -> R<Value> {
     let before = page
         .before
         .map_or(String::new(), |seq| format!(" AND seq < {seq}"));
+    // The kinds are bound, never written into the query; each is one of `KINDS` already.
+    let mut bound: Vec<V> = Vec::new();
+    let kinds = match &page.kinds {
+        Some(kinds) => {
+            bound.extend(kinds.iter().map(|kind| V::from(*kind)));
+            format!(" AND kind IN ({})", vec!["?"; kinds.len()].join(", "))
+        }
+        None => String::new(),
+    };
+    bound.push((page.limit + 1).into());
     let found = rows(
         sql,
         &format!("SELECT seq, id, kind, workspace_id, task_id, release_id, idea_id, actor_id, created_at, read_at, done_at FROM notice
-          WHERE {filter}{before} ORDER BY seq DESC LIMIT ?"),
-        vec![(page.limit + 1).into()],
+          WHERE {filter}{before}{kinds} ORDER BY seq DESC LIMIT ?"),
+        bound,
     )?;
     let more = found.len() as i64 > page.limit;
     let items: Vec<Value> = found

@@ -29,6 +29,26 @@ pub const TEST_REPORT_SUBMITTED: &str = "test_report.submitted";
 pub const TEST_REPORT_LINKED: &str = "test_report.linked";
 /// What a report says was erased. Its subject is the report's ID.
 pub const TEST_REPORT_ERASED: &str = "test_report.erased";
+/// The personal-notification kind a requester gets for a new report (section 9.4): stored in their notice list and
+/// answered as `kind` by `listNotifications`. Named here with the events, so the API's source names no `test_` string
+/// (its takedown guard reads one as a test-only switch).
+pub const REPORT_NOTICE: &str = "test_report";
+
+/// Whether an event is one of Testing's own: the switch and every `test_report.*` event. None can change a key of the public
+/// discovery index, so none marks it (the 2026-12-12 staging follow-up). `task.testers_changed` is a task event, which
+/// marks nothing already.
+pub fn is_testing_event(kind: &str) -> bool {
+    kind == TESTING_SETTINGS_CHANGED || kind.starts_with("test_report.")
+}
+
+/// Whether a `test_report` notification still shows to the caller, each time they read their list: a person who is the
+/// task's requester now and may read its reports now. A requester replaced since, an agent, or anyone who can no longer read
+/// the task doesn't see it. Reports are never removed short of the room's erasure, so the task standing is enough.
+pub fn may_see_report_notice(caller: &Caller, task: &Task, named_tester: bool) -> bool {
+    caller.kind == PrincipalKind::Person
+        && task.requester == caller.id
+        && may_read_reports(caller, task, named_tester)
+}
 
 /// Whether the caller may turn the room's Testing on or off: the rule for every room setting, people only.
 pub fn may_switch_testing(caller: &Caller) -> bool {

@@ -447,9 +447,12 @@ describe("Stripe nudges for a round's own objects (slice R6, item 3)", () => {
     const event = `evt_IrTwice${unique()}`;
     await nudge(session, "checkout.session.completed", event);
     const first = await due(r);
-    // The same delivery again before the read: the due time stands.
+    // The same delivery again before the read: the round stays due. An already-due time moves by a millisecond at least
+    // (slice R7, as a task's payment's does), so a read under way when it lands doesn't settle the round, but never past now.
     await nudge(session, "checkout.session.completed", event);
-    expect(await due(r)).toBe(first);
+    const second = await due(r);
+    expect(second).toBeGreaterThan(first);
+    expect(second).toBeLessThanOrEqual(Date.now() + 1);
     await alarmPass(stub(r.id));
     expect((await roundRow(r, round)).status).toBe("funded");
     const after = { row: await roundRow(r, round), upkeep: await upkeep(r), ledger: await counted(r) };

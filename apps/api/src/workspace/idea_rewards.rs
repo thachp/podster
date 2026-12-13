@@ -48,10 +48,10 @@ use super::*;
 use crate::principal::{idea_ledger, payment_ledger};
 use crate::stripe::{Failure, Stripe};
 use podster_core::idea_rewards::{
-    decide_close, decide_funding, decide_open, holds_room, next_read_after_failure, next_read_at,
-    offer, outstanding, payment_read, refund_read, round_due_after_nudge, CloseReason, FundingMove,
-    Offer, OpenFacts, RefundStatus, RewardError, RewardStatus, Round, RoundStatus, Sender,
-    Switches, CURRENCY, ROUND_ID_PREFIX,
+    charge_read_after_nudge, decide_close, decide_funding, decide_open, holds_room,
+    next_read_after_failure, next_read_at, offer, outstanding, payment_read, refund_read,
+    round_due_after_nudge, CloseReason, FundingMove, Offer, OpenFacts, RefundStatus, RewardError,
+    RewardStatus, Round, RoundStatus, Sender, Switches, CURRENCY, ROUND_ID_PREFIX,
 };
 use podster_core::stripe_nudges::{acts_on, Outcome};
 use podster_core::CoreError;
@@ -61,11 +61,21 @@ use podster_policy::idea_rewards::{
 };
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables and before
-/// `ideas::ERASED`: a reward names its idea and its round, so it goes first, then the round's upkeep, then the round. A room
+/// `ideas::ERASED`: a reward's transfer attempt and refund, and a round's hold (step 124, slice R7), name a reward or a
+/// round by ID only, so they go first; a reward names its idea and its round, so it goes next, then the round's upkeep,
+/// then the round. A room
 /// with an open round, a round holding money or refunding, a reward not yet final or a ledger settle owed can't be deleted
 /// (`payments_open`), so only final records are ever erased, as `payments::ERASED` erases a task's. People and Stripe
 /// objects by ID, amounts and codes; never an idea's text.
-pub(super) const ERASED: &[&str] = &["idea_reward", "idea_round_upkeep", "idea_round"];
+pub(super) const ERASED: &[&str] = &[
+    "idea_reward_transfer",
+    "idea_reward_refund",
+    "idea_round_hold",
+    "idea_round_refund_retry",
+    "idea_reward",
+    "idea_round_upkeep",
+    "idea_round",
+];
 
 const OPENED: &str = "idea_round.opened";
 const FUNDED: &str = "idea_round.funded";
@@ -83,7 +93,7 @@ const MAX_RECEIVED_MINOR: i64 = 100_000_000;
 /// After a call to the ledger or Stripe that didn't answer.
 const RETRY_MS: i64 = podster_core::stripe_nudges::READ_RETRY_MS;
 
-fn refused(error: RewardError) -> ApiError {
+pub(super) fn refused(error: RewardError) -> ApiError {
     ApiError::api(error.status(), error.code())
 }
 
@@ -96,11 +106,11 @@ fn require_person(caller: &Caller) -> R<()> {
     }
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     Date::now().as_millis() as i64
 }
 
-fn round_row(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
+pub(super) fn round_row(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
     Ok(rows(
         sql,
         "SELECT r.*, u.due_read_at, COALESCE(u.read_failures, 0) AS read_failures FROM idea_round r
@@ -122,20 +132,20 @@ fn open_round_row(sql: &SqlStorage) -> R<Option<Value>> {
     .next())
 }
 
-fn status_of(row: &Value) -> R<RoundStatus> {
+pub(super) fn status_of(row: &Value) -> R<RoundStatus> {
     row["status"]
         .as_str()
         .and_then(RoundStatus::from_name)
         .ok_or_else(|| ApiError::internal("a round in a state core never writes"))
 }
 
-fn refund_status_of(row: &Value) -> Option<RefundStatus> {
+pub(super) fn refund_status_of(row: &Value) -> Option<RefundStatus> {
     row["refund_status"]
         .as_str()
         .and_then(RefundStatus::from_name)
 }
 
-fn round_of(row: &Value) -> R<Round> {
+pub(super) fn round_of(row: &Value) -> R<Round> {
     Ok(Round {
         status: status_of(row)?,
         base_minor: int(&row["base_minor"]),
@@ -148,19 +158,28 @@ fn round_of(row: &Value) -> R<Round> {
     })
 }
 
-/// What a round still counts in the pilot's ledger by its record (`podster_core::idea_rewards::outstanding`). Nothing is
-/// transferred before slice R7.
-fn counted(row: &Value) -> R<i64> {
+/// What a round still counts in the pilot's ledger by its record (`podster_core::idea_rewards::outstanding`): what left
+/// its charge is what was transferred to payees (slice R7) and what Stripe confirmed refunded of its rewards to the funder
+/// after review, beside the round's own refund.
+pub(super) fn counted(sql: &SqlStorage, row: &Value) -> R<i64> {
+    let left = rows(
+        sql,
+        "SELECT COALESCE(SUM(final_minor), 0) AS n FROM idea_reward WHERE round_id = ? AND line_state = 'promised'
+           AND (transferred_at IS NOT NULL OR refund_status = 'refunded')",
+        vec![row["id"].as_str().unwrap_or_default().into()],
+    )?
+    .first()
+    .map_or(0, |r| int(&r["n"]));
     Ok(outstanding(
         &round_of(row)?,
         refund_status_of(row),
         int(&row["refund_minor"]),
-        0,
+        left,
     ))
 }
 
 /// A round as the contract's `IdeaRound`: never a Stripe ID or a URL. `available_minor` is decided here, never sent.
-fn round_json(row: &Value) -> R<Value> {
+pub(super) fn round_json(row: &Value) -> R<Value> {
     let round = round_of(row)?;
     Ok(json!({
         "id": row["id"],
@@ -232,7 +251,7 @@ fn ideas_on(sql: &SqlStorage) -> R<bool> {
         .is_some_and(|row| int(&row["enabled"]) == 1))
 }
 
-fn room_id(sql: &SqlStorage) -> R<String> {
+pub(super) fn room_id(sql: &SqlStorage) -> R<String> {
     rows(sql, "SELECT id FROM workspace", vec![])?
         .first()
         .and_then(|r| text(&r["id"]))
@@ -241,7 +260,7 @@ fn room_id(sql: &SqlStorage) -> R<String> {
 
 /// A round's event: IDs only, no amount, its subject the funder, so only the owner, human admins and the funder see it
 /// (`podster_policy::idea_rewards::sees_reward_event`), delivered to the funder when they're still here and didn't act.
-fn event(sql: &SqlStorage, kind: &str, actor: &str, funder: &str, now: i64) -> R<()> {
+pub(super) fn event(sql: &SqlStorage, kind: &str, actor: &str, funder: &str, now: i64) -> R<()> {
     let to: Vec<String> = if funder != actor && participant(sql, funder)?.is_some() {
         vec![funder.to_string()]
     } else {
@@ -261,7 +280,7 @@ fn event(sql: &SqlStorage, kind: &str, actor: &str, funder: &str, now: i64) -> R
 }
 
 /// Owes the ledger a settle of the round to `minor`, numbered next in the round's order, in the caller's transaction.
-fn owe_settle(sql: &SqlStorage, round: &str, minor: i64, now: i64) -> R<()> {
+pub(super) fn owe_settle(sql: &SqlStorage, round: &str, minor: i64, now: i64) -> R<()> {
     exec(
         sql,
         "UPDATE idea_round_upkeep SET ledger_seq = ledger_seq + 1, owed_seq = ledger_seq + 1, owed_minor = ?, owed_at = ?
@@ -270,7 +289,7 @@ fn owe_settle(sql: &SqlStorage, round: &str, minor: i64, now: i64) -> R<()> {
     )
 }
 
-fn set_due(sql: &SqlStorage, round: &str, due: Option<i64>, failures: i64) -> R<()> {
+pub(super) fn set_due(sql: &SqlStorage, round: &str, due: Option<i64>, failures: i64) -> R<()> {
     exec(
         sql,
         "UPDATE idea_round_upkeep SET due_read_at = ?, read_failures = ? WHERE round_id = ?",
@@ -278,9 +297,37 @@ fn set_due(sql: &SqlStorage, round: &str, due: Option<i64>, failures: i64) -> R<
     )
 }
 
+/// Schedules a round's next read after a pass that began when it was due at `seen`, only if no Stripe nudge moved that due
+/// time while the pass ran (`podster_core::stripe_nudges::read_settles`, as a task's payment does): one that did keeps the
+/// round due, so whatever it said is read on the next pass rather than lost behind this one's schedule.
+pub(super) fn set_due_after_read(
+    sql: &SqlStorage,
+    round: &str,
+    seen: Option<i64>,
+    due: Option<i64>,
+    failures: i64,
+) -> R<()> {
+    let current = rows(
+        sql,
+        "SELECT due_read_at FROM idea_round_upkeep WHERE round_id = ?",
+        vec![round.into()],
+    )?
+    .first()
+    .and_then(|r| r["due_read_at"].as_i64());
+    let settles = match seen {
+        Some(seen) => podster_core::stripe_nudges::read_settles(current, seen),
+        None => current.is_none(),
+    };
+    if settles {
+        set_due(sql, round, due, failures)?;
+    }
+    Ok(())
+}
+
 /// After a pass at `started`: a round still due at or before then (the pass errored, or moved nothing) is read again after
 /// `next_read_after_failure`, counting the failure.
-fn back_off_if_still_due(sql: &SqlStorage, round: &str, started: i64) -> R<()> {
+pub(super) fn back_off_if_still_due(sql: &SqlStorage, round: &str, started: i64) -> R<()> {
+    keep_owed_charge_read(sql, round)?;
     let Some(row) = rows(
         sql,
         "SELECT read_failures FROM idea_round_upkeep WHERE round_id = ? AND due_read_at IS NOT NULL AND due_read_at <= ?",
@@ -296,12 +343,35 @@ fn back_off_if_still_due(sql: &SqlStorage, round: &str, started: i64) -> R<()> {
         round,
         Some(next_read_after_failure(failures, now())),
         failures,
+    )?;
+    Ok(())
+}
+
+/// After a pass: a round left with no read scheduled while a read of its charge is still owed (a nudge about a dispute or a
+/// refund landed while the pass settled it, slice R7) is read again on the next pass.
+fn keep_owed_charge_read(sql: &SqlStorage, round: &str) -> R<()> {
+    exec(
+        sql,
+        "UPDATE idea_round_upkeep SET due_read_at = ? WHERE round_id = ? AND due_read_at IS NULL
+           AND EXISTS (SELECT 1 FROM idea_round_hold h WHERE h.round_id = ? AND h.read_owed = 1)",
+        vec![(now() + 1).into(), round.into(), round.into()],
     )
+}
+
+/// Whether the round's refund create was never sent under its current key: only then is the charge read again first.
+fn refund_never_called(sql: &SqlStorage, round: &str) -> R<bool> {
+    Ok(rows(
+        sql,
+        "SELECT refund_first_called_at FROM idea_round_upkeep WHERE round_id = ?",
+        vec![round.into()],
+    )?
+    .first()
+    .is_none_or(|r| r["refund_first_called_at"].is_null()))
 }
 
 /// Whether the round's refund create may be sent (again) under its key now: the time of the first call is kept, in the
 /// same transaction, before the first is sent, and none is sent past `REFUND_REPLAY_MS` from it.
-fn refund_call_allowed(sql: &SqlStorage, round: &str, at: i64) -> R<bool> {
+pub(super) fn refund_call_allowed(sql: &SqlStorage, round: &str, at: i64) -> R<bool> {
     exec(
         sql,
         "UPDATE idea_round_upkeep SET refund_first_called_at = COALESCE(refund_first_called_at, ?) WHERE round_id = ?",
@@ -319,7 +389,8 @@ fn refund_call_allowed(sql: &SqlStorage, round: &str, at: i64) -> R<bool> {
 
 /// Whether the room's idea rewards keep it from going public or being deleted (`payments_open`, IDEAS.md section 10;
 /// ruling 97): a round open, holding money for review or refunding (`holds_room`), a promised reward not yet `paid_out`
-/// or refunded, a ledger settle owed, or a round ID written down whose round is still settling.
+/// or refunded, or refunded but not yet confirmed (slice R7), a round's charge held or owed a read (slice R7), a ledger
+/// settle owed, or a round ID written down whose round is still settling.
 pub(super) fn require_none_open(sql: &SqlStorage) -> R<()> {
     let rounds = rows(
         sql,
@@ -333,9 +404,13 @@ pub(super) fn require_none_open(sql: &SqlStorage) -> R<()> {
             .and_then(RoundStatus::from_name)
             .is_some_and(|status| holds_room(status, refund_status_of(row)))
     });
+    // A reward refunded to the funder holds the room until Stripe confirmed it (slice R7), and a round whose charge is held
+    // for a dispute or a refund made outside Podster holds it until a read shows nothing held.
     let owed = !rows(
         sql,
-        "SELECT 1 FROM idea_reward WHERE line_state = 'promised' AND status NOT IN ('paid_out', 'refunded')
+        "SELECT 1 FROM idea_reward WHERE line_state = 'promised'
+           AND (status NOT IN ('paid_out', 'refunded') OR refund_status IN ('requested', 'failed'))
+         UNION ALL SELECT 1 FROM idea_round_hold WHERE reason IS NOT NULL OR read_owed = 1
          UNION ALL SELECT 1 FROM idea_round_upkeep u WHERE u.owed_seq IS NOT NULL
            OR NOT EXISTS (SELECT 1 FROM idea_round r WHERE r.id = u.round_id) LIMIT 1",
         vec![],
@@ -349,8 +424,10 @@ pub(super) fn require_none_open(sql: &SqlStorage) -> R<()> {
 }
 
 /// A Stripe nudge the API routed to a round here, by `stripe_object_index` (slice R6, item 3), in the caller's transaction.
-/// It's taken only for an object the named round holds as its own, and then only brings the round's next read forward
-/// (`round_due_after_nudge`); the upkeep's own read of Stripe moves anything. Answers what it did, for the log.
+/// It's taken only for an object the named round holds as its own, or the refund of one of its rewards (slice R7), and of
+/// an event type the room acts on. It only brings work forward: the round's next read (`round_due_after_nudge`), a read of
+/// its charge for an event about a dispute or a refund on a round that took money (`charge_read_after_nudge`, slice R7),
+/// or a reward refund's next read. The upkeep's own read of Stripe moves anything. Answers what it did, for the log.
 pub(super) fn mark_round_due(
     sql: &SqlStorage,
     body: &Value,
@@ -369,41 +446,92 @@ pub(super) fn mark_round_due(
     }
     let Some(row) = rows(
         sql,
-        "SELECT r.status, r.refund_status, u.due_read_at, u.read_failures FROM idea_round r
-           JOIN idea_round_upkeep u ON u.round_id = r.id WHERE r.id = ?
-           AND (r.checkout_session_id = ? OR r.payment_intent_id = ? OR r.charge_id = ? OR r.refund_id = ?)",
+        "SELECT r.status, r.refund_status, r.charge_id, u.due_read_at, u.read_failures,
+           (COALESCE(r.checkout_session_id = ?, 0) OR COALESCE(r.payment_intent_id = ?, 0) OR COALESCE(r.charge_id = ?, 0)
+             OR COALESCE(r.refund_id = ?, 0)) AS own
+           FROM idea_round r JOIN idea_round_upkeep u ON u.round_id = r.id WHERE r.id = ?",
         vec![
+            object.into(),
+            object.into(),
+            object.into(),
+            object.into(),
             round.into(),
-            object.into(),
-            object.into(),
-            object.into(),
-            object.into(),
         ],
     )?
     .into_iter()
     .next() else {
         return Ok(Outcome::NoRecord);
     };
-    let Some(due) = round_due_after_nudge(
-        status_of(&row)?,
+    // A reward refund of this round's (slice R7): read again now, unless it's backing off.
+    let reward_refund = rows(
+        sql,
+        "SELECT w.id, w.refund_status, f.due_read_at, f.read_failures FROM idea_reward w
+           JOIN idea_reward_refund f ON f.reward_id = w.id WHERE w.round_id = ? AND w.refund_id = ?",
+        vec![round.into(), object.into()],
+    )?
+    .into_iter()
+    .next();
+    if int(&row["own"]) != 1 && reward_refund.is_none() {
+        return Ok(Outcome::NoRecord);
+    }
+    let status = status_of(&row)?;
+    let mut marked = false;
+    if let Some(refund) = &reward_refund {
+        if let Some(due) = round_due_after_nudge(
+            RoundStatus::Closed,
+            refund["refund_status"]
+                .as_str()
+                .and_then(RefundStatus::from_name),
+            refund["due_read_at"].as_i64(),
+            int(&refund["read_failures"]) > 0,
+            false,
+            switches,
+            now,
+        ) {
+            exec(
+                sql,
+                "UPDATE idea_reward_refund SET due_read_at = ? WHERE reward_id = ?",
+                vec![due.into(), refund["id"].as_str().unwrap_or_default().into()],
+            )?;
+            marked = true;
+        }
+    }
+    let charge_owed =
+        charge_read_after_nudge(status, row["charge_id"].is_string(), event_type, switches);
+    if charge_owed {
+        exec(
+            sql,
+            "INSERT INTO idea_round_hold (round_id, read_owed, updated_at) VALUES (?, 1, ?)
+               ON CONFLICT (round_id) DO UPDATE SET read_owed = 1, updated_at = excluded.updated_at",
+            vec![round.into(), now.into()],
+        )?;
+    }
+    if let Some(due) = round_due_after_nudge(
+        status,
         refund_status_of(&row),
         row["due_read_at"].as_i64(),
         int(&row["read_failures"]) > 0,
+        charge_owed,
         switches,
         now,
-    ) else {
-        return Ok(Outcome::NothingToRead);
-    };
-    exec(
-        sql,
-        "UPDATE idea_round_upkeep SET due_read_at = ? WHERE round_id = ?",
-        vec![due.into(), round.into()],
-    )?;
-    Ok(Outcome::MarkedDue)
+    ) {
+        exec(
+            sql,
+            "UPDATE idea_round_upkeep SET due_read_at = ? WHERE round_id = ?",
+            vec![due.into(), round.into()],
+        )?;
+        marked = true;
+    }
+    Ok(if marked {
+        Outcome::MarkedDue
+    } else {
+        Outcome::NothingToRead
+    })
 }
 
-/// When the room next has round work due: a read, a 30-day close or a refund, an owed ledger settle, or a round ID whose
-/// round never came. `None` when nothing is.
+/// When the room next has round work due: a read, a 30-day close or a refund, an owed ledger settle, a round ID whose
+/// round never came, a reward refund's read, or a reward waiting for its payee reaching its 60 days (slice R7). `None`
+/// when nothing is.
 pub(super) fn next_due(sql: &SqlStorage) -> R<Option<i64>> {
     Ok(rows(
         sql,
@@ -411,7 +539,9 @@ pub(super) fn next_due(sql: &SqlStorage) -> R<Option<i64>> {
            SELECT min(due_read_at) AS due FROM idea_round_upkeep WHERE due_read_at IS NOT NULL
            UNION ALL SELECT min(owed_at) FROM idea_round_upkeep WHERE owed_at IS NOT NULL
            UNION ALL SELECT min(u.created_at) + ? FROM idea_round_upkeep u
-             WHERE u.owed_seq IS NULL AND NOT EXISTS (SELECT 1 FROM idea_round r WHERE r.id = u.round_id))",
+             WHERE u.owed_seq IS NULL AND NOT EXISTS (SELECT 1 FROM idea_round r WHERE r.id = u.round_id)
+           UNION ALL SELECT min(due_read_at) FROM idea_reward_refund WHERE due_read_at IS NOT NULL
+           UNION ALL SELECT min(payee_ready_by) FROM idea_reward WHERE status = 'awaiting_payee')",
         vec![ORPHAN_MS.into()],
     )?
     .first()
@@ -523,7 +653,7 @@ fn open_body(body: &Value) -> R<(i64, i64)> {
 }
 
 /// Exactly `version`.
-fn version_body(body: &Value) -> R<i64> {
+pub(super) fn version_body(body: &Value) -> R<i64> {
     body.as_object()
         .filter(|f| f.len() == 1)
         .and_then(|f| f.get("version"))
@@ -710,6 +840,7 @@ fn settle_funding(
     sql: &SqlStorage,
     round: &str,
     version: i64,
+    due_seen: Option<i64>,
     seen: &Seen,
     switches: Switches,
     now: i64,
@@ -727,9 +858,10 @@ fn settle_funding(
     );
     let failures = int(&row["read_failures"]);
     let Some(read) = read else {
-        set_due(
+        set_due_after_read(
             sql,
             round,
+            due_seen,
             Some(next_read_after_failure(failures + 1, now)),
             failures + 1,
         )?;
@@ -749,9 +881,10 @@ fn settle_funding(
     let moved = decide_funding(&round_of(&row)?, read, switches, now).map_err(refused)?;
     Ok(match moved {
         FundingMove::Wait => {
-            set_due(
+            set_due_after_read(
                 sql,
                 round,
+                due_seen,
                 Some(next_read_at(int(&row["opened_at"]), now)),
                 0,
             )?;
@@ -775,7 +908,7 @@ fn settle_funding(
                 ],
             )?;
             // Read again at the 30-day close.
-            set_due(sql, round, Some(closes_at), 0)?;
+            set_due_after_read(sql, round, due_seen, Some(closes_at), 0)?;
             event(sql, FUNDED, PODSTER, &funder, now)?;
             "funded"
         }
@@ -811,6 +944,7 @@ fn settle_funding(
 fn settle_refund(
     sql: &SqlStorage,
     round: &str,
+    due_seen: Option<i64>,
     refund_id: Option<&str>,
     outcome: Option<RefundStatus>,
     now: i64,
@@ -841,12 +975,13 @@ fn settle_refund(
             if status == RefundStatus::Refunded {
                 let row =
                     round_row(sql, round)?.ok_or_else(|| ApiError::internal("a round not kept"))?;
-                owe_settle(sql, round, counted(&row)?, now)?;
+                owe_settle(sql, round, counted(sql, &row)?, now)?;
             }
         }
-        _ => set_due(
+        _ => set_due_after_read(
             sql,
             round,
+            due_seen,
             Some(now + podster_core::idea_rewards::OPEN_READ_SLOW_MS),
             0,
         )?,
@@ -1181,6 +1316,10 @@ impl Workspace {
                 json!({ "at": "idea_rounds.read", "round": round, "outcome": outcome.as_ref().map_or_else(|e| e.code().unwrap_or("error").to_string(), |o| o.to_string()) })
             );
         }
+        // Promised rewards (slice R7): 60-day reviews, and refunds to the funder asked for and read.
+        if let Err(error) = self.idea_reward_upkeep(&stripe, switches).await {
+            console_error!("idea reward upkeep failed: {:?}", error.code());
+        }
         // Round IDs written down whose round never came: settled back to 0.
         let (store, at) = (sql.clone(), started);
         transaction_sync(&self.state, move || {
@@ -1199,8 +1338,10 @@ impl Workspace {
         self.settle_owed_rounds().await
     }
 
-    /// One due round's work. Answers a fixed word for the log.
-    async fn round_pass(
+    /// One due round's work. Answers a fixed word for the log. A read of the round's charge a nudge owed (slice R7) comes
+    /// first; every later read is scheduled only if no nudge moved the round's due time while the pass ran
+    /// ([`set_due_after_read`]).
+    pub(super) async fn round_pass(
         &self,
         stripe: &Stripe,
         round: &str,
@@ -1213,16 +1354,24 @@ impl Workspace {
             return Ok("no_round");
         };
         let failures = int(&row["read_failures"]);
+        let due_seen = row["due_read_at"].as_i64();
         let fail_later = |store: SqlStorage, id: String| {
             move || {
-                set_due(
+                set_due_after_read(
                     &store,
                     &id,
+                    due_seen,
                     Some(next_read_after_failure(failures + 1, now())),
                     failures + 1,
                 )
             }
         };
+        // A read of the round's charge, owed by a nudge about a dispute or a refund (slice R7). One that fails backs off
+        // and the round's other work waits for the next pass.
+        if let Err(failure) = self.owed_charge_read(stripe, &row).await {
+            transaction_sync(&self.state, fail_later(sql.clone(), round.to_string()))?;
+            return Ok(failure.code());
+        }
         match (status_of(&row)?, refund_status_of(&row)) {
             (RoundStatus::CheckoutOpen, _) => {
                 let Some(session) = text(&row["checkout_session_id"]) else {
@@ -1265,7 +1414,7 @@ impl Workspace {
                 let slot = moved.clone();
                 transaction_sync(&self.state, move || {
                     *slot.borrow_mut() =
-                        settle_funding(&store, &id, version, &seen, switches, now())?;
+                        settle_funding(&store, &id, version, due_seen, &seen, switches, now())?;
                     Ok(())
                 })?;
                 let word = *moved.borrow();
@@ -1275,7 +1424,9 @@ impl Workspace {
                 let current = round_of(&row)?;
                 if !podster_core::idea_rewards::close_due(&current, now()) {
                     let (store, id, at) = (sql.clone(), round.to_string(), current.closes_at);
-                    transaction_sync(&self.state, move || set_due(&store, &id, at, 0))?;
+                    transaction_sync(&self.state, move || {
+                        set_due_after_read(&store, &id, due_seen, at, 0)
+                    })?;
                     return Ok("not_due");
                 }
                 let (store, id) = (sql.clone(), round.to_string());
@@ -1298,7 +1449,14 @@ impl Workspace {
                     // A funded round always has its PaymentIntent; one that doesn't is for operators.
                     let (store, id) = (sql.clone(), round.to_string());
                     transaction_sync(&self.state, move || {
-                        settle_refund(&store, &id, None, Some(RefundStatus::Failed), now())
+                        settle_refund(
+                            &store,
+                            &id,
+                            due_seen,
+                            None,
+                            Some(RefundStatus::Failed),
+                            now(),
+                        )
                     })?;
                     return Ok("no_intent");
                 };
@@ -1307,6 +1465,26 @@ impl Workspace {
                 // an outcome never learned goes to operators as `failed`, never asked again, so a lost answer can't make a
                 // second refund.
                 if text(&row["refund_id"]).is_none() {
+                    // Before the first create, a fresh read of the charge (the security review of PR 1145): a refund made
+                    // outside Podster, or a dispute, since the operator's command fails the refund and holds the round,
+                    // and nothing is created. A replay under the same key isn't checked: Stripe answers it with what
+                    // the first call made.
+                    if refund_never_called(&sql, round)?
+                        && !self.first_refund_clear(stripe, &row).await?
+                    {
+                        let (store, id) = (sql.clone(), round.to_string());
+                        transaction_sync(&self.state, move || {
+                            settle_refund(
+                                &store,
+                                &id,
+                                due_seen,
+                                None,
+                                Some(RefundStatus::Failed),
+                                now(),
+                            )
+                        })?;
+                        return Ok("refund_unclear");
+                    }
                     let (store, id, at) = (sql.clone(), round.to_string(), now());
                     let replay = Rc::new(RefCell::new(true));
                     let slot = replay.clone();
@@ -1317,13 +1495,31 @@ impl Workspace {
                     if !*replay.borrow() {
                         let (store, id) = (sql.clone(), round.to_string());
                         transaction_sync(&self.state, move || {
-                            settle_refund(&store, &id, None, Some(RefundStatus::Failed), now())
+                            settle_refund(
+                                &store,
+                                &id,
+                                due_seen,
+                                None,
+                                Some(RefundStatus::Failed),
+                                now(),
+                            )
                         })?;
                         return Ok("refund_outcome_unknown");
                     }
                 }
                 let answer = match text(&row["refund_id"]) {
-                    Some(refund) => stripe.read(ReadKind::Refund, &refund).await,
+                    Some(refund) => {
+                        // Indexed again on each read (the 1137 review): a refund whose index write failed when it was
+                        // made is found by its nudges from the next read on. The row authorizes nothing, and writing it
+                        // again changes nothing.
+                        if self.index_round(&refund, round).await.is_err() {
+                            console_error!(
+                                "{}",
+                                json!({ "at": "idea_rounds.refund_index_failed", "round": round })
+                            );
+                        }
+                        stripe.read(ReadKind::Refund, &refund).await
+                    }
                     None => {
                         let fields = policy::round_refund_fields(round, &intent, amount)
                             .ok_or_else(|| {
@@ -1331,14 +1527,12 @@ impl Workspace {
                             })?;
                         let fields: Vec<(&str, &str)> =
                             fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+                        // An operator's retry after a refusal has a key of its own (slice R7).
+                        let step = super::idea_reward_payouts::round_refund_step(&sql, round)?;
                         stripe
-                            .write_taking(
-                                policy::REFUNDS_PATH,
-                                &fields,
-                                round,
-                                "refund",
-                                |answer| payment_refunds::refund_answer_ok(answer, amount, &intent),
-                            )
+                            .write_taking(policy::REFUNDS_PATH, &fields, round, &step, |answer| {
+                                payment_refunds::refund_answer_ok(answer, amount, &intent)
+                            })
                             .await
                     }
                 };
@@ -1360,7 +1554,7 @@ impl Workspace {
                         }
                         let outcome = refund_read(answer["status"].as_str());
                         transaction_sync(&self.state, move || {
-                            settle_refund(&store, &id, refund.as_deref(), outcome, now())
+                            settle_refund(&store, &id, due_seen, refund.as_deref(), outcome, now())
                         })?;
                         Ok("refund_read")
                     }
@@ -1369,7 +1563,14 @@ impl Workspace {
                             && podster_core::payments::create_refused(status) =>
                     {
                         transaction_sync(&self.state, move || {
-                            settle_refund(&store, &id, None, Some(RefundStatus::Failed), now())
+                            settle_refund(
+                                &store,
+                                &id,
+                                due_seen,
+                                None,
+                                Some(RefundStatus::Failed),
+                                now(),
+                            )
                         })?;
                         Ok("refund_refused")
                     }
@@ -1389,7 +1590,7 @@ impl Workspace {
 
     /// One row of `stripe_object_index` routing a nudge for `object`, one of the round's own Stripe objects, to this room's
     /// round. It authorizes nothing: the room still checks the object against the round's own (`mark_round_due`).
-    async fn index_round(&self, object: &str, round: &str) -> R<()> {
+    pub(super) async fn index_round(&self, object: &str, round: &str) -> R<()> {
         let room = room_id(&self.state.storage().sql())?;
         payments::index(&self.env, object, crate::stripe::ROUND_KIND, &room, round).await
     }
@@ -1438,7 +1639,7 @@ impl Workspace {
 
     /// Sends the ledger settles this room owes, in each round's order. One the ledger didn't answer, or that waits for a
     /// test key, is sent again in five minutes, and stays owed until it's answered. A settled orphan's row then goes.
-    async fn settle_owed_rounds(&self) -> R<()> {
+    pub(super) async fn settle_owed_rounds(&self) -> R<()> {
         let sql = self.state.storage().sql();
         let started = now();
         let room = room_id(&sql)?;

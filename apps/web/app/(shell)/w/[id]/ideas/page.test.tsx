@@ -124,3 +124,33 @@ describe("Ideas, for a guest who sends them", () => {
     expect(await screen.findByText(/That idea isn't one you can open./)).toBeInTheDocument();
   });
 });
+
+describe("Ideas, while idea rewards are off or on (slice R8)", () => {
+  it("shows the owner no Rewards link while the API says rewards are off with nothing to settle", async () => {
+    replies.set(`${BASE}/settings`, settings());
+    replies.set(`${BASE}?view=inbox&limit=100`, list([]));
+    replies.set(`${BASE}/rewards`, { ok: true, data: { switched_on: false, round: null, ended_rounds: [], owed: [], can: { open: false, close: false } } });
+    await show();
+    expect(screen.queryByRole("link", { name: "Rewards" })).toBeNull();
+    expect(asked).not.toContain(`${BASE}/rewards/offer`);
+  });
+
+  it("links the owner to Rewards while they're on", async () => {
+    replies.set(`${BASE}/settings`, settings());
+    replies.set(`${BASE}?view=inbox&limit=100`, list([]));
+    replies.set(`${BASE}/rewards`, { ok: true, data: { switched_on: true, round: null, ended_rounds: [], owed: [], can: { open: true, close: false } } });
+    await show();
+    expect(screen.getByRole("link", { name: "Rewards" })).toHaveAttribute("href", "/w/ws_1/ideas/rewards");
+  });
+
+  it("tells a sender the reward on offer under Your ideas, and never asks for the owner's figures", async () => {
+    me = "per_Rosa";
+    room = { ...room, policy_version: null };
+    replies.set(`${BASE}/settings`, settings({}, { triage: false, switch: false, block: false }));
+    replies.set(`${BASE}?view=mine&limit=100`, list([]));
+    replies.set(`${BASE}/rewards/offer`, { ok: true, data: { state: "offered", amount_minor: 2000, currency: "usd" } });
+    await show();
+    expect(screen.getByText("$20 for an idea that's accepted, fixed when you send it. Only accepted ideas are paid.")).toBeInTheDocument();
+    expect(asked).not.toContain(`${BASE}/rewards`);
+  });
+});

@@ -1746,7 +1746,8 @@ export class Lifecycle {
         // an hour from its first failure; then released (the ruling on #462's held publications).
         const since = typeof entry.publish_since === "number" ? entry.publish_since : this.now();
         if (this.now() - since >= PUBLISH_RETRY_MS) {
-          this.log("lifecycle.publish", "given_up", entry, { code: "repo_publish_failed" });
+          // The log names why it waited when the task couldn't be read; Podster is told `repo_publish_failed` either way.
+          this.log("lifecycle.publish", "given_up", entry, { code: published.wait === "publish_task_unreadable" ? "publish_task_unreadable" : "repo_publish_failed" });
           this.deps.repository?.forget(entry.workspace_id, entry.task_id);
           await this.giveUp({ ...base, publish_since: null, publish_review: null, retry_at: null }, "accepted", "repo_publish_failed");
           return;

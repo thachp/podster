@@ -311,11 +311,13 @@ early_readers() { # prints path:line:text for every pipe under each folder given
 import os, re, sys
 
 # Reads every file under each folder it's given, and prints path:line:text for each pipe whose reader can stop before
-# its input ends. A folder named "all:PATH" has every file read as shell (or, for .mjs and .js, line by line); any other
+# its input ends. A folder named "all:PATH" has every file read as shell (or, for JavaScript, its shell only); any other
 # has only its shell scripts (by name or #! line), its .mjs, .js and .cjs files, and each workflow's run: blocks read,
 # and skips node_modules. Quotes, comments, $( ), <( ), >( ), backticks, ${ }, $(( )) and here-documents are followed,
 # so a pipe sign inside quotes isn't a pipe and a pipe inside $( ) is. A here-document's body is read line by line, as
-# code, since the stand-ins in the self-tests are scripts, and so is a bash -c or sh -c string.
+# code, since the stand-ins in the self-tests are scripts, and so is a bash -c or sh -c string. In JavaScript only
+# template strings and the first string argument of an exec- or spawn-style call are shell; regular expressions,
+# comments and the code itself never are.
 roots = sys.argv[1:]
 sinks = []  # the >( ) streams: their first command reads what's written to them
 TERMINATORS = {"||", "&&", ";", ";;", "&", "\n"}
@@ -680,20 +682,31 @@ def unwrapped(words):
 
 
 def loop_stops(stream, j):
-    """From a while or until at j, whether its body can break, exit or return before the loop's input ends."""
-    depth, k = 0, j
+    """From a while or until at j, whether its body can leave it before the loop's input ends: an exit or a return,
+    or a break of enough levels (a bare break only at the loop's own level; break N from N levels in). Inside a ( )
+    subshell none of them leaves it, and continue never does."""
+    depth, sub, k = 0, 0, j
     while k < len(stream):
         kind, value, _ = stream[k]
-        if kind == "w" and value == "do":
+        if kind == "op" and value == "(":
+            sub += 1
+        elif kind == "op" and value == ")":
+            sub -= 1
+        elif kind == "w" and value == "do":
             depth += 1
         elif kind == "w" and value == "done":
             depth -= 1
             if depth <= 0:
                 return False
-        elif kind == "w" and depth >= 1 and value in ("break", "exit", "return"):
+        elif kind == "w" and depth >= 1 and sub == 0 and value in ("break", "exit", "return"):
             prev = stream[k - 1]
-            if prev[0] == "op" or prev[1] in ("then", "do", "else", "{", "&&", "||"):
-                return True
+            if prev[0] == "op" or prev[1] in ("then", "do", "else", "{", "!"):
+                if value != "break":
+                    return True
+                after = stream[k + 1] if k + 1 < len(stream) else ("op", "\n", 0)
+                levels = int(after[1]) if after[0] == "w" and after[1].isdigit() else 1
+                if levels >= depth:
+                    return True
         k += 1
     return False
 
@@ -817,6 +830,94 @@ def run_blocks(text):
         yield start, "\n".join(body)
 
 
+EXEC_CALLS = ("exec", "execSync", "spawn", "spawnSync", "execaCommand", "execaCommandSync")
+
+
+def js_shell(text):
+    """The shell in a JavaScript file, as (line, text): each template string, and each string that is the first
+    argument of an exec- or spawn-style call. Comments, regular expressions and the code itself are never shell."""
+    found = []
+    n = len(text)
+
+    def string_end(i, quote):
+        j = i + 1
+        while j < n and text[j] != quote and text[j] != "\n":
+            j += 2 if text[j] == "\\" else 1
+        return j
+
+    def walk(i, line, closing):
+        prev = ""  # the last code character before i, to tell a regular expression from a division
+        while i < n:
+            c = text[i]
+            if closing and c == "}" and closing[-1] == 0:
+                return i + 1, line
+            if c == "\n":
+                line += 1
+                i += 1
+                continue
+            if c in " \t\r":
+                i += 1
+                continue
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                i = n if end < 0 else end
+                continue
+            if text.startswith("/*", i):
+                end = text.find("*/", i + 2)
+                end = n if end < 0 else end + 2
+                line += text.count("\n", i, end)
+                i = end
+                continue
+            if c in "'\"":
+                end = string_end(i, c)
+                callee = re.search(r"([A-Za-z_$][\w$]*)\s*\(\s*$", text[max(0, i - 80) : i])
+                if callee and callee.group(1) in EXEC_CALLS:
+                    found.append((line, text[i + 1 : end]))
+                i, prev = end + 1, c
+                continue
+            if c == "`":
+                start, j, parts = line, i + 1, []
+                while j < n and text[j] != "`":
+                    if text[j] == "\\":
+                        parts.append(text[j : j + 2])
+                        j += 2
+                    elif text.startswith("${", j):
+                        k, line = walk(j + 2, line, [0])
+                        parts.append("x" + "\n" * text.count("\n", j, k))
+                        j = k
+                    else:
+                        if text[j] == "\n":
+                            line += 1
+                        parts.append(text[j])
+                        j += 1
+                found.append((start, "".join(parts)))
+                i, prev = j + 1, "`"
+                continue
+            if c == "/" and (prev == "" or prev in "(,=:[!&|?{};+-*%<>~^" or re.search(r"\b(return|typeof|case|in|of)\s*$", text[max(0, i - 12) : i])):
+                j, klass = i + 1, False
+                while j < n and text[j] != "\n" and (klass or text[j] != "/"):
+                    if text[j] == "\\":
+                        j += 1
+                    elif text[j] == "[":
+                        klass = True
+                    elif text[j] == "]":
+                        klass = False
+                    j += 1
+                i, prev = j + 1, ")"
+                continue
+            if closing:
+                if c == "{":
+                    closing[-1] += 1
+                elif c == "}":
+                    closing[-1] -= 1
+            prev = c
+            i += 1
+        return i, line
+
+    walk(0, 1, None)
+    return found
+
+
 def is_shell(path, f):
     if f.endswith((".sh", ".bash")):
         return True
@@ -832,12 +933,9 @@ def scan(text, path, lines, kind):
     streams.clear()
     sinks.clear()
     if kind == "js":
-        joined = []
-        for no, row in enumerate(lines, 1):
-            toks, _, _ = lex(row, 0, no, False, False)
-            joined.extend(toks)
-            joined.append(("op", "\n", no))
-        streams.append(joined)
+        for start, script in js_shell(text):
+            toks, _, _ = lex(script, 0, start, False, False)
+            streams.append(toks)
     elif kind == "yaml":
         for start, block in run_blocks(text):
             toks, _, _ = lex(block, 0, start, False, True)
@@ -924,7 +1022,11 @@ sample reads "x $p grep -c y" "x $p grep -o y" "x $p grep -e -q y" "x $p grep --
   "cat <<'EOF'"$'\n'"it's a $p head"$'\n'"EOF"
 sample reads "x $p timeout 5 cat" "x $p grep --count y" "x $p while read -r a; do continue; done" \
   "x $p while read -r a; do echo break; done" "x $p while read -r a; do :; done; exit 1" "x $p mapfile -t a" \
-  "x $p mapfile -n 0 a" "v=\`x $p grep -c y\`" "bash -c 'x $p grep -c y'" "x > >(cat)" "diff <(x) <(y)" "echo '\`x $p head\`'"
+  "x $p mapfile -n 0 a" "v=\`x $p grep -c y\`" "bash -c 'x $p grep -c y'" "x > >(cat)" "diff <(x) <(y)" "echo '\`x $p head\`'" \
+  "x $p while read -r l; do for w in \$l; do [ \"\$w\" = q ] && break; done; echo; done" \
+  "x $p while read -r l; do while :; do break 1; done; done" "x $p while read -r l; do ( exit 1 ) || :; done"
+sample stops "x $p while read -r l; do for w in \$l; do break 2; done; done" \
+  "x $p while read -r l; do for w in \$l; do exit 1; done; done" "x $p while read -r l; do for w in \$l; do :; done; break; done"
 early=$(early_readers "all:$tmp/early/scripts")
 flagged=$(cut -d: -f1 <<< "$early" | sed 's|.*/||' | sort -u)
 missed=$(cd "$tmp/early/scripts" && ls stops-* | sort | comm -23 - <(printf '%s\n' "$flagged"))
@@ -933,18 +1035,21 @@ check "  and the check finds every one of $(ls "$tmp/early/scripts" | grep -c '^
 check "  and none of $(ls "$tmp/early/scripts" | grep -c '^reads-') that read to the end, have no pipe or quote one" test -z "$wrong"
 [ -z "$missed" ] || printf 'missed %s\n' $missed | sed 's/^/     | /'
 [ -z "$wrong" ] || printf 'flagged %s\n' $wrong | sed 's/^/     | /'
-# Outside scripts/, only shell scripts, JavaScript and workflows' run: blocks are read, and node_modules isn't. In
-# JavaScript, a pipe is seen in a template string (read as backticks), not in a "..." or '...' one.
+# Outside scripts/, only shell scripts, JavaScript and workflows' run: blocks are read, and node_modules isn't.
 mkdir -p "$tmp/early/e2e/node_modules/m" "$tmp/early/gh/workflows"
 printf '#!/usr/bin/env bash\nx %s head -1\n' "$p" > "$tmp/early/e2e/helper"
 printf 'x %s head -1\n' "$p" > "$tmp/early/e2e/notes.txt"
 printf 'x %s head -1\n' "$p" > "$tmp/early/e2e/node_modules/m/a.sh"
 printf 'const a = `x %s grep -q y`;\n' "$p" > "$tmp/early/e2e/run.mjs"
 printf 'jobs:\n  a:\n    steps:\n      - run: |\n          echo ok\n          x %s grep -q y\n      - name: b\n        run: x %s head -1\n      - run: >-\n          x %s grep -c y\n' "$p" "$p" "$p" > "$tmp/early/gh/workflows/w.yml"
+# JavaScript's own code is never shell: a regular expression's alternation and a bitwise or aren't pipes. A shell pipe
+# in a template string, or in the string an exec- or spawn-style call runs, is.
+printf '%s\n' "const a = /^(tail${p}head)\$/;" "const b = /(write${p}read)/;" "const c = a ${p} read;" > "$tmp/early/e2e/code.mjs"
+printf '%s\n' "execSync(\"x $p head -1\");" "const d = 'x $p head -1';" > "$tmp/early/e2e/calls.js"
 outside=$(early_readers "$tmp/early/e2e" "$tmp/early/gh" | sed "s|^$tmp/early/||" | cut -d: -f1,2 | tr '\n' ' ')
-check "  and outside scripts/ it reads shell scripts, JavaScript and each run: block, and skips the rest and node_modules" \
-  test "$outside" = "e2e/helper:2 e2e/run.mjs:1 gh/workflows/w.yml:6 gh/workflows/w.yml:8 "
-[ "$outside" = "e2e/helper:2 e2e/run.mjs:1 gh/workflows/w.yml:6 gh/workflows/w.yml:8 " ] || echo "     | found: $outside"
+check "  and outside scripts/ it reads shell scripts, JavaScript's shell and each run: block, and skips the rest and node_modules" \
+  test "$outside" = "e2e/calls.js:1 e2e/helper:2 e2e/run.mjs:1 gh/workflows/w.yml:6 gh/workflows/w.yml:8 "
+[ "$outside" = "e2e/calls.js:1 e2e/helper:2 e2e/run.mjs:1 gh/workflows/w.yml:6 gh/workflows/w.yml:8 " ] || echo "     | found: $outside"
 
 # --- checks that must be there ---
 for job in $jobs; do

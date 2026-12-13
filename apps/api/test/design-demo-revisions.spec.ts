@@ -242,7 +242,7 @@ describe("Design and the Demo site, slice G4b-1 (issue 979)", () => {
       sql.exec("UPDATE task SET status = 'submitted', submission_no = 1, submission_commit = ?, version = 5 WHERE id = 'tsk_dsr_design'", SHA);
       sql.exec("INSERT INTO submission (task_id, submission_no, task_version, commit_sha, submitted_by, submitted_org, created_at) VALUES ('tsk_dsr_design', 1, 5, ?, ?, ?, 1)", SHA, AGENT.id, AGENT.org);
     });
-    const verified = await api(r.owner, "POST", path(r, "/tasks/tsk_dsr_design/verify"), { version: 5, submission_no: 1 });
+    const verified = await api(r.owner, "POST", path(r, "/tasks/tsk_dsr_design/verify"), { submission_no: 1 });
     expect(verified.status).toBe(200);
     expect(await all(r.room, "SELECT id, state, expires_at, submission_no FROM demo_revision WHERE id IN (?, ?) ORDER BY id", rev(1), rev(3))).toEqual([
       { id: rev(1), state: "approved", expires_at: null, submission_no: 1 },
@@ -261,7 +261,7 @@ describe("Design and the Demo site, slice G4b-1 (issue 979)", () => {
       sql.exec("UPDATE task SET status = 'submitted', submission_no = 1, submission_commit = ?, version = 5 WHERE id = 'tsk_dsr_design'", SHA);
       sql.exec("INSERT INTO submission (task_id, submission_no, task_version, commit_sha, submitted_by, submitted_org, created_at) VALUES ('tsk_dsr_design', 1, 5, ?, ?, ?, 1)", SHA, AGENT.id, AGENT.org);
     });
-    expect((await api(r.owner, "POST", path(r, "/tasks/tsk_dsr_design/verify"), { version: 5, submission_no: 1 })).status).toBe(200);
+    expect((await api(r.owner, "POST", path(r, "/tasks/tsk_dsr_design/verify"), { submission_no: 1 })).status).toBe(200);
     expect(await all(r.room, "SELECT state FROM demo_revision WHERE id = ?", rev(1))).toEqual([{ state: "served" }]);
     expect(await events(r, "demo.revision_approved")).toEqual([]);
   }));

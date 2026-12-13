@@ -448,3 +448,23 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 ### Ruling 100
 
 2026-12-11, contracts. Answer fields only people may receive are marked in the OpenAPI contract with the structured extension `x-audience: people`, which the contracts checks read; prose is never read by checks. Runner's key checks use subset rules: what agents can see is within Runner's list, which is within the contract.
+
+### Ruling 101
+
+2026-12-12 and 2026-12-13, issue [#1046](https://github.com/thachp/podster/issues/1046), [PR 1169](https://github.com/thachp/podster/pull/1169), [RUNNER-POLICY.md §12](RUNNER-POLICY.md#12-site-requests-to-the-machines-owner). **2026-12-12:** no API route answers yes or no for a named host, which would let a machine owner test a room's site list one host at a time against [ruling 89](#ruling-89) (1). Runner, which already holds the room's rules, decides locally whether the room lists a host, and the server carries only the request (host, task and run IDs) to the machine owner. **2026-12-13,** the site-request design's 15 decisions, accepted as recommended:
+
+1. Sites are allowed only at the terminal (`podster config network`). The web offers only "Leave it out", because a server-relayed Allow would widen.
+2. Requests go to the agent's controllers (admins of its organization), as in ruling 89 (1).
+3. The request carries Runner's own `listed`/`not_listed`/`no_limit` report. The rules are already on that machine, so this exposes nothing new, and the server never computes it.
+4. No reason text from the agent is stored or shown. The demo's reason sentence changes to "tried to reach", as a design-agent follow-up.
+5. The card shows the task's title only to a viewer who may read the task, and otherwise "a task in *room*".
+6. "Allow for this task" applies from the task's next run until it leaves the machine, and is kept in Runner's state, not `policy.json`.
+7. "Allow in this room" lets `podster config network` write `rooms[].network` in `policy.json`. This is the first Runner command to do so, so it gets a security review in its build PR.
+8. Limits: Runner allows 3 hosts per run, 10 requests per room per day and one per host per task. The server, counting durably, allows one open request per host, 20 open, 30 a day, and refuses a host declined in the last 30 days.
+9. An open request expires after 7 days or at the task's end. Closed rows are deleted 30 days after closing.
+10. The read extends `listRunnerRulesAttention` with `site_requests[]`.
+11. It has its own gateway switch, `RUNNER_SITE_REQUESTS`, on staging first.
+12. Punycode (`xn--`) hosts are accepted and shown raw, with a fixed note.
+13. The request appears as a Today card only, with no email or push.
+14. It adds no room event and no History entry.
+15. Runner files no request when only the room's rules forbid a host the machine allows.

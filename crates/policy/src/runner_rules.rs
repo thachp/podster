@@ -48,22 +48,32 @@ pub const CONFIRM_CAPABILITY: &str = "confirm_runner_rules";
 ///   `None` for every other credential (MCP, A2A, any other Agent Auth client, a person).
 /// - `pairing_activated` and `linked_plugin_agent`: the agent's own Principal's pairing state now: whether its session was
 ///   confirmed by its starter, and the one plugin agent that confirmation linked.
+/// - `pairing_generation` and `credential_generation`: the agent's connection generation its Principal answered those facts
+///   at, and the one the gateway's assertion on this request carries. They must be the same, so the facts are about the
+///   connection this credential belongs to; the room then checks that generation against the disconnect fence it holds,
+///   inside the confirmation's own transaction. A disconnect raises the generation, so a pairing read that a disconnect
+///   overtook can't be committed once the room has recorded that disconnect.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PairingFacts<'a> {
     pub claimed_plugin_agent: Option<&'a str>,
     pub claimed_capability: Option<&'a str>,
     pub pairing_activated: bool,
     pub linked_plugin_agent: Option<&'a str>,
+    pub pairing_generation: Option<u64>,
+    pub credential_generation: Option<u64>,
 }
 
 /// Whether this request came through the agent's own Runner pairing, holding `confirm_runner_rules`: the gateway's fact names
-/// that capability and a plugin agent, and the agent's pairing is activated and links exactly that plugin agent now. Never
-/// from the model's words or another of the agent's credentials.
+/// that capability and a plugin agent, and the agent's pairing is activated and links exactly that plugin agent now, at the
+/// connection generation this request's credential carries. Never from the model's words or another of the agent's
+/// credentials.
 pub fn holds_runner_pairing(facts: &PairingFacts) -> bool {
     matches!(
         (facts.claimed_plugin_agent, facts.claimed_capability, facts.linked_plugin_agent),
         (Some(claimed), Some(CONFIRM_CAPABILITY), Some(linked)) if !claimed.is_empty() && claimed == linked
     ) && facts.pairing_activated
+        && facts.pairing_generation.is_some()
+        && facts.pairing_generation == facts.credential_generation
 }
 
 /// [`authorize_confirm`], and then the pairing (gate (1)): an agent taking part that didn't call through its Runner
@@ -180,6 +190,8 @@ mod tests {
             claimed_capability: Some(CONFIRM_CAPABILITY),
             pairing_activated: true,
             linked_plugin_agent: Some("pa_1"),
+            pairing_generation: Some(3),
+            credential_generation: Some(3),
         };
         assert!(holds_runner_pairing(&held));
         for not in [
@@ -211,6 +223,20 @@ mod tests {
             },
             PairingFacts {
                 linked_plugin_agent: None,
+                ..held
+            },
+            // Facts read at another connection generation than the credential's: a disconnect came between.
+            PairingFacts {
+                pairing_generation: Some(4),
+                ..held
+            },
+            PairingFacts {
+                credential_generation: Some(2),
+                ..held
+            },
+            PairingFacts {
+                pairing_generation: None,
+                credential_generation: None,
                 ..held
             },
         ] {

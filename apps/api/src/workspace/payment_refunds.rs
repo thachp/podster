@@ -47,7 +47,6 @@ const PODSTER: &str = "podster";
 const REFUND_REQUESTED: &str = "payment.refund_requested";
 const REFUNDED: &str = "payment.refunded";
 const DISPUTED: &str = "payment.disputed";
-const NEEDS_REVIEW: &str = "payment.needs_review";
 /// The most refund calls one pass makes, as the reads are capped.
 const MAX_CALLS_PER_PASS: i64 = 5;
 /// The most records one sweep pass looks at.
@@ -97,7 +96,15 @@ fn send_to_review(
     )?;
     let payer = text(&row["payer_person_id"]).unwrap_or_default();
     let task = text(&row["task_id"]).unwrap_or_default();
-    event(sql, NEEDS_REVIEW, actor, &payer, &task, Some(&payer), now)
+    event(
+        sql,
+        super::payment_operator::needs_review_event(row),
+        actor,
+        &payer,
+        &task,
+        Some(&payer),
+        now,
+    )
 }
 
 /// Commits a refund's attempt: the record `refund_pending`, the attempt due a call now, and an ID-only event. The call
@@ -836,6 +843,14 @@ impl Workspace {
         let operator = self.operator(&who.caller);
         let task = task_id.to_string();
         let rechecked = task.clone();
+        // A retry is about the record it refunded, by that record's ID from its kept answer, never the record the task
+        // carries now: one refunded before acceptance may have been set aside and replaced since (step 125).
+        let replayed: Option<String> = match &key {
+            Some(key) => stored_answer(&sql, &identity.id, key, &hash, now())?
+                .and_then(|answer| text(&answer["id"])),
+            None => None,
+        };
+        let replayed_check = replayed.clone();
         let answer = self.command_checked(
             identity,
             key,
@@ -846,7 +861,12 @@ impl Workspace {
             // record. Otherwise the command refuses as a first call would: `task_not_found`, or `not_found` with no record.
             move |sql, who| {
                 readable_task(sql, &who.caller, &rechecked)?;
-                match load(sql, &rechecked)?.and_then(|row| text(&row["payer_person_id"])) {
+                let record = match &replayed_check {
+                    Some(id) => load_by_id(sql, id)?
+                        .filter(|row| row["task_id"].as_str() == Some(rechecked.as_str())),
+                    None => load(sql, &rechecked)?,
+                };
+                match record.and_then(|row| text(&row["payer_person_id"])) {
                     Some(payer)
                         if !podster_policy::payments::may_refund(&who.caller, &payer, operator) =>
                     {
@@ -862,10 +882,18 @@ impl Workspace {
             console_error!("refund calls failed: {:?}", error.code());
         }
         self.arm(false, false).await?;
-        Ok(match load(&sql, task_id)? {
-            Some(row) => record_json(&row),
-            None => answer,
-        })
+        // The record this command refunded, as it is now: by the ID its answer names, so a replay never shows another record.
+        let refunded = text(&answer["id"]).or(replayed);
+        Ok(
+            match refunded
+                .map(|id| load_by_id(&sql, &id))
+                .transpose()?
+                .flatten()
+            {
+                Some(row) => record_json(&row),
+                None => answer,
+            },
+        )
     }
 
     /// The alarm's part for refunds and sweeps, after the reads: the sweeps, then the refund calls due. Nothing without a

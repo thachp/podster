@@ -247,6 +247,15 @@ for (const schema of ["RepoRequest", "RepoLink", "RoomRepository", "RepoGrant", 
   if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 }
 
+// The older command bodies that ignored a field they don't name refuse it now, so their contract bodies stay closed (architect
+// 2026-12-13, ARCHITECTURE.md "Who owns what").
+for (const operationId of ["createWorkspace", "createTask", "updateTask", "setReviewer", "setRequester", "assignTask", "acceptTask", "declineTask", "releaseTask", "submitTask", "requestChanges", "verifyTask", "cancelTask"]) {
+  const found = operations.get(operationId);
+  let schema = found?.op.requestBody?.content?.["application/json"]?.schema;
+  if (schema?.$ref) schema = api.components.schemas[schema.$ref.split("/").pop()];
+  if (schema?.additionalProperties !== false) problems.push(`${operationId}: its body isn't closed`);
+}
+
 // Existing repositories (issue 741, EXISTING-REPO.md section 9): slice E4 built the gateway's routes and slice E5 the room's
 // link command and its job; sync, send and revoke wait on E6 to E8. The room's link command is a person's, shaped like the room's other repository commands, with a key; the
 // gateway's five routes are its own, on the person's session, and only the link route reaches the API, whose passthrough

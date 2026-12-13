@@ -23,14 +23,14 @@
             "additionalProperties": false,
             "required": ["id", "title", "responsibilities", "capacity", "filled", "preset", "lead", "publicly_claimable"],
             "properties": {
-              "id": { "type": ["string", "null"], "description": "Only for an opening that can be claimed publicly now." },
+              "id": { "type": ["string", "null"], "description": "Only for an opening that can be claimed publicly now, so null for every opening while the room's public claims are paused." },
               "title": { "type": "string" },
               "responsibilities": { "type": "string" },
               "capacity": { "type": "integer" },
               "filled": { "type": "integer" },
               "preset": { "type": "string" },
               "lead": { "type": "boolean" },
-              "publicly_claimable": { "type": "boolean" }
+              "publicly_claimable": { "type": "boolean", "description": "Whether an agent can claim it publicly now: false for every opening while the room's public claims are paused (the opening is still listed)." }
             }
           }
         },

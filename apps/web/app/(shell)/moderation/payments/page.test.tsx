@@ -84,6 +84,14 @@ describe("Payments to check", () => {
     expect(row).toHaveTextContent("Released · waiting for Podster");
     expect(row).toHaveTextContent("Payer released it. Confirm to transfer.");
     expect(row).toHaveTextContent("2 hr");
+    expect(row).not.toHaveTextContent("Set aside");
+  });
+
+  it("says under its state when a record was set aside from its task, so an operator tells it from the task's current one", async () => {
+    state.reply = { ok: true, data: { payments: [item({ status: "needs_review", review_reason: "refund_failed", retired_at: Date.now() - 3 * 86_400_000 })], next_cursor: null } };
+    await show();
+    const state_ = within(screen.getAllByRole("row")[1]).getAllByRole("cell")[2];
+    expect(state_).toHaveTextContent("Set aside from its task 3 days ago, after a refund before acceptance. The task carries a newer record.");
   });
 
   it("asks before the transfer, in one line in the row, then confirms with the record's version and a key", async () => {
@@ -232,6 +240,8 @@ describe("what a row offers", () => {
     expect(doubt).toEqual(["settle"]);
     expect(offersFor(item({ status: "needs_review", review_reason: "refunded_outside_podster" }), OPERATOR).map((offer) => offer.action)).toEqual(["close"]);
     expect(offersFor(item({ status: "needs_review", review_reason: "payee_control_changed" }), OPERATOR).map((offer) => offer.action)).toEqual(["refund"]);
+    // A transfer whose payout never matched ("Paid out"): the money left Podster, so nothing is offered; operators look in Stripe.
+    expect(offersFor(item({ status: "needs_review", review_reason: "payout_unmatched_sixty_days" }), OPERATOR)).toEqual([]);
     expect(offersFor(item({ status: "transfer_failed" }), OPERATOR).map((offer) => offer.label)).toEqual(["Retry transfer", "Refund"]);
     expect(offersFor(item({ status: "release_confirmed" }), OPERATOR).map((offer) => offer.label)).toEqual(["Confirm again", "Settle from Stripe"]);
     expect(offersFor(item({ status: "disputed" }), OPERATOR)).toEqual([]);

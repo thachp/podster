@@ -302,15 +302,22 @@ refused "a check name that reports twice, a SKIPPED copy first, on a branch that
 # So no file under scripts/ pipes into one; text goes to grep with <<<, and the first lines are taken with sed -n, which
 # reads to the end. A grep with the pattern on a line of its own misses options after the pattern, egrep, long options,
 # a pipe sign inside quotes and a reader on the next line, so the files are read as shell instead, by python3.
-early_readers() { # prints path:line:text for every pipe under scripts/ into a reader that can stop early
-  python3 - "$scripts" <<'PY'
+# Since follow-up 114 it also reads e2e/ and .github/ (each workflow's run: blocks), and finds a reader behind
+# timeout, stdbuf, nice or nohup, grep's long options shortened, a while or until loop that can break, exit or return,
+# mapfile or readarray with -n, cmp, a pipe inside backticks or a bash -c or sh -c string, and a >( ) whose first
+# command stops early. It still can't tell when a perl, python or node program stops reading its input.
+early_readers() { # prints path:line:text for every pipe under each folder given into a reader that can stop early
+  python3 - "$@" <<'PY'
 import os, re, sys
 
-# Reads every file under the folder it's given as shell (or, for .mjs and .js, line by line), and prints path:line:text
-# for each pipe whose reader can stop before its input ends. Quotes, comments, $( ), <( ), ${ }, $(( )) and here-documents
-# are followed, so a pipe sign inside quotes isn't a pipe and a pipe inside $( ) is. A here-document's body is read
-# line by line, as code, since the stand-ins in the self-tests are scripts.
-root = sys.argv[1]
+# Reads every file under each folder it's given, and prints path:line:text for each pipe whose reader can stop before
+# its input ends. A folder named "all:PATH" has every file read as shell (or, for .mjs and .js, line by line); any other
+# has only its shell scripts (by name or #! line), its .mjs, .js and .cjs files, and each workflow's run: blocks read,
+# and skips node_modules. Quotes, comments, $( ), <( ), >( ), backticks, ${ }, $(( )) and here-documents are followed,
+# so a pipe sign inside quotes isn't a pipe and a pipe inside $( ) is. A here-document's body is read line by line, as
+# code, since the stand-ins in the self-tests are scripts, and so is a bash -c or sh -c string.
+roots = sys.argv[1:]
+sinks = []  # the >( ) streams: their first command reads what's written to them
 TERMINATORS = {"||", "&&", ";", ";;", "&", "\n"}
 REDIRECTS = {"<", ">", ">>", "<<<", ">&", "<&", "&>", "&>>", "<>"}
 streams = []
@@ -443,6 +450,8 @@ def lex(text, i, line, stop_paren, heredocs_ok):
                 elif d == "`":
                     end = text.find("`", i + 1)
                     end = n if end < 0 else end
+                    sub, _, _ = lex(text[i + 1 : end], 0, line, False, False)
+                    streams.append(sub)
                     line += text.count("\n", i, end)
                     i = end + 1
                 else:
@@ -457,6 +466,8 @@ def lex(text, i, line, stop_paren, heredocs_ok):
         elif text.startswith("$(", i) or (c in "<>" and text.startswith("(", i + 1)):
             sub, i, line = lex(text, i + 2, line, True, heredocs_ok)
             streams.append(sub)
+            if c == ">":
+                sinks.append(sub)
             add("$()")
         elif text.startswith("${", i):
             j, line = skip_nested(text, i + 1, line, "{", "}")
@@ -465,6 +476,9 @@ def lex(text, i, line, stop_paren, heredocs_ok):
         elif c == "`":
             end = text.find("`", i + 1)
             end = n if end < 0 else end
+            sub, _, _ = lex(text[i + 1 : end], 0, line, False, False)
+            streams.append(sub)
+            add("$()")
             line += text.count("\n", i, end)
             i = end + 1
         elif text.startswith("<<<", i):
@@ -527,6 +541,24 @@ def lex(text, i, line, stop_paren, heredocs_ok):
 
 
 GREP_STOPS = ("quiet", "silent", "max-count", "files-with-matches", "files-without-match")
+# Every long option GNU grep has, so a shortened one (--qui, --max=1, --files-with) is read as the one it stands for.
+GREP_LONG = GREP_STOPS + ("after-context", "basic-regexp", "before-context", "binary", "binary-files", "byte-offset",
+                          "color", "colour", "context", "count", "devices", "directories", "dereference-recursive",
+                          "exclude", "exclude-dir", "exclude-from", "extended-regexp", "file", "fixed-strings",
+                          "group-separator", "help", "ignore-case", "include", "initial-tab", "invert-match", "label",
+                          "line-buffered", "line-number", "line-regexp", "no-filename", "no-group-separator",
+                          "no-ignore-case", "no-messages", "null", "null-data", "only-matching", "perl-regexp",
+                          "recursive", "regexp", "text", "unix-byte-offsets", "version", "with-filename", "word-regexp")
+
+
+def long_option(name):
+    """The long option a name stands for: itself, or the one option it starts, or None when it starts several."""
+    if name in GREP_LONG:
+        return name
+    matches = [o for o in GREP_LONG if o.startswith(name)]
+    if matches and all(m in GREP_STOPS for m in matches):
+        return matches[0]
+    return matches[0] if len(matches) == 1 else None
 GREP_TAKES = ("regexp", "file", "max-count", "context", "after-context", "before-context", "label", "include",
               "exclude", "exclude-from", "exclude-dir", "binary-files", "devices", "directories", "group-separator")
 
@@ -541,6 +573,7 @@ def grep_stops(args):
             break
         if a.startswith("--"):
             name, eq, _ = a[2:].partition("=")
+            name = long_option(name) or name
             if name in GREP_STOPS:
                 return True
             if not eq and name in GREP_TAKES:
@@ -621,6 +654,50 @@ def awk_stops(args):
     return i < len(args) and exits_outside_end(args[i])
 
 
+def unwrapped(words):
+    """The command a wrapper runs: timeout, stdbuf, nice and nohup hand it their own input."""
+    while words:
+        name = os.path.basename(words[0])
+        if name in ("{", "!", "command", "builtin", "exec", "time", "env", "nohup") or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", name):
+            words = words[1:]
+        elif name in ("timeout", "gtimeout", "stdbuf", "gstdbuf", "nice"):
+            words = words[1:]
+            takes = {"timeout": "sk", "gtimeout": "sk", "stdbuf": "ioe", "gstdbuf": "ioe", "nice": "n"}[name]
+            while words and words[0].startswith("-") and words[0] != "-":
+                a = words[0]
+                words = words[1:]
+                if a == "--":
+                    break
+                if not a.startswith("--") and len(a) == 2 and a[1] in takes:
+                    words = words[1:]
+                elif a.startswith("--") and "=" not in a and a[2:] in ("signal", "kill-after", "input", "output", "error", "adjustment"):
+                    words = words[1:]
+            if name in ("timeout", "gtimeout") and words:
+                words = words[1:]  # the duration
+        else:
+            break
+    return words
+
+
+def loop_stops(stream, j):
+    """From a while or until at j, whether its body can break, exit or return before the loop's input ends."""
+    depth, k = 0, j
+    while k < len(stream):
+        kind, value, _ = stream[k]
+        if kind == "w" and value == "do":
+            depth += 1
+        elif kind == "w" and value == "done":
+            depth -= 1
+            if depth <= 0:
+                return False
+        elif kind == "w" and depth >= 1 and value in ("break", "exit", "return"):
+            prev = stream[k - 1]
+            if prev[0] == "op" or prev[1] in ("then", "do", "else", "{", "&&", "||"):
+                return True
+        k += 1
+    return False
+
+
 def stops(cmd):
     words, target = [], False
     for kind, value, _ in cmd:
@@ -630,12 +707,18 @@ def stops(cmd):
             target = False
         else:
             words.append(value)
-    while words and (words[0] in ("{", "!", "command", "builtin", "exec", "time", "env")
-                     or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0])):
-        words = words[1:]
+    words = unwrapped(words)
     if not words:
         return False
     name, args = os.path.basename(words[0]), words[1:]
+    if name in ("mapfile", "readarray"):
+        for k, a in enumerate(args):
+            if a.startswith("-") and "n" in a[1:]:
+                count = a[a.index("n") + 1 :] or (args[k + 1] if k + 1 < len(args) else "")
+                return count != "0"
+        return False
+    if name == "cmp":
+        return True
     if name in ("grep", "egrep", "fgrep", "zgrep"):
         return grep_stops(args)
     if name in ("head", "read"):
@@ -657,6 +740,10 @@ def readers(stream):
             j += 1
         if j < len(stream) and stream[j][:2] == ("op", "("):
             j += 1
+        if j < len(stream) and stream[j][0] == "w" and stream[j][1] in ("while", "until"):
+            if loop_stops(stream, j):
+                yield stream[j][2]
+            continue
         cmd, depth = [], 0
         while j < len(stream):
             tk, tv, _ = stream[j]
@@ -675,38 +762,132 @@ def readers(stream):
             yield cmd[0][2]
 
 
-for dirpath, dirnames, filenames in os.walk(root):
-    dirnames.sort()
-    for f in sorted(filenames):
-        path = os.path.join(dirpath, f)
-        if os.path.relpath(dirpath, root) == os.path.join("test", "fixtures") and f.endswith(".json"):
+def shell_strings(stream):
+    """The script of each bash -c or sh -c in a stream, with its line."""
+    for k, (kind, value, _) in enumerate(stream):
+        if kind != "w" or os.path.basename(value) not in ("bash", "sh", "zsh", "dash", "ksh"):
             continue
-        try:
-            with open(path, encoding="utf-8") as handle:
-                text = handle.read()
-        except (UnicodeDecodeError, OSError):
+        j = k + 1
+        while j < len(stream) and stream[j][0] == "w" and stream[j][1].startswith(("-", "+")):
+            a = stream[j][1]
+            j += 1
+            if a in ("-o", "+o", "-O", "+O"):
+                j += 1
+            elif not a.startswith("--") and "c" in a[1:]:
+                if j < len(stream) and stream[j][0] == "w":
+                    yield stream[j][1], stream[j][2]
+                break
+
+
+def first_command(stream):
+    """The tokens of a stream's first command."""
+    j = 0
+    while j < len(stream) and stream[j][:2] == ("op", "\n"):
+        j += 1
+    cmd = []
+    while j < len(stream) and not (stream[j][0] == "op" and (stream[j][1] in TERMINATORS or stream[j][1] == "pipe")):
+        cmd.append(stream[j])
+        j += 1
+    return cmd
+
+
+def run_blocks(text):
+    """A workflow's run: blocks, each as (first line number, text), line numbers kept."""
+    lines = text.split("\n")
+    k = 0
+    while k < len(lines):
+        m = re.match(r"^(\s*)(?:-\s+)?run:\s*(.*)$", lines[k])
+        k += 1
+        if not m:
             continue
-        lines = text.split("\n")
-        streams.clear()
-        if f.endswith((".mjs", ".js")):
-            joined = []
-            for no, row in enumerate(lines, 1):
-                toks, _, _ = lex(row, 0, no, False, False)
-                joined.extend(toks)
-                joined.append(("op", "\n", no))
-            streams.append(joined)
-        else:
-            toks, _, _ = lex(text, 0, 1, False, True)
+        rest = m.group(2).strip()
+        if rest and rest[0] not in "|>":
+            yield k, rest
+            continue
+        start, body, indent = k + 1, [], None
+        while k < len(lines):
+            row = lines[k]
+            if row.strip():
+                lead = len(row) - len(row.lstrip(" "))
+                if lead <= len(m.group(1)):
+                    break
+                indent = lead if indent is None else indent
+            body.append(row[indent or 0 :] if row.strip() else "")
+            k += 1
+        yield start, "\n".join(body)
+
+
+def is_shell(path, f):
+    if f.endswith((".sh", ".bash")):
+        return True
+    try:
+        with open(path, "rb") as handle:
+            first = handle.readline(200)
+    except OSError:
+        return False
+    return re.match(rb"#!.*\b(ba|z|da|k)?sh\b", first) is not None
+
+
+def scan(text, path, lines, kind):
+    streams.clear()
+    sinks.clear()
+    if kind == "js":
+        joined = []
+        for no, row in enumerate(lines, 1):
+            toks, _, _ = lex(row, 0, no, False, False)
+            joined.extend(toks)
+            joined.append(("op", "\n", no))
+        streams.append(joined)
+    elif kind == "yaml":
+        for start, block in run_blocks(text):
+            toks, _, _ = lex(block, 0, start, False, True)
             streams.append(toks)
-        found = set()
-        for stream in list(streams):
-            found.update(readers(stream))
-        for no in sorted(found):
-            print(f"{path}:{no}:{lines[no - 1]}")
+    else:
+        toks, _, _ = lex(text, 0, 1, False, True)
+        streams.append(toks)
+    found, k = set(), 0
+    while k < len(streams):
+        stream = streams[k]
+        k += 1
+        found.update(readers(stream))
+        for script, at in list(shell_strings(stream)):
+            toks, _, _ = lex(script, 0, at, False, False)
+            streams.append(toks)
+    for sink in sinks:
+        cmd = first_command(sink)
+        if cmd and stops(cmd):
+            found.add(cmd[0][2])
+    for no in sorted(found):
+        print(f"{path}:{no}:{lines[no - 1] if 0 < no <= len(lines) else ''}")
+
+
+for given in roots:
+    every = given.startswith("all:")
+    root = given[4:] if every else given
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d != "node_modules")
+        for f in sorted(filenames):
+            path = os.path.join(dirpath, f)
+            if f.endswith(".json"):
+                continue
+            if f.endswith((".mjs", ".js", ".cjs")):
+                kind = "js"
+            elif f.endswith((".yml", ".yaml")) and not every:
+                kind = "yaml"
+            elif every or is_shell(path, f):
+                kind = "shell"
+            else:
+                continue
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    text = handle.read()
+            except (UnicodeDecodeError, OSError):
+                continue
+            scan(text, path, text.split("\n"), kind)
 PY
 }
-early=$(early_readers)
-check "no script under scripts/ pipes into a reader that can stop before its input ends" test -z "$early"
+early=$(early_readers "all:$scripts" "$scripts/../e2e" "$scripts/../.github")
+check "no script under scripts/, e2e/ or .github/ pipes into a reader that can stop before its input ends" test -z "$early"
 [ -z "$early" ] || printf '%s\n' "$early" | sed 's/^/     | /'
 # The check finds each kind, so it can't pass by matching nothing, and passes the ones that read to the end. Each
 # sample is a file of its own. They spell the pipe sign as $p, so this file doesn't hold them.
@@ -729,12 +910,22 @@ sample stops "x $p grep -q y" "x $p grep -Eq y" "x $p grep -qx y" "x $p grep -m 
   "x $p # the reader is below"$'\n\n'"  head -1" "x $p awk '{ print; exit }'" "x $p awk '/a${p}b/{exit}'" \
   "x $p awk 'BEGIN { exit }'" "x $p awk -F , '\$1 == 2 { exit } END { exit 1 }'" "x $p head -1 $p awk 'END{exit 1}'" \
   "v=\$(x $p head -1)" "v=\"\$(x $p grep -q y)\"" "x $p& grep -q y" "x 2>&1 $p grep -q y" "while x $p grep -q y; do :; done"
+# Follow-up 114: behind a wrapper, a shortened long option, a loop that leaves early, mapfile -n, cmp, backticks,
+# bash -c and sh -c strings, and a >( ) that stops early.
+sample stops "x $p timeout 5 grep -q y" "x $p timeout -s KILL 5 head -1" "x $p stdbuf -oL grep -q y" "x $p nice -n 5 head -1" \
+  "x $p nohup grep -q y" "x $p grep --qui y" "x $p grep --max=1 y" "x $p grep --files-with y" \
+  "x $p while read -r a; do break; done" "x $p while read -r a; do [ -n \"\$a\" ] || exit 1; done" \
+  "x $p until false; do if true; then return 1; fi; done" "x $p mapfile -n 1 a" "x $p readarray -n1 a" "x $p cmp -s - f" \
+  "v=\`x $p head -1\`" "bash -c 'x $p grep -q y'" "sh -ec \"x $p head -1\"" "x > >(head -1)" "x $p tee >(grep -q y)"
 sample reads "x $p grep -c y" "x $p grep -o y" "x $p grep -e -q y" "x $p grep -- -q" "x $p sed -n 1p" "x $p sed 's/q/x/'" \
   "x $p sed -i.file 1p" "x $p awk '\$1 == 2 { f = 1 } END { exit f }'" "x $p awk 'END{exit 1}'" "x $p awk -F q '{ print }'" \
   "x $p while read -r a; do :; done" "x $p tail -n 1" "grep -q y <<< \"\$x\"" "sed 1q <<< \"\$x\"" "read -r a <<< \"\$x\"" \
   "echo 'a $p head'" "echo \"a $p head\"" "# x $p head" "x ${p}${p} head" "case \$a in grep${p}head) ;; esac" \
   "cat <<'EOF'"$'\n'"it's a $p head"$'\n'"EOF"
-early=$(scripts="$tmp/early/scripts" early_readers)
+sample reads "x $p timeout 5 cat" "x $p grep --count y" "x $p while read -r a; do continue; done" \
+  "x $p while read -r a; do echo break; done" "x $p while read -r a; do :; done; exit 1" "x $p mapfile -t a" \
+  "x $p mapfile -n 0 a" "v=\`x $p grep -c y\`" "bash -c 'x $p grep -c y'" "x > >(cat)" "diff <(x) <(y)" "echo '\`x $p head\`'"
+early=$(early_readers "all:$tmp/early/scripts")
 flagged=$(cut -d: -f1 <<< "$early" | sed 's|.*/||' | sort -u)
 missed=$(cd "$tmp/early/scripts" && ls stops-* | sort | comm -23 - <(printf '%s\n' "$flagged"))
 wrong=$(grep -E '^reads-' <<< "$flagged" || true)
@@ -742,6 +933,18 @@ check "  and the check finds every one of $(ls "$tmp/early/scripts" | grep -c '^
 check "  and none of $(ls "$tmp/early/scripts" | grep -c '^reads-') that read to the end, have no pipe or quote one" test -z "$wrong"
 [ -z "$missed" ] || printf 'missed %s\n' $missed | sed 's/^/     | /'
 [ -z "$wrong" ] || printf 'flagged %s\n' $wrong | sed 's/^/     | /'
+# Outside scripts/, only shell scripts, JavaScript and workflows' run: blocks are read, and node_modules isn't. In
+# JavaScript, a pipe is seen in a template string (read as backticks), not in a "..." or '...' one.
+mkdir -p "$tmp/early/e2e/node_modules/m" "$tmp/early/gh/workflows"
+printf '#!/usr/bin/env bash\nx %s head -1\n' "$p" > "$tmp/early/e2e/helper"
+printf 'x %s head -1\n' "$p" > "$tmp/early/e2e/notes.txt"
+printf 'x %s head -1\n' "$p" > "$tmp/early/e2e/node_modules/m/a.sh"
+printf 'const a = `x %s grep -q y`;\n' "$p" > "$tmp/early/e2e/run.mjs"
+printf 'jobs:\n  a:\n    steps:\n      - run: |\n          echo ok\n          x %s grep -q y\n      - name: b\n        run: x %s head -1\n      - run: >-\n          x %s grep -c y\n' "$p" "$p" "$p" > "$tmp/early/gh/workflows/w.yml"
+outside=$(early_readers "$tmp/early/e2e" "$tmp/early/gh" | sed "s|^$tmp/early/||" | cut -d: -f1,2 | tr '\n' ' ')
+check "  and outside scripts/ it reads shell scripts, JavaScript and each run: block, and skips the rest and node_modules" \
+  test "$outside" = "e2e/helper:2 e2e/run.mjs:1 gh/workflows/w.yml:6 gh/workflows/w.yml:8 "
+[ "$outside" = "e2e/helper:2 e2e/run.mjs:1 gh/workflows/w.yml:6 gh/workflows/w.yml:8 " ] || echo "     | found: $outside"
 
 # --- checks that must be there ---
 for job in $jobs; do

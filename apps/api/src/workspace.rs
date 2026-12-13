@@ -3300,6 +3300,8 @@ pub struct Workspace {
     room_delete_failures: std::cell::Cell<u32>,
     /// Sweeps of expired work-log drafts that failed in a row (issue 980), for its backoff. A restart forgets it.
     work_log_sweep_failures: std::cell::Cell<u32>,
+    /// Site-request sweeps that failed in a row (issue 1046), for the alarm's backoff. Memory only: a restart sweeps at once.
+    site_request_sweep_failures: std::cell::Cell<u32>,
     /// Scan sends that failed in a row, and when the room may send again. A restart forgets both.
     scan_send_failures: std::cell::Cell<u32>,
     scan_send_retry_at: std::cell::Cell<i64>,
@@ -4547,7 +4549,7 @@ impl Workspace {
         }
         // A site request's expiry or a closed one's deletion (issue 1046, RUNNER-POLICY.md 12.5).
         if let Some(next) = migrated
-            .then(|| site_requests::next_due(&sql))
+            .then(|| site_requests::next_due(&sql, now, self.site_request_sweep_failures.get()))
             .transpose()?
             .flatten()
         {
@@ -8166,6 +8168,7 @@ impl DurableObject for Workspace {
             sweep_failures: std::cell::Cell::new(0),
             room_delete_failures: std::cell::Cell::new(0),
             work_log_sweep_failures: std::cell::Cell::new(0),
+            site_request_sweep_failures: std::cell::Cell::new(0),
             scan_send_failures: std::cell::Cell::new(0),
             scan_send_retry_at: std::cell::Cell::new(0),
             provision_not_before: std::cell::Cell::new(0),
@@ -8456,17 +8459,22 @@ impl DurableObject for Workspace {
         if store::is_initialized(&sql).unwrap_or(false)
             && !store::needs_migration(&sql).unwrap_or(true)
         {
+            // A failure backs off (the security review's L2 of PR 1177), as the work-log sweep's does.
             match site_requests::sweep(&sql, Date::now().as_millis() as i64) {
-                Ok((0, 0)) => {}
                 Ok((closed, deleted)) => {
-                    console_log!(
-                        "runner_site_request.swept closed={} deleted={}",
-                        closed,
-                        deleted
-                    )
+                    self.site_request_sweep_failures.set(0);
+                    if closed + deleted > 0 {
+                        console_log!(
+                            "runner_site_request.swept closed={} deleted={}",
+                            closed,
+                            deleted
+                        );
+                    }
                 }
                 Err(error) => {
-                    console_error!("runner_site_request.sweep_failed code={:?}", error.code())
+                    console_error!("runner_site_request.sweep_failed code={:?}", error.code());
+                    self.site_request_sweep_failures
+                        .set(self.site_request_sweep_failures.get().saturating_add(1));
                 }
             }
         }

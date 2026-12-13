@@ -272,6 +272,22 @@ pub fn expired(expires_at: i64, task_held: bool, now: i64) -> bool {
     now >= expires_at || !task_held
 }
 
+/// The longest wait between sweeps that failed in a row: five minutes, as the work-log sweep's.
+pub const SWEEP_BACKOFF_MAX_MS: i64 = 5 * 60 * 1000;
+
+/// When the room's alarm should next sweep: `next`, the soonest open request's expiry or closed request's deletion, or
+/// never while the room holds none. After `failures` sweeps that failed in a row, never sooner than its backoff: a second,
+/// doubled for each failure, up to [`SWEEP_BACKOFF_MAX_MS`], so a sweep that keeps failing can't spin the alarm while
+/// `next` stays in the past.
+pub fn sweep_due(next: Option<i64>, now: i64, failures: u32) -> Option<i64> {
+    let not_before = if failures == 0 {
+        now
+    } else {
+        now.saturating_add((1000_i64 << failures.min(9)).min(SWEEP_BACKOFF_MAX_MS))
+    };
+    Some(next?.max(not_before))
+}
+
 /// Whether a closed request is due its deletion: [`KEPT_CLOSED_MS`] after closing.
 pub fn delete_due(closed_at: i64, now: i64) -> bool {
     now >= closed_at.saturating_add(KEPT_CLOSED_MS)
@@ -483,6 +499,30 @@ mod tests {
         assert!(expired(ends, false, made));
         assert!(!delete_due(made, made + KEPT_CLOSED_MS - 1));
         assert!(delete_due(made, made + KEPT_CLOSED_MS));
+    }
+
+    // Security review L2 of PR 1177: a sweep that keeps failing backs off, so a past due time can't spin the alarm.
+    #[test]
+    fn a_failing_sweep_backs_off() {
+        let now = 1_000_000;
+        assert_eq!(sweep_due(None, now, 0), None);
+        assert_eq!(sweep_due(None, now, 5), None);
+        assert_eq!(sweep_due(Some(now + 50), now, 0), Some(now + 50));
+        assert_eq!(sweep_due(Some(now - 50), now, 0), Some(now));
+        let mut last = now;
+        for failures in 1..=20 {
+            let due = sweep_due(Some(now - 50), now, failures).unwrap_or(now);
+            assert!(due > now && due >= last, "{failures}");
+            assert!(due - now <= SWEEP_BACKOFF_MAX_MS, "{failures}");
+            last = due;
+        }
+        assert_eq!(sweep_due(Some(now - 50), now, 1), Some(now + 2000));
+        assert_eq!(
+            sweep_due(Some(now - 50), now, 20),
+            Some(now + SWEEP_BACKOFF_MAX_MS)
+        );
+        // A later due time is kept past the backoff.
+        assert_eq!(sweep_due(Some(now + DAY_MS), now, 3), Some(now + DAY_MS));
     }
 
     #[test]

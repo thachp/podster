@@ -160,15 +160,20 @@ pub(super) fn sweep(sql: &SqlStorage, now: i64) -> R<(usize, usize)> {
     Ok((closed, deleted))
 }
 
-/// When the room's alarm should next sweep: the soonest open request's expiry or closed request's deletion. A task leaving
-/// its agent has no time of its own; reads leave such a request out at once, and the next sweep closes it.
-pub(super) fn next_due(sql: &SqlStorage) -> R<Option<i64>> {
+/// When the room's alarm should next sweep: the soonest open request's expiry or closed request's deletion, after any
+/// backoff `failures` sweeps that failed in a row leave (core's `sweep_due`; the security review's L2 of PR 1177). A task
+/// leaving its agent has no time of its own; reads leave such a request out at once, and the next sweep closes it.
+pub(super) fn next_due(sql: &SqlStorage, now: i64, failures: u32) -> R<Option<i64>> {
     let found = rows(
         sql,
         "SELECT min(CASE WHEN state = 'open' THEN expires_at ELSE closed_at + ? END) AS due FROM runner_site_request",
         vec![podster_core::site_requests::KEPT_CLOSED_MS.into()],
     )?;
-    Ok(found.first().and_then(|row| row["due"].as_i64()))
+    Ok(podster_core::site_requests::sweep_due(
+        found.first().and_then(|row| row["due"].as_i64()),
+        now,
+        failures,
+    ))
 }
 
 /// What the agent's own rows say about a new request for `host`, after [`sweep`].

@@ -75,7 +75,13 @@ fn log(at: &str, id: &str, outcome: &str) {
 }
 
 /// A reward's event: IDs only, no amount, its subject the payee, delivered to nobody.
-fn reward_event(sql: &SqlStorage, kind: &str, actor: &str, payee: &str, now: i64) -> R<()> {
+pub(super) fn reward_event(
+    sql: &SqlStorage,
+    kind: &str,
+    actor: &str,
+    payee: &str,
+    now: i64,
+) -> R<()> {
     store::record_event_with_id(
         sql,
         kind,
@@ -437,6 +443,8 @@ fn finish_attempt(
                 let round_now =
                     round_row(sql, &round)?.ok_or_else(|| ApiError::internal("a round gone"))?;
                 owe_settle(sql, &round, counted(sql, &round_now)?, now)?;
+                // "Paid out" (section 11.11): a transferred reward's payout is searched for, first within six hours.
+                super::idea_reward_paid_out::schedule_first(sql, id, now)?;
             }
         }
         (TransferOutcome::Failed, _) => {
@@ -876,6 +884,14 @@ impl Workspace {
             },
         );
         if outcome == TransferOutcome::Created {
+            // The payout nudges' route to this reward ("Paid out"); a write that fails is made again on its next search.
+            if self
+                .index_reward_payout(&ready.account, &act.id)
+                .await
+                .is_err()
+            {
+                log("payout_index", &act.id, "failed");
+            }
             if let Err(error) = self.settle_owed_rounds().await {
                 console_error!("idea round settle failed: {:?}", error.code());
             }
@@ -1312,7 +1328,8 @@ impl Workspace {
             }
             log("refund", &reward, outcome.as_ref().map_or("error", |o| o));
         }
-        Ok(())
+        // Transferred rewards' payouts ("Paid out", section 11.11).
+        self.reward_payout_upkeep(stripe, started).await
     }
 
     /// A read of a round's charge a nudge owed (slice R7): what it shows, a dispute or a refund made outside Podster, is

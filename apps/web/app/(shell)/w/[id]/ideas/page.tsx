@@ -249,8 +249,10 @@ function ownerOffer(rewards: IdeaRewards | null): IdeaRewardOffer | null {
 
 /**
  * What this reader's own reads say about rewards being on, for the accept panel: the owner's rewards read, or anyone else's
- * offer (`switched_off` is off; `offered`, `paused` and `no_round` are on). A human admin's offer is `not_eligible`, which says
- * neither, so null; Rust decides the accept either way.
+ * offer (`switched_off` is off; `offered`, `paused`, `no_round` and `not_eligible` are on). Core's `offer` answers
+ * `switched_off` before it looks at the sender, so a human admin's `not_eligible` means rewards are on. It says nothing about
+ * the round, though, so an admin may raise a set-aside reward and never add one (PR 1170). No read, no field; Rust decides the
+ * accept either way.
  */
 function rewardsOn(inputs: Pick<SheetInputs, "rewards" | "offer" | "isOwner">): { on: boolean | null; roundOpen: boolean; left: number | null } {
   if (inputs.isOwner) {
@@ -259,7 +261,7 @@ function rewardsOn(inputs: Pick<SheetInputs, "rewards" | "offer" | "isOwner">): 
   }
   const state = inputs.offer?.state;
   if (state === undefined || state === "switched_off") return { on: state === undefined ? null : false, roundOpen: false, left: null };
-  if (state === "not_eligible") return { on: null, roundOpen: false, left: null };
+  if (state === "not_eligible") return { on: true, roundOpen: false, left: null };
   return { on: true, roundOpen: state === "offered" || state === "paused", left: null };
 }
 

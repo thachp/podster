@@ -74,16 +74,6 @@ fn require_on(sql: &SqlStorage) -> R<()> {
     check_on(enabled(sql)?).map_err(refused)
 }
 
-/// Refuses a key the command doesn't take, so a misspelled field is never silently ignored.
-fn only_keys(body: &Value, allowed: &[&str]) -> R<()> {
-    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if object.keys().all(|key| allowed.contains(&key.as_str())) {
-        Ok(())
-    } else {
-        Err(ApiError::invalid_argument())
-    }
-}
-
 /// An optional string. Present, it must be a string.
 fn string(body: &Value, name: &str) -> R<Option<String>> {
     match body.get(name) {
@@ -517,20 +507,6 @@ fn merged(mut content: Content, bodies: &[(&'static str, String)]) -> Content {
     content
 }
 
-const PROPOSE_KEYS: [&str; 11] = [
-    "title",
-    "category",
-    "context",
-    "drivers",
-    "options",
-    "outcome",
-    "rationale",
-    "consequences",
-    "deciders",
-    "task_ids",
-    "references",
-];
-
 /// `proposeDecision`: a new record, `proposed`, at version 1, numbered next in its category. Its outcome may be empty.
 pub(super) fn handle_propose(
     sql: &SqlStorage,
@@ -541,7 +517,7 @@ pub(super) fn handle_propose(
     // Exactly `may_propose`, as a verdict, so someone with no role here is told so.
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::CreateTask))?;
     require_on(sql)?;
-    only_keys(body, &PROPOSE_KEYS)?;
+    only_keys(body, crate::closed_bodies::PROPOSE_DECISION)?;
     let category = string(body, "category")?
         .as_deref()
         .and_then(Category::from_name)
@@ -603,10 +579,7 @@ pub(super) fn handle_update(
         return Err(ApiError::not_allowed());
     }
     require_on(sql)?;
-    let mut allowed = PROPOSE_KEYS.to_vec();
-    allowed.retain(|k| *k != "category");
-    allowed.push("version");
-    only_keys(body, &allowed)?;
+    only_keys(body, crate::closed_bodies::UPDATE_DECISION)?;
     let version = version_of(body)?;
     let given = fields(sql, caller, body, &json_list(&record.row, "task_ids_json"))?;
     check_version(int(&record.row["version"]), version).map_err(refused)?;
@@ -674,7 +647,7 @@ pub(super) fn handle_status(
 ) -> R<Value> {
     recheck_decide(caller)?;
     require_on(sql)?;
-    only_keys(body, &["version", "status", "superseded_by"])?;
+    only_keys(body, crate::closed_bodies::SET_DECISION_STATUS)?;
     let version = version_of(body)?;
     let to = string(body, "status")?
         .as_deref()
@@ -739,7 +712,14 @@ pub(super) fn handle_archive(
 ) -> R<Value> {
     recheck_archive(caller)?;
     require_on(sql)?;
-    only_keys(body, &["version"])?;
+    only_keys(
+        body,
+        if archive {
+            crate::closed_bodies::ARCHIVE_DECISION
+        } else {
+            crate::closed_bodies::RESTORE_DECISION
+        },
+    )?;
     let version = version_of(body)?;
     let record = one(sql, id)?;
     check_version(int(&record.row["version"]), version).map_err(refused)?;
@@ -786,7 +766,7 @@ pub(super) fn handle_archive(
 pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
     require_policy_version(sql, body)?;
-    only_keys(body, &["policy_version", "decisions"])?;
+    only_keys(body, crate::closed_bodies::SET_DECISIONS)?;
     let on = body
         .get("decisions")
         .and_then(Value::as_bool)

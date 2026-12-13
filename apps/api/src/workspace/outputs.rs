@@ -39,20 +39,10 @@ fn output_not_found() -> ApiError {
     refusal(OutputRefusal::NotFound)
 }
 
-/// Refuses a body with any key not named here, as the contract's `additionalProperties: false` says.
-fn only_keys(body: &Value, allowed: &[&str]) -> R<()> {
-    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if object.keys().all(|key| allowed.contains(&key.as_str())) {
-        Ok(())
-    } else {
-        Err(ApiError::invalid_argument())
-    }
-}
-
 /// A title and an optional description from a body, and nothing else. A description that's present and not a string is
 /// refused.
-fn text_fields(body: &Value) -> R<(String, Option<String>)> {
-    only_keys(body, &["title", "description"])?;
+fn text_fields(body: &Value, allowed: &[&str]) -> R<(String, Option<String>)> {
+    only_keys(body, allowed)?;
     Ok((required(body, "title")?, field(body, "description")?))
 }
 
@@ -104,7 +94,7 @@ fn output_json(row: &Value) -> Value {
 
 pub(super) fn handle_define(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_manage_outputs(caller))?;
-    let (title, description) = text_fields(body)?;
+    let (title, description) = text_fields(body, crate::closed_bodies::DEFINE_OUTPUT)?;
     let counts = rows(
         sql,
         "SELECT count(*) AS ever, COALESCE(SUM(CASE WHEN removed_at IS NULL THEN 1 ELSE 0 END), 0) AS live FROM expected_output",
@@ -138,7 +128,7 @@ pub(super) fn handle_update(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_manage_outputs(caller))?;
-    let (title, description) = text_fields(body)?;
+    let (title, description) = text_fields(body, crate::closed_bodies::UPDATE_OUTPUT)?;
     let row = live_output(sql, id)?.ok_or_else(output_not_found)?;
     decide_edit(room_archived(sql)?, &title, description.as_deref()).map_err(refusal)?;
     // The same text again records nothing, so activity shows only real changes.
@@ -243,7 +233,7 @@ pub(super) fn handle_set_task_output(
     let caller = &who.caller;
     // Authority first, so a malformed body can't tell someone a hidden task exists.
     let task = authorize_link(sql, caller, task_id)?;
-    only_keys(body, &["version", "output_id"])?;
+    only_keys(body, crate::closed_bodies::SET_TASK_OUTPUT)?;
     if body.get("output_id").is_none() {
         return Err(ApiError::invalid_argument());
     }

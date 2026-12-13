@@ -100,7 +100,7 @@ describe("the organization's own sections", () => {
       { workspace_id: "ws_2", workspace_name: "Partner room", role: "guest", org_id: "org_a", card: card(true) },
       { workspace_id: "ws_3", workspace_name: "Notes", role: "owner", org_id: "org_personal", card: card(false) },
     ];
-    state.audit = { ok: true, data: { entries: [{ id: "oau_1", actor_id: "per_me", action: "member.role_changed", target_id: "per_a", role: "admin", created_at: Date.UTC(2026, 10, 28, 9, 12) }, { id: "oau_2", actor_id: "per_a", action: "member.removed", target_id: "per_a", role: "member", created_at: 0 }] } };
+    state.audit = { ok: true, data: { entries: [{ id: "oau_1", actor_id: "per_me", action: "member.role_changed", target_id: "per_a", role: "admin", created_at: Date.UTC(2026, 10, 28, 9, 12) }, { id: "oau_2", actor_id: "per_a", action: "member.removed", target_id: "per_a", role: "member", created_at: 0 }, { id: "oau_3", actor_id: "per_me", action: "workroom_invitation.declined", target_id: "inv_declined", role: null, created_at: 0 }] } };
   });
 
   it("shows the name as its whole profile: no web address, website or logo (decision 260)", async () => {
@@ -133,6 +133,7 @@ describe("the organization's own sections", () => {
     expect(history).toHaveTextContent("Made an admin by Pat");
     expect(history).toHaveTextContent("per_a");
     expect(history).toHaveTextContent("Left the organization by In Acme");
+    expect(history).toHaveTextContent("Declined a workroom's invitation by Pat");
   });
 
   it("asks a member for neither the audit log nor the agents, and shows neither", async () => {

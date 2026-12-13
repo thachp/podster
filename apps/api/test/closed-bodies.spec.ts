@@ -1,4 +1,4 @@
-import { env, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
@@ -6,7 +6,8 @@ import { alarmQuiet, manualAlarms } from "./alarm";
 // The older command bodies that used to ignore a field they don't name now refuse it with `invalid_argument`, as their
 // contracts' `additionalProperties: false` says (architect 2026-12-13): `createWorkspace`, `createTask`, every task verb, and
 // then every other command body: the room's settings, openings, lines, access, members and invitations, messages, agents'
-// registration, names, wake and inbox, and pairing. A refused command changes nothing and stores nothing under its key, the
+// registration, names, wake and inbox, and pairing; then task planning, cycles, outputs, decisions and the room's switches,
+// rules, topic, tags, visibility and public claims. A refused command changes nothing and stores nothing under its key, the
 // same body without the extra field goes through, and whoever may not act is answered as before, extra field or not.
 
 const BINDINGS = env as any;
@@ -307,4 +308,130 @@ describe("the refusal comes after authorization", () => {
     const accepted = await api(WORKER, "POST", `${tasks}/${task.id}/accept`, { version: task.version }, acceptKey);
     expect([accepted.status, accepted.body?.status], accepted.text).toEqual([200, "accepted"]);
   });
+});
+
+/** An unnamed field from someone who may act is `invalid_argument`; `stranger`, who may not, is answered as before. */
+async function closedAfterAuthorization(who: Who, stranger: Who, method: string, path: string, body: object) {
+  const refused = await api(who, method, path, { ...body, ...EXTRA });
+  expect([refused.status, refused.code], `${method} ${path}: ${refused.text}`).toEqual([400, "invalid_argument"]);
+  await sameRefusal(stranger, method, path, body);
+}
+
+/** The Design and Demo routes are there only while the deployment switch is on. */
+async function designOn<T>(run: () => Promise<T>): Promise<T> {
+  await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_design_demos_on (x INTEGER)").run();
+  try { return await run(); } finally { await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_design_demos_on").run(); }
+}
+
+describe("task planning, decisions and the room's settings refuse a field they don't name, after authorization", () => {
+  it("a task's plan, cycle, output, testers, no-code switch and archive, and the room's plan start, cycles and outputs", async () => {
+    const { id, tasks } = await room();
+    const ws = `/v1/workspaces/${id}`;
+    // A guest agent sees only its own tasks, so the task here is hidden from it.
+    await must(OWNER, "POST", `${ws}/members`, { principal_id: THIRD.id, kind: "agent", org_id: ORG, role: "guest", policy_version: await version(id) });
+    let task = await must(OWNER, "POST", tasks, { title: "Planned", instructions: "Plan it.", assignee: WORKER.id });
+    const t = `${tasks}/${task.id}`;
+    const revision = async () => (await must(OWNER, "GET", `${ws}/plan`)).plan_revision as number;
+
+    await closedAfterAuthorization(OWNER, THIRD, "PUT", `${t}/plan`, { plan_revision: await revision(), duration_days: 2, predecessors: [] });
+    await must(OWNER, "PUT", `${t}/plan`, { plan_revision: await revision(), duration_days: 2, predecessors: [] });
+    const start = async () => ({ start_date: "2026-12-14", timezone: "America/New_York", plan_revision: await revision() });
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/plan/start`, await start());
+    await must(OWNER, "PUT", `${ws}/plan/start`, await start());
+
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/planning`, { policy_version: await version(id), cycles: true });
+    await must(OWNER, "PUT", `${ws}/planning`, { policy_version: await version(id), cycles: true });
+    const dates = { start_date: "2026-12-14", end_date: "2026-12-25" };
+    await closedAfterAuthorization(OWNER, THIRD, "POST", `${ws}/cycles`, { name: "Sprint 1", ...dates });
+    let cycle = await must(OWNER, "POST", `${ws}/cycles`, { name: "Sprint 1", ...dates });
+    await closedAfterAuthorization(OWNER, THIRD, "POST", `${ws}/cycles/${cycle.id}/update`, { version: cycle.version, name: "Sprint one" });
+    cycle = await must(OWNER, "POST", `${ws}/cycles/${cycle.id}/update`, { version: cycle.version, name: "Sprint one" });
+    await closedAfterAuthorization(OWNER, THIRD, "PUT", `${t}/cycle`, { cycle_id: cycle.id });
+    await must(OWNER, "PUT", `${t}/cycle`, { cycle_id: cycle.id });
+    await closedAfterAuthorization(OWNER, THIRD, "POST", `${ws}/cycles/${cycle.id}/end`, { version: cycle.version, unfinished: "leave" });
+
+    await closedAfterAuthorization(OWNER, CHECKER, "POST", `${ws}/outputs`, { title: "A note" });
+    const output = await must(OWNER, "POST", `${ws}/outputs`, { title: "A note" });
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/outputs/${output.id}`, { title: "The note", description: null });
+    await must(OWNER, "PUT", `${ws}/outputs/${output.id}`, { title: "The note" });
+    task = await read(tasks, task.id);
+    await closedAfterAuthorization(OWNER, THIRD, "PUT", `${t}/expected-output`, { version: task.version, output_id: output.id });
+    await must(OWNER, "PUT", `${t}/expected-output`, { version: task.version, output_id: output.id });
+
+    task = await read(tasks, task.id);
+    // Refused before Testing's own switch is asked, so the room needn't have it on.
+    await closedAfterAuthorization(OWNER, THIRD, "PUT", `${t}/testers`, { version: task.version, testers: [] });
+    await closedAfterAuthorization(OWNER, THIRD, "POST", `${t}/no-code`, { version: task.version });
+    expect((await read(tasks, task.id)).version).toBe(task.version);
+    // A task that isn't completed can't be archived, but the body is checked before that.
+    await closedAfterAuthorization(OWNER, CHECKER, "POST", `${t}/archive`, { version: task.version });
+    await closedAfterAuthorization(OWNER, CHECKER, "POST", `${t}/restore`, { version: task.version });
+  });
+
+  it("the decision log's switch, and proposing, editing, deciding, archiving and restoring a decision", async () => {
+    const { id } = await room();
+    const ws = `/v1/workspaces/${id}`;
+    await must(OWNER, "POST", `${ws}/members`, { principal_id: THIRD.id, kind: "agent", org_id: ORG, role: "guest", policy_version: await version(id) });
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/decision-log`, { policy_version: await version(id), decisions: true });
+    await must(OWNER, "PUT", `${ws}/decision-log`, { policy_version: await version(id), decisions: true });
+    const proposal = { title: "Ship public repositories first", category: "product", context: "Private needs Team." };
+    await closedAfterAuthorization(OWNER, THIRD, "POST", `${ws}/decisions`, proposal);
+    let decision = await must(OWNER, "POST", `${ws}/decisions`, proposal);
+    const d = `${ws}/decisions/${decision.id}`;
+    const edit = { title: "Ship public repositories", outcome: "Public first.", rationale: "Private needs Team.", consequences: "Private waits." };
+    await closedAfterAuthorization(OWNER, CHECKER, "POST", `${d}/update`, { version: decision.version, ...edit });
+    decision = await must(OWNER, "POST", `${d}/update`, { version: decision.version, ...edit });
+    await closedAfterAuthorization(OWNER, CHECKER, "POST", `${d}/status`, { version: decision.version, status: "accepted" });
+    decision = await must(OWNER, "POST", `${d}/status`, { version: decision.version, status: "accepted" });
+    await closedAfterAuthorization(OWNER, CHECKER, "POST", `${d}/archive`, { version: decision.version });
+    decision = await must(OWNER, "POST", `${d}/archive`, { version: decision.version });
+    await closedAfterAuthorization(OWNER, CHECKER, "POST", `${d}/restore`, { version: decision.version });
+    await must(OWNER, "POST", `${d}/restore`, { version: decision.version });
+  });
+
+  it("the room's switches, rules, topic, tags, visibility, public claims and an agent's specialists", async () => {
+    const { id } = await room();
+    const ws = `/v1/workspaces/${id}`;
+    // "Merge when approved" is there only while managed repositories are.
+    await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("CREATE TABLE test_managed_repositories_on (x INTEGER)"));
+    const settings: [string, string, (v: number) => object][] = [
+      ["PUT", `${ws}/testing/settings`, (v) => ({ policy_version: v, enabled: true })],
+      ["PUT", `${ws}/deliverables/settings`, (v) => ({ policy_version: v, enabled: true })],
+      ["PUT", `${ws}/ideas/settings`, (v) => ({ policy_version: v, enabled: true, monthly_limit: 5, agents_enabled: false })],
+      ["PUT", `${ws}/ship`, (v) => ({ policy_version: v, ship: true })],
+      ["PUT", `${ws}/merge-when-approved`, (v) => ({ policy_version: v, merge_when_approved: false })],
+      ["PUT", `${ws}/runner-rules`, (v) => ({ policy_version: v, require_attended: true, max_run_minutes: 30 })],
+      ["PUT", `${ws}/tags`, (v) => ({ policy_version: v, tags: ["docs"] })],
+    ];
+    for (const [method, path, body] of settings) {
+      await closedAfterAuthorization(OWNER, CHECKER, method, path, body(await version(id)));
+      await roomRefusesExtraThenTakes(id, method, path, body);
+    }
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/topic`, { topic: null });
+    await must(OWNER, "PUT", `${ws}/topic`, { topic: null });
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/public-claims`, { paused: true });
+    await must(OWNER, "PUT", `${ws}/public-claims`, { paused: true });
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/public-claims/auto-accept`, { auto_accept: true });
+    await must(OWNER, "PUT", `${ws}/public-claims/auto-accept`, { auto_accept: true });
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/members/${WORKER.id}/specialists`, { specialists: [] });
+    await must(OWNER, "PUT", `${ws}/members/${WORKER.id}/specialists`, { specialists: [] });
+
+    // Who may change the room's visibility depends on which way it goes, and is asked before the body is read: an agent
+    // asking to go public with an unnamed field used to be told about the field, and is now refused as it always was.
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/visibility`, { visibility: "private" });
+    await sameRefusal(CHECKER, "PUT", `${ws}/visibility`, { visibility: "public", view_hash: "a".repeat(64) });
+    await sameRefusal(CHECKER, "PUT", `${ws}/visibility`, { visibility: "public", end_public_claims: true });
+    await must(OWNER, "PUT", `${ws}/visibility`, { visibility: "private" });
+  });
+
+  it("the room's Design switch and a task's design references", async () => designOn(async () => {
+    const { id, tasks } = await room();
+    const ws = `/v1/workspaces/${id}`;
+    await must(OWNER, "POST", `${ws}/members`, { principal_id: THIRD.id, kind: "agent", org_id: ORG, role: "guest", policy_version: await version(id) });
+    await closedAfterAuthorization(OWNER, CHECKER, "PUT", `${ws}/design/settings`, { policy_version: await version(id), enabled: true });
+    await roomRefusesExtraThenTakes(id, "PUT", `${ws}/design/settings`, (v) => ({ policy_version: v, enabled: true }));
+    const task = await must(OWNER, "POST", tasks, { title: "Draw it", instructions: "Draw the screen.", assignee: WORKER.id });
+    await closedAfterAuthorization(OWNER, THIRD, "PUT", `${tasks}/${task.id}/design-refs`, { version: task.version, revision_ids: [] });
+    await must(OWNER, "PUT", `${tasks}/${task.id}/design-refs`, { version: task.version, revision_ids: [] });
+  }));
 });

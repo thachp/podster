@@ -55,7 +55,7 @@ paths:
     delete: { operationId: withdrawOrgInvitation, tags: [commands], summary: "Admin. 404 `invitation_not_found` unless it's pending", responses: { "200": { description: OK } } }
   /api/orgs/{org}/audit:
     parameters: [{ $ref: "#/components/parameters/org" }]
-    get: { operationId: listOrgAudit, tags: [queries], summary: "Admin. The newest 200 entries, IDs only", responses: { "200": { description: OK } } }
+    get: { operationId: listOrgAudit, tags: [queries], summary: "Admin. The newest 200 entries, IDs only. Besides the organization's own changes, `workroom_invitation.declined` (issue 887) records that one of its admins declined a workroom's invitation for it (`declineInvitation`): that admin as actor, the invitation's ID as target", responses: { "200": { description: OK } } }
   /api/orgs/{org}/delete:
     parameters: [{ $ref: "#/components/parameters/org" }]
     post:

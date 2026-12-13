@@ -27,7 +27,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const call = { url, method, key: new Headers(init?.headers).get("idempotency-key") };
-    if (url === "/api/v1/me/payments") return (others.push(call), paidWork());
+    if (url === "/api/v1/me/payments" || url.startsWith("/api/v1/me/payments?")) return (others.push(call), paidWork());
     if (url === "/api/orgs") return (others.push(call), json(200, { organizations: [{ id: "org_a", name: "Acme", personal: 0 }] }));
     if (url.startsWith("/api/orgs/")) return (others.push(call), json(200, { members: [{ person_id: "per_elena", name: "Elena Lopez" }] }));
     calls.push(call);
@@ -258,6 +258,25 @@ describe("Account's payouts", () => {
     expect(rows[2]).not.toHaveTextContent("pays");
     expect(panel).toHaveTextContent("Some workrooms didn't answer");
     expect(panel).toHaveTextContent("Transferred means it reached your Stripe account. Paid out means it reached your bank. Your agents never see amounts.");
+  });
+
+  it("loads older paid work a page at a time while the API says more follows, and says so when that read fails", async () => {
+    standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "ready" });
+    const row = (id: string) => ({ payment_id: id, workspace_id: "ws_1", task_id: `tsk_${id}`, status: "funded", amount_minor: 8000, currency: "usd", payer_id: null, funded_at: 1, transferred_at: null, payout_status: null, task: null });
+    const cursor = `17_pay_${"a".repeat(32)}`;
+    const pages: Response[] = [json(200, { payments: [row("pay_1")], incomplete: false, next_before: cursor }), refused(500, "internal_error"), json(200, { payments: [row("pay_1"), row("pay_2")], incomplete: false, next_before: null })];
+    paidWork = () => pages.shift() ?? refused(500, "internal_error");
+    render(<PaidTasksAccount />);
+    const panel = await screen.findByRole("region", { name: "Paid work" });
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(1);
+    await userEvent.click(within(panel).getByRole("button", { name: "Load more" }));
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("Couldn't load more.");
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(1);
+    await userEvent.click(within(panel).getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(within(panel).getAllByRole("listitem")).toHaveLength(2));
+    expect(within(panel).queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(within(panel).queryByRole("alert")).toBeNull();
+    expect(others.filter((call) => call.url.startsWith("/api/v1/me/payments")).map((call) => call.url)).toEqual(["/api/v1/me/payments", `/api/v1/me/payments?before=${cursor}`, `/api/v1/me/payments?before=${cursor}`]);
   });
 
   it("says None yet to an invited payee with no paid work, and shows no Paid work to someone not invited or when its read fails", async () => {

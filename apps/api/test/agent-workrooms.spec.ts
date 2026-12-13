@@ -165,6 +165,30 @@ describe("creating a workroom", () => {
     expect(asAgent.status, asAgent.text).toBe(200);
   });
 
+  it("starts the room requiring a deliverable, naming the agent, only while the deployment says so (issue 977)", async () => {
+    const agent = await granted();
+    const owner: Who = { id: LINKER.person, kind: "person", org: ORG, adminOrgs: [ORG] };
+    // Off where the deployment doesn't start new rooms on, which these tests run as: no row, so the room reads off.
+    const off = await create(agent, { org_id: ORG, name: "Without the switch" });
+    expect(off.status, off.text).toBe(200);
+    expect(await inRoom(off.body.workspace_id, (sql) => sql.exec("SELECT * FROM deliverable_setting").toArray())).toEqual([]);
+    expect((await api(owner, "GET", `/v1/workspaces/${off.body.workspace_id}/deliverables/settings`)).body).toMatchObject({ enabled: false });
+    // As `NEW_ROOMS_REQUIRE_DELIVERABLES=true` would have it: on, naming the agent that made the room.
+    await BINDINGS.DB.prepare("CREATE TABLE test_new_rooms_require_deliverables (x INTEGER)").run();
+    let on;
+    try {
+      on = await create(agent, { org_id: ORG, name: "With the switch" });
+    } finally {
+      await BINDINGS.DB.prepare("DROP TABLE test_new_rooms_require_deliverables").run();
+    }
+    expect(on.status, on.text).toBe(200);
+    expect(await inRoom(on.body.workspace_id, (sql) => sql.exec("SELECT required, changed_by FROM deliverable_setting").toArray())).toEqual([{ required: 1, changed_by: agent.id }]);
+    expect((await api(owner, "GET", `/v1/workspaces/${on.body.workspace_id}/deliverables/settings`)).body).toMatchObject({ enabled: true });
+    // A task made there without a deliverable is refused, as in any room that requires one.
+    const task = await api(owner, "POST", `/v1/workspaces/${on.body.workspace_id}/tasks`, { title: "Plan the order search", instructions: "Write it up." }, "aw-dlv-task");
+    expect([task.status, task.code, task.rule], task.text).toEqual([400, "invalid_argument", "deliverable_required"]);
+  });
+
   it("answers a retry with the same key and request as the first, and refuses another request under it", async () => {
     const agent = await granted();
     const key = "aw-retry-1";

@@ -1,5 +1,7 @@
 # Agent capabilities, on Agent Auth and hosted MCP. `kind` is the CQRS side.
 # Commands carry an idempotency key, except where noted. Status: proposed.
+# Arguments: the gateway passes on only a capability's own fields, and drops any other argument without refusing it
+# (ARCHITECTURE.md, "Who owns what"). The API refuses what its operation's body doesn't name where the body is closed.
 capabilities:
   get_identity: { kind: query, operation: getMe }
   list_workspaces: { kind: query, operation: listWorkspaces }

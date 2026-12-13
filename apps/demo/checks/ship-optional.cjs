@@ -12,7 +12,7 @@ module.exports = ({ src, indexHtml, views, section }) => {
   location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
   want('default on', nav, 'aria-label="Ship" aria-checked="true" data-act="ship-toggle"', 'The owner and human admins can change this');
   click({ act: 'ship-toggle' }); if (S.shipAsk !== 'off' || !S.shipOn) throw new Error('turning off asks first');
-  want('off confirm', 'Turn off Ship?', 'Nothing is unpublished or deleted', 'customers keep release 3', 'data-act="ship-off-go"');
+  want('off confirm', 'Turn off Ship?', 'promotions to the Release branch, new custom domains and their checks', 'Nothing is unpublished or deleted', 'customers keep release 3', 'data-act="ship-off-go"');
   S.ship.phase = 'running'; S.ship.step = 2; S.prev.pub = { build: 'bld_5a8c2e0f7b1d3946e2c8a0f4b6d1e3a7', commit: 'e7a13c5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a10', at: 'today', by: 'Coding Agent', storage: false }; __t.render();
   want('off confirm in flight', 'The release under way now finishes.', 'isn\'t cancelled, but it can\'t be approved while Ship is off');
   click({ act: 'ship-off-go' }); if (S.shipOn) throw new Error('ship off');
@@ -22,7 +22,7 @@ module.exports = ({ src, indexHtml, views, section }) => {
   want('off page', 'Ship is off in this workroom', 'customers still get release 3', 'Nothing was unpublished or deleted', 'History · Ship is off', 'Releasing…', 'so it finishes', 'can\'t be approved while Ship is off', 'stays up until it expires', 'data-act="ship-settings"');
   none('off page', 'id="shipseg-', 'data-act="release-ask"', 'data-act="prev-ask"', 'data-act="pub-open"', 'data-act="rb-ask"', 'data-act="env-add"');
   click({ act: 'ship-agent-ask' }); want('agent refused', 'Coding Agent asked to release #16', 'Refused: Ship is off', 'ship_off');
-  want('own name', 'You turned it off', 'takes nothing down', 'preview hostname', 'stays connected but can');
+  want('own name', 'You turned it off', 'promotions to the Release branch, new custom domains and their checks', 'takes nothing down', 'preview hostname', 'stays connected but can');
   // A release going live when Ship went off is refused as stale: the off page says so, History lists it, and no branch, promote or refusal controls appear.
   S.ship.phase = 'running'; S.trouble.stale = true; __t.staleRefuse(); __t.render();
   want('stale while off', 'The release that was going live didn', 'a newer build was on <span class="mono">main</span>', 'customers still get release 3', 'Not published: a newer build was on <span class="mono">main</span>');

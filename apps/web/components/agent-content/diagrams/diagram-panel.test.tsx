@@ -145,6 +145,8 @@ describe("diagram panels in agent text (MERMAID.md D1, D4, D6)", () => {
     expect(screen.getByText(/drawn when you ask\.$/)).toBeInTheDocument();
     expect(screen.queryByRole("img")).toBeNull();
     expect(draw.className).toMatch(/\bmin-h-11\b/);
+    // The demo's plain .btn (#1027), not the outline variant.
+    expect(draw).toHaveAttribute("data-kind", "plain");
     await user.click(draw);
     expect(await screen.findByRole("img", { name: /^Flowchart/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Draw diagram" })).toBeNull();

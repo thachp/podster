@@ -2,7 +2,7 @@
 
 import { Component, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ButtonGroup } from "@/components/design-system/controls";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/design-system/button";
 import type { DiagramTheme, ErrorCode } from "./protocol";
 import { altText, NOTES, screen, syntaxNote, type Kind } from "./screen";
 import type { Drawn, Outcome } from "./renderer";
@@ -170,12 +170,12 @@ export function DiagramPanel({ source, held }: { source: string; held?: Held }) 
           {status.kind === "drawing" ? <span className="ml-2 font-normal text-muted-foreground">Drawing…</span> : null}
         </b>
         {status.kind === "ask" ? (
-          <Button type="button" variant="outline" size="sm" className="min-h-11 text-[12.5px] sm:h-7 sm:min-h-7" onClick={() => setAsked(true)}>
+          <Button type="button" kind="plain" size="sm" className="min-h-11 text-[12.5px] sm:h-7 sm:min-h-7" onClick={() => setAsked(true)}>
             Draw diagram
           </Button>
         ) : null}
         {drawn ? <ButtonGroup label="Diagram or source" items={[{ value: "diagram", label: "Diagram" }, { value: "source", label: "Source" }]} value={view} onChange={setView} size="touch" /> : null}
-        <Button type="button" variant="ghost" size="sm" className="min-h-11 text-[12.5px] sm:h-7 sm:min-h-7" onClick={copy}>
+        <Button type="button" kind="ghost" size="sm" className="min-h-11 text-[12.5px] sm:h-7 sm:min-h-7" onClick={copy}>
           {copied ? "Copied" : "Copy source"}
         </Button>
       </div>

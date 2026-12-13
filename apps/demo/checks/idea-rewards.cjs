@@ -119,7 +119,13 @@ module.exports = ({ src: page0, section }) => {
   go('settings'); want('off settings', html, 'Switched off on Podster');
   // With the switch off, a payment read can't open a round.
   S.trouble.irwOff = false; go('idea-rewards'); click({ act: 'irw-ask', v: 'close' }); click({ act: 'irw-close' }); input('irw-base', '20'); input('irw-budget', '50'); submit('irw-round'); eq('third checkout', S.irw.round.st, 'checkout_open');
-  S.trouble.irwOff = true; click({ act: 'irw-demo', v: 'paid' }); eq('off: not funded', S.irw.round.st, 'checkout_open');
+  // A payment that lands while it's off is held for operators (core decide_funding: needs_review, rewards_off): it funds nothing,
+  // and the round stops counting as open, so it never leaves the page on "Waiting for Stripe" or blocks the next round.
+  S.trouble.irwOff = true; click({ act: 'irw-demo', v: 'paid' }); eq('off: held, not funded', S.irw.round.st, 'needs_review');
+  c = go('idea-rewards'); none('off: held', c, 'Waiting for Stripe', '>Funded<'); want('off: held', c, 'Didn\'t open. $50 arrived while idea rewards were switched off', 'data-act="irw-demo" data-v="held-refunded"', 'data-form="irw-round"');
+  click({ act: 'irw-demo', v: 'held-refunded' }); eq('held refunded', S.irw.round.refundSt, 'refunded'); want('held refunded', go('idea-rewards'), 'Refunded to you.');
+  S.trouble.irwOff = false; input('irw-base', '20'); input('irw-budget', '50'); submit('irw-round'); eq('a new round after a held payment', S.irw.round.st, 'checkout_open');
+  click({ act: 'irw-demo', v: 'paid' }); eq('the new round funds', S.irw.round.st, 'funded');
   S.trouble.irwOff = false; S.as = 'elena'; S.ideas.as = 'elena';
   console.log('IDEA-REWARDS-OK');
 }

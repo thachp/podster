@@ -178,6 +178,7 @@ mod task_archive;
 mod test_alarms;
 /// A room's Testing (TESTING.md, issue 976): QA reports against a task's acceptance criteria.
 mod testing;
+mod testing_reads;
 mod upstream_lifecycle;
 mod upstream_link;
 /// The pull requests a send opened on the person's own repository, read again (issue 741, slice E7).
@@ -5500,6 +5501,13 @@ impl Workspace {
                             work_log::with_task(&sql, &view.caller, read, true, now_ms())
                         }),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
+                    // Its test reports where the agent sees the task, never through a tester row (issue 976).
+                    [task, "test-reports"] => {
+                        testing_reads::overseen_task_reports(&sql, &view, task, &url)
+                    }
+                    [task, "test-reports", report] => {
+                        testing_reads::overseen_report(&sql, &view, task, report)
+                    }
                     // A shared log as the agent reads it (issue 980); never a draft under oversight.
                     [task, "submissions", number, "work-log"] => work_log::read(
                         &sql,
@@ -5787,6 +5795,16 @@ impl Workspace {
                 ["tasks", id, "test-reports", report] => {
                     testing::read_report(&sql, &who, id, report)
                 }
+                // The caller's named-tester tasks with no report yet, and the versions a report on a task may name
+                // (issue 976): people only, each version only to whoever already reads it.
+                ["testing", "named-tasks"] => testing_reads::named_untested(&sql, &who),
+                ["tasks", id, "test-versions"] => testing_reads::task_versions(
+                    &sql,
+                    &who,
+                    id,
+                    crate::releases::switched_on(&self.env).await,
+                    provisioning::enabled(&self.env, &sql)?,
+                ),
                 // The room's decision log (DECISIONS.md), for anyone in it, as its Brief is.
                 ["decisions"] => decisions::read_list(&sql, &who.caller, &url),
                 ["decisions", decision] => decisions::read_one(&sql, &who.caller, decision),

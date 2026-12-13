@@ -109,6 +109,7 @@ mod payment_agents;
 mod payment_close;
 mod payment_notices;
 mod payment_operator;
+mod payment_payout;
 mod payment_reads;
 mod payment_refunds;
 mod payment_release;

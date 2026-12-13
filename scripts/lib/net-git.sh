@@ -34,15 +34,43 @@ net_git_tree() { # net_git_tree PID: the process and everything under it, childr
   echo "$1"
 }
 
-net_git_end() { # net_git_end PID...: TERM to each tree, then KILL to whatever is left a moment later
-  local pid pids=
-  for pid in "$@"; do [ -z "$pid" ] || pids="$pids $(net_git_tree "$pid")"; done
-  [ -n "$pids" ] || return 0
+net_git_ident() { # net_git_ident PID: the process's start time and command, or nothing once it is gone
+  ps -o lstart= -o command= -p "$1" 2> /dev/null || true
+}
+
+net_git_end() { # net_git_end PID...: TERM to each tree, then KILL to whatever of it is left a moment later
+  local pid i seen tree=() idents=() roots=() root_idents=() left=()
+  for pid in "$@"; do
+    [ -n "$pid" ] || continue
+    roots+=("$pid")
+    root_idents+=("$(net_git_ident "$pid")")
+    tree+=($(net_git_tree "$pid"))
+  done
+  [ "${#tree[@]}" -gt 0 ] || return 0
+  # Each one's start time and command, read before the TERM, so the KILL pass can tell it from a new process the
+  # system gave the same PID once it ended.
+  for pid in "${tree[@]}"; do idents+=("$(net_git_ident "$pid")"); done
   # The trees are collected before the TERM, so the KILL below still finds a child whose parent the TERM ended.
-  kill -TERM $pids 2> /dev/null || true
+  kill -TERM "${tree[@]}" 2> /dev/null || true
   /bin/sleep 1
-  for pid in "$@"; do [ -z "$pid" ] || pids="$pids $(net_git_tree "$pid")"; done
-  kill -KILL $pids 2> /dev/null || true
+  # A process the TERM ended is reaped, and its PID can be reused by an unrelated process within that second. So the
+  # KILL goes only to one still running (kill -0) whose start time and command are still the ones read before the TERM.
+  # The parent isn't compared: a child whose parent the TERM ended has a new parent, and is the one this pass is for.
+  # One that changed its command in that second (an exec) is left, having had the TERM.
+  for i in "${!tree[@]}"; do
+    pid=${tree[$i]}
+    kill -0 "$pid" 2> /dev/null || continue
+    seen=$(net_git_ident "$pid")
+    [ -n "$seen" ] && [ "$seen" = "${idents[$i]}" ] && left+=("$pid")
+  done
+  # And whatever a root that is still the same process started since the TERM.
+  for i in "${!roots[@]}"; do
+    pid=${roots[$i]}
+    kill -0 "$pid" 2> /dev/null || continue
+    seen=$(net_git_ident "$pid")
+    if [ -n "$seen" ] && [ "$seen" = "${root_idents[$i]}" ]; then left+=($(net_git_tree "$pid")); fi
+  done
+  [ "${#left[@]}" -eq 0 ] || kill -KILL "${left[@]}" 2> /dev/null || true
 }
 
 # A child started in the background ignores SIGINT, so Ctrl-C alone would leave a fetch or push running while the
@@ -100,6 +128,11 @@ net_git_what() { # net_git_what CMD...: "git fetch" for `git -C x fetch -q origi
   esac
 }
 
+# Never call net_git_once or net_git inside $(...), or any subshell, from a script that has a trap on EXIT. bash keeps
+# the parent's traps visible to `trap -p` in a command substitution (checked on bash 3.2), so net_git_save_traps reads
+# them there and net_git_restore_traps sets them in the subshell, whose EXIT then runs the caller's cleanup (removing a
+# lock or a worktree the caller still uses) as the $(...) ends. merge-gate's gh_read does call it inside $(...), which
+# is safe only because merge-gate sets no trap; scripts/test/merge-gate-selftest checks that.
 net_git_once() { # net_git_once CMD...
   local marker code=0 timed_out
   [ "$net_git_ready" = true ] || net_git_init .

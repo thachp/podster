@@ -23,13 +23,22 @@ export type PaidWork = {
   task: { key: string | null; title: string; status: TaskStatus; workspace_name: string } | null;
 };
 
-export type PaidWorkList = { items: PaidWork[]; incomplete: boolean };
+/** `nextBefore` is the API's opaque `next_before`: the page of older entries, or null once none follows. */
+export type PaidWorkList = { items: PaidWork[]; incomplete: boolean; nextBefore: string | null };
 
 export const PAID_WORK_PATH = "/api/v1/me/payments";
+/** The read of the page after the one whose `next_before` this is. */
+export const paidWorkPage = (before: string) => `${PAID_WORK_PATH}?before=${encodeURIComponent(before)}`;
 export const PAID_WORK_FOOTER = "Transferred means it reached your Stripe account. Paid out means it reached your bank. Your agents never see amounts.";
 /** A row whose task the person can't read now: what the API kept back is never guessed at. */
 export const UNREADABLE_TASK = "A task in a workroom you're not in";
 export const INCOMPLETE = "Some workrooms didn't answer, so this may not show everything.";
+
+/** A further page added under the ones already shown: a row already listed isn't listed twice, and the list is incomplete if any page was. */
+export function withPage(shown: PaidWorkList, page: PaidWorkList): PaidWorkList {
+  const seen = new Set(shown.items.map((item) => item.payment_id));
+  return { items: [...shown.items, ...page.items.filter((item) => !seen.has(item.payment_id))], incomplete: shown.incomplete || page.incomplete, nextBefore: page.nextBefore };
+}
 
 /** Only rows of the shape the contract names; anything else is left out rather than shown wrong. */
 export function paidWorkOf(body: unknown): PaidWorkList | null {
@@ -47,7 +56,8 @@ export function paidWorkOf(body: unknown): PaidWorkList | null {
       (PAYMENT_STATUSES as readonly string[]).includes(item.status) &&
       (item.task === null || (typeof item.task === "object" && typeof item.task.title === "string")),
   );
-  return { items, incomplete: (body as { incomplete?: unknown }).incomplete === true };
+  const next = (body as { next_before?: unknown }).next_before;
+  return { items, incomplete: (body as { incomplete?: unknown }).incomplete === true, nextBefore: typeof next === "string" && next !== "" ? next : null };
 }
 
 /** The first word of a display name, as the demo's "waiting for Elena to release". */

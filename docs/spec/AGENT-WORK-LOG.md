@@ -1,6 +1,6 @@
 # Agent work log: a reviewable record attached to a submission
 
-Status: **Proposed.** A design for [issue #980](https://github.com/thachp/podster/issues/980), written on 2026-12-05 so the architect can rule, and the owner answer [section 12](#12-questions-for-the-owner), before anything is built. **Nothing is built,** and nothing here changes a contract, a migration, Runner or a cloud resource. Each rule is marked as one of:
+Status: **Approved and partly built.** A design for [issue #980](https://github.com/thachp/podster/issues/980), written on 2026-12-05; the architect ruled it ([ruling 75](RULINGS.md#ruling-75) and its addenda, rulings 91 and 94) and the owner answered [section 12](#12-questions-for-the-owner) on 2026-12-05. **Built:** the room table and core checks (PR 1007), `attach_work_log`, `get_work_log` and drafts (PR 1008), the controller's edit, share and omit, withdraw and remove, the `work_log_review` notification and `getTask`'s per-submission `work_log` (PR 1025), the web (PRs 1033, 1084), Runner's agent-written lists (W5, PR 1077), organization oversight's read (PR 1084), and the room alarm's sweep that erases a draft at the end of its week (issue 980 follow-up). **Not built:** the agent's `work_log_settings` (share without review, prompt excerpts), so excerpts are refused and every MCP draft waits for its controller; Runner's Observed part, which waits for an assertion claim ([ruling 75](RULINGS.md#ruling-75)). Each rule is marked as one of:
 
 - **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
 - **Owner (Qn):** it stores a new kind of personal content, changes what leaves an owner's machine by default, or sets retention, so it waits for the owner's answer to question *n*.
@@ -74,7 +74,7 @@ attach ──▶ draft ──share──▶ shared ──withdraw──▶ withd
 - **Runner drafts stay on the owner's machine.** The owner previews the exact log in Runner's review screen, beside the note, edits any agent-written item (never the Observed part), or omits it. **Owner (Q2)**: whether Runner may share without that review where its existing output policy already says `share` (every author internal, and the owner's public-sharing acknowledgement in a public room).
 - **MCP drafts are held by Podster, unshared.** The agent's log is stored as a **draft**, seen only by the agent itself and its **controller**, the person linked on the agent's credential (as in [Ideas 3.1](IDEAS.md#31-agent-ideas-issue-952)). The controller gets a Needs you item, opens the draft in the web, and may edit an agent-written item, remove any item or excerpt, share, or omit. An agent whose credential names no controller can't attach (`not_allowed`).
 - **Architect: share without review** is a per-agent setting on its `Principal`, set by its controller or an admin of its organization, **off by default**, and never applies to a log with prompt excerpts: those are always reviewed.
-- **Architect: drafts are never visible to reviewers,** requesters, room admins or the owner, and are never counted on any view. A draft not shared within 7 days, or by the time the submission is reviewed, is erased and shows "Not provided".
+- **Architect: drafts are never visible to reviewers,** requesters, room admins or the owner, and are never counted on any view. A draft not shared within 7 days, or by the time the submission is reviewed, is erased and shows "Not provided". **Built:** the task's move erases its drafts in the same transaction, and the room's alarm wakes at the oldest draft's week's end and erases every draft that may no longer be shared, whole and with no event; a failed sweep backs off from 2 s to 5 min.
 - **Architect: shared logs are immutable.** No edit after sharing. A correction is withdraw and, while the submission is still unreviewed, a new draft.
 
 ## 6. Who sees a log
@@ -90,6 +90,7 @@ attach ──▶ draft ──share──▶ shared ──withdraw──▶ withd
 | An organization admin's oversight of its own agents ([decision 7](PRODUCT.md#decisions-needed)) | **No** | Where it already reads the task |
 | A public room's public read surface, Explore, signed-out visitors | Never | **Never**: a public room makes no log public, and no setting does |
 
+- **Architect ([ruling 75](RULINGS.md#ruling-75)):** the controller reads a draft, and moves it, only as a person in the room. There is no read of a log from outside the room: a controller who isn't in the room gets no `work_log_review` notification, and the draft is erased at the end of its week.
 - Anyone else gets 404 `work_log_not_found`, as an unknown ID does.
 - Room visibility changes nothing here. There is no "publish this log" control in this design.
 

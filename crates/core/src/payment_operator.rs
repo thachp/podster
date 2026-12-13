@@ -60,7 +60,7 @@ pub const RESUME_REASONS: [&str; 5] = [
 ];
 
 /// The review reasons that say the money itself is in doubt: a record held for one of them never goes back to `funded`.
-pub const NEVER_RESUMED: [&str; 9] = [
+pub const NEVER_RESUMED: [&str; 10] = [
     REVIEW_PAYMENT_FAILED,
     REVIEW_AMOUNT_MISMATCH,
     REVIEW_TRANSFER_UNKNOWN,
@@ -73,6 +73,8 @@ pub const NEVER_RESUMED: [&str; 9] = [
     // The agent whose work it pays left the room or is controlled by someone else now (slice P5b): the locked payee is
     // never changed and the new controller never paid, so an operator refunds it.
     crate::agent_payee::REVIEW_PAYEE_CONTROL_CHANGED,
+    // A transfer made whose payout never matched ("Paid out"): the money left Podster; an operator looks in Stripe.
+    crate::payment_payout::REVIEW_PAYOUT_UNMATCHED,
 ];
 
 /// Whether a record in this state is on the operators' queue.

@@ -38,7 +38,7 @@ describe("Notifications", () => {
     render(await Notifications({ searchParams: Promise.resolve({}) }));
     expect(metadata.title).toBe("Notifications · Podster");
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Notifications");
-    expect(state.asked).toContain("/api/v1/notifications?limit=20");
+    expect(state.asked).toContain("/api/v1/notifications?limit=20&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed");
     const rows = within(screen.getByRole("region", { name: "Notifications" })).getAllByRole("listitem");
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Unread: Ready for you to check", "Coding Agent mentioned you", "Unread: A release waits for your approval"]);
     expect(within(rows[0]).getByRole("link", { name: "Review it" })).toHaveAttribute("href", "/w/ws_1/tasks/tsk_1");
@@ -74,9 +74,9 @@ describe("Notifications", () => {
   it("reaches older items and the Done view, and says when a room didn't answer", async () => {
     state.page = page([item({ done: true, read: true })], { next_before: 41, incomplete: true });
     // The next read, which a short page with a cursor makes, finds the rest are hidden and the cursor goes on.
-    state.pages["/api/v1/notifications?limit=20&view=done&before=41"] = page([], { next_before: 41 });
+    state.pages["/api/v1/notifications?limit=20&view=done&before=41&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed"] = page([], { next_before: 41 });
     render(await Notifications({ searchParams: Promise.resolve({ view: "done", before: "60" }) }));
-    expect(state.asked).toContain("/api/v1/notifications?limit=20&view=done&before=60");
+    expect(state.asked).toContain("/api/v1/notifications?limit=20&view=done&before=60&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed");
     expect(screen.getByRole("link", { name: "Older" })).toHaveAttribute("href", "/notifications?view=done&before=41");
     expect(screen.getByRole("link", { name: "Done" })).toHaveAttribute("aria-current", "page");
     expect(screen.getByText(/didn.t answer/)).toBeInTheDocument();
@@ -86,13 +86,13 @@ describe("Notifications", () => {
 
   it("reads on while a page comes back short with a cursor, up to its limit, and offers the rest as Older", async () => {
     state.pages = {
-      "/api/v1/notifications?limit=20": page([], { next_before: 90 }),
-      "/api/v1/notifications?limit=20&before=90": page([item({ id: "ntf_a" })], { next_before: 70 }),
-      "/api/v1/notifications?limit=20&before=70": page([item({ id: "ntf_b", kind: "mention" })], { next_before: 50, incomplete: true }),
+      "/api/v1/notifications?limit=20&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed": page([], { next_before: 90 }),
+      "/api/v1/notifications?limit=20&before=90&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed": page([item({ id: "ntf_a" })], { next_before: 70 }),
+      "/api/v1/notifications?limit=20&before=70&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed": page([item({ id: "ntf_b", kind: "mention" })], { next_before: 50, incomplete: true }),
     };
     state.page = page([item({ id: "ntf_never" })]);
     render(await Notifications({ searchParams: Promise.resolve({}) }));
-    expect(state.asked.filter((p) => p.startsWith("/api/v1/notifications"))).toEqual(["/api/v1/notifications?limit=20", "/api/v1/notifications?limit=20&before=90", "/api/v1/notifications?limit=20&before=70"]);
+    expect(state.asked.filter((p) => p.startsWith("/api/v1/notifications"))).toEqual(["/api/v1/notifications?limit=20&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed", "/api/v1/notifications?limit=20&before=90&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed", "/api/v1/notifications?limit=20&before=70&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed"]);
     expect(within(screen.getByRole("region", { name: "Notifications" })).getAllByRole("listitem")).toHaveLength(2);
     expect(screen.getByRole("link", { name: "Older" })).toHaveAttribute("href", "/notifications?before=50");
     expect(screen.getByText(/didn.t answer/)).toBeInTheDocument();
@@ -126,6 +126,14 @@ describe("notifications model", () => {
     expect(shown.map((i) => i.id)).toEqual(["f", "r", "x"]);
     expect(shown.map((i) => model.headlineOf(i, "Podster"))).toEqual(["Paid task · fund it before work starts", "Paid task · work approved", "Paid task · payment didn't go through"]);
     expect(model.linkOf(shown[0])).toEqual({ href: "/w/ws_1/tasks/tsk_1", label: "Open" });
+  });
+
+  it("asks the API only for the kinds it shows, and shows every kind it asks for", () => {
+    expect(new URL(model.pagePath("unread", 7), "https://x").searchParams.get("kinds")?.split(",")).toEqual(["mention", "review_request", "approval", "work_log_review", "payment_fund", "payment_release", "payment_failed"]);
+    const asked = model.SHOWN_KINDS.map((kind, index) => item({ id: `k${index}`, kind, release_id: kind === "approval" ? "rel_1" : null }));
+    expect(model.shownItems({ incomplete: false, items: asked })).toHaveLength(model.SHOWN_KINDS.length);
+    // Not yet shown on the web, so never asked for.
+    for (const kind of ["idea_submitted", "idea_accepted", "test_report"]) expect(model.SHOWN_KINDS).not.toContain(kind);
   });
 
   it("escapes IDs in links", () => {

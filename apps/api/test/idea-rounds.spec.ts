@@ -325,9 +325,10 @@ describe("rounds of idea rewards", () => {
 
   it("schedules a committed round's read in the open's own transaction, and the alarm makes a Checkout the request never made", async () => {
     const r = await room();
-    // The open's create is held at Stripe (any round's key, once): the round is committed and its read already scheduled
-    // while the request waits.
-    await fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id: "podster:ird_*", times: 1, kind: "hold" }) });
+    // The open's create is held at Stripe (any round's key in this room, once: other files open rounds at the same time):
+    // the round is committed and its read already scheduled while the request waits.
+    const scripted = await fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id: "podster:ird_*", within: r.id, times: 1, kind: "hold" }) });
+    expect(scripted.status).toBe(200);
     const opening = open(r);
     // Wait for the create to reach Stripe, so the commit has run.
     await vi.waitFor(async () => {

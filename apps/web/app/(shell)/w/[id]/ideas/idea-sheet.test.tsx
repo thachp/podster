@@ -255,8 +255,8 @@ describe("an idea's reward (issue 919 phase 2, slice R8)", () => {
     expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/accept", body: { version: 2, title: "Search orders by customer name", instructions: "I scroll the whole list. See [this](https://evil.example/x).", reward_minor: 3000 } }]);
   });
 
-  it("offers a reader who can't tell whether rewards are on (a human admin) no field, and no word about raising it (the 1170 review, L2)", async () => {
-    sheet({ reward: { state: "set_aside", shown_minor: 2000, currency: "usd", round_id: "ird_1", reward: null } }, { me: "per_Admin", rewards: { on: null, roundOpen: false, left: null, funder: "the round's funder" } });
+  it("offers a reader who can't tell whether rewards are on (their read failed) no field, and no word about raising it (the 1170 review, L2)", async () => {
+    sheet({ reward: { state: "set_aside", shown_minor: 2000, currency: "usd", round_id: "ird_1", reward: null } }, { rewards: { on: null, roundOpen: false, left: null, funder: "the round's funder" } });
     const part = await screen.findByRole("region", { name: "Reward" });
     expect(part).toHaveTextContent("$20 if it's accepted. Shown to Rosa when it was sent.");
     expect(part).not.toHaveTextContent(/raise/);

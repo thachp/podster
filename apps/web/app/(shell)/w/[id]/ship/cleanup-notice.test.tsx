@@ -135,8 +135,18 @@ describe("too soon", () => {
     const last = NOW - 3 * 60 * MIN;
     show(services({ cleanup: { production: opened(last, false), preview: null } }));
     const note = screen.getByRole("status", { name: "The live site's storage is full" });
-    expect(note).toHaveTextContent(`A cleanup window on the live site was opened at ${at(last)} today, and one can open once a day for each site. You can open the next at ${at(last + DAY)} tomorrow. If it can't wait, Podster's operators can open one.`);
+    expect(note).toHaveTextContent(`The owner or an admin last opened a cleanup window on the live site at ${at(last)} today, and they can open one once a day for each site; windows Podster's operators open don't count. You can open the next at ${at(last + DAY)} tomorrow. If it can't wait, Podster's operators can open one.`);
     expect(screen.queryByRole("button", CONTROL)).toBeNull();
+  });
+
+  it("names the person's last start from next_start_at, never a later operator window's started_at", () => {
+    const person = NOW - 5 * 60 * MIN;
+    const operator = NOW - 2 * 60 * MIN;
+    show(services({ cleanup: { production: { ...opened(operator, false), next_start_at: person + DAY }, preview: null } }));
+    const note = screen.getByRole("status", { name: "The live site's storage is full" });
+    expect(note).toHaveTextContent(`last opened a cleanup window on the live site at ${at(person)} today`);
+    expect(note).toHaveTextContent(`You can open the next at ${at(person + DAY)} tomorrow.`);
+    expect(note).not.toHaveTextContent(at(operator));
   });
 
   it("uses the refusal's retry_after where the read keeps no window for the current label (a new preview slot)", async () => {
@@ -147,7 +157,7 @@ describe("too soon", () => {
     await user.click(screen.getByRole("button", CONTROL));
     await user.click(screen.getByRole("button", { name: "Open cleanup window" }));
     const note = await screen.findByText(/You can open the next at/);
-    expect(note).toHaveTextContent(`A cleanup window on the previews was opened at ${at(next - DAY)} yesterday, and one can open once a day for each site. You can open the next at ${at(next)} today.`);
+    expect(note).toHaveTextContent(`The owner or an admin last opened a cleanup window on the previews at ${at(next - DAY)} yesterday, and they can open one once a day for each site; windows Podster's operators open don't count. You can open the next at ${at(next)} today.`);
     expect(screen.queryByRole("button", CONTROL)).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(sent).toHaveLength(1);

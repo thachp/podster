@@ -797,6 +797,8 @@ pub fn error_word(value: Option<&str>) -> &str {
 pub enum ConnectedList<'a> {
     /// The account's payouts created at or after this Unix time in seconds, newest first, at most [`LIST_LIMIT`].
     PayoutsSince(i64),
+    /// The next page of the same list: the payouts after (older than) this payout, `starting_after`.
+    PayoutsPage(i64, &'a str),
     /// The balance transactions one automatic payout carried, at most [`BALANCE_LIST_LIMIT`].
     BalanceOfPayout(&'a str),
 }
@@ -811,6 +813,10 @@ impl ConnectedList<'_> {
             // `created[gte]`, its brackets percent-encoded.
             ConnectedList::PayoutsSince(since) => (since >= 0)
                 .then(|| format!("/v1/payouts?created%5Bgte%5D={since}&limit={LIST_LIMIT}")),
+            ConnectedList::PayoutsPage(since, after) => (since >= 0 && is_id_with(after, "po"))
+                .then(|| {
+                    format!("/v1/payouts?created%5Bgte%5D={since}&limit={LIST_LIMIT}&starting_after={after}")
+                }),
             ConnectedList::BalanceOfPayout(payout) => is_id_with(payout, "po").then(|| {
                 format!("/v1/balance_transactions?payout={payout}&limit={BALANCE_LIST_LIMIT}")
             }),
@@ -820,7 +826,7 @@ impl ConnectedList<'_> {
     /// The `object` each item of the list must be.
     pub fn item_object(self) -> &'static str {
         match self {
-            ConnectedList::PayoutsSince(_) => "payout",
+            ConnectedList::PayoutsSince(_) | ConnectedList::PayoutsPage(..) => "payout",
             ConnectedList::BalanceOfPayout(_) => "balance_transaction",
         }
     }
@@ -828,7 +834,7 @@ impl ConnectedList<'_> {
     /// A fixed label for this list, for a failure's log line.
     pub fn endpoint(self) -> &'static str {
         match self {
-            ConnectedList::PayoutsSince(_) => "payouts.list",
+            ConnectedList::PayoutsSince(_) | ConnectedList::PayoutsPage(..) => "payouts.list",
             ConnectedList::BalanceOfPayout(_) => "balance_transactions.list",
         }
     }
@@ -857,7 +863,7 @@ pub fn connected_list(key: Option<&str>, account: &str, kind: ConnectedList<'_>)
 pub fn connected_item_matches(kind: ConnectedList<'_>, item: &Answer<'_>) -> bool {
     item.object == Some(kind.item_object())
         && match kind {
-            ConnectedList::PayoutsSince(_) => {
+            ConnectedList::PayoutsSince(_) | ConnectedList::PayoutsPage(..) => {
                 item.livemode == Some(false) && item.id.is_some_and(|id| is_id_with(id, "po"))
             }
             ConnectedList::BalanceOfPayout(_) => {
@@ -893,6 +899,27 @@ mod connected_tests {
             .headers
             .contains(&("stripe-version", STRIPE_VERSION.to_string())));
         assert_eq!(call.body, None);
+        let call = connected_list(
+            Some(KEY),
+            "acct_1Ab",
+            ConnectedList::PayoutsPage(5, "po_8Y"),
+        )
+        .unwrap();
+        assert_eq!(
+            call.url,
+            "https://api.stripe.com/v1/payouts?created%5Bgte%5D=5&limit=10&starting_after=po_8Y"
+        );
+        assert_eq!(
+            ConnectedList::PayoutsPage(5, "po_8Y").endpoint(),
+            "payouts.list"
+        );
+        for page in [
+            ConnectedList::PayoutsPage(-1, "po_1"),
+            ConnectedList::PayoutsPage(1, "tr_1"),
+            ConnectedList::PayoutsPage(1, "po_1&limit=100"),
+        ] {
+            assert_eq!(page.path(), None);
+        }
         let call = connected_list(
             Some(KEY),
             "acct_1Ab",

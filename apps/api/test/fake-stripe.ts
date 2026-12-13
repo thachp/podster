@@ -242,12 +242,18 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
       if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
       const refused = refusedFor(fault?.kind);
       if (refused) return refused;
+      // Newest first (by time, then ID, as a stand-in for Stripe's order), `limit` a page, and `starting_after` the page after
+      // that payout.
       const since = Number(url.searchParams.get("created[gte]") ?? "0");
-      const data = [...payouts.entries()]
+      const limit = Number(url.searchParams.get("limit") ?? "10");
+      const after = url.searchParams.get("starting_after");
+      const all = [...payouts.entries()]
         .filter(([, p]) => p.account === account && p.created >= since)
-        .sort(([, a], [, b]) => b.created - a.created)
-        .map(([id, p]) => ({ id, object: "payout", livemode: fault?.kind === "live", status: p.status, automatic: p.automatic ?? true, created: p.created }));
-      return json({ object: "list", data, has_more: fault?.kind === "more", url: url.pathname });
+        .sort(([a, x], [b, y]) => y.created - x.created || (a < b ? 1 : a > b ? -1 : 0));
+      const start = after === null ? 0 : all.findIndex(([id]) => id === after) + 1;
+      const page = all.slice(start, start + limit);
+      const data = page.map(([id, p]) => ({ id, object: "payout", livemode: fault?.kind === "live", status: p.status, automatic: p.automatic ?? true, created: p.created }));
+      return json({ object: "list", data, has_more: fault?.kind === "more" || start + limit < all.length, url: url.pathname });
     }
     const payout = url.searchParams.get("payout") ?? "";
     const fault = faults.find((f) => f.id === payout && f.times > 0);

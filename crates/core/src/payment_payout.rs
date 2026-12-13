@@ -20,12 +20,68 @@
 //!   otherwise only records the payout's state (`payout_status`), so a failed payout is shown to those who see the record.
 //!   Every other state is left alone: a late read of a payout can't move a record that a dispute, a review or an operator
 //!   moved meanwhile.
+//! - **Bounded.** One read lists at most [`MAX_PAYOUT_PAGES`] pages of the payee's payouts and at most
+//!   [`MAX_BALANCE_LISTS`] payouts' transactions, so at most 15 calls; past either, the search is unclear for that read
+//!   ([`payouts_paging`]). A record still `transferred` with no `paid` payout found [`UNMATCHED_REVIEW_MS`] after its
+//!   transfer goes to `needs_review` ([`REVIEW_PAYOUT_UNMATCHED`]), and isn't read on a schedule after that
+//!   ([`reads_stop`]): an operator looks in Stripe's Dashboard.
 
-use crate::payments::Status;
+use crate::payments::{Status, DAY_MS};
 
 /// A payout made before the transfer can't carry it. Payouts this much older than the recorded transfer time are still
 /// listed, for a clock that's a little off.
 pub const SINCE_MARGIN_SECONDS: i64 = 60 * 60;
+
+/// Pages of the payee's payouts (10 each) one read lists at most: 50 payouts.
+pub const MAX_PAYOUT_PAGES: usize = 5;
+/// Payouts whose balance transactions one read lists at most.
+pub const MAX_BALANCE_LISTS: usize = 10;
+/// How long a record may stay `transferred` with no `paid` payout found before an operator looks at it.
+pub const UNMATCHED_REVIEW_MS: i64 = 60 * DAY_MS;
+/// Why a record is in `needs_review` when no paid payout carried its transfer within [`UNMATCHED_REVIEW_MS`]. Review codes
+/// spell numbers (ruling 54).
+pub const REVIEW_PAYOUT_UNMATCHED: &str = "payout_unmatched_sixty_days";
+
+/// What one page of the payee's payouts says about reading the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paging {
+    /// Read the next page.
+    Next,
+    /// The list was read whole: search it.
+    Whole,
+    /// More pages than one read lists, or a page that didn't say whether more follow: nothing is searched this read.
+    Unclear,
+}
+
+/// After `pages_read` pages, the last saying `has_more`.
+pub fn payouts_paging(pages_read: usize, has_more: Option<bool>) -> Paging {
+    match has_more {
+        Some(false) => Paging::Whole,
+        Some(true) if pages_read < MAX_PAYOUT_PAGES => Paging::Next,
+        _ => Paging::Unclear,
+    }
+}
+
+/// Whether a record goes to `needs_review` ([`REVIEW_PAYOUT_UNMATCHED`]) at `now`: still `transferred`, no `paid` payout
+/// recorded, no dispute recorded open, and its transfer at least [`UNMATCHED_REVIEW_MS`] old. A record with a dispute open
+/// is still read for its dispute, and waits on it instead.
+pub fn unmatched_too_long(
+    status: Status,
+    transferred_at: Option<i64>,
+    recorded: Option<PayoutState>,
+    dispute_open: bool,
+    now: i64,
+) -> bool {
+    status == Status::Transferred
+        && !dispute_open
+        && recorded != Some(PayoutState::Paid)
+        && transferred_at.is_some_and(|at| now.saturating_sub(at) >= UNMATCHED_REVIEW_MS)
+}
+
+/// Whether a record isn't read again on a schedule: one sent to review because no payout matched. A nudge still reads it.
+pub fn reads_stop(status: Status, review_reason: Option<&str>) -> bool {
+    status == Status::NeedsReview && review_reason == Some(REVIEW_PAYOUT_UNMATCHED)
+}
 
 /// A payout's state as Stripe names it (`pending`, `in_transit`, `paid`, `failed`, `canceled`), which is also what the
 /// record's `payout_status` holds.
@@ -174,6 +230,74 @@ mod tests {
             automatic: Some(true),
             created: Some(created),
         }
+    }
+
+    #[test]
+    fn payouts_are_paged_to_a_bound() {
+        assert_eq!(payouts_paging(1, Some(false)), Paging::Whole);
+        assert_eq!(payouts_paging(1, Some(true)), Paging::Next);
+        assert_eq!(payouts_paging(4, Some(true)), Paging::Next);
+        assert_eq!(payouts_paging(5, Some(true)), Paging::Unclear);
+        assert_eq!(payouts_paging(5, Some(false)), Paging::Whole);
+        assert_eq!(payouts_paging(1, None), Paging::Unclear);
+    }
+
+    #[test]
+    fn an_unmatched_transfer_goes_to_review_after_sixty_days_and_stops_being_read() {
+        let at = 1_000_000_000_000;
+        let later = at + UNMATCHED_REVIEW_MS;
+        assert!(unmatched_too_long(
+            Status::Transferred,
+            Some(at),
+            None,
+            false,
+            later
+        ));
+        assert!(unmatched_too_long(
+            Status::Transferred,
+            Some(at),
+            Some(PayoutState::Failed),
+            false,
+            later
+        ));
+        assert!(!unmatched_too_long(
+            Status::Transferred,
+            Some(at),
+            None,
+            false,
+            later - 1
+        ));
+        assert!(!unmatched_too_long(
+            Status::Transferred,
+            Some(at),
+            Some(PayoutState::Paid),
+            false,
+            later
+        ));
+        assert!(!unmatched_too_long(
+            Status::Transferred,
+            None,
+            None,
+            false,
+            later
+        ));
+        assert!(!unmatched_too_long(
+            Status::PaidOut,
+            Some(at),
+            None,
+            false,
+            later
+        ));
+        assert!(reads_stop(
+            Status::NeedsReview,
+            Some(REVIEW_PAYOUT_UNMATCHED)
+        ));
+        assert!(!reads_stop(Status::NeedsReview, Some("payee_not_ready")));
+        assert!(!reads_stop(
+            Status::Transferred,
+            Some(REVIEW_PAYOUT_UNMATCHED)
+        ));
+        assert_eq!(REVIEW_PAYOUT_UNMATCHED, "payout_unmatched_sixty_days");
     }
 
     #[test]

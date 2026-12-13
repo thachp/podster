@@ -159,6 +159,8 @@ export function reviewSentence(reason: string | null, names: Pick<PanelNames, "p
       return "Stripe's record of your payment doesn't match the budget, so it wasn't counted as funded. Nothing was sent to anyone. Podster's operators look at it.";
     case "transfer_outcome_unknown":
       return `Podster couldn't confirm with Stripe whether the transfer to ${payee} went through. Podster's operators check it in Stripe. Nothing is sent twice.`;
+    case "payout_unmatched_sixty_days":
+      return `It was transferred to ${payee}'s Stripe account 60 days ago, and Podster hasn't seen it reach ${payee}'s bank. Podster's operators check it in Stripe.`;
     case "payee_control_changed":
       return `${names.assignee} left the workroom or isn't run by ${payee} any more, so nothing was sent. Podster's operators refund you in full. The money never goes to anyone else.`;
     default:

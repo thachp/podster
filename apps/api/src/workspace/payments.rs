@@ -1250,6 +1250,10 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
             Some(next) => Some(next),
             None => super::payment_operator::watch_recheck(sql, id, after, started)?,
         };
+        // A record sent to review because no payout matched its transfer isn't read on a schedule ("Paid out").
+        let next = next.filter(|_| {
+            !podster_core::payment_payout::reads_stop(after, now_row["review_reason"].as_str())
+        });
         exec(
             sql,
             "UPDATE task_payment SET due_read_at = ?, last_read_at = ? WHERE id = ?",

@@ -16,6 +16,11 @@
 //! readers already see. A record with an open dispute only records a paid payout and stays `transferred` until the dispute
 //! closes. Nothing is ever moved back.
 //!
+//! **Bounded** (PR 1171's review): one read lists at most five pages of payouts (50) and ten payouts' transactions; past
+//! either the search is unclear for that read and nothing moves. A record still `transferred` with no paid payout sixty
+//! days after its transfer goes to `needs_review` (`payout_unmatched_sixty_days`, an ID-only `payment.needs_review`
+//! event to the payer), on the operators' queue, and isn't read on a schedule after that.
+//!
 //! **A payout nudge** (`payout.*`, from the connected-accounts event destination) names a payout Podster never made, so no
 //! index row routes it. The Worker routes it by the account's own row to the payee, and asks each room of the payee's
 //! latest paid work to mark due those of its records that are `transferred` to that account (`crate::stripe`). It marks
@@ -26,8 +31,9 @@ use super::payments::{event, status_of};
 use super::*;
 use crate::stripe::{Failure, Stripe};
 use podster_core::payment_payout::{
-    after_found, carried, in_order, observe_payout, since_seconds, Carried, Next, Payout,
-    PayoutMove, PayoutState,
+    after_found, carried, in_order, observe_payout, payouts_paging, since_seconds,
+    unmatched_too_long, Carried, Next, Paging, Payout, PayoutMove, PayoutState, MAX_BALANCE_LISTS,
+    REVIEW_PAYOUT_UNMATCHED,
 };
 use podster_core::stripe_nudges::Outcome;
 use podster_egress::stripe::{self as policy, ConnectedList};
@@ -35,6 +41,7 @@ use podster_egress::stripe::{self as policy, ConnectedList};
 /// The actor of what a read of Stripe did: Podster itself, never a person.
 const PODSTER: &str = "podster";
 pub(super) const PAID_OUT: &str = "payment.paid_out";
+const NEEDS_REVIEW: &str = "payment.needs_review";
 /// The most records one payout nudge may name in one room: the payee's index answers a page of 50.
 const MAX_NUDGED: usize = 50;
 
@@ -46,6 +53,8 @@ pub(super) enum Searched {
     Skipped,
     /// The search was made: the payout that holds the money, or `None` when no payout read carries it yet.
     Found(Option<PayoutState>),
+    /// The search read what it could and couldn't tell: more payouts, or longer lists, than one read takes. Nothing moves.
+    Unclear,
     /// The search couldn't be made or finished: a fixed code.
     Failed(&'static str),
 }
@@ -66,6 +75,7 @@ impl Searched {
             Searched::Skipped => "skipped",
             Searched::Found(None) => "not_found",
             Searched::Found(Some(state)) => state.name(),
+            Searched::Unclear => "unclear",
             Searched::Failed(code) => code,
         }
     }
@@ -92,22 +102,43 @@ pub(super) async fn search(
     else {
         return Searched::Failed("no_destination_payment");
     };
-    match found(stripe, account, at, payment).await {
-        Ok(seen) => Searched::Found(seen),
-        Err(failure) => Searched::Failed(failure.code()),
-    }
+    found(stripe, account, at, payment)
+        .await
+        .unwrap_or_else(|failure| Searched::Failed(failure.code()))
 }
 
+/// The search itself: the payee's payouts since the transfer, paged with `starting_after` up to `MAX_PAYOUT_PAGES` pages,
+/// then the balance transactions of at most `MAX_BALANCE_LISTS` of them, oldest first. At most 15 calls a read.
 async fn found(
     stripe: &Stripe,
     account: &str,
     transferred_at: i64,
     payment: &str,
-) -> std::result::Result<Option<PayoutState>, Failure> {
+) -> std::result::Result<Searched, Failure> {
     let since = since_seconds(transferred_at);
-    let (items, _) = stripe
-        .connected_list(account, ConnectedList::PayoutsSince(since))
-        .await?;
+    let mut items: Vec<Value> = Vec::new();
+    let mut pages = 0;
+    loop {
+        // Stripe lists newest first; each next page starts after the last (oldest) payout of the page before.
+        let last = items
+            .last()
+            .and_then(|p| p["id"].as_str())
+            .map(str::to_string);
+        let kind = match &last {
+            None => ConnectedList::PayoutsSince(since),
+            Some(after) => ConnectedList::PayoutsPage(since, after),
+        };
+        let (page, more) = stripe.connected_list(account, kind).await?;
+        pages += 1;
+        let empty = page.is_empty();
+        items.extend(page);
+        match payouts_paging(pages, more) {
+            Paging::Whole => break,
+            // A page saying there's more and holding nothing would never move on.
+            Paging::Next if !empty => {}
+            _ => return Ok(Searched::Unclear),
+        }
+    }
     let payouts: Vec<Payout<'_>> = items
         .iter()
         .filter_map(|p| {
@@ -121,7 +152,10 @@ async fn found(
         .collect();
     let mut looked_for = payment.to_string();
     let mut seen = None;
-    for (payout, state) in in_order(&payouts, since) {
+    for (listed, (payout, state)) in in_order(&payouts, since).into_iter().enumerate() {
+        if listed >= MAX_BALANCE_LISTS {
+            return Ok(Searched::Unclear);
+        }
         let (moves, more) = stripe
             .connected_list(account, ConnectedList::BalanceOfPayout(payout.id))
             .await?;
@@ -131,17 +165,17 @@ async fn found(
             more,
         ) {
             Carried::Found => match after_found(state) {
-                Next::Settled(state) => return Ok(Some(state)),
+                Next::Settled(state) => return Ok(Searched::Found(Some(state))),
                 Next::Returned(state) => {
                     seen = Some(state);
                     looked_for = payout.id.to_string();
                 }
             },
             Carried::NotHere => {}
-            Carried::Unclear => break,
+            Carried::Unclear => return Ok(Searched::Unclear),
         }
     }
-    Ok(seen)
+    Ok(Searched::Found(seen))
 }
 
 /// In the read's transaction: what the payout found does to the record as it is now.
@@ -151,7 +185,39 @@ pub(super) fn settle(sql: &SqlStorage, row: &Value, seen: Option<PayoutState>, n
         .as_str()
         .and_then(PayoutState::from_name);
     let dispute_open = row["dispute_status"].as_str() == Some("open");
-    match observe_payout(status_of(row)?, seen, recorded, dispute_open) {
+    let status = status_of(row)?;
+    let moved = observe_payout(status, seen, recorded, dispute_open);
+    // Sixty days transferred with no paid payout found: an operator looks in Stripe's Dashboard, and the record isn't read
+    // on a schedule any more (`reads_stop`). Whatever this read saw is recorded first.
+    let after = match moved {
+        PayoutMove::Seen(state) => Some(state),
+        _ => recorded,
+    };
+    if moved != PayoutMove::PaidOut
+        && unmatched_too_long(
+            status,
+            row["transferred_at"].as_i64(),
+            after,
+            dispute_open,
+            now,
+        )
+    {
+        exec(
+            sql,
+            "UPDATE task_payment SET status = 'needs_review', review_reason = ?, payout_status = ?, version = version + 1,
+               updated_at = ? WHERE id = ? AND status = 'transferred'",
+            vec![
+                REVIEW_PAYOUT_UNMATCHED.into(),
+                after.map_or(V::Null, |s| V::from(s.name())),
+                now.into(),
+                id.as_str().into(),
+            ],
+        )?;
+        let payer = text(&row["payer_person_id"]).unwrap_or_default();
+        let task = text(&row["task_id"]).unwrap_or_default();
+        return event(sql, NEEDS_REVIEW, PODSTER, &payer, &task, Some(&payer), now);
+    }
+    match moved {
         PayoutMove::Stay => {}
         PayoutMove::Seen(state) => {
             exec(

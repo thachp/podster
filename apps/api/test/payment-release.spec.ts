@@ -590,6 +590,122 @@ describe("Paid out: the payee's bank payout (PT-01)", () => {
     expect(await paidOutEvents(r)).toEqual([]);
   });
 
+  const capture = () => {
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    return lines;
+  };
+  const payoutOf = (lines: string[], pay: string) => lines.filter((l) => l.includes('"payments.read"') && l.includes(pay)).map((l) => JSON.parse(l).payout);
+  const payoutLists = async (account: string) => (await stripeCalls("path=/v1/payouts")).filter((c) => c.account === account);
+  const balanceLists = async (account: string) => (await stripeCalls("path=/v1/balance_transactions")).filter((c) => c.account === account);
+
+  it("pages the payee's payouts with starting_after to find an older payout (PR 1171's review)", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    const base = nowSeconds();
+    // Twelve automatic payouts: the oldest carries the transfer, so it's on the second page of ten.
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: base, carries: [t.payment] });
+    for (let i = 1; i <= 11; i++) await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: base + i, carries: [`py_other${unique()}`] });
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "paid_out", payout_status: "paid" });
+    const pages = await payoutLists(r.account);
+    expect(pages.map((c) => c.query.includes("starting_after=po_"))).toEqual([false, true]);
+  });
+
+  it("is unclear, and moves nothing, with more than five pages of payouts or more than ten payouts to list", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    const base = nowSeconds();
+    // Eleven payouts, one page and a bit: the oldest ten carry nothing, so the eleventh, which carries it, is past the cap.
+    for (let i = 0; i < 10; i++) await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: base + i, carries: [`py_other${unique()}`] });
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: base + 10, carries: [t.payment] });
+    let lines = capture();
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "transferred", payout_status: null });
+    expect(payoutOf(lines, t.pay)).toEqual(["unclear"]);
+    expect(await balanceLists(r.account)).toHaveLength(10);
+    vi.restoreAllMocks();
+    // Fifty-one payouts: more than five pages of ten, so no payout's transactions are listed at all.
+    const second = await room();
+    const u = await transferred(second);
+    await payout(`po_pr${unique()}`, { account: second.account, status: "paid", created: base, carries: [u.payment] });
+    for (let i = 1; i <= 50; i++) await payout(`po_pr${unique()}`, { account: second.account, status: "paid", created: base + i, carries: [] });
+    lines = capture();
+    await readNow(second, u.pay);
+    await alarmPass(stub(second.id));
+    expect(await row(second, u.task)).toMatchObject({ status: "transferred", payout_status: null });
+    expect(payoutOf(lines, u.pay)).toEqual(["unclear"]);
+    expect(await payoutLists(second.account)).toHaveLength(5);
+    expect(await balanceLists(second.account)).toEqual([]);
+  });
+
+  it("sends a record transferred sixty days with no paid payout to operators, and stops reading it on a schedule", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    const sixtyOneDays = 61 * 24 * 60 * 60 * 1000;
+    // A failed payout carried it, and nothing carried it back since.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET transferred_at = ? WHERE id = ?", Date.now() - sixtyOneDays, t.pay));
+    await payout(`po_pr${unique()}`, { account: r.account, status: "failed", created: nowSeconds() - 50 * 24 * 3600, carries: [t.payment] });
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    const held = await row(r, t.task);
+    expect([held.status, held.review_reason, held.payout_status, held.due_read_at]).toEqual(["needs_review", "payout_unmatched_sixty_days", "failed", null]);
+    expect(held.transfer_id).toBe(t.transfer);
+    const events = await inRoom(r.id, (sql) => sql.exec("SELECT actor_id, subject_id FROM event WHERE type = 'payment.needs_review'").toArray().map((e: any) => ({ ...e })));
+    expect(events).toEqual([{ actor_id: "podster", subject_id: r.owner.id }]);
+    // Operators' actions find a record through the pilot's ledger, which this file's rooms keep apart, so the refusal of a
+    // resume or refund is core's (`NEVER_RESUMED`, `transfer_may_exist`), tested there and in the web's offers.
+    // A later read (a nudge's) leaves it where it is, and sets no schedule.
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    const again = await row(r, t.task);
+    expect([again.status, again.version, again.due_read_at]).toEqual(["needs_review", held.version, null]);
+  });
+
+  it("searches nothing when the transfer read doesn't name the locked account, or names no destination payment", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", carries: [t.payment] });
+    // transfer_mismatch: the record's locked account isn't the transfer's destination.
+    const other = `acct_moved${unique()}`;
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET payee_account_id = ? WHERE id = ?", other, t.pay));
+    let lines = capture();
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "transferred", payout_status: null });
+    expect(payoutOf(lines, t.pay)).toEqual(["transfer_mismatch"]);
+    expect([...(await payoutLists(r.account)), ...(await payoutLists(other))]).toEqual([]);
+    vi.restoreAllMocks();
+    // no_destination_payment: the transfer as Stripe holds it names no payment on the account.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET payee_account_id = ? WHERE id = ?", r.account, t.pay));
+    await fetch("https://stripe-fake.example.com/transfer", { method: "POST", body: JSON.stringify({ key: `podster:${t.pay}:transfer_1`, id: t.transfer, amount: 2500, currency: "usd", destination: r.account, source_transaction: t.charge, transfer_group: t.pay }) });
+    lines = capture();
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "transferred", payout_status: null });
+    expect(payoutOf(lines, t.pay)).toEqual(["no_destination_payment"]);
+    expect(await payoutLists(r.account)).toEqual([]);
+  });
+
+  it("never marks a record in another room due, whatever the payee's index names", async () => {
+    const a = await room();
+    const ta = await transferred(a);
+    const b = await room();
+    const tb = await transferred(b);
+    // Room B's record is locked to room A's payee account, and A's payee index names B's record under room A, not B.
+    await inRoom(b.id, (sql) => sql.exec("UPDATE task_payment SET payee_account_id = ? WHERE id = ?", a.account, tb.pay));
+    await runInDurableObject(principal(a.payee.id), (_: any, state: any) => {
+      state.storage.sql.exec("DELETE FROM paid_work");
+      state.storage.sql.exec("INSERT INTO paid_work (payment_id, workspace_id, task_id, added_at) VALUES (?, ?, ?, ?)", tb.pay, a.id, ta.task, Date.now());
+    });
+    const [beforeA, beforeB] = [(await row(a, ta.task)).due_read_at, (await row(b, tb.task)).due_read_at];
+    await nudge(`po_pr${unique()}`, "payout.paid", a.account);
+    expect((await row(a, ta.task)).due_read_at).toBe(beforeA);
+    expect((await row(b, tb.task)).due_read_at).toBe(beforeB);
+  });
+
   it("drops a payout nudge for an account nobody holds, and one whose account isn't the record's", async () => {
     const r = await room();
     const t = await transferred(r);

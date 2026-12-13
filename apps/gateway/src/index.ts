@@ -9,6 +9,7 @@ import { APIError } from "better-auth/api";
 import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
 import { deletingNow, handleOrgPeople, namesOnly, ORG_BODY_FIELDS, recordInvitationDecline, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
+import { AUTH_BODY_FIELDS } from "./auth-bodies";
 import { handleRepositoryRecheck } from "./repository-recheck";
 import { mintAssertion, mintHostTokenSpend, type AgentLink, type Identity } from "./assertion";
 import { CAPABILITIES, capabilitiesFor, InvalidArguments, invalidArgumentsReason, jsonSchema, refusalReason, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
@@ -1049,7 +1050,8 @@ async function consentChoices(env: Env, gatewayUrl: string, person: string, quer
   return { clientName: client.clientName ?? parsed.clientId, redirectHosts: [new URL(parsed.redirectUri).host], query, protocol, ...(await approverChoices(env, adminOrgs)) };
 }
 
-type ConsentFields = { query: string; org: string; linkAgent: string; name: string };
+/** `closed`: the body named only fields its route takes, refused after every check that doesn't write (architect 2026-12-13). */
+type ConsentFields = { query: string; org: string; linkAgent: string; name: string; closed: boolean };
 
 /** Connects the client as an agent. The answer goes back to the client, so a caller only ever passes it on. */
 async function approveConsent(request: Request, env: Env, gatewayUrl: string, userId: string, fields: ConsentFields): Promise<{ redirectTo: string } | Response> {
@@ -1070,9 +1072,12 @@ async function approveConsent(request: Request, env: Env, gatewayUrl: string, us
   // One person, client and organization is one credential, so a repeat consent or double submit keeps the same agent.
   const externalId = `grant_${await sha256Hex(`${person}|${parsed.clientId}|${org}`)}`;
   const existing = await env.DB.prepare(`SELECT agent_id FROM identity_link WHERE provider = 'mcp_oauth' AND external_id = ?`).bind(externalId).first<{ agent_id: string }>();
+  if (!existing && linkAgent && !(await linkableAgent(env, identity, linkAgent, org))) return denied("not_allowed", 403);
+  if (existing && linkAgent && linkAgent !== existing.agent_id) return denied("already_linked", 409);
+  // Every check above only reads, so whoever they refuse gets the same answer with or without a field the body doesn't name.
+  if (!fields.closed) return denied("invalid_argument", 400);
   if (!existing) {
     if (linkAgent) {
-      if (!(await linkableAgent(env, identity, linkAgent, org))) return denied("not_allowed", 403);
       // Written only where no organization delete holds the agent's organization, so no grant is made for a link that isn't.
       if (!(await linkStatement(env, "mcp_oauth", externalId, linkAgent, person, Date.now()).run()).meta.changes) return denied("organization_deleting", 409);
     } else {
@@ -1081,8 +1086,6 @@ async function approveConsent(request: Request, env: Env, gatewayUrl: string, us
       if (status !== 200) return registrationRefused(status);
       if (!(await createAgent(env, org, name, "mcp_oauth", externalId, agentId, person))) return denied("organization_deleting", 409);
     }
-  } else if (linkAgent && linkAgent !== existing.agent_id) {
-    return denied("already_linked", 409);
   }
   await renewLink(env, externalId, person, org);
   // The provider's own cleanup covers every grant for this person and client, which would end this client's agents in
@@ -1103,7 +1106,7 @@ async function handleAuthorize(request: Request, env: Env, userId: string): Prom
   if (request.method !== "POST" || !sameOrigin(request, env)) return denied("not_allowed", 403);
   const form = await request.formData().catch(() => null);
   if (!form) return denied("invalid_argument", 400);
-  const answer = await approveConsent(request, env, env.BASE_URL, userId, { query: String(form.get("oauth_query") ?? ""), org: String(form.get("org_id") ?? ""), linkAgent: String(form.get("link_agent_id") ?? ""), name: String(form.get("agent_name") ?? "") });
+  const answer = await approveConsent(request, env, env.BASE_URL, userId, { query: String(form.get("oauth_query") ?? ""), org: String(form.get("org_id") ?? ""), linkAgent: String(form.get("link_agent_id") ?? ""), name: String(form.get("agent_name") ?? ""), closed: true });
   return answer instanceof Response ? answer : Response.redirect(answer.redirectTo, 302);
 }
 
@@ -1123,13 +1126,15 @@ async function handleConsentApi(request: Request, env: Env, gatewayUrl: string, 
   if (!(await withinLimit(env.RL_SENSITIVE, `consent:${userId}`))) return rateLimited();
   const body = await request.json<{ decision?: unknown; oauth_query?: unknown; org_id?: unknown; link_agent_id?: unknown; agent_name?: unknown }>().catch(() => null);
   if (typeof body?.oauth_query !== "string" || !body.oauth_query.startsWith("?")) return denied("invalid_argument", 400);
+  const closed = namesOnly(body, AUTH_BODY_FIELDS.decideConsent);
   if (body.decision === "decline") {
     const parsed = await parseOAuthQuery(env, gatewayUrl, body.oauth_query);
-    return parsed ? json({ redirect_to: authorizationErrorRedirect(parsed, "access_denied") }) : denied("invalid_request", 400);
+    if (!parsed) return denied("invalid_request", 400);
+    return closed ? json({ redirect_to: authorizationErrorRedirect(parsed, "access_denied") }) : denied("invalid_argument", 400);
   }
   // There's no default: only an explicit approval connects anything.
   if (body.decision !== "approve" || typeof body.org_id !== "string") return denied("invalid_argument", 400);
-  const answer = await approveConsent(request, env, gatewayUrl, userId, { query: body.oauth_query, org: body.org_id, linkAgent: typeof body.link_agent_id === "string" ? body.link_agent_id : "", name: typeof body.agent_name === "string" ? body.agent_name : "" });
+  const answer = await approveConsent(request, env, gatewayUrl, userId, { query: body.oauth_query, org: body.org_id, linkAgent: typeof body.link_agent_id === "string" ? body.link_agent_id : "", name: typeof body.agent_name === "string" ? body.agent_name : "", closed });
   return answer instanceof Response ? answer : json({ redirect_to: answer.redirectTo });
 }
 
@@ -1141,8 +1146,8 @@ async function handleClaimApi(request: Request, env: Env, userId: string): Promi
   if (request.method === "POST") {
     const body = await request.json<ClaimBody & { decision?: unknown }>().catch(() => null);
     // "Not now" changes nothing but the link's cookie: the agent's request expires by itself.
-    if (body?.decision === "decline") return claimCookieCleared(json({ declined: true }), new URL(request.url));
-    return claimCookieCleared(await claim(request, env, userId, body), new URL(request.url));
+    if (body?.decision === "decline") return claimCookieCleared(namesOnly(body, AUTH_BODY_FIELDS.decideClaim) ? json({ declined: true }) : denied("invalid_argument", 400), new URL(request.url));
+    return claimCookieCleared(await claim(request, env, userId, body, AUTH_BODY_FIELDS.decideClaim), new URL(request.url));
   }
   const choices = await claimChoices(env, claimLink(request), userId);
   if (choices === "not_admin") return denied("not_allowed", 403);
@@ -1206,6 +1211,11 @@ export async function claimHost(env: Pick<Env, "DB">, pluginAgent: string, userI
   return result.meta.changes === 1;
 }
 
+/** Whether claimHost's write would take the host, read without writing: the same rows and the same condition. */
+async function hostClaimable(env: Pick<Env, "DB">, pluginAgent: string, userId: string) {
+  return (await env.DB.prepare(`SELECT 1 AS n FROM agentHost WHERE id = (SELECT hostId FROM agent WHERE id = ?) AND status IN ('pending', 'active') AND (userId IS NULL OR userId = ?)`).bind(pluginAgent, userId).first()) !== null;
+}
+
 /** The plugin's hash of a code, including how it normalizes one. */
 async function userCodeHash(code: string) {
   const stripped = code.replaceAll(/[^A-Z0-9]/gi, "").toUpperCase();
@@ -1247,7 +1257,7 @@ async function handleClaim(request: Request, env: Env, userId: string): Promise<
   if (!sameOrigin(request, env)) return denied("not_allowed", 403);
   const isForm = request.headers.get("content-type")?.startsWith("application/x-www-form-urlencoded") ?? false;
   const body = isForm ? Object.fromEntries(await request.formData()) : await request.json<ClaimBody>().catch(() => null);
-  const answer = await claim(request, env, userId, body as ClaimBody | null);
+  const answer = await claim(request, env, userId, body as ClaimBody | null, AUTH_BODY_FIELDS.claimAgent);
   if (!isForm) return answer;
   const result = await answer.json<{ agent_id?: string; error?: { code?: string } }>();
   if (answer.ok) return page("Agent connected", `<p>Your agent is connected as <strong>${escapeHtml(result.agent_id ?? "")}</strong>. You can close this page.</p>`);
@@ -1258,7 +1268,8 @@ async function handleClaim(request: Request, env: Env, userId: string): Promise<
 
 type ClaimBody = { agent_id?: unknown; user_code?: unknown; org_id?: unknown; name?: unknown; link_agent_id?: unknown };
 
-async function claim(request: Request, env: Env, userId: string, body: ClaimBody | null): Promise<Response> {
+/** `fields`: what the route's body may name. Any other field is refused after every check that doesn't write (architect 2026-12-13). */
+async function claim(request: Request, env: Env, userId: string, body: ClaimBody | null, fields: readonly string[]): Promise<Response> {
   if (!body || typeof body.agent_id !== "string" || typeof body.user_code !== "string" || typeof body.org_id !== "string") return denied("invalid_argument", 400);
   const pluginAgent = body.agent_id;
   const org = body.org_id;
@@ -1275,21 +1286,31 @@ async function claim(request: Request, env: Env, userId: string, body: ClaimBody
   if (await onPairingHost(env, pluginAgent)) return denied("not_allowed", 403);
 
   // Approve first, so nothing is created for a bad code. The agent ID comes from the plugin's, so a retry reuses it.
-  if (await claimedByThisPerson(env, pluginAgent, userId)) {
+  const retry = await claimedByThisPerson(env, pluginAgent, userId);
+  if (retry) {
     // A retry still needs the code. The plugin can make an agent this person's without one (host enrollment), so only a
     // code this agent's approval took, or one still live, shows that this person is finishing the claim they started.
     if (!(await codeMatchesApproval(env, pluginAgent, body.user_code))) return denied("not_allowed", 403);
   } else {
     // The code comes first, so only someone holding one can learn that a host is taken.
     if (!(await codeMatchesLiveApproval(env, pluginAgent, body.user_code))) return denied("not_allowed", 403);
+    // Read first, as claimHost's write decides it, so the refusal of an unnamed field below comes after it.
+    if (!(await hostClaimable(env, pluginAgent, userId))) return denied("host_owned_by_another_person", 403);
+  }
+  // No agent joins, and no credential is linked, while a delete holds the organization (decision 278).
+  if (await deletingNow(env, org)) return denied("organization_deleting", 409);
+  // Every check above only reads (but a matched code's cleanup of expired approvals), so whoever they refuse gets the same
+  // answer with or without a field the body doesn't name, and a refused body claims no host and takes no approval.
+  if (!namesOnly(body, fields)) return denied("invalid_argument", 400);
+  if (!retry) {
     if (!(await claimHost(env, pluginAgent, userId))) return denied("host_owned_by_another_person", 403);
     const approval = await createAuth(env, await routeListing(env.API)).api.approveCapability({ headers: request.headers, body: { agent_id: pluginAgent, user_code: body.user_code, action: "approve" }, asResponse: true }).catch(() => null);
     const result = approval?.ok ? await approval.json<{ status?: string }>().catch(() => null) : null;
     // If two people raced with the right code, only the one the plugin recorded goes on.
     if (result?.status !== "approved" || !(await claimedByThisPerson(env, pluginAgent, userId))) return denied("not_allowed", 403);
+    // Again, for a delete that began while this was approving.
+    if (await deletingNow(env, org)) return denied("organization_deleting", 409);
   }
-  // No agent joins, and no credential is linked, while a delete holds the organization (decision 278).
-  if (await deletingNow(env, org)) return denied("organization_deleting", 409);
   const registered = await env.DB.prepare(`SELECT name FROM agent WHERE id = ?`).bind(pluginAgent).first<{ name: string | null }>();
   const name = suppliedName || fitName(registered?.name ?? "") || "agent";
   if (linked) {
@@ -1400,6 +1421,7 @@ export async function handleRename(env: Env, identity: Identity, agentId: string
 
 async function handleOrganizations(request: Request, env: Env, person: string): Promise<Response> {
   if (request.method === "GET") {
+    await memberships(env, person);
     // `can_delete` mirrors the delete's rule (decision 278) so the web offers it only where it would pass. The delete decides.
     const { results } = await env.DB.prepare(`SELECT o.id, o.name, o.personal, m.role, (o.personal = 0 AND m.role = 'admin' AND ((o.created_by = m.person_id AND m.created_at = o.created_at) OR (SELECT COUNT(*) FROM org_member a WHERE a.org_id = o.id AND a.role = 'admin') = 1)) AS can_delete FROM org_member m JOIN organization o ON o.id = m.org_id WHERE m.person_id = ? ORDER BY o.created_at`).bind(person).all();
     return json({ organizations: results });
@@ -1410,6 +1432,9 @@ async function handleOrganizations(request: Request, env: Env, person: string): 
   // A field the body doesn't name is refused here, after the sign-in, origin and limit checks (architect 2026-12-13), so
   // whoever they refuse gets the same answer with or without one.
   if (!validName(name) || !namesOnly(body, ORG_BODY_FIELDS.createOrganization)) return denied("invalid_argument", 400);
+  // Their Personal organization comes first, if a sign-up left it unwritten, so it stays their oldest. Only now, so a
+  // refused request writes nothing.
+  await memberships(env, person);
   const id = newId("org");
   const now = Date.now();
   await env.DB.batch([
@@ -1530,7 +1555,6 @@ const appHandler = {
     if (orgPeople) return orgPeople;
     if (url.pathname === "/api/orgs") {
       if (request.method === "POST" && !(await withinLimit(env.RL_SENSITIVE, `create-org:${session.user.id}`))) return rateLimited();
-      await memberships(env, person);
       return handleOrganizations(request, env, person);
     }
 

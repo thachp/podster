@@ -69,6 +69,23 @@ describe("an organization's closed bodies", () => {
     expect([made.status, made.body]).toEqual([200, { id: expect.stringMatching(/^org_/), name: "Acme", role: "admin" }]);
   });
 
+  it("writes no missing Personal organization for a refused create, and writes it first for one that passes", async () => {
+    const person = await signUp();
+    // As a sign-up that failed partway leaves someone: no Personal organization of their own.
+    await e.DB.batch([
+      e.DB.prepare("DELETE FROM org_member WHERE person_id = ?").bind(person.id),
+      e.DB.prepare("DELETE FROM organization WHERE created_by = ? AND personal = 1").bind(person.id),
+    ]);
+    const owned = async () => (await e.DB.prepare("SELECT personal FROM organization WHERE created_by = ? ORDER BY created_at, personal DESC").bind(person.id).all<{ personal: number }>()).results.map((o) => o.personal);
+    for (const body of [{ name: "Acme", slug: "acme" }, ["Acme"], { name: "   " }]) {
+      const refused = await dash(person, "POST", "/orgs", body);
+      expect([refused.status, refused.code]).toEqual([400, "invalid_argument"]);
+    }
+    expect(await owned()).toEqual([]);
+    expect((await dash(person, "POST", "/orgs", { name: "Acme" })).status).toBe(200);
+    expect(await owned()).toEqual([1, 0]);
+  });
+
   it("answers whoever creating an organization refuses the same with or without an unnamed field", async () => {
     const person = await signUp();
     const before = await ownOrgs(person);

@@ -22,6 +22,7 @@ import * as playwright from "playwright";
 import { seedInputAssets } from "./asset-fixture.mjs";
 import { bounded, boundMethods, waitingFor } from "./bounded.mjs";
 import { childEnv } from "./child-env.mjs";
+import { captureRendererStacks } from "./native-stack.mjs";
 import { generateKeypair, signHostJWT } from "@auth/agent";
 import { AuthAgent, key, ok, Person, Target } from "./lib.mjs";
 
@@ -535,6 +536,11 @@ async function stall(error) {
       }
       console.log(`  ${whereIs(page)}: ${state}`);
     }
+  }
+  // Where in Chromium each renderer is, for a page stuck in the browser's own code: CI uploads results/traces/ after a
+  // failure. Bounded, and it never throws, so the run still fails as stalled whatever happens here.
+  if (browserName === "chromium") {
+    console.log(await captureRendererStacks({ file: join(here, "results", "traces", "renderer-stacks.txt"), browser: `chromium ${browser.version()}` }));
   }
   try {
     mkdirSync(join(here, "results"), { recursive: true });

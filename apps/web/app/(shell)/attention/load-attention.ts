@@ -90,7 +90,28 @@ export type Attention = {
   workLogs?: { item: NotificationItem; workspaceName: string; title: string | null; reviewer: string | null }[];
   /** The person's own agents that rooms' Runner rules hold (issue 1046), for the demo's `rpCard` and `rpHoldCard`. */
   runnerRules?: RulesAttention;
+  /** Which rooms each count of what's missing above is about, so a Today scoped to one room says only what concerns it. */
+  gaps?: Gaps;
 };
+
+/**
+ * The rooms behind each count of what Today couldn't read: one entry per room (or, for `liveFailed` and `liveUnchecked`, per
+ * approved task) that the matching count counts. It names nothing new: each room is one the person's own reads named.
+ */
+export type Gaps = {
+  reviewsFailed: string[];
+  reviewsFull: string[];
+  reviewsUnchecked: string[];
+  approvalsFailed: string[];
+  approvalsFull: string[];
+  approvalsUnchecked: string[];
+  liveFailed: string[];
+  liveUnchecked: string[];
+  liveFailedRooms: string[];
+  liveUncheckedRooms: string[];
+};
+
+const noGaps = (): Gaps => ({ reviewsFailed: [], reviewsFull: [], reviewsUnchecked: [], approvalsFailed: [], approvalsFull: [], approvalsUnchecked: [], liveFailed: [], liveUnchecked: [], liveFailedRooms: [], liveUncheckedRooms: [] });
 
 /**
  * Which approved tasks are live, from rooms' current state. `skipped` while release approvals didn't answer for the
@@ -139,6 +160,8 @@ export async function loadAttention(query: Query, me: string, { room = null, man
   const asked = rooms.slice(0, MAX_ROOMS);
   const titled = new Set([...inboxRooms].slice(0, MAX_TITLE_READS));
 
+  const gaps = noGaps();
+  gaps.reviewsUnchecked = rooms.slice(MAX_ROOMS);
   const taskTitles: Record<string, string> = {};
   let failedRooms = 0;
   let fullRooms = 0;
@@ -167,10 +190,16 @@ export async function loadAttention(query: Query, me: string, { room = null, man
       }
       const submitted = await loadTasks(query, workspace, "&status=submitted&mine=true", 1);
       if (!submitted.ok) {
-        if (!isGone(submitted)) failedRooms += 1;
+        if (!isGone(submitted)) {
+          failedRooms += 1;
+          gaps.reviewsFailed.push(workspace);
+        }
         return;
       }
-      if (submitted.data.more && !archived.has(workspace)) fullRooms += 1;
+      if (submitted.data.more && !archived.has(workspace)) {
+        fullRooms += 1;
+        gaps.reviewsFull.push(workspace);
+      }
       if (!archived.has(workspace)) for (const task of reviewsFor(submitted.data.tasks, me)) reviews.push({ workspace, workspaceName: roomNames[workspace] ?? workspace, task });
       remember(taskTitles, submitted.data.tasks);
       keep(workspace, submitted.data.tasks);
@@ -186,10 +215,10 @@ export async function loadAttention(query: Query, me: string, { room = null, man
   );
 
   if (room) keep(room, await roomPage);
-  const approvals = roomsResult.ok ? await loadApprovals(query, roomsResult.data.workspaces, roomNames) : ({ state: "failed" } as const);
+  const approvals = roomsResult.ok ? await loadApprovals(query, roomsResult.data.workspaces, roomNames, gaps) : ({ state: "failed" } as const);
   const shipOn = new Map<string, boolean>();
   const payments = updatesResult.ok ? await loadPayments(query, paymentNoticesOf(updatesResult.data), seen, roomNames, taskTitles) : [];
-  const live = approvals.state === "read" ? await loadLive(query, { roles: roomRoles, archived, approvals, roomNames, taskTitles, first: room, shipOn }) : ({ state: "skipped" } as const);
+  const live = approvals.state === "read" ? await loadLive(query, { roles: roomRoles, archived, approvals, roomNames, taskTitles, first: room, shipOn, gaps }) : ({ state: "skipped" } as const);
   const shipOff = approvals.state === "read" ? await shipOffRooms(query, approvals, shipOn) : [];
 
   return {
@@ -211,6 +240,7 @@ export async function loadAttention(query: Query, me: string, { room = null, man
     shipOff,
     payments,
     runnerRules: rulesAttentionOf(rulesResult),
+    gaps,
     // Names only from what Today already read: a card without its title still opens the review page.
     workLogs: updatesResult.ok
       ? workLogNoticesOf(updatesResult.data).map((item) => ({
@@ -270,7 +300,7 @@ async function shipOffRooms(query: Query, approvals: Extract<Approvals, { state:
   return rooms.filter((workspace) => shipOn.get(workspace) === false);
 }
 
-type LiveInput = { roles: Record<string, string>; archived: Set<string>; approvals: Extract<Approvals, { state: "read" }>; roomNames: Record<string, string>; taskTitles: Record<string, string>; first: string | null; /** Filled with each room's Ship state as its configuration said it. */ shipOn?: Map<string, boolean> };
+type LiveInput = { roles: Record<string, string>; archived: Set<string>; approvals: Extract<Approvals, { state: "read" }>; roomNames: Record<string, string>; taskTitles: Record<string, string>; first: string | null; /** Filled with each room's Ship state as its configuration said it. */ shipOn?: Map<string, boolean>; /** Filled with the rooms behind each count. */ gaps?: Gaps };
 
 /**
  * Which approved tasks are live yet, read from each room's current state and never the inbox, whose cursor nothing moves
@@ -279,12 +309,13 @@ type LiveInput = { roles: Record<string, string>; archived: Set<string>; approva
  * `{ exists: false }` is both "off" and "nothing asked". A room that's off has nothing to release, so its tasks aren't
  * cards, nor are a room's with Ship off (issue 891). The listing's role only chooses which rooms to ask; each room's own answer decides what it shows.
  */
-async function loadLive(query: Query, { roles, archived, approvals, roomNames, taskTitles, first, shipOn }: LiveInput): Promise<Live> {
+async function loadLive(query: Query, { roles, archived, approvals, roomNames, taskTitles, first, shipOn, gaps = noGaps() }: LiveInput): Promise<Live> {
   const waiting = new Set(approvals.items.flatMap((item) => (item.release.task_id ? [item.release.task_id] : [])));
   const managed = Object.keys(roles).filter((workspace) => asksForApprovals(roles[workspace]) && !archived.has(workspace));
   // The room Today is scoped to is asked first, so the limit never leaves it out.
   const rooms = first && managed.includes(first) ? [first, ...managed.filter((workspace) => workspace !== first)] : managed;
   const asked = rooms.slice(0, MAX_LIVE_ROOMS);
+  gaps.liveUncheckedRooms = rooms.slice(MAX_LIVE_ROOMS);
   const base = (workspace: string) => `/api/v1/workspaces/${encodeURIComponent(workspace)}`;
   let failedRooms = 0;
   const read = await Promise.all(
@@ -297,11 +328,15 @@ async function loadLive(query: Query, { roles, archived, approvals, roomNames, t
       if (!config.ok && isGone(config)) return { workspace, tasks: [] };
       if (!config.ok || typeof config.data?.enabled !== "boolean") {
         failedRooms += 1;
+        gaps.liveFailedRooms.push(workspace);
         return { workspace, tasks: [] };
       }
       const completed = await loadTasks(query, workspace, "&status=completed&order=newest", 1);
       if (!completed.ok) {
-        if (!isGone(completed)) failedRooms += 1;
+        if (!isGone(completed)) {
+          failedRooms += 1;
+          gaps.liveFailedRooms.push(workspace);
+        }
         return { workspace, tasks: [] };
       }
       remember(taskTitles, completed.data.tasks);
@@ -310,6 +345,7 @@ async function loadLive(query: Query, { roles, archived, approvals, roomNames, t
   );
   const candidates = liveCandidates(read, waiting);
   const checked = candidates.slice(0, MAX_LIVE_CHECKS);
+  gaps.liveUnchecked = candidates.slice(MAX_LIVE_CHECKS).map(({ workspace }) => workspace);
   const notLive: LiveItem[] = [];
   const goingLive: LiveItem[] = [];
   let failed = 0;
@@ -318,7 +354,10 @@ async function loadLive(query: Query, { roles, archived, approvals, roomNames, t
     const { workspace, task } = checked[index];
     const stand = status.ok ? liveStandOf(status.data) : ("failed" as const);
     const item = { workspace, workspaceName: roomNames[workspace] ?? workspace, task, at: status.ok ? mergedAtOf(status.data) : null };
-    if (stand === "failed") failed += 1;
+    if (stand === "failed") {
+      failed += 1;
+      gaps.liveFailed.push(workspace);
+    }
     else if (stand === "not-live") notLive.push(item);
     else if (stand === "going-live") goingLive.push(item);
   });
@@ -328,7 +367,7 @@ async function loadLive(query: Query, { roles, archived, approvals, roomNames, t
 /** The room listing's own answer for "release is off for the deployment": the route answers exactly as one that doesn't exist. */
 const releaseOff = (result: { ok: boolean; status?: number; code?: string }) => !result.ok && result.status === 404 && result.code === "not_found";
 
-async function loadApprovals(query: Query, listed: RoomEntry[], roomNames: Record<string, string>): Promise<Approvals> {
+async function loadApprovals(query: Query, listed: RoomEntry[], roomNames: Record<string, string>, gaps: Gaps = noGaps()): Promise<Approvals> {
   const rooms = listed.filter((room) => asksForApprovals(room.role)).map((room) => room.workspace_id);
   if (rooms.length === 0) return { state: "none" };
   const asked = rooms.slice(0, MAX_APPROVAL_ROOMS);
@@ -342,20 +381,26 @@ async function loadApprovals(query: Query, listed: RoomEntry[], roomNames: Recor
   const items: ApprovalItem[] = [];
   let failedRooms = 0;
   let fullRooms = 0;
+  gaps.approvalsUnchecked = rooms.slice(MAX_APPROVAL_ROOMS);
   answers.forEach((answer, index) => {
     const workspace = asked[index];
     if (!answer.ok) {
       // A room that couldn't be read, whether it failed, the person left it or their role changed since the listing, is
       // counted, so the screen never calls a list it couldn't read empty (review standard 3).
       failedRooms += 1;
+      gaps.approvalsFailed.push(workspace);
       return;
     }
     const parsed = parseApprovals(answer.data);
     if (!parsed) {
       failedRooms += 1;
+      gaps.approvalsFailed.push(workspace);
       return;
     }
-    if (parsed.more) fullRooms += 1;
+    if (parsed.more) {
+      fullRooms += 1;
+      gaps.approvalsFull.push(workspace);
+    }
     for (const release of parsed.releases) items.push({ workspace, workspaceName: roomNames[workspace] ?? workspace, release });
   });
   items.sort((a, b) => b.release.requested_at - a.release.requested_at);

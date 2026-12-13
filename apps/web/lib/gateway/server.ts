@@ -4,6 +4,7 @@ import { cache } from "react";
 import { webEnv } from "./env";
 import { safeNext } from "../safe-next";
 import { forwardedHeaders } from "./forward";
+import { logged } from "./request-log";
 import { toResult, type GatewayResult } from "./result";
 
 /** Where a person goes when a read the whole page needs was refused for their rate limit. It reads nothing from the gateway. */
@@ -23,7 +24,8 @@ export async function gatewayQuery<T>(path: string): Promise<GatewayResult<T>> {
   // Rendering a page isn't a cross-site write, and a query has no use for these.
   forwarded.delete("origin");
   forwarded.delete("content-type");
-  return toResult<T>(await webEnv().GATEWAY.fetch(new URL(path, webEnv().APP_URL).toString(), { headers: forwarded }));
+  const url = new URL(path, webEnv().APP_URL).toString();
+  return toResult<T>(await logged(webEnv(), "render", "GET", url, () => webEnv().GATEWAY.fetch(url, { headers: forwarded })));
 }
 
 /**

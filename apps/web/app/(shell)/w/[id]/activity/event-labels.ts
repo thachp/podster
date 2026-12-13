@@ -206,6 +206,7 @@ export const EVENT_LABELS = {
   // amounts; the room shows these to its owner, human admins and the reward's payee only (ruling 92).
   "idea_reward.release_confirmed": "confirmed an idea reward's transfer",
   "idea_reward.transferred": "recorded an idea reward as transferred",
+  "idea_reward.paid_out": "recorded an idea reward as paid out",
   "idea_reward.transfer_failed": "recorded that an idea reward's transfer failed",
   "idea_reward.awaiting_payee": "recorded an idea reward as waiting for payouts",
   "idea_reward.needs_review": "sent an idea reward to review",

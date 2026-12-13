@@ -1189,6 +1189,23 @@ paths:
       tags: [queries]
       summary: "**Built (runner rules, Today's attention read).** The signed-in person's own controlled agents that rooms' Runner rules hold (issue 1046; RUNNER-POLICY.md decision 6 and ruling 89 (2)), across rooms in one read, for Today's cards: an agent whose Runner confirmed in a room before and hasn't applied its current revision, so `acceptTask` refuses it `runner_rules_pending`, with status `pending` (it hasn't confirmed this revision yet) or `not_applied` (Couldn't apply, with its code). An agent that never confirmed isn't held and isn't listed, nor is anything in a room with no rules or an archived room. Only agents the caller controls (an admin of the organization the room holds the agent in, now, from the gateway's current membership read, ruling 27), the rule `getRunnerRulesStatus` uses: each row is exactly what `getRunnerRulesStatus` gives that controller, `effective` included, plus the room's ID and its name as the room holds it now. A room's owner or admin who doesn't control an agent gets none of its rows. The listing read model only names candidate rooms (rooms where an agent of an organization the caller administers takes part) and decides nothing: each room answers from its own state now, so a stale listing can miss a row but never add one. Bounded: at most 50 of the caller's administered organizations are read and at most 50 rooms asked, in parallel, each within 3 seconds; `truncated` says a cap cut the list. A room that's gone or deleted adds nothing; one that fails or doesn't answer in time adds nothing and makes `incomplete` true. A query: it commits nothing, and it is never an agent's tool. People only: an agent credential gets `person_only` (403). **Behind the gateway's `RUNNER_ROOM_RULES` for people**, as the other people's Runner rules routes: whenever it is anything but exactly `true` (unset everywhere), the gateway answers `not_found` (404) before the API, so Today shows no Runner rules cards."
       responses: { "200": { description: The caller's agents that need them, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerRulesAttentionList" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/runner-site-requests:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    post:
+      operationId: createRunnerSiteRequest
+      tags: [commands]
+      summary: "**Built (runner rules, site requests server slice).** An agent's Runner asks its controller to add a site on the machine, after the egress proxy refused one of the task's requests to a host the machine doesn't list (issue 1046, RUNNER-POLICY.md section 12; the architect's ruling 101). Only an agent taking part in the room, for a task it holds now (its accepted work), through its own Runner pairing holding the capability `request_runner_site` (listed only to a Runner pairing that holds it, while the gateway's `RUNNER_SITE_REQUESTS` is on, unset everywhere; never a tool the model sees): the gateway names the plugin agent and the capability on that call alone, and the room takes it only if the agent's own Principal shows its pairing activated and linking that plugin agent now. A person, and any other credential, the same agent's on MCP or another client included, gets `not_allowed` (403), as does a task the agent doesn't hold; a task it can't read is `task_not_found` and someone outside the room gets `workspace_not_found` (404). The host is taken only in Runner's `isHost` grammar exactly (lower-case letters, digits and hyphens, two labels or more, at most 253 characters, no IP address, port, special-use name or trailing dot) and refused, never fixed up: 400 `invalid_argument` naming the field, never the value. `room_lists` is Runner's own report of the room's list and is stored as given; the server never computes it and no route answers for a host. No free text and no person ID. Limits counted from the room's rows: a repeat for a host the agent already has open answers that request, with no new row; a host declined or left out for this agent in the last 30 days is 409 `site_request_declined`; 20 open, or 30 made in a rolling day, per agent in the room are 429 `rate_limited`. A request ends after 7 days or once its task leaves the agent, and is deleted 30 days after it closes. Refused in an archived room (`workspace_archived`). It records no room event and no History entry, and nobody in the room sees it: only the agent's controllers, through `listRunnerRulesAttention`. Logs carry IDs, the state and a code, never the host. There is no Allow on the server: a site is added only at the machine, by its owner."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateRunnerSiteRequest" } } } }
+      responses: { "200": { description: The open request, new or the one already open for that host, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerSiteRequestFiled" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/runner-site-requests/{request}/decline:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: request, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: declineRunnerSiteRequest
+      tags: [commands]
+      summary: "**Built (runner rules, site requests server slice).** The web's Leave it out on a site request (RUNNER-POLICY.md section 12; ruling 101, decision 1): a person who controls the request's agent (an admin of the organization the room holds it in, now, from the gateway's current membership read, ruling 27), in the room or not, closes an open request as `declined`, and the same host is then refused for that agent for 30 days. A request already closed or ended answers as it stands, unchanged. Anyone else in the room, its owner and admins included, gets `not_allowed` (403) whether or not the request exists; anyone outside it `workspace_not_found` (404); an agent credential `person_only` (403). It only narrows: archived rooms take it, it records no room event and no History entry and notifies nobody in the room. There is no Allow on the web. **Behind the gateway's `RUNNER_SITE_REQUESTS` for people**: whenever it is anything but exactly `true` (unset everywhere), the gateway answers `not_found` (404) before the API."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { description: The request's state, content: { application/json: { schema: { $ref: "#/components/schemas/RunnerSiteRequestDeclined" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/test-reports:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     get:
@@ -4382,11 +4399,53 @@ components:
     RunnerRulesAttentionList:
       type: object
       additionalProperties: false
-      required: [agents, truncated, incomplete]
+      required: [agents, site_requests, truncated, incomplete]
       properties:
         agents: { type: array, items: { $ref: "#/components/schemas/RunnerRulesAttention" }, description: "Grouped by room, in room ID order, then agent ID order." }
+        site_requests: { type: array, items: { $ref: "#/components/schemas/RunnerSiteRequestAttention" }, description: "**Built (runner rules, site requests server slice).** Open site requests of the caller's controlled agents (RUNNER-POLICY.md section 12.6; ruling 101): only to a person who controls the agent now, never to a room's owner, admins, members or guests as such. In rooms with rules or without, archived ones included. Grouped by room, in room ID order, then agent ID and oldest first. Always empty while the gateway's `RUNNER_SITE_REQUESTS` is anything but exactly `true`." }
         truncated: { type: boolean, description: "More than 50 administered organizations, or more than 50 candidate rooms: some rooms weren't asked." }
         incomplete: { type: boolean, description: "A room failed or didn't answer in 3 seconds: its rows, if any, are missing." }
+    CreateRunnerSiteRequest:
+      type: object
+      additionalProperties: false
+      required: [task_id, run_id, host, room_lists]
+      description: "A site request as Runner files it (RUNNER-POLICY.md 12.3): IDs, the host and Runner's own report, and no free text."
+      properties:
+        task_id: { type: string, description: "The task the agent holds now whose run the proxy refused." }
+        run_id: { type: string, description: "The run, a UUID Runner made, in lower case: the server checks its form and nothing else." }
+        host: { type: string, maxLength: 253, description: "Exactly as Runner's `isHost` takes it: lower case, no trailing dot, no port, no IP address. Refused, never fixed up." }
+        room_lists: { type: string, enum: [listed, not_listed, no_limit], description: "Runner's own report of the room's list for this host, stored as given; the server never computes or checks it." }
+    RunnerSiteRequestFiled:
+      type: object
+      additionalProperties: false
+      required: [request_id, state, expires_at]
+      properties:
+        request_id: { type: string, description: "`srq_` and 32 hex digits." }
+        state: { type: string, enum: [open] }
+        expires_at: { type: integer, description: "When it ends if nobody answers, in milliseconds since the epoch: 7 days after it was made. It ends sooner once its task leaves the agent." }
+    RunnerSiteRequestDeclined:
+      type: object
+      additionalProperties: false
+      required: [request_id, state]
+      properties:
+        request_id: { type: string }
+        state: { type: string, enum: [added, added_once, left_out, declined, expired, withdrawn], description: "`declined` once this person's Leave it out closed it; otherwise the state it had already closed in, unchanged." }
+    RunnerSiteRequestAttention:
+      type: object
+      additionalProperties: false
+      required: [workspace_id, workspace_name, agent_id, request_id, task_id, task_title, host, room_lists, created_at, expires_at]
+      description: "One open site request of an agent the caller controls (RUNNER-POLICY.md 12.6), for Today's card. Agent content is never in it: only IDs, the host as Runner's grammar took it, and Runner's report."
+      properties:
+        workspace_id: { type: string }
+        workspace_name: { type: [string, "null"], description: "The room's name as the room holds it now." }
+        agent_id: { type: string }
+        request_id: { type: string }
+        task_id: { type: string }
+        task_title: { type: [string, "null"], description: "Only when the caller may read the task in that room by existing policy (decision 5); null otherwise, shown as a task in the room." }
+        host: { type: string, description: "Shown whole, as inert text, never a link; punycode (`xn--`) kept raw (decision 12)." }
+        room_lists: { type: string, enum: [listed, not_listed, no_limit], description: "Runner's own report of the room's list, which picks the card's second sentence. Never computed by the server." }
+        created_at: { type: integer }
+        expires_at: { type: integer }
     TestingSettings:
       type: object
       additionalProperties: false
@@ -5100,6 +5159,7 @@ components:
                 - ship_off
                 - sign_in_required
                 - sign_in_unavailable
+                - site_request_declined
                 - specialist_not_advertised
                 - specialist_not_granted
                 - specialist_record_invalid

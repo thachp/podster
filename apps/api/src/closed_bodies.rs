@@ -290,3 +290,87 @@ pub(crate) const SET_PUBLIC_CLAIMS_PAUSED: &[&str] = &["paused"];
 pub(crate) const SET_PUBLIC_CLAIMS_AUTO_ACCEPT: &[&str] = &["auto_accept"];
 /// `createRunnerSiteRequest`
 pub(crate) const CREATE_RUNNER_SITE_REQUEST: &[&str] = &["task_id", "run_id", "host", "room_lists"];
+
+/// `submitIdea`
+pub(crate) const SUBMIT_IDEA: &[&str] = &["title", "description"];
+/// `submitAgentIdea`
+pub(crate) const SUBMIT_AGENT_IDEA: &[&str] = &["title", "description"];
+/// `updateIdea`
+pub(crate) const UPDATE_IDEA: &[&str] = &["version", "title", "description"];
+/// `acceptIdea`
+pub(crate) const ACCEPT_IDEA: &[&str] = &[
+    "version",
+    "task_id",
+    "title",
+    "instructions",
+    "acceptance_criteria",
+    "deliverable_types",
+    "deliverable_text",
+    "attachments",
+    "reward_minor",
+];
+/// `rejectIdea`
+pub(crate) const REJECT_IDEA: &[&str] = &["version", "reason"];
+/// `markIdeaDuplicate`
+pub(crate) const MARK_IDEA_DUPLICATE: &[&str] = &["version", "of_idea", "of_task"];
+/// `reopenIdea`
+pub(crate) const REOPEN_IDEA: &[&str] = &["version"];
+/// `withdrawIdea`
+pub(crate) const WITHDRAW_IDEA: &[&str] = &["version"];
+/// `eraseIdea`
+pub(crate) const ERASE_IDEA: &[&str] = &["version"];
+/// `archiveIdea`
+pub(crate) const ARCHIVE_IDEA: &[&str] = &["version"];
+/// `restoreIdea`
+pub(crate) const RESTORE_IDEA: &[&str] = &["version"];
+
+/// `shareWorkLog`
+pub(crate) const SHARE_WORK_LOG: &[&str] = &["version"];
+/// `omitWorkLog`
+pub(crate) const OMIT_WORK_LOG: &[&str] = &["version"];
+/// `withdrawWorkLog`
+pub(crate) const WITHDRAW_WORK_LOG: &[&str] = &["version"];
+/// `removeWorkLog`
+pub(crate) const REMOVE_WORK_LOG: &[&str] = &["version"];
+
+/// `addAppService`
+pub(crate) const ADD_APP_SERVICE: &[&str] = &["binding", "kind", "expected_version"];
+/// `renameAppService`
+pub(crate) const RENAME_APP_SERVICE: &[&str] = &["binding", "expected_version"];
+/// `disconnectAppService`
+pub(crate) const DISCONNECT_APP_SERVICE: &[&str] = &["expected_version"];
+/// `reconnectAppService`
+pub(crate) const RECONNECT_APP_SERVICE: &[&str] = &["expected_version"];
+/// `deleteAppService`
+pub(crate) const DELETE_APP_SERVICE: &[&str] = &["confirm", "expected_version"];
+
+/// `suspendRoomPublicSurface`
+pub(crate) const SUSPEND_ROOM_PUBLIC_SURFACE: &[&str] = &["reason"];
+/// `liftRoomSuspension`
+pub(crate) const LIFT_ROOM_SUSPENSION: &[&str] = &["reason"];
+/// `suspendRoomByReport`
+pub(crate) const SUSPEND_ROOM_BY_REPORT: &[&str] = &["reason"];
+/// `liftRoomByReport`
+pub(crate) const LIFT_ROOM_BY_REPORT: &[&str] = &["reason"];
+/// `suspendAgentPublicClaims`
+pub(crate) const SUSPEND_AGENT_PUBLIC_CLAIMS: &[&str] = &["reason"];
+/// `liftAgentPublicClaimsSuspension`
+pub(crate) const LIFT_AGENT_PUBLIC_CLAIMS_SUSPENSION: &[&str] = &["reason"];
+/// `suspendApp`
+pub(crate) const SUSPEND_APP: &[&str] = &["reason"];
+/// `liftAppSuspension`
+pub(crate) const LIFT_APP_SUSPENSION: &[&str] = &["reason"];
+/// `suspendAppHost`
+pub(crate) const SUSPEND_APP_HOST: &[&str] = &["reason"];
+/// `liftAppHostSuspension`
+pub(crate) const LIFT_APP_HOST_SUSPENSION: &[&str] = &["reason"];
+/// `deleteAppDataAsOperator`
+pub(crate) const DELETE_APP_DATA_AS_OPERATOR: &[&str] = &["reason"];
+/// `deleteAppServicesAsOperator`
+pub(crate) const DELETE_APP_SERVICES_AS_OPERATOR: &[&str] = &["reason"];
+/// `startStorageCleanupAsOperator`
+pub(crate) const START_STORAGE_CLEANUP_AS_OPERATOR: &[&str] = &["reason"];
+/// `stopContentDomain`
+pub(crate) const STOP_CONTENT_DOMAIN: &[&str] = &["reason"];
+/// `resumeContentDomain`
+pub(crate) const RESUME_CONTENT_DOMAIN: &[&str] = &["reason"];

@@ -28,7 +28,9 @@ module.exports = ({ src: page0, section }) => {
   // Ideas on; no round yet: recognition only, and the owner's Settings row offers Manage.
   go('settings'); S.setTab = 'general'; click({ act: 'ideas-toggle' }); change('idea-limit', '10'); go('settings');
   want('settings', html, 'Rewards for accepted ideas', 'No round is open', 'href="#idea-rewards">Manage', 'Test mode');
-  let [f] = send('rosa', 'No round yet'); none('no round form', f, 'if it\'s accepted', 'owes you nothing');
+  let [f] = send('rosa', 'No round yet'); none('no round form', f, 'if it\'s accepted', 'owes you nothing', 'Nothing is paid');
+  // The owner's (or a human admin's) Send form says why, round or not: the offer answers not_eligible before it looks at the round.
+  page('elena'); click({ act: 'idea-new' }); want('owner form, no round', form(), 'Nothing is paid for ideas from the owner or a human admin.'); none('owner form, no round', form(), 'owes you nothing'); click({ act: 'close' });
   eq('no round, nothing shown', S.irw.shown[S.ideas.list[0].key], undefined);
 
   // Only Elena opens the page's controls; others read that only the owner funds.
@@ -69,6 +71,9 @@ module.exports = ({ src: page0, section }) => {
 
   // Reject releases the reservation; reopen takes it back only if the round can still cover it.
   let y; [f, y] = send('marco', 'Bigger order numbers'); eq('marco reserved', S.irw.shown[y.key].amt, 2000); eq('available', sums().available, 5000);
+  // Only the owner sees what's left in the round; Ana, a Coordinator, gets the sentence without the amount.
+  page('ana'); click({ act: 'idea-open', k: y.key }); click({ act: 'idea-act', v: 'accept' }); want('coordinator accept panel', sheet(), 'what\'s left in the round (up to $100 an idea)'); none('coordinator accept panel', sheet(), '(' + '$' + sums().available / 100);
+  page('elena'); click({ act: 'idea-open', k: y.key }); click({ act: 'idea-act', v: 'accept' }); want('owner accept panel', sheet(), 'what\'s left in the round ($' + sums().available / 100 + ', up to $100 an idea)');
   page('ana'); click({ act: 'idea-open', k: y.key }); click({ act: 'idea-act', v: 'reject' }); click({ act: 'idea-reject' }); eq('rejected', y.st, 'rejected'); eq('released', sums().available, 7000);
   want('rejected sheet', sheet(), 'went back to the round'); click({ act: 'idea-reopen' }); eq('reopened with reward', sums().available, 5000);
   // Members see nothing of the round's figures in Settings.
@@ -127,8 +132,8 @@ module.exports = ({ src: page0, section }) => {
   // until they refund it. The promised rewards and the earlier round are set aside here, so only the held round counts.
   const keepRw = S.irw.rw, keepLast = S.irw.last; S.irw.rw = {}; S.irw.last = null;
   const holdCheck = (held) => {
-    const pubHold = 'this workroom can\'t be made public: Podster\'s operators still hold a round\'s payment until they refund it';
-    const delHold = 'this workroom can\'t be deleted: Podster\'s operators still hold a round\'s payment until they refund it';
+    const pubHold = 'Idea reward payments here haven\'t settled yet, so this workroom can\'t be made public until they do: Podster\'s operators still hold a round\'s payment until they refund it';
+    const delHold = 'Idea reward payments here haven\'t settled yet, so this workroom can\'t be deleted until they do: Podster\'s operators still hold a round\'s payment until they refund it';
     const was = S.brief.pub; S.brief.pub = false; S.brief.pubAsk = true; let b = go('brief');
     (held ? want : none)('hold public ' + held, b, pubHold); if (held) want('hold public button', b, '<button class="btn primary" disabled>Make public</button>');
     click({ act: 'brief-pub-yes' }); eq('hold public refused ' + held, S.brief.pub, !held); S.brief.pub = was; S.brief.pubAsk = false;
@@ -142,6 +147,10 @@ module.exports = ({ src: page0, section }) => {
   holdCheck(false); S.irw.rw = keepRw; S.irw.last = keepLast; want('held refunded', go('idea-rewards'), 'Refunded to you.');
   S.trouble.irwOff = false; input('irw-base', '20'); input('irw-budget', '50'); submit('irw-round'); eq('a new round after a held payment', S.irw.round.st, 'checkout_open');
   click({ act: 'irw-demo', v: 'paid' }); eq('the new round funds', S.irw.round.st, 'funded');
+  // Switched off with no money settling: no Rewards link and no Settings row (a direct link still opens the page).
+  { const keep = [S.irw.round, S.irw.last, S.irw.rw]; S.irw.round = null; S.irw.last = null; S.irw.rw = {}; S.trouble.irwOff = true;
+    page('elena'); none('off, nothing settling: head', content(), 'href="#idea-rewards">Rewards'); S.setTab = 'general'; go('settings'); none('off, nothing settling: settings', content(), 'Rewards for accepted ideas');
+    S.trouble.irwOff = false; page('elena'); want('on again: head', content(), 'href="#idea-rewards">Rewards'); [S.irw.round, S.irw.last, S.irw.rw] = keep; }
   S.trouble.irwOff = false; S.as = 'elena'; S.ideas.as = 'elena';
   console.log('IDEA-REWARDS-OK');
 }

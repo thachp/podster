@@ -71,6 +71,14 @@ describe("the reward line on the Send form (slice R8)", () => {
     expect(form).toHaveTextContent("Test mode");
   });
 
+  it("tells the owner or a human admin that nothing is paid for their ideas, without the plain line about using them", async () => {
+    withOffer({ state: "not_eligible", amount_minor: null, currency: "usd" });
+    await userEvent.click(screen.getByRole("button", { name: "Send an idea" }));
+    const form = await screen.findByRole("form", { name: "Send an idea" });
+    expect(form).toHaveTextContent("Nothing is paid for ideas from the owner or a human admin.");
+    expect(form.textContent).not.toMatch(/owes you nothing|Test mode/);
+  });
+
   it("shows nothing about rewards while they're switched off or no round is funded", async () => {
     withOffer({ state: "switched_off", amount_minor: null, currency: "usd" });
     await userEvent.click(screen.getByRole("button", { name: "Send an idea" }));

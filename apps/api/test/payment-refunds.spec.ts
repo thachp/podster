@@ -53,7 +53,7 @@ const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromNam
 const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
 const principal = (id: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(id));
 const stripeCalls = async (query: string) => (await (await fetch(`https://stripe-fake.example.com/calls?${query}`)).json()) as any[];
-const script = (what: "session" | "intent" | "account" | "refund" | "charge", state: object) => fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
+const script = (what: "session" | "intent" | "account" | "refund" | "charge" | "dispute", state: object) => fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
 const fault = (id: string, kind: string, times = 1) => fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id, kind, times }) });
 const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
 const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -686,6 +686,52 @@ describe("a dispute (PT-10)", () => {
     expect((await stripeCalls("")).filter((c) => c.method === "POST" && /reversals|refunds/.test(c.path) && (c.idempotencyKey ?? "").includes(g.pay))).toEqual([]);
     const told = await inRoom(r.id, (sql) => sql.exec("SELECT actor_id, subject_id FROM event WHERE type = 'payment.disputed'").toArray().map((e: any) => ({ ...e })));
     expect(told).toEqual([{ actor_id: "podster", subject_id: r.owner.id }, { actor_id: "podster", subject_id: r.owner.id }]);
+  });
+});
+
+describe("PR 1202's review", () => {
+  it("keeps reading a dispute recorded while a refund was pending, after the record is refunded, until it closes; the room waits", async () => {
+    const r = await room();
+    const f = await funded(r);
+    expect((await refund(r, f.task, (await row(r, f.task)).version)).status).toBe(200);
+    const refundId = (await refundRow(r, f.pay)).refund_id;
+    await script("refund", { id: refundId, status: "pending" });
+    // A dispute while the refund is pending is only recorded.
+    const dispute = `dp_rf${unique()}`;
+    await script("charge", { id: f.charge, disputed: true });
+    await script("dispute", { id: dispute, charge: f.charge, payment_intent: f.intent, status: "needs_response" });
+    await nudge(f.charge, "charge.dispute.created");
+    await alarmPass(stub(r.id));
+    expect(await row(r, f.task)).toMatchObject({ status: "refund_pending", dispute_status: "open" });
+    // The refund succeeds: refunded, with the dispute still open.
+    await script("refund", { id: refundId, status: "succeeded" });
+    await nudge(refundId, "refund.updated");
+    await alarmPass(stub(r.id));
+    expect(await row(r, f.task)).toMatchObject({ status: "refunded", dispute_status: "open" });
+    // Past the refund's watch, the open dispute alone keeps the record read on a schedule, and the room can't be deleted.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment_refund_watch SET watch_until = 1 WHERE payment_id = ?", f.pay));
+    await nudge(f.charge, "charge.dispute.updated");
+    await alarmPass(stub(r.id));
+    const waiting = await row(r, f.task);
+    expect([waiting.status, waiting.dispute_status]).toEqual(["refunded", "open"]);
+    expect(waiting.due_read_at).not.toBeNull();
+    const remove = async () => {
+      const read = await api(r.owner, "GET", at(r, ""));
+      return api(r.owner, "POST", at(r, "/delete"), { policy_version: read.body.policy_version, confirm_name: "Paid refunds" });
+    };
+    expect(refused(await remove())).toEqual([409, "payments_open"]);
+    // The dispute closes (lost) on a later read: recorded, nothing else moves, and no money call is made.
+    const moneyCalls = async () => (await stripeCalls("")).filter((c) => c.method === "POST" && /transfers|reversals|refunds/.test(c.path) && (c.idempotencyKey ?? "").includes(f.pay)).length;
+    const before = await moneyCalls();
+    await script("dispute", { id: dispute, status: "lost" });
+    await nudge(f.charge, "charge.dispute.closed");
+    await alarmPass(stub(r.id));
+    const closed = await row(r, f.task);
+    expect([closed.status, closed.dispute_status, closed.review_reason]).toEqual(["refunded", "lost", null]);
+    expect(closed.due_read_at).toBeNull();
+    expect(await moneyCalls()).toBe(before);
+    const deleted = await remove();
+    expect(deleted.status, deleted.text).toBe(200);
   });
 });
 

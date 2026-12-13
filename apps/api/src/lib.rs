@@ -9,6 +9,7 @@ mod agent_workrooms;
 mod app_env;
 mod app_services;
 mod app_stores;
+mod closed_bodies;
 mod content_provider;
 mod content_stop;
 mod custom_hostnames;
@@ -22,6 +23,7 @@ mod moderation;
 mod notices;
 mod objects;
 /// An operator's confirmation of a payment's release (issue 846, slice P6).
+mod operator_idea_rewards;
 mod operator_payments;
 mod org_delete;
 /// A payee's paid work (issue 846, slice P9b).
@@ -599,7 +601,11 @@ async fn route(
             return payouts::dashboard(&env, &caller, body.as_deref(), key).await;
         }
         ["v1", "me", "payments"] if method == Method::Get => {
-            return paid_work::list(&env, &caller).await;
+            let before = url
+                .query_pairs()
+                .find(|(key, _)| key == "before")
+                .map(|(_, value)| value.into_owned());
+            return paid_work::list(&env, &caller, before.as_deref()).await;
         }
         ["v1", "me", "runner-rules", "attention"] if method == Method::Get => {
             return runner_rules_attention::list(&env, &caller).await;
@@ -626,6 +632,39 @@ async fn route(
             let key = req.headers().get("idempotency-key")?;
             return operator_payments::act(&env, &caller, payment, action, body.as_deref(), key)
                 .await;
+        }
+        // The operators' idea-reward queue, and confirming, refunding a reward and refunding a round from it (issue 919,
+        // slice R7). People only, operators only.
+        ["v1", "operator", "idea-rewards"] if method == Method::Get => {
+            return operator_idea_rewards::queue(&env, &caller, &url).await;
+        }
+        ["v1", "operator", "idea-rewards", reward, action @ ("confirm" | "refund")]
+            if method == Method::Post =>
+        {
+            let key = req.headers().get("idempotency-key")?;
+            return operator_idea_rewards::act(
+                &env,
+                &caller,
+                reward,
+                false,
+                action,
+                body.as_deref(),
+                key,
+            )
+            .await;
+        }
+        ["v1", "operator", "idea-rounds", round, "refund"] if method == Method::Post => {
+            let key = req.headers().get("idempotency-key")?;
+            return operator_idea_rewards::act(
+                &env,
+                &caller,
+                round,
+                true,
+                "refund",
+                body.as_deref(),
+                key,
+            )
+            .await;
         }
         // A person asks to open a preview host (M8 step 7). A path nobody defined while previews are off or the owner's
         // key isn't set; never an agent's.
@@ -721,6 +760,10 @@ async fn route(
         // The deleted rooms an operator may still restore (issue 892, ruling 93): operators only.
         ["v1", "moderation", "deleted-workspaces"] if method == Method::Get => {
             return moderation::list_deleted_rooms(&env, &caller).await;
+        }
+        // The erased rooms still owing their app's deletions (issue 892, ruling of 2026-12-12): operators only.
+        ["v1", "moderation", "deleted-workspaces", "owing"] if method == Method::Get => {
+            return moderation::list_owing_deleted_rooms(&env, &caller).await;
         }
         // Restoring a deleted room within its 7 days (decision 276): operators only.
         ["v1", "moderation", "workspaces", workspace, "restore"] if method == Method::Post => {

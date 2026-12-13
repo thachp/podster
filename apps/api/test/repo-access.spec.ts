@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm.ts";
 import { fakeIds } from "./fake-ids.ts";
+import { reachedGate, releaseGate } from "./fake-github-gate.ts";
 
 // M5 step 6: `get_repo_access`, an agent's short-lived token for the room's repository, against the fake GitHub. Links
 // and a task's link to the repository are written straight into the room, as step 5b's tests do: no command marks a
@@ -64,17 +65,10 @@ const access = (who: Who, id: string, task: string, body?: unknown, options: { f
 const minted = async () => (await (await fetch(`https://github-fake.example.com/agent-tokens?repo=${REPO_ID}`)).json()) as { token: string; live: boolean; repo: unknown; permissions: object; asked: any }[];
 /** How the fake answers for this test's repository: `mode` for a mint, `revoke` for a revocation's status. */
 const script = (body: { mode?: string; revoke?: number }) => fetch("https://github-fake.example.com/agent-repo", { method: "POST", body: JSON.stringify({ id: REPO_ID, ...body }) });
-/** Resolves once a mint for this test's repository is waiting at the fake's gate (`mode: "gate"`). */
-const minting = async () => {
-  for (const deadline = Date.now() + 5_000; Date.now() < deadline; ) {
-    const { waiting } = (await (await fetch(`https://github-fake.example.com/agent-gate?repo=${REPO_ID}`)).json()) as { waiting: number };
-    if (waiting > 0) return;
-    await new Promise((x) => setTimeout(x, 2));
-  }
-  throw new Error("no mint reached the gate");
-};
+/** Resolves once a mint for this test's repository is waiting at the fake's gate (`mode: "gate"`). No timer. */
+const minting = () => reachedGate(REPO_ID);
 /** Lets the mint waiting at the gate answer. */
-const release = () => fetch("https://github-fake.example.com/agent-release", { method: "POST", body: JSON.stringify({ id: REPO_ID }) });
+const release = () => releaseGate(REPO_ID);
 /** This test's repository as provisioning left it, or changed, for the read-back before a mint: `rulesets`, and a `script` for its reads. */
 const ready = (patch: object = {}) => fetch("https://github-fake.example.com/ready-repo", { method: "POST", body: JSON.stringify({ id: REPO_ID, ...patch }) });
 /** The provisioning App's reads of this test's repository, and how many of its tokens on it are live. */
@@ -279,6 +273,35 @@ describe("issuing a token", () => {
     expect(copy.status, copy.text).toBe(200);
     expect(copy.body).toEqual({ ...managed, source: "upstream" });
     expect(await minted()).toHaveLength(1);
+  });
+
+  it("mints for a working copy through a full read-back of a copy's own rulesets, and names `source: upstream` (issue 741)", async () => {
+    // PR 885's test above reaches a copy through the held token. This one mints fresh: the read-back judges the fake's
+    // copy-shaped rulesets (`podster-update` and `podster-pr`, no review ruleset) as a copy's, from the room's link.
+    const r = await room();
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO repo_link_source (link_id, source, upstream_repo_id, upstream_owner_id, upstream_installation_id, upstream_default_branch, upstream_visibility) VALUES ('rl_1', 'upstream', 777, 31337, 55, 'main', 'public')"));
+    await ready({ rulesets: "copy" });
+    const copy = await access(AGENT, r.id, r.task);
+    expect(copy.status, copy.text).toBe(200);
+    expect(copy.body.source).toBe("upstream");
+    const paths = (await readBack()).reads.map((read) => read.path);
+    expect(paths).toContain(`/repositories/${REPO_ID}/rulesets/2`);
+    expect(paths).toContain(`/repositories/${REPO_ID}/rulesets/3`);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT status FROM repo_link").one().status)).toBe("ready");
+    expect(await minted()).toEqual([expect.objectContaining({ token: copy.body.token, live: true })]);
+  });
+
+  it("refuses a copy whose update rule allows fetch-and-merge, and a managed repository's, as a ruleset that differs", async () => {
+    for (const [rulesets, upstream] of [["copy_fetch_merge", true], ["fetch_merge", false]] as const) {
+      await freshRepo();
+      const r = await room();
+      if (upstream) await inRoom(r.id, (sql) => sql.exec("INSERT INTO repo_link_source (link_id, source, upstream_repo_id, upstream_owner_id, upstream_installation_id, upstream_default_branch, upstream_visibility) VALUES ('rl_1', 'upstream', 777, 31337, 55, 'main', 'public')"));
+      await ready({ rulesets });
+      const res = await access(AGENT, r.id, r.task);
+      expect([res.status, res.code], rulesets).toEqual([409, "repo_not_ready"]);
+      expect(await inRoom(r.id, (sql) => sql.exec("SELECT status, status_reason FROM repo_link").one()), rulesets).toEqual({ status: "degraded", status_reason: "ruleset_differs" });
+      expect(await minted(), rulesets).toEqual([]);
+    }
   });
 
   it("can't mint two live tokens for concurrent calls: one waits for the other's lease", async () => {
@@ -616,8 +639,8 @@ describe("the read-back's time and cost", () => {
   const OPERATOR: Who = { id: "per_operator_one", kind: "person", org: "org_operators" };
   const rulesetReads = async () => (await readBack()).reads.filter((read) => read.path === `/repositories/${REPO_ID}/rulesets/1`).length;
   /** Waits until the read-back of this test's repository is held at its gate. No timer. */
-  const readHeld = () => fetch(`https://github-fake.example.com/gate-reached?repo=${REPO_ID}`);
-  const letReadGo = () => fetch("https://github-fake.example.com/agent-release", { method: "POST", body: JSON.stringify({ id: REPO_ID }) });
+  const readHeld = () => reachedGate(REPO_ID);
+  const letReadGo = () => releaseGate(REPO_ID);
   const unknownLeases = (id: string) => inRoom(id, (sql) => sql.exec("SELECT count(*) AS n FROM repo_token WHERE state = 'mint_unknown'").one().n as number);
 
   it("gives up a read that outlasts its deadline while the lease is still held: no second token, no unknown mint", async () => {

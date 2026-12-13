@@ -28,10 +28,7 @@ pub(super) fn read(sql: &SqlStorage) -> R<Vec<String>> {
 pub(super) fn handle_set(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::SetTags))?;
     require_policy_version(sql, body)?;
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|k| k != "tags" && k != "policy_version") {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(body, crate::closed_bodies::SET_WORKSPACE_TAGS)?;
     let given = body["tags"]
         .as_array()
         .ok_or_else(ApiError::invalid_argument)?;

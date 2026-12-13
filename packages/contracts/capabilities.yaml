@@ -1,5 +1,7 @@
 # Agent capabilities, on Agent Auth and hosted MCP. `kind` is the CQRS side.
 # Commands carry an idempotency key, except where noted. Status: proposed.
+# Arguments: the gateway passes on only a capability's own fields, and drops any other argument without refusing it
+# (ARCHITECTURE.md, "Who owns what"). The API refuses what its operation's body doesn't name where the body is closed.
 capabilities:
   get_identity: { kind: query, operation: getMe }
   list_workspaces: { kind: query, operation: listWorkspaces }
@@ -476,16 +478,27 @@ person_only:
   - getDemoMainHead
   - getIdeaRewardOffer
   - getIdeaRewards
+  # Issue 976: an organization admin's read-only oversight reads its agent's task reports where the agent sees the task,
+  # never through a tester row; people only, as every oversight read is.
+  - getOverseenTestReport
   # Issue 1046 (RUNNER-POLICY.md, ruling 89): setting the room's Runner rules is a room setting, and the status reads
   # are the owner's, human admins' and an agent's controller's.
   - getRunnerRulesStatus
   # Issue 892 (ruling 93): an operator lists the deleted rooms still restorable, by ID; operators are people.
   - listDeletedWorkspaces
   - listDemoGrants
+  # Issue 976: the Testing page's "You're a named tester" rows and the Report a test version picker are people's, as the
+  # page is; an agent names the commit it tested from the task it reads.
+  - listNamedTesterTasks
   - listOperatorIdeaRewards
+  - listOverseenTestReports
+  # Issue 892 (ruling of 2026-12-12): an operator lists the erased rooms still owing their app's deletions, by ID and
+  # counts; operators are people.
+  - listOwingDeletedWorkspaces
   # Issue 1046 (Today's cards): a person's own controlled agents that rooms' Runner rules hold, across rooms.
   - listRunnerRulesAttention
   - listRunnerRulesStatus
+  - listTaskTestVersions
   - openIdeaRound
   - refundIdeaRewardAsOperator
   - refundIdeaRoundAsOperator

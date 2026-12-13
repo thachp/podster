@@ -2,7 +2,7 @@
 // problems" in check.mjs means something.
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
-import { operationsOf, paidTaskProblems, reachableSchemas } from "./paid-tasks.mjs";
+import { operationsOf, paidTaskProblems, reachableFields, reachableSchemas } from "./paid-tasks.mjs";
 
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed++; };
@@ -39,6 +39,19 @@ for (const schema of ["TaskCheckout", "PayoutOnboarding", "PayoutStanding", "Pai
 {
   const { api } = fresh();
   check(reachableSchemas(api, { $ref: "#/components/responses/TaskDetail" }).has("TaskPaymentSummary"), "the walk follows a response to the summary it names");
+}
+
+// PR 904's review, N2: a money field reachable from a capability's operation, under a schema L2 doesn't list, by a
+// property at any depth, a request body's field or a parameter. Only get_task's `payment` and its `funded` pass.
+check(finds("get_task: reaches the field Task.payout_status", ({ api }) => { api.components.schemas.Task.properties.payout_status = { type: "string" }; }), "a money property on a schema get_task reaches is found");
+check(finds("get_task: reaches the field Task.charge_id", ({ api }) => { api.components.schemas.Task.properties.deep = { type: "array", items: { type: "object", properties: { charge_id: { type: "string" } } } }; }), "a money property nested inline deep in a reached schema is found");
+check(finds("create_task: reaches the field CreateTask.budget_minor", ({ api }) => { api.components.schemas.CreateTask.properties.budget_minor = { type: "integer" }; }), "a money field in a capability's request body is found");
+check(finds("list_tasks: reaches the field listTasks.payee", ({ api }) => { op(api, "listTasks").parameters = [...(op(api, "listTasks").parameters ?? []), { name: "payee", in: "query", schema: { type: "string" } }]; }), "a money query parameter on a capability's operation is found");
+check(finds("get_task: reaches the field TaskPaymentSummary.refunded", ({ api }) => { api.components.schemas.TaskPaymentSummary.properties.refunded = { type: "boolean" }; }), "a money field beside `funded` on the summary is found");
+{
+  const { api } = fresh();
+  const fields = reachableFields(api, [operationsOf(api).get("getTask").item.parameters, op(api, "getTask")], "getTask");
+  check(fields.has("TaskDetail.payment") && fields.has("TaskPaymentSummary.funded"), "the field walk reaches get_task's `payment` and `funded`, which pass");
 }
 
 // L1: the allow-lists.

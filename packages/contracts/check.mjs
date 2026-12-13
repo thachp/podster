@@ -18,6 +18,8 @@ import { runnerRulesProblems } from "./runner-rules.mjs";
 import { readRunnerSources, runnerAnswerProblems, runnerKeys } from "./runner-answers.mjs";
 import { ideaRewardProblems } from "./idea-rewards.mjs";
 import { checkLock } from "./operations-lock.mjs";
+import { closedBodyProblems } from "./closed-bodies.mjs";
+import { orgBodyProblems } from "./org-bodies.mjs";
 import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
 import { contractTailProblems } from "./sorted-tails.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
@@ -101,7 +103,7 @@ for (const id of operations.keys()) if (!covered.has(id) && !personOnly.includes
 // A person's pairing operations are person_only.
 for (const id of ["startPairing", "getPairing", "activatePairing", "cancelPairing"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 
-// The gateway's own dashboard routes for an organization's people. They never reach the API, so they aren't capabilities.
+// The gateway's own dashboard routes for organizations and their people. They never reach the API, so they aren't capabilities.
 const organizations = parse(readFileSync(new URL("organizations.yaml", import.meta.url), "utf8"));
 for (const [path, item] of Object.entries(organizations.paths)) {
   if (!path.startsWith("/api/")) problems.push(`organizations.yaml: ${path} isn't a dashboard route`);
@@ -110,6 +112,9 @@ for (const [path, item] of Object.entries(organizations.paths)) {
     if (id && operations.has(id)) problems.push(`organizations.yaml: ${id} is also an API operation`);
   }
 }
+// Each of their bodies is closed, and the gateway's ORG_BODY_FIELDS names exactly its properties (architect 2026-12-13).
+const gatewaySource = (file) => readFileSync(new URL(`../../apps/gateway/src/${file}`, import.meta.url), "utf8");
+problems.push(...orgBodyProblems(organizations, gatewaySource("organizations.ts"), ["organizations.ts", "org-delete.ts", "index.ts"].map(gatewaySource)));
 
 // The gateway's own pairing routes (M7 step 5(b)): each reaches exactly one of the API's pairing operations, every one is
 // reached, the person's are on their session under `/api/pairing`, and Runner's redeem alone takes a host proof, off
@@ -246,6 +251,10 @@ if (api.components.schemas.RepoGrant?.properties?.action?.enum?.join() !== "push
 for (const schema of ["RepoRequest", "RepoLink", "RoomRepository", "RepoGrant", "RepoGrantList"]) {
   if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 }
+
+// Every command body is closed, and the API's allow-lists in apps/api/src/closed_bodies.rs name exactly each one's contract
+// properties (architect 2026-12-13, ARCHITECTURE.md "Who owns what"; closed-bodies.mjs).
+problems.push(...closedBodyProblems(api, readFileSync(new URL("../../apps/api/src/closed_bodies.rs", import.meta.url), "utf8")));
 
 // Existing repositories (issue 741, EXISTING-REPO.md section 9): slice E4 built the gateway's routes and slice E5 the room's
 // link command and its job; sync, send and revoke wait on E6 to E8. The room's link command is a person's, shaped like the room's other repository commands, with a key; the
@@ -541,6 +550,19 @@ if (capabilities.list_app_env?.operation !== "getAppEnv") problems.push("list_ap
 // Issue 892, slice 4 (decision 279): agents read the room's managed services and change none of them.
 if (capabilities.list_app_services?.operation !== "getAppServices") problems.push("list_app_services: must reach getAppServices");
 for (const id of ["addAppService", "disconnectAppService", "reconnectAppService", "renameAppService", "deleteAppService", "startStorageCleanup", "startStorageCleanupAsOperator"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+// The review of PR 1018, L1: getAppServices answers people the whole set and agents names, kinds and states only
+// (ruling 79's amendment); the contract pins both shapes, and the agents' one carries no ID, person, time or size.
+{
+  const schemas = api.components.schemas;
+  const shapes = api.paths["/v1/workspaces/{ws}/app-services"]?.get?.responses?.["200"]?.content?.["application/json"]?.schema?.oneOf?.map((x) => x.$ref).join();
+  if (shapes !== "#/components/schemas/AppServices,#/components/schemas/AppServicesNames") problems.push("getAppServices: must answer oneOf AppServices (people) and AppServicesNames (agents)");
+  for (const [name, keys] of [["AppServicesNames", "limits,services,version"], ["AppServiceName", "binding,kind,preview,production,state"], ["AppServiceDatabaseState", "failure,state"]]) {
+    const found = schemas[name];
+    if (found?.additionalProperties !== false || Object.keys(found?.properties ?? {}).sort().join() !== keys || [...(found?.required ?? [])].sort().join() !== keys) problems.push(`${name}: must be closed and require exactly ${keys}`);
+  }
+  if (schemas.AppServicesNames?.properties?.services?.items?.$ref !== "#/components/schemas/AppServiceName") problems.push("AppServicesNames.services: must be AppServiceName items");
+  for (const env of ["preview", "production"]) if (schemas.AppServiceName?.properties?.[env]?.$ref !== "#/components/schemas/AppServiceDatabaseState") problems.push(`AppServiceName.${env}: must be AppServiceDatabaseState`);
+}
 for (const [name, capability] of Object.entries(capabilities)) if (name !== "list_app_services" && capability?.operation && /AppService/.test(capability.operation)) problems.push(`${name}: only list_app_services may reach a managed-services operation`);
 for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvVar"]) if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 {
@@ -734,6 +756,37 @@ for (const [name, cap] of Object.entries(capabilities)) {
   const runner = readFileSync(new URL("apps/runner/src/core/capabilities.ts", roomRoot), "utf8").match(/export const RUNNER_CAPABILITIES = \[([^\]]*)\]/)?.[1];
   if (runner === undefined) problems.push("apps/runner/src/core/capabilities.ts: no RUNNER_CAPABILITIES list");
   else if (/["']publish_demo_revision["']/.test(runner)) problems.push("RUNNER_CAPABILITIES: must not name publish_demo_revision (DESIGN-DEMO.md decision 9)");
+}
+
+// Issue 835: a Release branch's name. The contract's pattern restates `crates/core` `validate_branch_name`, which
+// decides; it's held to core's own test cases, read from crates/core/tests/release_branches.rs, so a case added there
+// that the pattern answers differently fails here. Both release_branch fields carry the same pattern.
+{
+  const schemas = api.components.schemas;
+  const pattern = schemas.SetReleaseConfig?.properties?.release_branch?.pattern;
+  if (!pattern || schemas.ReleaseConfig?.properties?.release_branch?.pattern !== pattern) problems.push("release_branch: SetReleaseConfig and ReleaseConfig must carry the same name pattern");
+  if (schemas.ReleaseConfig?.properties?.branches_reason?.pattern !== "^[a-z_]+$") problems.push("ReleaseConfig.branches_reason: must be a code, ^[a-z_]+$");
+  if (pattern) {
+    const named = new RegExp(pattern);
+    const tests = readFileSync(new URL("crates/core/tests/release_branches.rs", root), "utf8");
+    const max = Number(readFileSync(new URL("crates/core/src/release_branches.rs", root), "utf8").match(/pub const MAX_BRANCH_NAME: usize = (\d+);/)?.[1]);
+    const unescape = (text) => text.replace(/\\u\{([0-9a-fA-F]+)\}|\\(.)/g, (_, hex, ch) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : ({ t: "\t", n: "\n", r: "\r" })[ch] ?? ch));
+    const literals = (text) => [...text.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => unescape(m[1]));
+    const fnBody = (name) => tests.match(new RegExp(`fn ${name}\\(\\) \\{([\\s\\S]*?)\\n\\}`))?.[1] ?? "";
+    const loop = (body) => body.match(/for name in \[([\s\S]*?)\] \{/)?.[1] ?? "";
+    const accepted = [...literals(loop(fnBody("accepts_ordinary_branch_names"))), "r".repeat(max)];
+    const reservedBody = fnBody("refuses_runners_task_branches_and_their_parent");
+    accepted.push(...[...reservedBody.matchAll(/validate_branch_name\("((?:[^"\\]|\\.)*)"\), Ok\(\(\)\)/g)].map((m) => unescape(m[1])));
+    const notNames = literals(loop(fnBody("refuses_what_git_or_podster_wont_take")));
+    const reserved = literals(loop(reservedBody));
+    const refused = [...notNames, "r".repeat(max + 1), ...reserved];
+    // Each list on its own, so losing one of them fails here instead of passing on the others.
+    for (const [list, found, least] of [["max length", Number.isInteger(max) ? 1 : 0, 1], ["accepted", accepted.length, 10], ["refused", notNames.length, 20], ["reserved", reserved.length, 5]]) {
+      if (found < least) problems.push(`crates/core/tests/release_branches.rs: read ${found} ${list} branch-name case(s), fewer than ${least}`);
+    }
+    for (const name of accepted) if (!named.test(name)) problems.push(`release_branch pattern: refuses ${JSON.stringify(name)}, which core accepts`);
+    for (const name of refused) if (named.test(name)) problems.push(`release_branch pattern: accepts ${JSON.stringify(name)}, which core refuses`);
+  }
 }
 
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }

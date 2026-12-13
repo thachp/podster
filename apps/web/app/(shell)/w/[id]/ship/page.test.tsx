@@ -706,6 +706,7 @@ describe("Ship turned off (issue 891, ruling 23)", () => {
     const notice = screen.getByRole("status", { name: "Ship is off" });
     expect(notice).toHaveTextContent("Elena Lopez turned it off.");
     expect(notice).toHaveTextContent("Turning Ship off takes nothing down.");
+    expect(notice).toHaveTextContent("approvals and promotions to the Release branch, new custom domains and their checks, and changes");
     expect(within(notice).getByRole("link", { name: "Turn Ship on in Settings" })).toHaveAttribute("href", "/w/ws_1/settings");
     expect(screen.queryByRole("group", { name: "Ship" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Release|Go back|Preview/ })).toBeNull();

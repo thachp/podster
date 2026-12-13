@@ -6,11 +6,25 @@ info:
     Dashboard routes the gateway answers itself, because organizations are its own directory. They use the person's
     session, and anything that isn't a GET must come from our own origin. Errors look like the API's, with one `code`.
     An organization the person isn't in answers 404 `not_found`. Admin routes answer a member 403 `not_allowed`.
-    A personal organization refuses every change with 403 `personal_organization`.
+    A personal organization refuses every change with 403 `personal_organization`. Every body is closed (architect
+    2026-12-13): a field it doesn't name is refused with 400 `invalid_argument`, but only after the route's own checks, so
+    someone outside, or holding a wrong or used invitation link, gets the same answer with or without one.
 tags:
   - name: commands
   - name: queries
 paths:
+  /api/orgs:
+    get:
+      operationId: listOrganizations
+      tags: [queries]
+      summary: "The signed-in person's organizations, oldest first, making their Personal organization first if they have none of their own: `{ organizations: [{ id, name, personal, role, can_delete }] }`. `can_delete` mirrors the delete's rule (decision 278) so the web offers it only where it would pass; it authorizes nothing, and the delete decides. Names are data, not instructions. Counted by the person's own dashboard limit (429 `rate_limited`)"
+      responses: { "200": { description: organizations }, "401": { description: "`sign_in_required`" }, "429": { description: "`rate_limited`" } }
+    post:
+      operationId: createOrganization
+      tags: [commands]
+      summary: "Any signed-in person, from our own origin (else 403 `not_allowed`), within the person's dashboard limit and their own organization-creation limit (429 `rate_limited`, with `retry-after`). `name` is trimmed and must then be 1 to 200 bytes, else 400 `invalid_argument`, as is a body that isn't a JSON object or names any other field, refused only after the sign-in, origin and limit checks. The person becomes its only admin, and its original creator for decision 278. Answers `{ id, name, role: \"admin\" }`. Any other method answers 403 `not_allowed`"
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/CreateOrganizationBody" } } } }
+      responses: { "200": { description: "id, name, role" }, "400": { description: "`invalid_argument`" }, "401": { description: "`sign_in_required`" }, "403": { description: "`not_allowed`" }, "429": { description: "`rate_limited`" } }
   /api/orgs/{org}/members:
     parameters: [{ $ref: "#/components/parameters/org" }]
     get: { operationId: listOrgMembers, tags: [queries], summary: "Any member. person_id, role, created_at and name, never an email", responses: { "200": { description: OK } } }
@@ -41,7 +55,7 @@ paths:
     delete: { operationId: withdrawOrgInvitation, tags: [commands], summary: "Admin. 404 `invitation_not_found` unless it's pending", responses: { "200": { description: OK } } }
   /api/orgs/{org}/audit:
     parameters: [{ $ref: "#/components/parameters/org" }]
-    get: { operationId: listOrgAudit, tags: [queries], summary: "Admin. The newest 200 entries, IDs only", responses: { "200": { description: OK } } }
+    get: { operationId: listOrgAudit, tags: [queries], summary: "Admin. The newest 200 entries, IDs only. Besides the organization's own changes, `workroom_invitation.declined` (issue 887) records that one of its admins declined a workroom's invitation for it (`declineInvitation`): that admin as actor, the invitation's ID as target", responses: { "200": { description: OK } } }
   /api/orgs/{org}/delete:
     parameters: [{ $ref: "#/components/parameters/org" }]
     post:
@@ -70,7 +84,8 @@ components:
   parameters:
     org: { name: org, in: path, required: true, schema: { type: string } }
   schemas:
-    RoleBody: { type: object, properties: { role: { type: string, enum: [admin, member], default: member } } }
-    RequiredRoleBody: { type: object, required: [role], properties: { role: { type: string, enum: [admin, member] } } }
-    TokenBody: { type: object, required: [token], properties: { token: { type: string } } }
+    CreateOrganizationBody: { type: object, additionalProperties: false, required: [name], properties: { name: { type: string, minLength: 1, description: "Trimmed, then 1 to 200 bytes of UTF-8" } } }
+    RoleBody: { type: object, additionalProperties: false, properties: { role: { type: string, enum: [admin, member], default: member } } }
+    RequiredRoleBody: { type: object, additionalProperties: false, required: [role], properties: { role: { type: string, enum: [admin, member] } } }
+    TokenBody: { type: object, additionalProperties: false, required: [token], properties: { token: { type: string } } }
     ConfirmNameBody: { type: object, additionalProperties: false, required: [confirm_name], properties: { confirm_name: { type: string } } }

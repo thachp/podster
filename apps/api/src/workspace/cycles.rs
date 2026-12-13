@@ -245,16 +245,6 @@ pub(super) fn read(sql: &SqlStorage, caller: &Caller, now: i64) -> R<Value> {
     }))
 }
 
-/// Refuses a key the command doesn't take, so a misspelled field is never silently ignored.
-fn only_keys(body: &Value, allowed: &[&str]) -> R<()> {
-    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if object.keys().all(|key| allowed.contains(&key.as_str())) {
-        Ok(())
-    } else {
-        Err(ApiError::invalid_argument())
-    }
-}
-
 /// An optional string. Present, it must be a string.
 fn string(body: &Value, name: &str) -> R<Option<String>> {
     match body.get(name) {
@@ -284,7 +274,7 @@ fn invalid(error: CycleError) -> ApiError {
 pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
     require_policy_version(sql, body)?;
-    only_keys(body, &["policy_version", "cycles"])?;
+    only_keys(body, crate::closed_bodies::SET_CYCLES)?;
     let on = body
         .get("cycles")
         .and_then(Value::as_bool)
@@ -323,7 +313,7 @@ pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now
 pub(super) fn handle_create(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageCycles))?;
     require_on(sql)?;
-    only_keys(body, &["name", "goal", "start_date", "end_date"])?;
+    only_keys(body, crate::closed_bodies::CREATE_CYCLE)?;
     let name = clean_name(&required_string(body, "name")?).map_err(invalid)?;
     let goal = clean_goal(&string(body, "goal")?.unwrap_or_default()).map_err(invalid)?;
     let start = parse_date(&required_string(body, "start_date")?, "start_date").map_err(invalid)?;
@@ -360,7 +350,7 @@ pub(super) fn handle_update(
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageCycles))?;
     require_on(sql)?;
-    only_keys(body, &["version", "name", "goal", "start_date", "end_date"])?;
+    only_keys(body, crate::closed_bodies::UPDATE_CYCLE)?;
     let version = cycle_version(body)?;
     let name = string(body, "name")?
         .map(|n| clean_name(&n))
@@ -465,7 +455,7 @@ pub(super) fn handle_end(
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageCycles))?;
     require_on(sql)?;
-    only_keys(body, &["version", "unfinished", "to_cycle_id"])?;
+    only_keys(body, crate::closed_bodies::END_CYCLE)?;
     let version = cycle_version(body)?;
     let to = string(body, "to_cycle_id")?;
     let choice =
@@ -543,7 +533,7 @@ pub(super) fn handle_set_task(
     let task = store::load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::SetPlan))?;
     require_on(sql)?;
-    only_keys(body, &["cycle_id"])?;
+    only_keys(body, crate::closed_bodies::SET_TASK_CYCLE)?;
     let wanted = wanted_cycle(
         sql,
         body.get("cycle_id")

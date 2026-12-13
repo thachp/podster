@@ -24,6 +24,7 @@ import { TestModeTag } from "../w/[id]/tasks/task-payment";
 import { reviewHref } from "../w/[id]/tasks/task-work-log";
 import { RunnerRulesCards, RunnerRulesNotes } from "./runner-rules-cards";
 import { rulesCardsOf } from "./runner-rules-today";
+import { scopeAttention } from "./scope-notes";
 
 /** Today (DEMO-TO-WEB.md slice 4, following `apps/demo` at efda2c06). The route stays `/attention` (decision 261). */
 
@@ -45,10 +46,12 @@ const moveUrl = (href: string) => window.history.pushState(null, "", href);
 /** `needsYou` is the server's answer for this viewer, and only those cards are counted in the heading or drawn orange. */
 type Card = { key: string; at: number | null; needsYou: boolean; node: React.ReactNode };
 
-export function AttentionScreen({ attention, me, names, orgNames, room = null }: { attention: Attention; me: string; names: Names; orgNames?: Names; room?: { id: string; name: string; canManage: boolean } | null }) {
+export function AttentionScreen({ attention: everything, me, names, orgNames, room = null }: { attention: Attention; me: string; names: Names; orgNames?: Names; room?: { id: string; name: string; canManage: boolean } | null }) {
   const pathname = usePathname();
   const search = useSearchParams();
   const scope: Scope = room && search.get("show") !== "all" ? "room" : "all";
+  // Scoped to a room, what Today couldn't read elsewhere hides nothing shown here, so only this room's gaps are said.
+  const { attention, here } = scopeAttention(everything, scope === "room" ? (room?.id ?? null) : null);
   const shown = (workspace: string) => scope === "all" || workspace === room?.id;
   const { inbox, reviews, approvals, live, flagged, taskTitles } = attention;
 
@@ -257,8 +260,8 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
       />
       <div className="grid items-start gap-7 min-[761px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <section aria-label="Decisions waiting on you" className="flex min-w-0 flex-col gap-3">
-          <Partial attention={attention} />
-          <RunnerRulesNotes rules={rules} />
+          <Partial attention={attention} here={here} />
+          <RunnerRulesNotes rules={rules} roomScoped={scope === "room"} />
           <RunnerRulesCards cards={rulesCards} me={me} names={names} roomNames={attention.roomNames} />
           {ordered.map((card) => (
             <div key={card.key}>{card.node}</div>
@@ -303,7 +306,7 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
 }
 
 /** Everything that keeps the list from being whole, said plainly. With any of it, Today never says it's all caught up. */
-function Partial({ attention }: { attention: Attention }) {
+function Partial({ attention, here }: { attention: Attention; here: boolean }) {
   const { reviews, failedRooms, fullRooms, uncheckedRooms, approvals, live, roomTasksRead } = attention;
   return (
     <>
@@ -315,13 +318,13 @@ function Partial({ attention }: { attention: Attention }) {
       ) : null}
       {failedRooms > 0 ? (
         <Notice as="div" tone="warning" className="text-sm">
-          <p>Couldn&apos;t check {failedRooms === 1 ? "1 workroom" : `${failedRooms} workrooms`}, so there may be more reviews than this.</p>
+          <p>Couldn&apos;t check {here ? "this workroom" : failedRooms === 1 ? "1 workroom" : `${failedRooms} workrooms`}, so there may be more reviews than this.</p>
           <ReadFailure />
         </Notice>
       ) : null}
-      {fullRooms > 0 ? <p className="text-sm text-muted-foreground">{fullRooms === 1 ? "1 workroom has" : `${fullRooms} workrooms have`} more submissions than this reads, so there may be more reviews. Show Needs my review on its Board.</p> : null}
-      {uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">Checked your first workrooms only. {uncheckedRooms === 1 ? "1 more wasn't" : `${uncheckedRooms} more weren't`} checked, so open those from Your workrooms.</p> : null}
-      <ApprovalNotes approvals={approvals} />
+      {fullRooms > 0 ? <p className="text-sm text-muted-foreground">{here ? "This workroom has" : fullRooms === 1 ? "1 workroom has" : `${fullRooms} workrooms have`} more submissions than this reads, so there may be more reviews. Show Needs my review on its Board.</p> : null}
+      {uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">Checked your first workrooms only. {here ? "This one wasn't checked, so open it from Your workrooms." : `${uncheckedRooms === 1 ? "1 more wasn't" : `${uncheckedRooms} more weren't`} checked, so open those from Your workrooms.`}</p> : null}
+      <ApprovalNotes approvals={approvals} here={here} />
       {live.state === "read" && live.failed > 0 ? (
         <Notice as="div" tone="warning" className="text-sm">
           <p>Couldn&apos;t check whether {live.failed === 1 ? "1 approved task is" : `${live.failed} approved tasks are`} live.</p>
@@ -330,11 +333,15 @@ function Partial({ attention }: { attention: Attention }) {
       ) : null}
       {live.state === "read" && live.failedRooms > 0 ? (
         <Notice as="div" tone="warning" className="text-sm">
-          <p>Couldn&apos;t check {live.failedRooms === 1 ? "1 workroom" : `${live.failedRooms} workrooms`} for approved work that isn&apos;t live yet.</p>
+          <p>Couldn&apos;t check {here ? "this workroom" : live.failedRooms === 1 ? "1 workroom" : `${live.failedRooms} workrooms`} for approved work that isn&apos;t live yet.</p>
           <ReadFailure />
         </Notice>
       ) : null}
-      {live.state === "read" && live.uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">{live.uncheckedRooms === 1 ? "1 more workroom wasn't" : `${live.uncheckedRooms} more workrooms weren't`} checked for approved work that isn&apos;t live yet. Each workroom&apos;s Ship lists it.</p> : null}
+      {live.state === "read" && live.uncheckedRooms > 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {here ? "This workroom wasn't" : live.uncheckedRooms === 1 ? "1 more workroom wasn't" : `${live.uncheckedRooms} more workrooms weren't`} checked for approved work that isn&apos;t live yet. {here ? "Its" : "Each workroom's"} Ship lists it.
+        </p>
+      ) : null}
       {live.state === "read" && live.unchecked > 0 ? <p className="text-sm text-muted-foreground">{live.unchecked === 1 ? "1 more approved task wasn't" : `${live.unchecked} more approved tasks weren't`} checked. Ship shows whether they&apos;re live.</p> : null}
       {roomTasksRead === false ? (
         <Notice as="div" tone="warning" className="text-sm">

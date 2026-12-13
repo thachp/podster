@@ -325,9 +325,10 @@ describe("rounds of idea rewards", () => {
 
   it("schedules a committed round's read in the open's own transaction, and the alarm makes a Checkout the request never made", async () => {
     const r = await room();
-    // The open's create is held at Stripe (any round's key, once): the round is committed and its read already scheduled
-    // while the request waits.
-    await fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id: "podster:ird_*", times: 1, kind: "hold" }) });
+    // The open's create is held at Stripe (any round's key in this room, once: other files open rounds at the same time):
+    // the round is committed and its read already scheduled while the request waits.
+    const scripted = await fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id: "podster:ird_*", within: r.id, times: 1, kind: "hold" }) });
+    expect(scripted.status).toBe(200);
     const opening = open(r);
     // Wait for the create to reach Stripe, so the commit has run.
     await vi.waitFor(async () => {
@@ -447,9 +448,12 @@ describe("Stripe nudges for a round's own objects (slice R6, item 3)", () => {
     const event = `evt_IrTwice${unique()}`;
     await nudge(session, "checkout.session.completed", event);
     const first = await due(r);
-    // The same delivery again before the read: the due time stands.
+    // The same delivery again before the read: the round stays due. An already-due time moves by a millisecond at least
+    // (slice R7, as a task's payment's does), so a read under way when it lands doesn't settle the round, but never past now.
     await nudge(session, "checkout.session.completed", event);
-    expect(await due(r)).toBe(first);
+    const second = await due(r);
+    expect(second).toBeGreaterThan(first);
+    expect(second).toBeLessThanOrEqual(Date.now() + 1);
     await alarmPass(stub(r.id));
     expect((await roundRow(r, round)).status).toBe("funded");
     const after = { row: await roundRow(r, round), upkeep: await upkeep(r), ledger: await counted(r) };

@@ -147,7 +147,7 @@ pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now
         return Err(ApiError::not_allowed());
     }
     require_policy_version(sql, body)?;
-    only_keys(body, &["policy_version", "enabled"])?;
+    only_keys(body, crate::closed_bodies::SET_DESIGN_SETTINGS)?;
     let on = body
         .get("enabled")
         .and_then(Value::as_bool)
@@ -563,7 +563,7 @@ pub(super) fn handle_refs(
     require_id(task_id)?;
     let task = store::load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::Update))?;
-    only_keys(body, &["version", "revision_ids"])?;
+    only_keys(body, crate::closed_bodies::SET_TASK_DESIGN_REFS)?;
     let version = body
         .get("version")
         .and_then(Value::as_i64)
@@ -652,10 +652,9 @@ pub(super) fn handle_refs(
         DemoError::NotFound => ApiError::api(404, "demo_not_found"),
         _ => ApiError::invalid_argument(),
     })?;
-    // The hidden ones count toward the task's 5 too.
-    if hidden.len() + ids.len() > podster_core::demo::MAX_DESIGN_REFS {
-        return Err(ApiError::invalid_argument());
-    }
+    // The hidden ones count toward the task's 5 too, refused with their own code so an editor who sees fewer than 5
+    // isn't told only that the list is malformed (PR 1094's review). It names neither which nor how many are kept.
+    podster_core::demo::check_design_ref_room(hidden.len(), ids.len()).map_err(demo_refused)?;
     let mut after: Vec<String> = ids.iter().map(|id| (*id).to_string()).collect();
     after.sort();
     let mut next = task.version as i64;
@@ -679,6 +678,11 @@ pub(super) fn handle_refs(
             }
         }
         next += 1;
+        // Only the version and time move, never through `store::save_task`: its side effects all follow a status or a
+        // submission change (`left_accepted_at`, the work log's drafts), and this changes neither. Nor is it an
+        // `updateTask`: a reference isn't instructions or criteria, so no material change, no payment rule 8, no
+        // provenance. The version still rises, so an assignee acting on an older read gets `version_conflict` and
+        // reads the task again (PR 1094's review).
         exec(
             sql,
             "UPDATE task SET version = ?, updated_at = ? WHERE id = ?",
@@ -978,6 +982,7 @@ fn demo_refused(error: DemoError) -> ApiError {
         DemoError::Referenced => ApiError::api(409, "demo_revision_referenced"),
         DemoError::RevisionsFull => ApiError::api(429, "demo_revisions_full"),
         DemoError::Limit => ApiError::api(429, "demo_limit"),
+        DemoError::RefsFull => ApiError::api(409, "design_refs_full"),
     }
 }
 
@@ -1434,12 +1439,22 @@ pub(super) fn owe_rewrite(sql: &SqlStorage, now: i64) -> R<()> {
 }
 
 /// Raises the Demo's access epoch, as the preview's is raised, whenever who may view can shrink, and owes the rewrite.
-/// A room that never set its Demo's access has no row yet: its entries carry epoch 0, and nothing is owed then unless a
-/// revision is live.
+/// A room that never set its Demo's access, nor made a revision current, has no row yet and its entries carry epoch 0:
+/// once it has any revision, the row is made here at epoch 1, so the raise reaches its entries and a removed person's
+/// open session ends at once rather than at the end of its hour (PR 1039's re-review: an organization departure, or any
+/// removal, raised nothing in such a room). A room with no revision has never served a Demo host, so there is no session
+/// to end, and no row is made.
 pub(super) fn raise_epoch(sql: &SqlStorage, now: i64) -> R<()> {
     exec(
         sql,
-        "UPDATE demo_config SET access_epoch = access_epoch + 1",
+        "INSERT INTO demo_config (singleton, access_epoch, version, set_by, set_at)
+           SELECT 1, 1, 1, ?1, ?2 WHERE EXISTS (SELECT 1 FROM demo_revision)
+         ON CONFLICT (singleton) DO UPDATE SET access_epoch = access_epoch + 1",
+        vec!["system".into(), now.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE demo_config SET access_epoch = access_epoch + 1 WHERE NOT EXISTS (SELECT 1 FROM demo_revision)",
         vec![],
     )?;
     let live = !rows(

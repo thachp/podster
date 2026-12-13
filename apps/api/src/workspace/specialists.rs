@@ -120,11 +120,8 @@ pub(super) fn handle_set(
     now: i64,
 ) -> R<Value> {
     authorize(sql, caller, agent)?;
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|k| k != "specialists") {
-        return Err(ApiError::invalid_argument());
-    }
-    let requested: Vec<&str> = fields
+    only_keys(body, crate::closed_bodies::SET_MEMBER_SPECIALISTS)?;
+    let requested: Vec<&str> = body
         .get("specialists")
         .and_then(Value::as_array)
         .ok_or_else(ApiError::invalid_argument)?

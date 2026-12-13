@@ -86,10 +86,15 @@ pub async fn route(
                 incomplete |= unanswered;
                 kept.extend(shown);
                 next_before = page.get("next_before").filter(|v| !v.is_null()).cloned();
-                if kept.len() >= limit {
+                if kept.len() > limit {
                     // Older items of this read that didn't fit come again from the last one shown.
                     kept.truncate(limit);
                     next_before = kept.last().map(|item| item["seq"].clone());
+                    break;
+                }
+                if kept.len() == limit {
+                    // Exactly full: the cursor is the store's own, past this read's hidden items, and there is none when
+                    // the store ran out, so a full last page never points at an empty one.
                     break;
                 }
                 match &next_before {

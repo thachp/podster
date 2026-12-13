@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm.ts";
 import { fakeIds } from "./fake-ids.ts";
 import { rewindTo } from "./schema-steps.ts";
+import { reachedGate, releaseGate } from "./fake-github-gate.ts";
 
 // M5 step 7a: a task's pull request. Linking it at submission, pinning the commit at review, and recording what Podster's
 // own reads of GitHub show, against the fake GitHub. A room's link is written straight into the room, as step 6's tests
@@ -63,17 +64,10 @@ const fake = (body: object) => fetch("https://github-fake.example.com/agent-repo
 const pull = (number: number, patch: Partial<Pull> = {}) => fake({ pulls: { [number]: { head_sha: HEAD, base_sha: BASE, ...patch } } });
 /** Every read made of this test's repository: its path, what the token could do, and the answer's status. */
 const reads = async () => (await (await fetch(`https://github-fake.example.com/agent-reads?repo=${REPO_ID}`)).json()) as { path: string; permissions: object; status: number }[];
-/** Resolves once a mint for this test's repository is waiting at the fake's gate (`mode: "gate"`). */
-const minting = async () => {
-  for (const deadline = Date.now() + 5_000; Date.now() < deadline; ) {
-    const { waiting } = (await (await fetch(`https://github-fake.example.com/agent-gate?repo=${REPO_ID}`)).json()) as { waiting: number };
-    if (waiting > 0) return;
-    await new Promise((x) => setTimeout(x, 2));
-  }
-  throw new Error("no mint reached the gate");
-};
+/** Resolves once a mint for this test's repository is waiting at the fake's gate (`mode: "gate"`). No timer. */
+const minting = () => reachedGate(REPO_ID);
 /** Lets the mint waiting at the gate answer. */
-const release = () => fetch("https://github-fake.example.com/agent-release", { method: "POST", body: JSON.stringify({ id: REPO_ID }) });
+const release = () => releaseGate(REPO_ID);
 /** Every token minted for this test's repository, and whether it's still live. */
 const minted = async () => (await (await fetch(`https://github-fake.example.com/agent-tokens?repo=${REPO_ID}`)).json()) as { token: string; live: boolean; repo: unknown; permissions: object; asked: any }[];
 

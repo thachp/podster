@@ -234,13 +234,7 @@ pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now
     if !may_switch_deliverables(caller) {
         return Err(ApiError::not_allowed());
     }
-    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if !object
-        .keys()
-        .all(|key| key == "policy_version" || key == "enabled")
-    {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(body, crate::closed_bodies::SET_DELIVERABLE_SETTINGS)?;
     require_policy_version(sql, body)?;
     let on = body
         .get("enabled")

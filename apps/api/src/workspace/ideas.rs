@@ -651,15 +651,7 @@ pub(super) fn handle_settings(
         return Err(ApiError::not_allowed());
     }
     require_policy_version(sql, body)?;
-    only_keys(
-        body,
-        &[
-            "policy_version",
-            "enabled",
-            "monthly_limit",
-            "agents_enabled",
-        ],
-    )?;
+    only_keys(body, crate::closed_bodies::SET_IDEA_SETTINGS)?;
     let switch = |name: &str| match body.get(name) {
         None => Ok(None),
         Some(Value::Bool(on)) => Ok(Some(*on)),

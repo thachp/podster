@@ -750,6 +750,12 @@ check "  and in WRANGLER_CACHE_DIR" refused "the configuration's account is the 
 rm -rf "$tmp/wcache"
 fresh; mkdir -p "$work/apps/content/node_modules/.cache/wrangler"; echo "{\"account\":{\"id\":\"$ACCOUNT\"}}" > "$work/apps/content/node_modules/.cache/wrangler/wrangler-account.json"; dc 0 "${files[@]}" || true
 check "apps/content's own cache may hold the account" bash -c "[ $LAST -eq 0 ]"
+# A find that fails can't be read as finding no cached account. (Run as root, an unreadable folder still reads.)
+if [ "$(id -u)" != 0 ]; then
+  fresh; mkdir -p "$work/apps/api/locked"; chmod 000 "$work/apps/api/locked"; dc 1 "${files[@]}" || true
+  chmod 755 "$work/apps/api/locked"
+  check "a find under apps/ that fails is refused" refused "couldn't list the accounts wrangler logins cached under apps/"
+fi
 
 # --- the checkout ---
 fresh; quiet git -C "$work" checkout -b local; dc 1 "${files[@]}" || true

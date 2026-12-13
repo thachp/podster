@@ -7,9 +7,10 @@
 //! still works.
 use super::*;
 use podster_policy::public::{
-    authorize_read_visibility, content_hash, decide_set_visibility, parse_topic, public_content,
-    public_handle_from, utc_day, MemberRow, OpeningRow, PublishRefusal, RoomRow, RoomState, Topic,
-    Visibility, VisibilityChange, VisibilityRead, VisibilityRefusal, VisibilityRequest, Workflow,
+    authorize_read_visibility, authorize_set_visibility, content_hash, decide_set_visibility,
+    parse_topic, public_content, public_handle_from, utc_day, MemberRow, OpeningRow,
+    PublishRefusal, RoomRow, RoomState, Topic, Visibility, VisibilityChange, VisibilityRead,
+    VisibilityRefusal, VisibilityRequest, Workflow,
 };
 
 pub(super) const PUBLIC_ROOMS_VAR: &str = "PUBLIC_ROOMS";
@@ -276,6 +277,18 @@ pub(super) fn handle_set_visibility(
     now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
+    // Who may act depends on which way the room goes, so that is read first, and anything but going public is asked as
+    // going private. Only someone who may then sees the body checked, so a refusal tells nobody else about its shape.
+    let to = if body.get("visibility").and_then(Value::as_str) == Some("public") {
+        Visibility::Public
+    } else {
+        Visibility::Private
+    };
+    let verdict = authorize_set_visibility(caller, to);
+    if !matches!(verdict, Verdict::Allow) {
+        return Err(refusal(VisibilityRefusal::Denied(verdict)));
+    }
+    only_keys(body, crate::closed_bodies::SET_ROOM_VISIBILITY)?;
     let request = parse_request(body)?;
     let state = room_state(sql)?;
     let change =
@@ -377,8 +390,8 @@ pub(super) fn handle_set_topic(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|k| k != "topic") || !fields.contains_key("topic") {
+    only_keys(body, crate::closed_bodies::SET_ROOM_TOPIC)?;
+    if body.get("topic").is_none() {
         return Err(ApiError::invalid_argument());
     }
     let topic = match &body["topic"] {

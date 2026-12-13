@@ -7,7 +7,7 @@ import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { APIError } from "better-auth/api";
 import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
-import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
+import { deletingNow, handleOrgPeople, namesOnly, ORG_BODY_FIELDS, recordInvitationDecline, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
 import { handleRepositoryRecheck } from "./repository-recheck";
 import { mintAssertion, mintHostTokenSpend, type AgentLink, type Identity } from "./assertion";
@@ -27,6 +27,7 @@ import { A2A_CAPABILITIES, type LifecycleOptions } from "./a2a/lifecycle";
 import { buildOAuth, resourceKind, routeOAuth } from "./oauth";
 import { filterPublicRead, publicPassthrough, PUBLIC_READ_CAPABILITIES } from "./public/reads";
 import { roomReadWithNames } from "./member-names";
+import { logged } from "./request-log";
 
 // The public read for `apps/web`, by service binding only (M4 step 7).
 export { PublicReads } from "./public/reads";
@@ -57,6 +58,8 @@ export interface Env {
   /** Overrides the counter's limits. Tests only. */
   STRICT_PER_MINUTE?: string;
   STRICT_PER_DAY?: string;
+  /** "1" logs an ID-only line as each request and API call starts and ends (request-log.ts). The accessibility run only. */
+  REQUEST_LOG?: string;
   /** Email sign-in, off unless all three are set, and only on the application host. See email-sign-in.ts. */
   ENABLE_EMAIL_SIGNIN?: string;
   EMAIL?: EmailBinding;
@@ -318,11 +321,12 @@ export async function resolveAgent(env: Env, provider: "agent_auth" | "mcp_oauth
   return { kind: "agent", id: row.id, org: row.org_id, generation: row.generation, linker: { person: row.linker_id, since: row.linked_at, admin: Boolean(row.linker_admin) } };
 }
 
-export async function callApi(env: Pick<Env, "API" | "ASSERTION_SIGNING_JWK">, identity: Identity, call: ApiCall, timeoutMs = API_TIMEOUT_MS): Promise<Response> {
+export async function callApi(env: Pick<Env, "API" | "ASSERTION_SIGNING_JWK" | "REQUEST_LOG">, identity: Identity, call: ApiCall, timeoutMs = API_TIMEOUT_MS): Promise<Response> {
   const headers: Record<string, string> = { "x-podster-assertion": await mintAssertion(identity, env.ASSERTION_SIGNING_JWK), "content-type": "application/json" };
   if (call.idempotencyKey) headers["idempotency-key"] = call.idempotencyKey;
   try {
-    return await env.API.fetch(new Request(`https://api.internal${call.path}`, { method: call.method, headers, body: call.body, signal: AbortSignal.timeout(timeoutMs) }));
+    const url = `https://api.internal${call.path}`;
+    return await logged(env, "api", call.method, url, () => env.API.fetch(new Request(url, { method: call.method, headers, body: call.body, signal: AbortSignal.timeout(timeoutMs) })));
   } catch (error) {
     // A panic in the API hangs its request, so callers get a clear answer instead of hanging too.
     return denied("upstream_unavailable", (error as Error)?.name === "TimeoutError" ? 504 : 502);
@@ -1401,9 +1405,11 @@ async function handleOrganizations(request: Request, env: Env, person: string): 
     return json({ organizations: results });
   }
   if (request.method !== "POST" || !sameOrigin(request, env)) return denied("not_allowed", 403);
-  const body = await request.json<{ name?: unknown }>().catch(() => null);
+  const body = await request.json<Record<string, unknown>>().catch(() => null);
   const name = typeof body?.name === "string" ? body.name.trim() : "";
-  if (!validName(name)) return denied("invalid_argument", 400);
+  // A field the body doesn't name is refused here, after the sign-in, origin and limit checks (architect 2026-12-13), so
+  // whoever they refuse gets the same answer with or without one.
+  if (!validName(name) || !namesOnly(body, ORG_BODY_FIELDS.createOrganization)) return denied("invalid_argument", 400);
   const id = newId("org");
   const now = Date.now();
   await env.DB.batch([
@@ -1613,6 +1619,8 @@ const appHandler = {
     if (publicRead) return publicRead;
     const named = await withInviterName(env, request.method, path, response);
     if (named) return named;
+    const declined = await recordInvitationDecline(env, request.method, path, text, identity.id, response);
+    if (declined) return declined;
     // People's display names on the room's members read, only on rows the API already sent (issue 784).
     const roomRead = await roomReadWithNames(env.DB, request.method, path, response);
     if (roomRead) return roomRead;
@@ -1916,7 +1924,7 @@ function insecureRequest(request: Request, env: Env): Response | null {
   return new Response(null, { status: 301, headers: { location: `${new URL(env.BASE_URL).origin}${url.pathname}${url.search}` } });
 }
 
-export default {
+const entry = {
   // The resource URL comes from the environment, so the provider is built per deployment rather than at import.
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(Promise.all([cleanUp(env), retryDepartures(env), sweepPairings(env), sweepOrgDeletions(env)]));
@@ -1951,4 +1959,10 @@ export default {
     }
     return withHsts(await routeOAuth(oauth, request, env, ctx, appHandler), env);
   },
+};
+
+export default {
+  scheduled: entry.scheduled,
+  // Each request's start and end, only when REQUEST_LOG is "1" (request-log.ts).
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => logged(env, "gateway", request.method, request.url, () => entry.fetch(request, env, ctx)),
 };

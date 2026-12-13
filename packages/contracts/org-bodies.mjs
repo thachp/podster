@@ -1,7 +1,11 @@
 // Closed organization bodies (architect 2026-12-13): the gateway answers organizations.yaml's routes itself, and each body
 // refuses a field it doesn't name with `invalid_argument`. So every body there says `additionalProperties: false`, and the
 // gateway's ORG_BODY_FIELDS in apps/gateway/src/organizations.ts names exactly each body's properties, so neither side
-// drifts. org-bodies.test.mjs shows each rule finds what it must.
+// drifts. Each list must also be read, as `ORG_BODY_FIELDS.<operationId>` in code rather than a comment, by one of the
+// gateway files that answer these routes (organizations.ts, org-delete.ts, and index.ts for `/api/orgs` itself), so a
+// list nothing checks fails too. org-bodies.test.mjs shows each rule finds what it must.
+
+import { blank } from "./gateway-wiring.mjs";
 
 const METHODS = ["get", "post", "put", "patch", "delete"];
 
@@ -27,7 +31,14 @@ export function gatewayBodyLists(source) {
 
 const resolve = (doc, schema) => (schema?.$ref ? doc.components?.schemas?.[schema.$ref.split("/").pop()] : schema);
 
-export function orgBodyProblems(organizations, gatewaySource) {
+/** The operationIds whose list the given gateway sources read, outside comments. */
+export function listsRead(sources) {
+  const read = new Set();
+  for (const source of sources) for (const [, operationId] of blank(source).matchAll(/ORG_BODY_FIELDS\.(\w+)/g)) read.add(operationId);
+  return read;
+}
+
+export function orgBodyProblems(organizations, gatewaySource, readers = null) {
   const problems = [];
   const bodies = new Map();
   for (const item of Object.values(organizations.paths ?? {})) {
@@ -48,6 +59,10 @@ export function orgBodyProblems(organizations, gatewaySource) {
     if (!contract) { problems.push(`organizations.ts: ${operationId} isn't an organizations.yaml operation with a JSON body`); continue; }
     for (const key of keys) if (!contract.has(key)) problems.push(`organizations.yaml: ${operationId}: the gateway takes \`${key}\`, which the contract doesn't name`);
     for (const key of contract) if (!keys.includes(key)) problems.push(`organizations.yaml: ${operationId}: the contract names \`${key}\`, which the gateway refuses`);
+  }
+  if (readers) {
+    const read = listsRead(readers);
+    for (const operationId of lists.keys()) if (!read.has(operationId)) problems.push(`organizations.ts: ${operationId}'s list isn't read by the route that answers it`);
   }
   return problems;
 }

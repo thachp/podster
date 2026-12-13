@@ -1,6 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { Env } from "../src/index";
+import worker, { type Env, type RateLimit } from "../src/index";
 
 // The organization routes the gateway answers itself refuse a body field they don't name with `invalid_argument`
 // (architect 2026-12-13), but only after their own checks: whoever may not act, or holds a wrong or used invitation link,
@@ -55,6 +55,52 @@ beforeAll(async () => {
 });
 
 describe("an organization's closed bodies", () => {
+  const ownOrgs = async (who: Person) => (await dash(who, "GET", "/orgs")).body.organizations.map((o: any) => o.id).sort() as string[];
+
+  it("refuses an unnamed field, or a body that isn't an object, when creating an organization, and creates nothing", async () => {
+    const person = await signUp();
+    const before = await ownOrgs(person);
+    for (const body of [{ name: "Acme", slug: "acme" }, { name: "Acme", invited_org_id: "org_other" }, ["Acme"], "Acme"]) {
+      const refused = await dash(person, "POST", "/orgs", body);
+      expect([refused.status, refused.code]).toEqual([400, "invalid_argument"]);
+    }
+    expect(await ownOrgs(person)).toEqual(before);
+    const made = await dash(person, "POST", "/orgs", { name: "  Acme  " });
+    expect([made.status, made.body]).toEqual([200, { id: expect.stringMatching(/^org_/), name: "Acme", role: "admin" }]);
+  });
+
+  it("answers whoever creating an organization refuses the same with or without an unnamed field", async () => {
+    const person = await signUp();
+    const before = await ownOrgs(person);
+    const post = (headers: Record<string, string>) => async (body: Record<string, unknown>) => {
+      const res = await call("/api/orgs", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+      const parsed = await res.json<any>();
+      return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined };
+    };
+    // Signed out, from another site, or with a name that's no name at all: the same answer either way.
+    await sameRefusal(post({ origin: BASE }), { name: "Acme" }, [401, "sign_in_required"]);
+    await sameRefusal(post({ cookie: person.cookie, origin: "https://elsewhere.test" }), { name: "Acme" }, [403, "not_allowed"]);
+    await sameRefusal(post({ cookie: person.cookie }), { name: "Acme" }, [403, "not_allowed"]);
+    await sameRefusal(post({ cookie: person.cookie, origin: BASE }), { name: "   " }, [400, "invalid_argument"]);
+    await sameRefusal(post({ cookie: person.cookie, origin: BASE }), { name: "x".repeat(201) }, [400, "invalid_argument"]);
+    // Over either limit: the 429 comes first, with or without the field.
+    const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
+    for (const limited of [["RL_SENSITIVE", "create-org:"], ["RL_PERSON", "person:"]] as const) {
+      const keys: string[] = [];
+      const fake: RateLimit = { limit: async ({ key }) => (keys.push(key), { success: !key.startsWith(limited[1]) }) };
+      const send = async (body: Record<string, unknown>) => {
+        const request = new Request(`${BASE}/api/orgs`, { method: "POST", headers: { cookie: person.cookie, origin: BASE, "content-type": "application/json" }, body: JSON.stringify(body) });
+        const res = await worker.fetch(request, { ...e, [limited[0]]: fake } as never, ctx);
+        expect(res.headers.get("retry-after")).toBe("60");
+        const parsed = await res.json<any>();
+        return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined };
+      };
+      await sameRefusal(send, { name: "Acme" }, [429, "rate_limited"]);
+      expect(keys.filter((key) => key.startsWith(limited[1]))).toHaveLength(2);
+    }
+    expect(await ownOrgs(person)).toEqual(before);
+  });
+
   it("refuses an unnamed field when an admin changes a role, and leaves the role as it was", async () => {
     const admin = await signUp();
     const org = await newOrg(admin);

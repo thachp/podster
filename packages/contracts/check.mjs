@@ -102,7 +102,7 @@ for (const id of operations.keys()) if (!covered.has(id) && !personOnly.includes
 // A person's pairing operations are person_only.
 for (const id of ["startPairing", "getPairing", "activatePairing", "cancelPairing"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 
-// The gateway's own dashboard routes for an organization's people. They never reach the API, so they aren't capabilities.
+// The gateway's own dashboard routes for organizations and their people. They never reach the API, so they aren't capabilities.
 const organizations = parse(readFileSync(new URL("organizations.yaml", import.meta.url), "utf8"));
 for (const [path, item] of Object.entries(organizations.paths)) {
   if (!path.startsWith("/api/")) problems.push(`organizations.yaml: ${path} isn't a dashboard route`);
@@ -112,7 +112,8 @@ for (const [path, item] of Object.entries(organizations.paths)) {
   }
 }
 // Each of their bodies is closed, and the gateway's ORG_BODY_FIELDS names exactly its properties (architect 2026-12-13).
-problems.push(...orgBodyProblems(organizations, readFileSync(new URL("../../apps/gateway/src/organizations.ts", import.meta.url), "utf8")));
+const gatewaySource = (file) => readFileSync(new URL(`../../apps/gateway/src/${file}`, import.meta.url), "utf8");
+problems.push(...orgBodyProblems(organizations, gatewaySource("organizations.ts"), ["organizations.ts", "org-delete.ts", "index.ts"].map(gatewaySource)));
 
 // The gateway's own pairing routes (M7 step 5(b)): each reaches exactly one of the API's pairing operations, every one is
 // reached, the person's are on their session under `/api/pairing`, and Runner's redeem alone takes a host proof, off

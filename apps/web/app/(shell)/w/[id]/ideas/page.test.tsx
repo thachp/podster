@@ -168,8 +168,13 @@ describe("Ideas, while idea rewards are off or on (slice R8)", () => {
     expect(asked).not.toContain(`${BASE}/rewards/offer`);
   });
 
-  it("tells a human admin the same from their own offer, and never asks for the owner's figures", async () => {
+  const asAdmin = () => {
     me = "per_Admin";
+    room = { ...room, members: [...(room.members as object[]), { principal_id: "per_Admin", kind: "person", org_id: "org_a", role: "admin", name: "Dana Kim" }] };
+  };
+
+  it("tells a human admin the same from their own offer, and never asks for the owner's figures", async () => {
+    asAdmin();
     replies.set(`${BASE}/settings`, settings({}, { switch: false }));
     replies.set(`${BASE}?view=inbox&limit=100`, list([]));
     replies.set(`${BASE}/rewards/offer`, { ok: true, data: { state: "not_eligible", amount_minor: null, currency: "usd" } });
@@ -177,6 +182,40 @@ describe("Ideas, while idea rewards are off or on (slice R8)", () => {
     const form = await sendForm();
     expect(form).toHaveTextContent("Nothing is paid for ideas from the owner or a human admin.");
     expect(form.textContent).not.toMatch(/owes you nothing/);
+    expect(asked).not.toContain(`${BASE}/rewards`);
+  });
+
+  const fullIdea = (reward: object) => ({
+    ok: true as const,
+    data: {
+      ...summary(1), description: "Let me search by name.", reject_reason: null, erased_at: null, archived_by: null, task: null, duplicate_of: null, history: [],
+      can: { edit: false, withdraw: false, erase: false, triage: true, reopen: false, archive: false }, reward,
+    },
+  });
+  const adminOpens = async (reward: object) => {
+    asAdmin();
+    replies.set(`${BASE}/settings`, settings({}, { switch: false }));
+    replies.set(`${BASE}?view=inbox&limit=100`, list([summary(1)]));
+    replies.set(`${BASE}/rewards/offer`, { ok: true, data: { state: "not_eligible", amount_minor: null, currency: "usd" } });
+    replies.set(`${BASE}/idea_1`, fullIdea(reward));
+    await show({ idea: "idea_1" });
+    return screen.findByRole("region", { name: "Reward" });
+  };
+
+  it("lets a human admin raise a set-aside reward from their own not_eligible offer, with none of the owner's figures", async () => {
+    const part = await adminOpens({ state: "set_aside", shown_minor: 2000, currency: "usd", round_id: "ird_1", reward: null });
+    expect(part).toHaveTextContent("$20 if it's accepted. Shown to Rosa when it was sent. You can raise it when you accept, never lower it.");
+    await userEvent.click(screen.getByRole("button", { name: "Accept…" }));
+    expect(screen.getByRole("textbox", { name: /Reward if you accept/ })).toHaveValue("20");
+    expect(screen.getByText(/Raising it uses what's left in the round, up to \$100 an idea./)).toBeInTheDocument();
+    expect(asked).not.toContain(`${BASE}/rewards`);
+  });
+
+  it("never offers a human admin a reward to add to an idea that reopened with none", async () => {
+    const part = await adminOpens({ state: "ended_on_reopen", shown_minor: 2000, currency: "usd", round_id: "ird_1", reward: null });
+    expect(part).toHaveTextContent("No reward: it reopened when the round couldn't set the $20 aside again.");
+    await userEvent.click(screen.getByRole("button", { name: "Accept…" }));
+    expect(screen.queryByRole("textbox", { name: /reward/i })).toBeNull();
     expect(asked).not.toContain(`${BASE}/rewards`);
   });
 

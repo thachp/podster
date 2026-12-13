@@ -1,6 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 
 // Operators' handling of idea rewards (issue 919 phase 2, slice R7; IDEAS.md sections 7.5 and 11.10; the owner's Q4 and
@@ -10,8 +10,9 @@ import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 // the queue, which writes the routing index its commands use; a confirm that reads the payee's readiness again and
 // transfers once, from the round's own charge; a refused, an unknown and a given-up attempt; the 60-day review and a
 // reward's refund to the funder; a round's refund and its retry under a key of its own; a charge held after a Stripe
-// nudge about a dispute or a Dashboard refund; and a held refund re-indexed on its next read. The rules themselves are
-// crates/core/tests/idea_rewards.rs.
+// nudge about a dispute or a Dashboard refund; a held refund re-indexed on its next read; and "Paid out" (section 11.11):
+// a transferred reward searched for in the payee's payouts, by paid tasks' own search, until a paid one makes it final. The
+// rules themselves are crates/core/tests/idea_rewards.rs.
 
 const BINDINGS = env as any;
 let key: any;
@@ -54,8 +55,8 @@ const refused = (answer: { status: number; code?: string }) => [answer.status, a
 const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 /** Sends what the gateway would for a verified Stripe event: its ID, type and object, and nothing else. */
-async function nudge(object: string, type: string) {
-  const event = { event_id: `evt_${unique()}`, event_type: type, object_id: object, account_id: null };
+async function nudge(object: string, type: string, account: string | null = null) {
+  const event = { event_id: `evt_${unique()}`, event_type: type, object_id: object, account_id: account };
   const text = JSON.stringify(event);
   const now = Math.floor(Date.now() / 1000);
   const signed = await new SignJWT({ kind: "provider_delivery", provider: "stripe", delivery: event.event_id, body_sha256: await sha256(text) })
@@ -387,5 +388,147 @@ describe("operators' idea-reward routes", () => {
     expect(await listed(r.round)).toBeUndefined();
     const paid = await confirm(reward.id, reward.version);
     expect([paid.status, paid.body.status]).toEqual([200, "transferred"]);
+  });
+});
+
+describe("Paid out: a transferred reward's payout (IDEAS.md section 11.11)", () => {
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+  const payout = (id: string, state: { account: string; status: string; automatic?: boolean; created?: number; carries?: string[] }) =>
+    fetch("https://stripe-fake.example.com/payout", { method: "POST", body: JSON.stringify({ id, created: nowSeconds(), ...state }) });
+  const readRow = (r: Room, reward: string) => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT * FROM idea_reward_payout_read WHERE reward_id = ?", reward).one() })) as Promise<any>;
+  const searchNow = (r: Room, reward: string) => inRoom(r.id, (sql) => sql.exec("UPDATE idea_reward_payout_read SET due_read_at = 1 WHERE reward_id = ?", reward));
+  const rewardEvents = (r: Room, type: string) => inRoom(r.id, (sql) => sql.exec("SELECT actor_id, subject_id FROM event WHERE type = ?", type).toArray().map((e: any) => ({ ...e }))) as Promise<any[]>;
+  /** A reward an operator confirmed, so it's `transferred` to the sender's account, and the payment its transfer made there. */
+  async function transferredReward(r: Room) {
+    const { who, account } = await sender(r);
+    const { idea, reward } = await promised(r, who);
+    await listed(reward.id);
+    const done = await confirm(reward.id, reward.version);
+    expect([done.status, done.body?.status], done.text).toEqual([200, "transferred"]);
+    const row = await rewardRow(r, reward.id);
+    return { who, account, idea, reward: reward.id as string, transfer: row.transfer_id as string, payment: `py_Fake${(row.transfer_id as string).slice(7)}` };
+  }
+  const capture = () => {
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    return lines;
+  };
+  afterEach(() => vi.restoreAllMocks());
+
+  it("searches within six hours, records a pending payout, and a payout nudge makes the reward paid_out once Stripe pays it", async () => {
+    const r = await room();
+    const t = await transferredReward(r);
+    // The first search is due within six hours, and the payout nudges' route names the account, the room and the reward.
+    const first = await readRow(r, t.reward);
+    expect(first.due_read_at).toBeGreaterThan(Date.now());
+    expect(first.due_read_at).toBeLessThanOrEqual(Date.now() + 6 * HOUR);
+    expect(await indexed(`${t.account}/${t.reward}`)).toEqual({ kind: "idea_reward_payout", workspace_id: r.id, task_id: t.reward });
+    const po = `po_irp${unique()}`;
+    await payout(po, { account: t.account, status: "pending", carries: [`py_other${unique()}`, t.payment] });
+    // Another account's paid payout, carrying the same ID, is never read for this payee.
+    await payout(`po_irp${unique()}`, { account: `acct_other${unique()}`, status: "paid", carries: [t.payment] });
+    const lines = capture();
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    expect(await rewardRow(r, t.reward)).toMatchObject({ status: "transferred", payout_status: "pending" });
+    const reads = [...(await stripeCalls("path=/v1/payouts")), ...(await stripeCalls("path=/v1/balance_transactions"))].filter((c) => c.account === t.account);
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    expect(reads.every((c) => c.method === "GET" && c.keyed && c.idempotencyKey === null)).toBe(true);
+    expect(await rewardEvents(r, "idea_reward.paid_out")).toEqual([]);
+    // Stripe pays it out; its nudge names the payout and the account, and the reward's own index row routes it here.
+    await payout(po, { account: t.account, status: "paid" });
+    await nudge(po, "payout.paid", t.account);
+    expect((await readRow(r, t.reward)).due_read_at).toBeLessThanOrEqual(Date.now());
+    await alarmPass(stub(r.id));
+    const held = await rewardRow(r, t.reward);
+    expect([held.status, held.payout_status]).toEqual(["paid_out", "paid"]);
+    expect(await rewardEvents(r, "idea_reward.paid_out")).toEqual([{ actor_id: "podster", subject_id: t.who.id }]);
+    expect((await readRow(r, t.reward)).due_read_at).toBeNull();
+    // The payee and the owner see Paid out; a Coordinator still sees only `transferred` (ruling 92).
+    for (const who of [t.who, r.owner]) expect((await api(who, "GET", at(r, `/ideas/${t.idea}`))).body.reward.reward, who.id).toMatchObject({ status: "paid_out", payout_status: "paid" });
+    expect((await api(r.coordinator, "GET", at(r, `/ideas/${t.idea}`))).body.reward.reward).toMatchObject({ status: "transferred", payout_status: null });
+    // Final: a late nudge or search changes nothing.
+    await nudge(po, "payout.updated", t.account);
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    expect((await rewardRow(r, t.reward)).version).toBe(held.version);
+    // IDs and codes only.
+    const joined = lines.join("\n");
+    expect(joined).toContain(t.reward);
+    for (const secret of [t.account, po, t.payment, t.transfer]) expect(joined).not.toContain(secret);
+  });
+
+  it("follows a failed payout's money to the payout that carries it back, and passes over a manual one", async () => {
+    const r = await room();
+    const t = await transferredReward(r);
+    const failed = `po_irp${unique()}`;
+    await payout(failed, { account: t.account, status: "failed", created: nowSeconds() - 60, carries: [t.payment] });
+    const manual = `po_irp${unique()}`;
+    await payout(manual, { account: t.account, status: "paid", automatic: false, carries: [t.payment] });
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    expect(await rewardRow(r, t.reward)).toMatchObject({ status: "transferred", payout_status: "failed" });
+    expect((await stripeCalls("path=/v1/balance_transactions")).filter((c) => c.query.includes(manual))).toEqual([]);
+    // Until then the next search waits its six hours.
+    expect((await readRow(r, t.reward)).due_read_at).toBeGreaterThan(Date.now());
+    await payout(`po_irp${unique()}`, { account: t.account, status: "paid", carries: [failed] });
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    expect(await rewardRow(r, t.reward)).toMatchObject({ status: "paid_out", payout_status: "paid" });
+  });
+
+  it("keeps a paid reward transferred while its round's charge is held for a dispute", async () => {
+    const r = await room();
+    const t = await transferredReward(r);
+    await payout(`po_irp${unique()}`, { account: t.account, status: "paid", carries: [t.payment] });
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO idea_round_hold (round_id, reason, read_owed, read_at, updated_at) VALUES (?, 'dispute', 0, 1, 1) ON CONFLICT (round_id) DO UPDATE SET reason = 'dispute', read_owed = 0", r.round));
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    expect(await rewardRow(r, t.reward)).toMatchObject({ status: "transferred", payout_status: "paid" });
+    expect(await rewardEvents(r, "idea_reward.paid_out")).toEqual([]);
+    // The hold lifted: the next search makes it final.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_round_hold SET reason = NULL WHERE round_id = ?", r.round));
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    expect(await rewardRow(r, t.reward)).toMatchObject({ status: "paid_out", payout_status: "paid" });
+  });
+
+  it("sends a reward transferred sixty days with no paid payout to operators, who can't refund or transfer it, and stops searching", async () => {
+    const r = await room();
+    const t = await transferredReward(r);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_reward SET transferred_at = ? WHERE id = ?", Date.now() - 61 * 24 * HOUR, t.reward));
+    await searchNow(r, t.reward);
+    await alarmPass(stub(r.id));
+    const held = await rewardRow(r, t.reward);
+    expect([held.status, held.review_reason, held.transfer_id]).toEqual(["needs_review", "payout_unmatched_sixty_days", t.transfer]);
+    expect((await readRow(r, t.reward)).due_read_at).toBeNull();
+    expect(await rewardEvents(r, "idea_reward.needs_review")).toEqual([{ actor_id: "podster", subject_id: t.who.id }]);
+    // On the operators' queue; its money left Podster, so neither a refund nor a transfer is possible.
+    expect((await listed(t.reward))?.reward).toMatchObject({ status: "needs_review", review_reason: "payout_unmatched_sixty_days" });
+    expect(refused(await api(OP, "POST", `/v1/operator/idea-rewards/${t.reward}/refund`, { version: held.version }))).toEqual([409, "payment_locked"]);
+    expect(refused(await confirm(t.reward, held.version))).toEqual([409, "payment_locked"]);
+    // A nudge doesn't search it again.
+    await nudge(`po_irp${unique()}`, "payout.paid", t.account);
+    expect((await readRow(r, t.reward)).due_read_at).toBeNull();
+  });
+
+  it("marks due only a room's own reward transferred to the nudge's account, whatever the index names", async () => {
+    const a = await room();
+    const ta = await transferredReward(a);
+    const b = await room();
+    const tb = await transferredReward(b);
+    // A row naming B's reward under room A, and one naming A's reward under B's account: neither room marks anything.
+    await BINDINGS.DB.prepare("INSERT INTO stripe_object_index (object_id, kind, workspace_id, task_id, created_at) VALUES (?, 'idea_reward_payout', ?, ?, ?)").bind(`${ta.account}/${tb.reward}`, a.id, tb.reward, Date.now()).run();
+    await BINDINGS.DB.prepare("INSERT INTO stripe_object_index (object_id, kind, workspace_id, task_id, created_at) VALUES (?, 'idea_reward_payout', ?, ?, ?)").bind(`${tb.account}/${ta.reward}`, a.id, ta.reward, Date.now()).run();
+    await inRoom(a.id, (sql) => sql.exec("UPDATE idea_reward SET payee_account_id = ? WHERE id = ?", `acct_moved${unique()}`, ta.reward));
+    const [beforeA, beforeB] = [(await readRow(a, ta.reward)).due_read_at, (await readRow(b, tb.reward)).due_read_at];
+    await nudge(`po_irp${unique()}`, "payout.paid", ta.account);
+    await nudge(`po_irp${unique()}`, "payout.paid", tb.account);
+    expect((await readRow(a, ta.reward)).due_read_at).toBe(beforeA);
+    // B's own row still routes B's reward.
+    expect((await readRow(b, tb.reward)).due_read_at).toBeLessThanOrEqual(Date.now());
+    expect(beforeB).toBeGreaterThan(Date.now());
+    // An account nobody holds routes nowhere.
+    await nudge(`po_irp${unique()}`, "payout.paid", `acct_nobody${unique()}`);
   });
 });

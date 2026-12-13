@@ -1161,6 +1161,60 @@ pub fn decide_round_refund(
     }
 }
 
+/// **Paid out** (IDEAS.md section 11.11): a `transferred` reward becomes `paid_out`, final, once Podster finds its transfer's
+/// money in a payout of the payee's account that Stripe reports `paid`. The search and its rules are paid tasks', in
+/// [`crate::payment_payout`], taken here through its generic functions, never copied: matching only through a payout's
+/// balance transactions, failed and canceled payouts followed, manual ones passed over, bounded reads, and 60 days without
+/// a `paid` payout sending the reward to operators ([`REVIEW_PAYOUT_UNMATCHED`]).
+pub use crate::payment_payout::{PayoutMove, PayoutState, REVIEW_PAYOUT_UNMATCHED};
+
+/// How often a `transferred` reward's payout is searched for with no nudge: the six hours paid tasks re-read a record holding
+/// money in.
+pub const PAYOUT_RECHECK_MS: i64 = crate::payment_refunds::HOLDING_RECHECK_MS;
+
+/// What the payout a read found (`seen`, `None` when none carried the money) does to a reward in `status`, whose
+/// `payout_status` is `recorded`. Only a `transferred` reward moves. While the round's charge is held for a dispute
+/// (`dispute_held`, open or lost: the room's hold doesn't tell them apart, so it fails closed), a `paid` payout is only
+/// recorded and the reward stays `transferred`, not final, as a paid task with a dispute open does.
+pub fn observe_reward_payout(
+    status: RewardStatus,
+    seen: Option<PayoutState>,
+    recorded: Option<PayoutState>,
+    dispute_held: bool,
+) -> PayoutMove {
+    crate::payment_payout::observe(
+        status == RewardStatus::Transferred,
+        seen,
+        recorded,
+        dispute_held,
+    )
+}
+
+/// Whether a reward goes to `needs_review` ([`REVIEW_PAYOUT_UNMATCHED`]) at `now`: still `transferred`, no `paid` payout
+/// recorded, its round's charge not held for a dispute, and its transfer at least 60 days old. Its scheduled searches stop
+/// then ([`payout_read_due`]): an operator looks in Stripe's Dashboard.
+pub fn reward_unmatched_too_long(
+    status: RewardStatus,
+    transferred_at: Option<i64>,
+    recorded: Option<PayoutState>,
+    dispute_held: bool,
+    now: i64,
+) -> bool {
+    crate::payment_payout::unmatched_after(
+        status == RewardStatus::Transferred,
+        transferred_at,
+        recorded,
+        dispute_held,
+        now,
+    )
+}
+
+/// Whether a reward's payout is searched for at all: only while it's `transferred`. Once `paid_out` (final), or sent to
+/// review, nothing reads it again.
+pub fn payout_read_due(status: RewardStatus) -> bool {
+    status == RewardStatus::Transferred
+}
+
 /// A promised reward's payout facts, as stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Payout<'a> {

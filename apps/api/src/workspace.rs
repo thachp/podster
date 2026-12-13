@@ -94,6 +94,7 @@ mod held;
 mod hostname;
 mod hostname_recheck;
 mod idea_reward_lines;
+mod idea_reward_paid_out;
 mod idea_reward_payouts;
 mod idea_rewards;
 mod ideas;

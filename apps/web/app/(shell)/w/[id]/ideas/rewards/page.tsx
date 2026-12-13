@@ -11,7 +11,8 @@ import { loadNames, orgRows } from "../../tasks/load-tasks";
 import { roomPeopleNamesOf } from "../../team/model";
 import { ideasHref, pageHref, type IdeaSettings } from "../model";
 import { RewardChip } from "../reward-bits";
-import { dollars, endedLine, rewardWhy, type IdeaRewards } from "../reward-model";
+import { dollars, endedLine, PUBLIC_ROOM, rewardWhy, type IdeaRewards } from "../reward-model";
+import type { RoomVisibilityValue } from "../../settings/visibility-model";
 import { CloseRound, OpenRound } from "./round-controls";
 
 const ROW = "grid gap-x-4 gap-y-0.5 border-b border-border py-2.5 last:border-b-0 sm:grid-cols-[10rem_minmax(0,1fr)]";
@@ -41,7 +42,15 @@ function Facts({ label, rows }: { label: string; rows: [string, React.ReactNode]
 export default async function IdeaRewardsPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const base = `/api/v1/workspaces/${encodeURIComponent(id)}/ideas`;
-  const [room, read, settingsRead, identity] = await Promise.all([loadWorkroom(id), gatewayQuery<IdeaRewards>(`${base}/rewards`), gatewayQuery<IdeaSettings>(`${base}/settings`), getIdentity()]);
+  const [room, read, settingsRead, identity, visibilityRead] = await Promise.all([
+    loadWorkroom(id),
+    gatewayQuery<IdeaRewards>(`${base}/rewards`),
+    gatewayQuery<IdeaSettings>(`${base}/settings`),
+    getIdentity(),
+    // Idea rewards are for private rooms only (the owner's Q1). The owner's read of who can see the room says which it is.
+    gatewayQuery<RoomVisibilityValue>(`/api/v1/workspaces/${encodeURIComponent(id)}/visibility`),
+  ]);
+  const isPublic = visibilityRead.ok && visibilityRead.data.visibility === "public";
   const header = (
     <PageHeader
       title="Rewards for ideas"
@@ -100,7 +109,13 @@ export default async function IdeaRewardsPage({ params }: { params: Promise<{ id
             first.
           </Notice>
         ) : null}
-        <OpenRound roomId={id} enabled={rewards.can.open && rewards.switched_on && ideasOn !== false && !archived} />
+        {isPublic ? (
+          <Notice tone="info" className="max-w-[720px]">
+            {PUBLIC_ROOM}
+          </Notice>
+        ) : (
+          <OpenRound roomId={id} enabled={rewards.can.open && rewards.switched_on && ideasOn !== false && !archived} />
+        )}
       </>
     );
   } else if (round.status === "checkout_open") {
@@ -126,7 +141,7 @@ export default async function IdeaRewardsPage({ params }: { params: Promise<{ id
             ["Closes", round.closes_at === null ? "30 days after funding" : `${dayOf(round.closes_at)}, 30 days after funding`],
           ]}
         />
-        {rewards.can.close && !archived ? <CloseRound roomId={id} round={{ id: round.id, version: round.version, refund_minor: Math.max(0, round.funded_minor - round.committed_minor), committed_minor: round.committed_minor }} /> : null}
+        {rewards.can.close && !archived ? <CloseRound roomId={id} round={{ id: round.id, version: round.version, committed_minor: round.committed_minor }} /> : null}
       </>
     );
   }

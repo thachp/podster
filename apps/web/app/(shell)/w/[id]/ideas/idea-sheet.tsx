@@ -745,7 +745,8 @@ function RewardSection({ context, first, own }: { context: IdeaSheetContext; fir
       </>
     );
   } else {
-    const text = lineText(line, idea.status, own, first);
+    const canRaise = context.triager && !own && rewardFieldOf(line, context.rewards?.on ?? null, context.rewards?.roundOpen ?? false, false)?.kind === "raise";
+    const text = lineText(line, idea.status, own, first, canRaise);
     if (!text) return null;
     body = <span className="text-sm">{text}</span>;
   }

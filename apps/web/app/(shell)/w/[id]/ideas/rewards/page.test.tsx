@@ -58,21 +58,24 @@ describe("Rewards for ideas, for the room's owner", () => {
     expect(within(list).getByRole("link", { name: "IDEA-0004" })).toHaveAttribute("href", "/w/ws_1/ideas?idea=idea_1");
     expect(screen.queryByRole("form", { name: "Open a funded round" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Close the round…" }));
-    expect(screen.getByRole("group", { name: "Close the round?" })).toHaveTextContent("$75 comes back to you as one refund. The $25 promised is still paid.");
+    expect(screen.getByRole("group", { name: "Close the round?" })).toHaveTextContent("What isn't promised comes back to you as one refund. The $25 promised is still paid.");
+    expect(screen.getByRole("group", { name: "Close the round?" })).not.toHaveTextContent("$75");
   });
 
   it("closes at the round's version and says the refund is only requested", async () => {
     const sent: { url: string; body: unknown }[] = [];
     vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
       sent.push({ url, body: JSON.parse(String(init.body)) });
-      return new Response(JSON.stringify(round({ status: "closed" })), { status: 200 });
+      // The server's refund ($60) differs from funded minus promised ($75): the page says the server's (the 1170 review, L1).
+      return new Response(JSON.stringify(round({ status: "closed", refund_minor: 6000, refund_status: "requested" })), { status: 200 });
     });
     replies.set(`${BASE}/rewards`, rewards({ round: round(), can: { open: false, close: true } }));
     await show();
     await userEvent.click(screen.getByRole("button", { name: "Close the round…" }));
     await userEvent.click(screen.getByRole("button", { name: "Close and refund" }));
     expect(sent).toEqual([{ url: `${BASE}/rounds/ird_aaaa/close`, body: { version: 4 } }]);
-    expect(await screen.findByText("Closed. Refund of $75 requested; it shows Refunded once Stripe confirms.")).toBeInTheDocument();
+    expect(await screen.findByText("Closed. Refund of $60 requested; it shows Refunded once Stripe confirms.")).toBeInTheDocument();
+    expect(screen.queryByText(/\$75/)).toBeNull();
   });
 
   it("waits for Stripe while the Checkout page is open, and opens nothing else", async () => {
@@ -124,6 +127,17 @@ describe("Rewards for ideas, for the room's owner", () => {
     expect(tab.location.replace).not.toHaveBeenCalled();
     expect(tab.close).toHaveBeenCalled();
     expect(await screen.findByText("Couldn't open Stripe's page. Nothing was paid.")).toBeInTheDocument();
+  });
+});
+
+describe("Rewards for ideas, in a public room (the 1170 review, L3)", () => {
+  it("tells the owner it's for private workrooms only instead of offering a fund form", async () => {
+    replies.set(`${BASE}/rewards`, rewards({ can: { open: false, close: false } }));
+    replies.set("/api/v1/workspaces/ws_1/visibility", { ok: true, data: { visibility: "public" } });
+    await show();
+    expect(screen.getByText(/Private workrooms only: this workroom is public, so no round can be opened here./)).toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "Open a funded round" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Fund through Stripe" })).toBeNull();
   });
 });
 

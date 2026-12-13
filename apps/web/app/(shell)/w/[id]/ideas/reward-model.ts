@@ -188,7 +188,7 @@ export function neutralWhy(reward: Pick<IdeaReward, "status">, first: string): s
  * The idea sheet's Reward section before (or without) a promise (the demo's `irwSheetPart`): what the sender was shown and
  * where the money went. Null for `promised`, which shows the reward itself.
  */
-export function lineText(line: IdeaRewardLine, status: string, own: boolean, first: string): string | null {
+export function lineText(line: IdeaRewardLine, status: string, own: boolean, first: string, canRaise = false): string | null {
   const shown = line.shown_minor === null ? "The reward" : `The ${dollars(line.shown_minor)} reward`;
   switch (line.state) {
     case "ended_with_round":
@@ -198,7 +198,7 @@ export function lineText(line: IdeaRewardLine, status: string, own: boolean, fir
     case "set_aside":
       return line.shown_minor === null
         ? null
-        : `${dollars(line.shown_minor)} if it's accepted. ${own ? "It was fixed when you sent it and can't go down." : `Shown to ${first} when it was sent. You can raise it when you accept, never lower it.`}`;
+        : `${dollars(line.shown_minor)} if it's accepted. ${own ? "It was fixed when you sent it and can't go down." : `Shown to ${first} when it was sent.${canRaise ? " You can raise it when you accept, never lower it." : ""}`}`;
     case "released":
       return `No reward: ${status === "withdrawn" ? "it was withdrawn" : "only accepted ideas are paid"}.${line.shown_minor === null ? "" : ` The ${dollars(line.shown_minor)} it held went back to the round.`}`;
     default:
@@ -211,12 +211,12 @@ export type RewardField = { kind: "raise"; shown: number } | { kind: "add" } | n
 
 /**
  * Which reward field the accept panel offers. `on` is what this reader's own reads say about rewards being on: true, false,
- * or null when they can't tell (a human admin's offer is `not_eligible`). A raise is offered unless rewards are known to be
- * off; an add only when a funded round is known to be open. Rust decides the accept again either way.
+ * or null when they can't tell (a human admin's offer is `not_eligible`). Either field is offered only when they're known to
+ * be on; an add also needs a funded round known to be open. Anyone else accepts at the amount shown. Rust decides again.
  */
 export function rewardFieldOf(line: IdeaRewardLine | undefined, on: boolean | null, roundOpen: boolean, agentIdea: boolean): RewardField {
-  if (!line || agentIdea || line.reward !== null) return null;
-  if (line.state === "set_aside" && line.shown_minor !== null && on !== false) return { kind: "raise", shown: line.shown_minor };
+  if (!line || agentIdea || line.reward !== null || on !== true) return null;
+  if (line.state === "set_aside" && line.shown_minor !== null) return { kind: "raise", shown: line.shown_minor };
   if (line.state === "ended_on_reopen" && on === true && roundOpen) return { kind: "add" };
   return null;
 }
@@ -254,17 +254,25 @@ export function endedLine(round: IdeaRound): string {
     const why = round.failure_code === "rewards_off" ? "A payment arrived while idea rewards were switched off, so it funds nothing." : round.failure_code === "payment_amount_mismatch" ? "Stripe took a different amount than the budget, so it funds nothing." : "Its payment is with Podster's operators, so it funds nothing.";
     return `Didn't open. ${why} ${refund}`;
   }
-  const amount = round.refund_minor ?? Math.max(0, round.funded_minor - round.committed_minor);
+  // The refund's amount is the server's own `refund_minor`; the web never works it out. Without one, it's said without an amount.
+  const amount = round.refund_minor;
   const back =
     round.refund_status === "refunded"
-      ? `${dollars(amount)} refunded to you.`
+      ? amount === null ? "What wasn't promised was refunded to you." : `${dollars(amount)} refunded to you.`
       : round.refund_status === "failed"
-        ? `The ${dollars(amount)} refund didn't go through; Podster's operators look at it.`
+        ? amount === null ? "The refund didn't go through; Podster's operators look at it." : `The ${dollars(amount)} refund didn't go through; Podster's operators look at it.`
         : round.refund_status === "requested"
-          ? `${dollars(amount)} refund requested; it shows Refunded once Stripe confirms.`
+          ? amount === null ? "A refund of what wasn't promised is requested; it shows Refunded once Stripe confirms." : `${dollars(amount)} refund requested; it shows Refunded once Stripe confirms.`
           : "Nothing was left to refund.";
   const when = round.closed_at === null ? "Closed" : `Closed ${dayOf(round.closed_at)}${round.close_reason === "thirty_days" ? ", 30 days after funding" : ""}`;
   return `${when}. ${back} ${dollars(round.committed_minor)} promised to senders is still paid.`;
+}
+
+/** What closing said, from the round the server answered: its own `refund_minor`, never a figure the web worked out. */
+export function closedText(round: Pick<IdeaRound, "refund_minor" | "refund_status"> | null): string {
+  if (!round || round.refund_status === null) return round?.refund_minor === 0 ? "Closed. Nothing was left to refund." : "Closed.";
+  if (round.refund_minor === null) return "Closed. A refund of what wasn't promised is requested; it shows Refunded once Stripe confirms.";
+  return round.refund_minor > 0 ? `Closed. Refund of ${dollars(round.refund_minor)} requested; it shows Refunded once Stripe confirms.` : "Closed. Nothing was left to refund.";
 }
 
 /** Refusals in the demo's words, for the round's controls and the accept panel's reward. Anything else falls back. */
@@ -293,4 +301,6 @@ export function settingState(rewards: IdeaRewards | null): string {
   if (rewards.round?.status === "checkout_open") return "A round is waiting for Stripe. ";
   return "Off. No round is open, so ideas earn recognition only. ";
 }
+/** Idea rewards are for private rooms only (the owner's Q1): what a public room's owner is told instead of a fund form. */
+export const PUBLIC_ROOM = "Private workrooms only: this workroom is public, so no round can be opened here. Anything already promised or being refunded still settles.";
 export const SETTING_RULE = "Private workrooms only. Only the owner funds a round, and only the person who sent an idea is paid.";

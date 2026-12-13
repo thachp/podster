@@ -9,7 +9,7 @@ import { closeTab, goToStripe, NOT_OPENED, openStripeTab } from "../../tasks/tas
 import { FIELD } from "../../team/field";
 import { CommandNotice, useCommands } from "../../team/commands";
 import { explainRefusal } from "../../team/model";
-import { dollars, parseDollars, ROUND_REFUSALS, roundProblem } from "../reward-model";
+import { closedText, dollars, parseDollars, ROUND_REFUSALS, roundProblem, type IdeaRound } from "../reward-model";
 
 const explainRound = (code: string, status: number) => ROUND_REFUSALS[code] ?? explainRefusal(code, status);
 const LABEL = "text-sm font-medium";
@@ -100,17 +100,18 @@ export function OpenRound({ roomId, enabled }: { roomId: string; enabled: boolea
 }
 
 /** "Close the round…" (the demo's `irw-close`): one refund of what isn't promised, shown as requested until Stripe confirms it. */
-export function CloseRound({ roomId, round }: { roomId: string; round: { id: string; version: number; refund_minor: number; committed_minor: number } }) {
+export function CloseRound({ roomId, round }: { roomId: string; round: { id: string; version: number; committed_minor: number } }) {
   const commands = useCommands(null);
   const [asking, setAsking] = useState(false);
   const [pending, setPending] = useState(false);
   const busy = pending || commands.retrying;
   const close = async () => {
     setPending(true);
-    await commands.send(
+    await commands.send<IdeaRound>(
       `/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas/rounds/${encodeURIComponent(round.id)}/close`,
       { version: round.version },
-      round.refund_minor > 0 ? `Closed. Refund of ${dollars(round.refund_minor)} requested; it shows Refunded once Stripe confirms.` : "Closed. Nothing was left to refund.",
+      // The amount refunded is the closed round's own `refund_minor`, as the server answered it.
+      (closed) => closedText(closed && typeof closed === "object" ? closed : null),
       { focus: true, explain: explainRound, onOk: () => setAsking(false) },
     );
     setPending(false);
@@ -122,7 +123,7 @@ export function CloseRound({ roomId, round }: { roomId: string; round: { id: str
         <div role="group" aria-label="Close the round?" className="flex max-w-[720px] flex-col gap-2 rounded-lg border border-border p-4">
           <p className="font-medium">Close the round?</p>
           <p className="text-sm text-muted-foreground">
-            {dollars(round.refund_minor)} comes back to you as one refund. The {dollars(round.committed_minor)} promised is still paid. Every reward set aside and not promised ends, so ideas nobody has decided on lose theirs, and their senders see that.
+            What isn&apos;t promised comes back to you as one refund. The {dollars(round.committed_minor)} promised is still paid. Every reward set aside and not promised ends, so ideas nobody has decided on lose theirs, and their senders see that.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button type="button" kind="need" needsYou disabled={busy} onClick={() => void close()}>

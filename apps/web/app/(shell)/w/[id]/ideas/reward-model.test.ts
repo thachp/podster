@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dollars, endedLine, lineText, mineLine, neutralWhy, offerLine, rewardFieldOf, rewardOf, rewardsVisible, roundProblem, settingState, type IdeaRewardLine, type IdeaRewards, type IdeaRound } from "./reward-model";
+import { closedText, dollars, endedLine, lineText, mineLine, neutralWhy, offerLine, rewardFieldOf, rewardOf, rewardsVisible, roundProblem, settingState, type IdeaRewardLine, type IdeaRewards, type IdeaRound } from "./reward-model";
 
 const round = (over: Partial<IdeaRound> = {}): IdeaRound => ({
   id: "ird_1", status: "funded", version: 1, funder_id: "per_Owner", base_minor: 2000, budget_minor: 10000, currency: "usd", fee_minor: 0, payment_method: "card",
@@ -34,9 +34,10 @@ describe("idea rewards, as the screens say them", () => {
     expect(mineLine({ state: "not_eligible", amount_minor: null, currency: "usd" })).toBeNull();
   });
 
-  it("offers a raise on a set-aside reward unless rewards are known to be off, and an add only into an open round", () => {
+  it("offers a raise on a set-aside reward only when rewards are known to be on, and an add only into an open round", () => {
     expect(rewardFieldOf(line(), true, true, false)).toEqual({ kind: "raise", shown: 2000 });
-    expect(rewardFieldOf(line(), null, false, false)).toEqual({ kind: "raise", shown: 2000 });
+    // Only when this reader's own read says rewards are on (the 1170 review, L2): a human admin who can't tell gets none.
+    expect(rewardFieldOf(line(), null, false, false)).toBeNull();
     expect(rewardFieldOf(line(), false, true, false)).toBeNull();
     expect(rewardFieldOf(line({ state: "ended_on_reopen" }), true, true, false)).toEqual({ kind: "add" });
     expect(rewardFieldOf(line({ state: "ended_on_reopen" }), null, false, false)).toBeNull();
@@ -68,11 +69,17 @@ describe("idea rewards, as the screens say them", () => {
     expect(endedLine(round({ status: "needs_review", failure_code: "rewards_off" }))).toMatch(/^Didn't open. A payment arrived while idea rewards were switched off, so it funds nothing. Podster's operators refund it to you/);
     expect(endedLine(round({ status: "closed", closed_at: null, refund_minor: 7500, refund_status: "requested" }))).toBe("Closed. $75 refund requested; it shows Refunded once Stripe confirms. $25 promised to senders is still paid.");
     expect(endedLine(round({ status: "closed", closed_at: null, refund_minor: 7500, refund_status: "refunded" }))).toMatch(/\$75 refunded to you\./);
+    // The server's figure, never funded minus promised (here $75); without one, no amount at all (the 1170 review, L1).
+    expect(endedLine(round({ status: "closed", closed_at: null, refund_minor: 6000, refund_status: "requested" }))).toMatch(/^Closed. \$60 refund requested/);
+    expect(endedLine(round({ status: "closed", closed_at: null, refund_minor: null, refund_status: "requested" }))).toBe("Closed. A refund of what wasn't promised is requested; it shows Refunded once Stripe confirms. $25 promised to senders is still paid.");
+    expect(closedText(round({ status: "closed", refund_minor: 6000, refund_status: "requested" }))).toBe("Closed. Refund of $60 requested; it shows Refunded once Stripe confirms.");
+    expect(closedText(round({ status: "closed", refund_minor: null, refund_status: "requested" }))).not.toMatch(/\$/);
   });
 
   it("tells an idea's sender and triagers where its reward went, and everyone outside ruling 92 only a neutral line", () => {
     expect(lineText(line(), "new", true, "You")).toBe("$20 if it's accepted. It was fixed when you sent it and can't go down.");
-    expect(lineText(line(), "new", false, "Rosa")).toBe("$20 if it's accepted. Shown to Rosa when it was sent. You can raise it when you accept, never lower it.");
+    expect(lineText(line(), "new", false, "Rosa", true)).toBe("$20 if it's accepted. Shown to Rosa when it was sent. You can raise it when you accept, never lower it.");
+    expect(lineText(line(), "new", false, "Rosa")).toBe("$20 if it's accepted. Shown to Rosa when it was sent.");
     expect(lineText(line({ state: "released" }), "withdrawn", false, "Rosa")).toBe("No reward: it was withdrawn. The $20 it held went back to the round.");
     expect(lineText(line({ state: "ended_with_round" }), "new", false, "Rosa")).toBe("The $20 reward ended with the round, before anyone decided. If it's accepted now, nothing is paid.");
     expect(neutralWhy({ status: "pending" }, "Rosa")).toBe("Promised to Rosa. Podster pays it through Stripe.");

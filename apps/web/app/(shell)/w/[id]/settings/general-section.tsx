@@ -71,8 +71,6 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
   // A refusal says this deployment or this person has no Ideas to show: the rows stay out. An outage says so in the row.
   const ideasOutage = !ideasResult.ok && (ideasResult.status === 0 || ideasResult.status === 429 || ideasResult.status >= 500);
   const isOwner = identity.ok && identity.data.id === room.owner;
-  // Idea rewards (issue 919 phase 2): under the Ideas rows while Ideas is on, and only while the API says rewards are on.
-  const rewardsRow = ideas?.enabled ? await ideaRewardsRow(id, isOwner) : null;
   // The room's Ship switch (issue 891): on unless turned off, and off and locked on an existing repository.
   const shipLocked = room.ship_locked === true;
   const shipOn = room.ship_enabled !== false && !shipLocked;
@@ -84,6 +82,8 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
   const candidates = heirs.map((member) => ({ id: member.principal_id, name: names[member.principal_id] ?? null }));
 
   const isPublic = visibility.ok ? visibility.data.visibility === "public" : false;
+  // Idea rewards (issue 919 phase 2): under the Ideas rows while Ideas is on, and only while the API says rewards are on.
+  const rewardsRow = ideas?.enabled ? await ideaRewardsRow(id, isOwner, isPublic) : null;
   const suspended = visibility.ok && "suspension" in visibility.data ? visibility.data.suspension : null;
   // The whole visibility read comes only to the owner and admins. A member's carries the value alone, and offers no change.
   const full = manages && visibility.ok && "preview" in visibility.data ? visibility.data : null;

@@ -19,7 +19,9 @@ module.exports = ({ src, indexHtml, views, section }) => {
   location.hash = '#app'; __t.fromHash();
   want('branch rows', 'aria-label="Branches"', 'Preview branch', 'It can\'t be changed yet.', 'Release branch', 'Same as the preview branch', 'data-act="br-edit"', 'The owner and human admins can change these, as people. Agents never can');
   click({ act: 'br-edit' });
-  for (const [v, msg] of [['podster/x', 'Names under podster/'], ['bad..name', 'Git doesn'], ['-x', 'Git doesn'], ['x.lock', 'Git doesn'], ['HEAD', 'Git doesn'], ['a b', 'Use letters, numbers'], ['main', 'is the preview branch'], ['x'.repeat(101), '100 characters']]) { S.rb.draft = v; __t.render(); want('name ' + v, msg, 'aria-invalid="true"'); }
+  for (const [v, msg] of [['podster/x', 'podster and names under podster/ are taken'], ['Podster/x', 'podster and names under podster/ are taken'], ['PODSTER/a/b', 'podster and names under podster/ are taken'], ['podster', 'podster and names under podster/ are taken'], ['Podster', 'podster and names under podster/ are taken'], ['bad..name', 'Git doesn'], ['-x', 'Git doesn'], ['x.lock', 'Git doesn'], ['HEAD', 'Git doesn'], ['a b', 'Use letters, numbers'], ['main', 'is the preview branch'], ['x'.repeat(101), '100 characters']]) { S.rb.draft = v; __t.render(); want('name ' + v, msg, 'aria-invalid="true"'); }
+  // Core refuses podster and podster/… in any case (release_branches.rs), and nothing else that only starts with or contains podster.
+  for (const v of ['podsterx', 'team/podster', 'podster-site']) { S.rb.draft = v; __t.render(); none('name ' + v, 'aria-invalid="true"'); }
   S.rb.draft = 'production'; submit('br-name'); if (S.rb.ask || S.rb.err.indexOf('already exists') < 0) throw new Error('existing branch adopted'); want('exists', 'already exists. Pick a name that doesn');
   S.rb.draft = 'release'; submit('br-name'); if (S.rb.ask !== 'set') throw new Error('valid name not confirmed');
   want('set confirm', 'Release from ' + rel + '?', 'Releases waiting for approval end', 'What\'s live stays live', 'data-act="br-go" data-v="set"');

@@ -1,4 +1,4 @@
-import { MAX_CACHED_NODES, PARSE_TIME_LIMIT_MS, WORKER_RETRY_AFTER_MS, WORKER_START_LIMIT_MS } from "./limits";
+import { MAX_CACHED_NODES, MAX_STOPPING_WORKERS, PARSE_TIME_LIMIT_MS, WORKER_RETRY_AFTER_MS, WORKER_START_LIMIT_MS, WORKER_STOP_GRACE_MS } from "./limits";
 import type { ParsedBody } from "./parse";
 
 type Listener = (parsed: ParsedBody | null) => void;
@@ -17,6 +17,13 @@ let startsFailed = 0;
 let unavailableUntil = 0;
 let current: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
+/**
+ * When each worker that was told to stop is surely gone. terminate() doesn't stop a busy worker at once, so text made to time out
+ * could otherwise keep several running together. A new worker starts only while at most MAX_STOPPING_WORKERS are counted here,
+ * so at most that many plus one run at a time; the rest waits.
+ */
+let stopping: number[] = [];
+let stoppedTimer: ReturnType<typeof setTimeout> | undefined;
 
 const unavailable = () => Date.now() < unavailableUntil;
 
@@ -75,7 +82,10 @@ function startWorker(): void {
 
 function endWorker() {
   clearTimeout(timer);
-  worker?.terminate();
+  if (worker) {
+    worker.terminate();
+    stopping.push(Date.now() + WORKER_STOP_GRACE_MS);
+  }
   worker = null;
   ready = false;
   current = null;
@@ -85,17 +95,27 @@ function endWorker() {
 function startFailed(): void {
   endWorker();
   startsFailed += 1;
-  if (startsFailed < 2) return startWorker();
+  if (startsFailed < 2) return pump();
   startsFailed = 0;
   unavailableUntil = Date.now() + WORKER_RETRY_AFTER_MS;
   [...waiting.keys()].forEach((text) => notify(text, null));
+}
+
+/** Whether another worker may start now. If not, the queue goes on once the oldest stopped one is surely gone. */
+function mayStart() {
+  const now = Date.now();
+  stopping = stopping.filter((gone) => gone > now);
+  if (stopping.length <= MAX_STOPPING_WORKERS) return true;
+  clearTimeout(stoppedTimer);
+  stoppedTimer = setTimeout(pump, Math.min(...stopping) - now);
+  return false;
 }
 
 function pump() {
   if (unavailable() || current !== null) return;
   const next = [...near].find((text) => waiting.has(text)) ?? waiting.keys().next().value;
   if (next === undefined) return;
-  if (!worker) startWorker();
+  if (!worker && mayStart()) startWorker();
   if (!worker || !ready) return;
   current = next;
   worker.postMessage({ text: next });
@@ -141,6 +161,8 @@ export function prioritizeParse(text: string) {
 /** For tests: back to a fresh page. */
 export function resetParseClient() {
   endWorker();
+  stopping = [];
+  clearTimeout(stoppedTimer);
   cache.clear();
   cachedNodes = 0;
   waiting.clear();

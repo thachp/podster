@@ -8,6 +8,8 @@ export class FakeWorker {
   onerror: (() => void) | null = null;
   asked: string[] = [];
   terminated = false;
+  /** When it was told to stop, by the page's clock. */
+  terminatedAt: number | null = null;
 
   constructor() {
     if (FakeWorker.refuse) throw new Error("refused by policy");
@@ -18,6 +20,7 @@ export class FakeWorker {
   }
   terminate() {
     this.terminated = true;
+    this.terminatedAt = Date.now();
   }
   ready() {
     this.onmessage?.({ data: { ready: true } });

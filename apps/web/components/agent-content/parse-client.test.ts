@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MAX_CACHED_NODES, PARSE_TIME_LIMIT_MS, WORKER_RETRY_AFTER_MS, WORKER_START_LIMIT_MS } from "./limits";
+import { MAX_CACHED_NODES, MAX_STOPPING_WORKERS, PARSE_TIME_LIMIT_MS, WORKER_RETRY_AFTER_MS, WORKER_START_LIMIT_MS, WORKER_STOP_GRACE_MS } from "./limits";
 import { cachedParse, prioritizeParse, requestParse, resetParseClient } from "./parse-client";
 import { FakeWorker } from "./test-worker";
 
@@ -196,5 +196,74 @@ describe("parsing in a worker", () => {
     expect(FakeWorker.last).not.toBe(worker);
     FakeWorker.last.ready();
     expect(FakeWorker.last.asked).toEqual(["next"]);
+  });
+});
+
+/** Workers that may still be running: never told to stop, or told less than the grace ago. A fake never finishes on its own. */
+const liveWorkers = () => FakeWorker.all.filter((worker) => worker.terminatedAt === null || Date.now() - worker.terminatedAt < WORKER_STOP_GRACE_MS).length;
+
+describe("text made to time out", () => {
+  /** Runs hostile bodies through workers that never answer, noting the most running at once. */
+  function flood(count: number) {
+    const listeners = Array.from({ length: count }, (_, index) => {
+      const listener = vi.fn();
+      requestParse(`hostile ${index}`, listener);
+      return listener;
+    });
+    let most = 0;
+    // A worker says it's ready once, like a real one; saying it again would clear the time limit.
+    const started = new Set<FakeWorker>();
+    for (let step = 0; step < 3_000 && listeners.some((listener) => listener.mock.calls.length === 0); step++) {
+      for (const worker of FakeWorker.all.filter((worker) => !started.has(worker))) {
+        started.add(worker);
+        worker.ready();
+      }
+      most = Math.max(most, liveWorkers());
+      vi.advanceTimersByTime(10);
+      most = Math.max(most, liveWorkers());
+    }
+    return { listeners, most };
+  }
+
+  it("never has more workers running than one parsing plus the few still stopping", () => {
+    const { most } = flood(8);
+    expect(most).toBe(MAX_STOPPING_WORKERS + 1);
+    expect(FakeWorker.all).toHaveLength(8);
+  });
+
+  it("still gives every timed-out body its plain fallback, once", () => {
+    const { listeners } = flood(8);
+    for (const listener of listeners) {
+      expect(listener).toHaveBeenCalledOnce();
+      expect(listener).toHaveBeenCalledWith(null);
+    }
+  });
+
+  it("waits for a stopped worker to be surely gone before starting another, then goes on", () => {
+    const listeners = ["a", "b", "c"].map((text) => {
+      const listener = vi.fn();
+      requestParse(text, listener);
+      return listener;
+    });
+    FakeWorker.last.ready();
+    vi.advanceTimersByTime(PARSE_TIME_LIMIT_MS);
+    // The first is stopping, and a second starts beside it.
+    expect(FakeWorker.all).toHaveLength(2);
+    FakeWorker.last.ready();
+    vi.advanceTimersByTime(PARSE_TIME_LIMIT_MS);
+    // Both are stopping: nothing new starts, and "c" waits rather than failing.
+    expect(FakeWorker.all).toHaveLength(2);
+    expect(listeners[2]).not.toHaveBeenCalled();
+    // Until the first is surely gone.
+    vi.advanceTimersByTime(WORKER_STOP_GRACE_MS - PARSE_TIME_LIMIT_MS - 1);
+    expect(FakeWorker.all).toHaveLength(2);
+    vi.advanceTimersByTime(1);
+    expect(FakeWorker.all).toHaveLength(3);
+    FakeWorker.last.ready();
+    expect(FakeWorker.last.asked).toEqual(["c"]);
+    FakeWorker.last.answer();
+    expect(listeners[2].mock.calls[0][0]).not.toBeNull();
+    expect(listeners[0]).toHaveBeenCalledWith(null);
+    expect(listeners[1]).toHaveBeenCalledWith(null);
   });
 });

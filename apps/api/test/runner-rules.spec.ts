@@ -306,6 +306,46 @@ describe("confirmations (RP-02; gate (1))", () => {
     expect([over.status, over.code]).toEqual([429, "rate_limited"]);
   });
 
+  it("count only what passed authority, wasn't a replay and had a valid body (PR 1098 review)", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    // Refused bodies use none of the 60.
+    for (let i = 0; i < 5; i++) expect((await confirm(id, { revision: 2, outcome: "applied" })).code).toBe("invalid_argument");
+    const key = `rru-count-${crypto.randomUUID()}`;
+    expect((await confirm(id, { revision: 1, outcome: "applied" }, RUNNER, key)).status).toBe(200);
+    for (let i = 1; i < 60; i++) expect((await confirm(id, { revision: 1, outcome: "applied" })).status).toBe(200);
+    // At the limit, a replay still gets its stored answer, and a refused body still names its field.
+    const replay = await confirm(id, { revision: 1, outcome: "applied" }, RUNNER, key);
+    expect([replay.status, replay.body?.status], replay.text).toEqual([200, "applied"]);
+    expect((await confirm(id, { revision: 1, outcome: "maybe" })).body.error?.details?.field).toBe("outcome");
+    const over = await confirm(id, { revision: 1, outcome: "applied" });
+    expect([over.status, over.code]).toEqual([429, "rate_limited"]);
+  });
+
+  it("take the pairing only at the credential's own connection generation, checked against the room's fence in the transaction (PR 1098 review)", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    const body = { revision: 1, outcome: "applied" };
+    const generation = (gen: number) => runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(RUNNER.id)), (_: any, state: any) => {
+      state.storage.sql.exec("UPDATE connection SET generation = ?", gen);
+    });
+    try {
+      // The Principal is at a later generation than the credential's: a disconnect came after the assertion. The
+      // request's own generation check refuses it first; the pairing read's generation tie (policy's
+      // `holds_runner_pairing`, unit-tested there) covers a disconnect landing between that check and the pairing read.
+      await generation(2);
+      expect((await confirm(id, body)).code).toBe("agent_disconnected");
+      expect(await all(id, "SELECT * FROM runner_rules_status")).toEqual([]);
+    } finally {
+      await generation(1);
+    }
+    expect((await confirm(id, body)).status).toBe(200);
+    // Once the room holds that disconnect's fence, the same credential's confirmation is refused in the transaction.
+    await inRoom(id, (sql) => sql.exec("INSERT INTO principal_fence (principal_id, min_generation) VALUES (?, 2)", RUNNER.id));
+    expect((await confirm(id, { revision: 1, outcome: "not_applied", code: "rules_invalid" })).code).toBe("agent_disconnected");
+    expect(await all(id, "SELECT agent_id, applied_revision FROM runner_rules_status")).toEqual([{ agent_id: RUNNER.id, applied_revision: 1 }]);
+  });
+
   it("are the only Runner-rules write an archived room takes: the same agent's other writes and the rules' own are refused", async () => {
     const id = await room();
     expect((await set(id, { require_attended: true })).status).toBe(200);

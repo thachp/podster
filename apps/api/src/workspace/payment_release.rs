@@ -19,7 +19,7 @@
 //! refusal: nothing was made, and only an operator's confirm tries again, as a new attempt), or nothing (an unknown outcome:
 //! `provider_unavailable`, and a confirm repeats the same attempt, so Stripe answers the transfer it made, if any). The
 //! transfer closes the record's place in the pilot's ledger. **Transferred is not Paid out**: `paid_out` waits on a read of
-//! the payee's bank payout, which this slice doesn't make.
+//! the payee's bank payout, which the record's reads make once it's transferred (`super::payment_payout`).
 //!
 //! Logs carry the record's ID and fixed codes. Never an amount, an account, a URL, a key or anything Stripe answered.
 use super::payments::{
@@ -420,6 +420,14 @@ fn finish_attempt(
             // has to settle keeps counting, which fails closed.
             if became {
                 owe_ledger_close(sql, pay, now)?;
+                // "Paid out": a transferred record's payout is searched for on its reads, so one is always due, within the
+                // six hours a record holding money is read again in (`podster_core::payment_payout`).
+                let next = now.saturating_add(podster_core::payment_refunds::HOLDING_RECHECK_MS);
+                exec(
+                    sql,
+                    "UPDATE task_payment SET due_read_at = MIN(COALESCE(due_read_at, ?), ?) WHERE id = ?",
+                    vec![next.into(), next.into(), pay.into()],
+                )?;
             }
         }
         (TransferOutcome::Failed, _) => {

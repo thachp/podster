@@ -105,14 +105,26 @@ function Held({ card, roomName, agentNames, inRoom }: { card: RulesCard; roomNam
   );
 }
 
-/** What keeps the cards from being whole, said quietly: the demo has no words for it. Nothing while the rules are off. */
-export function RunnerRulesNotes({ rules }: { rules: RulesAttention | undefined }) {
+/**
+ * What keeps the cards from being whole, said quietly: the demo has no words for it. Nothing while the rules are off. The
+ * read answers across rooms and doesn't say which rooms are missing, so on a Today scoped to one room these say they're
+ * about the person's workrooms and may or may not include this one, rather than reading as this room's.
+ */
+export function RunnerRulesNotes({ rules, roomScoped = false }: { rules: RulesAttention | undefined; roomScoped?: boolean }) {
   if (!rules || rules.state === "off") return null;
   if (rules.state === "failed") return <p className="text-sm text-muted-foreground">Couldn&apos;t check whether Runner rules are holding any of your agents.</p>;
   return (
     <>
-      {rules.incomplete ? <p className="text-sm text-muted-foreground">Some workrooms didn&apos;t answer, so Runner rules holding your agents there may be missing.</p> : null}
-      {rules.truncated ? <p className="text-sm text-muted-foreground">Checked Runner rules in your first workrooms only, so some agents they hold may be missing.</p> : null}
+      {rules.incomplete ? (
+        <p className="text-sm text-muted-foreground">
+          {roomScoped ? "Some of your workrooms didn't answer, so Runner rules holding your agents there may be missing. Today can't tell whether this workroom is one of them." : "Some workrooms didn't answer, so Runner rules holding your agents there may be missing."}
+        </p>
+      ) : null}
+      {rules.truncated ? (
+        <p className="text-sm text-muted-foreground">
+          {roomScoped ? "Checked Runner rules in your first workrooms only, so some agents they hold may be missing. Today can't tell whether this workroom was checked." : "Checked Runner rules in your first workrooms only, so some agents they hold may be missing."}
+        </p>
+      ) : null}
     </>
   );
 }

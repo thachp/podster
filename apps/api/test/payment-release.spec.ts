@@ -15,6 +15,9 @@ import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 // - One transfer however often it's asked (PT-13); a refused transfer is `transfer_failed`, tried again only by an
 //   operator as a new attempt (PT-09); an unknown outcome repeats the same attempt.
 // - Transferred is not paid out. Logs and events carry IDs only (PT-12).
+// - Paid out ("Paid out", PT-01's last step): a transferred record becomes `paid_out` only once Podster finds the transfer's
+//   payment in a payout of the payee's own account that Stripe reports `paid`, reading that account's payouts and their
+//   balance transactions with `Stripe-Account`. A failed payout is followed to the payout that carries its money back.
 
 const BINDINGS = env as any;
 let key: any;
@@ -52,7 +55,7 @@ const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromNam
 const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
 const principal = (id: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(id));
 const stripeCalls = async (query: string) => (await (await fetch(`https://stripe-fake.example.com/calls?${query}`)).json()) as any[];
-const script = (what: "session" | "intent" | "account", state: object) => fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
+const script = (what: "session" | "intent" | "account" | "charge", state: object) => fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
 const fault = (id: string, kind: string, times = 1) => fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id, kind, times }) });
 const releaseHeld = (id: string) => fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id, all: true }) });
 const transferRow = (r: { id: string }, pay: string) => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT attempt, outcome FROM task_payment_transfer WHERE payment_id = ?", pay).toArray()[0] }) as any);
@@ -60,8 +63,8 @@ const refused = (answer: { status: number; code?: string }) => [answer.status, a
 const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const form = (call: { body: string }) => Object.fromEntries(new URLSearchParams(call.body));
 
-async function nudge(object: string, type: string) {
-  const event = { event_id: `evt_${unique()}`, event_type: type, object_id: object, account_id: null };
+async function nudge(object: string, type: string, account: string | null = null) {
+  const event = { event_id: `evt_${unique()}`, event_type: type, object_id: object, account_id: account };
   const text = JSON.stringify(event);
   const now = Math.floor(Date.now() / 1000);
   const signed = await new SignJWT({ kind: "provider_delivery", provider: "stripe", delivery: event.event_id, body_sha256: await sha256(text) })
@@ -458,5 +461,260 @@ describe("a transfer attempt whose outcome isn't known (PR 956's review)", () =>
     expect(refused(await confirm(a.pay, held.version))).toEqual([409, "payment_locked"]);
     const open = await runInDurableObject(principal(r.ledger), (_: any, state: any) => state.storage.sql.exec("SELECT open FROM payment_ledger WHERE payment_id = ?", a.pay).one().open);
     expect(open).toBe(1);
+  });
+});
+
+describe("Paid out: the payee's bank payout (PT-01)", () => {
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+  const payout = (id: string, state: { account: string; status: string; automatic?: boolean; created?: number; carries?: string[] }) =>
+    fetch("https://stripe-fake.example.com/payout", { method: "POST", body: JSON.stringify({ id, created: nowSeconds(), ...state }) });
+  /** A transferred task, and the payment its transfer made on the payee's account, which the payee's payouts carry. */
+  async function transferred(r: Room) {
+    const a = await approved(r);
+    const done = await confirm(a.pay, a.version);
+    expect([done.status, done.body?.status], done.text).toEqual([200, "transferred"]);
+    const held = await row(r, a.task);
+    // The transfer's next read is due within the six hours a record holding money is read again in.
+    expect(held.due_read_at).toBeGreaterThan(Date.now());
+    expect(held.due_read_at).toBeLessThanOrEqual(Date.now() + 6 * 60 * 60 * 1000);
+    return { ...a, transfer: held.transfer_id as string, payment: `py_Fake${(held.transfer_id as string).slice(7)}` };
+  }
+  const readNow = (r: Room, pay: string) => inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET due_read_at = 1 WHERE id = ?", pay));
+  const paidOutEvents = (r: Room) => inRoom(r.id, (sql) => sql.exec("SELECT actor_id, subject_id FROM event WHERE type = 'payment.paid_out'").toArray().map((e: any) => ({ ...e })));
+
+  it("waits on a pending payout, then a payout nudge makes the record paid_out once the payout is paid, with an ID-only event", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    const po = `po_pr${unique()}`;
+    await payout(po, { account: r.account, status: "pending", carries: [`py_other${unique()}`, t.payment] });
+    // Another account's payout, carrying the same ID, is never read for this payee.
+    await payout(`po_pr${unique()}`, { account: `acct_other${unique()}`, status: "paid", carries: [t.payment] });
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    let held = await row(r, t.task);
+    expect([held.status, held.payout_status]).toEqual(["transferred", "pending"]);
+    // Every payout read was on the payee's own account, with the header, and nothing was written.
+    const payoutCalls = [...(await stripeCalls("path=/v1/payouts")), ...(await stripeCalls("path=/v1/balance_transactions"))].filter((c) => c.account === r.account);
+    expect(payoutCalls.length).toBeGreaterThanOrEqual(2);
+    expect(payoutCalls.every((c) => c.method === "GET" && c.keyed && c.idempotencyKey === null)).toBe(true);
+    expect(await paidOutEvents(r)).toEqual([]);
+    // Stripe pays it out; its nudge names the payout and the payee's account, and the payee's paid work routes it here.
+    await payout(po, { account: r.account, status: "paid" });
+    await nudge(po, "payout.paid", r.account);
+    expect((await row(r, t.task)).due_read_at).toBeLessThanOrEqual(Date.now());
+    await alarmPass(stub(r.id));
+    held = await row(r, t.task);
+    expect([held.status, held.payout_status]).toEqual(["paid_out", "paid"]);
+    expect(await paidOutEvents(r)).toEqual([{ actor_id: "podster", subject_id: r.owner.id }]);
+    // Final: nothing reads it again, and the payer and the payee both read Paid out.
+    expect(held.due_read_at).toBeNull();
+    for (const who of [r.owner, r.payee]) expect((await api(who, "GET", at(r, `/tasks/${t.task}/payment`))).body).toMatchObject({ status: "paid_out", payout_status: "paid" });
+    const work = await api(r.payee, "GET", "/v1/me/payments");
+    expect(work.body.payments.find((p: any) => p.payment_id === t.pay)).toMatchObject({ status: "paid_out", payout_status: "paid" });
+    // A late nudge or read changes nothing.
+    await nudge(po, "payout.updated", r.account);
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect((await row(r, t.task)).version).toBe(held.version);
+    // IDs and codes only.
+    const joined = lines.join("\n");
+    expect(joined).toContain(t.pay);
+    for (const secret of [r.account, po, t.payment, t.transfer]) expect(joined).not.toContain(secret);
+  });
+
+  it("follows a failed payout's money to the payout that carries it back, and shows the failure until then", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    const failed = `po_pr${unique()}`;
+    await payout(failed, { account: r.account, status: "failed", created: nowSeconds() - 60, carries: [t.payment] });
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "transferred", payout_status: "failed" });
+    const work = await api(r.payee, "GET", "/v1/me/payments");
+    expect(work.body.payments.find((p: any) => p.payment_id === t.pay)).toMatchObject({ status: "transferred", payout_status: "failed" });
+    // The next payout carries the failed one's money back to the bank.
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", carries: [failed] });
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "paid_out", payout_status: "paid" });
+  });
+
+  it("never matches a payout by time alone, passes over a manual one, and stops at a list it can't read whole", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    // Paid, but carrying other money; a manual payout, whose transactions Stripe doesn't list; a payout made long before.
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", carries: [`py_other${unique()}`] });
+    const manual = `po_pr${unique()}`;
+    await payout(manual, { account: r.account, status: "paid", automatic: false, carries: [t.payment] });
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: nowSeconds() - 30 * 24 * 3600, carries: [t.payment] });
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "transferred", payout_status: null });
+    expect(await stripeCalls(`path=/v1/balance_transactions`).then((calls) => calls.filter((c) => c.query.includes(manual)))).toEqual([]);
+    // A payout whose list says there's more, and doesn't hold the money, stops the search: the paid one after it isn't
+    // taken until a read sees the whole of the earlier one.
+    const more = `po_pr${unique()}`;
+    await payout(more, { account: r.account, status: "pending", created: nowSeconds() + 1, carries: [] });
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: nowSeconds() + 2, carries: [t.payment] });
+    await fault(more, "more");
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "transferred", payout_status: null });
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "paid_out", payout_status: "paid" });
+  });
+
+  it("lets a failed payout read change nothing else, and keeps an open dispute's record from going final", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", carries: [t.payment] });
+    // Stripe refuses the payout list (a key without the connected-account permission): the rest of the read settles.
+    await fault(r.account, "permission");
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    let held = await row(r, t.task);
+    expect([held.status, held.payout_status]).toEqual(["transferred", null]);
+    expect(held.last_read_at).toBeGreaterThan(1);
+    expect(held.due_read_at).toBeGreaterThan(Date.now());
+    // A dispute recorded open: the paid payout is recorded, and the record stays transferred, not final.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET dispute_status = 'open' WHERE id = ?", t.pay));
+    await script("charge", { id: t.charge, disputed: true });
+    await fetch("https://stripe-fake.example.com/dispute", { method: "POST", body: JSON.stringify({ id: `dp_pr${unique()}`, charge: t.charge, payment_intent: t.intent, status: "needs_response" }) });
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    held = await row(r, t.task);
+    expect([held.status, held.payout_status, held.dispute_status]).toEqual(["transferred", "paid", "open"]);
+    expect(await paidOutEvents(r)).toEqual([]);
+  });
+
+  const capture = () => {
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    return lines;
+  };
+  const payoutOf = (lines: string[], pay: string) => lines.filter((l) => l.includes('"payments.read"') && l.includes(pay)).map((l) => JSON.parse(l).payout);
+  const payoutLists = async (account: string) => (await stripeCalls("path=/v1/payouts")).filter((c) => c.account === account);
+  const balanceLists = async (account: string) => (await stripeCalls("path=/v1/balance_transactions")).filter((c) => c.account === account);
+
+  it("pages the payee's payouts with starting_after to find an older payout (PR 1171's review)", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    const base = nowSeconds();
+    // Twelve automatic payouts: the oldest carries the transfer, so it's on the second page of ten.
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: base, carries: [t.payment] });
+    for (let i = 1; i <= 11; i++) await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: base + i, carries: [`py_other${unique()}`] });
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "paid_out", payout_status: "paid" });
+    const pages = await payoutLists(r.account);
+    expect(pages.map((c) => c.query.includes("starting_after=po_"))).toEqual([false, true]);
+  });
+
+  it("is unclear, and moves nothing, with more than five pages of payouts or more than ten payouts to list", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    const base = nowSeconds();
+    // Eleven payouts, one page and a bit: the oldest ten carry nothing, so the eleventh, which carries it, is past the cap.
+    for (let i = 0; i < 10; i++) await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: base + i, carries: [`py_other${unique()}`] });
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", created: base + 10, carries: [t.payment] });
+    let lines = capture();
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "transferred", payout_status: null });
+    expect(payoutOf(lines, t.pay)).toEqual(["unclear"]);
+    expect(await balanceLists(r.account)).toHaveLength(10);
+    vi.restoreAllMocks();
+    // Fifty-one payouts: more than five pages of ten, so no payout's transactions are listed at all.
+    const second = await room();
+    const u = await transferred(second);
+    await payout(`po_pr${unique()}`, { account: second.account, status: "paid", created: base, carries: [u.payment] });
+    for (let i = 1; i <= 50; i++) await payout(`po_pr${unique()}`, { account: second.account, status: "paid", created: base + i, carries: [] });
+    lines = capture();
+    await readNow(second, u.pay);
+    await alarmPass(stub(second.id));
+    expect(await row(second, u.task)).toMatchObject({ status: "transferred", payout_status: null });
+    expect(payoutOf(lines, u.pay)).toEqual(["unclear"]);
+    expect(await payoutLists(second.account)).toHaveLength(5);
+    expect(await balanceLists(second.account)).toEqual([]);
+  });
+
+  it("sends a record transferred sixty days with no paid payout to operators, and stops reading it on a schedule", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    const sixtyOneDays = 61 * 24 * 60 * 60 * 1000;
+    // A failed payout carried it, and nothing carried it back since.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET transferred_at = ? WHERE id = ?", Date.now() - sixtyOneDays, t.pay));
+    await payout(`po_pr${unique()}`, { account: r.account, status: "failed", created: nowSeconds() - 50 * 24 * 3600, carries: [t.payment] });
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    const held = await row(r, t.task);
+    expect([held.status, held.review_reason, held.payout_status, held.due_read_at]).toEqual(["needs_review", "payout_unmatched_sixty_days", "failed", null]);
+    expect(held.transfer_id).toBe(t.transfer);
+    const events = await inRoom(r.id, (sql) => sql.exec("SELECT actor_id, subject_id FROM event WHERE type = 'payment.needs_review'").toArray().map((e: any) => ({ ...e })));
+    expect(events).toEqual([{ actor_id: "podster", subject_id: r.owner.id }]);
+    // Operators' actions find a record through the pilot's ledger, which this file's rooms keep apart, so the refusal of a
+    // resume or refund is core's (`NEVER_RESUMED`, `transfer_may_exist`), tested there and in the web's offers.
+    // A later read (a nudge's) leaves it where it is, and sets no schedule.
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    const again = await row(r, t.task);
+    expect([again.status, again.version, again.due_read_at]).toEqual(["needs_review", held.version, null]);
+  });
+
+  it("searches nothing when the transfer read doesn't name the locked account, or names no destination payment", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    await payout(`po_pr${unique()}`, { account: r.account, status: "paid", carries: [t.payment] });
+    // transfer_mismatch: the record's locked account isn't the transfer's destination.
+    const other = `acct_moved${unique()}`;
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET payee_account_id = ? WHERE id = ?", other, t.pay));
+    let lines = capture();
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "transferred", payout_status: null });
+    expect(payoutOf(lines, t.pay)).toEqual(["transfer_mismatch"]);
+    expect([...(await payoutLists(r.account)), ...(await payoutLists(other))]).toEqual([]);
+    vi.restoreAllMocks();
+    // no_destination_payment: the transfer as Stripe holds it names no payment on the account.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET payee_account_id = ? WHERE id = ?", r.account, t.pay));
+    await fetch("https://stripe-fake.example.com/transfer", { method: "POST", body: JSON.stringify({ key: `podster:${t.pay}:transfer_1`, id: t.transfer, amount: 2500, currency: "usd", destination: r.account, source_transaction: t.charge, transfer_group: t.pay }) });
+    lines = capture();
+    await readNow(r, t.pay);
+    await alarmPass(stub(r.id));
+    expect(await row(r, t.task)).toMatchObject({ status: "transferred", payout_status: null });
+    expect(payoutOf(lines, t.pay)).toEqual(["no_destination_payment"]);
+    expect(await payoutLists(r.account)).toEqual([]);
+  });
+
+  it("never marks a record in another room due, whatever the payee's index names", async () => {
+    const a = await room();
+    const ta = await transferred(a);
+    const b = await room();
+    const tb = await transferred(b);
+    // Room B's record is locked to room A's payee account, and A's payee index names B's record under room A, not B.
+    await inRoom(b.id, (sql) => sql.exec("UPDATE task_payment SET payee_account_id = ? WHERE id = ?", a.account, tb.pay));
+    await runInDurableObject(principal(a.payee.id), (_: any, state: any) => {
+      state.storage.sql.exec("DELETE FROM paid_work");
+      state.storage.sql.exec("INSERT INTO paid_work (payment_id, workspace_id, task_id, added_at) VALUES (?, ?, ?, ?)", tb.pay, a.id, ta.task, Date.now());
+    });
+    const [beforeA, beforeB] = [(await row(a, ta.task)).due_read_at, (await row(b, tb.task)).due_read_at];
+    await nudge(`po_pr${unique()}`, "payout.paid", a.account);
+    expect((await row(a, ta.task)).due_read_at).toBe(beforeA);
+    expect((await row(b, tb.task)).due_read_at).toBe(beforeB);
+  });
+
+  it("drops a payout nudge for an account nobody holds, and one whose account isn't the record's", async () => {
+    const r = await room();
+    const t = await transferred(r);
+    const before = (await row(r, t.task)).due_read_at;
+    await nudge(`po_pr${unique()}`, "payout.paid", `acct_nobody${unique()}`);
+    expect((await row(r, t.task)).due_read_at).toBe(before);
+    // The payee's account is the record's; a record locked to another account isn't marked.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET payee_account_id = ? WHERE id = ?", `acct_moved${unique()}`, t.pay));
+    await nudge(`po_pr${unique()}`, "payout.paid", r.account);
+    expect((await row(r, t.task)).due_read_at).toBe(before);
   });
 });

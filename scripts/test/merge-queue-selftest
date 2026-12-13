@@ -665,7 +665,7 @@ check "an INT while a push hangs ends the queue with exit 130" test "$code" -eq 
 check "  promptly, not at the 60 s deadline" within "$began" 10
 check "  and leaves no push running" no_hung_git
 check "  and releases the lock" test ! -e "$lock"
-check "  and removes its worktrees" bash -c "! ls -d '$TMPDIR'/podster-merge-queue/run-*/rebase-807 2> /dev/null | grep -q ."
+check "  and removes its worktrees" test -z "$(ls -d "$TMPDIR"/podster-merge-queue/run-*/rebase-807 2> /dev/null || true)"
 check "  nothing is merged" never_called "^merge-gate"
 
 # net_git_end's KILL pass, on its own: a tree that ignores TERM is KILLed a second later, but only a process that is

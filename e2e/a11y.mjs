@@ -486,6 +486,8 @@ const netLog = browserName === "chromium" && runs("keyboard") ? join(here, "resu
 if (netLog) {
   mkdirSync(dirname(netLog), { recursive: true });
   rmSync(netLog, { force: true });
+  // However the run ends, thrown or stalled too, the whole file doesn't outlive it.
+  process.on("exit", () => rmSync(netLog, { force: true }));
 }
 // Each failed heavy path's window, { label, from, to }, for the parts of the NetLog and the request log that are kept.
 const heavyFailures = [];
@@ -2757,8 +2759,9 @@ async function keyboardPaths(s) {
     if (trace) {
       mkdirSync(dirname(trace), { recursive: true });
       // `loading` and `disabled-by-default-network` add each request's loader steps and its ResourceLoad span (when the browser
-      // started it, got its response and finished), beside devtools.timeline's send and receive. What happened on the socket is
-      // in the NetLog, which a failed heavy path keeps beside this trace (netlog.mjs).
+      // started it, got its response and finished), beside devtools.timeline's send and receive. Their only URL is a request's
+      // own `url`, which devtools.timeline's ResourceSendRequest already has, and they carry no header. What happened on the
+      // socket is in the NetLog, which a failed heavy path keeps beside this trace (netlog.mjs).
       await browser.startTracing(own, { path: trace, categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink", "v8.execute", "loading", "disabled-by-default-network"] });
     }
     // This path's window, from a little before it starts, for the request log and the NetLog if it fails.

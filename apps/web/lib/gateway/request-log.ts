@@ -4,7 +4,9 @@
  * every deployment, nothing is logged. A line carries the layer, its own number for the request, the method, the path's
  * route words and IDs, the status and the time: never a query, body, header or token.
  */
-const WORD = /^[a-z][a-z0-9-]{0,63}$/;
+// A route word: lowercase letters in hyphenated parts, up to 40 characters, or a short one with digits (`v1`, `a2a`). A
+// lowercase token or code with a digit in it is never one, and becomes `:x`.
+const WORD = /^(?:(?=.{1,40}$)[a-z]+(?:-[a-z]+)*|[a-z][a-z0-9]{0,3})$/;
 const ID = /^[a-z]{2,8}_[A-Za-z0-9_-]{1,128}$/;
 
 /** A path with its route words and IDs, and `:x` for any other segment. The gateway and e2e/request-log.mjs keep the same rule. */

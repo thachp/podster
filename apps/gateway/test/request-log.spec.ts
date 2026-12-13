@@ -11,6 +11,8 @@ describe("the request log", () => {
     expect(pathTemplate("/api/v1/workspaces/ws_1aB-2/tasks/tsk_9")).toBe("/api/v1/workspaces/ws_1aB-2/tasks/tsk_9");
     expect(pathTemplate("/api/auth/get-session")).toBe("/api/auth/get-session");
     expect(pathTemplate("/api/v1/people/someone@example.test/Secret%20Name")).toBe("/api/v1/people/:x/:x");
+    expect(pathTemplate("/api/v1/invitations/inv_ws1.abc.s3cretT0ken")).toBe("/api/v1/invitations/:x");
+    expect(pathTemplate("/api/pairing/a3f9c2e1d0/a2a")).toBe("/api/pairing/:x/a2a");
   });
 
   it("logs nothing when REQUEST_LOG isn't 1", async () => {

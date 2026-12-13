@@ -19,6 +19,8 @@ try {
   // The request log.
   check(pathTemplate("/api/v1/workspaces/ws_1/tasks/tsk_2") === "/api/v1/workspaces/ws_1/tasks/tsk_2", "a path keeps its route words and IDs");
   check(pathTemplate("/p/Some%20Name/a@b.test") === "/p/:x/:x", "and hides any other segment");
+  check(pathTemplate("/api/v1/invitations/inv_ws1.abc.s3cretT0ken") === "/api/v1/invitations/:x", "an invitation's token, ID-prefixed with dots, is hidden");
+  check(pathTemplate("/pairing/a3f9c2e1d0/a2a/get-session") === "/pairing/:x/a2a/get-session", "a lowercase code with digits is hidden, and short route words with digits are kept");
   check(requestLine("podster-request gateway#3 start GET /api/v1/me") === "gateway#3 start GET /api/v1/me", "a Worker's start line is kept");
   check(requestLine("\u001b[2mpodster-request api#4 end 200 12ms\u001b[0m") === "api#4 end 200 12ms", "and its end line, without colour");
   check(requestLine("podster-request web#1 start GET /api/v1/me?token=abc") === null, "a Worker line with anything after its path isn't kept");
@@ -45,6 +47,7 @@ try {
     '"events": [',
     `${event(100, { url: "http://app.localhost:1/api/v1/me?token=abc&x=1" })},`,
     `${event(5_000, { line: "GET /api/v1/workspaces/ws_1/tasks/tsk_2?q=hello HTTP/1.1\r\n", headers: ["Host: app.localhost:1", "Cookie: [21 bytes were stripped]"] })},`,
+    `${event(5_050, { url: "http://app.localhost:1/api/v1/invitations/inv_ws1.abc.s3cretT0ken#frag", original_url: "https://app.localhost:1/invite/inv_ws1.abc.s3cretT0ken?next=%2Fw" })},`,
     `${event(5_100, { headers: ["HTTP/1.1 200 OK", "set-cookie: [stripped]", "content-type: application/json"] })},`,
     `${event(5_900, { url: "http://app.localhost:1/last-in-window" })}],`,
   ];
@@ -53,9 +56,10 @@ try {
   writeFileSync(closed, `${lines.join("\n")}\n"polledData": {"socketPoolInfo": [], "later": "http://app.localhost:1/later"}}\n`);
   const [kept] = await keepNetLogWindows(closed, [{ label: "the Task Sheet", from: offset + 4_000, to: offset + 6_000 }], () => join(dir, "out.json"));
   const out = JSON.parse(readFileSync(kept.file, "utf8"));
-  check(kept.events === 3 && out.events.length === 3 && out.constants.timeTickOffset === offset, "only the window's events are kept, the last one too, with the constants a viewer needs");
+  check(kept.events === 4 && out.events.length === 4 && out.constants.timeTickOffset === offset, "only the window's events are kept, the last one too, with the constants a viewer needs");
   const outText = JSON.stringify(out);
-  check(!outText.includes("hello") && outText.includes("?q= HTTP/1.1"), "query values are emptied, names kept");
+  check(!outText.includes("hello") && outText.includes("GET /api/v1/workspaces/ws_1/tasks/tsk_2?:q HTTP/1.1"), "a request line keeps its method and path template, and no query");
+  check(!outText.includes("s3cret") && !outText.includes("frag") && !outText.includes("next") && outText.includes("http://app.localhost:1/api/v1/invitations/:x") && outText.includes("https://app.localhost:1/invite/:x?:q"), "a URL keeps its host and path template, and no token, query or fragment");
   check(!outText.includes("Host:") && !outText.includes("Cookie") && !outText.includes("content-type") && outText.includes("HTTP/1.1 200 OK"), "header lists keep only their status line");
   check(!outText.includes("token") && !outText.includes("/later") && !outText.includes("polledData"), "events outside the window, and the state at close, aren't kept");
   const unfinished = join(dir, "netlog-unfinished.json");

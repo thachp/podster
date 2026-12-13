@@ -382,16 +382,10 @@ jobs:
       # Why, in e2e/install-browser.mjs and docs/m0-gate.md.
       - run: node install-browser.mjs
         working-directory: e2e
-      # eu-stack, which the image lacks, for the renderers' native stacks a stalled run writes (e2e/native-stack.mjs).
-      # From the package lists install-browser.mjs just updated, bounded, and the job goes on without it: the stall file
-      # then says it wasn't taken.
-      - run: sudo -n timeout 120 apt-get install -y --no-install-recommends elfutils
-        continue-on-error: true
       - run: node run-a11y.mjs --skip-web-build --part=keyboard
         working-directory: e2e
       # A heavy path that failed leaves a Chromium performance trace of its page: timings and IDs, no message text beyond
-      # what the seeded fixtures hold. A stalled run also leaves renderer-stacks.txt: thread states, native stacks (addresses,
-      # modules and build IDs) and executable mappings, no memory contents. Only after a failure, and kept briefly.
+      # what the seeded fixtures hold. Only after a failure, and kept briefly.
       - if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

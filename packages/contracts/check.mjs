@@ -19,7 +19,7 @@ import { readRunnerSources, runnerAnswerProblems, runnerKeys } from "./runner-an
 import { ideaRewardProblems } from "./idea-rewards.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { closedBodyProblems } from "./closed-bodies.mjs";
-import { orgBodyProblems } from "./org-bodies.mjs";
+import { AUTH_LISTS, orgBodyProblems } from "./org-bodies.mjs";
 import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
 import { contractTailProblems } from "./sorted-tails.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
@@ -115,6 +115,18 @@ for (const [path, item] of Object.entries(organizations.paths)) {
 // Each of their bodies is closed, and the gateway's ORG_BODY_FIELDS names exactly its properties (architect 2026-12-13).
 const gatewaySource = (file) => readFileSync(new URL(`../../apps/gateway/src/${file}`, import.meta.url), "utf8");
 problems.push(...orgBodyProblems(organizations, gatewaySource("organizations.ts"), ["organizations.ts", "org-delete.ts", "index.ts"].map(gatewaySource)));
+
+// The gateway's own sign-in and connect routes: a consent decision, an agent's claim and an email link. They never reach
+// the API either, and their bodies are closed the same way, against AUTH_BODY_FIELDS (architect 2026-12-13).
+const authRoutes = parse(readFileSync(new URL("auth-routes.yaml", import.meta.url), "utf8"));
+for (const item of Object.values(authRoutes.paths)) {
+  for (const method of ["get", "post", "put", "delete"]) {
+    const id = item[method]?.operationId;
+    if (id && operations.has(id)) problems.push(`auth-routes.yaml: ${id} is also an API operation`);
+    if (id && Object.values(organizations.paths).some((other) => Object.values(other).some((op) => op?.operationId === id))) problems.push(`auth-routes.yaml: ${id} is also an organizations.yaml operation`);
+  }
+}
+problems.push(...orgBodyProblems(authRoutes, gatewaySource("auth-bodies.ts"), ["index.ts", "email-sign-in.ts"].map(gatewaySource), AUTH_LISTS));
 
 // The gateway's own pairing routes (M7 step 5(b)): each reaches exactly one of the API's pairing operations, every one is
 // reached, the person's are on their session under `/api/pairing`, and Runner's redeem alone takes a host proof, off

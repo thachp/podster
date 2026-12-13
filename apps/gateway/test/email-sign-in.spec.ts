@@ -259,12 +259,16 @@ describe("email sign-in", () => {
       expect(sessionCookies(edited)).toEqual([]);
     });
 
-    it("ignores everything a caller sends but the address and where to go", async () => {
+    it("refuses anything a caller sends but the address and where to go, and sends nothing (architect 2026-12-13)", async () => {
       const s = stack();
       const email = unique("extra");
-      await s.fetch(`${APP}/api/auth/sign-in/magic-link`, { method: "POST", headers: { origin: APP, "content-type": "application/json" }, body: JSON.stringify({ email, name: "Chosen name", metadata: { a: 1 }, callbackURL: "/chosen", newUserCallbackURL: "/chosen" }) });
-      await vi.waitFor(() => expect(s.sent).toHaveLength(1));
-      expect(s.sent[0].text).not.toContain("chosen");
+      const refused = await s.fetch(`${APP}/api/auth/sign-in/magic-link`, { method: "POST", headers: { origin: APP, "content-type": "application/json" }, body: JSON.stringify({ email, name: "Chosen name", metadata: { a: 1 }, callbackURL: "/chosen", newUserCallbackURL: "/chosen" }) });
+      expect([refused.status, (await refused.json<any>()).error?.code]).toEqual([400, "invalid_argument"]);
+      expect(s.sent).toEqual([]);
+      expect(await userCalled(email)).toBeNull();
+      // Only the address and where to go, and the plugin is never handed a name or a callback.
+      expect((await s.ask(email, { next: "/chosen" })).status).toBe(200);
+      expect(s.sent).toHaveLength(1);
       const { token } = tokenIn(s.sent[0]);
       await s.use(verifyPath(token));
       expect((await userCalled(email))!.name).toBe("");

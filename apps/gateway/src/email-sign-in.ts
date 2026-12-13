@@ -1,5 +1,7 @@
 import { clientKey, createAuth, denied, json, rateLimited, sameOrigin, sha256Hex, type Env } from "./index";
 import { isTestEmail } from "./test-people";
+import { AUTH_BODY_FIELDS } from "./auth-bodies";
+import { namesOnly } from "./organizations";
 
 export const EMAIL_LINK_ROUTE = "/sign-in/magic-link";
 export const EMAIL_VERIFY_ROUTE = "/magic-link/verify";
@@ -70,8 +72,12 @@ export async function linkTokenHash(token: string) {
 
 const escapeHtml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+// The link's anchor is built outside the paragraph's template, as no template here holds another: packages/contracts reads
+// this file for AUTH_BODY_FIELDS, and its scanner can't follow a backtick inside `${…}`.
+const htmlLine = (line: string, link?: string) => (line === link ? `<a href="${escapeHtml(line)}">Sign in to Podster</a>` : escapeHtml(line));
+
 const send = (env: Env, to: string, subject: string, lines: string[], link?: string) =>
-  env.EMAIL!.send({ to, from: { email: env.EMAIL_FROM!, name: "Podster" }, subject, text: lines.join("\n\n"), html: lines.map((line) => `<p>${line === link ? `<a href="${escapeHtml(line)}">Sign in to Podster</a>` : escapeHtml(line)}</p>`).join("") });
+  env.EMAIL!.send({ to, from: { email: env.EMAIL_FROM!, name: "Podster" }, subject, text: lines.join("\n\n"), html: lines.map((line) => `<p>${htmlLine(line, link)}</p>`).join("") });
 
 /**
  * The link goes to a page that asks for one click, not to the route that spends the token, because mail scanners open
@@ -111,6 +117,10 @@ export async function handleEmailLink(request: Request, env: Env, ctx: Pick<Exec
   const path = new URL(request.url).pathname;
   const clientWait = await waitFor(env, `email-link-client:${broadClient(request)}`, PER_CLIENT);
   if (clientWait > 0) return rateLimited(path, String(clientWait));
+  // A field the body doesn't name is refused here (architect 2026-12-13): after the origin, address and client checks, so
+  // whoever they refuse gets the same answer either way, and before anything reads the address, so the answer is the same
+  // for every address. A refused request spends no address's or the total's allowance, and sends nothing.
+  if (!namesOnly(body, AUTH_BODY_FIELDS.requestEmailSignInLink)) return denied("invalid_argument", 400);
   const accepted = json({ status: true });
   if (isTestEmail(email)) return accepted;
   const hour = Math.floor(Date.now() / HOUR_MS);

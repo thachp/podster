@@ -385,7 +385,9 @@ jobs:
       - run: node run-a11y.mjs --skip-web-build --part=keyboard
         working-directory: e2e
       # A heavy path that failed leaves a Chromium performance trace of its page: timings and IDs, no message text beyond
-      # what the seeded fixtures hold. Only after a failure, and kept briefly.
+      # what the seeded fixtures hold. Beside it, the NetLog's events in that path's window (no header but the status
+      # line, no query value) and the local Workers' request log for it (IDs, method, path, status, time). Only after a
+      # failure, and kept briefly.
       - if: ${{ failure() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -806,6 +808,9 @@ jobs:
         working-directory: e2e
       # The accessibility run's bounds: a wait that never finishes is stopped and named, instead of running out the job's time.
       - run: node bounded-selftest.mjs
+        working-directory: e2e
+      # What a failed heavy keyboard path keeps beside its trace: the Workers' request log and its part of the NetLog, ID-only.
+      - run: node request-log-selftest.mjs
         working-directory: e2e
       # The rehearsal's HTTPS certificate: a server certificate for localhost, trusted by name, never an authority.
       - run: node local-cert-selftest.mjs

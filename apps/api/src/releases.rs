@@ -229,8 +229,9 @@ async fn app_suspension(
     label: &str,
     suspended: bool,
     body: Option<&str>,
+    fields: &[&str],
 ) -> R<std::result::Result<Value, Response>> {
-    let reason = moderation::reason_of(body)?;
+    let reason = moderation::reason_of(body, fields)?;
     if !is_label(label) {
         return Err(ApiError::not_found());
     }
@@ -262,7 +263,7 @@ async fn app_data_delete(
     label: &str,
     body: Option<&str>,
 ) -> R<std::result::Result<Value, Response>> {
-    let reason = moderation::reason_of(body)?;
+    let reason = moderation::reason_of(body, crate::closed_bodies::DELETE_APP_DATA_AS_OPERATOR)?;
     if !is_label(label) {
         return Err(ApiError::not_found());
     }
@@ -294,7 +295,8 @@ async fn app_services_delete(
     label: &str,
     body: Option<&str>,
 ) -> R<std::result::Result<Value, Response>> {
-    let reason = moderation::reason_of(body)?;
+    let reason =
+        moderation::reason_of(body, crate::closed_bodies::DELETE_APP_SERVICES_AS_OPERATOR)?;
     if !is_label(label) {
         return Err(ApiError::not_found());
     }
@@ -326,7 +328,10 @@ async fn storage_cleanup(
     label: &str,
     body: Option<&str>,
 ) -> R<std::result::Result<Value, Response>> {
-    let reason = moderation::reason_of(body)?;
+    let reason = moderation::reason_of(
+        body,
+        crate::closed_bodies::START_STORAGE_CLEANUP_AS_OPERATOR,
+    )?;
     if !is_label(label) {
         return Err(ApiError::not_found());
     }
@@ -415,8 +420,9 @@ async fn hostname_suspension(
     name: &str,
     suspended: bool,
     body: Option<&str>,
+    fields: &[&str],
 ) -> R<std::result::Result<Value, Response>> {
-    let reason = moderation::reason_of(body)?;
+    let reason = moderation::reason_of(body, fields)?;
     if !name.contains('.') {
         return Err(ApiError::invalid_argument());
     }
@@ -458,7 +464,14 @@ async fn content_stop(
     stopped: bool,
     body: Option<&str>,
 ) -> R<std::result::Result<Value, Response>> {
-    let reason = moderation::reason_of(body)?;
+    let reason = moderation::reason_of(
+        body,
+        if stopped {
+            crate::closed_bodies::STOP_CONTENT_DOMAIN
+        } else {
+            crate::closed_bodies::RESUME_CONTENT_DOMAIN
+        },
+    )?;
     let request = json!({ "stopped": stopped, "reason": reason.name() });
     moderation::object_action(
         env,
@@ -527,7 +540,13 @@ pub(crate) async fn answer(
             label_retire(env, caller, label, body).await?
         }
         ["v1", "moderation", "apps", label, verb] => {
-            app_suspension(env, caller, label, *verb == "suspend", body).await?
+            let suspended = *verb == "suspend";
+            let fields = if suspended {
+                crate::closed_bodies::SUSPEND_APP
+            } else {
+                crate::closed_bodies::LIFT_APP_SUSPENSION
+            };
+            app_suspension(env, caller, label, suspended, body, fields).await?
         }
         ["v1", "moderation", "app-hosts", host, verb] => {
             // Telling an app's default host from a custom hostname needs the content domain. With none configured,
@@ -536,10 +555,15 @@ pub(crate) async fn answer(
                 return Err(release_not_available());
             };
             let suspended = *verb == "suspend";
+            let fields = if suspended {
+                crate::closed_bodies::SUSPEND_APP_HOST
+            } else {
+                crate::closed_bodies::LIFT_APP_HOST_SUSPENSION
+            };
             // The name as Podster writes it, so two spellings of a host are one host.
             let name = normalize(host).map_err(|_| ApiError::invalid_argument())?;
             match content_provider::default_host_label_on(&domain, &name) {
-                Some(label) => app_suspension(env, caller, label, suspended, body)
+                Some(label) => app_suspension(env, caller, label, suspended, body, fields)
                     .await?
                     .map(|mut answer| {
                         // Asked by the host, answered by the host. The label is the host's first part, which the
@@ -550,7 +574,10 @@ pub(crate) async fn answer(
                         }
                         answer
                     }),
-                None => hostname_suspension(env, caller, &domain, &name, suspended, body).await?,
+                None => {
+                    hostname_suspension(env, caller, &domain, &name, suspended, body, fields)
+                        .await?
+                }
             }
         }
         ["v1", "moderation", "content-domain", verb] => {

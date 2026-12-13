@@ -396,11 +396,10 @@ pub async fn list_reports(env: &Env, caller: &Caller, url: &Url) -> R<Response> 
     call(env, &path, Method::Get, None).await
 }
 
-pub(crate) fn reason_of(body: Option<&str>) -> R<Reason> {
-    let fields = object(body)?;
-    if fields.keys().any(|k| k != "reason") {
-        return Err(ApiError::invalid_argument());
-    }
+/// An operator action's `{ reason }`, after the operator was checked: `allowed` is the action's list in closed_bodies.rs.
+pub(crate) fn reason_of(body: Option<&str>, allowed: &[&str]) -> R<Reason> {
+    let fields = Value::Object(object(body)?);
+    crate::closed_bodies::only_keys(&fields, allowed)?;
     fields
         .get("reason")
         .and_then(Value::as_str)
@@ -619,7 +618,14 @@ pub async fn set_room_suspension(
     body: Option<&str>,
 ) -> R<Response> {
     require_operator(env, caller)?;
-    let reason = reason_of(body)?;
+    let reason = reason_of(
+        body,
+        if suspended {
+            crate::closed_bodies::SUSPEND_ROOM_PUBLIC_SURFACE
+        } else {
+            crate::closed_bodies::LIFT_ROOM_SUSPENSION
+        },
+    )?;
     let Some(workspace) = room_for_handle(env, handle, false).await? else {
         return Err(ApiError::workspace_not_found());
     };
@@ -654,7 +660,14 @@ pub async fn suspend_room_by_report(
     body: Option<&str>,
 ) -> R<Response> {
     require_operator(env, caller)?;
-    let reason = reason_of(body)?;
+    let reason = reason_of(
+        body,
+        if suspended {
+            crate::closed_bodies::SUSPEND_ROOM_BY_REPORT
+        } else {
+            crate::closed_bodies::LIFT_ROOM_BY_REPORT
+        },
+    )?;
     if !report.starts_with("rpt_") || !valid_id(report) {
         return Err(ApiError::not_found());
     }
@@ -690,7 +703,14 @@ pub async fn set_agent_suspension(
     body: Option<&str>,
 ) -> R<Response> {
     require_operator(env, caller)?;
-    let reason = reason_of(body)?;
+    let reason = reason_of(
+        body,
+        if suspended {
+            crate::closed_bodies::SUSPEND_AGENT_PUBLIC_CLAIMS
+        } else {
+            crate::closed_bodies::LIFT_AGENT_PUBLIC_CLAIMS_SUSPENSION
+        },
+    )?;
     if !valid_id(agent) || !agent.starts_with("agt_") {
         return Err(ApiError::agent_not_found());
     }

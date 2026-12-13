@@ -226,16 +226,16 @@ pub(super) fn may_change(who: &Participant) -> R<()> {
 
 /// The body's `expected_version`, `binding` and `kind` for an add, `binding` for a rename, and nothing else.
 fn parse(body: &Value, asked: &Asked) -> R<(Option<ServiceKind>, u64)> {
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
     let add = matches!(asked, Asked::Add);
-    let allowed: &[&str] = match asked {
-        Asked::Add => &["binding", "kind", "expected_version"],
-        Asked::Rename(_) => &["binding", "expected_version"],
-        Asked::Disconnect(_) | Asked::Reconnect(_) => &["expected_version"],
-    };
-    if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(
+        body,
+        match asked {
+            Asked::Add => crate::closed_bodies::ADD_APP_SERVICE,
+            Asked::Rename(_) => crate::closed_bodies::RENAME_APP_SERVICE,
+            Asked::Disconnect(_) => crate::closed_bodies::DISCONNECT_APP_SERVICE,
+            Asked::Reconnect(_) => crate::closed_bodies::RECONNECT_APP_SERVICE,
+        },
+    )?;
     let kind = if add {
         let kind = body["kind"]
             .as_str()
@@ -285,10 +285,12 @@ pub(super) fn handle_change(
     now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
-    // Who first, then the body: someone who can't change the set learns nothing of what their body should be.
+    // Who first, then the body: someone who can't change the set learns nothing of what their body should be, and that
+    // includes someone whose own place no longer holds.
     may_change(who)?;
     // Ship off (issue 891, ruling 36) refuses this after who is asking: services change what a release carries.
     super::ship::require_on(sql)?;
+    authorize_app_service_change(caller, holds).map_err(denial)?;
     let (kind, expected) = parse(body, asked)?;
     let named_binding;
     let change = match asked {
@@ -315,7 +317,6 @@ pub(super) fn handle_change(
             }
         }
     };
-    authorize_app_service_change(caller, holds).map_err(denial)?;
     let rows_now = stored(sql)?;
     let services: Vec<Service<'_>> = rows_now.iter().map(Row::service).collect();
     let variables: Vec<String> = rows(sql, "SELECT name FROM app_env", vec![])?

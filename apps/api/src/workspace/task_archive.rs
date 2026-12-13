@@ -79,11 +79,14 @@ pub(super) fn handle(
 ) -> R<Value> {
     let mut task = sees(sql, caller, task_id)?;
     allowed(caller)?;
-    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if object.keys().any(|key| key != "version") {
-        return Err(ApiError::invalid_argument());
-    }
-    let expected = object
+    only_keys(
+        body,
+        match wanted {
+            ArchiveMove::Archive => crate::closed_bodies::ARCHIVE_TASK,
+            ArchiveMove::Restore => crate::closed_bodies::RESTORE_TASK,
+        },
+    )?;
+    let expected = body
         .get("version")
         .and_then(Value::as_u64)
         .ok_or_else(ApiError::invalid_argument)?;

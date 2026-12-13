@@ -1471,6 +1471,34 @@ describe("step 10: the repository path in the lifecycle", () => {
     expect(Object.keys(JSON.parse(line)).sort()).toEqual(["agent", "at", "code", "outcome", "task", "workspace"]);
   });
 
+  it("issue 1046: a task that can't be read before the push waits, then is released as `repo_publish_failed`, logged as `publish_task_unreadable`", async () => {
+    const shareRepo = () => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, repository: SCOPE, outputs: "share" }] });
+    const t = await repoSetup(shareRepo());
+    // No owner's yes: the room shares its outputs, so only the read decides.
+    t.prompter.publicationDefault = "later";
+    t.offer(detail("tsk_unread"));
+    const kept = t.gateway.details.tsk_unread;
+    // Once the run has stopped, the task reads as refused until Runner gives up on the push.
+    t.gateway.onCall = (capability) => {
+      t.timeline.push(`call:${capability}`);
+      const refused = t.timeline.includes("adapter:stop") && !t.logged.some((l) => l.includes('"given_up"'));
+      if (refused) delete t.gateway.details.tsk_unread;
+      else t.gateway.details.tsk_unread = kept;
+    };
+    await t.pass();
+    const first = t.clock.now();
+    expect(t.entry("tsk_unread")).toMatchObject({ phase: "held", outcome: "publish_task_unreadable", publish_since: first });
+    expect(t.repo.published).toHaveLength(0);
+    t.clock.at = first + PUBLISH_RETRY_MS;
+    await t.pass();
+    await t.pass();
+    expect(t.repo.published).toHaveLength(0);
+    expect(t.commands("release_task")[0]?.arguments).toMatchObject({ task_id: "tsk_unread", reason: "repo_publish_failed" });
+    const line = JSON.parse(t.logged.find((l) => l.includes('"given_up"')) as string);
+    expect(line).toMatchObject({ at: "lifecycle.publish", outcome: "given_up", code: "publish_task_unreadable" });
+    expect(Object.keys(line).sort()).toEqual(["agent", "at", "code", "outcome", "task", "workspace"]);
+  });
+
   it("the ruling on held publications: other tasks start while one is held, within the owner's limit, which counts it", async () => {
     const limited = (max: number) => ({ ...repoConfig(), max_active_tasks: max });
     // The default limit is one: a held publication is the one, so nothing new is accepted or started.

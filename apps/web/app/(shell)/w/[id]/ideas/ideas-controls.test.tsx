@@ -58,3 +58,30 @@ describe("sending an idea", () => {
     expect(sentText({ remaining: 1, monthly_limit: 3 })).toBe("Sent. That was your last one this month.");
   });
 });
+
+describe("the reward line on the Send form (slice R8)", () => {
+  const withOffer = (offer: React.ComponentProps<typeof IdeaComposer>["offer"]) => render(<IdeaComposer roomId="ws_1" settings={settings} ownerName="Elena Lopez" roomName="Order tracker" triager={false} archived={false} offer={offer} />);
+
+  it("says what an accepted idea earns and the one plain line, from the server's offer", async () => {
+    withOffer({ state: "offered", amount_minor: 2000, currency: "usd" });
+    await userEvent.click(screen.getByRole("button", { name: "Send an idea" }));
+    const form = await screen.findByRole("form", { name: "Send an idea" });
+    expect(form).toHaveTextContent("$20 if it's accepted, paid through Stripe once Podster confirms it. The amount is fixed when you send it.");
+    expect(form).toHaveTextContent("By sending it you agree the workroom may use your idea freely and owes you nothing, unless it's accepted with a reward shown here.");
+    expect(form).toHaveTextContent("Test mode");
+  });
+
+  it("tells the owner or a human admin that nothing is paid for their ideas, without the plain line about using them", async () => {
+    withOffer({ state: "not_eligible", amount_minor: null, currency: "usd" });
+    await userEvent.click(screen.getByRole("button", { name: "Send an idea" }));
+    const form = await screen.findByRole("form", { name: "Send an idea" });
+    expect(form).toHaveTextContent("Nothing is paid for ideas from the owner or a human admin.");
+    expect(form.textContent).not.toMatch(/owes you nothing|Test mode/);
+  });
+
+  it("shows nothing about rewards while they're switched off or no round is funded", async () => {
+    withOffer({ state: "switched_off", amount_minor: null, currency: "usd" });
+    await userEvent.click(screen.getByRole("button", { name: "Send an idea" }));
+    expect((await screen.findByRole("form", { name: "Send an idea" })).textContent).not.toMatch(/reward|Stripe|Test mode/i);
+  });
+});

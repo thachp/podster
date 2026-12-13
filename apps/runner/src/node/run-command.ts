@@ -9,6 +9,7 @@
  * names a provider key file; without one `run` is step 6's inbox loop, which records offers and accepts none, since
  * Runner accepts nothing it couldn't run. An engine with no driver counts as none.
  */
+import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { Lifecycle, runWithLifecycle, type RepositoryPath } from "../core/lifecycle.js";
 import type { NudgeBell } from "../core/nudge.js";
@@ -93,6 +94,8 @@ export async function runInbox(deps: RunInboxDeps): Promise<LoopOutcome> {
         sightings: { read: trustFile(deps.home, SIGHTINGS_FILE), write: (record) => writeTrustRecord(deps.home, record, SIGHTINGS_FILE) },
         adapter,
         home: deps.home,
+        // The agent's words name this machine's home folder only as `~` (review L2 on PR 1077).
+        machineHome: { path: homedir(), platform: process.platform },
         ...(repository ? { repository } : {}),
         prompter,
         roles,

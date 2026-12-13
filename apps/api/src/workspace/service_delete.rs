@@ -335,13 +335,7 @@ fn raise_version(sql: &SqlStorage, now: i64) -> R<()> {
 
 /// The body of `deleteAppService`: `{ confirm, expected_version }`, and nothing else.
 fn parse(body: &Value) -> R<(String, u64)> {
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields
-        .keys()
-        .any(|key| key != "confirm" && key != "expected_version")
-    {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(body, crate::closed_bodies::DELETE_APP_SERVICE)?;
     let confirm = body["confirm"]
         .as_str()
         .ok_or_else(ApiError::invalid_argument)?
@@ -353,7 +347,7 @@ fn parse(body: &Value) -> R<(String, u64)> {
 }
 
 /// `POST app-services/{binding}/delete`, the room's owner's or an admin's, as a person, in the room's transaction. Who
-/// first, then Ship, then the body, then the caller's own record, then core: the name's form, the name typed again, the
+/// first, then Ship, then the caller's own record, then the body, then core: the name's form, the name typed again, the
 /// version, the service, and whether anything can still reach its databases (`service_still_bound`). Then the service is
 /// gone, both its environments' databases are owed `owner_deleted`, the version rises, the change is counted, the audit
 /// keeps its binding name and kind, and `app_service.deleted` goes to the room's owner and admins who are people, IDs only.
@@ -369,13 +363,14 @@ pub(super) fn handle_delete(
     let caller = &who.caller;
     super::app_services::may_change(who)?;
     super::ship::require_on(sql)?;
-    let (confirm, expected) = parse(body)?;
     podster_policy::app_services::authorize_app_service_change(caller, holds).map_err(
         |denial| {
             // error-codes: not_a_participant, not_allowed
             ApiError::api(403, denial.code())
         },
     )?;
+    // Only someone who may delete it is told about the body.
+    let (confirm, expected) = parse(body)?;
     let found = rows(
         sql,
         "SELECT id, binding, kind, state FROM app_service ORDER BY binding",

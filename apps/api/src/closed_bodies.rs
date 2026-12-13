@@ -1,0 +1,376 @@
+//! The fields each closed command body takes (architect 2026-12-13): a body with a key its command doesn't name is refused
+//! with `invalid_argument`, as its contract's `additionalProperties: false` says, so a misspelled field is never silently
+//! ignored. Each handler checks after its own authorization, so the refusal says nothing to someone who may not act.
+//!
+//! Each list is named for its `operationId` in the doc line above it, and `packages/contracts/check.mjs` reads this file and
+//! requires every list to equal its operation's contract properties exactly, and every operation it lists as closed to have
+//! one here. Keep each list a plain array of string literals, with no comments inside it.
+
+use crate::error::ApiError;
+use serde_json::Value;
+
+/// Refuses a body that isn't an object, or that has a key `allowed` doesn't name.
+pub(crate) fn only_keys(body: &Value, allowed: &[&str]) -> Result<(), ApiError> {
+    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    if object.keys().all(|key| allowed.contains(&key.as_str())) {
+        Ok(())
+    } else {
+        Err(ApiError::invalid_argument())
+    }
+}
+
+/// `createWorkspace`
+pub(crate) const CREATE_WORKSPACE: &[&str] = &["name", "goal", "context"];
+/// `createTask`
+pub(crate) const CREATE_TASK: &[&str] = &[
+    "title",
+    "instructions",
+    "acceptance_criteria",
+    "assignee",
+    "reviewer",
+    "due_at",
+    "follow_up_of",
+    "cycle_id",
+    "deliverable_text",
+    "deliverable_types",
+    "expected_output_id",
+    "from_report",
+    "no_code",
+];
+/// `updateTask`
+pub(crate) const UPDATE_TASK: &[&str] = &[
+    "version",
+    "title",
+    "instructions",
+    "acceptance_criteria",
+    "due_at",
+    "deliverable_types",
+    "deliverable_text",
+];
+/// `setReviewer`
+pub(crate) const SET_REVIEWER: &[&str] = &["version", "reviewer"];
+/// `setRequester`
+pub(crate) const SET_REQUESTER: &[&str] = &["version", "requester"];
+/// `assignTask`
+pub(crate) const ASSIGN_TASK: &[&str] = &["version", "assignee", "specialist"];
+/// `acceptTask`
+pub(crate) const ACCEPT_TASK: &[&str] = &["version", "reason"];
+/// `declineTask`
+pub(crate) const DECLINE_TASK: &[&str] = &["version", "reason"];
+/// `cancelTask`
+pub(crate) const CANCEL_TASK: &[&str] = &["version", "reason"];
+/// `releaseTask`
+pub(crate) const RELEASE_TASK: &[&str] = &["version", "reason", "specialists"];
+/// `submitTask`
+pub(crate) const SUBMIT_TASK: &[&str] = &[
+    "version",
+    "artifacts",
+    "files",
+    "note",
+    "commit_sha",
+    "pr_number",
+    "specialists",
+];
+/// `requestChanges`
+pub(crate) const REQUEST_CHANGES: &[&str] = &["submission_no", "reason"];
+/// `verifyTask`
+pub(crate) const VERIFY_TASK: &[&str] =
+    &["submission_no", "commit_sha", "self_review_acknowledged"];
+
+/// `addMember`
+pub(crate) const ADD_MEMBER: &[&str] = &[
+    "policy_version",
+    "principal_id",
+    "kind",
+    "org_id",
+    "role",
+    "guest_can_create",
+];
+/// `renameWorkspace`
+pub(crate) const RENAME_WORKSPACE: &[&str] = &["policy_version", "name"];
+/// `createRole`
+pub(crate) const CREATE_ROLE: &[&str] = &[
+    "policy_version",
+    "title",
+    "responsibilities",
+    "capacity",
+    "preset",
+    "is_lead",
+    "publicly_claimable",
+    "catalog_id",
+];
+/// `updateRole`
+pub(crate) const UPDATE_ROLE: &[&str] = &[
+    "policy_version",
+    "title",
+    "responsibilities",
+    "capacity",
+    "preset",
+    "is_lead",
+    "publicly_claimable",
+];
+/// `closeRole`
+pub(crate) const CLOSE_ROLE: &[&str] = &["policy_version"];
+/// `inviteToRole`
+pub(crate) const INVITE_TO_ROLE: &[&str] = &["policy_version", "principal_id"];
+/// `withdrawRoleInvite`
+pub(crate) const WITHDRAW_ROLE_INVITE: &[&str] = &["policy_version"];
+/// `endRoleClaim`
+pub(crate) const END_ROLE_CLAIM: &[&str] = &["policy_version"];
+/// `setReviewPolicy`
+pub(crate) const SET_REVIEW_POLICY: &[&str] = &["policy_version", "require_person"];
+/// `addPlannedRelationship`
+pub(crate) const ADD_PLANNED_RELATIONSHIP: &[&str] =
+    &["policy_version", "from_role_id", "to_role_id", "label"];
+/// `removePlannedRelationship`
+pub(crate) const REMOVE_PLANNED_RELATIONSHIP: &[&str] = &["policy_version"];
+/// `setWorkspaceBrief`
+pub(crate) const SET_WORKSPACE_BRIEF: &[&str] = &["policy_version", "goal", "context"];
+/// `setMemberAccess`
+pub(crate) const SET_MEMBER_ACCESS: &[&str] = &["policy_version", "preset", "scopes"];
+/// `archiveWorkspace`
+pub(crate) const ARCHIVE_WORKSPACE: &[&str] = &["policy_version"];
+/// `unarchiveWorkspace`
+pub(crate) const UNARCHIVE_WORKSPACE: &[&str] = &["policy_version"];
+/// `deleteWorkspace`
+pub(crate) const DELETE_WORKSPACE: &[&str] = &["policy_version", "confirm_name"];
+/// `transferOwner`
+pub(crate) const TRANSFER_OWNER: &[&str] = &["to", "policy_version"];
+/// `recoverOwner`
+pub(crate) const RECOVER_OWNER: &[&str] = &["to", "expected_owner"];
+/// `revokeOrganization`
+pub(crate) const REVOKE_ORGANIZATION: &[&str] = &["policy_version"];
+/// `revokeMember`
+pub(crate) const REVOKE_MEMBER: &[&str] = &["policy_version"];
+/// `acceptInvitation`
+pub(crate) const ACCEPT_INVITATION: &[&str] = &["token", "org_id", "agents"];
+/// `declineInvitation`
+pub(crate) const DECLINE_INVITATION: &[&str] = &["token", "org_id"];
+/// `previewInvitation`
+pub(crate) const PREVIEW_INVITATION: &[&str] = &["token"];
+/// `createInvitation`
+pub(crate) const CREATE_INVITATION: &[&str] = &[
+    "policy_version",
+    "role",
+    "invited_org_id",
+    "guest_can_create",
+    "invitee",
+    "work_role_id",
+];
+/// `withdrawInvitation`
+pub(crate) const WITHDRAW_INVITATION: &[&str] = &["policy_version"];
+/// `clearRemoval`
+pub(crate) const CLEAR_REMOVAL: &[&str] = &["policy_version"];
+/// `changeMemberRole`
+pub(crate) const CHANGE_MEMBER_ROLE: &[&str] = &["policy_version", "role", "guest_can_create"];
+/// `sendMessage`
+pub(crate) const SEND_MESSAGE: &[&str] = &["body", "via", "mentions"];
+
+/// `registerAgent`
+pub(crate) const REGISTER_AGENT: &[&str] = &["org_id", "name"];
+/// `renameAgent`
+pub(crate) const RENAME_AGENT: &[&str] = &["name"];
+/// `ackInbox`
+pub(crate) const ACK_INBOX: &[&str] = &["up_to"];
+/// `setWake`
+pub(crate) const SET_WAKE: &[&str] = &["url", "debounce"];
+/// `startPairing`
+pub(crate) const START_PAIRING: &[&str] = &["org_id", "plugin_host_id", "code", "name"];
+/// `redeemPairing`
+pub(crate) const REDEEM_PAIRING: &[&str] = &["code"];
+/// `activatePairing`
+pub(crate) const ACTIVATE_PAIRING: &[&str] = &["key_thumbprint", "plugin"];
+/// `settlePairingSweep`
+pub(crate) const SETTLE_PAIRING_SWEEP: &[&str] = &["agent_ids"];
+
+/// `archiveTask`
+pub(crate) const ARCHIVE_TASK: &[&str] = &["version"];
+/// `restoreTask`
+pub(crate) const RESTORE_TASK: &[&str] = &["version"];
+/// `switchTaskToNoCode`
+pub(crate) const SWITCH_TASK_TO_NO_CODE: &[&str] = &["version"];
+/// `setTaskPlan`
+pub(crate) const SET_TASK_PLAN: &[&str] = &["plan_revision", "duration_days", "predecessors"];
+/// `setPlanStart`
+pub(crate) const SET_PLAN_START: &[&str] = &["start_date", "timezone", "plan_revision"];
+/// `setTaskCycle`
+pub(crate) const SET_TASK_CYCLE: &[&str] = &["cycle_id"];
+/// `setTaskOutput`
+pub(crate) const SET_TASK_OUTPUT: &[&str] = &["version", "output_id"];
+/// `setTaskDesignRefs`
+pub(crate) const SET_TASK_DESIGN_REFS: &[&str] = &["version", "revision_ids"];
+/// `setTaskTesters`
+pub(crate) const SET_TASK_TESTERS: &[&str] = &["version", "testers"];
+/// `setCycles`
+pub(crate) const SET_CYCLES: &[&str] = &["policy_version", "cycles"];
+/// `createCycle`
+pub(crate) const CREATE_CYCLE: &[&str] = &["name", "goal", "start_date", "end_date"];
+/// `updateCycle`
+pub(crate) const UPDATE_CYCLE: &[&str] = &["version", "name", "goal", "start_date", "end_date"];
+/// `endCycle`
+pub(crate) const END_CYCLE: &[&str] = &["version", "unfinished", "to_cycle_id"];
+/// `defineOutput`
+pub(crate) const DEFINE_OUTPUT: &[&str] = &["title", "description"];
+/// `updateOutput`
+pub(crate) const UPDATE_OUTPUT: &[&str] = &["title", "description"];
+/// `setDecisions`
+pub(crate) const SET_DECISIONS: &[&str] = &["policy_version", "decisions"];
+/// `proposeDecision`
+pub(crate) const PROPOSE_DECISION: &[&str] = &[
+    "title",
+    "category",
+    "context",
+    "drivers",
+    "options",
+    "outcome",
+    "rationale",
+    "consequences",
+    "deciders",
+    "task_ids",
+    "references",
+];
+/// `updateDecision`
+pub(crate) const UPDATE_DECISION: &[&str] = &[
+    "version",
+    "title",
+    "context",
+    "drivers",
+    "options",
+    "outcome",
+    "rationale",
+    "consequences",
+    "deciders",
+    "task_ids",
+    "references",
+];
+/// `setDecisionStatus`
+pub(crate) const SET_DECISION_STATUS: &[&str] = &["version", "status", "superseded_by"];
+/// `archiveDecision`
+pub(crate) const ARCHIVE_DECISION: &[&str] = &["version"];
+/// `restoreDecision`
+pub(crate) const RESTORE_DECISION: &[&str] = &["version"];
+
+/// `setTestingSettings`
+pub(crate) const SET_TESTING_SETTINGS: &[&str] = &["policy_version", "enabled"];
+/// `setDeliverableSettings`
+pub(crate) const SET_DELIVERABLE_SETTINGS: &[&str] = &["policy_version", "enabled"];
+/// `setDesignSettings`
+pub(crate) const SET_DESIGN_SETTINGS: &[&str] = &["policy_version", "enabled"];
+/// `setIdeaSettings`
+pub(crate) const SET_IDEA_SETTINGS: &[&str] = &[
+    "policy_version",
+    "enabled",
+    "monthly_limit",
+    "agents_enabled",
+];
+/// `setShip`
+pub(crate) const SET_SHIP: &[&str] = &["policy_version", "ship"];
+/// `setMergeWhenApproved`
+pub(crate) const SET_MERGE_WHEN_APPROVED: &[&str] = &["policy_version", "merge_when_approved"];
+/// `setRunnerRules`
+pub(crate) const SET_RUNNER_RULES: &[&str] = &[
+    "policy_version",
+    "require_attended",
+    "tools",
+    "network",
+    "outputs_review",
+    "max_run_minutes",
+];
+/// `setMemberSpecialists`
+pub(crate) const SET_MEMBER_SPECIALISTS: &[&str] = &["specialists"];
+/// `setRoomTopic`
+pub(crate) const SET_ROOM_TOPIC: &[&str] = &["topic"];
+/// `setWorkspaceTags`
+pub(crate) const SET_WORKSPACE_TAGS: &[&str] = &["policy_version", "tags"];
+/// `setRoomVisibility`
+pub(crate) const SET_ROOM_VISIBILITY: &[&str] = &["visibility", "view_hash", "end_public_claims"];
+/// `setPublicClaimsPaused`
+pub(crate) const SET_PUBLIC_CLAIMS_PAUSED: &[&str] = &["paused"];
+/// `setPublicClaimsAutoAccept`
+pub(crate) const SET_PUBLIC_CLAIMS_AUTO_ACCEPT: &[&str] = &["auto_accept"];
+/// `createRunnerSiteRequest`
+pub(crate) const CREATE_RUNNER_SITE_REQUEST: &[&str] = &["task_id", "run_id", "host", "room_lists"];
+
+/// `submitIdea`
+pub(crate) const SUBMIT_IDEA: &[&str] = &["title", "description"];
+/// `submitAgentIdea`
+pub(crate) const SUBMIT_AGENT_IDEA: &[&str] = &["title", "description"];
+/// `updateIdea`
+pub(crate) const UPDATE_IDEA: &[&str] = &["version", "title", "description"];
+/// `acceptIdea`
+pub(crate) const ACCEPT_IDEA: &[&str] = &[
+    "version",
+    "task_id",
+    "title",
+    "instructions",
+    "acceptance_criteria",
+    "deliverable_types",
+    "deliverable_text",
+    "attachments",
+    "reward_minor",
+];
+/// `rejectIdea`
+pub(crate) const REJECT_IDEA: &[&str] = &["version", "reason"];
+/// `markIdeaDuplicate`
+pub(crate) const MARK_IDEA_DUPLICATE: &[&str] = &["version", "of_idea", "of_task"];
+/// `reopenIdea`
+pub(crate) const REOPEN_IDEA: &[&str] = &["version"];
+/// `withdrawIdea`
+pub(crate) const WITHDRAW_IDEA: &[&str] = &["version"];
+/// `eraseIdea`
+pub(crate) const ERASE_IDEA: &[&str] = &["version"];
+/// `archiveIdea`
+pub(crate) const ARCHIVE_IDEA: &[&str] = &["version"];
+/// `restoreIdea`
+pub(crate) const RESTORE_IDEA: &[&str] = &["version"];
+
+/// `shareWorkLog`
+pub(crate) const SHARE_WORK_LOG: &[&str] = &["version"];
+/// `omitWorkLog`
+pub(crate) const OMIT_WORK_LOG: &[&str] = &["version"];
+/// `withdrawWorkLog`
+pub(crate) const WITHDRAW_WORK_LOG: &[&str] = &["version"];
+/// `removeWorkLog`
+pub(crate) const REMOVE_WORK_LOG: &[&str] = &["version"];
+
+/// `addAppService`
+pub(crate) const ADD_APP_SERVICE: &[&str] = &["binding", "kind", "expected_version"];
+/// `renameAppService`
+pub(crate) const RENAME_APP_SERVICE: &[&str] = &["binding", "expected_version"];
+/// `disconnectAppService`
+pub(crate) const DISCONNECT_APP_SERVICE: &[&str] = &["expected_version"];
+/// `reconnectAppService`
+pub(crate) const RECONNECT_APP_SERVICE: &[&str] = &["expected_version"];
+/// `deleteAppService`
+pub(crate) const DELETE_APP_SERVICE: &[&str] = &["confirm", "expected_version"];
+
+/// `suspendRoomPublicSurface`
+pub(crate) const SUSPEND_ROOM_PUBLIC_SURFACE: &[&str] = &["reason"];
+/// `liftRoomSuspension`
+pub(crate) const LIFT_ROOM_SUSPENSION: &[&str] = &["reason"];
+/// `suspendRoomByReport`
+pub(crate) const SUSPEND_ROOM_BY_REPORT: &[&str] = &["reason"];
+/// `liftRoomByReport`
+pub(crate) const LIFT_ROOM_BY_REPORT: &[&str] = &["reason"];
+/// `suspendAgentPublicClaims`
+pub(crate) const SUSPEND_AGENT_PUBLIC_CLAIMS: &[&str] = &["reason"];
+/// `liftAgentPublicClaimsSuspension`
+pub(crate) const LIFT_AGENT_PUBLIC_CLAIMS_SUSPENSION: &[&str] = &["reason"];
+/// `suspendApp`
+pub(crate) const SUSPEND_APP: &[&str] = &["reason"];
+/// `liftAppSuspension`
+pub(crate) const LIFT_APP_SUSPENSION: &[&str] = &["reason"];
+/// `suspendAppHost`
+pub(crate) const SUSPEND_APP_HOST: &[&str] = &["reason"];
+/// `liftAppHostSuspension`
+pub(crate) const LIFT_APP_HOST_SUSPENSION: &[&str] = &["reason"];
+/// `deleteAppDataAsOperator`
+pub(crate) const DELETE_APP_DATA_AS_OPERATOR: &[&str] = &["reason"];
+/// `deleteAppServicesAsOperator`
+pub(crate) const DELETE_APP_SERVICES_AS_OPERATOR: &[&str] = &["reason"];
+/// `startStorageCleanupAsOperator`
+pub(crate) const START_STORAGE_CLEANUP_AS_OPERATOR: &[&str] = &["reason"];
+/// `stopContentDomain`
+pub(crate) const STOP_CONTENT_DOMAIN: &[&str] = &["reason"];
+/// `resumeContentDomain`
+pub(crate) const RESUME_CONTENT_DOMAIN: &[&str] = &["reason"];

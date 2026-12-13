@@ -590,7 +590,12 @@ ok "values go to $UA_DIR (mode 0700)"
 # belong to another App's key, so each candidate is offered only once GET /app signed with it as App $PROV_APP_ID
 # answers 200 with that ID. Notes name the file's path only, never its contents.
 # The names come on fd 3, so the yes-or-no below still reads the terminal. (Bash 3.2, as macOS ships: no mapfile.)
+# They're listed whole first: from a <( ), a find that failed would read as no key, and stages 2 and 3 would take
+# your word.
+prov_candidates=$(find "$HOME/.podster" -maxdepth 2 -type f -name '*provision*.pem' | sort) \
+  || { warn "Couldn't list ~/.podster for the provisioning App's key (find failed, above)."; return 1; }
 while IFS= read -r -u 3 candidate; do
+  [[ -n "$candidate" ]] || continue
   if ! private_file "$candidate" || ! key_ok "$candidate"; then
     note "Skipping $candidate: not a mode 0600 private key of yours."
   elif ! key_is_prov_app "$candidate"; then
@@ -599,7 +604,7 @@ while IFS= read -r -u 3 candidate; do
     note "Found $candidate (mode 0600): GitHub answers it as App $PROV_APP_ID. It only signs GETs, and is never printed."
     if confirm "Use it to check $PROV_SLUG?"; then PROV_KEY_FILE="$candidate"; break; fi
   fi
-done 3< <(find "$HOME/.podster" -maxdepth 2 -type f -name '*provision*.pem' 2>/dev/null | sort)
+done 3<<< "$prov_candidates"
 if [[ -z "$PROV_KEY_FILE" ]]; then
   if gh_ready; then
     say "No key under ~/.podster that GitHub takes as $PROV_SLUG's, so stages 2 and 3 check with gh, under your sign-in."

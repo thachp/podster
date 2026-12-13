@@ -14,6 +14,10 @@
  *   whole, as are words that still show one, once redacted, when folded (`foldForSecrets`); otherwise every secret of a
  *   fixed shape is redacted, before the words are marked. Redaction is a backstop, not
  *   a control: the output policy is.
+ * - **Machine paths.** This machine's home folder, in any of its spellings, and any `Users` folder's user name are written
+ *   as `~`, and this machine's user name as a path segment as `[user]` (`machinePaths`), so the agent's words never carry
+ *   a machine's user name or its folders to Podster (review L2 on PR 1077). A run sees only `/work` in its container, so
+ *   such a path can come only from what it read; this is a backstop too.
  * - **The note is Runner's, in Markdown.** It states the outcome, the pull request (linked from fixed parts), branch and
  *   commit from Runner's own records, and tests as not run by Runner, in fixed words. The agent's words appear only when
  *   sharing is allowed, under Runner's own heading, the summary in a fenced code block whose fence no run of backticks in
@@ -88,6 +92,66 @@ export function redactSecrets(text: string): { text: string; count: number } {
   return { text: out, count };
 }
 
+/** The machine's own home folder, as `os.homedir()` and `process.platform` give it: Runner's `run` passes it in. */
+export type MachineHome = { path: string; platform: string };
+
+/** Characters that draw nothing, allowed between any two characters a path rule matches, so they can't hide one. */
+const GAP = "[\\p{Cf}\\p{Mn}\\p{Me}\\p{Default_Ignorable_Code_Point}\\u2800]*";
+/** A path separator: `/`, `\`, or JSON's escapes of them, `\\` and `\/`, with hidden characters around it. */
+const SEP = `${GAP}(?:\\\\\\\\|\\\\/|\\\\|/)${GAP}`;
+/** A path segment that can't be a user name's whole: none of the separators, quotes, brackets or spaces. */
+const SEGMENT = "[^\\s/\\\\\"'`<>()[\\]{},;:|]";
+/** After a user name: not more of a name, so `/Users/alice` never takes the start of `/Users/alicex`. */
+const NAME_END = "(?![\\p{L}\\p{N}_-])";
+const escape = (ch: string) => ch.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+/** A literal, matched with hidden characters allowed between its characters. */
+const literal = (text: string) => [...text].map(escape).join(GAP);
+/** A Windows drive's forms ahead of `\Users`: `C:`, `\\?\C:`, a UNC share's `\\host\c$`, WSL's `/mnt/c`, Git Bash's `/c`. */
+const drive = (letter: string) => `(?:(?:${SEP}${SEP}[?.]${SEP})?${letter}${GAP}:|${SEP}${SEP}[^\\s/\\\\]+${SEP}${letter}${GAP}\\$|${SEP}mnt${SEP}${letter}|${SEP}${letter})`;
+/** macOS's other spellings of the system volume: `/System/Volumes/Data` and `/Volumes/<name>`. */
+const VOLUME = `(?:${SEP}System${SEP}Volumes${SEP}Data|${SEP}Volumes${SEP}[^/\\\\\\n]+?)`;
+/** Generic: any `Users` folder's user name, on any drive or volume. A name of up to three words is taken when a separator follows. */
+const USERS = new RegExp(`(?:${drive("[A-Za-z]")}|${VOLUME})?${SEP}${literal("Users")}${SEP}(?:${SEGMENT}+(?: ${SEGMENT}+){0,2}(?=${SEP})|${SEGMENT}+)`, "giu");
+/** Too common as a folder's name to redact wherever it's a path segment. */
+const COMMON_SEGMENTS = new Set(["app", "bin", "dev", "docs", "home", "lib", "opt", "root", "src", "test", "tmp", "user", "users", "usr", "var", "work"]);
+
+/**
+ * The rules for a machine: its own home folder exactly, wherever it appears (either slash, JSON-escaped, macOS's other
+ * volume spellings, a Windows home's WSL, Git Bash and UNC forms; ignoring case on macOS and Windows) as `~`; any
+ * `Users` folder's user name, as `~`; and this machine's user name wherever it's a whole path segment, as `[user]`.
+ * Linux's `/home/<name>` has no generic rule, since routes such as `/home/feed` look the same: only the machine's own.
+ */
+function pathRules(home: MachineHome | undefined): { pattern: RegExp; to: string }[] {
+  const rules: { pattern: RegExp; to: string }[] = [];
+  const path = home?.path.trim() ?? "";
+  const parts = path.split(/[\\/]+/).filter((p) => p.length > 0);
+  const windows = /^[A-Za-z]:[\\/]/.test(path);
+  if (parts.length >= (windows ? 2 : 1)) {
+    const flags = home?.platform === "darwin" || home?.platform === "win32" || windows ? "giu" : "gu";
+    const segments = (windows ? parts.slice(1) : parts).map(literal).join(SEP);
+    const prefix = windows ? drive(escape(path[0] as string)) : home?.platform === "darwin" ? `${VOLUME}?` : "";
+    rules.push({ pattern: new RegExp(`${prefix}${SEP}${segments}${NAME_END}`, flags), to: "~" });
+    const name = parts[parts.length - 1] as string;
+    if ([...name].length >= 3 && !COMMON_SEGMENTS.has(name.toLowerCase())) {
+      rules.push({ pattern: new RegExp(`(?<=(?:\\\\|/)${GAP})${literal(name)}${NAME_END}`, flags), to: "[user]" });
+    }
+  }
+  rules.splice(rules.length > 0 ? 1 : 0, 0, { pattern: USERS, to: "~" });
+  return rules;
+}
+
+/**
+ * Machine paths in the agent's words (review L2 on PR 1077): the text with this machine's home folder and any `Users`
+ * folder's user name written as `~`, and this machine's user name as a path segment written as `[user]`.
+ */
+export function machinePaths(home?: MachineHome): (text: string) => string {
+  const rules = pathRules(home);
+  return (text) => rules.reduce((out, { pattern, to }) => out.replace(pattern, to), text);
+}
+
+/** The rules without a machine's home: the generic `Users` one only. */
+const GENERIC_PATHS = machinePaths();
+
 /** Whether the text, as it is, holds a secret of a fixed shape. */
 export const holdsSecret = (text: string) => SECRETS.some(({ pattern }) => text.search(pattern) >= 0);
 
@@ -116,10 +180,10 @@ export type CleanResult = { ok: true; summary: string; files: string[]; redactio
  * The result's words as they may be shown and sent: withheld whole when the raw text hides characters and a secret shows
  * once they're taken out; otherwise redacted, then marked, then cut as the note lays them out (review 2 on #465).
  */
-export function cleanResult(result: RunResult): CleanResult {
+export function cleanResult(result: RunResult, paths: (text: string) => string = GENERIC_PATHS): CleanResult {
   let redactions = 0;
   const clean = (raw: string): string | null => {
-    const cleaned = cleanWords(raw);
+    const cleaned = cleanWords(raw, paths);
     if (cleaned === null) return null;
     redactions += cleaned.count;
     return cleaned.text;
@@ -134,13 +198,14 @@ export function cleanResult(result: RunResult): CleanResult {
  * One piece of the agent's words as it may be shown and sent: null when the raw text hides characters and a secret shows
  * once they're taken out, or a secret shows only folded; otherwise redacted, then marked.
  */
-function cleanWords(raw: string): { text: string; count: number } | null {
+function cleanWords(raw: string, paths: (text: string) => string): { text: string; count: number } | null {
   if (hasHidden(raw) && holdsSecret(stripHidden(raw))) return null;
-  const redacted = redactSecrets(raw);
+  const secrets = redactSecrets(raw);
   // A secret only a folded reading shows (a spacing mark inside it, fullwidth letters, a look-alike letter in its name)
   // can't be redacted in place, so the words are withheld whole, as for hidden characters.
-  if (findsSecret(stripHidden(redacted.text))) return null;
-  return { text: markHidden(redacted.text), count: redacted.count };
+  if (findsSecret(stripHidden(secrets.text))) return null;
+  // A home folder's path is written as `~`. It isn't counted: the count is of secrets, which the note and review name.
+  return { text: markHidden(paths(secrets.text)), count: secrets.count };
 }
 
 /**
@@ -159,9 +224,9 @@ export type CleanIdea = { ok: true; idea: RunIdea; redactions: number } | { ok: 
  * it, so it's held to the server's bounds again, and one that no longer fits isn't filed: never cut, so what the owner
  * reviews is what's sent.
  */
-export function cleanIdea(idea: RunIdea): CleanIdea {
-  const title = cleanWords(idea.title);
-  const description = cleanWords(idea.description);
+export function cleanIdea(idea: RunIdea, paths: (text: string) => string = GENERIC_PATHS): CleanIdea {
+  const title = cleanWords(idea.title, paths);
+  const description = cleanWords(idea.description, paths);
   if (title === null || description === null) return { ok: false, reason: "idea_secret_hidden" };
   if ([...title.text].length > MAX_IDEA_TITLE_CHARS || byteLength(description.text) > MAX_IDEA_DESCRIPTION_BYTES) return { ok: false, reason: "idea_too_long" };
   return { ok: true, idea: { title: title.text, description: description.text }, redactions: title.count + description.count };
@@ -176,12 +241,12 @@ export type CleanWorkLog = { ok: true; log: RunWorkLog; redactions: number } | {
  * longer fits isn't attached: never cut, so what the owner reviews is what's sent. Podster checks it again and refuses
  * the whole log (`work_log_secret`) if any text still looks like a secret.
  */
-export function cleanWorkLog(log: RunWorkLog): CleanWorkLog {
+export function cleanWorkLog(log: RunWorkLog, paths: (text: string) => string = GENERIC_PATHS): CleanWorkLog {
   const out: RunWorkLog = { instructions: [], choices: [], checked: [], unverified: [] };
   let redactions = 0;
   for (const name of WORK_LOG_LISTS) {
     for (const item of log[name]) {
-      const cleaned = cleanWords(item);
+      const cleaned = cleanWords(item, paths);
       if (cleaned === null) return { ok: false, reason: "work_log_secret_hidden" };
       if ([...cleaned.text].length > MAX_WORK_LOG_ITEM_CHARS) return { ok: false, reason: "work_log_too_long" };
       out[name].push(cleaned.text);

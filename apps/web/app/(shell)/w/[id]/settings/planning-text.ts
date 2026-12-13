@@ -51,7 +51,7 @@ export const SHIP_WHO = "The owner and human admins can change this.";
 
 /** The confirm before Ship goes off, the demo's "Turn off Ship?". */
 export const SHIP_OFF_CONFIRM =
-  "Ship leaves the sidebar. Podster refuses new previews, releases, rollbacks and approvals, and changes to the release settings, the preview hostname and the app's variables, including when an agent asks. Turning Ship off takes nothing down. Nothing is unpublished or deleted: customers keep the live release, and the app, domains, variables and history come back when you turn it on.";
+  "Ship leaves the sidebar. Podster refuses new previews, releases, rollbacks, approvals and promotions to the Release branch, new custom domains and their checks, and changes to the release settings, the preview hostname and the app's variables, including when an agent asks. Turning Ship off takes nothing down. Nothing is unpublished or deleted: customers keep the live release, and the app, domains, variables and history come back when you turn it on.";
 
 /**
  * The Ideas row's wording (issue 919), the demo's `ideasSettingRows()`. Off until the owner turns it on; off stops new ideas and

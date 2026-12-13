@@ -272,6 +272,7 @@ pub(super) fn accept(
         if found["accepted_by"].as_str() == Some(identity.id.as_str())
             && found["accepted_request"].as_str() == Some(request.as_str())
         {
+            only_keys(body, crate::closed_bodies::ACCEPT_INVITATION)?;
             return Ok(serde_json::from_str(
                 found["accepted_response"].as_str().unwrap_or("null"),
             )?);
@@ -281,6 +282,7 @@ pub(super) fn accept(
     if !addressed_to(identity, address.as_deref()) {
         return Err(ApiError::invitation_not_found());
     }
+    only_keys(body, crate::closed_bodies::ACCEPT_INVITATION)?;
     let org = required(body, "org_id")?;
     // A person invitation brings in the person only.
     if body.get("agents").is_some() {

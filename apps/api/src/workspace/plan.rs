@@ -66,6 +66,7 @@ pub(super) fn handle_set(
     require_id(task_id)?;
     let task = store::load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::SetPlan))?;
+    only_keys(body, crate::closed_bodies::SET_TASK_PLAN)?;
     let revision = body
         .get("plan_revision")
         .and_then(Value::as_i64)
@@ -237,6 +238,7 @@ pub(super) fn handle_set_start(
     now: i64,
 ) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::SetPlanStart))?;
+    only_keys(body, crate::closed_bodies::SET_PLAN_START)?;
     let revision = body
         .get("plan_revision")
         .and_then(Value::as_i64)

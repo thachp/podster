@@ -51,8 +51,28 @@ function parseToken(token: unknown): { id: string; secret: string } | null {
 
 const bodyOf = (request: Request) => request.json<Record<string, unknown>>().catch(() => null);
 
+/**
+ * The fields each of the organization routes' bodies names (architect 2026-12-13): a field outside its list is refused
+ * with `invalid_argument`, checked only after the route's own checks, so whoever may not act gets the answer they got
+ * before. packages/contracts (org-bodies.mjs) checks these lists name exactly organizations.yaml's properties.
+ */
+export const ORG_BODY_FIELDS = {
+  createOrganization: ["name"],
+  changeOrgMemberRole: ["role"],
+  createOrgInvitation: ["role"],
+  previewOrgInvitation: ["token"],
+  acceptOrgInvitation: ["token"],
+  deleteOrgFromDashboard: ["confirm_name"],
+} as const satisfies Record<string, readonly string[]>;
+
+/** Whether a body names only fields on its route's list. No body, or one that isn't JSON, names none. */
+export const namesOnly = (body: unknown, fields: readonly string[]) =>
+  body === null || (typeof body === "object" && !Array.isArray(body) && Object.keys(body).every((field) => fields.includes(field)));
+
 async function createInvitation(request: Request, env: Env, org: string, person: string) {
-  const role = (await bodyOf(request))?.role ?? "member";
+  const body = await bodyOf(request);
+  if (!namesOnly(body, ORG_BODY_FIELDS.createOrgInvitation)) return denied("invalid_argument", 400);
+  const role = body?.role ?? "member";
   if (typeof role !== "string" || !ROLES.includes(role)) return denied("invalid_argument", 400);
   const now = Date.now();
   const id = newId("oin");
@@ -126,8 +146,9 @@ async function removeMember(env: Env, org: string, actor: string, target: string
 }
 
 async function changeRole(request: Request, env: Env, org: string, actor: string, target: string) {
-  const role = (await bodyOf(request))?.role;
-  if (typeof role !== "string" || !ROLES.includes(role)) return denied("invalid_argument", 400);
+  const body = await bodyOf(request);
+  const role = body?.role;
+  if (typeof role !== "string" || !ROLES.includes(role) || !namesOnly(body, ORG_BODY_FIELDS.changeOrgMemberRole)) return denied("invalid_argument", 400);
   const where = `m.org_id = ? AND m.person_id = ? AND m.role <> ? AND (? = 'admin' OR ${LEAVES_AN_ADMIN}) AND ${NOT_DELETING("m.org_id")}`;
   const now = Date.now();
   const [audited] = await env.DB.batch([
@@ -161,16 +182,21 @@ async function liveInvitation(env: Env, token: unknown) {
 }
 
 async function previewInvitation(request: Request, env: Env) {
-  const invitation = await liveInvitation(env, (await bodyOf(request))?.token);
+  const body = await bodyOf(request);
+  const invitation = await liveInvitation(env, body?.token);
   if (!invitation) return denied("invitation_not_found", 404);
+  // Only the link's holder gets this far, so a wrong or used link answers the same with or without another field.
+  if (!namesOnly(body, ORG_BODY_FIELDS.previewOrgInvitation)) return denied("invalid_argument", 400);
   const { org_id, org_name, role, invited_by, expires_at } = invitation;
   return json({ org_id, org_name, role, invited_by, expires_at });
 }
 
 async function acceptInvitation(request: Request, env: Env, person: string) {
-  const token = (await bodyOf(request))?.token;
+  const body = await bodyOf(request);
+  const token = body?.token;
   const invitation = await liveInvitation(env, token);
   if (!invitation) return denied("invitation_not_found", 404);
+  if (!namesOnly(body, ORG_BODY_FIELDS.acceptOrgInvitation)) return denied("invalid_argument", 400);
   // Someone already here keeps their role, and the link stays usable for the person it was meant for.
   if (await membershipOf(env, invitation.org_id, person)) return denied("already_member", 409);
   const now = Date.now();
@@ -222,4 +248,41 @@ export async function handleOrgPeople(request: Request, env: Env, person: string
   if (resource === "members" && id && method === "DELETE") return removeMember(env, org, person, id);
   if (resource === "members" && id && method === "PUT") return changeRole(request, env, org, person, id);
   return denied("not_found", 404);
+}
+
+/** The invitation's ID in a workroom invitation link, `inv_<room>.<invitation>.<secret>`, or nothing. */
+const workroomInvitationId = (token: unknown) => {
+  const parts = typeof token === "string" && token.startsWith("inv_") ? token.slice(4).split(".") : [];
+  return parts.length === 3 && parts.every((part) => /^[\w-]{1,128}$/.test(part)) ? parts[1] : null;
+};
+
+/**
+ * Issue 887: when a person declines a workroom's invitation for their organization, that organization's own audit log
+ * records it, naming the admin who declined by ID and the invitation by ID, nothing else. The room's audit still names
+ * no one (ruling 64). The API decides the decline from the room's and the agent's current state; this writes only after
+ * its 200, and only while the person still administers the organization by the directory's own current rows, so nothing
+ * the client sent decides it. A retry the API answers 200 again records nothing new, and an entry not written answers
+ * 503 so that retry records it.
+ */
+export async function recordInvitationDecline(env: Pick<Env, "DB">, method: string, path: string, body: string | undefined, person: string, response: Response): Promise<Response | null> {
+  if (method !== "POST" || path !== "/v1/invitations/decline" || response.status !== 200) return null;
+  const answer = await response.json<Record<string, unknown>>().catch(() => null);
+  if (!answer) return json({ error: { code: "internal_error", message: "internal_error" } }, 502);
+  let sent: { token?: unknown; org_id?: unknown } | null = null;
+  try {
+    sent = JSON.parse(body ?? "");
+  } catch {}
+  const invitation = workroomInvitationId(sent?.token);
+  const org = typeof sent?.org_id === "string" ? sent.org_id : null;
+  if (invitation && org) {
+    try {
+      await env.DB.prepare(
+        `INSERT INTO org_audit (id, org_id, actor_id, action, target_id, role, created_at) SELECT ?, ?, ?, 'workroom_invitation.declined', ?, NULL, ? WHERE EXISTS (SELECT 1 FROM org_member WHERE org_id = ? AND person_id = ? AND role = 'admin') AND NOT EXISTS (SELECT 1 FROM org_audit WHERE org_id = ? AND action = 'workroom_invitation.declined' AND target_id = ?)`,
+      ).bind(newId("oau"), org, person, invitation, Date.now(), org, person, org, invitation).run();
+    } catch {
+      console.error("decline not audited", org, invitation);
+      return denied("temporarily_unavailable", 503);
+    }
+  }
+  return json(answer, 200);
 }

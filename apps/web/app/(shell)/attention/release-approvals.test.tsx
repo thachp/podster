@@ -332,3 +332,26 @@ describe("a database swapped under the same name on an approval (the review of P
     expect(screen.getByText("Databases: going back connects AUDIT, to bind what that release had; ORDERS now points to a different database. If Podster has to upload it again, it binds today's databases instead.")).toBeInTheDocument();
   });
 });
+
+describe("a database not made now on an approval (the 1018 delta review, L2)", () => {
+  it("says the name isn't ready and holds the release, never that it points to a different database", () => {
+    show(read([item({ env_version: 0, env_static: false, services_version: 4, services_changes: { added: [], removed: [], repointed: [], not_ready: ["ORDERS"] }, services_switch: false })]));
+    expect(screen.getByText("Databases: ORDERS isn't ready, so this release can't go out until it is.")).toBeInTheDocument();
+    expect(screen.queryByText(/different database/)).toBeNull();
+  });
+
+  it("says it after a connect and a repointed name, for several names, a new one included", () => {
+    show(read([item({ env_version: 0, env_static: false, services_version: 4, services_changes: { added: ["AUDIT"], removed: [], repointed: ["CARTS"], not_ready: ["AUDIT", "ORDERS"] }, services_switch: false })]));
+    expect(screen.getByText("Databases: this release connects AUDIT; CARTS now points to a different database. AUDIT and ORDERS aren't ready, so this release can't go out until they are.")).toBeInTheDocument();
+  });
+
+  it("says it only for code when the release may be a static site", () => {
+    show(read([item({ env_version: 0, services_version: 4, services_changes: { added: ["AUDIT"], removed: [], repointed: [], not_ready: ["AUDIT"] }, services_switch: false })]));
+    expect(screen.getByText("Databases: this release connects AUDIT, if it carries code; a static site gets none. AUDIT isn't ready, so this release can't go out until it is if it carries code.")).toBeInTheDocument();
+  });
+
+  it("refuses a not_ready list that isn't names", () => {
+    const base = { id: REL, task_id: "tsk_1", commit_sha: SHA, state: "awaiting_approval", requested_by: "per_r", requested_at: 1 };
+    expect(parseApprovals({ releases: [{ ...base, services_changes: { added: [], removed: [], repointed: [], not_ready: [1] } }], more: false })).toBeNull();
+  });
+});

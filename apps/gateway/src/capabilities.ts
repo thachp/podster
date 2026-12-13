@@ -9,7 +9,7 @@ import { DESIGN_CAPABILITIES, DESIGN_NOTE } from "./capabilities/design";
 import { MANAGED_REPOSITORY_CAPABILITIES, MANAGED_REPOSITORY_FIELDS } from "./capabilities/managed-repositories";
 import { REFERENCES_CAPABILITIES, REFERENCES_TOOLS } from "./capabilities/references";
 import { RELEASE_CAPABILITIES } from "./capabilities/release";
-import { RUNNER_RULES_CAPABILITIES, RUNNER_RULES_TOOLS } from "./capabilities/runner-rules";
+import { RUNNER_RULES_CAPABILITIES, RUNNER_RULES_TOOLS, RUNNER_SITE_CAPABILITIES, RUNNER_SITE_TOOLS } from "./capabilities/runner-rules";
 import { SPECIALISTS } from "./capabilities/specialists";
 import { REPORT, TESTING_NOTE } from "./capabilities/testing";
 import { WORK_LOG_LISTS } from "./capabilities/work-log";
@@ -105,6 +105,7 @@ export const CAPABILITIES: Capability[] = [
   // Features added after 2026-12-06: one spread line each, in feature-name order, below this line.
   ...REFERENCES_TOOLS,
   ...RUNNER_RULES_TOOLS,
+  ...RUNNER_SITE_TOOLS,
 ];
 
 /**
@@ -122,7 +123,8 @@ export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices
  * listed only while the API says it answers Design's routes (`design`). The reference reads (issue 1029) are listed nowhere
  * until Runner's step and its security review ({@link REFERENCES_CAPABILITIES}), though the API answers their routes now.
  * Nor are the Runner rules tools (issue 1046): only a Runner pairing that holds them is shown them, and only while
- * RUNNER_ROOM_RULES is on (`pairing.ts`'s `agentAuthCapabilities`; {@link RUNNER_RULES_CAPABILITIES}).
+ * RUNNER_ROOM_RULES is on (`pairing.ts`'s `agentAuthCapabilities`; {@link RUNNER_RULES_CAPABILITIES}), nor Runner's site
+ * request (RUNNER-POLICY.md section 12), only while RUNNER_SITE_REQUESTS is on ({@link RUNNER_SITE_CAPABILITIES}).
  */
 export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false, appServices = false, design = false }: ListingOptions = {}): Capability[] {
   const managed = env.MANAGED_REPOSITORIES === "true";
@@ -130,6 +132,7 @@ export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releas
     (c) =>
       !REFERENCES_CAPABILITIES.has(c.name) &&
       !RUNNER_RULES_CAPABILITIES.has(c.name) &&
+      !RUNNER_SITE_CAPABILITIES.has(c.name) &&
       (design || !DESIGN_CAPABILITIES.has(c.name)) &&
       (releases || !RELEASE_CAPABILITIES.has(c.name)) && ((releases && appEnv) || !APP_ENV_CAPABILITIES.has(c.name)) && ((releases && appServices) || !APP_SERVICES_CAPABILITIES.has(c.name)),
   );

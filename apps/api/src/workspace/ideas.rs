@@ -99,16 +99,6 @@ fn refused(error: IdeaError) -> ApiError {
     }
 }
 
-/// Refuses a key the command doesn't take, so a misspelled field is never silently ignored.
-fn only_keys(body: &Value, allowed: &[&str]) -> R<()> {
-    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if object.keys().all(|key| allowed.contains(&key.as_str())) {
-        Ok(())
-    } else {
-        Err(ApiError::invalid_argument())
-    }
-}
-
 /// An optional string. Present, it must be a string.
 fn string(body: &Value, name: &str) -> R<Option<String>> {
     match body.get(name) {
@@ -651,15 +641,7 @@ pub(super) fn handle_settings(
         return Err(ApiError::not_allowed());
     }
     require_policy_version(sql, body)?;
-    only_keys(
-        body,
-        &[
-            "policy_version",
-            "enabled",
-            "monthly_limit",
-            "agents_enabled",
-        ],
-    )?;
+    only_keys(body, crate::closed_bodies::SET_IDEA_SETTINGS)?;
     let switch = |name: &str| match body.get(name) {
         None => Ok(None),
         Some(Value::Bool(on)) => Ok(Some(*on)),
@@ -741,7 +723,6 @@ pub(super) fn handle_submit(
     if !may_submit(caller) {
         return Err(ApiError::not_allowed());
     }
-    only_keys(body, &["title", "description"])?;
     let found = settings(sql)?;
     check_submit(&SubmitFacts {
         on: found.enabled,
@@ -762,6 +743,8 @@ pub(super) fn handle_submit(
         now,
     })
     .map_err(refused)?;
+    // Only someone who may send one now is told about the body's fields.
+    only_keys(body, crate::closed_bodies::SUBMIT_IDEA)?;
     let title = clean_title(&string(body, "title")?.unwrap_or_default()).map_err(refused)?;
     let description =
         clean_description(&string(body, "description")?.unwrap_or_default()).map_err(refused)?;
@@ -809,7 +792,6 @@ pub(super) fn handle_agent_submit(
     if controller_blocked(sql, controller)? {
         return Err(refused(IdeaError::Blocked));
     }
-    only_keys(body, &["title", "description"])?;
     let found = settings(sql)?;
     let sent = sent_this_month(sql, &caller.id, now)?;
     let agent_ideas = format!("substr(submitter_id, 1, {}) = ?", AGENT_ID_PREFIX.len());
@@ -841,6 +823,8 @@ pub(super) fn handle_agent_submit(
         now,
     })
     .map_err(refused)?;
+    // Only someone who may send one now is told about the body's fields.
+    only_keys(body, crate::closed_bodies::SUBMIT_AGENT_IDEA)?;
     let title = clean_title(&string(body, "title")?.unwrap_or_default()).map_err(refused)?;
     let description =
         clean_description(&string(body, "description")?.unwrap_or_default()).map_err(refused)?;
@@ -888,7 +872,7 @@ pub(super) fn handle_update(
     if caller.id != idea.submitter() {
         return Err(ApiError::not_allowed());
     }
-    only_keys(body, &["version", "title", "description"])?;
+    only_keys(body, crate::closed_bodies::UPDATE_IDEA)?;
     let version = version_of(body)?;
     let title = string(body, "title")?
         .map(|t| clean_title(&t))
@@ -939,20 +923,7 @@ enum AcceptInto {
 }
 
 fn accept_target(body: &Value) -> R<AcceptInto> {
-    only_keys(
-        body,
-        &[
-            "version",
-            "task_id",
-            "title",
-            "instructions",
-            "acceptance_criteria",
-            "attachments",
-            "deliverable_types",
-            "deliverable_text",
-            "reward_minor",
-        ],
-    )?;
+    only_keys(body, crate::closed_bodies::ACCEPT_IDEA)?;
     match string(body, "task_id")? {
         Some(task) => {
             if [
@@ -1019,15 +990,19 @@ pub(super) fn handle_move(
     let into = match step {
         IdeaMove::Accept => Some(accept_target(body)?),
         IdeaMove::Reject => {
-            only_keys(body, &["version", "reason"])?;
+            only_keys(body, crate::closed_bodies::REJECT_IDEA)?;
             None
         }
         IdeaMove::Duplicate => {
-            only_keys(body, &["version", "of_idea", "of_task"])?;
+            only_keys(body, crate::closed_bodies::MARK_IDEA_DUPLICATE)?;
             None
         }
-        IdeaMove::Reopen | IdeaMove::Withdraw => {
-            only_keys(body, &["version"])?;
+        IdeaMove::Reopen => {
+            only_keys(body, crate::closed_bodies::REOPEN_IDEA)?;
+            None
+        }
+        IdeaMove::Withdraw => {
+            only_keys(body, crate::closed_bodies::WITHDRAW_IDEA)?;
             None
         }
     };
@@ -1155,7 +1130,14 @@ pub(super) fn handle_own(
     if caller.id != idea.submitter() && !controls {
         return Err(ApiError::not_allowed());
     }
-    only_keys(body, &["version"])?;
+    only_keys(
+        body,
+        if erase {
+            crate::closed_bodies::ERASE_IDEA
+        } else {
+            crate::closed_bodies::WITHDRAW_IDEA
+        },
+    )?;
     let version = version_of(body)?;
     check_version(int(&idea.row["version"]), version).map_err(refused)?;
     let to = if erase {
@@ -1228,8 +1210,6 @@ pub(super) fn handle_archive(
     now: i64,
 ) -> R<Value> {
     recheck_triage(caller)?;
-    only_keys(body, &["version"])?;
-    let version = version_of(body)?;
     let idea = one(sql, id)?;
     // One rule for every triager's act: never on their own idea.
     // The person who controls the agent that sent it may archive or restore it (PR 973's review), and nothing else.
@@ -1240,6 +1220,16 @@ pub(super) fn handle_archive(
         true,
     )
     .map_err(refused)?;
+    // Only a triager who may move this idea is told about the body's fields.
+    only_keys(
+        body,
+        if archive {
+            crate::closed_bodies::ARCHIVE_IDEA
+        } else {
+            crate::closed_bodies::RESTORE_IDEA
+        },
+    )?;
+    let version = version_of(body)?;
     check_version(int(&idea.row["version"]), version).map_err(refused)?;
     check_archive_change(idea.state(), archive).map_err(refused)?;
     let (at, by) = if archive {

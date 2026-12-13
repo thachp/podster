@@ -22,6 +22,8 @@ import * as playwright from "playwright";
 import { seedInputAssets } from "./asset-fixture.mjs";
 import { bounded, boundMethods, waitingFor } from "./bounded.mjs";
 import { childEnv } from "./child-env.mjs";
+import { captureRendererStacks } from "./native-stack.mjs";
+import { keepNetLogWindows, netLogArgs } from "./netlog.mjs";
 import { generateKeypair, signHostJWT } from "@auth/agent";
 import { AuthAgent, key, ok, Person, Target } from "./lib.mjs";
 
@@ -478,8 +480,45 @@ ok(["chromium", "firefox", "webkit"].includes(browserName), `There's no browser 
 // Safari's Tab skips links and buttons unless someone turns on full keyboard access, and Option-Tab reaches them either way.
 const TAB = browserName === "webkit" ? "Alt+Tab" : "Tab";
 const SHIFT_TAB = browserName === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab";
+// The keyboard part's Chromium writes its NetLog here, and only a failed heavy path keeps a part of it (netlog.mjs). It's in
+// results/, never results/traces/, so the whole file is never uploaded.
+const netLog = browserName === "chromium" && runs("keyboard") ? join(here, "results", "netlog-whole-run.json") : null;
+if (netLog) {
+  mkdirSync(dirname(netLog), { recursive: true });
+  rmSync(netLog, { force: true });
+  // However the run ends, thrown or stalled too, the whole file doesn't outlive it.
+  process.on("exit", () => rmSync(netLog, { force: true }));
+}
+// Each failed heavy path's window, { label, from, to }, for the parts of the NetLog and the request log that are kept.
+const heavyFailures = [];
+// The heavy path under way, { label, from }, so a stall inside one still keeps its window.
+let heavyUnderWay = null;
+const traceName = (label) => label.replace(/[^a-z0-9]+/gi, "-");
+/** Asks run-a11y.mjs to keep the Workers' request log for this window. Nothing asks when this runs on its own. */
+const askForRequestLog = (window) =>
+  new Promise((done) => {
+    if (!process.send) return done();
+    const late = setTimeout(done, 2_000);
+    late.unref();
+    process.send({ type: "request-log", ...window }, () => {
+      clearTimeout(late);
+      done();
+    });
+  });
+/** Keeps each failed heavy path's part of the NetLog in results/traces/, which CI uploads, and deletes the whole file. */
+async function keepNetLog() {
+  if (!netLog) return;
+  try {
+    for (const { file, events } of await keepNetLogWindows(netLog, heavyFailures, ({ label }) => join(here, "results", "traces", `netlog-${traceName(label)}.json`))) {
+      console.log(`     NetLog: ${events} events kept at results/traces/${file.split("/").pop()}`);
+    }
+  } catch (error) {
+    console.log(`     NetLog: not kept: ${error.message}`);
+  }
+  rmSync(netLog, { force: true });
+}
 // The browser is someone else's program, so it gets the allow-listed environment and nothing of ours.
-const browser = await playwright[browserName].launch({ env: childEnv() });
+const browser = await playwright[browserName].launch({ env: childEnv(), args: netLog ? netLogArgs(netLog) : [] });
 console.log(`browser: ${browserName} ${browser.version()}`);
 const newContext = () => browser.newContext({ reducedMotion: "reduce", viewport: { width: 1280, height: 900 } });
 const signedOut = await newContext();
@@ -516,6 +555,8 @@ function whereIs(page) {
 async function stall(error) {
   if (stopping) return;
   stopping = true;
+  // Taken now, because the stalled path's own `finally` can clear it while the pages are being asked.
+  const underWay = heavyUnderWay;
   // First, so that a run which reaches its end while the pages are being asked still ends as failed.
   failures.push(`stalled: ${error.message}`);
   console.log(`\nFAIL stalled: ${error.message}`);
@@ -536,6 +577,19 @@ async function stall(error) {
       console.log(`  ${whereIs(page)}: ${state}`);
     }
   }
+  // Where in Chromium each renderer is, for a page stuck in the browser's own code: CI uploads results/traces/ after a
+  // failure. Bounded, and it never throws, so the run still fails as stalled whatever happens here.
+  if (browserName === "chromium") {
+    console.log(await captureRendererStacks({ file: join(here, "results", "traces", "renderer-stacks.txt"), browser: `chromium ${browser.version()}` }));
+  }
+  // A heavy path that stalled keeps its window of the request log and the NetLog too. The browser is still running, so the
+  // NetLog is read as far as it has been written.
+  if (underWay) {
+    const window = { label: underWay.label, from: underWay.from - 5_000, to: Date.now() };
+    heavyFailures.push(window);
+    await askForRequestLog(window);
+  }
+  await keepNetLog();
   try {
     mkdirSync(join(here, "results"), { recursive: true });
     const file = join(here, "results", `a11y-${browserName === "chromium" ? "" : `${browserName}-`}${part === "all" ? "" : `${part}-`}${new Date().toISOString().replaceAll(":", "-").slice(0, 19)}-stalled.json`);
@@ -2701,11 +2755,17 @@ async function keyboardPaths(s) {
     const own = await context.newPage();
     // A heavy path that fails keeps a Chromium performance trace of its page, which CI uploads: a stall here is the renderer's main
     // thread, and only a trace shows what held it. A path that passes deletes its trace.
-    const trace = browserName === "chromium" ? join(here, "results", "traces", `${label.replace(/[^a-z0-9]+/gi, "-")}.json`) : null;
+    const trace = browserName === "chromium" ? join(here, "results", "traces", `${traceName(label)}.json`) : null;
     if (trace) {
       mkdirSync(dirname(trace), { recursive: true });
-      await browser.startTracing(own, { path: trace, categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink", "v8.execute"] });
+      // `loading` and `disabled-by-default-network` add each request's loader steps and its ResourceLoad span (when the browser
+      // started it, got its response and finished), beside devtools.timeline's send and receive. Their only URL is a request's
+      // own `url`, which devtools.timeline's ResourceSendRequest already has, and they carry no header. What happened on the
+      // socket is in the NetLog, which a failed heavy path keeps beside this trace (netlog.mjs).
+      await browser.startTracing(own, { path: trace, categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink", "v8.execute", "loading", "disabled-by-default-network"] });
     }
+    // This path's window, from a little before it starts, for the request log and the NetLog if it fails.
+    heavyUnderWay = { label, from: Date.now() };
     // Each body's step, by number and time only, so a slow one is named even when the path passes.
     const steps = [];
     let passed = false;
@@ -2816,6 +2876,15 @@ async function keyboardPaths(s) {
         if (passed) rmSync(trace, { force: true });
         else console.log(`     ${label}: trace kept at results/traces/${trace.split("/").pop()}`);
       }
+      // The Workers' request log for this window is written by run-a11y.mjs when the run ends, and the NetLog's part once the
+      // browser has closed. Both only for a path that failed.
+      if (!passed && !stopping) {
+        const window = { label, from: heavyUnderWay.from - 5_000, to: Date.now() + 5_000 };
+        heavyFailures.push(window);
+        await askForRequestLog(window);
+        console.log(`     ${label}: request log and NetLog for this window kept in results/traces/`);
+      }
+      heavyUnderWay = null;
       // A stalled run asks each open page what it's doing, so the page that stalled stays open for that.
       if (!stopping) await own.close().catch(() => {});
     }
@@ -3675,6 +3744,7 @@ await run().catch((error) => fail("run", error.message));
 // A stall ends the run from `stall`, once it has said what each page was doing.
 if (stopping) await new Promise(() => {});
 await mustFinish("the browser to close", BROWSER_CLOSE_MS, browser.close());
+await keepNetLog();
 
 // Compare to the known list, by screen, rule and element.
 const found = results.flatMap((r) => (r.violations ?? []).map((v) => `${r.screen}|${v.rule}|${v.target}`));

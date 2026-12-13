@@ -42,6 +42,7 @@ createInvitation POST /v1/workspaces/{ws}/invitations
 createPayoutDashboardLink POST /v1/me/payouts/dashboard
 createReport POST /v1/reports
 createRole POST /v1/workspaces/{ws}/roles
+createRunnerSiteRequest POST /v1/workspaces/{ws}/runner-site-requests
 createTask POST /v1/workspaces/{ws}/tasks
 createUpload POST /v1/workspaces/{ws}/uploads
 createWorkspace POST /v1/workspaces
@@ -49,6 +50,7 @@ declineInvitation POST /v1/invitations/decline
 declinePublicApplication POST /v1/workspaces/{ws}/public-applications/{application}/decline
 declineRelease POST /v1/workspaces/{ws}/releases/{release}/decline
 declineRoleInvite POST /v1/workspaces/{ws}/roles/{role}/decline
+declineRunnerSiteRequest POST /v1/workspaces/{ws}/runner-site-requests/{request}/decline
 declineTask POST /v1/workspaces/{ws}/tasks/{t}/decline
 defineOutput POST /v1/workspaces/{ws}/outputs
 deleteA2aEndpoint DELETE /v1/inbox/a2a-endpoint
@@ -162,6 +164,7 @@ listOverseenMessages GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/messages
 listOverseenTasks GET /v1/workspaces/{ws}/agents/{agent}/tasks
 listOverseenTestReports GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/test-reports
 listOversightRooms GET /v1/oversight/rooms
+listOwingDeletedWorkspaces GET /v1/moderation/deleted-workspaces/owing
 listOwnPublicApplications GET /v1/public/workrooms/{handle}/applications
 listOwnerlessRooms GET /v1/oversight/ownerless
 listPublicApplications GET /v1/workspaces/{ws}/public-applications

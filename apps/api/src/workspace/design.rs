@@ -147,7 +147,7 @@ pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now
         return Err(ApiError::not_allowed());
     }
     require_policy_version(sql, body)?;
-    only_keys(body, &["policy_version", "enabled"])?;
+    only_keys(body, crate::closed_bodies::SET_DESIGN_SETTINGS)?;
     let on = body
         .get("enabled")
         .and_then(Value::as_bool)
@@ -563,7 +563,7 @@ pub(super) fn handle_refs(
     require_id(task_id)?;
     let task = store::load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::Update))?;
-    only_keys(body, &["version", "revision_ids"])?;
+    only_keys(body, crate::closed_bodies::SET_TASK_DESIGN_REFS)?;
     let version = body
         .get("version")
         .and_then(Value::as_i64)

@@ -51,7 +51,9 @@ module.exports = ({ section, src }) => {
   lacks(['allow more sites', 'Ask me when an agent needs a new site'], 'agent sheet');
   { const eff = html.slice(html.indexOf('On this Mac:'), html.indexOf('</span>', html.indexOf('On this Mac:'))); if (/\./.test(eff.replace('On this Mac:', ''))) fail('effective policy names a site'); }
   // The site request is Sam's: Elena's Today has none, Sam's has the local step and no Allow that writes anything; Rules has no row asking the room.
-  S.permReq.state = 'open'; page('home'); lacks(['needs a new site', 'perm-allow'], 'Elena\'s Today'); page('k-home'); has(['Coding Agent needs a new site', 'npx podster config network', 'data-act="rp-site-no"'], 'Sam\'s site card'); lacks(['perm-allow', '>Allow<'], 'Sam\'s site card');
+  S.permReq.state = 'open'; page('home'); lacks(['tried to reach a new site', 'perm-allow'], 'Elena\'s Today'); page('k-home'); has(['Coding Agent tried to reach a new site', 'npx podster config network', 'data-act="rp-site-no"'], 'Sam\'s site card'); lacks(['perm-allow', '>Allow<'], 'Sam\'s site card');
+  // Ruling 101 (4): the card's verb is fixed and no agent-written reason reaches it.
+  has(['Its run tried to reach <span class="mono">data.iana.org</span>'], 'Sam\'s site card'); lacks(['It wants', 'time zone list'], 'Sam\'s site card');
   // Issue 1046 (PR 1127 review): the site asked for is one Sam's Mac doesn't allow yet, and the card promises a run only where the room lists it too.
   { const m = /<h3>Add ([a-z0-9.-]+) on your Mac<\/h3>/.exec(html); if (!m) fail('site card names no site');
     const local = /const RP_LOCAL = \{[^}]*sites: \[([^\]]*)\]/.exec(src); if (!local) fail('Sam\'s local sites not found');
@@ -64,7 +66,7 @@ module.exports = ({ section, src }) => {
     has(['Elena\'s rules here list it, so once you add it, its next run here can reach it.'], 'site card, room listing the site'); lacks(['don\'t list it'], 'site card, room listing the site');
     click({ act: 'rp-site-added' }); if (S.toast.indexOf('can reach ' + m[1] + ' from its next run in Customer order tracker') < 0) fail('site added toast where the room lists it');
     S.policy.hosts = hosts; }
-  __t.render(); lacks(['Coding Agent needs a new site'], 'site added'); page('rules'); has(['asks its machine\'s owner, because only they can add one'], 'Rules sites'); lacks(['For agents not run by Podster Runner', 'machine\'s own list', 'Ask me when'], 'Rules sites');
+  __t.render(); lacks(['Coding Agent tried to reach a new site'], 'site added'); page('rules'); has(['asks its machine\'s owner, because only they can add one'], 'Rules sites'); lacks(['For agents not run by Podster Runner', 'machine\'s own list', 'Ask me when'], 'Rules sites');
   // Ruling 89 (1): an admin of the agent's organization sees the same narrow view; sites as a count.
   page('org-agent'); has(['Runner rules in its workrooms', 'On its machine: asks before each run', '2 sites'], 'org admin view'); lacks(['github.com'], 'org admin view');
   S.agentSel = 'notes'; page('k-agent'); lacks(['Runner rules, revision'], 'MCP agent sheet');

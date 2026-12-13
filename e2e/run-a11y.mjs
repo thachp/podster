@@ -7,6 +7,7 @@ import { parseJsonc } from "./jsonc.mjs";
 import { setFileStatesWhileStopped } from "./asset-fixture.mjs";
 import { startBounded } from "./bounded.mjs";
 import { childEnv } from "./child-env.mjs";
+import { isRequestLine, writeRequestLog } from "./request-log.mjs";
 import { freePort, local, prepareStack, repo, run, startGateway, startWrangler } from "./stack.mjs";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
@@ -61,15 +62,31 @@ writeFileSync(
 // Workers in separate processes find each other through a registry, and another run's must not answer for these.
 const registry = { WRANGLER_REGISTRY_PATH: join(local, "registry") };
 // Made once, so the Workers come back with the same secrets, and everyone stays signed in, when the input asset fixture restarts them.
-const backendVars = { AUTH_SECRET: randomBytes(32).toString("base64"), ASSERTION_SIGNING_JWK: JSON.stringify({ ...privateKey.export({ format: "jwk" }), kid }), BASE_URL: gatewayBase, APP_URL: app, ENABLE_PASSWORD_SIGNIN: "true", STRICT_PER_MINUTE: "100000" };
-const startBackend = async () => startGateway({ gateway, apiConfig, persist, gatewayConfig, port: gatewayPort, inspectorPort: await freePort(), env: registry, vars: backendVars });
+// REQUEST LOG. REQUEST_LOG "1" has the web Worker and the gateway print an ID-only line as each request starts and ends, and
+// the log level "log" lets those and wrangler's own line for each answer through. Only this run sets it. A heavy keyboard
+// path that fails asks for its window of these, written to results/traces/ when the run ends (request-log.mjs).
+const backendVars = { AUTH_SECRET: randomBytes(32).toString("base64"), ASSERTION_SIGNING_JWK: JSON.stringify({ ...privateKey.export({ format: "jwk" }), kid }), BASE_URL: gatewayBase, APP_URL: app, ENABLE_PASSWORD_SIGNIN: "true", STRICT_PER_MINUTE: "100000", REQUEST_LOG: "1" };
+const startBackend = async () => startGateway({ gateway, apiConfig, persist, gatewayConfig, port: gatewayPort, inspectorPort: await freePort(), env: registry, vars: backendVars, logLevel: "log" });
 let backend = await startBackend();
+// Every backend this run started, because the input asset fixture starts it again and a window can span the two.
+const backends = [backend];
 const dashboard = startWrangler({
   cwd: web,
   command: join(web, "node_modules/.bin/wrangler"),
   env: registry,
-  args: ["--config", "dist/server/wrangler.json", "--port", String(webPort), "--inspector-port", String(await freePort()), "--var", `APP_URL:${app}`, "--var", `GATEWAY_URL:${gatewayBase}`],
+  args: ["--config", "dist/server/wrangler.json", "--port", String(webPort), "--inspector-port", String(await freePort()), "--var", `APP_URL:${app}`, "--var", `GATEWAY_URL:${gatewayBase}`, "--var", "REQUEST_LOG:1"],
+  logLevel: "log",
 });
+// The windows a11y.mjs asked for, { label, from, to } each.
+const requestLogWindows = [];
+/** The end of a Worker's log for a failure, without the request lines, which would fill it. */
+const endOfLog = (worker) =>
+  worker.log
+    .join("")
+    .split("\n")
+    .filter((line) => !isRequestLine(line))
+    .join("\n")
+    .slice(-3000);
 
 async function waitForStack() {
   const deadline = Date.now() + 120_000;
@@ -82,8 +99,8 @@ async function waitForStack() {
     await new Promise((done) => setTimeout(done, 500));
   }
   // Which one stopped, because their logs look alike.
-  console.error(`--- the gateway and API (${backend.stack.exitCode === null ? "still running" : `exited ${backend.stack.exitCode}`}) ---\n${backend.log.join("").slice(-3000)}`);
-  console.error(`--- the dashboard (${dashboard.stack.exitCode === null ? "still running" : `exited ${dashboard.stack.exitCode}`}) ---\n${dashboard.log.join("").slice(-3000)}`);
+  console.error(`--- the gateway and API (${backend.stack.exitCode === null ? "still running" : `exited ${backend.stack.exitCode}`}) ---\n${endOfLog(backend)}`);
+  console.error(`--- the dashboard (${dashboard.stack.exitCode === null ? "still running" : `exited ${dashboard.stack.exitCode}`}) ---\n${endOfLog(dashboard)}`);
   throw new Error("the local stack didn't come up");
 }
 
@@ -111,6 +128,12 @@ try {
     const { proc } = checks;
     // INPUT ASSET FIXTURE (screen 9a). Test-only: scan states can't arrive through a scanner here, so they're written with the
     // Workers stopped, then the Workers start again. Why, in asset-fixture.mjs.
+    proc.on("message", (message) => {
+      // Only numbers and the path's label are taken from the message, and the file's name is made here.
+      if (message?.type === "request-log" && typeof message.label === "string" && Number.isFinite(message.from) && Number.isFinite(message.to)) {
+        requestLogWindows.push({ label: message.label.slice(0, 200), from: message.from, to: message.to });
+      }
+    });
     proc.on("message", async (message) => {
       if (message?.type !== "set-file-states") return;
       try {
@@ -120,6 +143,7 @@ try {
         // Writing under a live runtime could corrupt the room or be overwritten, so one that won't end stops the run.
         await setFileStatesWhileStopped(backend, persist, message.changes);
         backend = await startBackend();
+        backends.push(backend);
         await waitForStack();
         proc.send({ type: "set-file-states:done" });
       } catch (error) {
@@ -130,9 +154,19 @@ try {
   const ended = await checks.done;
   if (!ended.stopped) console.error("Some of a11y.mjs's processes were still running after being killed.");
   code = ended.code;
+  // Written now, not when asked, so an answer that came after the path gave up is in it too.
+  for (const window of requestLogWindows) {
+    const file = join(here, "results", "traces", `request-log-${window.label.replace(/[^a-z0-9]+/gi, "-")}.txt`);
+    try {
+      const lines = writeRequestLog(file, window, [{ name: "dashboard", worker: dashboard }, ...backends.map((worker) => ({ name: "backend", worker }))]);
+      console.error(`request log for "${window.label}": ${lines} lines kept at results/traces/${file.split("/").pop()}`);
+    } catch (error) {
+      console.error(`request log for "${window.label}": not kept: ${error.message}`);
+    }
+  }
   // Which is which, and whether each was still running, because their logs look alike.
   if (code !== 0) {
-    for (const [name, worker] of [["the gateway and API", backend], ["the dashboard", dashboard]]) console.error(`\n--- end of the log of ${name} (${worker.stack.exitCode === null ? "still running" : `exited ${worker.stack.exitCode}`}) ---\n${worker.log.join("").slice(-3000)}`);
+    for (const [name, worker] of [["the gateway and API", backend], ["the dashboard", dashboard]]) console.error(`\n--- end of the log of ${name} (${worker.stack.exitCode === null ? "still running" : `exited ${worker.stack.exitCode}`}) ---\n${endOfLog(worker)}`);
   }
 } catch (error) {
   console.error(error);

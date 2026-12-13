@@ -226,16 +226,16 @@ pub(super) fn may_change(who: &Participant) -> R<()> {
 
 /// The body's `expected_version`, `binding` and `kind` for an add, `binding` for a rename, and nothing else.
 fn parse(body: &Value, asked: &Asked) -> R<(Option<ServiceKind>, u64)> {
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
     let add = matches!(asked, Asked::Add);
-    let allowed: &[&str] = match asked {
-        Asked::Add => &["binding", "kind", "expected_version"],
-        Asked::Rename(_) => &["binding", "expected_version"],
-        Asked::Disconnect(_) | Asked::Reconnect(_) => &["expected_version"],
-    };
-    if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(
+        body,
+        match asked {
+            Asked::Add => crate::closed_bodies::ADD_APP_SERVICE,
+            Asked::Rename(_) => crate::closed_bodies::RENAME_APP_SERVICE,
+            Asked::Disconnect(_) => crate::closed_bodies::DISCONNECT_APP_SERVICE,
+            Asked::Reconnect(_) => crate::closed_bodies::RECONNECT_APP_SERVICE,
+        },
+    )?;
     let kind = if add {
         let kind = body["kind"]
             .as_str()
@@ -285,10 +285,12 @@ pub(super) fn handle_change(
     now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
-    // Who first, then the body: someone who can't change the set learns nothing of what their body should be.
+    // Who first, then the body: someone who can't change the set learns nothing of what their body should be, and that
+    // includes someone whose own place no longer holds.
     may_change(who)?;
     // Ship off (issue 891, ruling 36) refuses this after who is asking: services change what a release carries.
     super::ship::require_on(sql)?;
+    authorize_app_service_change(caller, holds).map_err(denial)?;
     let (kind, expected) = parse(body, asked)?;
     let named_binding;
     let change = match asked {
@@ -315,7 +317,6 @@ pub(super) fn handle_change(
             }
         }
     };
-    authorize_app_service_change(caller, holds).map_err(denial)?;
     let rows_now = stored(sql)?;
     let services: Vec<Service<'_>> = rows_now.iter().map(Row::service).collect();
     let variables: Vec<String> = rows(sql, "SELECT name FROM app_env", vec![])?
@@ -649,11 +650,14 @@ pub(super) fn kept_hold(sql: &SqlStorage, target: &str) -> R<bool> {
 /// under, which approving sends back; and `services_changes`, which services' names what would go live is bound to that
 /// the live release wasn't bound to (`added`), the other way round (`removed`), and which names both are bound to but to
 /// a different database (`repointed`; the review of PR 1018, item 1: a rename swap such as ORDERS and CARTS keeps every
-/// name and changes what each reaches). Databases are compared by D1's ID here, in the room, and only names leave it. Null
-/// when a record it compares can't be read.
+/// name and changes what each reaches), and which names what would go live has no made production database for, being
+/// made or failed (`not_ready`; the 1018 delta review, L2, and the architect's ruling of 2026-12-12: every such name,
+/// whether or not the live release bound it, since the release can't be given a database for it; such a name is never
+/// `repointed`, and a new one is still `added` too). Databases are compared by D1's ID here, in the room, and only names
+/// leave it. Null when a record it compares can't be read.
 ///
 /// What would go live is, for a release that carries code, the room's connected services now, each with its production
-/// database if one is made (one not made yet is a new, empty database, so a name the live release bound is repointed);
+/// database if one is made (one not made is `not_ready`);
 /// **for a rollback that, by the room's rows now, switches back to the kept script** (`services_switch` true; slice 4,
 /// owed from PR 991's security review, item 1), what that kept script's release recorded it was bound to, since the switch
 /// uploads nothing and binds nothing new. A rollback that has to be uploaded again gets the room's connected services, as
@@ -689,16 +693,23 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
         let mut repointed: Vec<&String> = after
             .iter()
             .filter(|(n, id)| {
-                live.iter()
-                    .any(|(l, live_id)| l == n && id.as_deref() != Some(live_id.as_str()))
+                id.as_ref().is_some_and(|id| {
+                    live.iter()
+                        .any(|(l, live_id)| l == n && id.as_str() != live_id.as_str())
+                })
             })
             .map(|(n, _)| n)
             .collect();
-        for list in [&mut added, &mut removed, &mut repointed] {
+        let mut not_ready: Vec<&String> = after
+            .iter()
+            .filter(|(_, id)| id.is_none())
+            .map(|(n, _)| n)
+            .collect();
+        for list in [&mut added, &mut removed, &mut repointed, &mut not_ready] {
             list.sort();
             list.dedup();
         }
-        json!({ "added": added, "removed": removed, "repointed": repointed })
+        json!({ "added": added, "removed": removed, "repointed": repointed, "not_ready": not_ready })
     });
     Ok(json!({
         "services_version": asked(sql, release_id)?,

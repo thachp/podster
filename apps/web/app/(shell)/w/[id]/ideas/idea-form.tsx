@@ -7,20 +7,23 @@ import { FIELD } from "../team/field";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
 import { formProblems, IDEA_REFUSALS, PROMPT, TITLE_MAX, type Idea } from "./model";
+import { offerLine, REWARD_REFUSALS, TERMS_LINE, type IdeaRewardOffer } from "./reward-model";
+import { TestModeTag } from "../tasks/task-payment";
 
 const LABEL = "text-sm font-medium";
 const HINT = "text-xs text-faint";
 const ERROR = "text-xs font-medium text-foreground";
 
-export const explainIdea = (code: string, status: number) => IDEA_REFUSALS[code] ?? explainRefusal(code, status);
+export const explainIdea = (code: string, status: number) => IDEA_REFUSALS[code] ?? REWARD_REFUSALS[code] ?? explainRefusal(code, status);
 
 /**
  * Send an idea, or edit one's own while it's `new` (the demo's `ideaForm`): the prompt, a one-line title and a Markdown
- * description in the existing editor (ruling 1). Above Send, the month's line from the server's own count; no reward line
- * (ruling 35). Attachments aren't here yet: the server side is slice I5, and their screen follows it. Never optimistic: the
+ * description in the existing editor (ruling 1). Above Send, the month's line from the server's own count, and, while a
+ * funded round is open, the reward line from the server's offer and the one plain line about using the idea (the demo's
+ * `irwFormLine`, IDEAS.md Q7). The room decides the reward again when the idea is sent. Attachments aren't here yet: the server side is slice I5, and their screen follows it. Never optimistic: the
  * server decides whether it's sent, and counts the month itself.
  */
-export function IdeaForm({ roomId, idea, limitText, ownerName, roomName, onSent, onCancel }: { roomId: string; idea: Idea | null; limitText: string; ownerName: string; roomName: string; onSent: (made: Idea) => void; onCancel: () => void }) {
+export function IdeaForm({ roomId, idea, limitText, ownerName, roomName, onSent, onCancel, offer = null }: { roomId: string; idea: Idea | null; limitText: string; ownerName: string; roomName: string; onSent: (made: Idea) => void; onCancel: () => void; offer?: IdeaRewardOffer | null }) {
   const commands = useCommands(null);
   const [title, setTitle] = useState(idea?.title ?? "");
   const [description, setDescription] = useState(idea?.description ?? "");
@@ -33,6 +36,7 @@ export function IdeaForm({ roomId, idea, limitText, ownerName, roomName, onSent,
   const busy = pending || commands.retrying;
   const problems = formProblems({ title, description });
   const shown = checked ? problems : {};
+  const reward = editing ? null : offerLine(offer);
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -117,6 +121,19 @@ export function IdeaForm({ roomId, idea, limitText, ownerName, roomName, onSent,
       </div>
       <div className="flex flex-col gap-1 rounded-lg bg-sunk p-3 text-[13.5px]">
         {editing ? <span>Editing doesn&apos;t use another idea.</span> : <b className="font-semibold">{limitText}</b>}
+        {reward ? (
+          <>
+            <span>
+              {reward.lead ? <b className="font-semibold">{reward.lead}</b> : null}
+              {reward.rest}
+            </span>
+            {reward.terms ? (
+              <span className="flex flex-wrap items-center gap-2 text-[12.5px] text-faint">
+                {TERMS_LINE} <TestModeTag />
+              </span>
+            ) : null}
+          </>
+        ) : null}
         <span className="text-muted-foreground">
           {ownerName === "the people who triage" ? "The people who triage" : `${ownerName} and the people who triage`} read it. Agents never see it. If it&apos;s accepted, your profile shows “Idea accepted in {roomName}”.
         </span>

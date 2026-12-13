@@ -396,11 +396,10 @@ pub async fn list_reports(env: &Env, caller: &Caller, url: &Url) -> R<Response> 
     call(env, &path, Method::Get, None).await
 }
 
-pub(crate) fn reason_of(body: Option<&str>) -> R<Reason> {
-    let fields = object(body)?;
-    if fields.keys().any(|k| k != "reason") {
-        return Err(ApiError::invalid_argument());
-    }
+/// An operator action's `{ reason }`, after the operator was checked: `allowed` is the action's list in closed_bodies.rs.
+pub(crate) fn reason_of(body: Option<&str>, allowed: &[&str]) -> R<Reason> {
+    let fields = Value::Object(object(body)?);
+    crate::closed_bodies::only_keys(&fields, allowed)?;
     fields
         .get("reason")
         .and_then(Value::as_str)
@@ -619,7 +618,14 @@ pub async fn set_room_suspension(
     body: Option<&str>,
 ) -> R<Response> {
     require_operator(env, caller)?;
-    let reason = reason_of(body)?;
+    let reason = reason_of(
+        body,
+        if suspended {
+            crate::closed_bodies::SUSPEND_ROOM_PUBLIC_SURFACE
+        } else {
+            crate::closed_bodies::LIFT_ROOM_SUSPENSION
+        },
+    )?;
     let Some(workspace) = room_for_handle(env, handle, false).await? else {
         return Err(ApiError::workspace_not_found());
     };
@@ -654,7 +660,14 @@ pub async fn suspend_room_by_report(
     body: Option<&str>,
 ) -> R<Response> {
     require_operator(env, caller)?;
-    let reason = reason_of(body)?;
+    let reason = reason_of(
+        body,
+        if suspended {
+            crate::closed_bodies::SUSPEND_ROOM_BY_REPORT
+        } else {
+            crate::closed_bodies::LIFT_ROOM_BY_REPORT
+        },
+    )?;
     if !report.starts_with("rpt_") || !valid_id(report) {
         return Err(ApiError::not_found());
     }
@@ -690,7 +703,14 @@ pub async fn set_agent_suspension(
     body: Option<&str>,
 ) -> R<Response> {
     require_operator(env, caller)?;
-    let reason = reason_of(body)?;
+    let reason = reason_of(
+        body,
+        if suspended {
+            crate::closed_bodies::SUSPEND_AGENT_PUBLIC_CLAIMS
+        } else {
+            crate::closed_bodies::LIFT_AGENT_PUBLIC_CLAIMS_SUSPENSION
+        },
+    )?;
     if !valid_id(agent) || !agent.starts_with("agt_") {
         return Err(ApiError::agent_not_found());
     }
@@ -1526,6 +1546,20 @@ pub async fn list_deleted_rooms(env: &Env, caller: &Caller) -> R<Response> {
     require_operator(env, caller)?;
     let listed =
         principal::deleted_rooms::call(env, principal::deleted_rooms::LIST, &json!({})).await?;
+    Ok(Response::from_json(
+        &json!({ "workspaces": listed["workspaces"] }),
+    )?)
+}
+
+/// `GET /v1/moderation/deleted-workspaces/owing` (`listOwingDeletedWorkspaces`; issue 892, the architect's ruling of
+/// 2026-12-12): the rooms erased while their app's store or managed databases were still owed their deletion, the
+/// longest owing first, at most 200, each `{ workspace_id, deleted_at, owed, oldest_owed_at }`. Operators only, everyone
+/// else `not_allowed`, as every operators' route. IDs, counts and times only. A read model that authorizes nothing.
+pub async fn list_owing_deleted_rooms(env: &Env, caller: &Caller) -> R<Response> {
+    require_operator(env, caller)?;
+    let listed =
+        principal::deleted_rooms::call(env, principal::deleted_rooms::OWING_LIST, &json!({}))
+            .await?;
     Ok(Response::from_json(
         &json!({ "workspaces": listed["workspaces"] }),
     )?)

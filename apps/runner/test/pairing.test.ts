@@ -6,6 +6,7 @@ import { explain, explained } from "../src/core/explain.js";
 
 const REFS: readonly string[] = ["list_task_references", "read_task_reference"];
 const RULES: readonly string[] = ["get_runner_rules", "confirm_runner_rules"];
+const SITE: readonly string[] = ["request_runner_site"];
 const without = (drop: readonly string[]) => RUNNER_CAPABILITIES.filter((c) => !drop.includes(c));
 /** What the fallback logged it left out, by code. */
 const fallbacks = (logged: string[]) => logged.map((l) => JSON.parse(l)).filter((l) => l.outcome === "without_switched").map((l) => l.code);
@@ -49,7 +50,7 @@ describe("pairing from the machine", () => {
     expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
     // Each list with the room rules, then without them (issue 1046): the full list, then without the reference reads (still
     // naming `get_repo_access`), then without `get_repo_access`.
-    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES], without(RULES), without(REFS), without([...REFS, ...RULES])]);
+    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES], without(SITE), without([...SITE, ...RULES]), without(REFS), without([...REFS, ...SITE]), without([...REFS, ...SITE, ...RULES])]);
     expect(gateway.registrations).toEqual([{ capabilities: RUNNER_CAPABILITIES.filter((c) => c !== "get_repo_access"), name: "Podster Runner" }]);
     expect(fallbacks(logged)).toEqual(["managed_repositories_not_offered"]);
     expect(explain("managed_repositories_not_offered").known).toBe(true);
@@ -59,7 +60,7 @@ describe("pairing from the machine", () => {
     const { gateway, deps, logged } = setup();
     gateway.listed = (c) => !REFS.includes(c);
     expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
-    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES], without(RULES)]);
+    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES], without(SITE), without([...SITE, ...RULES])]);
     expect(gateway.registrations).toEqual([{ capabilities: RUNNER_CAPABILITIES.filter((c) => !REFS.includes(c)), name: "Podster Runner" }]);
     // The log, and the terminal's explanation, name what was left out (review L4 of PR 1059).
     expect(fallbacks(logged)).toEqual(["reference_reads_not_offered"]);
@@ -67,23 +68,33 @@ describe("pairing from the machine", () => {
     expect(explained("without_switched", undefined)).toBe(true);
   });
 
-  it("registers without the room rules only where the deployment doesn't list them (issue 1046), at the second try", async () => {
+  it("registers without the room rules (and site requests) only where the deployment doesn't list them (issue 1046), at the third try", async () => {
     const { gateway, deps, logged } = setup();
     gateway.listed = (c) => !RULES.includes(c);
     expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
-    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES]]);
-    expect(gateway.registrations).toEqual([{ capabilities: without(RULES), name: "Podster Runner" }]);
-    expect(fallbacks(logged)).toEqual(["room_rules_not_offered"]);
+    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES], without(SITE)]);
+    expect(gateway.registrations).toEqual([{ capabilities: without([...SITE, ...RULES]), name: "Podster Runner" }]);
+    expect(fallbacks(logged)).toEqual(["site_requests_not_offered", "room_rules_not_offered"]);
     expect(explain("room_rules_not_offered").known).toBe(true);
   });
 
-  it("registers without all three where the deployment lists none, and gives up after that", async () => {
+  it("registers without site requests only where the deployment doesn't list them (RUNNER_SITE_REQUESTS off), at the second try, keeping the room rules", async () => {
     const { gateway, deps, logged } = setup();
-    gateway.listed = (c) => c !== "get_repo_access" && !REFS.includes(c) && !RULES.includes(c);
+    gateway.listed = (c) => !SITE.includes(c);
     expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
-    expect(gateway.refusedRegistrations).toHaveLength(7);
-    expect(gateway.registrations).toEqual([{ capabilities: without(["get_repo_access", ...REFS, ...RULES]), name: "Podster Runner" }]);
-    expect(fallbacks(logged)).toEqual(["reference_reads_and_managed_repositories_not_offered", "room_rules_not_offered"]);
+    expect(gateway.refusedRegistrations).toEqual([[...RUNNER_CAPABILITIES]]);
+    expect(gateway.registrations).toEqual([{ capabilities: without(SITE), name: "Podster Runner" }]);
+    expect(fallbacks(logged)).toEqual(["site_requests_not_offered"]);
+    expect(explain("site_requests_not_offered").known).toBe(true);
+  });
+
+  it("registers without all four where the deployment lists none, and gives up after that", async () => {
+    const { gateway, deps, logged } = setup();
+    gateway.listed = (c) => c !== "get_repo_access" && !REFS.includes(c) && !RULES.includes(c) && !SITE.includes(c);
+    expect((await pair(deps, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
+    expect(gateway.refusedRegistrations).toHaveLength(11);
+    expect(gateway.registrations).toEqual([{ capabilities: without(["get_repo_access", ...REFS, ...RULES, ...SITE]), name: "Podster Runner" }]);
+    expect(fallbacks(logged)).toEqual(["reference_reads_and_managed_repositories_not_offered", "site_requests_not_offered", "room_rules_not_offered"]);
     expect(explain("reference_reads_and_managed_repositories_not_offered").known).toBe(true);
   });
 

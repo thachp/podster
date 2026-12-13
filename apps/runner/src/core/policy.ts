@@ -140,7 +140,8 @@ export const MAX_ACTIVE_TASKS_CEILING = 4;
 
 const MAX_ROOMS = 200;
 const MAX_ORGS = 50;
-const MAX_HOSTS = 50;
+/** The most hosts a room's `network` lists, and the most a run reaches (the egress proxy's own cap). */
+export const MAX_HOSTS = 50;
 /** A bound on a room's `toolchains` before each entry is read; a valid list is at most `TOOLCHAINS`' length. */
 const MAX_TOOLCHAIN_ENTRIES = 16;
 const MAX_AUTHORS = 1_000;
@@ -436,6 +437,13 @@ export type EvaluateInput = {
    * rules refuses with `runner_rules_unsupported`, never runs unrestricted.
    */
   room_rules?: unknown;
+  /**
+   * Issue 1046 (RUNNER-POLICY.md 12.2, decision 6): hosts the machine's owner allowed for this task only, with
+   * `podster config network`, from Runner's own records, never the policy file, Podster or a task's words. They join the
+   * room's local hosts before the room's rules filter them, so a room's list still leaves them out. Anything that isn't
+   * a list of hosts `isHost` takes is none.
+   */
+  task_hosts?: unknown;
   /**
    * Spend counted today and budget reserved by runs not yet settled, in micro-USD; at consume, also this decision's own
    * reservation as `own_reservation_micro_usd`, which is left out of the count.
@@ -853,7 +861,11 @@ function decide(input: EvaluateInput): Decision {
   const hasRules = Object.hasOwn(given, "room_rules") && given.room_rules !== undefined;
   const rulesInput = hasRules ? parseRulesInput(given.room_rules) : null;
   if (hasRules && rulesInput === null) return { outcome: "refuse", reason: "runner_rules_unsupported", ...ids };
-  const effective = effectiveRoom(localRoom, config.caps.run_time_ms, rulesInput?.rules ?? null);
+  // Issue 1046: this task's own allowed hosts join the local ones first, so the room's rules narrow them as any other.
+  const taskHosts = own(given, "task_hosts");
+  const granted = Array.isArray(taskHosts) && taskHosts.every(isHost) ? (taskHosts as string[]).filter((h) => !localRoom.network.includes(h)) : [];
+  const local = granted.length === 0 ? localRoom : { ...localRoom, network: [...localRoom.network, ...new Set(granted)].slice(0, MAX_HOSTS) };
+  const effective = effectiveRoom(local, config.caps.run_time_ms, rulesInput?.rules ?? null);
   const room = effective.room;
 
   const inScope = (a: Actor) => a.org === null || a.org === config.owner_org || room.allowed_orgs.includes(a.org);

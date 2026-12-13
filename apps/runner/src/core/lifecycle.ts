@@ -98,6 +98,14 @@
  * `applied` only once every running run in the room passed a check-in under the revision, and `not_applied` with its code
  * at once; both are sent with a key stored first. Only the rules' revision, codes and counts are logged.
  *
+ * **Site requests (issue 1046; RUNNER-POLICY.md section 12; ruling 101).** Once a run's container is removed and its stop
+ * confirmed, the hosts its egress proxy refused as `host_not_listed` may become requests to the agent's controllers, filed
+ * with `request_runner_site` before the task is submitted or given up, under `site-requests.ts`' rules and limits: never a
+ * host the machine already allows (the room alone forbids it), one left out lately, or past 3 a run and 10 a room a day,
+ * and never any text. Each is stored with its key before it's sent. A pairing without the capability files nothing. The
+ * owner answers at the terminal (`podster config network`), never Podster: an allow for this task joins the task's hosts
+ * (`task_hosts`) from its next run, until the task leaves the machine, and the room's rules still filter it.
+ *
  * Agent content is data: a task's words are read only to build and hash the prompt and to show the owner on an ask, and a
  * result's only to show the owner and to submit. Logs carry IDs and codes only.
  */
@@ -116,6 +124,7 @@ import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
 import { MAX_PROMPT_BYTES } from "./run-interface.js";
 import { REFERENCE_CAPABILITIES } from "./references.js";
 import { applyAnswer, boundedRules, confirmedAt, emptyRoomRules, forPairing, knownRevision, narrowedBy, owedFor, readRulesAnswer, summaryOf, unusable, type RoomRulesRecord } from "./room-rules.js";
+import { grantedHosts, isRunId, parseSiteAnswers, planSiteRequests, pruneSiteRequests, SITE_LIMITS, SITE_REQUEST_CAPABILITY, type SiteAnswer, type SiteRequest } from "./site-requests.js";
 import { advertisedOf, AUTO, autoFacts, chooseSpecialist, delegatesOfFactsKey, modeOfFactsKey, specialistFacts, specialistRunsOf, type SpecialistRun } from "./specialists.js";
 import type { Offer } from "./state.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
@@ -354,6 +363,16 @@ export type LifecycleDeps = {
    * is refused with `specialist_unavailable`, and plain tasks run as before.
    */
   specialists?: unknown | (() => unknown | Promise<unknown>);
+  /**
+   * Issue 1046: the hosts a run's egress proxy refused as `host_not_listed`, handed over once after its container was
+   * removed (the sandbox's `refusedHosts`). Left out, Runner files no site requests.
+   */
+  refusedHosts?: (run_ref: string) => string[];
+  /**
+   * Issue 1046: the owner's answers to site requests (`site-answers.json`, written only by `config network`), read afresh
+   * on every evaluation. Missing, unreadable or malformed is none: no host allowed for any task.
+   */
+  siteAnswers?: unknown | (() => unknown | Promise<unknown>);
 };
 
 export type TickOutcome = "idle" | "revoked" | "stopped";
@@ -510,7 +529,21 @@ export class Lifecycle {
   /** Saves the record with this entry, and the ledger, as given. */
   private async put(entry: RunEntry, ledger = this.state.ledger, nextReservation = this.state.next_reservation) {
     const key = keyOf(entry.workspace_id, entry.task_id);
-    await this.save({ ...this.state, ledger, next_reservation: nextReservation, entries: { ...this.state.entries, [key]: { ...entry, updated_at: this.now() } } });
+    const entries = { ...this.state.entries, [key]: { ...entry, updated_at: this.now() } };
+    await this.save({ ...this.state, ledger, next_reservation: nextReservation, entries, ...this.sitesAfter(entry, entries) });
+  }
+
+  /**
+   * Issue 1046: the site requests kept once this entry is saved. A task that left the machine (its work here ended with
+   * the task kept as it is, never a fresh evaluation, or its submission went) drops its requests, and every allow for it
+   * with them; so does a task Runner no longer records, or a request older than 30 days.
+   */
+  private sitesAfter(entry: RunEntry, entries: Record<string, RunEntry>): Pick<RunsState, "site_requests"> {
+    const sites = this.state.site_requests;
+    if (sites === undefined) return {};
+    const left = (entry.phase === "done" && entry.marker !== "") || entry.submission?.state === "submitted";
+    const kept = sites.filter((r) => r.state === "declined" || !(left && r.workspace_id === entry.workspace_id && r.task_id === entry.task_id));
+    return { site_requests: pruneSiteRequests(kept, (ws, task) => Object.hasOwn(entries, keyOf(ws, task)), this.now()) };
   }
 
   private log(at: string, outcome: string, entry: { workspace_id: string; task_id: string }, extra: { code?: string; status?: number; count?: number; stage?: string; home_files?: number; tmp_files?: number } = {}) {
@@ -748,6 +781,9 @@ export class Lifecycle {
       // Issue 1029: from this pairing's own stored grants; an older pairing holds neither.
       references_held: REFERENCE_CAPABILITIES.every((c) => granted.has(c)),
       ...(rules.kind === "rules" ? { room_rules: { revision: rules.revision, rules: rules.rules } } : {}),
+      // Issue 1046: the hosts the machine's owner allowed for this task only; at a check-in, only those allowed before the
+      // run's decision, so a running run is never widened (ruling 49).
+      task_hosts: await this.taskHosts(entry),
       ...homeOf(this.deps),
       now: this.now(),
     };
@@ -1725,6 +1761,97 @@ export class Lifecycle {
     return "idle";
   }
 
+  /** Issue 1046: the owner's site answers as they read now; none when missing, unreadable or malformed. */
+  private async siteAnswers(): Promise<SiteAnswer[]> {
+    if (this.deps.siteAnswers === undefined) return [];
+    return parseSiteAnswers(await readConfig(this.deps.siteAnswers))?.answers ?? [];
+  }
+
+  /** Issue 1046: the hosts allowed for this task only; for a running run, only those allowed before its decision. */
+  private async taskHosts(entry: RunEntry): Promise<string[]> {
+    const requests = (this.state.site_requests ?? []).filter((r) => r.workspace_id === entry.workspace_id && r.task_id === entry.task_id);
+    if (requests.length === 0) return [];
+    const before = entry.phase === "running" && entry.consumed ? entry.consumed.issued_at : undefined;
+    return grantedHosts(requests, await this.siteAnswers(), entry.workspace_id, entry.task_id, before);
+  }
+
+  /**
+   * Issue 1046: files site requests for the hosts the run's proxy refused, once its stop is confirmed and before the task
+   * is submitted or given up. Whatever goes wrong here is logged by code and never changes what follows the run.
+   */
+  private async fileSiteRequests(entry: RunEntry): Promise<void> {
+    const run_ref = entry.run_ref;
+    if (!run_ref || !this.deps.refusedHosts) return;
+    try {
+      const hosts = this.deps.refusedHosts(run_ref);
+      if (hosts.length > 0) await this.siteRequests(entry, run_ref, hosts);
+    } catch {
+      this.log("lifecycle.site_request", "unknown", entry, { code: "site_request_unknown" });
+    }
+  }
+
+  private async siteRequests(entry: RunEntry, run_id: string, hosts: string[]): Promise<void> {
+    const skip = (code: string, count: number) => this.log("lifecycle.site_request", "not_asked", entry, { code, count });
+    if (!isRunId(run_id)) return skip("run_id_invalid", hosts.length);
+    // A pairing made before Runner named `request_runner_site`, or on a Podster with site requests off, files nothing.
+    if (!(await this.deps.poller.granted()).has(SITE_REQUEST_CAPABILITY)) return skip("pair_again_for_site_requests", hosts.length);
+    const parsed = parsePolicyConfig(await readConfig(this.deps.config), homeOf(this.deps));
+    const local = parsed.ok ? parsed.value.rooms.find((r) => r.room_id === entry.workspace_id) : undefined;
+    if (!local) return skip("room_not_configured", hosts.length);
+    const answers = await this.siteAnswers();
+    const now = this.now();
+    const requests = this.state.site_requests ?? [];
+    const plan = planSiteRequests({
+      hosts,
+      workspace_id: entry.workspace_id,
+      task_id: entry.task_id,
+      run_id,
+      local: local.network,
+      granted: grantedHosts(requests, answers, entry.workspace_id, entry.task_id),
+      rules: this.state.room_rules?.[entry.workspace_id]?.stored?.rules ?? null,
+      requests,
+      answers,
+      now,
+    });
+    for (const code of new Set(plan.skipped)) skip(code, plan.skipped.filter((c) => c === code).length);
+    for (const item of plan.file) {
+      // Stored with its key before it's first sent, so the request is counted, and never filed twice, whatever follows.
+      const request: SiteRequest = { key: this.newId(), workspace_id: entry.workspace_id, task_id: entry.task_id, run_id, host: item.host, room_lists: item.room_lists, state: "filing", request_id: null, filed_at: now, expires_at: now + SITE_LIMITS.expiry_ms };
+      await this.save({ ...this.state, site_requests: [...(this.state.site_requests ?? []), request] });
+      const sent = await this.sendSiteRequest(entry, request);
+      await this.save({ ...this.state, site_requests: (this.state.site_requests ?? []).map((r) => (r.key === request.key ? { ...r, ...sent } : r)) });
+    }
+  }
+
+  /** One request, retried under its key while the outcome is unknown. Podster's refusal is final for it. */
+  private async sendSiteRequest(entry: RunEntry, request: SiteRequest): Promise<Partial<SiteRequest>> {
+    const wait = this.tickSignal ?? new AbortController().signal;
+    const args = { workspace_id: request.workspace_id, task_id: request.task_id, run_id: request.run_id, host: request.host, room_lists: request.room_lists, idempotency_key: request.key };
+    for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
+      if (wait.aborted) break;
+      try {
+        const answer = (await this.deps.poller.request(SITE_REQUEST_CAPABILITY, args)) as Record<string, unknown> | null;
+        const id = answer?.request_id;
+        const expires = answer?.expires_at;
+        this.log("lifecycle.site_request", "filed", entry);
+        return { state: "open", request_id: typeof id === "string" && /^srq_[0-9a-f]{32}$/.test(id) ? id : null, ...(typeof expires === "number" && Number.isSafeInteger(expires) && expires > 0 ? { expires_at: Math.min(expires, request.expires_at) } : {}) };
+      } catch (error) {
+        if (!(error instanceof GatewayError)) throw error;
+        if (error.code === "site_request_declined") {
+          this.log("lifecycle.site_request", "declined", entry, { status: error.status, code: "site_request_declined" });
+          return { state: "declined" };
+        }
+        if (meaningOf(error) !== "transient") {
+          this.log("lifecycle.site_request", "refused", entry, { status: error.status, code: "site_request_refused" });
+          return { state: "refused" };
+        }
+        if (attempt + 1 < COMMAND_TRIES) await this.backoff(attempt, wait, error);
+      }
+    }
+    this.log("lifecycle.site_request", "unknown", entry, { code: "site_request_unknown" });
+    return { state: "unknown" };
+  }
+
   /** Settles the run's reservation and records what follows: at once if the stop is confirmed, held if it isn't. */
   private async stopped(entry: RunEntry, result: StopResult, spent: number | null, outcome: string, after: After, act = true, code?: string) {
     const ledger = settle(this.state.ledger, entry.reservation, spent, this.now());
@@ -1741,6 +1868,8 @@ export class Lifecycle {
       await this.put({ ...settled, phase: "held", after_stop: after });
       return;
     }
+    // Issue 1046: while the task is still this agent's, before it's submitted or given up.
+    await this.fileSiteRequests(settled);
     await this.afterStop(settled, after);
   }
 

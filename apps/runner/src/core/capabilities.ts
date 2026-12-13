@@ -46,6 +46,13 @@
  * neither; Runner then runs nothing in a room that has rules and says to pair again. Only `src/core/lifecycle.ts` names
  * them; a test holds that.
  *
+ * `request_runner_site` (issue 1046, RUNNER-POLICY.md section 12, ruling 101) asks the agent's controllers to add a site on
+ * this machine, after the task's egress proxy refused it (`host_not_listed`). Runner calls it itself, once the run's
+ * container is removed, with the room, task, run, host and the room's list as Runner stored it; never the model, and never
+ * any text. It grants nothing: only the machine's owner adds a site, at the terminal (`podster config network`). A
+ * deployment with RUNNER_SITE_REQUESTS off doesn't list it, and a pairing made before it was listed doesn't hold it;
+ * Runner then files nothing. Only `src/core/site-requests.ts` and `src/core/lifecycle.ts` name it; a test holds that.
+ *
  * Step 6 calls only the reads and the inbox. The lifecycle calls are named now so the registered agent is the one later
  * steps use: Runner registers once per pairing and never again by itself.
  */
@@ -80,6 +87,7 @@ export const RUNNER_CAPABILITIES = [
   "attach_work_log",
   "get_runner_rules",
   "confirm_runner_rules",
+  "request_runner_site",
 ] as const;
 
 /**
@@ -131,4 +139,5 @@ export const STORED_CAPABILITY_BITS: readonly string[] = Object.freeze([
   "attach_work_log",
   "get_runner_rules",
   "confirm_runner_rules",
+  "request_runner_site",
 ]);

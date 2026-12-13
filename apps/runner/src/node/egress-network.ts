@@ -172,11 +172,22 @@ export function tallyProxyLog(stdout: string): EgressTally[] {
   return [...tally.values()];
 }
 
-/** The proxy's decisions, logged by the run's ID. Best effort: a proxy already gone has nothing to say. */
-export async function logProxyDecisions(docker: DockerCli, ref: string, log: Logger): Promise<void> {
+/** The proxy's decisions, logged by the run's ID, and returned. Best effort: a proxy already gone has nothing to say. */
+export async function logProxyDecisions(docker: DockerCli, ref: string, log: Logger): Promise<EgressTally[]> {
   const r = await run(docker, ["logs", egressNames(ref).proxy], undefined, PROXY_CONTAINER.log_bytes);
-  if (r.code !== 0) return;
-  for (const t of tallyProxyLog(r.stdout)) log("adapter.egress", t.outcome, { run: ref, count: t.count, ...(t.host ? { host: t.host } : {}), ...(t.code ? { code: t.code } : {}) });
+  if (r.code !== 0) return [];
+  const tally = tallyProxyLog(r.stdout);
+  for (const t of tally) log("adapter.egress", t.outcome, { run: ref, count: t.count, ...(t.host ? { host: t.host } : {}), ...(t.code ? { code: t.code } : {}) });
+  return tally;
+}
+
+/**
+ * The hosts the proxy refused as `host_not_listed`, each once, sorted: the only decision a site request can come from
+ * (issue 1046, RUNNER-POLICY.md 12.2). Any other refusal (an IP literal, a bad name, a port, an address that isn't
+ * public) never becomes one.
+ */
+export function notListedHosts(tally: readonly EgressTally[]): string[] {
+  return [...new Set(tally.filter((t) => t.outcome === "host_refused" && t.code === "host_not_listed" && isHostName(t.host)).map((t) => t.host as string))].sort();
 }
 
 /**

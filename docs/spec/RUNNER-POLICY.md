@@ -21,6 +21,7 @@ Companions: [Runner](RUNNER.md) · [Runner reference reads](RUNNER-REFERENCES.md
 9. [Alternatives considered](#9-alternatives-considered)
 10. [Cost and risks](#10-cost-and-risks)
 11. [What this design checked, and what it didn't](#11-what-this-design-checked-and-what-it-didnt)
+12. [Site requests to the machine's owner](#12-site-requests-to-the-machines-owner) (**Proposed**, 2026-12-12)
 
 ## 1. Problem
 
@@ -187,7 +188,7 @@ The demo has neither a Runner-policy section nor a sync state. **The demo needs 
 4. **Team › agent page (the room's view):** a status chip beside "What it may do here", nothing about the machine.
 5. **A machine-card state** for Couldn't apply, reusing the demo's existing "Runner needs an update" trouble card.
 
-**Gaps between the demo and the specs, raised here:** the agent sheet says "Each workroom's owner can allow more sites", and the Rules tab has **Ask me when an agent needs a new site**. For Runner, a room can only narrow sites (issue 1046, RUNNER.md), so that wording would be wrong (question 4). [Ruling 89](RULINGS.md#ruling-89) (4) settled it, and the demo now matches: the Rules tab has no switch asking the room about new sites, its sites list says the rules can only take sites away, and the agent sheet says a new site is asked of the machine's owner.
+**Gaps between the demo and the specs, raised here:** the agent sheet says "Each workroom's owner can allow more sites", and the Rules tab has **Ask me when an agent needs a new site**. For Runner, a room can only narrow sites (issue 1046, RUNNER.md), so that wording would be wrong (question 4). [Ruling 89](RULINGS.md#ruling-89) (4) settled it, and the demo now matches: the Rules tab has no switch asking the room about new sites, its sites list says the rules can only take sites away, and the agent sheet says a new site is asked of the machine's owner. How that request travels is designed in [section 12](#12-site-requests-to-the-machines-owner).
 
 ## 5. Acceptance checks
 
@@ -325,3 +326,151 @@ No cloud resource, secret or domain. One room migration and one new gateway vari
 - **Read:** issue #1046; PR 1049 and [RUNNER-REFERENCES.md](RUNNER-REFERENCES.md); [ruling 49](RULINGS.md#ruling-49), [rulings](RULINGS.md) [83](RULINGS.md#ruling-83) to [86](RULINGS.md#ruling-86) and the builder rules in the session's brief; `CLAUDE.md`; [RUNNER.md](RUNNER.md) (status, lifecycle, run policy and budget, threat model, reference reads); [ACCESS-CONTROL.md](ACCESS-CONTROL.md) (room settings, setup facts); `packages/contracts/openapi.yaml`'s room-setting summaries (cycles, testing, deliverables, Design, Ideas); `apps/runner/src/core/policy.ts` (`RoomPolicy`, `RunFacts`, `evaluate`, the decision records), `lifecycle.ts` (check-in, `TRIGGERS`), `record.ts`, `state.ts`, `node/policy-file.ts`; `apps/api/src/workspace/room_delete.rs` (`erased_tables`); and the demo's Settings › Rules, Team › agent page, pairing **How it runs** step, and the agent sheet in `apps/demo/index.html`.
 - **Not checked:** whether the Workspace DO can name which participants are Runner pairings (assumed not, hence question 2's form); the exact next free room step; the gateway's per-request capability listing for the new pair; and how the web reaches a controller's per-room status across rooms they're not in (the per-agent route is per room, so the sheet makes one call per role's room).
 - **Nothing ran.** This is a document only.
+
+## 12. Site requests to the machine's owner
+
+Status: **Proposed.** Written 2026-12-12 for issue #1046's site-request slice. Nothing in this section is built or ruled, and it changes no contract, migration or capability by itself. The decisions it needs are in [12.11](#1211-decisions-for-the-architect).
+
+### 12.1 What's settled already
+
+- **Rooms only narrow** ([ruling 89](RULINGS.md#ruling-89) (4)). A run reaches the local hosts, filtered to the room's list when it has one (decision 4). A host the room's list leaves out can never be reached in that room, whatever the machine owner does.
+- **Only the machine owner adds a host**, on the machine. Podster can't change local policy ([RUNNER.md](RUNNER.md#run-policy-and-budget)), and a server write path into `policy.json` was rejected (section 9).
+- **No yes/no from the API for a named host** (architect, 2026-12-12). An answer like that would let the machine owner test the room's list one host at a time, which ruling 89 (1) rules out, since a controller sees only a count. Runner already holds the room's rules, so it decides locally whether the room lists the host. The server carries only the request: the host and the task and run IDs.
+- **The demo's card** (`rpSiteCard`, Today): "Add *host* on your Mac". It says that only the machine owner can add a site and that a workroom's rules can only narrow. A second sentence depends on whether the room lists the host. The card has a copy-able `npx podster config network` and one button, **Leave it out**. The card has no web Allow.
+
+### 12.2 The flow
+
+1. **The proxy refuses.** A task's `CONNECT host:443` to a host that isn't listed gets `host_not_listed` from the egress proxy ([RUNNER.md](RUNNER.md#the-egress-proxy-approved-2026-11-20)). Runner reads the proxy's decision stream while the run is going. Today it only counts decisions at the run's end. Nothing else triggers a request: the model gets no tool for it, and no task text, message or output is read for a host.
+2. **Runner decides whether to ask.** It files a request only when all of these hold:
+   - `isHost` takes the host. No other refusal code counts, so an IP literal, a bad name, a port or an address that isn't public never becomes a request.
+   - The **local** list doesn't name it. If the local list names it and only the room's list leaves it out, the room forbids it, and the machine owner can't change that. Runner files nothing and says so locally (`podster explain`).
+   - The host isn't covered by a local "leave it out" for the room (12.5).
+   - Runner's own limits aren't reached (12.5).
+
+   Runner also works out `room_lists` from the rules it has stored: `listed`, `not_listed`, or `no_limit` when the room has no list. The run carries on, without the site. A widening mid-run never widens that run ([ruling 49](RULINGS.md#ruling-49)).
+3. **Runner files it.** `createRunnerSiteRequest` sends `{ task_id, run_id, host, room_lists }` with an idempotency key, through the agent's own Runner pairing. The room checks it and stores one row (12.3). No room event is recorded, the room's History doesn't change, and no room reader sees the row.
+4. **The controller sees a Today card** from the attention read (12.6), worded from fixed templates. The host appears as inert text, and the second sentence comes from `room_lists`:
+   - `listed`: "This workroom's rules list it, so once you add it, its next run here can reach it."
+   - `not_listed`: "This workroom's rules don't list it, so even once you add it, runs here can't reach it unless the room's owner lists it too."
+   - `no_limit`: "This workroom's rules don't limit sites, so once you add it, its next run here can reach it."
+5. **The answer.**
+   - **At the terminal** (new `podster config network`): Runner lists the room's open requests from its own state, with the task and the number of refused attempts, and offers:
+     - **Allow for this task.** Kept in Runner's state file, not `policy.json`.
+     - **Allow in this room.** The machine owner's own command adds the host to `rooms[].network` in `policy.json`, with the load-time checks and the 50-host cap.
+     - **Leave it out.**
+
+     Before an Allow, Runner shows the whole host again and RUNNER.md's warning that a listed host is a channel out of the task (CDN fronting included). It asks for a y/N. Runner then closes the row with the outcome (`closeRunnerSiteRequest`).
+   - **On the web**, the controller can only **Leave it out** (`declineRunnerSiteRequest`). The agent's inbox gets `runner_site_request.closed` `{ workspace_id, request_id, outcome }`. Runner records the decline and drops the request from its list. A decline only narrows, so a forged or replayed one can't widen anything.
+6. **Effect, on the machine only.** The room's effective hosts become (local hosts ∪ this task's allow-for-this-task hosts), filtered to the room's list when it has one. `effectiveRoom` gains a third input, the task grants, as `trusted_rooms` is an input. A grant applies from the task's next run. It ends when the task leaves the machine: submitted, released, cancelled, removed, or `forget`. Allow in this room changes only the local list. Neither choice ever touches the room's list.
+
+### 12.3 What the server stores
+
+One row per request in the room's Workspace Durable Object, table `runner_site_request`:
+
+- **Fields:** `id` (`srq_` + random), `agent_id`, `task_id`, `run_id`, `host`, `room_lists`, `state`, `created_at`, `expires_at`, `closed_at`.
+- **`run_id`** is a UUID that Runner makes. The server checks its form and nothing else.
+- **`state`** is `open`, `added`, `added_once`, `left_out` (Runner's own Leave it out), `declined` (the web's), `expired` or `withdrawn`.
+- **No free text, and no person ID.** The agent never supplies a reason, so no agent text reaches the card. The demo's sentence "It wants the time zone list…" has no source: it's a gap to raise (12.11, decision 4).
+- **Host checked, never fixed up.** `crates/core` takes a host only in `isHost`'s exact grammar, the same as decision 3's: lower-case ASCII letters, digits and hyphens in each label, 1 to 63 characters a label, 253 in all, two labels or more, no IP address, no special-use top-level name, no trailing dot. Runner lower-cases the host and drops a trailing dot before it sends. The server refuses anything not already in that form (`invalid_argument`, naming the field, never the value). So the host stored is the host shown, and the host Runner checks.
+- **`room_lists` is Runner's report.** The server stores it as given and never computes or checks it against the room's list. No route takes a host and answers from the room's list.
+
+### 12.4 Who can see and answer
+
+| Who | Create, close | Read | Decline (web) |
+| --- | --- | --- | --- |
+| The agent, through its own Runner pairing (`request_runner_site`, checked in Rust from current pairing state as for gate (1)), for a task it holds now in a room it takes part in | Yes | Only through the inbox event | No |
+| The agent's controllers: admins of the organization the room holds the agent in, from the gateway's current membership read ([ruling 27](RULINGS.md#ruling-27), gate (3)) | No | Yes | Yes |
+| The room's owner, admins, members and guests, unless they also control the agent | No | No (`not_allowed`, never a hint the row exists) | No |
+| The same agent through another credential, MCP included | `not_allowed` | No | No |
+| Public | Nothing | Nothing | Nothing |
+
+"The machine owner" in the ruling is the agent's controller here. The server doesn't keep which person paired a machine: `pairing_session` holds the starter only until the next session starts. So the audience is the controllers, as for ruling 89 (1) and the attention read (12.11, decision 2).
+
+### 12.5 Limits and expiry
+
+- **Runner, before it files:**
+  - at most 3 hosts per run;
+  - at most 10 requests per room per day;
+  - one request per host per task;
+  - none for a host left out in that room in the last 30 days.
+- **Server, durable.** Counted from the rows, not from memory, unlike gate (5).
+  - One open row per agent, room and host. A repeat answers 200 with the open row, and no new card appears.
+  - At most 20 open rows per agent per room (`rate_limited`).
+  - At most 30 created per agent per room in a rolling 24 hours (`rate_limited`).
+  - A host declined or left out in the last 30 days is refused (`site_request_declined`).
+- **Expiry.** An open row expires at whichever comes first: 7 days, or the task leaving the agent (submitted, released, cancelled, or the agent removed). Reads filter expired rows out.
+- **Deletion.** Closed and expired rows are deleted 30 days after closing. That happens at the room's next request write, so the table stays bounded without a new alarm.
+- **Today.** Today shows at most 3 site cards per agent per room, then "and N more", so a flood can't bury other cards.
+
+### 12.6 Contracts (Proposed)
+
+One contract PR, merged alone:
+
+- **`createRunnerSiteRequest`:** `POST /v1/workspaces/{ws}/runner-site-requests`.
+  - Takes `{ task_id, run_id, host, room_lists }` and an idempotency key.
+  - Answers 201, or 200 for an existing open row, with `{ request_id, state, expires_at }`.
+  - Errors: `invalid_argument`, `not_allowed`, `task_not_found`, `rate_limited`, `site_request_declined`, `workspace_archived`.
+- **`closeRunnerSiteRequest`:** `POST …/runner-site-requests/{id}/close`. Takes `{ outcome: "added" | "added_once" | "left_out" | "withdrawn" }`. Agent only, for its own row.
+- **`declineRunnerSiteRequest`:** `POST …/runner-site-requests/{id}/decline`. People only (`person_only` for an agent), controller only.
+- **Read:** `listRunnerRulesAttention` gains `site_requests[]`. Each item is `{ workspace_id, workspace_name, agent_id, request_id, task_id, task_title, host, room_lists, created_at, expires_at }`. `task_title` is present only when the viewer may read that task by existing policy, and null otherwise ("a task in *room*"). One fan-out serves both card kinds (12.11, decision 10).
+- **Inbox event:** `runner_site_request.closed` `{ workspace_id, request_id, outcome }` to the agent. IDs and a fixed code only.
+- **Capability:** `request_runner_site`, appended to both `RUNNER_CAPABILITIES` lists and to `STORED_CAPABILITY_BITS`, so new pairings only ([ruling 84](RULINGS.md#ruling-84)). It's listed only to a Runner pairing, and never as a tool the model sees. Runner calls it itself.
+- **Switch:** the gateway's `RUNNER_SITE_REQUESTS`, exactly `"true"`, staging first. Until then the people's routes answer 404 before the API, as for `RUNNER_ROOM_RULES`.
+
+### 12.7 Migration and lifecycle
+
+- **Room step:** one forward-only step, the next free one at merge time, that creates `runner_site_request`. No backfill. It merges alone and is tested on a populated room ([ruling 81](RULINGS.md#ruling-81)).
+- **Erase:** the table joins the `ERASED` list, so room deletion's 7-day erase empties it (`room-erase.spec.ts`).
+- **Departure:** removing an agent deletes its rows in the same transaction.
+- **Archive:** an archived room refuses new requests and lets declines and closes through. Each of those only narrows.
+- **Review:** the PR is reviewed against [the lifecycle checklist](../security/lifecycle-checklist.md).
+
+### 12.8 Logs
+
+- **Server:** route, room, agent, request ID, state and status code. Never the host.
+- **Runner:** `site_request.filed`, `site_request.closed` and `site_request.skipped`, with the room, task and request IDs and a code. Never the host.
+- **The host is shown only** to the machine owner at the terminal and to controllers on the card. The proxy's existing per-run counts are unchanged.
+
+### 12.9 Threat model
+
+| Threat | Controls |
+| --- | --- |
+| A prompt-injected agent floods requests | Only a proxy refusal triggers one, and the model has no tool. Runner's limits apply, then the server's durable limits and its one-open-per-host rule. A 30-day suppression follows a no. Today caps the cards. Residual: up to 30 cards a day per agent per room |
+| A host string meant to phish on the card (`github.com.login-check.io`, a look-alike, punycode) | `isHost` grammar only, refused rather than normalized. Shown whole, in monospace, as plain text: never a link, never shortened, punycode kept raw with a fixed note (decision 12). No agent text. The card's verb is fixed ("tried to reach"). **No web Allow**, so a click can't widen anything. The terminal shows the full host again and asks y/N |
+| A request used to pull the owner into opening an exfiltration channel | Allow for this task is offered first. The terminal repeats RUNNER.md's channel-out and CDN warning. A room's list still filters every grant |
+| Testing the room's list one host at a time | No route answers for a host. The server never computes `room_lists`. Only a Runner pairing files, and the machine whose Runner holds the rules could already read them on its own disk. Residual: an organization admin who doesn't run the machine learns one bit per host the run itself tried (decision 3) |
+| A compromised or forged server answer | The server has no Allow path. A decline, or a replayed one, only narrows. A wrong `room_lists` changes only the wording: Runner filters by the room's list at every evaluation |
+| The room learns about the machine | No room read, no History event and no notification to room people. The table is outside every room-side projection (an API test checks this) |
+| Storage growth | The caps, 7-day expiry and 30-day deletion keep it bounded |
+
+### 12.10 Acceptance checks (none has run)
+
+| ID | Check | Where |
+| --- | --- | --- |
+| SR-01 | A refused `host_not_listed` files one request with `room_lists` right for each of `listed`, `not_listed` and `no_limit`. Other refusal codes file none. A host that's local but forbidden by the room files none | Runner unit tests |
+| SR-02 | Allow for this task reaches the host from the task's next run only, ends with the task, and is still filtered by the room's list | Runner unit tests; runner-core spec |
+| SR-03 | Web decline: only a controller succeeds. The room's owner, admin, member, guest, and the agent via MCP are refused and learn nothing. The agent gets the inbox event and stops asking | API tests; runner-core spec |
+| SR-04 | Hosts outside the grammar, upper case, a trailing dot and longer than 253 are refused without echoing them | `crates/core` and API tests |
+| SR-05 | Limits, dedupe, the 30-day suppression and expiry at 7 days and at task end | API tests; Runner unit tests |
+| SR-06 | No route, room read or event exposes a row or a host to the room. Marker hosts appear in no server or Runner log line | API log test; Runner unit tests |
+| SR-07 | Erase empties the table, removal deletes the agent's rows, and the step runs on a populated room | API tests |
+
+### 12.11 Decisions for the architect
+
+1. **Allow only at the terminal; the web has Leave it out only.** *Recommended:* yes. This matches the demo, and a server-relayed Allow is the widening path section 9 rejects.
+2. **Who receives the request: the agent's controllers** (organization admins), as in ruling 89 (1). *Recommended:* yes. Storing the pairing's starter to narrow it to one person can come later if the owner wants it.
+3. **Carry Runner's `room_lists` on the request.** *Recommended:* yes. The demo's wording needs it, it comes from the machine and not from the server, and it covers only hosts the run itself tried. The alternative is a generic web sentence, with the exact one shown only at the terminal.
+4. **No agent-supplied reason anywhere.** *Recommended:* yes. The demo's "It wants … to …" sentence is a gap: the demo changes it to the task's name and "tried to reach".
+5. **Task title on the card** only when the viewer may read the task, otherwise "a task in *room*". *Recommended:* yes.
+6. **Allow for this task**: from the task's next run, until it leaves the machine, kept in Runner's state and not in `policy.json`. *Recommended:* yes.
+7. **`podster config network` may write `rooms[].network` in `policy.json`** for Allow in this room. It's the owner's own command at a terminal, with the load checks. *Recommended:* yes. It's the first Runner command that edits `policy.json`, so the security review should see it.
+8. **The limits:** Runner allows 3 hosts per run and 10 requests per room per day. The server allows 20 open, 30 a day and 30-day suppression, counted durably. *Recommended:* as stated.
+9. **Expiry and deletion:** 7 days or the task's end; deleted 30 days after closing. *Recommended:* as stated.
+10. **The read extends `listRunnerRulesAttention`** rather than adding a new route. *Recommended:* extend it, because it's one fan-out for Today.
+11. **A switch of its own,** `RUNNER_SITE_REQUESTS`, staging first. *Recommended:* yes, so it ships apart from room rules.
+12. **Punycode (`xn--`) hosts:** accepted, shown raw with a fixed note. *Recommended:* accept. The local list already takes them, and refusing them would block real sites.
+13. **Today card only:** no email or push. *Recommended:* yes, because it doesn't amplify a phishing string by mail.
+14. **No room event or History entry.** *Recommended:* yes, because the room must not learn about the machine.
+15. **No request when the room alone forbids a host the local list allows.** *Recommended:* yes, because the machine owner can't change that. `podster explain` says so locally.
+
+Checked for this section: RUNNER.md (run policy, threat model, the egress proxy), decisions 1 to 11 above, rulings 27, 49, 84 and 89, `apps/runner/src/node/egress-proxy.ts` (refusal codes), `apps/runner/src/core/policy.ts` (`isHost`), `apps/api/src/principal/pairing.rs` (what a pairing keeps of its starter), and the demo's `rpSiteCard`. Not checked: whether the proxy's decision stream can be read live without changing its log format; the next free room step; whether the room's existing sweep could replace lazy deletion.

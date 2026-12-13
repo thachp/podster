@@ -84,6 +84,14 @@ describe("Payments to check", () => {
     expect(row).toHaveTextContent("Released · waiting for Podster");
     expect(row).toHaveTextContent("Payer released it. Confirm to transfer.");
     expect(row).toHaveTextContent("2 hr");
+    expect(row).not.toHaveTextContent("Set aside");
+  });
+
+  it("says under its state when a record was set aside from its task, so an operator tells it from the task's current one", async () => {
+    state.reply = { ok: true, data: { payments: [item({ status: "needs_review", review_reason: "refund_failed", retired_at: Date.now() - 3 * 86_400_000 })], next_cursor: null } };
+    await show();
+    const state_ = within(screen.getAllByRole("row")[1]).getAllByRole("cell")[2];
+    expect(state_).toHaveTextContent("Set aside from its task 3 days ago, after a refund before acceptance. The task carries a newer record.");
   });
 
   it("asks before the transfer, in one line in the row, then confirms with the record's version and a key", async () => {

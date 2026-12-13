@@ -5,7 +5,7 @@ import { gatewayQuery, getIdentity } from "@/lib/gateway/server";
 import { PAY_LABEL, usd } from "../../w/[id]/tasks/payment-model";
 import { TestModeTag } from "../../w/[id]/tasks/task-payment";
 import { PaymentActions, PilotPeople } from "./payment-actions";
-import { CURSOR, offersFor, operatorTabs, ownPart, stripeDashboardUrl, waitingFor, whyHere, type OperatorPaymentList } from "./payments-model";
+import { CURSOR, offersFor, operatorTabs, ownPart, setAsideLine, stripeDashboardUrl, waitingFor, whyHere, type OperatorPaymentList } from "./payments-model";
 
 export const metadata = { title: "Payments to check · Podster" };
 
@@ -60,6 +60,7 @@ export default async function PaymentsToCheck({ searchParams }: { searchParams?:
                 const dashboard = stripeDashboardUrl(item);
                 const stripeIds = [stripe.payment_intent_id, stripe.charge_id, stripe.transfer_id].filter((value): value is string => typeof value === "string");
                 const reviewCode = payment.status === "needs_review" ? payment.review_reason : null;
+                const setAside = setAsideLine(payment.retired_at, now);
                 return (
                   <tr key={payment.id} className="border-b border-border align-top last:border-b-0">
                     <td className="px-3 py-3">
@@ -76,7 +77,15 @@ export default async function PaymentsToCheck({ searchParams }: { searchParams?:
                       ) : null}
                     </td>
                     <td className="px-3 py-3 font-mono">{usd(payment.amount_minor)}</td>
-                    <td className="px-3 py-3">{PAY_LABEL[payment.status] ?? payment.status}</td>
+                    <td className="px-3 py-3">
+                      {PAY_LABEL[payment.status] ?? payment.status}
+                      {setAside ? (
+                        <>
+                          <br />
+                          <span className="text-[11.5px] text-faint">{setAside}</span>
+                        </>
+                      ) : null}
+                    </td>
                     <td className="px-3 py-3 text-[13px]">
                       {reviewCode ? (
                         <>

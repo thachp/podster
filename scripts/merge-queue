@@ -9,10 +9,14 @@ Usage: scripts/merge-queue <queue-file> [--from <pr>] [--dry-run] [--web] [--web
 
 Merges the pull requests in <queue-file> strictly in order, one at a time. Each line is
 
-  PR REVIEWED_SHA [stacked OLD_BASE_SHA] [deploy]
+  PR REVIEWED_SHA [stacked OLD_BASE_SHA] [deploy] [ack-migration-guard]
 
-with full 40-character lowercase shas. Blank lines and lines starting with # are ignored. A bad
-line refuses the whole file before anything runs.
+with full 40-character lowercase shas; `deploy` and `ack-migration-guard` may come in either order,
+each at most once. Blank lines and lines starting with # are ignored. A bad line refuses the whole
+file before anything runs. `ack-migration-guard` passes --ack-migration-guard to merge-gate for that
+line alone: write it only for a pull request whose change to the forward-only migration guard was
+read (see scripts/merge-gate --help). Without it, merge-gate refuses such a pull request and the
+queue stops there.
 
 For each item, in order:
   1. Bring it up to date with main. A plain item: `gh pr update-branch`, only when its head lacks
@@ -34,7 +38,8 @@ For each item, in order:
      with main otherwise. Any difference stops the queue.
   3. Wait for ci.yml's pull request run on the new head, and every check, to finish (60 minutes
      at most). A run that didn't succeed stops the queue. Nothing is rerun.
-  4. `scripts/merge-gate <pr> <head> --merge`, from a worktree at origin/main's tip, which also waits
+  4. `scripts/merge-gate <pr> <head> --merge` (with --ack-migration-guard for a line that carries
+     `ack-migration-guard`), from a worktree at origin/main's tip, which also waits
      for main's CI. Only a refusal for a head behind main (main moved) goes back to step 1, at most
      three tries in all; every other refusal or failure stops the queue. Its refusals are never
      worked around.
@@ -114,7 +119,7 @@ done
 if [ -n "$from" ] && ! [[ "$from" =~ ^[1-9][0-9]*$ ]]; then echo "merge-queue: --from '$from' is not a pull request number" >&2; exit 2; fi
 
 # The queue, read and checked whole before anything runs.
-prs=() reviewed=() olds=() deploys=()
+prs=() reviewed=() olds=() deploys=() acks=()
 lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
   lineno=$((lineno + 1))
@@ -124,16 +129,22 @@ while IFS= read -r line || [ -n "$line" ]; do
   bad() { echo "merge-queue: $queue_file line $lineno: $1" >&2; exit 2; }
   [[ "${words[0]}" =~ ^[1-9][0-9]*$ ]] || bad "'${words[0]}' is not a pull request number"
   [[ "${words[1]:-}" =~ ^[0-9a-f]{40}$ ]] || bad "the reviewed sha must be all 40 lowercase hex characters"
-  old= deploy=false i=2
+  old= deploy=false ack=false i=2
   if [ "${words[2]:-}" = stacked ]; then
     [[ "${words[3]:-}" =~ ^[0-9a-f]{40}$ ]] || bad "stacked needs the old base's full 40-character sha"
     old=${words[3]}
     i=4
   fi
-  if [ "${words[$i]:-}" = deploy ]; then deploy=true; i=$((i + 1)); fi
-  [ "${#words[@]}" -eq "$i" ] || bad "unexpected '${words[$i]}'; a line is PR REVIEWED_SHA [stacked OLD_BASE_SHA] [deploy]"
+  while [ "$i" -lt "${#words[@]}" ]; do
+    case "${words[$i]}" in
+      deploy) [ "$deploy" = false ] || bad "deploy is given twice"; deploy=true ;;
+      ack-migration-guard) [ "$ack" = false ] || bad "ack-migration-guard is given twice"; ack=true ;;
+      *) bad "unexpected '${words[$i]}'; a line is PR REVIEWED_SHA [stacked OLD_BASE_SHA] [deploy] [ack-migration-guard]" ;;
+    esac
+    i=$((i + 1))
+  done
   for seen in "${prs[@]+"${prs[@]}"}"; do [ "$seen" != "${words[0]}" ] || bad "#${words[0]} is queued twice"; done
-  prs+=("${words[0]}") reviewed+=("${words[1]}") olds+=("$old") deploys+=("$deploy")
+  prs+=("${words[0]}") reviewed+=("${words[1]}") olds+=("$old") deploys+=("$deploy") acks+=("$ack")
 done < "$queue_file"
 [ "${#prs[@]}" -gt 0 ] || { echo "merge-queue: $queue_file queues nothing" >&2; exit 2; }
 start=0
@@ -219,6 +230,8 @@ if [ "$dry" = true ]; then
   fetch || { echo "merge-queue: stopped before the first item, at the fetch: could not fetch origin: $net_git_problem" >&2; exit 1; }
   for ((current = start; current < ${#prs[@]}; current++)); do
     pr=${prs[$current]} sha=${reviewed[$current]} old=${olds[$current]}
+    ack_note=
+    [ "${acks[$current]}" != true ] || ack_note=" --ack-migration-guard"
     current_step="read"
     read_pr "$pr" || stop "could not read the pull request"
     plan=""
@@ -227,12 +240,12 @@ if [ "$dry" = true ]; then
     elif [ "$state" != OPEN ]; then
       plan="it is $state: the queue would stop here"
     elif [ -n "$old" ] && [ "$head" = "$sha" ]; then
-      plan="rebase onto main from $old, retarget $base -> main, force-push $branch, wait for CI, check its diff, merge-gate --merge"
+      plan="rebase onto main from $old, retarget $base -> main, force-push $branch, wait for CI, check its diff, merge-gate --merge${ack_note}"
     elif [ -n "$old" ] && [ "$base" != main ]; then
       plan="its head $head isn't the reviewed sha and it targets $base: the queue would stop here"
     else
       if g merge-base --is-ancestor origin/main "$head" 2> /dev/null; then upd="already contains main"; else upd="gh pr update-branch"; fi
-      plan="$upd, check its diff, wait for CI, merge-gate --merge"
+      plan="$upd, check its diff, wait for CI, merge-gate --merge${ack_note}"
     fi
     [ "${deploys[$current]}" != true ] || plan="$plan, then deploy-staging${deploy_flags[*]:+ ${deploy_flags[*]}}"
     say "dry run #$pr at $head: $plan"
@@ -505,11 +518,13 @@ merge_item() {
     wait_pr_ci "$pr" "$head"
 
     current_step="merge-gate"
+    gate_flags=()
+    [ "${acks[$current]}" != true ] || gate_flags=(--ack-migration-guard)
     net_git_problem=
     to_main > /dev/null || stop "could not bring the main worktree to origin/main${net_git_problem:+: $net_git_problem}"
     log="$work/merge-gate-$pr-$attempt.log"
     code=0
-    (cd "$main_wt" && scripts/merge-gate "$pr" "$head" --merge) > "$log" 2>&1 < /dev/null || code=$?
+    (cd "$main_wt" && scripts/merge-gate "$pr" "$head" --merge "${gate_flags[@]+"${gate_flags[@]}"}") > "$log" 2>&1 < /dev/null || code=$?
     out=$(tail -n 1 "$log" | masked)
     if [ "$code" -eq 0 ]; then
       say "#$pr merge-gate: $out"

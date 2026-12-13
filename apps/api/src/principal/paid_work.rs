@@ -21,7 +21,7 @@ pub(crate) const BACKFILL: &str = "/internal/paid-work-backfill";
 
 /// Rows kept at most. The pilot allows 3 open funded tasks per payee, so this is years of work.
 const CAPACITY: i64 = 500;
-/// Rows one read answers, newest first.
+/// Rows one page answers, newest first; `next_before` reads the next (`GET /v1/me/payments`'s `before`).
 pub(crate) const READ_MAX: i64 = 50;
 
 const SCHEMA: &str = "
@@ -98,22 +98,75 @@ pub(super) fn add(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     Ok(json!({ "added": true }))
 }
 
-/// The newest rows, at most [`READ_MAX`], and whether the index was filled for records locked before it was kept. A person
-/// with none, or no table yet, gets none, and nothing is made.
+/// A page of rows, newest first, at most [`READ_MAX`], and whether the index was filled for records locked before it was
+/// kept. `before`, when given, is the `next_before` of the page before: the row it names and every newer one are left out,
+/// so pages never repeat or skip a row however rows are added meanwhile (a new row is always newer). `next_before` names the
+/// page's last row while an older one follows, and is null once none does. A person with none, or no table yet, gets none,
+/// and nothing is made.
 pub(super) fn list(sql: &SqlStorage, body: &Value) -> R<Value> {
     let person = body["person"].as_str().unwrap_or_default();
     owner_allowed(sql, person)?;
+    let before = match &body["before"] {
+        Value::Null => None,
+        cursor => Some(
+            cursor
+                .as_str()
+                .and_then(parse_cursor)
+                .ok_or_else(ApiError::invalid_argument)?,
+        ),
+    };
     let backfilled = has_table(sql, "paid_work_backfill")?
         && !rows(sql, "SELECT 1 FROM paid_work_backfill", vec![])?.is_empty();
     if !has_table(sql, "paid_work")? {
-        return Ok(json!({ "items": [], "backfilled": backfilled }));
+        return Ok(json!({ "items": [], "backfilled": backfilled, "next_before": null }));
     }
-    let found = rows(
-        sql,
-        "SELECT payment_id, workspace_id, task_id FROM paid_work ORDER BY added_at DESC, payment_id DESC LIMIT ?",
-        vec![READ_MAX.into()],
-    )?;
-    Ok(json!({ "items": found, "backfilled": backfilled }))
+    let mut found = match before {
+        None => rows(
+            sql,
+            "SELECT payment_id, workspace_id, task_id, added_at FROM paid_work ORDER BY added_at DESC, payment_id DESC LIMIT ?",
+            vec![(READ_MAX + 1).into()],
+        )?,
+        Some((at, payment)) => rows(
+            sql,
+            "SELECT payment_id, workspace_id, task_id, added_at FROM paid_work WHERE added_at < ? OR (added_at = ? AND payment_id < ?)
+               ORDER BY added_at DESC, payment_id DESC LIMIT ?",
+            vec![at.into(), at.into(), payment.into(), (READ_MAX + 1).into()],
+        )?,
+    };
+    let more = found.len() as i64 > READ_MAX;
+    found.truncate(READ_MAX as usize);
+    let next_before = match found.last() {
+        Some(last) if more => Value::from(cursor_of(
+            last["added_at"].as_i64().unwrap_or_default(),
+            last["payment_id"].as_str().unwrap_or_default(),
+        )),
+        _ => Value::Null,
+    };
+    let items: Vec<Value> = found
+        .into_iter()
+        .map(|row| json!({ "payment_id": row["payment_id"], "workspace_id": row["workspace_id"], "task_id": row["task_id"] }))
+        .collect();
+    Ok(json!({ "items": items, "backfilled": backfilled, "next_before": next_before }))
+}
+
+/// A page cursor: a row's `added_at` and its record's ID, as `<added_at>_<payment_id>`. Opaque to readers.
+pub(crate) fn cursor_of(added_at: i64, payment: &str) -> String {
+    format!("{added_at}_{payment}")
+}
+
+/// The row a cursor names, or `None` for anything [`cursor_of`] wouldn't have made.
+pub(crate) fn parse_cursor(cursor: &str) -> Option<(i64, String)> {
+    let (at, payment) = cursor.split_once('_')?;
+    let valid_at = !at.is_empty() && at.len() <= 16 && at.bytes().all(|b| b.is_ascii_digit());
+    let valid_payment = payment.len() == 36
+        && payment.starts_with("pay_")
+        && payment[4..]
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !valid_at || !valid_payment {
+        return None;
+    }
+    Some((at.parse().ok()?, payment.to_string()))
 }
 
 /// Slice P8c: the rows of records locked before this index was kept, as the Worker found them through the pilot's ledger and

@@ -27,7 +27,7 @@ export const REWARDS = {
 /** What an unbuilt route answers when the room already reads its path as something else: `GET .../ideas/{idea}`. */
 const UNBUILT = { getIdeaRewards: "a person gets `idea_not_found` (404), as for an idea that doesn't exist" };
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = ["getIdeaRewards", "getIdeaRewardOffer", "openIdeaRound", "closeIdeaRound"];
+const BUILT = ["getIdeaRewards", "getIdeaRewardOffer", "openIdeaRound", "closeIdeaRound", "listOperatorIdeaRewards", "confirmIdeaRewardTransfer", "refundIdeaRewardAsOperator", "refundIdeaRoundAsOperator"];
 /** The kill switches (section 7.6): only a new round refuses while either is off. */
 const OFF_REFUSES = ["openIdeaRound"];
 const OFF = "while `IDEA_REWARDS` or `PAID_TASKS` isn't `\"true\"` it answers `rewards_off` (404)";
@@ -56,7 +56,7 @@ export const ALLOWED = {
   IdeaRewardOffer: ["state", "amount_minor", "currency"],
   IdeaRewards: ["switched_on", "round", "ended_rounds", "owed", "can"],
   OperatorIdeaReward: ["workspace_id", "reward", "stripe"],
-  OperatorIdeaRound: ["workspace_id", "round", "stripe"],
+  OperatorIdeaRound: ["workspace_id", "round", "stripe", "hold"],
   OperatorIdeaRewardList: ["rewards", "rounds", "next_cursor"],
 };
 /** The states the demo (apps/demo, Idea rewards) shows, in IDEAS.md section 7.5's words. */

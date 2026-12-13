@@ -141,7 +141,7 @@ describe("Today's unread updates (issue 845)", () => {
   const item = (n: number, over: Record<string, unknown> = {}) => ({ id: `ntf_${n}`, kind: "review_request", workspace_id: "ws_1", task_id: "tsk_1", release_id: null, actor_id: "agt_a", created_at: n, read: false, done: false, ...over });
 
   it("asks the Notifications store for its Unread view, one more than it shows, and nothing that marks", async () => {
-    expect(UPDATES_PATH).toBe(`/api/v1/notifications?limit=${UPDATES_SHOWN + 1}&view=unread`);
+    expect(UPDATES_PATH).toBe(`/api/v1/notifications?limit=${UPDATES_SHOWN + 1}&view=unread&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed`);
     const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/notifications": ok({ items: [item(1)], incomplete: false }), "/api/v1/workspaces": ok({ workspaces: [] }) });
     const result = await loadAttention(query, "per_me");
     expect(asked).toContain(UPDATES_PATH);

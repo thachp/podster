@@ -27,8 +27,9 @@ use podster_core::testing::{
 use podster_core::CoreError;
 use podster_policy::testing::{
     authorize_report, authorize_set_testers, by_assignee, may_be_tester, may_erase, may_link,
-    may_name_preview, may_read_reports, may_switch_testing, TASK_TESTERS_CHANGED,
-    TESTING_SETTINGS_CHANGED, TEST_REPORT_ERASED, TEST_REPORT_LINKED, TEST_REPORT_SUBMITTED,
+    may_name_preview, may_read_reports, may_see_report_notice, may_switch_testing,
+    TASK_TESTERS_CHANGED, TESTING_SETTINGS_CHANGED, TEST_REPORT_ERASED, TEST_REPORT_LINKED,
+    TEST_REPORT_SUBMITTED,
 };
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence and link names a
@@ -54,7 +55,7 @@ const MAX_EXAMINED: usize = 200;
 /// A UTC day, in milliseconds.
 const DAY_MS: i64 = 86_400_000;
 
-fn report_not_found() -> ApiError {
+pub(super) fn report_not_found() -> ApiError {
     ApiError::api(404, "report_not_found")
 }
 
@@ -73,7 +74,7 @@ fn refused(error: TestingError) -> ApiError {
 }
 
 /// The switch, the room's Testing page and erasure are people's: an agent credential is refused before anything else.
-fn person_only(caller: &Caller) -> R<()> {
+pub(super) fn person_only(caller: &Caller) -> R<()> {
     if caller.kind == PrincipalKind::Person {
         Ok(())
     } else {
@@ -159,7 +160,7 @@ fn is_named_tester(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<bool> 
 }
 
 /// A task the caller may read the reports of, or `task_not_found`, as for any task they can't see.
-fn readable_task(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<(Task, bool)> {
+pub(super) fn readable_task(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<(Task, bool)> {
     let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
     let named = is_named_tester(sql, caller, task_id)?;
     if !may_read_reports(caller, &task, named) {
@@ -335,7 +336,11 @@ impl RoomVersions {
 }
 
 /// Everything the room records of a task's versions (section 5).
-fn task_versions(sql: &SqlStorage, task_id: &str, named: Option<&str>) -> R<TaskVersions> {
+pub(super) fn task_versions(
+    sql: &SqlStorage,
+    task_id: &str,
+    named: Option<&str>,
+) -> R<TaskVersions> {
     RoomVersions::read(sql, named)?.of_task(sql, task_id)
 }
 
@@ -388,7 +393,7 @@ fn status_of(
 }
 
 /// The contract's `TaskTestingSummary` from a worked-out status, with the task's named testers. It gates nothing.
-fn summary_json(
+pub(super) fn summary_json(
     sql: &SqlStorage,
     task: &Task,
     (status, from, count): (TestingStatus, Option<String>, usize),
@@ -402,7 +407,7 @@ fn summary_json(
 }
 
 /// A task's testing summary, for one task's read.
-fn summary(sql: &SqlStorage, task: &Task) -> R<Value> {
+pub(super) fn summary(sql: &SqlStorage, task: &Task) -> R<Value> {
     let room = RoomVersions::read(sql, None)?;
     summary_json(sql, task, status_of(sql, task, &room)?)
 }
@@ -462,7 +467,12 @@ pub(super) fn tester_task_read(sql: &SqlStorage, who: &Participant, task_id: &st
 }
 
 /// One stored report as the contract's `TestReport`, for this reader. Linked tasks show only when they may read them.
-fn report_json(sql: &SqlStorage, who: &Participant, task: &Task, row: &Value) -> R<Value> {
+pub(super) fn report_json(
+    sql: &SqlStorage,
+    who: &Participant,
+    task: &Task,
+    row: &Value,
+) -> R<Value> {
     let id = row["id"].as_str().unwrap_or_default();
     let results: Vec<Value> = rows(
         sql,
@@ -513,7 +523,7 @@ fn report_json(sql: &SqlStorage, who: &Participant, task: &Task, row: &Value) ->
 }
 
 /// A report of this task, or `report_not_found`: an unknown ID and one on another task answer alike.
-fn report_row(sql: &SqlStorage, task_id: &str, report_id: &str) -> R<Value> {
+pub(super) fn report_row(sql: &SqlStorage, task_id: &str, report_id: &str) -> R<Value> {
     if !is_report_id(report_id) {
         return Err(report_not_found());
     }
@@ -528,7 +538,7 @@ fn report_row(sql: &SqlStorage, task_id: &str, report_id: &str) -> R<Value> {
 }
 
 /// A page size from the query: [`PAGE`] when absent, 1 to [`MAX_PAGE`].
-fn page_limit(url: &Url) -> R<i64> {
+pub(super) fn page_limit(url: &Url) -> R<i64> {
     match query_int(url, "limit")? {
         None => Ok(PAGE),
         Some(n) if (1..=MAX_PAGE).contains(&n) => Ok(n),
@@ -1009,6 +1019,8 @@ pub(super) fn handle_submit(
             recipients.push(party);
         }
     }
+    // The requester's delivery of this event is also their `test_report` notification ([`notice_of`]), unless they filed
+    // it, since the reporter is never a recipient.
     store::record_event_about(
         sql,
         TEST_REPORT_SUBMITTED,
@@ -1020,6 +1032,37 @@ pub(super) fn handle_submit(
         now,
     )?;
     report_json(sql, who, &task, &report_row(sql, task_id, &id)?)
+}
+
+/// The notification a delivery of this event is, if any: a `test_report.submitted` delivered to a person who is its task's
+/// requester (TESTING.md section 9.4). Derived as the outbox is sent, as the work-log and payment kinds are, so it needs no
+/// row in the room's `outbox_notice`, whose check allows only the first three kinds. It only ever marks a delivery the event
+/// already makes, so it tells nobody new.
+pub(super) fn notice_of(
+    sql: &SqlStorage,
+    kind: &str,
+    task_id: Option<&str>,
+    recipient: &str,
+) -> R<Option<&'static str>> {
+    if kind != TEST_REPORT_SUBMITTED || recipient.starts_with(crate::AGENT_ID_PREFIX) {
+        return Ok(None);
+    }
+    let Some(task) = task_id.filter(|id| crate::valid_id(id)) else {
+        return Ok(None);
+    };
+    Ok(load_task(sql, task)?
+        .filter(|task| task.requester == recipient)
+        .map(|_| store::NOTICE_TEST_REPORT))
+}
+
+/// Whether a `test_report` notification still shows to this caller, each time they read their list
+/// (`notices::check`): the task's requester now, a person, who may read its reports now (`may_see_report_notice`).
+pub(super) fn notice_visible(sql: &SqlStorage, caller: &Caller, task: Option<&Task>) -> R<bool> {
+    let Some(task) = task else {
+        return Ok(false);
+    };
+    let named = is_named_tester(sql, caller, &task.id)?;
+    Ok(may_see_report_notice(caller, task, named))
 }
 
 /// Whether the caller may view the room's previews (the preview plan's 5.7, `podster_policy::preview::may_view`): a person

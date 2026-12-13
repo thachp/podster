@@ -76,7 +76,7 @@ type Script = {
  * each test registers a repository of its own, and its script and tokens are that repository's.
  * `mode` is how the answer differs from what was asked: wide (every repository), extra_permission, other_repo,
  * no_repositories, long_life (two hours), slow (answers after 200 ms), or gate (answers only once the test releases it
- * through `/agent-release`, having seen it waiting through `/agent-gate`, so a test can do something while a mint is
+ * through `/agent-release`, having waited for it at `/gate-reached` (fake-github-gate.ts), so a test can do something while a mint is
  * under way without sleeping, or let the caller's own wait run out for a mint that gets no answer in time). `revoke` is a status for revoking, if not 204, and `mint` one
  * for the token request itself, if not 201.
  */
@@ -503,7 +503,12 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
     if (!wanted || !script) return json({ message: "no such repository" }, 422);
     const mode = script.mode ?? "ok";
     // The gate first, so a test can change how this mint answers while it waits there.
-    if (mode === "gate") await new Promise<void>((open) => gates.set(wanted[0], [...(gates.get(wanted[0]) ?? []), open]));
+    if (mode === "gate") {
+      const held = new Promise<void>((open) => gates.set(wanted[0], [...(gates.get(wanted[0]) ?? []), open]));
+      // Tells a test waiting at `/gate-reached` that this mint is held, so it never polls `/agent-gate`.
+      for (const told of gateWatchers.get(wanted[0])?.splice(0) ?? []) told();
+      await held;
+    }
     const now = agentRepos.get(wanted[0]) ?? script;
     const refused = app === "merge" ? now.mergeMint : now.mint;
     if (typeof refused === "object") return limitedAnswer(refused);

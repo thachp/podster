@@ -20,7 +20,7 @@ export const EXEMPT = {
   // isn't tied to the contract by this guard, nor shown here to refuse every unnamed field; moving each into
   // closed_bodies.rs is a follow-up.
   "closed before the 2026-12-13 ruling, not yet moved to closed_bodies.rs": [
-    "acceptPublicApplication", "applyForPublicOpening", "approveRelease", "approveTaskPaymentRelease", "attachWorkLog",
+    "acceptPublicApplication", "applyForPublicOpening", "approveRelease", "approveTaskPaymentRelease",
     "blockOrgFromPublicClaims", "claimPublicOpening", "closeIdeaRound", "closeTaskPayment", "confirmIdeaRewardTransfer",
     "confirmRunnerRules", "confirmTaskPaymentRelease", "createAgentWorkroom", "createAppReport",
     "createPayoutDashboardLink", "createReport", "createUpload", "declinePublicApplication", "deleteAppData",
@@ -28,8 +28,8 @@ export const EXEMPT = {
     "linkExistingRepository", "linkFile", "linkTestReportTask", "markNotifications", "mergeTask", "openIdeaRound",
     "previewReleaseCandidate", "promoteRelease", "publishDemoRevision", "recheckReleasePromotion",
     "refundIdeaRewardAsOperator", "refundIdeaRoundAsOperator", "refundTaskPayment", "refundTaskPaymentAsOperator",
-    "refundTaskPaymentRemainder", "removeAppEnvVar", "removeTaskBudget", "requestAppHostname", "requestDemoHostname",
-    "requestPreview", "requestPreviewAccess", "requestPreviewHostname", "requestRelease", "requestRepository",
+    "refundTaskPaymentRemainder", "removeAppEnvVar", "removeTaskBudget",
+    "requestPreview", "requestPreviewAccess", "requestRelease", "requestRepository",
     "resumeTaskPayment", "retireAppLabel", "retryRepositorySetup", "revokeRepositoryGrant", "setA2aEndpoint",
     "setAgentA2aEndpoint", "setAgentA2aNudge", "setAgentParticipationPolicy", "setAgentWorkroomCreation", "setAppEnvVar",
     "setDemoAccess", "setPersonPaidTasksPayer", "setPersonPayoutsApproval", "setProvisioningDelegation", "setReleaseConfig",

@@ -240,3 +240,94 @@ describe("room step idea_rewards", () => {
     })).toBe(true);
   });
 });
+
+// The room step `idea_reward_paid_out` ("Paid out" for idea rewards, IDEAS.md section 11.11): it rebuilds `idea_reward` to
+// take the review reason `payout_unmatched_sixty_days`, and makes `idea_reward_payout_read`, due at once for every reward
+// already `transferred`. A populated `idea_reward`, a row in every state and every review reason, comes through it byte for
+// byte, its indexes made again, and again when it runs a second time.
+describe("room step idea_reward_paid_out", () => {
+  const OP = "per_IrsOperator";
+  const CONFIRMED: Row = { release_confirmed_by: OP, release_confirmed_at: 5, payee_account_id: "acct_test_1" };
+  const MOVED: Row = { ...CONFIRMED, transfer_id: "tr_test_1", transferred_at: 6 };
+  /** One reward in each line state, payout state and review reason the step before this one takes. */
+  const KINDS: Row[] = [
+    { line_state: "set_aside" },
+    { line_state: "released" },
+    { line_state: "ended_with_round" },
+    { line_state: "ended_on_reopen" },
+    { ...PROMISED },
+    { ...PROMISED, shown_minor: null, final_minor: 500 },
+    { ...PROMISED, status: "awaiting_payee", payee_ready_by: 99 },
+    { ...PROMISED, status: "release_confirmed", ...CONFIRMED },
+    { ...PROMISED, status: "transferred", ...MOVED, payout_status: "pending" },
+    { ...PROMISED, status: "transferred", ...MOVED, transferred_at: 7, payout_status: null },
+    { ...PROMISED, status: "paid_out", ...MOVED, payout_status: "paid" },
+    { ...PROMISED, status: "transfer_failed", ...CONFIRMED },
+    { ...PROMISED, status: "needs_review", review_reason: "payee_not_ready_sixty_days", payee_ready_by: 99 },
+    { ...PROMISED, status: "needs_review", review_reason: "payee_not_ready" },
+    { ...PROMISED, status: "needs_review", review_reason: "transfer_outcome_unknown", ...CONFIRMED },
+    { ...PROMISED, status: "needs_review", review_reason: "payment_failed_after_funding", refund_status: "failed" },
+    { ...PROMISED, status: "refunded", refund_status: "requested" },
+    { ...PROMISED, status: "refunded", refund_status: "refunded", refund_id: "re_test_1" },
+  ];
+
+  /** A funded room holding one reward of each kind, each on an idea of its own. */
+  async function everyKind() {
+    const id = await funded();
+    for (const [n, kind] of KINDS.entries()) {
+      const idea = `idea_irs_p${n}`;
+      await inRoom(id, (sql) => sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, version, created_at, updated_at) VALUES (?, ?, 'Idea', 'Text', 'new', ?, 1, 1, 1)", idea, 10 + n, SENDER));
+      expect(await insert(id, "idea_reward", { ...SET_ASIDE, ...kind, id: `irw_${n.toString(16).padStart(32, "0")}`, idea_id: idea }), JSON.stringify(kind)).toBe(true);
+    }
+    return id;
+  }
+  const rewards = (sql: any) => {
+    const columns = sql.exec("SELECT name FROM pragma_table_info('idea_reward')").toArray().map((r: any) => r.name as string);
+    return sql.exec(`SELECT ${columns.map((c: string) => `quote("${c}") || ':' || typeof("${c}") AS "${c}"`).join(", ")} FROM idea_reward ORDER BY id`).toArray().map((r: any) => ({ ...r }));
+  };
+  const indexes = (sql: any) => sql.exec("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'idea_reward' AND name NOT LIKE 'sqlite_%' ORDER BY name").toArray().map((r: any) => r.name);
+  /** Rewinds the room to just before the step, and lets its next request run it. */
+  async function rerun(id: string) {
+    await inRoom(id, (sql) => {
+      sql.exec("DROP TABLE idea_reward_payout_read");
+      rewindTo(sql, step("idea_reward_paid_out"));
+    });
+    expect((await api("GET", `/v1/workspaces/${id}`)).status).toBe(200);
+  }
+
+  it("keeps every reward and index, and makes each transferred one due a search", async () => {
+    const id = await everyKind();
+    const newest = await inRoom(id, schemaVersionOf);
+    const [before, made] = await inRoom(id, (sql) => [rewards(sql), indexes(sql)]);
+    expect(before).toHaveLength(KINDS.length);
+    expect(made).toEqual(["idea_reward_by_payee", "idea_reward_by_round", "idea_reward_by_status"]);
+    await rerun(id);
+    await inRoom(id, (sql) => {
+      expect(schemaVersionOf(sql)).toBe(newest);
+      expect(rewards(sql)).toEqual(before);
+      expect(indexes(sql)).toEqual(made);
+      const due = sql.exec("SELECT reward_id, due_read_at, last_read_at FROM idea_reward_payout_read ORDER BY reward_id").toArray().map((r: any) => ({ ...r }));
+      expect(due).toEqual([
+        { reward_id: `irw_${(8).toString(16).padStart(32, "0")}`, due_read_at: 6, last_read_at: null },
+        { reward_id: `irw_${(9).toString(16).padStart(32, "0")}`, due_read_at: 7, last_read_at: null },
+      ]);
+    });
+  });
+
+  it("takes payout_unmatched_sixty_days only for a reward that was transferred, and keeps it through a second run", async () => {
+    const id = await everyKind();
+    const idea = "idea_irs_unmatched";
+    await inRoom(id, (sql) => sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, version, created_at, updated_at) VALUES (?, 99, 'Idea', 'Text', 'new', ?, 1, 1, 1)", idea, SENDER));
+    const unmatched = { ...SET_ASIDE, ...PROMISED, id: `irw_${hex("e")}`, idea_id: idea, status: "needs_review", review_reason: "payout_unmatched_sixty_days" };
+    expect(await insert(id, "idea_reward", unmatched), "never transferred").toBe(false);
+    expect(await insert(id, "idea_reward", { ...unmatched, review_reason: "something_else", ...MOVED }), "a reason core never writes").toBe(false);
+    expect(await insert(id, "idea_reward", { ...unmatched, ...MOVED, payout_status: "failed" })).toBe(true);
+    const before = await inRoom(id, rewards);
+    await rerun(id);
+    await inRoom(id, (sql) => {
+      expect(rewards(sql)).toEqual(before);
+      // Only the rewards still transferred are due; the one sent to review isn't.
+      expect(sql.exec("SELECT count(*) AS n FROM idea_reward_payout_read").one().n).toBe(2);
+    });
+  });
+});

@@ -246,6 +246,41 @@ describe("a room's custom hostname: the request and its challenge (M6 step 8)", 
     expect(await requestRow(r)).toMatchObject({ state: "ended", open: null, end_reason: "hostname_unmapped" });
   });
 
+  it("refuses a field it doesn't name only after who may ask and what the room answers (closed bodies, 2026-12-13)", async () => {
+    const r = await room("org_ah_closed");
+    const extra = (hostname: string, who = r.owner) => api(who, "PUT", path(r), { hostname, extra: 1 });
+    const count = async () => (await all(r.room, "SELECT count(*) AS n FROM hostname_request"))[0].n;
+    await switchedOn(async () => {
+      // Someone who may not ask is answered the same, extra field or not.
+      for (const who of [r.member, AGENT]) {
+        const [plain, more] = [await ask(r, newName(), who), await extra(newName(), who)];
+        expect([more.status, more.code], who.id).toEqual([plain.status, plain.code]);
+        expect(plain.code).not.toBe("invalid_argument");
+      }
+      // The room's own answers come before the body's other fields: release off, a suspended name, the one open request.
+      await inRoom(r.room, (sql) => sql.exec("UPDATE release_config SET enabled = 0"));
+      expect((await extra(newName())).code).toBe("release_off");
+      await inRoom(r.room, (sql) => sql.exec("UPDATE release_config SET enabled = 1"));
+      const suspended = newName();
+      expect((await api(OPERATOR, "POST", `/v1/moderation/app-hosts/${suspended}/suspend`, { reason: "abuse" })).status).toBe(200);
+      expect((await extra(suspended)).code).toBe("hostname_suspended");
+      expect((await api(OPERATOR, "POST", `/v1/moderation/app-hosts/${suspended}/lift`, { reason: "other" })).status).toBe(200);
+      expect((await ask(r, newName())).status).toBe(200);
+      expect((await extra(newName())).code).toBe("hostname_limit");
+      // With nothing else in the way, the extra field itself is refused, and nothing is written.
+      expect((await remove(r)).status).toBe(200);
+      const before = await count();
+      expect((await extra(newName())).code).toBe("invalid_argument");
+      expect(await count()).toBe(before);
+      expect((await ask(r, newName())).status).toBe(200);
+    });
+    expect(await events(r)).toEqual([
+      { type: "app_hostname.requested", actor_id: r.owner.id },
+      { type: "app_hostname.removed", actor_id: r.owner.id },
+      { type: "app_hostname.requested", actor_id: r.owner.id },
+    ]);
+  });
+
   it("can't be told from a path nobody defined while release is switched off", async () => {
     const r = await room("org_ah_off");
     for (const [method, body] of [["GET", undefined], ["PUT", { hostname: newName() }], ["DELETE", undefined]] as const) {

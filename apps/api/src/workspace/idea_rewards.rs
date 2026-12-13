@@ -61,13 +61,15 @@ use podster_policy::idea_rewards::{
 };
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables and before
-/// `ideas::ERASED`: a reward's transfer attempt and refund, and a round's hold (step 124, slice R7), name a reward or a
+/// `ideas::ERASED`: a reward's payout search (step 128), its transfer attempt and refund, and a round's hold (step 124,
+/// slice R7), name a reward or a
 /// round by ID only, so they go first; a reward names its idea and its round, so it goes next, then the round's upkeep,
 /// then the round. A room
 /// with an open round, a round holding money or refunding, a reward not yet final or a ledger settle owed can't be deleted
 /// (`payments_open`), so only final records are ever erased, as `payments::ERASED` erases a task's. People and Stripe
 /// objects by ID, amounts and codes; never an idea's text.
 pub(super) const ERASED: &[&str] = &[
+    "idea_reward_payout_read",
     "idea_reward_transfer",
     "idea_reward_refund",
     "idea_round_hold",
@@ -530,10 +532,11 @@ pub(super) fn mark_round_due(
 }
 
 /// When the room next has round work due: a read, a 30-day close or a refund, an owed ledger settle, a round ID whose
-/// round never came, a reward refund's read, or a reward waiting for its payee reaching its 60 days (slice R7). `None`
+/// round never came, a reward refund's read, a reward waiting for its payee reaching its 60 days (slice R7), or a transferred
+/// reward's payout search ("Paid out"). `None`
 /// when nothing is.
 pub(super) fn next_due(sql: &SqlStorage) -> R<Option<i64>> {
-    Ok(rows(
+    let rounds = rows(
         sql,
         "SELECT min(due) AS due FROM (
            SELECT min(due_read_at) AS due FROM idea_round_upkeep WHERE due_read_at IS NOT NULL
@@ -545,7 +548,16 @@ pub(super) fn next_due(sql: &SqlStorage) -> R<Option<i64>> {
         vec![ORPHAN_MS.into()],
     )?
     .first()
-    .and_then(|row| row["due"].as_i64()))
+    .and_then(|row| row["due"].as_i64());
+    // A transferred reward's payout search ("Paid out", section 11.11), apart: a compound SELECT takes at most five terms.
+    let payouts = rows(
+        sql,
+        "SELECT min(due_read_at) AS due FROM idea_reward_payout_read WHERE due_read_at IS NOT NULL",
+        vec![],
+    )?
+    .first()
+    .and_then(|row| row["due"].as_i64());
+    Ok(rounds.into_iter().chain(payouts).min())
 }
 
 /// `getIdeaRewards`: the owner's Rewards for ideas page.

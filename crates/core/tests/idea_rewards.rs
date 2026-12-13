@@ -1602,3 +1602,169 @@ fn the_operators_queue_pages_by_time_then_id_and_takes_only_its_own_cursor() {
     assert!(!after_cursor(12, &round, Some(&at)));
     assert_eq!(QUEUE_PAGE, 50);
 }
+
+#[test]
+fn a_transferred_reward_is_paid_out_by_paid_tasks_own_payout_rule() {
+    use PayoutState::*;
+    // Only a transferred reward moves, and only a paid payout makes it final.
+    assert_eq!(
+        observe_reward_payout(RewardStatus::Transferred, Some(Paid), None, false),
+        PayoutMove::PaidOut
+    );
+    assert_eq!(
+        observe_reward_payout(
+            RewardStatus::Transferred,
+            Some(InTransit),
+            Some(Pending),
+            false
+        ),
+        PayoutMove::Seen(InTransit)
+    );
+    assert_eq!(
+        observe_reward_payout(RewardStatus::Transferred, Some(Failed), None, false),
+        PayoutMove::Seen(Failed)
+    );
+    assert_eq!(
+        observe_reward_payout(RewardStatus::Transferred, None, Some(Failed), false),
+        PayoutMove::Stay
+    );
+    // A round held for a dispute records a paid payout and keeps the reward transferred, not final.
+    assert_eq!(
+        observe_reward_payout(RewardStatus::Transferred, Some(Paid), None, true),
+        PayoutMove::Seen(Paid)
+    );
+    assert_eq!(
+        observe_reward_payout(RewardStatus::Transferred, Some(Paid), Some(Paid), true),
+        PayoutMove::Stay
+    );
+    // A late read never moves anything else, a final reward included.
+    for status in RewardStatus::ALL.iter().copied() {
+        if status != RewardStatus::Transferred {
+            assert_eq!(
+                observe_reward_payout(status, Some(Paid), None, false),
+                PayoutMove::Stay,
+                "{status:?}"
+            );
+            assert!(!payout_read_due(status), "{status:?}");
+        }
+    }
+    assert!(payout_read_due(RewardStatus::Transferred));
+    // The same answers as a paid task's record, state for state.
+    for seen in [
+        None,
+        Some(Pending),
+        Some(InTransit),
+        Some(Paid),
+        Some(Failed),
+        Some(Canceled),
+    ] {
+        for recorded in [None, Some(Pending), Some(Paid), Some(Failed)] {
+            for dispute in [false, true] {
+                assert_eq!(
+                    observe_reward_payout(RewardStatus::Transferred, seen, recorded, dispute),
+                    podster_core::payment_payout::observe_payout(
+                        podster_core::payments::Status::Transferred,
+                        seen,
+                        recorded,
+                        dispute
+                    )
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reward_unmatched_sixty_days_goes_to_operators_unless_its_round_is_held_for_a_dispute() {
+    let at = 1_000_000_000_000;
+    let later = at + 60 * DAY_MS;
+    assert!(reward_unmatched_too_long(
+        RewardStatus::Transferred,
+        Some(at),
+        None,
+        false,
+        later
+    ));
+    assert!(reward_unmatched_too_long(
+        RewardStatus::Transferred,
+        Some(at),
+        Some(PayoutState::Failed),
+        false,
+        later
+    ));
+    assert!(!reward_unmatched_too_long(
+        RewardStatus::Transferred,
+        Some(at),
+        None,
+        false,
+        later - 1
+    ));
+    assert!(!reward_unmatched_too_long(
+        RewardStatus::Transferred,
+        Some(at),
+        None,
+        true,
+        later
+    ));
+    assert!(!reward_unmatched_too_long(
+        RewardStatus::Transferred,
+        Some(at),
+        Some(PayoutState::Paid),
+        false,
+        later
+    ));
+    assert!(!reward_unmatched_too_long(
+        RewardStatus::PaidOut,
+        Some(at),
+        None,
+        false,
+        later
+    ));
+    assert!(!reward_unmatched_too_long(
+        RewardStatus::Transferred,
+        None,
+        None,
+        false,
+        later
+    ));
+    assert_eq!(REVIEW_PAYOUT_UNMATCHED, "payout_unmatched_sixty_days");
+    assert_eq!(PAYOUT_RECHECK_MS, 6 * 60 * 60 * 1000);
+}
+
+#[test]
+fn a_paid_out_reward_still_reads_transferred_outside_ruling_92s_list() {
+    let paid_out = Payout {
+        status: RewardStatus::PaidOut,
+        transferred: true,
+        payee_ready_by: None,
+        review_reason: None,
+        payout_status: Some("paid"),
+        refund_status: None,
+    };
+    assert_eq!(view(&paid_out, true).status, "paid_out");
+    assert_eq!(view(&paid_out, true).payout_status, Some("paid"));
+    let outside = view(&paid_out, false);
+    assert_eq!(
+        (outside.status, outside.payout_status),
+        ("transferred", None)
+    );
+    // Sent to review after 60 days unmatched: still transferred to those outside the list, never pending again.
+    let review = Payout {
+        status: RewardStatus::NeedsReview,
+        review_reason: Some(REVIEW_PAYOUT_UNMATCHED),
+        ..paid_out
+    };
+    assert_eq!(view(&review, false).status, "transferred");
+    // An operator can't refund it to the funder: its transfer was made.
+    assert_eq!(
+        decide_reward_refund(
+            ON,
+            RewardStatus::NeedsReview,
+            true,
+            "per_op",
+            "per_funder",
+            "per_payee"
+        ),
+        Err(RewardError::PaymentLocked)
+    );
+}

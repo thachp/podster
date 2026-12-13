@@ -55,7 +55,8 @@ const shortSha = (sha: string) => sha.slice(0, 12);
  * What Today says about release approvals besides the cards: Unavailable while release is off, a failed read, and how much
  * of the list it couldn't check. Nothing here is a card, so nothing here is orange.
  */
-export function ApprovalNotes({ approvals }: { approvals: Approvals }) {
+/** `here`: Today is scoped to one room and these counts are only that room's, so they're worded as "this workroom". */
+export function ApprovalNotes({ approvals, here = false }: { approvals: Approvals; here?: boolean }) {
   if (approvals.state === "failed") {
     return (
       <Notice as="div" tone="warning" className="text-sm">
@@ -70,12 +71,12 @@ export function ApprovalNotes({ approvals }: { approvals: Approvals }) {
     <>
       {failedRooms > 0 ? (
         <Notice as="div" tone="warning" className="text-sm">
-          <p>Couldn&apos;t check {failedRooms === 1 ? "1 workroom" : `${failedRooms} workrooms`}, so more releases may be waiting.</p>
+          <p>Couldn&apos;t check {here ? "this workroom" : failedRooms === 1 ? "1 workroom" : `${failedRooms} workrooms`}, so more releases may be waiting.</p>
           <ReadFailure />
         </Notice>
       ) : null}
-      {fullRooms > 0 ? <p className="text-sm text-muted-foreground">{fullRooms === 1 ? "1 workroom has" : `${fullRooms} workrooms have`} more releases waiting than this shows. Decide these to see the rest.</p> : null}
-      {uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">Checked your first workrooms for releases only. {uncheckedRooms === 1 ? "1 more wasn't" : `${uncheckedRooms} more weren't`} checked.</p> : null}
+      {fullRooms > 0 ? <p className="text-sm text-muted-foreground">{here ? "This workroom has" : fullRooms === 1 ? "1 workroom has" : `${fullRooms} workrooms have`} more releases waiting than this shows. Decide these to see the rest.</p> : null}
+      {uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">Checked your first workrooms for releases only. {here ? "This one wasn't checked." : `${uncheckedRooms === 1 ? "1 more wasn't" : `${uncheckedRooms} more weren't`} checked.`}</p> : null}
     </>
   );
 }

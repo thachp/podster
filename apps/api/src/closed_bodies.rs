@@ -374,3 +374,18 @@ pub(crate) const START_STORAGE_CLEANUP_AS_OPERATOR: &[&str] = &["reason"];
 pub(crate) const STOP_CONTENT_DOMAIN: &[&str] = &["reason"];
 /// `resumeContentDomain`
 pub(crate) const RESUME_CONTENT_DOMAIN: &[&str] = &["reason"];
+/// `requestAppHostname`
+pub(crate) const REQUEST_APP_HOSTNAME: &[&str] = &["hostname"];
+/// `requestPreviewHostname`
+pub(crate) const REQUEST_PREVIEW_HOSTNAME: &[&str] = &["hostname"];
+/// `requestDemoHostname`
+pub(crate) const REQUEST_DEMO_HOSTNAME: &[&str] = &["hostname"];
+/// `attachWorkLog`
+pub(crate) const ATTACH_WORK_LOG: &[&str] = &[
+    "instructions",
+    "choices",
+    "checked",
+    "unverified",
+    "excerpts",
+    "version",
+];

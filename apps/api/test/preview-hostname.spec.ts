@@ -268,6 +268,8 @@ describe("the preview hostname routes (M8 step 10)", () => {
     for (const who of [MEMBER, AGENT]) {
       expect((await api(who, "GET", path(r))).code).toBe("not_allowed");
       expect((await ask(r, newName(), who)).code).toBe("not_allowed");
+      // Closed bodies (architect 2026-12-13): the same answer with a field it doesn't take.
+      expect((await api(who, "PUT", path(r), { hostname: newName(), role: "preview" })).code).toBe("not_allowed");
       expect((await api(who, "DELETE", path(r))).code).toBe("not_allowed");
       expect((await api(who, "POST", `${path(r)}/check`)).code).toBe("not_allowed");
     }
@@ -279,7 +281,8 @@ describe("the preview hostname routes (M8 step 10)", () => {
     const r = await room();
     expect((await ask(r, "*.example.org")).code).toBe("hostname_wildcard");
     expect((await ask(r, "x.podster.site")).code).toBe("hostname_reserved");
-    expect((await api(OWNER, "PUT", path(r), { hostname: newName(), role: "preview" })).code).toBe("invalid_argument");
+    // A field it doesn't name is asked only after what the room answers (closed bodies, 2026-12-13): here, no preview.
+    expect((await api(OWNER, "PUT", path(r), { hostname: newName(), role: "preview" })).code).toBe("preview_none");
     expect((await ask(r, newName())).code).toBe("preview_none");
     expect(await requestRow(r)).toBeNull();
   });

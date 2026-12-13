@@ -160,6 +160,8 @@ describe("attaching a work log (attachWorkLog)", () => {
       { ...LOG, transcript: "everything" },
       { ...LOG, observed: { tools: [] } },
       { ...LOG, recorded: { commit_sha: "a".repeat(40) } },
+      // The contract names `version` for the controller's edit alone: an agent's attach is refused it.
+      { ...LOG, version: 1 },
       { reported: LOG },
       { instructions: [] },
       { ...LOG, checked: "not a list" },
@@ -305,6 +307,8 @@ describe("the controller's review (issue 980, the share slice)", () => {
     expect((await attach(r)).status).toBe(200);
     const changed = { ...LOG, choices: ["Kept orders in the key-value store."] };
     expect(refused(await edit(r, r.owner, { ...changed, version: 1 }))).toEqual([404, "work_log_not_found"]);
+    // Closed bodies (architect 2026-12-13): someone who can't read the log is answered the same with a field it doesn't take.
+    expect(refused(await edit(r, r.owner, { ...changed, transcript: "x", version: 1 }))).toEqual([404, "work_log_not_found"]);
     expect(refused(await edit(r, r.controller, { ...changed, version: 3 }))).toEqual([409, "version_conflict"]);
     expect(refused(await edit(r, r.controller, { ...changed, checked: ["used token abcdefghijklmnopqrstuvwxyz012345"], version: 1 }))).toEqual([422, "work_log_secret"]);
     expect(refused(await edit(r, r.controller, { ...changed, transcript: "x", version: 1 }))).toEqual([400, "invalid_argument"]);

@@ -498,3 +498,35 @@ describe("logs", () => {
     for (const banned of ["required permissions", "rk_test_", "acct_FakePlatform", account, "stripe.com", "req_FakeLog", "podster:", "Invalid Request", "Bearer"]) expect(logged, banned).not.toContain(banned);
   });
 });
+
+describe("closed bodies (architect 2026-12-13)", () => {
+  it("an operator's flags, onboarding and the dashboard link refuse an unnamed field only to someone who may act", async () => {
+    const who = newPerson();
+    const extra = { bogus: true };
+    for (const which of ["payouts", "payer"] as const) {
+      const path = `/v1/operator/people/${who.id}/${which}`;
+      const body = { approved: true, reason: "pilot_invite" };
+      // Someone who isn't an operator: the same answer, extra field or not.
+      for (const sent of [body, { ...body, ...extra }]) expect((await api(ADMIN, "POST", path, sent)).code, which).toBe("not_found");
+      expect((await api({ id: OP1 }, "POST", path, { ...body, ...extra })).code, which).toBe("invalid_argument");
+    }
+    // Nothing was set, and no operator's action was written.
+    expect((await standing(who)).body).toEqual({ payouts_approved: false, paid_tasks_payer: false, readiness: "none" });
+    expect(await actions(who.id)).toEqual([]);
+
+    // Onboarding and the dashboard link: an agent is refused the same either way; the person's extra field is refused, and
+    // nothing is asked of Stripe.
+    const agent: Who = { id: "agt_po_closed", kind: "agent" };
+    for (const path of ["/v1/me/payouts/onboarding", "/v1/me/payouts/dashboard"]) {
+      const plain = await api(agent, "POST", path, {});
+      expect(plain.status, path).toBeGreaterThanOrEqual(400);
+      expect(plain.code, path).not.toBe("invalid_argument");
+      expect((await api(agent, "POST", path, extra)).code, path).toBe(plain.code);
+    }
+    await flag(OP1, who.id, "payouts", true);
+    for (const path of ["/v1/me/payouts/onboarding", "/v1/me/payouts/dashboard"]) {
+      expect((await api(who, "POST", path, extra)).code, path).toBe("invalid_argument");
+    }
+    expect((await stripeCalls("path=/v1/accounts")).filter((c) => (c.idempotencyKey ?? "").includes(who.id))).toEqual([]);
+  });
+});

@@ -288,6 +288,8 @@ describe("the room's release configuration (M6 step 6)", () => {
       expect((await api(operator, "PUT", `/v1/orgs/${r.owner.org}/release-delegation`, { granted: false })).status).toBe(200);
       // The room reads its organization's switch itself before deciding, whether or not a notice reached it yet.
       expect((await put(r, { enabled: true, expected_version: 3 })).code).toBe("release_not_delegated");
+      // Closed bodies (architect 2026-12-13): an owner whose authority doesn't hold is answered the same, extra field or not.
+      expect((await put(r, { enabled: true, expected_version: 3, bogus: true })).code).toBe("release_not_delegated");
       expect((await api(operator, "PUT", `/v1/orgs/${r.owner.org}/release-delegation`, { granted: true })).status).toBe(200);
       const on = await put(r, { enabled: true, expected_version: 3 });
       expect([on.status, on.body?.enabled]).toEqual([200, true]);

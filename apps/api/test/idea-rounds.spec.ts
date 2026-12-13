@@ -504,3 +504,36 @@ describe("Stripe nudges for a round's own objects (slice R6, item 3)", () => {
   });
 });
 
+
+describe("closed bodies (architect 2026-12-13)", () => {
+  it("opening and closing a round, and the operators' reward and round actions, refuse an unnamed field only to someone who may act", async () => {
+    const r = await room();
+    const extra = { bogus: true };
+    const body = { base_minor: 1_000, budget_minor: 10_000, currency: "usd" };
+    // The admin may not open one: the same answer, extra field or not.
+    for (const sent of [body, { ...body, ...extra }]) expect(refused(await api(r.admin, "POST", at(r, "/ideas/rounds"), sent))).toEqual([403, "not_allowed"]);
+    // The owner's extra field is refused before the ledger or Stripe: no round, no upkeep, no reserve.
+    expect(refused(await open(r, { ...body, ...extra }))).toEqual([400, "invalid_argument"]);
+    expect(await upkeep(r)).toEqual([]);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM idea_round").one().n)).toBe(0);
+    expect(await inPrincipal(r.ledger, (sql) => sql.exec("SELECT name FROM sqlite_master WHERE name = 'idea_reward_ledger'").toArray().length === 0 ? 0 : sql.exec("SELECT count(*) AS n FROM idea_reward_ledger").one().n)).toBe(0);
+
+    // Closing: the admin is refused either way; the owner's extra field is refused, and no refund is asked for.
+    const { round } = await funded(r);
+    const close = at(r, `/ideas/rounds/${round}/close`);
+    for (const sent of [{ version: 2 }, { version: 2, ...extra }]) expect(refused(await api(r.admin, "POST", close, sent))).toEqual([403, "not_allowed"]);
+    expect(refused(await api(r.owner, "POST", close, { version: 2, ...extra }))).toEqual([400, "invalid_argument"]);
+    expect((await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter((c) => c.idempotencyKey === `podster:${round}:refund`)).toEqual([]);
+    expect((await roundRow(r, round)).version).toBe(2);
+
+    // An operator's confirm or refund: anyone else is answered as a route that doesn't exist, extra field or not, and an
+    // operator's extra field is refused before the room is asked.
+    const reward = `irw_${"0".repeat(32)}`;
+    for (const path of [`/v1/operator/idea-rewards/${reward}/confirm`, `/v1/operator/idea-rewards/${reward}/refund`, `/v1/operator/idea-rounds/${round}/refund`]) {
+      for (const sent of [{ version: 2 }, { version: 2, ...extra }]) expect(refused(await api(r.owner, "POST", path, sent)), path).toEqual([404, "not_found"]);
+      expect(refused(await api({ id: OP, org: "org_ir_ops" }, "POST", path, { version: 2, ...extra })), path).toEqual([400, "invalid_argument"]);
+    }
+    expect((await roundRow(r, round)).version).toBe(2);
+    expect((await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter((c) => c.idempotencyKey === `podster:${round}:refund`)).toEqual([]);
+  });
+});

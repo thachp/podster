@@ -105,12 +105,10 @@ pub(super) fn standing_for(
     Ok(())
 }
 
-/// The body: `{ commit_sha }` and nothing else.
+/// The body's `commit_sha`. That it names nothing else is asked once the task is one the caller may see
+/// (`requestPreview`'s list in closed_bodies.rs).
 fn commit_named(body: &Value) -> R<String> {
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|key| key != "commit_sha") {
-        return Err(ApiError::invalid_argument());
-    }
+    body.as_object().ok_or_else(ApiError::invalid_argument)?;
     body["commit_sha"]
         .as_str()
         .filter(|sha| {
@@ -220,6 +218,8 @@ pub(super) fn handle(
     let task = load_task(sql, task_id)?
         .filter(|task| can_see_task(&who.caller, task))
         .ok_or_else(ApiError::task_not_found)?;
+    // Only someone who sees the task is told about the body's other fields.
+    only_keys(body, crate::closed_bodies::REQUEST_PREVIEW)?;
     // A task its creator marked no code has nothing to preview, ever (2026-12-03), as it has nothing to release.
     if task.no_code {
         // error-codes: no_code_task
@@ -268,12 +268,10 @@ pub(super) fn handle(
     record_preview(sql, who, reads, Some(&task.id), &commit_sha, now)
 }
 
-/// The body of a preview of the release candidate: `{ expected_sha }` and nothing else.
+/// The body of a preview of the release candidate: `{ expected_sha }` and nothing else, `previewReleaseCandidate`'s list
+/// in closed_bodies.rs. Asked after the caller's standing and Ship.
 fn expected_named(body: &Value) -> R<String> {
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|key| key != "expected_sha") {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(body, crate::closed_bodies::PREVIEW_RELEASE_CANDIDATE)?;
     body["expected_sha"]
         .as_str()
         .filter(|sha| {

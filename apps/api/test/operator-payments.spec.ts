@@ -720,3 +720,30 @@ describe("PR 970's delta review", () => {
     expect(await ledgerOpen(a.pay)).toBe(0);
   });
 });
+
+describe("closed bodies (architect 2026-12-13)", () => {
+  it("every operator action on a record refuses an unnamed field only to an operator, before Stripe, the ledger or the room", async () => {
+    const r = await room();
+    const f = await funded(r);
+    const before = await row(r, f.task);
+    const extra = { bogus: true };
+    const actions: [string, object][] = [
+      ["settle-transfer", { version: before.version }],
+      ["resume", { version: before.version, reason: "reviewed" }],
+      ["refund", { version: before.version }],
+      ["close", { version: before.version, reason: "other" }],
+      ["refund-remainder", { version: before.version }],
+    ];
+    for (const [segment, body] of actions) {
+      const path = `/v1/operator/payments/${f.pay}/${segment}`;
+      // Anyone but an operator is answered as a route that doesn't exist, extra field or not.
+      for (const sent of [body, { ...body, ...extra }]) expect(refused(await api(r.owner, "POST", path, sent)), segment).toEqual([404, "not_found"]);
+      expect(refused(await api(OP, "POST", path, { ...body, ...extra })), segment).toEqual([400, "invalid_argument"]);
+    }
+    expect(await refundPosts(f.pay)).toEqual([]);
+    expect(await transferPosts(f.pay)).toEqual([]);
+    expect(await ledgerOpen(f.pay)).toBe(1);
+    const after = await row(r, f.task);
+    expect([after.status, after.version, after.review_reason]).toEqual([before.status, before.version, before.review_reason]);
+  });
+});

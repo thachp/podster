@@ -208,11 +208,37 @@ pub(super) fn store(sql: &SqlStorage, body: &Value, now: i64) -> R<()> {
     )
 }
 
-/// Which items a list read asks for: `inbox` (not done), `unread` (not done and not read) or `done`.
+/// Which items a list read asks for: `inbox` (not done), `unread` (not done and not read) or `done`, and, when `kinds` is
+/// named, only items of those kinds, so a screen that shows some kinds pages and counts only those. It narrows the
+/// person's own items and nothing else.
 pub(super) struct Page {
     view: &'static str,
     before: Option<i64>,
     limit: i64,
+    kinds: Option<Vec<&'static str>>,
+}
+
+/// The most kinds one read may name, counting repeats: every kind there is, once.
+const KINDS_MAX: usize = KINDS.len();
+
+/// Adds the kinds one `kinds` value names, comma-separated, to those already named. An empty name, a kind this object
+/// doesn't know, or more names than there are kinds is refused.
+fn add_kinds(named: &mut Vec<&'static str>, count: &mut usize, value: &str) -> R<()> {
+    for name in value.split(',') {
+        *count += 1;
+        if *count > KINDS_MAX {
+            return Err(ApiError::invalid_argument());
+        }
+        let kind = KINDS
+            .iter()
+            .copied()
+            .find(|kind| *kind == name)
+            .ok_or_else(ApiError::invalid_argument)?;
+        if !named.contains(&kind) {
+            named.push(kind);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn parse_page(url: &Url) -> R<Page> {
@@ -220,7 +246,10 @@ pub(super) fn parse_page(url: &Url) -> R<Page> {
         view: "inbox",
         before: None,
         limit: PAGE_DEFAULT,
+        kinds: None,
     };
+    let mut named = Vec::new();
+    let mut count = 0;
     for (key, value) in url.query_pairs() {
         match key.as_ref() {
             "view" => {
@@ -247,6 +276,11 @@ pub(super) fn parse_page(url: &Url) -> R<Page> {
                     .filter(|n| (1..=PAGE_MAX).contains(n))
                     .ok_or_else(ApiError::invalid_argument)?
             }
+            // Repeated, comma-separated, or both.
+            "kinds" => {
+                add_kinds(&mut named, &mut count, &value)?;
+                page.kinds = Some(named.clone());
+            }
             _ => return Err(ApiError::invalid_argument()),
         }
     }
@@ -268,11 +302,21 @@ pub(super) fn list(sql: &SqlStorage, page: &Page, now: i64) -> R<Value> {
     let before = page
         .before
         .map_or(String::new(), |seq| format!(" AND seq < {seq}"));
+    // The kinds are bound, never written into the query; each is one of `KINDS` already.
+    let mut bound: Vec<V> = Vec::new();
+    let kinds = match &page.kinds {
+        Some(kinds) => {
+            bound.extend(kinds.iter().map(|kind| V::from(*kind)));
+            format!(" AND kind IN ({})", vec!["?"; kinds.len()].join(", "))
+        }
+        None => String::new(),
+    };
+    bound.push((page.limit + 1).into());
     let found = rows(
         sql,
         &format!("SELECT seq, id, kind, workspace_id, task_id, release_id, idea_id, actor_id, created_at, read_at, done_at FROM notice
-          WHERE {filter}{before} ORDER BY seq DESC LIMIT ?"),
-        vec![(page.limit + 1).into()],
+          WHERE {filter}{before}{kinds} ORDER BY seq DESC LIMIT ?"),
+        bound,
     )?;
     let more = found.len() as i64 > page.limit;
     let items: Vec<Value> = found

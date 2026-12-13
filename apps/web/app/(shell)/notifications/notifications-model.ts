@@ -29,6 +29,15 @@ export const PAYMENT_HEADLINE: Record<PaymentNoticeKind, string> = {
   payment_failed: "Paid task · payment didn't go through",
 };
 
+/**
+ * Every kind this page shows, and so the only kinds it asks the API for (`kinds`), so a page, Today's updates and the
+ * Sidebar's count hold only these, and a later page means more of them. Kinds the web doesn't show yet (the `idea_*` and
+ * `test_report` notices) are never read here. It narrows the person's own items and widens nothing.
+ */
+export const SHOWN_KINDS: readonly NotificationKind[] = ["mention", "review_request", "approval", WORK_LOG_REVIEW, ...PAYMENT_NOTICE_KINDS];
+/** The `kinds` query value every notifications read here sends. */
+export const KINDS_PARAM = SHOWN_KINDS.join(",");
+
 export type NotificationItem = {
   id: string;
   kind: NotificationKind;
@@ -67,6 +76,7 @@ export function pagePath(view: NotificationView, before: number | null) {
   const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
   if (view !== "inbox") query.set("view", view);
   if (before !== null) query.set("before", String(before));
+  query.set("kinds", KINDS_PARAM);
   return `/api/v1/notifications?${query}`;
 }
 
@@ -81,7 +91,7 @@ export function hrefOf(view: NotificationView, before: number | null = null) {
 
 /** Only kinds this page knows, with the IDs a link needs, are shown; anything else is left out rather than guessed at. */
 export function shownItems(page: NotificationPage): NotificationItem[] {
-  return page.items.filter((item) => (item.kind === "approval" ? !!item.release_id : (item.kind === "mention" || item.kind === "review_request" || item.kind === WORK_LOG_REVIEW || isPaymentNotice(item.kind)) && !!item.task_id));
+  return page.items.filter((item) => SHOWN_KINDS.includes(item.kind) && (item.kind === "approval" ? !!item.release_id : !!item.task_id));
 }
 
 /** The headline, in the demo's words where it has them ("Ready for you to check"). */

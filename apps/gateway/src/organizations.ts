@@ -249,3 +249,40 @@ export async function handleOrgPeople(request: Request, env: Env, person: string
   if (resource === "members" && id && method === "PUT") return changeRole(request, env, org, person, id);
   return denied("not_found", 404);
 }
+
+/** The invitation's ID in a workroom invitation link, `inv_<room>.<invitation>.<secret>`, or nothing. */
+const workroomInvitationId = (token: unknown) => {
+  const parts = typeof token === "string" && token.startsWith("inv_") ? token.slice(4).split(".") : [];
+  return parts.length === 3 && parts.every((part) => /^[\w-]{1,128}$/.test(part)) ? parts[1] : null;
+};
+
+/**
+ * Issue 887: when a person declines a workroom's invitation for their organization, that organization's own audit log
+ * records it, naming the admin who declined by ID and the invitation by ID, nothing else. The room's audit still names
+ * no one (ruling 64). The API decides the decline from the room's and the agent's current state; this writes only after
+ * its 200, and only while the person still administers the organization by the directory's own current rows, so nothing
+ * the client sent decides it. A retry the API answers 200 again records nothing new, and an entry not written answers
+ * 503 so that retry records it.
+ */
+export async function recordInvitationDecline(env: Pick<Env, "DB">, method: string, path: string, body: string | undefined, person: string, response: Response): Promise<Response | null> {
+  if (method !== "POST" || path !== "/v1/invitations/decline" || response.status !== 200) return null;
+  const answer = await response.json<Record<string, unknown>>().catch(() => null);
+  if (!answer) return json({ error: { code: "internal_error", message: "internal_error" } }, 502);
+  let sent: { token?: unknown; org_id?: unknown } | null = null;
+  try {
+    sent = JSON.parse(body ?? "");
+  } catch {}
+  const invitation = workroomInvitationId(sent?.token);
+  const org = typeof sent?.org_id === "string" ? sent.org_id : null;
+  if (invitation && org) {
+    try {
+      await env.DB.prepare(
+        `INSERT INTO org_audit (id, org_id, actor_id, action, target_id, role, created_at) SELECT ?, ?, ?, 'workroom_invitation.declined', ?, NULL, ? WHERE EXISTS (SELECT 1 FROM org_member WHERE org_id = ? AND person_id = ? AND role = 'admin') AND NOT EXISTS (SELECT 1 FROM org_audit WHERE org_id = ? AND action = 'workroom_invitation.declined' AND target_id = ?)`,
+      ).bind(newId("oau"), org, person, invitation, Date.now(), org, person, org, invitation).run();
+    } catch {
+      console.error("decline not audited", org, invitation);
+      return denied("temporarily_unavailable", 503);
+    }
+  }
+  return json(answer, 200);
+}

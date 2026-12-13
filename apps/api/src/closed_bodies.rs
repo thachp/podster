@@ -182,3 +182,109 @@ pub(crate) const REDEEM_PAIRING: &[&str] = &["code"];
 pub(crate) const ACTIVATE_PAIRING: &[&str] = &["key_thumbprint", "plugin"];
 /// `settlePairingSweep`
 pub(crate) const SETTLE_PAIRING_SWEEP: &[&str] = &["agent_ids"];
+
+/// `archiveTask`
+pub(crate) const ARCHIVE_TASK: &[&str] = &["version"];
+/// `restoreTask`
+pub(crate) const RESTORE_TASK: &[&str] = &["version"];
+/// `switchTaskToNoCode`
+pub(crate) const SWITCH_TASK_TO_NO_CODE: &[&str] = &["version"];
+/// `setTaskPlan`
+pub(crate) const SET_TASK_PLAN: &[&str] = &["plan_revision", "duration_days", "predecessors"];
+/// `setPlanStart`
+pub(crate) const SET_PLAN_START: &[&str] = &["start_date", "timezone", "plan_revision"];
+/// `setTaskCycle`
+pub(crate) const SET_TASK_CYCLE: &[&str] = &["cycle_id"];
+/// `setTaskOutput`
+pub(crate) const SET_TASK_OUTPUT: &[&str] = &["version", "output_id"];
+/// `setTaskDesignRefs`
+pub(crate) const SET_TASK_DESIGN_REFS: &[&str] = &["version", "revision_ids"];
+/// `setTaskTesters`
+pub(crate) const SET_TASK_TESTERS: &[&str] = &["version", "testers"];
+/// `setCycles`
+pub(crate) const SET_CYCLES: &[&str] = &["policy_version", "cycles"];
+/// `createCycle`
+pub(crate) const CREATE_CYCLE: &[&str] = &["name", "goal", "start_date", "end_date"];
+/// `updateCycle`
+pub(crate) const UPDATE_CYCLE: &[&str] = &["version", "name", "goal", "start_date", "end_date"];
+/// `endCycle`
+pub(crate) const END_CYCLE: &[&str] = &["version", "unfinished", "to_cycle_id"];
+/// `defineOutput`
+pub(crate) const DEFINE_OUTPUT: &[&str] = &["title", "description"];
+/// `updateOutput`
+pub(crate) const UPDATE_OUTPUT: &[&str] = &["title", "description"];
+/// `setDecisions`
+pub(crate) const SET_DECISIONS: &[&str] = &["policy_version", "decisions"];
+/// `proposeDecision`
+pub(crate) const PROPOSE_DECISION: &[&str] = &[
+    "title",
+    "category",
+    "context",
+    "drivers",
+    "options",
+    "outcome",
+    "rationale",
+    "consequences",
+    "deciders",
+    "task_ids",
+    "references",
+];
+/// `updateDecision`
+pub(crate) const UPDATE_DECISION: &[&str] = &[
+    "version",
+    "title",
+    "context",
+    "drivers",
+    "options",
+    "outcome",
+    "rationale",
+    "consequences",
+    "deciders",
+    "task_ids",
+    "references",
+];
+/// `setDecisionStatus`
+pub(crate) const SET_DECISION_STATUS: &[&str] = &["version", "status", "superseded_by"];
+/// `archiveDecision`
+pub(crate) const ARCHIVE_DECISION: &[&str] = &["version"];
+/// `restoreDecision`
+pub(crate) const RESTORE_DECISION: &[&str] = &["version"];
+
+/// `setTestingSettings`
+pub(crate) const SET_TESTING_SETTINGS: &[&str] = &["policy_version", "enabled"];
+/// `setDeliverableSettings`
+pub(crate) const SET_DELIVERABLE_SETTINGS: &[&str] = &["policy_version", "enabled"];
+/// `setDesignSettings`
+pub(crate) const SET_DESIGN_SETTINGS: &[&str] = &["policy_version", "enabled"];
+/// `setIdeaSettings`
+pub(crate) const SET_IDEA_SETTINGS: &[&str] = &[
+    "policy_version",
+    "enabled",
+    "monthly_limit",
+    "agents_enabled",
+];
+/// `setShip`
+pub(crate) const SET_SHIP: &[&str] = &["policy_version", "ship"];
+/// `setMergeWhenApproved`
+pub(crate) const SET_MERGE_WHEN_APPROVED: &[&str] = &["policy_version", "merge_when_approved"];
+/// `setRunnerRules`
+pub(crate) const SET_RUNNER_RULES: &[&str] = &[
+    "policy_version",
+    "require_attended",
+    "tools",
+    "network",
+    "outputs_review",
+    "max_run_minutes",
+];
+/// `setMemberSpecialists`
+pub(crate) const SET_MEMBER_SPECIALISTS: &[&str] = &["specialists"];
+/// `setRoomTopic`
+pub(crate) const SET_ROOM_TOPIC: &[&str] = &["topic"];
+/// `setWorkspaceTags`
+pub(crate) const SET_WORKSPACE_TAGS: &[&str] = &["policy_version", "tags"];
+/// `setRoomVisibility`
+pub(crate) const SET_ROOM_VISIBILITY: &[&str] = &["visibility", "view_hash", "end_public_claims"];
+/// `setPublicClaimsPaused`
+pub(crate) const SET_PUBLIC_CLAIMS_PAUSED: &[&str] = &["paused"];
+/// `setPublicClaimsAutoAccept`
+pub(crate) const SET_PUBLIC_CLAIMS_AUTO_ACCEPT: &[&str] = &["auto_accept"];

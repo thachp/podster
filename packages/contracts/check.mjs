@@ -770,6 +770,37 @@ for (const [name, cap] of Object.entries(capabilities)) {
   else if (/["']publish_demo_revision["']/.test(runner)) problems.push("RUNNER_CAPABILITIES: must not name publish_demo_revision (DESIGN-DEMO.md decision 9)");
 }
 
+// Issue 835: a Release branch's name. The contract's pattern restates `crates/core` `validate_branch_name`, which
+// decides; it's held to core's own test cases, read from crates/core/tests/release_branches.rs, so a case added there
+// that the pattern answers differently fails here. Both release_branch fields carry the same pattern.
+{
+  const schemas = api.components.schemas;
+  const pattern = schemas.SetReleaseConfig?.properties?.release_branch?.pattern;
+  if (!pattern || schemas.ReleaseConfig?.properties?.release_branch?.pattern !== pattern) problems.push("release_branch: SetReleaseConfig and ReleaseConfig must carry the same name pattern");
+  if (schemas.ReleaseConfig?.properties?.branches_reason?.pattern !== "^[a-z_]+$") problems.push("ReleaseConfig.branches_reason: must be a code, ^[a-z_]+$");
+  if (pattern) {
+    const named = new RegExp(pattern);
+    const tests = readFileSync(new URL("crates/core/tests/release_branches.rs", root), "utf8");
+    const max = Number(readFileSync(new URL("crates/core/src/release_branches.rs", root), "utf8").match(/pub const MAX_BRANCH_NAME: usize = (\d+);/)?.[1]);
+    const unescape = (text) => text.replace(/\\u\{([0-9a-fA-F]+)\}|\\(.)/g, (_, hex, ch) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : ({ t: "\t", n: "\n", r: "\r" })[ch] ?? ch));
+    const literals = (text) => [...text.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => unescape(m[1]));
+    const fnBody = (name) => tests.match(new RegExp(`fn ${name}\\(\\) \\{([\\s\\S]*?)\\n\\}`))?.[1] ?? "";
+    const loop = (body) => body.match(/for name in \[([\s\S]*?)\] \{/)?.[1] ?? "";
+    const accepted = [...literals(loop(fnBody("accepts_ordinary_branch_names"))), "r".repeat(max)];
+    const reservedBody = fnBody("refuses_runners_task_branches_and_their_parent");
+    accepted.push(...[...reservedBody.matchAll(/validate_branch_name\("((?:[^"\\]|\\.)*)"\), Ok\(\(\)\)/g)].map((m) => unescape(m[1])));
+    const notNames = literals(loop(fnBody("refuses_what_git_or_podster_wont_take")));
+    const reserved = literals(loop(reservedBody));
+    const refused = [...notNames, "r".repeat(max + 1), ...reserved];
+    // Each list on its own, so losing one of them fails here instead of passing on the others.
+    for (const [list, found, least] of [["max length", Number.isInteger(max) ? 1 : 0, 1], ["accepted", accepted.length, 10], ["refused", notNames.length, 20], ["reserved", reserved.length, 5]]) {
+      if (found < least) problems.push(`crates/core/tests/release_branches.rs: read ${found} ${list} branch-name case(s), fewer than ${least}`);
+    }
+    for (const name of accepted) if (!named.test(name)) problems.push(`release_branch pattern: refuses ${JSON.stringify(name)}, which core accepts`);
+    for (const name of refused) if (named.test(name)) problems.push(`release_branch pattern: accepts ${JSON.stringify(name)}, which core refuses`);
+  }
+}
+
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
 console.log(`operations.lock: ${pinned.count} operations each at their pinned method and path`);
 console.log(`roles.yaml: ${roleCatalog.roles.length} catalog roles agree with core, Runner's specialists and the web's copy`);

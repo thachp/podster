@@ -20,8 +20,12 @@ export const FAKE_STRIPE = {
   liveKey: ["rk", "live", "FakeKeyForPodsterTests000000000000"].join("_"),
 };
 
-/** How a read of one ID, or a write under one idempotency key, misbehaves, for its next `times` calls. */
-type Fault = { id: string; times: number; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" | "lost" | "more" | "permission" | "odd_error" | "invalid" };
+/**
+ * How a read of one ID, or a write under one idempotency key, misbehaves, for its next `times` calls. `within` narrows a
+ * write's fault to a call whose form has a value containing it, such as the room ID in a Checkout's `success_url`; a
+ * wildcard ID needs it (see `fakeStripe`).
+ */
+type Fault = { id: string; times: number; within?: string; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" | "lost" | "more" | "permission" | "odd_error" | "invalid" };
 type Call = { method: string; path: string; id: string | null; version: string | null; keyed: boolean; idempotencyKey: string | null; contentType: string | null; body: string; account: string | null; query: string };
 
 const calls: Call[] = [];
@@ -125,7 +129,9 @@ const refusedFor = (kind: Fault["kind"] | undefined): Response | null => {
 
 async function control(request: Request, url: URL) {
   if (url.pathname === "/fault") {
-    faults.push((await request.json()) as Fault);
+    const fault = (await request.json()) as Fault;
+    if (fault.id.endsWith("*") && !fault.within) return json({ error: "a wildcard fault needs `within`" }, 400);
+    faults.push(fault);
     return json({ ok: true });
   }
   if (url.pathname === "/release") {
@@ -206,8 +212,14 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
   if (request.method === "POST") {
     // A write's fault is scripted by its idempotency key, which names Podster's record and the step. One whose ID ends in
     // `*` matches every key starting with the rest (issue 919, slice R6), for a record whose ID the test can't know before
-    // its first call, such as a round of idea rewards: `podster:ird_*`. Only idea-rounds.spec.ts writes those keys.
-    const keyed = (f: Fault) => (f.id.endsWith("*") ? (call.idempotencyKey ?? "").startsWith(f.id.slice(0, -1)) : f.id === call.idempotencyKey);
+    // its first call, such as a round of idea rewards: `podster:ird_*`. Every spec in the run shares this fake, and four
+    // spec files open rounds at the same time, so a wildcard fault must also name, as `within`, something only its own
+    // test's call carries, such as its room's ID; without it another file's round could take the fault (2026-12-13: a
+    // `hold` set by idea-rounds.spec.ts held another file's open until Stripe's call timed out, `provider_unavailable`).
+    const form = [...new URLSearchParams(call.body).values()];
+    const keyed = (f: Fault) =>
+      (f.id.endsWith("*") ? (call.idempotencyKey ?? "").startsWith(f.id.slice(0, -1)) : f.id === call.idempotencyKey) &&
+      (f.within === undefined || form.some((value) => value.includes(f.within as string)));
     const fault = faults.find((f) => keyed(f) && f.times > 0);
     if (fault) fault.times--;
     if (fault?.kind === "hold") {

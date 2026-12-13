@@ -96,7 +96,9 @@ export const cleanupWords = {
   archived: "A cleanup window can't open while the workroom is archived.",
   archivedLink: "Unarchive in Settings",
   suspended: "A cleanup window can't open while Podster's operators have the app suspended. Ask them about the suspension.",
-  tooSoon: (environment: Environment, last: string, next: string) => `A cleanup window on ${SITE[environment]} was opened at ${last}, and one can open once a day for each site. You can open the next at ${next}. If it can't wait, Podster's operators can open one.`,
+  /** `last` is the next start less a day, the last start a person made on that environment; an operator's window doesn't count. */
+  tooSoon: (environment: Environment, last: string, next: string) =>
+    `The owner or an admin last opened a cleanup window on ${SITE[environment]} at ${last}, and they can open one once a day for each site; windows Podster's operators open don't count. You can open the next at ${next}. If it can't wait, Podster's operators can open one.`,
 };
 
 /** Where the site's writes go, in a sentence: the live site's own address where the page knows it. */

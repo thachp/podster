@@ -372,10 +372,7 @@ pub(super) fn handle_end(sql: &SqlStorage, caller: &Caller, body: &Value, now: i
 /// `PUT public-claims { paused }`: the owner or a human admin pauses or resumes public claims. Claims already made stay.
 pub(super) fn handle_pause(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|k| k != "paused") {
-        return Err(ApiError::invalid_argument());
-    }
+    only_keys(body, crate::closed_bodies::SET_PUBLIC_CLAIMS_PAUSED)?;
     let paused = body["paused"]
         .as_bool()
         .ok_or_else(ApiError::invalid_argument)?;

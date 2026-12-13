@@ -503,6 +503,7 @@ describe("Features' Ship switch (issue 891, ruling 23)", () => {
     expect(sent).toEqual([]);
     const confirm = within(ship).getByRole("group", { name: "Turn off Ship?" });
     expect(confirm).toHaveTextContent("Turning Ship off takes nothing down.");
+    expect(confirm).toHaveTextContent("approvals and promotions to the Release branch, new custom domains and their checks, and changes");
     await user.click(within(confirm).getByRole("button", { name: "Turn off Ship" }));
     expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/ship", method: "PUT", body: { policy_version: 3, ship: false } }]);
     expect(await within(toast() as HTMLElement).findByText("Ship turned off. The live release keeps serving.")).toBeInTheDocument();

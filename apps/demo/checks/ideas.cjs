@@ -56,7 +56,9 @@ module.exports = ({ src, indexHtml, views, section }) => {
 
   // Reject with a reason, reopen, duplicate of a task, reopen, then accept into an existing task.
   page('elena'); open('IDEA-0005');
-  click({ act: 'idea-act', v: 'reject' }); S.ideas.rej = 'Not this month.'; click({ act: 'idea-reject' }); want('rejected', sheet(), 'Not this month.', 'data-act="idea-reopen"', 'data-act="idea-archive"');
+  // The reason goes to the sender as written, and a sender may not see the room's tasks: the field says so, and the demo's own sample
+  // reason (the race below) names no task key.
+  click({ act: 'idea-act', v: 'reject' }); want('reject hint', sheet(), 'sees it as you write it, so don\'t name a task or key'); S.ideas.rej = 'Not this month.'; click({ act: 'idea-reject' }); want('rejected', sheet(), 'Not this month.', 'data-act="idea-reopen"', 'data-act="idea-archive"');
   click({ act: 'idea-reopen' }); if (S.ideas.list.find((x) => x.key === 'IDEA-0005').st !== 'new') throw new Error('ideas: reopen');
   click({ act: 'idea-act', v: 'dup' }); want('dup panel', sheet(), 'data-act-change="idea-dup-t"'); change('idea-dup-t', 't:21'); click({ act: 'idea-dup' }); want('duplicate', sheet(), 'A duplicate of', '#21');
   click({ act: 'idea-reopen' }); click({ act: 'idea-act', v: 'accept' }); click({ act: 'idea-acc-mode', v: 'existing' }); change('idea-acc-task', '21'); want('existing', sheet(), 'Accept into #21'); click({ act: 'idea-accept' });
@@ -90,7 +92,7 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // Two people decide at once: the second decision is refused and nothing is made.
   page('elena'); change('idea-limit', '5'); if (S.ideas.limit !== 5) throw new Error('ideas: limit setting');
   const nTasks = S.tasks.length; S.trouble.ideaRace = true; open(sent.key); click({ act: 'idea-act', v: 'accept' }); click({ act: 'idea-accept' });
-  if (S.tasks.length !== nTasks || sent.st !== 'rejected') throw new Error('ideas: race refused'); want('race', sheet(), 'Someone decided first'); click({ act: 'idea-reopen' });
+  if (S.tasks.length !== nTasks || sent.st !== 'rejected') throw new Error('ideas: race refused'); want('race', sheet(), 'Someone decided first', 'Already planned in another task.'); if (/#\d/.test(sent.reason)) throw new Error('ideas: the race reason names a task key'); click({ act: 'idea-reopen' });
 
   // Block and unblock: owner only; the sender keeps their place and ideas but can't send.
   click({ act: 'idea-ask', v: 'block' }); want('block confirm', sheet(), 'Block Rosa Kim?', 'stays in the workroom'); click({ act: 'idea-block' });

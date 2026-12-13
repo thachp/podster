@@ -4002,6 +4002,13 @@ impl Workspace {
         ) {
             return Err(ApiError::not_allowed());
         }
+        // A link bound to one agent is for that agent's own organization, as its Principal says, the check decline makes:
+        // otherwise a right guess at the agent would be answered differently from a wrong one by the field check below.
+        if let Some(agent) = &bound {
+            if principal::org_of(&self.env, agent).await?.as_deref() != Some(org.as_str()) {
+                return Err(ApiError::not_allowed());
+            }
+        }
         only_keys(body, closed::ACCEPT_INVITATION)?;
         let test_generation = if cfg!(feature = "failpoints") {
             self.test_generation.borrow().to_owned()

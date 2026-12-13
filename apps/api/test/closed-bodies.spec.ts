@@ -17,6 +17,7 @@ const OWNER: Who = { id: "per_cb_owner", kind: "person", org: ORG, adminOrgs: [O
 const WORKER: Who = { id: "agt_cb_worker", org: ORG };
 const CHECKER: Who = { id: "agt_cb_checker", org: ORG };
 const THIRD: Who = { id: "agt_cb_third", org: ORG };
+const BOUND: Who = { id: "agt_cb_bound", org: ORG };
 const MEMBER: Who = { id: "per_cb_member", kind: "person", org: ORG, adminOrgs: [] };
 const OUTSIDER: Who = { id: "agt_cb_outsider", org: "org_cb_other" };
 const OUTSIDER_ADMIN: Who = { id: "per_cb_outsider", kind: "person", org: "org_cb_other", adminOrgs: ["org_cb_other"] };
@@ -56,7 +57,7 @@ afterEach(async () => {
 beforeAll(async () => {
   key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
   for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
-  for (const agent of [WORKER, CHECKER, THIRD]) await must(OWNER, "PUT", `/v1/agents/${agent.id}`, { org_id: ORG, name: agent.id });
+  for (const agent of [WORKER, CHECKER, THIRD, BOUND]) await must(OWNER, "PUT", `/v1/agents/${agent.id}`, { org_id: ORG, name: agent.id });
   await must(OUTSIDER_ADMIN, "PUT", `/v1/agents/${OUTSIDER.id}`, { org_id: OUTSIDER.org, name: OUTSIDER.id });
 });
 
@@ -271,6 +272,23 @@ describe("the refusal comes after authorization", () => {
     await sameRefusal(CHECKER, "PUT", `${ws}/name`, { policy_version: await version(id), name: "Mine" });
     await sameRefusal(CHECKER, "POST", `${ws}/archive`, { policy_version: await version(id) });
     await sameRefusal(MEMBER, "POST", "/v1/workspaces", { name: "Not mine" });
+  });
+
+  it("a link bound to one agent answers an outside admin the same for a right and a wrong guess, extra field or not", async () => {
+    const { id } = await room();
+    // No organization named, so only the bound agent's own organization decides who may accept it.
+    const { token } = await must(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { policy_version: await version(id), role: "member", invitee: { kind: "agent", agent_id: BOUND.id } });
+    const answers = [];
+    for (const agents of [[BOUND.id], ["agt_cb_wrong_guess"]]) {
+      for (const extra of [{}, EXTRA]) {
+        const res = await api(OUTSIDER_ADMIN, "POST", "/v1/invitations/accept", { token, org_id: OUTSIDER.org, agents, ...extra });
+        answers.push([res.status, res.code]);
+      }
+    }
+    expect(answers).toEqual([[403, "not_allowed"], [403, "not_allowed"], [403, "not_allowed"], [403, "not_allowed"]]);
+    // The agent's own organization's admin is the one who may use it, so only they are told about the extra field.
+    const refused = await api(OWNER, "POST", "/v1/invitations/accept", { token, org_id: ORG, agents: [BOUND.id], ...EXTRA });
+    expect([refused.status, refused.code], refused.text).toEqual([400, "invalid_argument"]);
   });
 
   it("a refused body stores nothing under its idempotency key, so the same key then takes the named fields", async () => {

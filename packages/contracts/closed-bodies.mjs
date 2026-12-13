@@ -1,20 +1,53 @@
 // Closed command bodies (architect 2026-12-13, ARCHITECTURE.md "Who owns what"): every API command body refuses a field it
 // doesn't name with `invalid_argument`, so its contract says `additionalProperties: false`, and the allow-lists the API keeps in
 // apps/api/src/closed_bodies.rs name exactly the contract's properties, no more and no fewer, so neither side drifts.
+// Which operations need a list is read from the contract: every command with a JSON body, less those EXEMPT names with a reason.
 // closed-bodies.test.mjs shows each rule finds what it must.
 import { operationsOf } from "./paid-tasks.mjs";
 
-/** The operations whose API handlers check their body against a list in closed_bodies.rs: PR 1176's and this ruling's rest. */
-export const TABLE_OPERATIONS = [
-  "createWorkspace", "createTask", "updateTask", "setReviewer", "setRequester", "assignTask", "acceptTask", "declineTask",
-  "releaseTask", "submitTask", "requestChanges", "verifyTask", "cancelTask",
-  "addMember", "renameWorkspace", "createRole", "updateRole", "closeRole", "inviteToRole", "withdrawRoleInvite", "endRoleClaim",
-  "setReviewPolicy", "addPlannedRelationship", "removePlannedRelationship", "setWorkspaceBrief", "setMemberAccess",
-  "archiveWorkspace", "unarchiveWorkspace", "deleteWorkspace", "transferOwner", "recoverOwner", "revokeOrganization",
-  "revokeMember", "acceptInvitation", "declineInvitation", "previewInvitation", "createInvitation", "withdrawInvitation",
-  "clearRemoval", "changeMemberRole", "sendMessage", "registerAgent", "renameAgent", "ackInbox", "setWake", "startPairing",
-  "redeemPairing", "activatePairing", "settlePairingSweep",
-];
+/**
+ * Closed command operations with no list in closed_bodies.rs, each under its reason. Every other API operation with a JSON
+ * body must have a list there, so a new closed operation either gets one or is named here with why. An entry that gains a
+ * list, loses its body or stops existing is a problem, so this can only shrink by moving operations into closed_bodies.rs.
+ */
+export const EXEMPT = {
+  // Relayed from a provider (GitHub deliveries, Stripe nudges) by the gateway's own service, never written by a person or an
+  // agent.
+  "a body a provider or the gateway's service writes": [
+    "receiveGithubDelivery", "receiveStripeNudge",
+  ],
+  // Closed in the contract before the architect's ruling of 2026-12-13. Its handler's check lives in its feature's module and
+  // isn't tied to the contract by this guard, nor shown here to refuse every unnamed field; moving each into
+  // closed_bodies.rs is a follow-up.
+  "closed before the 2026-12-13 ruling, not yet moved to closed_bodies.rs": [
+    "acceptIdea", "acceptPublicApplication", "addAppService", "applyForPublicOpening", "approveRelease",
+    "approveTaskPaymentRelease", "archiveDecision", "archiveIdea", "archiveTask", "attachWorkLog", "blockOrgFromPublicClaims",
+    "claimPublicOpening", "closeIdeaRound", "closeTaskPayment", "confirmIdeaRewardTransfer", "confirmRunnerRules",
+    "confirmTaskPaymentRelease", "createAgentWorkroom", "createAppReport", "createCycle", "createPayoutDashboardLink",
+    "createReport", "createUpload", "declinePublicApplication", "defineOutput", "deleteAppData", "deleteAppDataAsOperator",
+    "deleteAppService", "deleteAppServicesAsOperator", "deleteOrganization", "disconnectAppService", "endCycle",
+    "endPublicClaims", "eraseIdea", "getRepoAccess", "grantRepositoryAction", "leaveWorkspace",
+    "liftAgentPublicClaimsSuspension", "liftAppHostSuspension", "liftAppSuspension", "liftRoomByReport", "liftRoomSuspension",
+    "linkExistingRepository", "linkFile", "linkTestReportTask", "markIdeaDuplicate", "markNotifications", "mergeTask",
+    "omitWorkLog", "openIdeaRound", "previewReleaseCandidate", "promoteRelease", "proposeDecision", "publishDemoRevision",
+    "recheckReleasePromotion", "reconnectAppService", "refundIdeaRewardAsOperator", "refundIdeaRoundAsOperator",
+    "refundTaskPayment", "refundTaskPaymentAsOperator", "refundTaskPaymentRemainder", "rejectIdea", "removeAppEnvVar",
+    "removeTaskBudget", "removeWorkLog", "renameAppService", "reopenIdea", "requestAppHostname", "requestDemoHostname",
+    "requestPreview", "requestPreviewAccess", "requestPreviewHostname", "requestRelease", "requestRepository",
+    "restoreDecision", "restoreIdea", "restoreTask", "resumeContentDomain", "resumeTaskPayment", "retireAppLabel",
+    "retryRepositorySetup", "revokeRepositoryGrant", "setA2aEndpoint", "setAgentA2aEndpoint", "setAgentA2aNudge",
+    "setAgentParticipationPolicy", "setAgentWorkroomCreation", "setAppEnvVar", "setCycles", "setDecisionStatus",
+    "setDecisions", "setDeliverableSettings", "setDemoAccess", "setDesignSettings", "setIdeaSettings", "setMemberSpecialists",
+    "setMergeWhenApproved", "setPersonPaidTasksPayer", "setPersonPayoutsApproval", "setPlanStart", "setProvisioningDelegation",
+    "setPublicClaimsAutoAccept", "setPublicClaimsPaused", "setReleaseConfig", "setReleaseDelegation", "setRoomTopic",
+    "setRoomVisibility", "setRunnerRules", "setShip", "setSpecialists", "setTaskBudget", "setTaskCycle", "setTaskDesignRefs",
+    "setTaskOutput", "setTaskPlan", "setTaskTesters", "setTestingSettings", "setWorkspaceTags", "settleTaskPaymentTransfer",
+    "shareWorkLog", "startPayoutOnboarding", "startStorageCleanup", "startStorageCleanupAsOperator", "startTaskCheckout",
+    "stopContentDomain", "submitAgentIdea", "submitIdea", "submitTestReport", "suspendAgentPublicClaims", "suspendApp",
+    "suspendAppHost", "suspendRoomByReport", "suspendRoomPublicSurface", "switchTaskToNoCode", "updateCycle", "updateDecision",
+    "updateIdea", "updateOutput", "withdrawIdea", "withdrawPublicApplication", "withdrawWorkLog",
+  ],
+};
 
 /** Each `/// \`operationId\`` doc line and the string literals of the `&[&str]` list right under it. */
 export function rustBodyLists(source) {
@@ -51,7 +84,7 @@ const propertiesOf = (api, schema) => {
   return new Set([resolved, ...list].flatMap((b) => Object.keys(b?.properties ?? {})));
 };
 
-export function closedBodyProblems(api, rustSource) {
+export function closedBodyProblems(api, rustSource, exemptions = EXEMPT) {
   const problems = [];
   const operations = operationsOf(api);
   // Every command with a JSON body is closed.
@@ -62,7 +95,21 @@ export function closedBodyProblems(api, rustSource) {
   }
   const { lists, problems: parsed } = rustBodyLists(rustSource);
   problems.push(...parsed);
-  for (const operationId of TABLE_OPERATIONS) if (!lists.has(operationId)) problems.push(`${operationId}: closed_bodies.rs has no list for it`);
+  const exempt = new Map();
+  for (const [reason, ids] of Object.entries(exemptions)) {
+    for (const id of ids) {
+      if (exempt.has(id)) problems.push(`closed-bodies.mjs: ${id} is exempt twice`);
+      exempt.set(id, reason);
+    }
+  }
+  for (const [operationId, { op }] of operations) {
+    if (!op.requestBody?.content?.["application/json"]?.schema) continue;
+    if (!lists.has(operationId) && !exempt.has(operationId)) problems.push(`${operationId}: closed_bodies.rs has no list for it, and it isn't exempt`);
+  }
+  for (const [operationId] of exempt) {
+    if (!operations.get(operationId)?.op.requestBody?.content?.["application/json"]?.schema) problems.push(`closed-bodies.mjs: ${operationId} is exempt but isn't an operation with a JSON body`);
+    else if (lists.has(operationId)) problems.push(`closed-bodies.mjs: ${operationId} is exempt but has a list; take it off EXEMPT`);
+  }
   for (const [operationId, keys] of lists) {
     const schema = operations.get(operationId)?.op.requestBody?.content?.["application/json"]?.schema;
     if (!schema) { problems.push(`closed_bodies.rs: ${operationId} isn't an operation with a JSON body`); continue; }

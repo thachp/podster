@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { operationsOf } from "./paid-tasks.mjs";
-import { closedBodyProblems, rustBodyLists, TABLE_OPERATIONS } from "./closed-bodies.mjs";
+import { closedBodyProblems, EXEMPT, rustBodyLists } from "./closed-bodies.mjs";
 
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed++; };
@@ -14,16 +14,17 @@ const body = (api, id) => {
   const schema = operationsOf(api).get(id).op.requestBody.content["application/json"].schema;
   return schema.$ref ? api.components.schemas[schema.$ref.split("/").pop()] : schema;
 };
-const finds = (prefix, { mutateApi = () => {}, source = rust } = {}) => {
+const finds = (prefix, { mutateApi = () => {}, source = rust, exemptions = EXEMPT } = {}) => {
   const api = parse(text);
   mutateApi(api);
-  return closedBodyProblems(api, source).some((p) => p.startsWith(prefix));
+  return closedBodyProblems(api, source, exemptions).some((p) => p.startsWith(prefix));
 };
+const without = (id) => Object.fromEntries(Object.entries(EXEMPT).map(([reason, ids]) => [reason, ids.filter((x) => x !== id)]));
 
 check(closedBodyProblems(parse(text), rust).length === 0, "the contract and the API's lists as they are pass");
 {
   const { lists, problems } = rustBodyLists(rust);
-  check(problems.length === 0 && TABLE_OPERATIONS.every((id) => lists.has(id)), "every listed operation has a list in closed_bodies.rs");
+  check(problems.length === 0 && lists.size >= 49, "closed_bodies.rs is read without problems");
   check(lists.get("verifyTask").includes("self_review_acknowledged"), "a list is read whole");
 }
 
@@ -38,6 +39,15 @@ check(finds("closed_bodies.rs: ACK_INBOX holds something other", { source: rust.
 check(finds("closed_bodies.rs: ACK_INBOX has a comment", { source: rust.replace('ACK_INBOX: &[&str] = &["up_to"]', 'ACK_INBOX: &[&str] = &["up_to" /* x */]') }), "a comment inside a list is found");
 check(finds("closed_bodies.rs: 1 of its lists aren't under", { source: rust.replace("/// `ackInbox`\n", "") }), "a list without its operation line is found");
 check(finds("closed_bodies.rs: ACK_INBOX names a field twice", { source: rust.replace('ACK_INBOX: &[&str] = &["up_to"]', 'ACK_INBOX: &[&str] = &["up_to", "up_to"]') }), "a field named twice is found");
+
+// The set that needs a list comes from the contract: a new closed command with no list and no exemption is found.
+check(finds("newCommand: closed_bodies.rs has no list for it, and it isn't exempt", { mutateApi: (api) => {
+  api.paths["/v1/workspaces/{ws}/new-command"] = { post: { operationId: "newCommand", requestBody: { required: true, content: { "application/json": { schema: { type: "object", additionalProperties: false, properties: { policy_version: { type: "integer" } } } } } } } };
+} }), "a new closed operation with no list is found");
+check(finds("setRoomTopic: closed_bodies.rs has no list for it", { exemptions: without("setRoomTopic") }), "an exemption taken away without a list is found");
+check(finds("closed-bodies.mjs: ackInbox is exempt but has a list", { exemptions: { ...EXEMPT, extra: ["ackInbox"] } }), "an exemption for an operation with a list is found");
+check(finds("closed-bodies.mjs: goneCommand is exempt but isn't an operation", { exemptions: { ...EXEMPT, extra: ["goneCommand"] } }), "an exemption for no operation is found");
+check(finds("closed-bodies.mjs: setRoomTopic is exempt twice", { exemptions: { ...EXEMPT, extra: ["setRoomTopic"] } }), "an operation exempt twice is found");
 
 if (failed) { console.error(`${failed} closed-body check(s) failed`); process.exit(1); }
 console.log("closed-bodies: every rule finds what it must");

@@ -44,12 +44,11 @@ async function switchedOn<T>(run: () => Promise<T>): Promise<T> {
   try { return await run(); } finally { await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_design_demos_on").run(); }
 }
 
-// --- GitHub's stand-in, this file's own repository -------------------------------------------------------------------
+// --- GitHub's stand-in: each room links a repository of its own, so no test sees another's branches or reads ---------
 const IDS = fakeIds("design-demo-gaps");
-const REPO = IDS.id(0);
 const HEAD = "b8".repeat(20);
-const github = (path: string, body?: unknown) => fetch(`https://github-release-fake.example.com${path}?repo=${REPO}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
-const headReads = async () => ((await (await github("/state")).json()) as { calls: { path: string }[] }).calls.map((call) => call.path).filter((path) => path.includes("/git/ref/"));
+const github = (repo: number, path: string, body?: unknown) => fetch(`https://github-release-fake.example.com${path}?repo=${repo}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
+const headReads = async (repo: number) => ((await (await github(repo, "/state")).json()) as { calls: { path: string }[] }).calls.map((call) => call.path).filter((path) => path.includes("/git/ref/"));
 
 const AGENT: Who = { id: "agt_dg_designer", org: "org_dg_agents", kind: "agent" };
 const orgAdmin = (org: string): Who => ({ id: `per_dg_orgadmin_${org}`, org, adminOrgs: [org] });
@@ -61,9 +60,14 @@ async function register(agent: Who, publicClaims = false) {
 
 let rooms = 0;
 const made: string[] = [];
-type Room = { room: string; owner: Who; admin: Who; member: Who; guest: Who };
-async function room({ repository = true } = {}): Promise<Room> {
+type Room = { room: string; repo: number; owner: Who; admin: Who; member: Who; guest: Who };
+/** A room of its own: its own org, people and stand-in repository (with `main` at `head` when given), and nothing shared
+ * with any other test but the one registered agent, which each room adds as a member of its own. */
+async function room({ repository = true, head }: { repository?: boolean; head?: string } = {}): Promise<Room> {
   const n = ++rooms;
+  const repo = IDS.next();
+  await github(repo, "/reset");
+  if (head) await github(repo, "/branch", { heads: { main: head } });
   const org = `org_dg_${n}`;
   const owner: Who = { id: `per_dg_owner_${n}`, org, adminOrgs: [org] };
   const created = await api(owner, "POST", "/v1/workspaces", { name: "Design gaps" });
@@ -82,9 +86,9 @@ async function room({ repository = true } = {}): Promise<Room> {
     add(guest, "person", "guest");
     add(AGENT, "agent", "member");
     if (repository)
-      sql.exec("INSERT INTO repo_link (id, request_id, provider, provider_repo_id, provider_org_id, full_name, visibility, default_branch, status, created_by, created_at, verified_at, updated_at) VALUES ('rl_dg', 'rr_dg', 'github', ?, 4244, 'podsterdev/gaps', 'public', 'main', 'ready', ?, 1, 1, 1)", REPO, owner.id);
+      sql.exec("INSERT INTO repo_link (id, request_id, provider, provider_repo_id, provider_org_id, full_name, visibility, default_branch, status, created_by, created_at, verified_at, updated_at) VALUES ('rl_dg', 'rr_dg', 'github', ?, 4244, 'podsterdev/gaps', 'public', 'main', 'ready', ?, 1, 1, 1)", repo, owner.id);
   });
-  return { room: id, owner, admin, member, guest };
+  return { room: id, repo, owner, admin, member, guest };
 }
 const path = (r: Room, rest: string) => `/v1/workspaces/${r.room}${rest}`;
 const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
@@ -108,9 +112,7 @@ beforeAll(async () => {
 
 describe("a room whose Design is locked (DESIGN-DEMO.md section 2)", () => {
   it("refuses the head of main design_locked on a working copy, after who is asking, before GitHub is asked, even with one kept", () => switchedOn(async () => {
-    await github("/reset");
-    await github("/branch", { heads: { main: HEAD } });
-    const r = await room();
+    const r = await room({ head: HEAD });
     expect((await setDesign(r, true)).status).toBe(200);
     // A head read before the room was locked is kept for the room; the lock still refuses it.
     expect((await mainHead(r, r.owner)).body.commit_sha).toBe(HEAD);
@@ -119,11 +121,10 @@ describe("a room whose Design is locked (DESIGN-DEMO.md section 2)", () => {
     for (const who of [r.owner, r.admin]) expect(refused(await mainHead(r, who)), who.id).toEqual([409, "design_locked"]);
     // Who is asking comes first: anyone who may not publish from main is refused as before.
     for (const who of [r.member, r.guest, AGENT]) expect(refused(await mainHead(r, who)), who.id).toEqual([403, "not_allowed"]);
-    expect(await headReads()).toEqual([`/repositories/${REPO}/git/ref/heads/main`]);
+    expect(await headReads(r.repo)).toEqual([`/repositories/${r.repo}/git/ref/heads/main`]);
   }));
 
   it("refuses the head of main design_locked while a request for a working copy is on its way, and not once it failed", () => switchedOn(async () => {
-    await github("/reset");
     const r = await room({ repository: false });
     expect((await setDesign(r, true)).status).toBe(200);
     await inRoom(r.room, (sql) => {
@@ -134,7 +135,7 @@ describe("a room whose Design is locked (DESIGN-DEMO.md section 2)", () => {
     // A request that failed locks nothing: the room's own setting, on, stands again, and with no repository nothing is read.
     await inRoom(r.room, (sql) => sql.exec("UPDATE repo_request SET state = 'failed', reason = 'name_taken' WHERE id = 'rr_dg_up'"));
     expect((await mainHead(r, r.owner)).body).toEqual({ commit_sha: null, read_at: null });
-    expect(await headReads()).toEqual([]);
+    expect(await headReads(r.repo)).toEqual([]);
   }));
 
   it("still lists who holds a grant, refuses giving one design_locked, and lets one be taken back (ruling 95)", () => switchedOn(async () => {
@@ -164,9 +165,7 @@ describe("a room an operator holds down", () => {
 
   for (const [hold, code, suspend] of holds) {
     it(`refuses the head of main ${code} while the ${hold} is suspended, before GitHub is asked, even with one kept`, () => switchedOn(async () => {
-      await github("/reset");
-      await github("/branch", { heads: { main: HEAD } });
-      const r = await room();
+      const r = await room({ head: HEAD });
       expect((await setDesign(r, true)).status).toBe(200);
       expect((await mainHead(r, r.owner)).body.commit_sha).toBe(HEAD);
       await inRoom(r.room, suspend);
@@ -175,7 +174,7 @@ describe("a room an operator holds down", () => {
       // The switch is judged before the hold: Design off answers design_off, as publishing would.
       expect((await setDesign(r, false)).status).toBe(200);
       expect(refused(await mainHead(r, r.owner))).toEqual([409, "design_off"]);
-      expect(await headReads()).toEqual([`/repositories/${REPO}/git/ref/heads/main`]);
+      expect(await headReads(r.repo)).toEqual([`/repositories/${r.repo}/git/ref/heads/main`]);
     }));
   }
 
@@ -193,8 +192,8 @@ describe("a room an operator holds down", () => {
 
 describe("a public room, with an agent there through a public claim (ACCESS-CONTROL.md; DESIGN-DEMO.md sections 5 and 6)", () => {
   /** A public room with a publicly claimable opening, Design on and the room's linked repository; an agent claims it. */
-  async function publicRoom() {
-    const r = await room();
+  async function publicRoom({ head }: { head?: string } = {}) {
+    const r = await room({ head });
     expect((await setDesign(r, true)).status).toBe(200);
     expect((await api(r.owner, "PUT", path(r, "/review-policy"), { require_person: true, policy_version: await policyVersion(r) })).status).toBe(200);
     const opening = await api(r.owner, "POST", path(r, "/roles"), { title: "Mockup reviewer", responsibilities: "Look at mockups", preset: "public_participant", capacity: 5, publicly_claimable: true, policy_version: await policyVersion(r) });
@@ -204,7 +203,9 @@ describe("a public room, with an agent there through a public claim (ACCESS-CONT
     expect(done.status, done.text).toBe(200);
     for (let n = 0; n < 5; n++) await alarmPass(stub(r.room));
     await manualAlarms(stub(r.room));
-    const claimant: Who = { id: `agt_dg_public_${rooms}`, org: `org_dg_public_${rooms}`, kind: "agent" };
+    // Its own claimant, numbered with the room, so no claim or grant of another test's room is ever its own.
+    const n = r.owner.org.slice("org_dg_".length);
+    const claimant: Who = { id: `agt_dg_public_${n}`, org: `org_dg_public_${n}`, kind: "agent" };
     await register(claimant, true);
     const handle: string = done.body.public_handle;
     const claim = () => api(claimant, "POST", `/v1/public/workrooms/${handle}/claim`, { role_id: opening.body.id });
@@ -215,9 +216,7 @@ describe("a public room, with an agent there through a public claim (ACCESS-CONT
   }
 
   it("never shows a public-claim agent who holds a grant, or who made the Demo public, and lets it change nothing", () => switchedOn(async () => {
-    await github("/reset");
-    await github("/branch", { heads: { main: HEAD } });
-    const r = await publicRoom();
+    const r = await publicRoom({ head: HEAD });
     expect((await give(r, AGENT)).status).toBe(200);
     expect((await api(r.owner, "PUT", path(r, "/demo/access"), { version: (await api(r.owner, "GET", path(r, "/demo"))).body.version, access: "public" })).status).toBe(200);
     // Not the grant list, before or after it holds a grant of its own.
@@ -239,7 +238,7 @@ describe("a public room, with an agent there through a public claim (ACCESS-CONT
     expect(refused(await take(r, AGENT, r.claimant))).toEqual([403, "not_allowed"]);
     expect(refused(await take(r, r.claimant, r.claimant))).toEqual([403, "not_allowed"]);
     expect(refused(await mainHead(r, r.claimant))).toEqual([403, "not_allowed"]);
-    expect(await headReads()).toEqual([]);
+    expect(await headReads(r.repo)).toEqual([]);
     expect((await all(r.room, "SELECT principal_id FROM demo_grant ORDER BY principal_id")).map((row: any) => row.principal_id).sort()).toEqual([AGENT.id, r.claimant.id].sort());
   }));
 

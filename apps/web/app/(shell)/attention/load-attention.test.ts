@@ -70,6 +70,8 @@ describe("loadAttention", () => {
     const result = await loadAttention(query, "per_me");
     expect(result.reviews).toEqual([]);
     expect(result.failedRooms).toBe(1);
+    // Which room, so a Today scoped to another room doesn't say it (followups row 172).
+    expect(result.gaps?.reviewsFailed).toEqual(["ws_1"]);
   });
 
   it("a room the person has lost isn't a failure: the listing lags, and it's simply gone", async () => {
@@ -114,6 +116,7 @@ describe("loadAttention", () => {
     });
     const result = await loadAttention(query, "per_me");
     expect(result.fullRooms).toBe(1);
+    expect(result.gaps?.reviewsFull).toEqual(["ws_1"]);
     expect(result.failedRooms).toBe(0);
     expect(result.reviews).toHaveLength(1);
     expect(asked.filter((path) => path.includes("/tasks"))).toHaveLength(1);
@@ -133,6 +136,7 @@ describe("loadAttention", () => {
     const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces?": ok({}), "/api/v1/workspaces/": page([]), "/api/v1/workspaces": ok({ workspaces }) });
     const result = await loadAttention(query, "per_me");
     expect(result.uncheckedRooms).toBe(3);
+    expect(result.gaps?.reviewsUnchecked).toEqual(workspaces.slice(MAX_ROOMS).map((room) => room.workspace_id));
     expect(asked.filter((path) => path.includes("/tasks"))).toHaveLength(MAX_ROOMS);
   });
 });
@@ -141,7 +145,7 @@ describe("Today's unread updates (issue 845)", () => {
   const item = (n: number, over: Record<string, unknown> = {}) => ({ id: `ntf_${n}`, kind: "review_request", workspace_id: "ws_1", task_id: "tsk_1", release_id: null, actor_id: "agt_a", created_at: n, read: false, done: false, ...over });
 
   it("asks the Notifications store for its Unread view, one more than it shows, and nothing that marks", async () => {
-    expect(UPDATES_PATH).toBe(`/api/v1/notifications?limit=${UPDATES_SHOWN + 1}&view=unread`);
+    expect(UPDATES_PATH).toBe(`/api/v1/notifications?limit=${UPDATES_SHOWN + 1}&view=unread&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed`);
     const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/notifications": ok({ items: [item(1)], incomplete: false }), "/api/v1/workspaces": ok({ workspaces: [] }) });
     const result = await loadAttention(query, "per_me");
     expect(asked).toContain(UPDATES_PATH);
@@ -306,7 +310,9 @@ describe("release approvals (M6 step 10(b))", () => {
       "/api/v1/workspaces/ws_": page([]),
       "/api/v1/workspaces": rooms(room("ws_1", "owner")),
     });
-    expect((await loadAttention(query, "per_me")).approvals).toEqual({ state: "read", items: [], failedRooms: 1, fullRooms: 0, uncheckedRooms: 0 });
+    const result = await loadAttention(query, "per_me");
+    expect(result.approvals).toEqual({ state: "read", items: [], failedRooms: 1, fullRooms: 0, uncheckedRooms: 0 });
+    expect(result.gaps?.approvalsFailed).toEqual(["ws_1"]);
   });
 
   it("asks nothing when the person owns and administers no room, and fails when the listing does", async () => {
@@ -336,6 +342,7 @@ describe("release approvals (M6 step 10(b))", () => {
     const result = await loadAttention(query, "per_me");
     expect(approvalsOf(asked)).toHaveLength(MAX_APPROVAL_ROOMS);
     expect(result.approvals).toMatchObject({ state: "read", items: [], uncheckedRooms: 2 });
+    expect(result.gaps?.approvalsUnchecked).toEqual(list.slice(MAX_APPROVAL_ROOMS).map((item) => item.workspace_id));
   });
 });
 
@@ -433,6 +440,10 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
     const result = await loadAttention(query, "per_me", { room: scoped });
     expect(asked.filter((path) => path.endsWith("/release-config"))).toEqual([scoped, ...workspaces.slice(0, MAX_LIVE_ROOMS - 1).map((room) => room.workspace_id)].map((id) => `/api/v1/workspaces/${id}/release-config`));
     expect(result.live).toMatchObject({ state: "read", uncheckedRooms: 2, unchecked: 2 });
+    // The scoped room is asked first, so it's never among the rooms or tasks left unchecked.
+    expect(result.gaps?.liveUncheckedRooms).toEqual(workspaces.slice(MAX_LIVE_ROOMS - 1, MAX_LIVE_ROOMS + 1).map((room) => room.workspace_id));
+    expect(result.gaps?.liveUnchecked).toHaveLength(2);
+    expect(result.gaps?.liveUnchecked).not.toContain(scoped);
     expect(asked.filter((path) => path.endsWith("/release-status")).map((path) => path.split("/")[6])).toEqual(["s0", "a0", "b0", "a1", "a2", "a3"]);
   });
 
@@ -448,13 +459,17 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
 
   it("a check that fails, or answers in another shape, is counted, never not live", async () => {
     const { query } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/release-approvals": approvalsOn, "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true }), [COMPLETED]: page([done("tsk_2"), done("tsk_1")]), "/api/v1/workspaces/ws_1/tasks/tsk_1/": fail(500), "/api/v1/workspaces/ws_1/tasks/tsk_2/": ok({ merge: { state: "succeeded" }, release: "yes" }), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
-    expect((await loadAttention(query, "per_me")).live).toMatchObject({ state: "read", notLive: [], failed: 2 });
+    const result = await loadAttention(query, "per_me");
+    expect(result.live).toMatchObject({ state: "read", notLive: [], failed: 2 });
+    expect(result.gaps?.liveFailed).toEqual(["ws_1", "ws_1"]);
   });
 
   it("a room whose configuration or completed tasks can't be read is counted; one the person lost isn't", async () => {
     for (const [config, tasks, failedRooms] of [[fail(500), page([]), 1], [ok({ enabled: "yes" }), page([]), 1], [ok({ enabled: true }), fail(500), 1], [fail(403), page([]), 0], [ok({ enabled: true }), fail(404), 0]] as const) {
       const { query } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/release-approvals": approvalsOn, "/api/v1/workspaces/ws_1/release-config": config, [COMPLETED]: tasks, "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
-      expect((await loadAttention(query, "per_me")).live).toMatchObject({ state: "read", notLive: [], failedRooms });
+      const result = await loadAttention(query, "per_me");
+      expect(result.live).toMatchObject({ state: "read", notLive: [], failedRooms });
+      expect(result.gaps?.liveFailedRooms).toEqual(failedRooms ? ["ws_1"] : []);
     }
   });
 

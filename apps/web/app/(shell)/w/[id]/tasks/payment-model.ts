@@ -35,6 +35,8 @@ export type TaskPayment = {
   review_reason: string | null;
   created_at: number;
   updated_at: number;
+  /** When the record was set aside from its task after a refund before acceptance (PR 1157), or null for the record the task carries. Absent from an API older than that. */
+  retired_at?: number | null;
 };
 
 /** `TaskPaymentSummary`: all anyone else who may read the task sees. */
@@ -111,8 +113,9 @@ export const summaryLabel = (summary: TaskPaymentSummary) => `Paid · ${summary.
 export const PAY_STEPS = ["Budget", "Funded", "Work approved", "You release", "Podster confirms", "Transferred", "Paid out"] as const;
 
 /**
- * Where the seven-step strip is: steps before `at` are done, `now` is the current one, or -1 when none is. Transferred is as
- * far as Podster can tell today, so Paid out stays grey (decision 283, question 2). Null for the states with no strip.
+ * Where the seven-step strip is: steps before `at` are done, `now` is the current one, or -1 when none is. Transferred leaves
+ * Paid out grey (decision 283, question 2) until Podster reads the payee's bank payout as paid and the record is `paid_out`.
+ * Null for the states with no strip.
  */
 export function stepsAt(status: PaymentStatus, taskStatus: string): { at: number; now: number } | null {
   const at = ({ budgeted: 0, checkout_open: 0, funded: taskStatus === "completed" ? 2 : 1, release_approved: 3, release_confirmed: 5, transferred: 6, paid_out: 7 } as Partial<Record<PaymentStatus, number>>)[status];
@@ -158,6 +161,8 @@ export function reviewSentence(reason: string | null, names: Pick<PanelNames, "p
       return "Stripe's record of your payment doesn't match the budget, so it wasn't counted as funded. Nothing was sent to anyone. Podster's operators look at it.";
     case "transfer_outcome_unknown":
       return `Podster couldn't confirm with Stripe whether the transfer to ${payee} went through. Podster's operators check it in Stripe. Nothing is sent twice.`;
+    case "payout_unmatched_sixty_days":
+      return `It was transferred to ${payee}'s Stripe account 60 days ago, and Podster hasn't seen it reach ${payee}'s bank. Podster's operators check it in Stripe.`;
     case "payee_control_changed":
       return `${names.assignee} left the workroom or isn't run by ${payee} any more, so nothing was sent. Podster's operators refund you in full. The money never goes to anyone else.`;
     default:

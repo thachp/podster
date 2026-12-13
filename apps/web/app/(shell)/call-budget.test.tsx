@@ -204,7 +204,7 @@ describe("gateway calls per page render", () => {
     });
     path.current = "/attention";
     await withShell(() => Attention());
-    expect(calls).toContain("/api/v1/notifications?limit=6&view=unread");
+    expect(calls).toContain("/api/v1/notifications?limit=6&view=unread&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed");
     // Runner rules (issue 1046): one read across rooms, never one per room.
     expect(calls.filter((call) => call.includes("runner-rules"))).toEqual(["/api/v1/me/runner-rules/attention"]);
     expect(spent()).toBe(13);
@@ -288,11 +288,11 @@ describe("gateway calls per page render", () => {
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/design/settings", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/testing/settings", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
-  it("Ideas, for a triager: the switch and limit, one page of the inbox, agent names and one organization's people (issue 919)", async () => {
+  it("Ideas, for a triager: the switch and limit, one page of the inbox, agent names and one organization's people (issue 919), and the owner's idea rewards read (slice R8)", async () => {
     replies.set("/api/v1/workspaces/ws_1/ideas/settings", { ok: true, data: { enabled: true, monthly_limit: 3, sent_this_month: 0, remaining: 3, resets_at: 0, blocked: false, blocks: [], can: { submit: true, triage: true, switch: true, block: true } } });
     replies.set("/api/v1/workspaces/ws_1/ideas", { ok: true, data: { ideas: [], next_before: null, enabled: true, can: { submit: true, triage: true } } });
     await inRoom(() => Ideas({ params, searchParams: Promise.resolve({}) }));
-    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/ideas?view=inbox&limit=100"].toSorted());
+    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/rewards", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/ideas?view=inbox&limit=100"].toSorted());
   });
 
   it("Testing: the switch and one page of tested tasks, filtered by the server (issue 976)", async () => {

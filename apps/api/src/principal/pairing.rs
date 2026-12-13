@@ -422,17 +422,29 @@ fn session_row(sql: &SqlStorage) -> R<Option<Value>> {
 /// with the plugin agent that activation linked. An agent made any other way, or a session never confirmed, isn't one.
 fn runner_held(sql: &SqlStorage) -> R<Value> {
     let Some(row) = session_row(sql)? else {
-        return Ok(json!({ "activated": false, "plugin_agent_id": null }));
+        return Ok(json!({ "activated": false, "plugin_agent_id": null, "generation": null }));
     };
+    let conn = connection(sql)?;
     let activated = session_of(&row)?.status == Status::Activated
-        && connection(sql)?.is_some_and(|c| c["status"].as_str() == Some(ACTIVE));
-    Ok(json!({ "activated": activated, "plugin_agent_id": linked(sql)? }))
+        && conn
+            .as_ref()
+            .is_some_and(|c| c["status"].as_str() == Some(ACTIVE));
+    let generation = conn.as_ref().and_then(|c| c["generation"].as_u64());
+    Ok(json!({ "activated": activated, "plugin_agent_id": linked(sql)?, "generation": generation }))
+}
+
+/// What an agent's Principal says of its Runner pairing now: whether it's activated, the plugin agent it links and the
+/// connection generation it answered at, which a disconnect raises.
+pub struct RunnerHeld {
+    pub activated: bool,
+    pub linked_plugin_agent: Option<String>,
+    pub generation: Option<u64>,
 }
 
 /// What a room asks of an agent's Principal before it takes a Runner rules confirmation (issue 1046's server-slice gate
-/// (1)): whether its Runner pairing is activated now, and the plugin agent it links. An answer that isn't 200, or isn't
-/// well formed, is an error, never a pairing.
-pub async fn runner_pairing_of(env: &Env, agent: &str) -> R<(bool, Option<String>)> {
+/// (1)): whether its Runner pairing is activated now, the plugin agent it links and the connection generation. An answer
+/// that isn't 200, or isn't well formed, is an error, never a pairing.
+pub async fn runner_pairing_of(env: &Env, agent: &str) -> R<RunnerHeld> {
     let mut response = call(env, agent, RUNNER_HELD, &json!({}), None).await?;
     if response.status_code() != 200 {
         return Err(ApiError::internal("runner pairing unavailable"));
@@ -441,7 +453,11 @@ pub async fn runner_pairing_of(env: &Env, agent: &str) -> R<(bool, Option<String
     let activated = answer["activated"]
         .as_bool()
         .ok_or_else(|| ApiError::internal("runner pairing unavailable"))?;
-    Ok((activated, text(&answer["plugin_agent_id"])))
+    Ok(RunnerHeld {
+        activated,
+        linked_plugin_agent: text(&answer["plugin_agent_id"]),
+        generation: answer["generation"].as_u64(),
+    })
 }
 
 /// Whether this Principal holds a pairing session, whatever its state. Its agent is made only by activating it.

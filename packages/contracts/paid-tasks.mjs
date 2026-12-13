@@ -47,11 +47,15 @@ const NEVER_BLOCKED = ["getTaskPayment", "removeTaskBudget", "approveTaskPayment
 const VISIBILITY = "The room's visibility never blocks it";
 /** Words a capability's name, operation or path may not hold (ruling L3). */
 export const MONEY_WORDS = /pay|charge|transfer|payee|payout|stripe|budget|checkout|refund|fund/i;
+/** The only money-word fields a capability's operation may reach, at any depth: what section 3.4 lets an agent learn on
+ * get_task, `paid` and `funded` (PR 904's review, N2). Any other reachable property or parameter a money word names is
+ * found, so a money field can't slip into an agent tool under a schema this file doesn't list. */
+export const AGENT_MONEY_FIELDS = ["TaskDetail.payment", "TaskPaymentSummary.funded"];
 /** Schemas no capability's operation may reach, at any depth (ruling L2). */
 export const PERSON_SCHEMAS = ["TaskPayment", "OperatorPayment", "TaskCheckout", "PayoutOnboarding", "PayoutStanding", "PaidTasksFlag", "ResumeTaskPayment", "CloseTaskPayment", "PayoutDashboardLink", "PaidWorkList", "PaidWork", "TaskPaymentReadiness"];
 /** Exactly what each holds (ruling L1). */
 export const ALLOWED = {
-  TaskPayment: ["id", "task_id", "status", "version", "amount_minor", "currency", "fee_minor", "payment_method", "payer_id", "payee_id", "payee_agent_id", "prospective_payee_id", "funded_at", "failure_code", "release_approved_by", "release_approved_at", "release_confirmed_by", "release_confirmed_at", "transferred_at", "payout_status", "refund_status", "dispute_status", "review_reason", "created_at", "updated_at"],
+  TaskPayment: ["id", "task_id", "status", "version", "amount_minor", "currency", "fee_minor", "payment_method", "payer_id", "payee_id", "payee_agent_id", "prospective_payee_id", "funded_at", "failure_code", "release_approved_by", "release_approved_at", "release_confirmed_by", "release_confirmed_at", "transferred_at", "payout_status", "refund_status", "dispute_status", "review_reason", "created_at", "updated_at", "retired_at"],
   PayoutStanding: ["payouts_approved", "paid_tasks_payer", "readiness"],
   TaskPaymentSummary: ["paid", "funded"],
   TaskPaymentReadiness: ["switched_on", "payee_ready"],
@@ -86,6 +90,23 @@ export function reachableSchemas(api, node, seen = new Set(), names = new Set())
   }
   for (const [key, child] of Object.entries(node)) if (key !== "$ref") reachableSchemas(api, child, seen, names);
   return names;
+}
+
+/** Every property and parameter name reachable from `node`, as `Owner.name`: the owner is the component a local `$ref`
+ * last entered (a schema, a response, a parameter), or `label` before any. */
+export function reachableFields(api, node, label, seen = new Set(), fields = new Set()) {
+  if (Array.isArray(node)) { for (const child of node) reachableFields(api, child, label, seen, fields); return fields; }
+  if (!node || typeof node !== "object") return fields;
+  const ref = node.$ref;
+  if (typeof ref === "string" && ref.startsWith("#/") && !seen.has(ref)) {
+    seen.add(ref);
+    const parts = ref.slice(2).split("/");
+    reachableFields(api, parts.reduce((at, part) => at?.[part], api), parts[parts.length - 1], seen, fields);
+  }
+  if (node.properties && typeof node.properties === "object") for (const name of Object.keys(node.properties)) fields.add(`${label}.${name}`);
+  if (typeof node.name === "string" && typeof node.in === "string") fields.add(`${label}.${node.name}`);
+  for (const [key, child] of Object.entries(node)) if (key !== "$ref") reachableFields(api, child, label, seen, fields);
+  return fields;
 }
 
 /** Problems with the paid-task contract. `classes` is capabilities.yaml parsed; `text` is openapi.yaml's raw text. */
@@ -146,6 +167,9 @@ export function paidTaskProblems(api, classes, text) {
     if (!found) continue;
     const reached = reachableSchemas(api, [found.item.parameters, found.op]);
     for (const schema of PERSON_SCHEMAS) if (reached.has(schema)) problems.push(`${name}: reaches ${schema}, which no agent may read`);
+    for (const field of reachableFields(api, [found.item.parameters, found.op], cap.operation)) {
+      if (MONEY_WORDS.test(field.slice(field.indexOf(".") + 1)) && !AGENT_MONEY_FIELDS.includes(field)) problems.push(`${name}: reaches the field ${field}, which a money word names (PAID-TASKS.md section 3.4)`);
+    }
   }
   const schemas = api.components?.schemas ?? {};
   for (const schema of CLOSED) {

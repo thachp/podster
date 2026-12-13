@@ -1635,8 +1635,8 @@ paths:
     get:
       operationId: getAppServices
       tags: [queries]
-      summary: "The room's managed app services (issue 892; docs/spec/MANAGED-SERVICES.md, decision 279; slice 1, D1 databases only): each one's ID, binding name (what the app reads on `env`), kind, whether it is connected, who added it and when, and where its preview and production databases stand (`none`, `creating`, `made` or `failed`, with a failure code) and, to people only, each one's size as D1's own metadata last said it and whether it is at its 500 MB cap, plus the set's `version`, which every change names, and the limits. **Never a database's name, ID or provider, and never a table or row count** (decision 267). A person who is the room's owner, an admin or a member, and an agent with a role but a guest's, read it; a guest, anyone here only through a public claim and everyone outside get `not_allowed` (403) or the room's own answer. Nobody's `Principal` is asked: a read grants nothing. Agents reach it through the `list_app_services` capability (slice 4), listed only while this route is answered; every other managed-services operation stays person-only. **Built behind `APP_SERVICES` and `RELEASES`.** While release or `APP_SERVICES` is switched off, which is every deployment (no environment sets `APP_SERVICES` until the owner's F-2, F-4 and spike S and an independent security review), this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
-      responses: { "200": { description: "The room's managed services", content: { application/json: { schema: { $ref: "#/components/schemas/AppServices" } } } }, default: { $ref: "#/components/responses/Error" } }
+      summary: "The room's managed app services (issue 892; docs/spec/MANAGED-SERVICES.md, decision 279; slice 1, D1 databases only; a person gets `AppServices`, an agent `AppServicesNames`): each one's ID (to people), binding name (what the app reads on `env`), kind, whether it is connected, to people who added it and when, and where its preview and production databases stand (`none`, `creating`, `made` or `failed`, with a failure code) and, to people only, each one's size as D1's own metadata last said it and whether it is at its 500 MB cap, plus the set's `version`, which every change names, and the limits. **Never a database's name, ID or provider, and never a table or row count** (decision 267). A person who is the room's owner, an admin or a member, and an agent with a role but a guest's, read it; a guest, anyone here only through a public claim and everyone outside get `not_allowed` (403) or the room's own answer. Nobody's `Principal` is asked: a read grants nothing. Agents reach it through the `list_app_services` capability (slice 4), listed only while this route is answered; every other managed-services operation stays person-only. **Built behind `APP_SERVICES` and `RELEASES`.** While release or `APP_SERVICES` is switched off, which is every deployment (no environment sets `APP_SERVICES` until the owner's F-2, F-4 and spike S and an independent security review), this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
+      responses: { "200": { description: "The room's managed services: the whole set to a person (`AppServices`), names, kinds and states to an agent (`AppServicesNames`)", content: { application/json: { schema: { oneOf: [{ $ref: "#/components/schemas/AppServices" }, { $ref: "#/components/schemas/AppServicesNames" }] } } } }, default: { $ref: "#/components/responses/Error" } }
     post:
       operationId: addAppService
       tags: [commands]
@@ -3548,7 +3548,7 @@ components:
         rollback_env_version: { type: [integer, "null"], minimum: 0, description: "Decision 277. For a rollback, the app variables' version the release it goes back to was asked under: a rollback that switches to the kept script restores that release's values with its code; one that uploads again is given the room's values now." }
         rollback_env: { type: [object, "null"], additionalProperties: false, required: [names, changed_since, removed_since, added_since], description: "Decision 277. For a rollback, what switching to the kept script would serve: the names of the variables that release was given (`names`), and how the room's variables differ from them now, compared by that release's own hash of each value: changed since, removed since (the kept script still has them) and added since (the kept script lacks them). A rollback that uploads again is given the room's values now instead, as `env_changes` says. Null for anything but a rollback, or when that release's record can't be read. Names only, never a value.", properties: { names: { type: array, items: { type: string } }, changed_since: { type: array, items: { type: string } }, removed_since: { type: array, items: { type: string } }, added_since: { type: array, items: { type: string } } } }
         services_version: { type: integer, minimum: 0, description: "Issue 892, slice 2 (decision 279). The managed services' version the release was asked under, which approving must send back (`ApproveRelease.services_version`) while the room has any service; 0 for one asked before services existed." }
-        services_changes: { type: [object, "null"], additionalProperties: false, required: [added, removed, repointed], description: "Issue 892, slice 2. Which services what would go live is bound to, by binding name only, never a database's name or ID, that the live release wasn't bound to (`added`), the other way round (`removed`), and which names both are bound to but to a different database (`repointed`, slice 4: databases are compared by ID inside the room, and only names are answered; a rename swap keeps every name and repoints each); a rename is `added` and `removed`. What would go live is, for a release that carries code, the room's connected services now; for a rollback with `services_switch` true (slice 4), what the kept script it switches back to was bound to. Null when a record it compares can't be read.", properties: { added: { type: array, items: { type: string } }, removed: { type: array, items: { type: string } }, repointed: { type: array, items: { type: string } } } }
+        services_changes: { type: [object, "null"], additionalProperties: false, required: [added, removed, repointed, not_ready], description: "Issue 892, slice 2. Which services what would go live is bound to, by binding name only, never a database's name or ID, that the live release wasn't bound to (`added`), the other way round (`removed`), which names both are bound to but to a different database (`repointed`, slice 4: databases are compared by ID inside the room, and only names are answered; a rename swap keeps every name and repoints each), and which names what would go live has no made production database for, being made or failed (`not_ready`; the review of PR 1018, L2, and the architect's ruling of 2026-12-12: every such name, whether or not the live release bound it, since a release that carries code fails until each has one; such a name is never `repointed`, and a new one is `added` as well, since `added` and `removed` compare names only); a rename is `added` and `removed`. A rollback with `services_switch` true binds only databases its release recorded, so its `not_ready` is empty. What would go live is, for a release that carries code, the room's connected services now; for a rollback with `services_switch` true (slice 4), what the kept script it switches back to was bound to. Null when a record it compares can't be read.", properties: { added: { type: array, items: { type: string } }, removed: { type: array, items: { type: string } }, repointed: { type: array, items: { type: string } }, not_ready: { type: array, items: { type: string } } } }
         services_switch: { type: boolean, description: "Issue 892, slice 4. True for a rollback that, by the room's rows now, switches back to the kept script with no upload, so `services_changes` compares what that script was bound to with the live release. The job decides again when it starts and at the switch, and a rollback that has to be uploaded again binds the room's connected services instead. False for anything else." }
     ReleaseCandidate:
       type: object
@@ -3710,9 +3710,9 @@ components:
         expected_version: { type: integer, minimum: 0 }
     AppServices:
       type: object
-      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. **An agent's read** (`list_app_services`, slice 4; the architect's ruling on PR 1018, the design's section 3 matrix) has no `deletions` and no `store`, and each service only its `binding`, `kind`, `state`, `preview` and `production`: never a service's ID, who added it, or a time. People get the whole set, and every command answers it whole."
+      description: "A room's managed app services as people get them (decision 279, slice 1): `getAppServices` to the room's owner, admins and members who are people, and every command's answer. `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. An agent's read is `AppServicesNames` (the review of PR 1018, L1), never this."
       additionalProperties: false
-      required: [version, services, limits]
+      required: [version, services, store, deletions, cleanup, limits]
       properties:
         version: { type: integer, minimum: 0 }
         services: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/AppService" } }
@@ -3733,20 +3733,12 @@ components:
           properties:
             production: { $ref: "#/components/schemas/AppStorageCleanup" }
             preview: { $ref: "#/components/schemas/AppStorageCleanup" }
-        limits:
-          type: object
-          additionalProperties: false
-          required: [databases_per_app, store_counted, changes_per_day, database_bytes]
-          properties:
-            databases_per_app: { type: integer, description: "The most databases an app may have, its `STORE` included: 3." }
-            store_counted: { type: boolean, description: "Always true: the app's `STORE` counts toward `databases_per_app`." }
-            changes_per_day: { type: integer, description: "The most changes a room may make in a rolling day: 20." }
-            database_bytes: { type: integer, description: "The storage cap of each service database and of `STORE`, 500 MB (500,000,000 bytes; decision 279, question 2). At it, writes are refused and reads go on." }
+        limits: { $ref: "#/components/schemas/AppServiceLimits" }
     AppService:
       type: object
-      description: "One managed service. Never a database's name or ID. `id`, `added_by`, `added_at` and `updated_at` are given to people only, never in an agent's read."
+      description: "One managed service as people get it. Never a database's name or ID. An agent's read is `AppServiceName`."
       additionalProperties: false
-      required: [binding, kind, state, preview, production]
+      required: [id, binding, kind, state, added_by, added_at, updated_at, preview, production]
       properties:
         id: { type: string, pattern: "^svc_[0-9a-f]{32}$" }
         binding: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$", description: "The name the app reads on `env`, shared with the app variables." }
@@ -3759,13 +3751,50 @@ components:
         production: { $ref: "#/components/schemas/AppServiceDatabase" }
     AppServiceDatabase:
       type: object
-      description: "Where one environment's database stands. The preview's and production's are separate databases; a preview's starts empty and is never a copy."
+      description: "Where one environment's database stands, as people get it, with its size. The preview's and production's are separate databases; a preview's starts empty and is never a copy."
       additionalProperties: false
-      required: [state, failure]
+      required: [state, failure, storage]
       properties:
         state: { type: string, enum: [none, creating, made, failed] }
         failure: { type: [string, "null"], enum: [service_quota_exceeded, service_create_failed, null], description: "`service_quota_exceeded`: the deployment's ledger refused it, at its 200 databases or the owner's spend ceiling, and nothing was sent. `service_create_failed`: Cloudflare said it made nothing." }
         storage: { $ref: "#/components/schemas/AppServiceStorage" }
+    AppServiceLimits:
+      type: object
+      additionalProperties: false
+      required: [databases_per_app, store_counted, changes_per_day, database_bytes]
+      properties:
+        databases_per_app: { type: integer, description: "The most databases an app may have, its `STORE` included: 3." }
+        store_counted: { type: boolean, description: "Always true: the app's `STORE` counts toward `databases_per_app`." }
+        changes_per_day: { type: integer, description: "The most changes a room may make in a rolling day: 20." }
+        database_bytes: { type: integer, description: "The storage cap of each service database and of `STORE`, 500 MB (500,000,000 bytes; decision 279, question 2). At it, writes are refused and reads go on." }
+    AppServicesNames:
+      type: object
+      description: "A room's managed app services as an agent reads them (`list_app_services`, slice 4; the architect's ruling 79 and its amendment, the design's section 3 matrix; the review of PR 1018, L1): the set's `version`, each service's binding name, kind and state and where its two databases stand, and the limits. Never a service's ID, who added it, a time, a size, the app's `STORE`, a cleanup window or a deletion, and never a database's name or ID."
+      additionalProperties: false
+      required: [version, services, limits]
+      properties:
+        version: { type: integer, minimum: 0 }
+        services: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/AppServiceName" } }
+        limits: { $ref: "#/components/schemas/AppServiceLimits" }
+    AppServiceName:
+      type: object
+      description: "One managed service as an agent reads it: its binding name, kind and state, and where its databases stand."
+      additionalProperties: false
+      required: [binding, kind, state, preview, production]
+      properties:
+        binding: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$", description: "The name the app reads on `env`." }
+        kind: { type: string, enum: [d1] }
+        state: { type: string, enum: [connected, disconnected] }
+        preview: { $ref: "#/components/schemas/AppServiceDatabaseState" }
+        production: { $ref: "#/components/schemas/AppServiceDatabaseState" }
+    AppServiceDatabaseState:
+      type: object
+      description: "Where one environment's database stands, as an agent reads it: no size."
+      additionalProperties: false
+      required: [state, failure]
+      properties:
+        state: { type: string, enum: [none, creating, made, failed] }
+        failure: { type: [string, "null"], enum: [service_quota_exceeded, service_create_failed, null] }
     AppStorageCleanup:
       type: [object, "null"]
       description: "A label's last cleanup window, kept until a day after the last one a person started: when it started and ends (30 minutes later), whether it is open now, and when a person may start the next (`null` while only operators' windows were opened). The window's own times, never a label, a database or who started it."

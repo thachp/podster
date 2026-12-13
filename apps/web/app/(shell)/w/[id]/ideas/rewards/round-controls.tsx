@@ -2,6 +2,7 @@
 
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/design-system/button";
+import { useEarlyInput } from "@/hooks/use-early-input";
 import { Notice, Panel } from "@/components/design-system/layout";
 import { CHECKOUT_URL } from "../../tasks/payment-model";
 import { closeTab, goToStripe, NOT_OPENED, openStripeTab } from "../../tasks/task-payment";
@@ -20,6 +21,7 @@ const LABEL = "text-sm font-medium";
  */
 export function OpenRound({ roomId, enabled }: { roomId: string; enabled: boolean }) {
   const commands = useCommands(null);
+  const early = useEarlyInput();
   const ids = useId();
   const [base, setBase] = useState("20");
   const [budget, setBudget] = useState("100");
@@ -59,7 +61,7 @@ export function OpenRound({ roomId, enabled }: { roomId: string; enabled: boolea
 
   return (
     <Panel label="Open a funded round" className="max-w-[720px] px-5 py-[18px]">
-      <form aria-label="Open a funded round" onSubmit={fund} noValidate className="flex flex-col gap-3">
+      <form ref={early} aria-label="Open a funded round" onSubmit={fund} noValidate className="flex flex-col gap-3">
         <b className="font-semibold">Open a funded round</b>
         <CommandNotice commands={commands} />
         {notOpened ? (
@@ -114,10 +116,10 @@ export function CloseRound({ roomId, round }: { roomId: string; round: { id: str
     setPending(false);
   };
   return (
-    <div className="flex max-w-[720px] flex-col gap-2.5">
+    <div className="flex flex-col gap-2.5">
       <CommandNotice commands={commands} />
       {asking ? (
-        <div role="group" aria-label="Close the round?" className="flex flex-col gap-2 rounded-lg border border-border p-4">
+        <div role="group" aria-label="Close the round?" className="flex max-w-[720px] flex-col gap-2 rounded-lg border border-border p-4">
           <p className="font-medium">Close the round?</p>
           <p className="text-sm text-muted-foreground">
             {dollars(round.refund_minor)} comes back to you as one refund. The {dollars(round.committed_minor)} promised is still paid. Every reward set aside and not promised ends, so ideas nobody has decided on lose theirs, and their senders see that.

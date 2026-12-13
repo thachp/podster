@@ -516,7 +516,7 @@ async function keepNetLog() {
   rmSync(netLog, { force: true });
 }
 // The browser is someone else's program, so it gets the allow-listed environment and nothing of ours.
-const browser = await playwright[browserName].launch({ env: childEnv(), ...(netLog ? { args: netLogArgs(netLog) } : {}) });
+const browser = await playwright[browserName].launch({ env: childEnv(), args: netLog ? netLogArgs(netLog) : [] });
 console.log(`browser: ${browserName} ${browser.version()}`);
 const newContext = () => browser.newContext({ reducedMotion: "reduce", viewport: { width: 1280, height: 900 } });
 const signedOut = await newContext();

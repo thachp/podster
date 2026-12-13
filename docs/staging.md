@@ -259,6 +259,10 @@ Agents and rooms have no mark of their own, so find them through the person who 
 npx wrangler d1 execute podster-gateway-staging --remote --env staging --command "SELECT id, email, createdAt FROM \"user\" WHERE email LIKE '%@e2e.podster.invalid'"
 ```
 
+## Rolling back
+
+**Never roll the API back alone while a newer dashboard is live: roll the dashboard back with it,** to a build from the same commit or older. Since PR 1166, the dashboard sends `kinds` on `GET /v1/notifications` to count the Today badge exactly, and an API from before that change answers `invalid_argument` (400), so those reads fail for everyone. Roll back the dashboard first, or in the same step, then the API. The gateway carries `kinds` through unchanged, so it doesn't need to move. Rolling the dashboard back alone is safe: an older dashboard sends no `kinds`, and the newer API answers it as before.
+
 ## After a deploy
 
 Run the journey in the [kernel success criteria](spec/PRODUCT.md#coordination-kernel-success-criteria) against the real hostname, and probe that the API has no public route.

@@ -5,6 +5,7 @@
 //! That index decides nothing: every read asks each entry's room, which answers an entry only while its record's payee is
 //! this person, and the task's key, title and state only if they may read the task there now. A room that refuses, fails or
 //! doesn't answer in time leaves its entries out; one that fails or doesn't answer also makes the answer `incomplete`.
+//! Pages of 50 index rows, newest first: `next_before`, from the index's own page, reads the next as `before`.
 //!
 //! **Records locked before the index was kept** (slice P8c): until the person's index says it was filled, a read first
 //! asks the pilot's ledger which records named them as payee (routing only, IDs and times) and each of those records' rooms
@@ -12,7 +13,7 @@
 //! object. A room that fails or doesn't answer in time leaves the index unfilled, to be tried again on the next read, and
 //! makes this answer `incomplete`; nothing it didn't answer is added. Nothing is logged.
 use crate::error::ApiError;
-use crate::principal::paid_work::{call, BACKFILL, LIST};
+use crate::principal::paid_work::{call, parse_cursor, BACKFILL, LIST};
 use crate::stripe::{key_is_test, payments_off};
 use crate::{caller_header, forward, Caller};
 use futures_util::future::{join_all, select, Either};
@@ -30,7 +31,7 @@ const INTERNAL_PAID_WORK_TASKS: &str = "/internal/paid-work-tasks";
 /// How long a room has to answer, past which its entries are left out and the answer says it's incomplete.
 const CHECK_TIMEOUT_MS: u64 = 5_000;
 
-pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
+pub async fn list(env: &Env, caller: &Caller, before: Option<&str>) -> R<Response> {
     let kind = if caller.kind == "person" {
         PrincipalKind::Person
     } else {
@@ -43,12 +44,16 @@ pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
     if !crate::payouts::is_person_id(&caller.id) {
         return Err(ApiError::not_found());
     }
-    let mut index = read_index(env, caller).await?;
+    // A page's `next_before`, exactly as it was handed out; anything else is refused before any object is asked.
+    if before.is_some_and(|cursor| parse_cursor(cursor).is_none()) {
+        return Err(ApiError::invalid_argument());
+    }
+    let mut index = read_index(env, caller, before).await?;
     // Records locked before the index was kept (slice P8c): filled once, from the ledger and each record's room.
     let mut incomplete = false;
     if index["backfilled"].as_bool() != Some(true) {
         incomplete = !matches!(backfill(env, caller).await, Ok(true));
-        index = read_index(env, caller).await?;
+        index = read_index(env, caller, before).await?;
     }
     let entries = index["items"].as_array().cloned().unwrap_or_default();
     let mut by_room: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -84,13 +89,23 @@ pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
         }
     }
     let items: Vec<Value> = found.into_iter().filter(|item| !item.is_null()).collect();
+    // From the index's page, not from what the rooms answered, so a page whose entries were all left out still leads on.
+    let next_before = index["next_before"]
+        .as_str()
+        .map_or(Value::Null, Value::from);
     Ok(Response::from_json(
-        &json!({ "payments": items, "incomplete": incomplete }),
+        &json!({ "payments": items, "incomplete": incomplete, "next_before": next_before }),
     )?)
 }
 
-async fn read_index(env: &Env, caller: &Caller) -> R<Value> {
-    let mut answer = call(env, &caller.id, LIST, &json!({ "person": caller.id })).await?;
+async fn read_index(env: &Env, caller: &Caller, before: Option<&str>) -> R<Value> {
+    let mut answer = call(
+        env,
+        &caller.id,
+        LIST,
+        &json!({ "person": caller.id, "before": before }),
+    )
+    .await?;
     if answer.status_code() != 200 {
         return Err(ApiError::internal("couldn't read the paid work index"));
     }

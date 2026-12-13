@@ -35,6 +35,8 @@ export type TaskPayment = {
   review_reason: string | null;
   created_at: number;
   updated_at: number;
+  /** When the record was set aside from its task after a refund before acceptance (PR 1157), or null for the record the task carries. Absent from an API older than that. */
+  retired_at?: number | null;
 };
 
 /** `TaskPaymentSummary`: all anyone else who may read the task sees. */

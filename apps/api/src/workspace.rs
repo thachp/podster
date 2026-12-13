@@ -3668,13 +3668,14 @@ impl Workspace {
         else {
             return Ok(runner_rules::Paired::default());
         };
-        let (activated, linked) =
-            principal::pairing::runner_pairing_of(&self.env, &identity.id).await?;
+        let held = principal::pairing::runner_pairing_of(&self.env, &identity.id).await?;
         Ok(runner_rules::Paired {
             claimed_plugin_agent: Some(claim.plugin_agent.clone()),
             claimed_capability: Some(claim.capability.clone()),
-            activated,
-            linked_plugin_agent: linked,
+            activated: held.activated,
+            linked_plugin_agent: held.linked_plugin_agent,
+            generation: held.generation,
+            credential_generation: identity.gen,
         })
     }
 
@@ -4271,11 +4272,16 @@ impl Workspace {
             // A payment event to the payer it names is their notification (issue 846, slice P9b), with no table of its own.
             let notice = match &row["notice"] {
                 Value::Null => {
-                    payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
+                    match payment_notices::notice_of(kind, row["subject_id"].as_str(), &recipient)
                         .or_else(|| {
                             work_log::notice_of(kind, row["subject_id"].as_str(), &recipient)
-                        })
-                        .map_or(Value::Null, Value::from)
+                        }) {
+                        Some(notice) => Some(notice),
+                        None => {
+                            testing::notice_of(&sql, kind, row["task_id"].as_str(), &recipient)?
+                        }
+                    }
+                    .map_or(Value::Null, Value::from)
                 }
                 kept => kept.clone(),
             };
@@ -6020,11 +6026,11 @@ impl Workspace {
                 move |sql, who, now| runner_rules::handle_set(sql, &who.caller, &body, now),
             ),
             // An agent's Runner confirms a revision for itself, through its own Runner pairing (issue 1046, gate (1)): the
-            // agent's Principal is asked about its pairing now, and the protective count is taken after authority.
+            // agent's Principal is asked about its pairing now, and the transaction checks that answer's generation against
+            // the room's disconnect fence. The protective count is taken in the handler, after replay and validation.
             (Method::Post, ["runner-rules", "confirmations"]) => {
                 let paired = self.runner_pairing(&identity).await?;
                 runner_rules::authorize_confirmation(&who.caller, &paired)?;
-                runner_rules::count_confirmation(&objects::room_id(&sql)?, &identity.id, now_ms())?;
                 let again = paired.clone();
                 self.command_checked(
                     &identity,
@@ -6032,7 +6038,7 @@ impl Workspace {
                     hash,
                     stops_when_archived,
                     test_fail,
-                    move |_, who| runner_rules::authorize_confirmation(&who.caller, &again),
+                    move |sql, who| runner_rules::recheck_confirmation(sql, &who.caller, &again),
                     move |sql, who, now| {
                         runner_rules::handle_confirm(sql, &who.caller, &paired, &body, now)
                     },

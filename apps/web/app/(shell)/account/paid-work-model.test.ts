@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { paidWorkOf, payeeWord, type PaidWork } from "./paid-work-model";
+import { paidWorkOf, paidWorkPage, payeeWord, withPage, type PaidWork } from "./paid-work-model";
 
 const task = (status: NonNullable<PaidWork["task"]>["status"]) => ({ key: "CO-1", title: "T", status, workspace_name: "Room" });
 const word = (status: PaidWork["status"], over: Partial<PaidWork> = {}, payer: string | null = "Elena Lopez") => payeeWord({ status, payout_status: null, task: task("accepted"), ...over }, payer);
@@ -29,11 +29,23 @@ describe("Paid work (issue 846, slice P9b)", () => {
 
   it("keeps only rows of the contract's shape, and refuses another shape outright", () => {
     const good = { payment_id: "pay_1", workspace_id: "ws_1", task_id: "tsk_1", status: "funded", amount_minor: 100, currency: "usd", payer_id: "per_p", funded_at: 1, transferred_at: null, payout_status: null, task: null };
-    expect(paidWorkOf({ payments: [good, { ...good, status: "escrow" }, { ...good, amount_minor: "1" }, null], incomplete: false })).toEqual({ items: [good], incomplete: false });
+    expect(paidWorkOf({ payments: [good, { ...good, status: "escrow" }, { ...good, amount_minor: "1" }, null], incomplete: false })).toEqual({ items: [good], incomplete: false, nextBefore: null });
     expect(paidWorkOf({ payments: "x" })).toBeNull();
     // A row whose task the payee can't read comes with no payer (PR 989's review), and is still shown.
     const unreadable = { ...good, payer_id: null, task: null };
-    expect(paidWorkOf({ payments: [unreadable], incomplete: false })).toEqual({ items: [unreadable], incomplete: false });
+    expect(paidWorkOf({ payments: [unreadable], incomplete: false })).toEqual({ items: [unreadable], incomplete: false, nextBefore: null });
     expect(paidWorkOf(null)).toBeNull();
+  });
+
+  it("keeps the API's next_before as an opaque cursor, and adds a further page without listing a row twice", () => {
+    const good = { payment_id: "pay_1", workspace_id: "ws_1", task_id: "tsk_1", status: "funded", amount_minor: 100, currency: "usd", payer_id: null, funded_at: 1, transferred_at: null, payout_status: null, task: null } as const;
+    const cursor = `17_pay_${"a".repeat(32)}`;
+    const first = paidWorkOf({ payments: [good], incomplete: false, next_before: cursor });
+    expect(first).toEqual({ items: [good], incomplete: false, nextBefore: cursor });
+    expect(paidWorkOf({ payments: [], incomplete: false, next_before: 5 })?.nextBefore).toBeNull();
+    expect(paidWorkOf({ payments: [], incomplete: false, next_before: "" })?.nextBefore).toBeNull();
+    expect(paidWorkPage(cursor)).toBe(`/api/v1/me/payments?before=${cursor}`);
+    const second = { ...good, payment_id: "pay_2" };
+    expect(withPage(first!, { items: [good, second], incomplete: true, nextBefore: null })).toEqual({ items: [good, second], incomplete: true, nextBefore: null });
   });
 });

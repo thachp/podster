@@ -317,7 +317,7 @@ describe("a payee's paid work", () => {
       sql.exec("INSERT INTO paid_work (payment_id, workspace_id, task_id, added_at) VALUES (?, ?, ?, 2)", `pay_${"0".repeat(32)}`, `ws_p9b_gone_${unique()}`, "tsk_gone");
     });
     const theirs = await paidWork(r.member);
-    expect([theirs.status, theirs.body], theirs.text).toEqual([200, { payments: [], incomplete: false }]);
+    expect([theirs.status, theirs.body], theirs.text).toEqual([200, { payments: [], incomplete: false, next_before: null }]);
   });
 
   it("keeps the entry for a payee who can't read the task here, without the task", async () => {
@@ -333,6 +333,62 @@ describe("a payee's paid work", () => {
     // Who pays is said only with the task (PR 989's review).
     expect(work.body.payments[0]).toMatchObject({ payment_id: f.pay, status: "funded", task: null, payer_id: null });
     expect(JSON.stringify(work.body)).not.toContain(r.owner.id);
+  });
+});
+
+describe("a payee's paid work past one page", () => {
+  const hex = (n: number) => n.toString(16).padStart(32, "0");
+  const list = (who: Who, before?: unknown) =>
+    principal(who.id).fetch("https://principal/internal/paid-work-list", { method: "POST", body: JSON.stringify({ person: who.id, before: before ?? null }) }).then(async (res: Response) => ({ status: res.status, body: (await res.json()) as any }));
+
+  it("pages the person's index newest first by (added_at, payment_id), 50 a page, never repeating or skipping a row", async () => {
+    const r = await room();
+    const f = await funded(r);
+    // 120 more rows naming a room that's gone, older than the funded one; 30 of them share one time, to cross a tie.
+    const gone = `ws_p9b_gone_${unique()}`;
+    await inPrincipal(r.payee.id, (sql) => {
+      for (let i = 0; i < 120; i++) sql.exec("INSERT INTO paid_work (payment_id, workspace_id, task_id, added_at) VALUES (?, ?, ?, ?)", `pay_${hex(i + 1)}`, gone, `tsk_old${i}`, i < 30 ? 5 : 10 + i);
+    });
+    const expected = await inPrincipal(r.payee.id, (sql) => sql.exec("SELECT payment_id FROM paid_work ORDER BY added_at DESC, payment_id DESC").toArray().map((x: any) => x.payment_id as string));
+    expect(expected).toHaveLength(121);
+    expect(expected[0]).toBe(f.pay);
+    const seen: string[] = [];
+    let before: string | null = null;
+    let pages = 0;
+    do {
+      const page: { status: number; body: any } = await list(r.payee, before);
+      expect(page.status).toBe(200);
+      expect(page.body.items.length).toBeLessThanOrEqual(50);
+      for (const item of page.body.items) expect(Object.keys(item).sort()).toEqual(["payment_id", "task_id", "workspace_id"]);
+      seen.push(...page.body.items.map((x: any) => x.payment_id));
+      before = page.body.next_before;
+      pages++;
+    } while (before !== null && pages < 10);
+    expect(pages).toBe(3);
+    expect(seen).toEqual(expected);
+    // A cursor it didn't make is refused.
+    for (const bad of ["5", `5_pay_${"A".repeat(32)}`, `x_pay_${hex(1)}`, `5_pay_${hex(1)}_more`, 7]) expect((await list(r.payee, bad)).status, String(bad)).toBe(400);
+  });
+
+  it("answers next_before on GET /v1/me/payments from the index's page, so a page rooms left out still leads on", async () => {
+    const r = await room();
+    const f = await funded(r);
+    const gone = `ws_p9b_gone_${unique()}`;
+    // 60 newer rows than the funded one, all naming a room that's gone: the first page shows none of them.
+    await inPrincipal(r.payee.id, (sql) => {
+      for (let i = 0; i < 60; i++) sql.exec("INSERT INTO paid_work (payment_id, workspace_id, task_id, added_at) VALUES (?, ?, ?, ?)", `pay_${hex(i + 1)}`, gone, `tsk_new${i}`, Date.now() + 1_000 + i);
+    });
+    const first = await paidWork(r.payee);
+    expect(first.status, first.text).toBe(200);
+    expect(first.body.payments).toEqual([]);
+    expect(first.body.incomplete).toBe(false);
+    expect(first.body.next_before).toMatch(/^[0-9]{1,16}_pay_[0-9a-f]{32}$/);
+    const second = await api(r.payee, "GET", `/v1/me/payments?before=${encodeURIComponent(first.body.next_before)}`);
+    expect(second.status, second.text).toBe(200);
+    expect(second.body.payments.map((p: any) => [p.payment_id, p.status])).toEqual([[f.pay, "funded"]]);
+    expect(second.body.next_before).toBeNull();
+    for (const bad of ["", "nope", `1_pay_${"Z".repeat(32)}`]) expect(refused(await api(r.payee, "GET", `/v1/me/payments?before=${encodeURIComponent(bad)}`)), bad).toEqual([400, "invalid_argument"]);
+    expect(refused(await api(AGENT, "GET", `/v1/me/payments?before=${encodeURIComponent(first.body.next_before)}`))).toEqual([403, "person_only"]);
   });
 });
 
@@ -364,7 +420,7 @@ describe("a payee's paid work from before the index was kept (slice P8c)", () =>
     // Once: an index filled isn't filled again, so a row gone since stays gone.
     await inPrincipal(r.payee.id, (sql) => sql.exec("DELETE FROM paid_work"));
     const again = await paidWork(r.payee);
-    expect([again.status, again.body], again.text).toEqual([200, { payments: [], incomplete: false }]);
+    expect([again.status, again.body], again.text).toEqual([200, { payments: [], incomplete: false, next_before: null }]);
     expect(await indexOf(r.payee)).toEqual([]);
     // The payer, whom the ledger names as payer only, gets nothing of it; nor does an agent.
     const payer = await paidWork(r.owner);

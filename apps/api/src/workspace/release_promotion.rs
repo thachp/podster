@@ -65,12 +65,10 @@ pub(super) fn may_promote(who: &Participant) -> R<()> {
         .map_err(super::release_config::denial)
 }
 
-/// The body: `{ expected_sha }`, a full commit ID in lower-case hex, and nothing else.
+/// The body's `expected_sha`, a full commit ID in lower-case hex. That it names nothing else is asked once the caller's
+/// authority was checked (`promoteRelease`'s list in closed_bodies.rs).
 fn expected_named(body: &Value) -> R<String> {
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|key| key != "expected_sha") {
-        return Err(ApiError::invalid_argument());
-    }
+    body.as_object().ok_or_else(ApiError::invalid_argument)?;
     body["expected_sha"]
         .as_str()
         .filter(|sha| {
@@ -301,6 +299,8 @@ pub(super) fn handle(
     let holds = caller_holds(sql, reads, &caller.id)?;
     let room = on_room(sql, reads)?;
     authorize_promotion(caller, holds, &room).map_err(super::release_config::denial)?;
+    // Only someone whose authority holds is told about the body's other fields.
+    only_keys(body, crate::closed_bodies::PROMOTE_RELEASE)?;
     super::release_branch_setup::room_takes_branches(sql)?;
     let preview_head = super::release_moves::preview_head(sql)?;
     let source = release_source(sql)?;
@@ -392,12 +392,11 @@ pub(super) fn recheck(
 ) -> R<Value> {
     let caller = &who.caller;
     may_promote(who)?;
-    if !body.as_object().is_some_and(|fields| fields.is_empty()) {
-        return Err(ApiError::invalid_argument());
-    }
     let holds = caller_holds(sql, reads, &caller.id)?;
     let room = on_room(sql, reads)?;
     authorize_promotion(caller, holds, &room).map_err(super::release_config::denial)?;
+    // Only someone whose authority holds is told about the body, which names nothing.
+    only_keys(body, crate::closed_bodies::RECHECK_RELEASE_PROMOTION)?;
     let Some(stuck) = job(sql, id)? else {
         return Err(ApiError::not_found());
     };

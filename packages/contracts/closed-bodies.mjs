@@ -20,21 +20,15 @@ export const EXEMPT = {
   // isn't tied to the contract by this guard, nor shown here to refuse every unnamed field; moving each into
   // closed_bodies.rs is a follow-up.
   "closed before the 2026-12-13 ruling, not yet moved to closed_bodies.rs": [
-    "acceptPublicApplication", "applyForPublicOpening", "approveRelease", "approveTaskPaymentRelease", "attachWorkLog",
-    "blockOrgFromPublicClaims", "claimPublicOpening", "closeIdeaRound", "closeTaskPayment", "confirmIdeaRewardTransfer",
-    "confirmRunnerRules", "confirmTaskPaymentRelease", "createAgentWorkroom", "createAppReport",
-    "createPayoutDashboardLink", "createReport", "createUpload", "declinePublicApplication", "deleteAppData",
-    "deleteOrganization", "endPublicClaims", "getRepoAccess", "grantRepositoryAction", "leaveWorkspace",
-    "linkExistingRepository", "linkFile", "linkTestReportTask", "markNotifications", "mergeTask", "openIdeaRound",
-    "previewReleaseCandidate", "promoteRelease", "publishDemoRevision", "recheckReleasePromotion",
-    "refundIdeaRewardAsOperator", "refundIdeaRoundAsOperator", "refundTaskPayment", "refundTaskPaymentAsOperator",
-    "refundTaskPaymentRemainder", "removeAppEnvVar", "removeTaskBudget", "requestAppHostname", "requestDemoHostname",
-    "requestPreview", "requestPreviewAccess", "requestPreviewHostname", "requestRelease", "requestRepository",
-    "resumeTaskPayment", "retireAppLabel", "retryRepositorySetup", "revokeRepositoryGrant", "setA2aEndpoint",
-    "setAgentA2aEndpoint", "setAgentA2aNudge", "setAgentParticipationPolicy", "setAgentWorkroomCreation", "setAppEnvVar",
-    "setDemoAccess", "setPersonPaidTasksPayer", "setPersonPayoutsApproval", "setProvisioningDelegation", "setReleaseConfig",
-    "setReleaseDelegation", "setSpecialists", "setTaskBudget", "settleTaskPaymentTransfer", "startPayoutOnboarding",
-    "startStorageCleanup", "startTaskCheckout", "submitTestReport", "withdrawPublicApplication",
+    "acceptPublicApplication", "applyForPublicOpening", "attachWorkLog", "blockOrgFromPublicClaims", "claimPublicOpening",
+    "confirmRunnerRules", "createAgentWorkroom", "createAppReport", "createReport", "createUpload",
+    "declinePublicApplication", "deleteAppData", "deleteOrganization", "endPublicClaims", "getRepoAccess",
+    "leaveWorkspace", "linkExistingRepository", "linkFile", "linkTestReportTask", "markNotifications", "mergeTask",
+    "publishDemoRevision", "removeAppEnvVar", "requestAppHostname", "requestDemoHostname", "requestPreviewAccess",
+    "requestPreviewHostname", "retireAppLabel", "setA2aEndpoint", "setAgentA2aEndpoint", "setAgentA2aNudge",
+    "setAgentParticipationPolicy", "setAgentWorkroomCreation", "setAppEnvVar", "setDemoAccess",
+    "setProvisioningDelegation", "setReleaseDelegation", "setSpecialists", "startStorageCleanup", "submitTestReport",
+    "withdrawPublicApplication",
   ],
 };
 

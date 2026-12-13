@@ -24,7 +24,7 @@
 //! Logs carry the record's ID and fixed codes. Never an amount, an account, a URL, a key or anything Stripe answered.
 use super::payments::{
     event, index, load, load_by_id, now, owe_ledger_close, readable_task, record_json, refused,
-    status_of, unavailable, version_body,
+    status_of, unavailable, version_of,
 };
 use super::*;
 use crate::principal::payouts::PAYEE_STANDING;
@@ -113,14 +113,21 @@ fn dispute_open(row: &Value) -> bool {
 }
 
 /// `approveTaskPaymentRelease`'s checks, as `may_approve_release` and `decide_release` make them, from the rows now.
-/// Answers the record's ID.
-fn release_rows(sql: &SqlStorage, caller: &Caller, task_id: &str, version: i64) -> R<String> {
+/// Answers the record's ID. Only the payer is told about the body's fields.
+fn release_rows(
+    sql: &SqlStorage,
+    caller: &Caller,
+    task_id: &str,
+    body: &Value,
+    version: i64,
+) -> R<String> {
     let task = readable_task(sql, caller, task_id)?;
     let row = load(sql, task_id)?.ok_or_else(|| refused(PaymentRefusal::NotFound))?;
     let payer = row["payer_person_id"].as_str().unwrap_or_default();
     if !podster_policy::payments::may_approve_release(caller, payer) {
         return Err(ApiError::not_allowed());
     }
+    only_keys(body, crate::closed_bodies::APPROVE_TASK_PAYMENT_RELEASE)?;
     let payment = text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
     let review = review_of(sql, &payment)?;
     decide_release(&ReleaseFacts {
@@ -158,8 +165,8 @@ fn approve_release(
     departed: Option<bool>,
     now: i64,
 ) -> R<Value> {
-    let version = version_body(body)?;
-    let payment = release_rows(sql, caller, task_id, version)?;
+    let version = version_of(body)?;
+    let payment = release_rows(sql, caller, task_id, body, version)?;
     let row = load_by_id(sql, &payment)?.ok_or_else(|| ApiError::internal("a record not kept"))?;
     if let Some(found) = super::payment_agents::control_rows(sql, &row)? {
         let payee = row["payee_person_id"].as_str().unwrap_or_default();
@@ -509,8 +516,8 @@ impl Workspace {
             None => false,
         };
         if !replay {
-            let version = version_body(&body)?;
-            let payment = release_rows(&sql, &who.caller, task_id, version)?;
+            let version = version_of(&body)?;
+            let payment = release_rows(&sql, &who.caller, task_id, &body, version)?;
             index(&self.env, &payment, "payment", &self.room_id()?, task_id).await?;
         }
         // For a record paying the person who controls the assignee agent (slice P5b): whether that person has left the

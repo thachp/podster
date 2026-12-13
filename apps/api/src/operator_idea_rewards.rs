@@ -203,14 +203,14 @@ async fn index_listed(env: &Env, items: &[Value]) -> R<()> {
     Ok(())
 }
 
-/// Exactly `{ "version": n }`, n at least 1.
-fn version_of(body: Option<&str>) -> R<i64> {
+/// Exactly `{ "version": n }`, n at least 1, after the operator was checked: `allowed` is the action's list in
+/// closed_bodies.rs.
+fn version_of(body: Option<&str>, allowed: &[&str]) -> R<i64> {
     let parsed: Value =
         serde_json::from_str(body.unwrap_or("")).map_err(|_| ApiError::invalid_argument())?;
+    crate::closed_bodies::only_keys(&parsed, allowed)?;
     parsed
-        .as_object()
-        .filter(|fields| fields.len() == 1)
-        .and_then(|fields| fields.get("version"))
+        .get("version")
         .and_then(Value::as_i64)
         .filter(|v| *v >= 1)
         .ok_or_else(ApiError::invalid_argument)
@@ -241,7 +241,14 @@ pub async fn act(
     if !is_record_id(record, prefix) {
         return Err(ApiError::not_found());
     }
-    let version = version_of(body)?;
+    let version = version_of(
+        body,
+        match action {
+            "confirm" => crate::closed_bodies::CONFIRM_IDEA_REWARD_TRANSFER,
+            "refund_reward" => crate::closed_bodies::REFUND_IDEA_REWARD_AS_OPERATOR,
+            _ => crate::closed_bodies::REFUND_IDEA_ROUND_AS_OPERATOR,
+        },
+    )?;
     let key = key
         .filter(|k| !k.is_empty() && k.len() <= MAX_KEY_BYTES)
         .ok_or_else(ApiError::idempotency_required)?;

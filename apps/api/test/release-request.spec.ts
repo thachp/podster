@@ -232,6 +232,8 @@ describe("who may ask (podster_policy::release::authorize_release_request)", () 
       const before = await everything(r);
       const caller = typeof who === "function" ? who(r) : who;
       expect(refused(await switchedOn(() => ask(r, undefined, caller))), why).toEqual(want);
+      // Closed bodies (architect 2026-12-13): the same answer with a field the request doesn't take.
+      expect(refused(await switchedOn(() => ask(r, { task_id: TASK, commit_sha: SHA, bogus: true }, caller))), why).toEqual(want);
       expect(await everything(r), why).toBe(before);
     }
   });
@@ -337,6 +339,7 @@ describe("where a release may be asked for", () => {
       const before = await everything(r);
       const answer = await switchedOn(() => ask(r));
       expect(refused(answer), `${why}: ${answer.text}`).toEqual(want);
+      expect(refused(await switchedOn(() => ask(r, { task_id: TASK, commit_sha: SHA, bogus: true }))), why).toEqual(want);
       expect(await everything(r), why).toBe(before);
     }
   });

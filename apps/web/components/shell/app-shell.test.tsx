@@ -306,7 +306,7 @@ describe("the Sidebar", () => {
     const first = shell({ at: null });
     await waitFor(() => expect(within(screen.getByRole("link", { name: /^Today/ })).getByText(/^3 unread$/)).toBeInTheDocument());
     expect(within(screen.getByRole("link", { name: /^Today/ })).getByText(/^3$/)).toBeInTheDocument();
-    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/notifications?view=unread&limit=50")).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/notifications?view=unread&limit=50&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed")).toHaveLength(1);
     first.unmount();
 
     // A full page with more after it says so.

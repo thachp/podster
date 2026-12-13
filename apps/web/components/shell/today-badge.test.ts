@@ -19,23 +19,19 @@ describe("badgeOf (issue 888, ruling 18)", () => {
     expect(badgeOf(ok({ items: Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}` })), incomplete: false, next_before: 9 }))).toEqual({ count: 50, more: true });
   });
 
-  // Architect ruling 2026-12-12: the count is a lower bound. An unread page holds only unread items, but idea_* notices are
-  // left out here, and the API can answer a short page with a cursor after it.
+  // The read names only the kinds Notifications shows, so the API doesn't send idea_* or test_report notices; one that came
+  // anyway still isn't counted. Without a later page the count is exact.
   const idea = (index: number) => item({ id: `ntf_idea_${index}`, kind: "idea_submitted" as NotificationItem["kind"], task_id: null });
 
-  it("stays a lower bound when hidden idea notices fill the rest of a page with more after it", () => {
-    const page = [item({ id: "ntf_1" }), item({ id: "ntf_2" }), item({ id: "ntf_3" }), ...Array.from({ length: 47 }, (_, index) => idea(index))];
-    expect(badgeOf(ok({ items: page, incomplete: false, next_before: 9 }))).toEqual({ count: 3, more: true });
-    // A short page with a cursor after it is a lower bound too.
-    expect(badgeOf(ok({ items: [item(), idea(1)], incomplete: false, next_before: 9 }))).toEqual({ count: 1, more: true });
-    // Without a later page the count is exact.
+  it("is exact without a later page, and counts no kind Notifications doesn't show", () => {
+    expect(badgeOf(ok({ items: [item(), item({ id: "ntf_2" }), item({ id: "ntf_3" })], incomplete: false }))).toEqual({ count: 3, more: false });
     expect(badgeOf(ok({ items: [item(), idea(1)], incomplete: false }))).toEqual({ count: 1, more: false });
   });
 
-  it("is zero, which hides, when only hidden idea notices are on the page, even with a later page", () => {
-    const page = Array.from({ length: 50 }, (_, index) => idea(index));
-    expect(badgeOf(ok({ items: page, incomplete: false, next_before: 9 }))).toEqual({ count: 0, more: true });
-    expect(badgeOf(ok({ items: page, incomplete: false }))).toEqual({ count: 0, more: false });
+  it("stays a lower bound when a short page still has a cursor, and zero with a cursor still hides", () => {
+    // The API stops after five reads of rooms that hide everything, and its cursor may lead to nothing visible.
+    expect(badgeOf(ok({ items: [item()], incomplete: false, next_before: 9 }))).toEqual({ count: 1, more: true });
+    expect(badgeOf(ok({ items: [], incomplete: false, next_before: 9 }))).toEqual({ count: 0, more: true });
   });
 
   it("is unknown when the read failed, answered nothing usable, or a room didn't answer and nothing is visible", () => {
@@ -46,8 +42,8 @@ describe("badgeOf (issue 888, ruling 18)", () => {
     expect(badgeOf(ok({ items: [item()], incomplete: true }))).toEqual({ count: 1, more: false });
   });
 
-  it("reads one page of at most 50 unread", () => {
-    expect(BADGE_PATH).toBe("/api/v1/notifications?view=unread&limit=50");
+  it("reads one page of at most 50 unread, of the kinds Notifications shows only", () => {
+    expect(BADGE_PATH).toBe("/api/v1/notifications?view=unread&limit=50&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed");
   });
 });
 

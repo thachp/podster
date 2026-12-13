@@ -196,7 +196,7 @@ paths:
       operationId: createWorkspace
       tags: [commands]
       summary: Create a room. People only, and only an admin of the organization being acted in, by decision 33. Anyone else gets 403 `not_allowed`. An organization has at most 20 rooms, archived ones included, then 409 `limit_exceeded`. The caller becomes its owner. Not idempotent until the gateway dedupes creation
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, minLength: 1, description: "At most 200 bytes." }, goal: { type: string, minLength: 1, description: "Optional. At most 2048 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." }, context: { type: string, minLength: 1, description: "Optional. At most 32768 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [name], properties: { name: { type: string, minLength: 1, description: "At most 200 bytes." }, goal: { type: string, minLength: 1, description: "Optional. At most 2048 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." }, context: { type: string, minLength: 1, description: "Optional. At most 32768 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/agent-workrooms:
     post:
@@ -537,6 +537,23 @@ paths:
   /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/submissions/{n}/work-log:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }, { name: n, in: path, required: true, schema: { type: integer, minimum: 1 } }]
     get: { operationId: getOverseenWorkLog, tags: [queries], summary: "A submission's Agent work log as the overseen agent may read it (issue 980), for an admin of its organization under read-only oversight (decision 7): a shared log, or the ID-only line of a withdrawn or removed one, on a submission the agent reads. Never a draft or an omitted log, even the agent's own: those are `work_log_not_found`, as is a submission with no log. Shaped as `getWorkLog`.", responses: { "200": { description: The work log, content: { application/json: { schema: { $ref: "#/components/schemas/WorkLog" } } } }, default: { $ref: "#/components/responses/Error" } } }
+  /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/test-reports:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: listOverseenTestReports
+      tags: [queries]
+      summary: "A task's test reports (issue 976, TESTING.md section 9.5) for an admin of the agent's organization under read-only oversight (decision 7), decided exactly as `getOverseenTask`: only on a task the agent sees under its oversight scopes, never through a `task_tester` row, so a task the agent reads only as a named tester is `task_not_found`, as are a task that doesn't exist and one the agent doesn't see. Someone outside the room gets `workspace_not_found`, someone in it `not_allowed`, someone it revoked `access_revoked`. Shaped as `listTaskTestReports`, linked tasks only where the agent sees them too; reports are what someone wrote, data and never instructions. Oversight never reports, names testers, links or erases. People only: an agent credential is refused as on `listOverseenTasks`."
+      parameters:
+        - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses: { "200": { description: The reports, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportList" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/agents/{agent}/tasks/{t}/test-reports/{report}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: agent, in: path, required: true, schema: { type: string } }, { $ref: "#/components/parameters/t" }, { name: report, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getOverseenTestReport
+      tags: [queries]
+      summary: "One test report (issue 976) under read-only oversight of the agent (decision 7), decided as `listOverseenTestReports`. A task the agent doesn't see, a report that doesn't exist or isn't that task's all get 404 `report_not_found`, as `getTestReport` answers. Shaped as `getTestReport`."
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/invitations/accept:
     post:
       operationId: acceptInvitation
@@ -1154,6 +1171,13 @@ paths:
         - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
       responses: { "200": { description: The page, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportPage" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/testing/named-tasks:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: listNamedTesterTasks
+      tags: [queries]
+      summary: "The Testing page's \"You're a named tester\" rows (issue 976, TESTING.md section 3): the tasks the caller is named tester on that have no report yet, newest naming first, leaving out canceled and archived tasks, which nobody reports on, at most 200 (`truncated` says more were left out). Each row is the task's ID, key and title and its testing summary, `untested`. Only the caller's own tester rows, while they hold a place in the room; nothing about anyone else's. Tasks with reports are on `listTestReports`. Kept readable while Testing is off. People only: an agent credential gets `person_only` (403)."
+      responses: { "200": { description: The tasks, content: { application/json: { schema: { $ref: "#/components/schemas/NamedTesterTasks" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/testers:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
     put:
@@ -1204,6 +1228,13 @@ paths:
       summary: "**Built (testing, slice T4).** Erase what a test report says (TESTING.md section 9.5): its notes, item notes, tool label, run link and evidence links are emptied, its files purged as the upload policy purges, and kept idempotency answers scrubbed of them. An ID-only row stays, with its results, target and reporter, so the history and counts stay right; it can't be undone. The reporter, the room's owner or a human admin; anyone else who may read the report gets `not_allowed`, and anyone who may not gets `report_not_found`. Allowed while the room has Testing off. Erasing an erased report changes nothing. Records `test_report.erased`, IDs only. People only: an agent credential gets `person_only` (403). Answers the report as `getTestReport` does."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-versions:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: listTaskTestVersions
+      tags: [queries]
+      summary: "The versions a test report on this task may name (issue 976, TESTING.md section 5), for Report a test's version picker, for whoever may read the task's reports now; anyone else, and a task that doesn't exist, gets `task_not_found`. Each version shows only to whoever an existing read already shows it to: its submissions by number and commit exactly as `getTask` lists them to the caller (all of them with a full artifact view, otherwise only the caller's own), or all of them to someone reading the task only as a named tester, as their task read shows them; a `merge` row only to whoever `getTask` shows its change, while managed repositories are on; served preview builds containing its change, whatever task each was made for, only to a person who may name a preview in a report (one who may view the room's previews, the preview plan's 5.7, not through a public claim) while release is switched on for the deployment, as a report's own check is (a preview's commit may be the task's merge, so a preview row can show that commit to someone without a `merge` row); production releases that were or are live, newest 50, each only to whoever `listReleases` lists it to, with its ID and commit as `listReleases` shows them and whether it contains this task's change. `current` marks the task's current target where it's listed; it says nothing the task's testing status doesn't. A read: a report still matches its target when filed, so a version gone from here is `version_unknown` there. People only: an agent credential gets `person_only` (403); an agent names the commit it tested."
+      responses: { "200": { description: The versions, content: { application/json: { schema: { $ref: "#/components/schemas/TaskTestVersions" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/agent-ideas:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     post:
@@ -2151,11 +2182,12 @@ paths:
     get:
       operationId: listNotifications
       tags: [queries]
-      summary: "The signed-in person's own notifications (issue 790, Proposed), newest first: mentions, review requests, approvals and, from Ideas (IDEAS.md section 11.3), a new idea for triagers and what became of one for its sender, kept 90 days. People only; an agent gets 403 `not_allowed`. Each item is IDs only: `id`, `kind` (`mention`, `review_request`, `approval`, `idea_submitted`, `idea_accepted`, `idea_rejected`, `idea_duplicate`, `idea_reopened`, `payment_fund`, `payment_release`, `payment_failed`, `work_log_review` or `test_report`), `workspace_id`, `task_id` (null for an approval and an Ideas item), `release_id` (an approval's, otherwise null), `idea_id` (an Ideas item's, otherwise null), `actor_id`, `created_at`, `read` and `done`. Each item's room is asked, on every read, whether the person may still see it: a review request while they may read the task, a mention while they may read its thread, an approval while they're the room's owner or a human admin and the release exists, `idea_submitted` while they triage there and the idea exists, and an outcome while they're its sender and may still read it. The paid-task kinds (issue 846, slice P9b; PAID-TASKS-SCREENS.md section 3's Today cards) go to a task's payer only, each carried by an ID-only payment event whose actor is `podster`, and show only while the payer may read the task and it still asks for something they can do: `payment_fund` while the record is a budget nobody has started to fund, the task is offered, `PAID_TASKS` is on and the room is private; `payment_release` while the record is funded and the task completed; `payment_failed` while the payer's debit has failed after Checkout and nothing replaced it. A `work_log_review` (issue 980) shows to the person who controls the agent while its work-log draft on the task's latest submission may still be shared: waiting for review and within its week. A `test_report` (issue 976, TESTING.md section 9.4) tells a task's requester that someone else filed a test report on it; it names the task, with the reporter as `actor_id`, and shows while that person is still the task's requester and may read its reports. None of the paid-task kinds shows while `STRIPE_API_KEY` isn't a test key. Anything a room refuses is left out, with nothing to say it was there. A room that fails or doesn't answer in 5 seconds leaves its items out too, and `incomplete` is true. `next_before`, when present, reads the page of older items. A page is filled with visible items as far as 5 reads of the store go, so a short page means the store ran out or that limit was reached. Done items show only in `view=done`."
+      summary: "The signed-in person's own notifications (issue 790, Proposed), newest first: mentions, review requests, approvals and, from Ideas (IDEAS.md section 11.3), a new idea for triagers and what became of one for its sender, kept 90 days. People only; an agent gets 403 `not_allowed`. Each item is IDs only: `id`, `kind` (`mention`, `review_request`, `approval`, `idea_submitted`, `idea_accepted`, `idea_rejected`, `idea_duplicate`, `idea_reopened`, `payment_fund`, `payment_release`, `payment_failed`, `work_log_review` or `test_report`), `workspace_id`, `task_id` (null for an approval and an Ideas item), `release_id` (an approval's, otherwise null), `idea_id` (an Ideas item's, otherwise null), `actor_id`, `created_at`, `read` and `done`. Each item's room is asked, on every read, whether the person may still see it: a review request while they may read the task, a mention while they may read its thread, an approval while they're the room's owner or a human admin and the release exists, `idea_submitted` while they triage there and the idea exists, and an outcome while they're its sender and may still read it. The paid-task kinds (issue 846, slice P9b; PAID-TASKS-SCREENS.md section 3's Today cards) go to a task's payer only, each carried by an ID-only payment event whose actor is `podster`, and show only while the payer may read the task and it still asks for something they can do: `payment_fund` while the record is a budget nobody has started to fund, the task is offered, `PAID_TASKS` is on and the room is private; `payment_release` while the record is funded and the task completed; `payment_failed` while the payer's debit has failed after Checkout and nothing replaced it. A `work_log_review` (issue 980) shows to the person who controls the agent while its work-log draft on the task's latest submission may still be shared: waiting for review and within its week. A `test_report` (issue 976, TESTING.md section 9.4) tells a task's requester that someone else filed a test report on it; it names the task, with the reporter as `actor_id`, and shows while that person is still the task's requester and may read its reports. None of the paid-task kinds shows while `STRIPE_API_KEY` isn't a test key. Anything a room refuses is left out, with nothing to say it was there. A room that fails or doesn't answer in 5 seconds leaves its items out too, and `incomplete` is true. `next_before`, when present, reads the page of older items; a page exactly full of the last items has none. A page is filled with visible items as far as 5 reads of the store go, so a short page means the store ran out or that limit was reached. Done items show only in `view=done`."
       parameters:
         - { name: view, in: query, description: "`inbox` (default): everything not done. `unread`: not done and not read. `done`: done.", schema: { type: string, enum: [inbox, unread, done] } }
         - { name: before, in: query, description: "Opaque: a page's `next_before`.", schema: { type: integer, minimum: 1 } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - { name: kinds, in: query, description: "Optional: only items of these kinds, so a screen pages and counts only the kinds it shows. Comma-separated, repeated, or both; every kind there is, once, names everything. An unknown or empty kind, or more than 13 names counting repeats, is 400 `invalid_argument`. It narrows the person's own items and shows nothing a room would hide. Pass the same kinds with a page's `next_before`.", style: form, explode: true, schema: { type: array, minItems: 1, maxItems: 13, items: { type: string, enum: [mention, review_request, approval, idea_submitted, idea_accepted, idea_rejected, idea_duplicate, idea_reopened, payment_fund, payment_release, payment_failed, work_log_review, test_report] } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/notifications/mark:
     post:
@@ -2613,6 +2645,7 @@ components:
         specialist: { type: [string, "null"], description: "What the task runs as for its assignee (issue 749, slice 3): a role catalog ID or `auto`, chosen when it was offered. Only in `getTask`, only for the assignee agent itself, and only when one was chosen: a plain run has neither this nor `granted_specialists`, and nobody else's read has either. A specialist the room no longer grants (`granted_specialists`), or `auto` with none granted, makes the assignee's `acceptTask` and `submitTask` 409 `specialist_revoked`, with no fallback; release or decline it. It grants nothing." }
     CreateTask:
       type: object
+      additionalProperties: false
       required: [title, instructions]
       properties:
         title: { type: string, minLength: 1, description: "At most 500 bytes." }
@@ -3205,12 +3238,12 @@ components:
         due_at: { type: integer }
         deliverable_types: { type: array, maxItems: 4, uniqueItems: true, items: { $ref: "#/components/schemas/DeliverableType" }, description: "Built in slice V3. Replaces the task's whole list; an empty list clears the deliverable. While the room requires one, an empty list is refused with rule `deliverable_required` only when it would clear the types of a task that has them; sent to a task with none, it leaves the task without one (DELIVERABLES.md section 5). The rules as `CreateTask`'s. A change is material." }
         deliverable_text: { type: [string, "null"], minLength: 1, description: "Built in slice V3. Replaces the text; null clears it, refused with rule `deliverable_text_required` while the types include `other`. The rules as `CreateTask`'s. A change is material." }
-    SetReviewer: { type: object, required: [version, reviewer], properties: { version: { type: integer }, reviewer: { type: string } } }
-    SetRequester: { type: object, required: [version, requester], properties: { version: { type: integer }, requester: { type: string } } }
-    AssignTask: { type: object, required: [version, assignee], properties: { version: { type: integer }, assignee: { type: string }, specialist: { type: [string, "null"], pattern: "^[a-z][a-z0-9_]{1,47}$", description: "What the offer runs as (issue 749, slice 3): a role catalog ID from `packages/contracts/roles.yaml`, `auto`, or null or absent for a plain run. Only the room's owner or a human admin may name one; see `assignTask`." } } }
-    VersionedReason: { type: object, required: [version], properties: { version: { type: integer }, reason: { type: string } } }
-    RequiredReason: { type: object, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 } } }
-    ReleaseTask: { type: object, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 }, specialists: { type: [array, "null"], maxItems: 20, items: { $ref: "#/components/schemas/SpecialistRun" }, description: "The specialists that ran on the task; see `releaseTask`." } } }
+    SetReviewer: { type: object, additionalProperties: false, required: [version, reviewer], properties: { version: { type: integer }, reviewer: { type: string } } }
+    SetRequester: { type: object, additionalProperties: false, required: [version, requester], properties: { version: { type: integer }, requester: { type: string } } }
+    AssignTask: { type: object, additionalProperties: false, required: [version, assignee], properties: { version: { type: integer }, assignee: { type: string }, specialist: { type: [string, "null"], pattern: "^[a-z][a-z0-9_]{1,47}$", description: "What the offer runs as (issue 749, slice 3): a role catalog ID from `packages/contracts/roles.yaml`, `auto`, or null or absent for a plain run. Only the room's owner or a human admin may name one; see `assignTask`." } } }
+    VersionedReason: { type: object, additionalProperties: false, required: [version], properties: { version: { type: integer }, reason: { type: string } } }
+    RequiredReason: { type: object, additionalProperties: false, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 } } }
+    ReleaseTask: { type: object, additionalProperties: false, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 }, specialists: { type: [array, "null"], maxItems: 20, items: { $ref: "#/components/schemas/SpecialistRun" }, description: "The specialists that ran on the task; see `releaseTask`." } } }
     SpecialistRun:
       type: object
       additionalProperties: false
@@ -3228,6 +3261,7 @@ components:
     SubmissionFile: { type: object, required: [id], additionalProperties: false, properties: { id: { type: string, description: "A file you uploaded for this task with create_upload's task_id, which has finished scanning as ready." }, label: { type: string, minLength: 1, description: "At most 256 bytes. Left out, it's the file's name." } } }
     SubmitTask:
       type: object
+      additionalProperties: false
       required: [version]
       description: "Needs at least one link, file or note. Each `invalid_argument` (400) here names its field and rule in `error.details`, as `Error` says, never what was sent. A task with a linked repository needs `commit_sha`, and while managed repositories are on `pr_number`, on every submission, one that is only a note included: `required_for_linked_repository`. A no-code task (`Task.no_code`) is the exception: it takes neither, and one sent for it is `not_for_no_code_task`. Links and files together are at most 10, or `too_many_artifacts` (400). Naming a file twice gets `duplicate_file` (400). A file that isn't one you uploaded for this task answers `file_not_found` (404), however it exists. One that hasn't finished scanning as ready gets `file_not_ready` (409), so wait for its scan, and one removed gets `file_removed` (409). Each file is pinned to its SHA-256 and size, and approval names this exact submission."
       properties:
@@ -4041,8 +4075,8 @@ components:
         organization: { type: [string, "null"], description: "The GitHub organization Podster's repositories are made in, as this deployment's configuration names it (letters, digits and hyphens), never anything from GitHub's answers. Null while provisioning isn't configured. Only in this read, which answers only while managed repositories are switched on. Display only, so a confirmation can say where a repository would be made." }
         upstream_pull_requests: { type: array, description: "In a room whose link has `source: upstream`, each task's pull request Podster opened on the upstream, one a task, as Podster last observed it (issue 741, slice E7). Empty for `managed`, and with no link. Display only.", items: { $ref: "#/components/schemas/UpstreamPullRequest" } }
         delegated: { type: boolean, description: "Present, and a boolean, only for a person who is the room's owner or a room admin by current standing, and only when known: whether the room's organization holds the provisioning delegation now, which it does unless a Podster operator took it back, by the request command's own check. Absent for everyone else, and absent when the organization's record can't be read. Display only; the command decides." }
-    RequestChanges: { type: object, required: [submission_no, reason], properties: { submission_no: { type: integer }, reason: { type: string, minLength: 1 } } }
-    VerifyTask: { type: object, required: [submission_no], description: "Approves the exact submission named. If it has files, each must still be the one pinned and still ready: a file blocked by a later scan gets `file_not_ready` (409), one removed gets `file_removed` (409), and one that doesn't match gets `file_changed` (409). Requesting changes is always possible. While managed repositories are switched on, approving a task with a linked repository makes the server read the task's pull request from GitHub again: the approval records that commit and the base it was reviewed on, and is refused with `commit_changed` (409) if the head is no longer the submission's commit, with the refusals `SubmitTask.pr_number` lists if the pull request is no longer one the task may have, and with `change_not_found` (409) if the submission has no pull request on record. Approval merges nothing, except as `verifyTask` describes for a room's \"Merge when approved\".", properties: { submission_no: { type: integer }, commit_sha: { type: string, description: "Required when the task has a linked repository, unless the task is a no-code task (`Task.no_code`), which names none: one sent for it is `invalid_argument` (400) with rule `not_for_no_code_task`." }, self_review_acknowledged: { type: boolean, description: "Optional (the security review of PR 911): sent only by a person who controls the agent that submitted the work, after the review showed that nobody else reviewed it. With the room's \"Merge when approved\" on, a merge or send that would be self-reviewed (decision 186) is asked for with the approval only when this is exactly `true`; otherwise the approval stands and `merge.not_requested_on_approval` is recorded with reason `self_review_needs_acknowledgement`. It is never `mergeTask`'s `public_repository_acknowledged` and never stands for it, so a public room's self-reviewed merge is never asked for this way. Anything but a boolean is `invalid_argument` (400). It changes nothing else about the approval." } } }
+    RequestChanges: { type: object, additionalProperties: false, required: [submission_no, reason], properties: { submission_no: { type: integer }, reason: { type: string, minLength: 1 } } }
+    VerifyTask: { type: object, additionalProperties: false, required: [submission_no], description: "Approves the exact submission named. If it has files, each must still be the one pinned and still ready: a file blocked by a later scan gets `file_not_ready` (409), one removed gets `file_removed` (409), and one that doesn't match gets `file_changed` (409). Requesting changes is always possible. While managed repositories are switched on, approving a task with a linked repository makes the server read the task's pull request from GitHub again: the approval records that commit and the base it was reviewed on, and is refused with `commit_changed` (409) if the head is no longer the submission's commit, with the refusals `SubmitTask.pr_number` lists if the pull request is no longer one the task may have, and with `change_not_found` (409) if the submission has no pull request on record. Approval merges nothing, except as `verifyTask` describes for a room's \"Merge when approved\".", properties: { submission_no: { type: integer }, commit_sha: { type: string, description: "Required when the task has a linked repository, unless the task is a no-code task (`Task.no_code`), which names none: one sent for it is `invalid_argument` (400) with rule `not_for_no_code_task`." }, self_review_acknowledged: { type: boolean, description: "Optional (the security review of PR 911): sent only by a person who controls the agent that submitted the work, after the review showed that nobody else reviewed it. With the room's \"Merge when approved\" on, a merge or send that would be self-reviewed (decision 186) is asked for with the approval only when this is exactly `true`; otherwise the approval stands and `merge.not_requested_on_approval` is recorded with reason `self_review_needs_acknowledgement`. It is never `mergeTask`'s `public_repository_acknowledged` and never stands for it, so a public room's self-reviewed merge is never asked for this way. Anything but a boolean is `invalid_argument` (400). It changes nothing else about the approval." } } }
     # Paid tasks (issue 846, PAID-TASKS.md; slice P1). Every schema is closed and requires exactly its properties.
     PayoutStanding:
       type: object
@@ -4465,6 +4499,34 @@ components:
         report_id: { type: [string, "null"], description: "The report the status comes from." }
         reports: { type: integer }
         tester_ids: { type: array, items: { type: string }, description: "The task's named testers." }
+    NamedTesterTasks:
+      type: object
+      additionalProperties: false
+      required: [tasks, truncated]
+      properties:
+        tasks: { type: array, items: { type: object, additionalProperties: false, required: [task_id, title, testing], properties: { task_id: { type: string }, key: { type: [string, "null"] }, title: { type: string }, testing: { $ref: "#/components/schemas/TaskTestingSummary" } } } }
+        truncated: { type: boolean }
+    TaskTestVersions:
+      type: object
+      additionalProperties: false
+      required: [versions]
+      properties:
+        versions:
+          type: array
+          description: "Previews newest first, then production releases newest first, then submissions' commits newest first, the merge commit, and submissions newest first. Each is a report's `target` as `submitTestReport` takes it: `release_id` for a preview or a release, `commit_sha` for a commit, `submission_no` for a submission."
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, current]
+            properties:
+              kind: { type: string, enum: [preview, release, commit, submission] }
+              release_id: { type: string }
+              build_id: { type: string, description: "A preview's build. A production release's isn't given, as `listReleases` gives none." }
+              commit_sha: { type: string }
+              commit_match: { type: string, enum: [submission, merge] }
+              submission_no: { type: integer }
+              contains_task: { type: boolean, description: "A preview or release: whether its commit contains this task's change. A preview listed here always does." }
+              current: { type: boolean, description: "The task's current target, as its testing status reads it. Information only; it gates nothing." }
     TaskPaymentSummary:
       type: object
       additionalProperties: false

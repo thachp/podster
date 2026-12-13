@@ -196,7 +196,7 @@ Built and reviewed against the [lifecycle checklist](../security/lifecycle-check
 | --- | --- | --- |
 | QA-01 | A person reports manually on the preview build: explicit language selection, browser preference, fallback | Report names the build ID and commit; per-item results shown on the task and the Testing page |
 | QA-02 | An agent reports automated through MCP on the commit | Accepted; naming the preview is `version_not_viewable` |
-| QA-03 | A guest not named tester; an outsider; a guest named tester | A guest who can't read the task gets `task_not_found`, on purpose, as for any task they can't see (a guest who can read it but isn't named gets `not_allowed`); an outsider gets `workspace_not_found`; reading, linking or erasing a report they can't read is `report_not_found`; the named tester succeeds |
+| QA-03 | A guest not named tester; an outsider; a guest named tester | A guest who can't read the task gets `task_not_found` on submitting a report and on the task's report list, on purpose, as for any task they can't see; a guest who can read it but isn't named gets `not_allowed` on submitting; reading one report, linking it or erasing it, on a task they can't read, is `report_not_found`; an outsider gets `workspace_not_found`; the named tester succeeds |
 | QA-04 | Testing off, then on | Submit `testing_off`; reports still readable; nothing lost |
 | QA-05 | A new preview build replaces the tested one | Status "not tested on the current build"; a new report shows both in history |
 | QA-06 | A failing report links a bug and creates a follow-up | Both linked; tested task's state unchanged |

@@ -208,6 +208,17 @@ export function waitingFor(updatedAt: number, now: number) {
 }
 
 /**
+ * Under a record's state, for a record set aside from its task (`retired_at`, PAID-TASKS.md section 3.6): the task's own reads
+ * show only the record it carries now, so an operator needs to tell this older funding from the task's current one. Null for
+ * the record the task carries.
+ */
+export function setAsideLine(retiredAt: number | null | undefined, now: number) {
+  if (typeof retiredAt !== "number") return null;
+  const waited = waitingFor(retiredAt, now);
+  return `Set aside from its task ${waited === "just now" ? waited : `${waited} ago`}, after a refund before acceptance. The task carries a newer record.`;
+}
+
+/**
  * Open in Stripe ↗: Stripe's test-mode Dashboard on a fixed host, built from the row's PaymentIntent ID, checked against the
  * contract's pattern. Never a URL the API or an agent supplied.
  */

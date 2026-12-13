@@ -912,9 +912,12 @@ mod connected_tests {
         assert_eq!(connected_list(Some("sk_test_x"), "acct_1", since), None);
         let live = concat!("rk_", "live_51Fake0000000000000000000000");
         assert_eq!(connected_list(Some(live), "acct_1", since), None);
-        for account in ["acct_", "acc_1", "acct_1/../x", "acct_1\r\nx: y"] {
-            assert_eq!(connected_list(Some(KEY), account, since), None, "{account}");
-        }
+        // Each case by its position, so no account-shaped value is formatted into a message.
+        let refused: Vec<bool> = ["acct_", "acc_1", "acct_1/../x", "acct_1\r\nx: y"]
+            .iter()
+            .map(|account| connected_list(Some(KEY), account, since).is_none())
+            .collect();
+        assert_eq!(refused, [true; 4]);
         assert_eq!(
             connected_list(Some(KEY), "acct_1", ConnectedList::PayoutsSince(-1)),
             None

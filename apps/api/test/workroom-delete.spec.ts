@@ -662,6 +662,158 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect(await indexRows(id)).toEqual([{ workspace_id: id }]);
   });
 
+  const owingRows = (id: string) => runInDurableObject(INDEX(), (_: any, state: any) =>
+    state.storage.sql.exec("SELECT workspace_id, deleted_at, owed, oldest_owed_at, wake_attempts, next_wake_at FROM owing_room WHERE workspace_id = ?", id).toArray()) as Promise<any[]>;
+
+  it("keeps a room erased while it still owes its app's deletions on an operators-only owing list, and its erasure waits for that note (ruling of 2026-12-12)", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const id = await deleted();
+    // A retired label's store owed its deletion, which no store provider here will delete.
+    const label = `ow${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`;
+    const storeName = `podster-store-${crypto.randomUUID().replace(/-/g, "")}`;
+    await inRoom(id, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_app_store_provider_off (x INTEGER)");
+      sql.exec("INSERT INTO app_label (label, kind, current, created_at, retired_at) VALUES (?, 'production', NULL, 1, 2)", label);
+      sql.exec("INSERT INTO app_store (label, kind, store_name, store_id, recorded_at, create_sent_at, made_at, delete_owed_at, delete_cause, delete_next_at, updated_at) VALUES (?, 'd1', ?, ?, 1, 1, 2, 5, 'label_retired', 5, 5)", label, storeName, crypto.randomUUID());
+    });
+    const owing = (who: Who) => api(who, "GET", "/v1/moderation/deleted-workspaces/owing");
+    const restorable = async () => (await api(OPERATOR, "GET", "/v1/moderation/deleted-workspaces")).body.workspaces.map((w: any) => w.workspace_id);
+    // Inside its 7 days it is restorable, not owing.
+    expect(await restorable()).toContain(id);
+    expect((await owing(OPERATOR)).body.workspaces.some((w: any) => w.workspace_id === id)).toBe(false);
+    // Due its erasure while the index can't be reached: the erasure waits, since what is owed must be recorded first.
+    const [{ deleted_at }] = await all(id, "SELECT deleted_at FROM room_deletion");
+    await inRoom(id, (sql) => {
+      sql.exec("CREATE TABLE test_deleted_rooms_down (x INTEGER)");
+      sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
+      sql.exec("DELETE FROM test_deletion_now");
+      sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", deleted_at + 7 * DAY + 1);
+    });
+    await alarmPass(stub(id));
+    expect((await all(id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(0);
+    expect(await owingRows(id)).toEqual([]);
+    // The index answers again: noted as owing, off the restorable list, then erased.
+    await inRoom(id, (sql) => void sql.exec("DROP TABLE test_deleted_rooms_down"));
+    await alarmPass(stub(id));
+    expect((await all(id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(1);
+    expect(await indexRows(id)).toEqual([]);
+    expect(await restorable()).not.toContain(id);
+    const listed = await owing(OPERATOR);
+    expect(listed.status, listed.text).toBe(200);
+    // IDs, counts and times only: never its name, owner, organization, label or the store's name or ID.
+    expect(listed.body.workspaces.find((w: any) => w.workspace_id === id)).toEqual({ workspace_id: id, deleted_at, owed: 1, oldest_owed_at: 5 });
+    for (const secret of [NAME, OWNER.id, ORG, label, storeName]) expect(listed.text).not.toContain(secret);
+    // The store's record outlived the erasure, for its deletion job.
+    expect(await all(id, "SELECT label FROM app_store")).toEqual([{ label }]);
+    // Operators only: the owner, an admin, an agent and an outsider are refused, as on every operators' route.
+    for (const who of [OWNER, ADMIN, MEMBER, OUTSIDER]) {
+      const refused = await owing(who);
+      expect([refused.status, refused.code], who.id).toEqual([403, "not_allowed"]);
+      expect(refused.text).not.toContain(id);
+    }
+    // Past its 7 days, the index's pruning of restorable rooms leaves an owing room alone.
+    await indexCall("note", { workspace_id: `ws_fresh_${crypto.randomUUID().replace(/-/g, "")}`, deleted_at: Date.now() });
+    expect((await owingRows(id)).map((row) => row.owed)).toEqual([1]);
+    // The room's own answer to the index's wake: what it owes, then nothing once its store is gone.
+    const ask = () => stub(id).fetch("https://workspace/internal/room-deletion-owing", { method: "POST", body: "{}" }).then((res: Response) => res.json() as Promise<any>);
+    expect(await ask()).toEqual({ owed: 1, oldest_owed_at: 5 });
+    await inRoom(id, (sql) => void sql.exec("UPDATE app_store SET gone_at = 6, delete_next_at = NULL"));
+    expect(await ask()).toEqual({ owed: 0, oldest_owed_at: null });
+    // A room that was never made owes nothing.
+    expect(await stub(`ws_never_${crypto.randomUUID().replace(/-/g, "")}`).fetch("https://workspace/internal/room-deletion-owing", { method: "POST", body: "{}" }).then((res: Response) => res.json())).toEqual({ owed: 0, oldest_owed_at: null });
+  });
+
+  it("migrates a restored room still owed its slot from its alarm after a deploy, and takes the slot again (PR 1154's merge with 1153)", async () => {
+    const id = await deleted();
+    expect((await restore(id, OPERATOR)).status).toBe(200);
+    // The alarm gave the slot up before the restore, so the restored room owes taking it again.
+    expect(await all(id, "SELECT id FROM room_slot_owed")).toEqual([{ id: 1 }]);
+    const newest = await inRoom(id, schemaVersionOf);
+    await inRoom(id, (sql) => rewindTo(sql, 111));
+    await alarmPass(stub(id));
+    expect(await inRoom(id, schemaVersionOf)).toBe(newest);
+    expect(await all(id, "SELECT id FROM room_slot_owed")).toEqual([]);
+    expect(await slots()).toContain(id);
+  });
+
+  it("erases a deleted room owing nothing without an owing note, and clears one an earlier uncommitted erasure left (ruling of 2026-12-12; PR 1154's review)", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const id = await deleted();
+    const [{ deleted_at }] = await all(id, "SELECT deleted_at FROM room_deletion");
+    // As an earlier pass leaves it when it noted owing and its erasure then didn't commit, and the room has since come to
+    // owe nothing.
+    expect(await indexCall("owing", { workspace_id: id, deleted_at, owed: 1, oldest_owed_at: 5 })).toEqual({ owing: true });
+    await inRoom(id, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
+      sql.exec("DELETE FROM test_deletion_now");
+      sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", deleted_at + 7 * DAY + 1);
+    });
+    await alarmPass(stub(id));
+    expect((await all(id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(1);
+    expect(await indexRows(id)).toEqual([]);
+    expect(await owingRows(id)).toEqual([]);
+  });
+
+  it("records an owing room's latest count, removes it at nothing owed, and backs off a wake that wasn't answered (ruling of 2026-12-12)", async () => {
+    const room = () => `ws_owing_${crypto.randomUUID().replace(/-/g, "")}`;
+    const [a, b, c] = [room(), room(), room()];
+    // Noted as owing, due a wake at once; the restorable row it had goes.
+    expect(await indexCall("note", { workspace_id: a, deleted_at: Date.now() })).toEqual({ noted: true });
+    const before = Date.now();
+    expect(await indexCall("owing", { workspace_id: a, deleted_at: 1, owed: 3, oldest_owed_at: 100 })).toEqual({ owing: true });
+    expect(await indexRows(a)).toEqual([]);
+    const [first] = await owingRows(a);
+    expect(first).toMatchObject({ deleted_at: 1, owed: 3, oldest_owed_at: 100, wake_attempts: 0 });
+    expect(first.next_wake_at).toBeGreaterThanOrEqual(before);
+    // Noting again records what the room owes now, read from its own records, and keeps a wake already due.
+    await indexCall("owing", { workspace_id: a, deleted_at: 1, owed: 3, oldest_owed_at: 100 });
+    expect(await owingRows(a)).toEqual([first]);
+    await indexCall("owing", { workspace_id: a, deleted_at: 1, owed: 2, oldest_owed_at: 150 });
+    expect((await owingRows(a))[0]).toMatchObject({ owed: 2, oldest_owed_at: 150, next_wake_at: first.next_wake_at });
+    // A note not of the form is refused, and changes nothing.
+    for (const bad of [{ owed: 2 }, { owed: -1, oldest_owed_at: 1 }, { owed: 1.5, oldest_owed_at: 1 }, { owed: 2, oldest_owed_at: 0 }]) {
+      const refused = await indexCall("owing", { workspace_id: a, deleted_at: 1, ...bad });
+      expect(refused.error?.code, JSON.stringify(bad)).toBe("invalid_argument");
+    }
+    expect((await owingRows(a))[0]).toMatchObject({ owed: 2, oldest_owed_at: 150 });
+    // Due rooms, longest waiting first; answers recorded: one answered, one didn't, one owes nothing.
+    await indexCall("owing", { workspace_id: b, deleted_at: 1, owed: 1, oldest_owed_at: 1 });
+    await indexCall("owing", { workspace_id: c, deleted_at: 1, owed: 1, oldest_owed_at: 1 });
+    const due = (await indexCall("owing-due", {})).workspaces as string[];
+    expect(due).toEqual(expect.arrayContaining([a, b, c]));
+    const woke = Date.now();
+    expect(await indexCall("owing-woken", { results: [
+      { workspace_id: a, owed: 1, oldest_owed_at: 100 },
+      { workspace_id: b, failed: true },
+      { workspace_id: c, owed: 0, oldest_owed_at: null },
+      { workspace_id: room(), owed: 4, oldest_owed_at: 9 },
+    ] })).toEqual({ recorded: 3 });
+    const HOUR = 55 * 60 * 1000;
+    const [answered] = await owingRows(a);
+    expect(answered).toMatchObject({ owed: 1, wake_attempts: 0 });
+    expect(answered.next_wake_at).toBeGreaterThanOrEqual(woke + HOUR);
+    const [missed] = await owingRows(b);
+    expect(missed.wake_attempts).toBe(1);
+    expect(missed.next_wake_at).toBeGreaterThanOrEqual(woke + 2 * HOUR);
+    expect(await owingRows(c)).toEqual([]);
+    // Neither is due again yet; a second miss doubles the wait, up to a day.
+    const again = (await indexCall("owing-due", {})).workspaces as string[];
+    expect(again).not.toContain(a);
+    expect(again).not.toContain(b);
+    for (let n = 0; n < 5; n++) await indexCall("owing-woken", { results: [{ workspace_id: b, failed: true }] });
+    const last = Date.now();
+    await indexCall("owing-woken", { results: [{ workspace_id: b, failed: true }] });
+    const [capped] = await owingRows(b);
+    expect(capped.wake_attempts).toBe(7);
+    // At least a day on (55 minutes doubled seven times, capped at a day).
+    expect(capped.next_wake_at).toBeGreaterThanOrEqual(last + 24 * 60 * 60 * 1000);
+    // Nothing owed removes a room; noting it again is idempotent.
+    expect(await indexCall("owing", { workspace_id: a, deleted_at: 1, owed: 0 })).toEqual({ owing: false });
+    expect(await indexCall("owing", { workspace_id: a, deleted_at: 1, owed: 0 })).toEqual({ owing: false });
+    expect(await owingRows(a)).toEqual([]);
+    for (const id of [b]) await indexCall("owing", { workspace_id: id, deleted_at: 1, owed: 0 });
+  });
+
   it("says a room that had an app comes back without its app's data (issue 892, the design's section 8; SVC-10's notice)", async () => {
     const id = await room();
     await inRoom(id, (sql) => void sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", `rs${crypto.randomUUID().replace(/-/g, "").slice(0, 20)}`));

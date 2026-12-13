@@ -1663,8 +1663,15 @@ fn with_stores(mut done: Value, stores: Value) -> Value {
 /// its rooms woken, and each takes its app down at the walk's question (ADR 0010's deployment trigger). **With no
 /// provider configured, which is every deployment today, it returns before it calls any Durable Object:** the cron's
 /// own invocation is all it costs. It does nothing for a schedule it doesn't know.
+///
+/// **The hourly schedule also wakes erased rooms still owing their app's deletions** (issue 892, the architect's ruling of
+/// 2026-12-12), from the deleted-rooms index, whatever the content provider: only while `APP_SERVICES` is on and a D1
+/// credential is configured, and otherwise without calling any object (`principal::deleted_rooms::wake_owing`).
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    if event.cron() == SCRIPTS_CRON {
+        crate::principal::deleted_rooms::wake_owing(&env).await;
+    }
     if Provider::from_env(&env).is_none() {
         return;
     }

@@ -140,6 +140,34 @@ paths:
                         deleted_at: { type: integer }
                         restorable_until: { type: integer }
         default: { $ref: "#/components/responses/Error" }
+  /v1/moderation/deleted-workspaces/owing:
+    get:
+      operationId: listOwingDeletedWorkspaces
+      tags: [queries]
+      summary: "The rooms whose content was erased, 7 days after their owners deleted them, while their app's store or managed databases were still owed their deletion (issue 892; the architect's ruling of 2026-12-12; decisions 276 and 279), as `{ workspaces }`, the longest owing first, at most 200, each `{ workspace_id, deleted_at, owed, oldest_owed_at }`: `owed` counts the store and database records the room's deletion jobs haven't finished (a database's until the deployment's ledger has its place back, a store's until D1 said gone), and `oldest_owed_at` is when the oldest was owed. Operators only: a person the deployment's OPERATORS names, never an agent, everyone else `not_allowed` (403), as every operators' route. IDs, counts and times only, never a room's name, owner, organization, label, or a database's name or ID. A read model that authorizes nothing. A room is listed by its own alarm before its erasure, which waits for that note, and noted again as what it owes changes; its last confirmed delete takes it off. The same list is what wakes these rooms: each hour, only while `APP_SERVICES` is on and a D1 credential is configured, each listed room is asked what it owes, which starts its deletion job, and one that owes nothing is taken off; while off, nothing runs and the counts stay as last noted. Rooms still inside their 7 days are in `listDeletedWorkspaces`, never here. A read: nothing is recorded."
+      responses:
+        "200":
+          description: "`{ workspaces }`"
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [workspaces]
+                properties:
+                  workspaces:
+                    type: array
+                    maxItems: 200
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [workspace_id, deleted_at, owed, oldest_owed_at]
+                      properties:
+                        workspace_id: { type: string }
+                        deleted_at: { type: integer }
+                        owed: { type: integer, minimum: 1 }
+                        oldest_owed_at: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
   /v1/moderation/organizations/{org}/restore:
     parameters: [{ name: org, in: path, required: true, schema: { type: string } }]
     post: { operationId: restoreOrganization, tags: [commands], parameters: [{ $ref: "#/components/parameters/idempotencyKey" }], summary: "A Podster operator restores an organization deleted within the last 7 days, before its details are erased (decision 278). Operators only: a person the deployment's OPERATORS names, never an agent, everyone else `not_allowed` (403). The organization comes back with its name, its audit, its release switch and delegation as they were, and the person who deleted it as its only admin, through the gateway's directory, which follows this answer; its agents stay disconnected, for an admin to reconnect with new credentials. Other people, invitations, credentials, Runner pairings, agents' places in rooms and its rooms don't come back: each room is restored on its own, by `restoreWorkspace`, while its own window lasts. Its own events record `organization.restored` as Podster, never the operator, whose action the operators' record keeps. 409 `restore_window_closed` after the 7 days or the erasure, 409 `invalid_transition` for an organization that isn't deleted. A retry with the same key gets the first answer. Answers `{ status: \"restored\", deleted_by }`.", responses: { "200": { description: "`{ status: \"restored\", deleted_by }`", content: { application/json: { schema: { type: object, required: [status, deleted_by], properties: { status: { type: string, enum: [restored] }, deleted_by: { type: string } } } } } }, default: { $ref: "#/components/responses/Error" } } }

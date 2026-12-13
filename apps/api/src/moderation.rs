@@ -1531,6 +1531,20 @@ pub async fn list_deleted_rooms(env: &Env, caller: &Caller) -> R<Response> {
     )?)
 }
 
+/// `GET /v1/moderation/deleted-workspaces/owing` (`listOwingDeletedWorkspaces`; issue 892, the architect's ruling of
+/// 2026-12-12): the rooms erased while their app's store or managed databases were still owed their deletion, the
+/// longest owing first, at most 200, each `{ workspace_id, deleted_at, owed, oldest_owed_at }`. Operators only, everyone
+/// else `not_allowed`, as every operators' route. IDs, counts and times only. A read model that authorizes nothing.
+pub async fn list_owing_deleted_rooms(env: &Env, caller: &Caller) -> R<Response> {
+    require_operator(env, caller)?;
+    let listed =
+        principal::deleted_rooms::call(env, principal::deleted_rooms::OWING_LIST, &json!({}))
+            .await?;
+    Ok(Response::from_json(
+        &json!({ "workspaces": listed["workspaces"] }),
+    )?)
+}
+
 /// Test builds only: each call of a reconcile pass counted in `test_reconcile_calls`, if a test made it, so a test can
 /// show the scheduled handler calls this object only when a content provider is configured.
 #[cfg(feature = "failpoints")]

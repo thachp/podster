@@ -86,7 +86,10 @@ describe("an opening's catalog ID", () => {
   it("isn't changed by an update", async () => {
     const id = await room();
     const made = await open(id, { title: "QA", catalog_id: "qa" });
-    const changed = await api("PUT", `/v1/workspaces/${id}/roles/${made.body.id}`, { policy_version: await version(id), title: "Test lead", catalog_id: "architect" });
+    // An update's body doesn't name `catalog_id`, so sending one is refused, and the opening keeps the one it was made from.
+    const refused = await api("PUT", `/v1/workspaces/${id}/roles/${made.body.id}`, { policy_version: await version(id), title: "Test lead", catalog_id: "architect" });
+    expect([refused.status, refused.body?.error?.code], refused.text).toEqual([400, "invalid_argument"]);
+    const changed = await api("PUT", `/v1/workspaces/${id}/roles/${made.body.id}`, { policy_version: await version(id), title: "Test lead" });
     expect(changed.status, changed.text).toBe(200);
     expect(changed.body.catalog_id).toBe("qa");
   });

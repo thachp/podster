@@ -27,6 +27,7 @@ import { A2A_CAPABILITIES, type LifecycleOptions } from "./a2a/lifecycle";
 import { buildOAuth, resourceKind, routeOAuth } from "./oauth";
 import { filterPublicRead, publicPassthrough, PUBLIC_READ_CAPABILITIES } from "./public/reads";
 import { roomReadWithNames } from "./member-names";
+import { logged } from "./request-log";
 
 // The public read for `apps/web`, by service binding only (M4 step 7).
 export { PublicReads } from "./public/reads";
@@ -57,6 +58,8 @@ export interface Env {
   /** Overrides the counter's limits. Tests only. */
   STRICT_PER_MINUTE?: string;
   STRICT_PER_DAY?: string;
+  /** "1" logs an ID-only line as each request and API call starts and ends (request-log.ts). The accessibility run only. */
+  REQUEST_LOG?: string;
   /** Email sign-in, off unless all three are set, and only on the application host. See email-sign-in.ts. */
   ENABLE_EMAIL_SIGNIN?: string;
   EMAIL?: EmailBinding;
@@ -318,11 +321,12 @@ export async function resolveAgent(env: Env, provider: "agent_auth" | "mcp_oauth
   return { kind: "agent", id: row.id, org: row.org_id, generation: row.generation, linker: { person: row.linker_id, since: row.linked_at, admin: Boolean(row.linker_admin) } };
 }
 
-export async function callApi(env: Pick<Env, "API" | "ASSERTION_SIGNING_JWK">, identity: Identity, call: ApiCall, timeoutMs = API_TIMEOUT_MS): Promise<Response> {
+export async function callApi(env: Pick<Env, "API" | "ASSERTION_SIGNING_JWK" | "REQUEST_LOG">, identity: Identity, call: ApiCall, timeoutMs = API_TIMEOUT_MS): Promise<Response> {
   const headers: Record<string, string> = { "x-podster-assertion": await mintAssertion(identity, env.ASSERTION_SIGNING_JWK), "content-type": "application/json" };
   if (call.idempotencyKey) headers["idempotency-key"] = call.idempotencyKey;
   try {
-    return await env.API.fetch(new Request(`https://api.internal${call.path}`, { method: call.method, headers, body: call.body, signal: AbortSignal.timeout(timeoutMs) }));
+    const url = `https://api.internal${call.path}`;
+    return await logged(env, "api", call.method, url, () => env.API.fetch(new Request(url, { method: call.method, headers, body: call.body, signal: AbortSignal.timeout(timeoutMs) })));
   } catch (error) {
     // A panic in the API hangs its request, so callers get a clear answer instead of hanging too.
     return denied("upstream_unavailable", (error as Error)?.name === "TimeoutError" ? 504 : 502);
@@ -1920,7 +1924,7 @@ function insecureRequest(request: Request, env: Env): Response | null {
   return new Response(null, { status: 301, headers: { location: `${new URL(env.BASE_URL).origin}${url.pathname}${url.search}` } });
 }
 
-export default {
+const entry = {
   // The resource URL comes from the environment, so the provider is built per deployment rather than at import.
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(Promise.all([cleanUp(env), retryDepartures(env), sweepPairings(env), sweepOrgDeletions(env)]));
@@ -1955,4 +1959,10 @@ export default {
     }
     return withHsts(await routeOAuth(oauth, request, env, ctx, appHandler), env);
   },
+};
+
+export default {
+  scheduled: entry.scheduled,
+  // Each request's start and end, only when REQUEST_LOG is "1" (request-log.ts).
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) => logged(env, "gateway", request.method, request.url, () => entry.fetch(request, env, ctx)),
 };

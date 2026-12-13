@@ -18,6 +18,7 @@ import { runnerRulesProblems } from "./runner-rules.mjs";
 import { readRunnerSources, runnerAnswerProblems, runnerKeys } from "./runner-answers.mjs";
 import { ideaRewardProblems } from "./idea-rewards.mjs";
 import { checkLock } from "./operations-lock.mjs";
+import { closedBodyProblems } from "./closed-bodies.mjs";
 import { orgBodyProblems } from "./org-bodies.mjs";
 import { trackedAttributeFiles, unionProblems } from "./union-attributes.mjs";
 import { contractTailProblems } from "./sorted-tails.mjs";
@@ -251,14 +252,9 @@ for (const schema of ["RepoRequest", "RepoLink", "RoomRepository", "RepoGrant", 
   if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 }
 
-// The older command bodies that ignored a field they don't name refuse it now, so their contract bodies stay closed (architect
-// 2026-12-13, ARCHITECTURE.md "Who owns what").
-for (const operationId of ["createWorkspace", "createTask", "updateTask", "setReviewer", "setRequester", "assignTask", "acceptTask", "declineTask", "releaseTask", "submitTask", "requestChanges", "verifyTask", "cancelTask"]) {
-  const found = operations.get(operationId);
-  let schema = found?.op.requestBody?.content?.["application/json"]?.schema;
-  if (schema?.$ref) schema = api.components.schemas[schema.$ref.split("/").pop()];
-  if (schema?.additionalProperties !== false) problems.push(`${operationId}: its body isn't closed`);
-}
+// Every command body is closed, and the API's allow-lists in apps/api/src/closed_bodies.rs name exactly each one's contract
+// properties (architect 2026-12-13, ARCHITECTURE.md "Who owns what"; closed-bodies.mjs).
+problems.push(...closedBodyProblems(api, readFileSync(new URL("../../apps/api/src/closed_bodies.rs", import.meta.url), "utf8")));
 
 // Existing repositories (issue 741, EXISTING-REPO.md section 9): slice E4 built the gateway's routes and slice E5 the room's
 // link command and its job; sync, send and revoke wait on E6 to E8. The room's link command is a person's, shaped like the room's other repository commands, with a key; the

@@ -93,11 +93,13 @@ task state or permission logic, and the API never trusts anything a public calle
   dropped, never forwarded and never refused, so a caller can't reach another route or name an identity, owner or role.
   That holds for every tool, `create_workroom` included: a `visibility` or `owner` it sends is dropped, and the room is
   private and owned by the person who linked the credential, as always. The API decides on what arrives. A command body
-  the contract closes with `additionalProperties: false` refuses a field it doesn't name with `invalid_argument`:
-  `createAgentWorkroom`'s and `updateTask`'s among many, and since the architect's ruling of 2026-12-13 also
-  `createWorkspace`, `createTask` and every other task verb, which used to ignore one. Bodies the contract still leaves
-  open (room members, roles and access, invitations, pairing, task messages and the inbox among them) may still ignore
-  one. An agent tool drops an argument its capability doesn't define before the call either way, so for an agent a
+  the contract closes with `additionalProperties: false` refuses a field it doesn't name with `invalid_argument`, and
+  since the architect's ruling of 2026-12-13 every API command body is closed: `createWorkspace`, `createTask`, the task
+  verbs, room members, roles and access, invitations, pairing, task messages, agents' registration and names, wake and the
+  inbox among those that used to ignore one. Each refuses after its own authorization, so whoever may not act is answered
+  as before, and a refused body stores nothing under its idempotency key. The API's allow-lists for those are in
+  `apps/api/src/closed_bodies.rs`, and `packages/contracts` checks that every command body is closed and that each list
+  names exactly its contract's properties. An agent tool drops an argument its capability doesn't define before the call either way, so for an agent a
   misspelled optional argument is lost silently. So no optional field may widen access by being absent: a room's
   visibility is never set at creation, and making a room public is its own command.
 - Rate limits every request per client, capability execution and MCP calls per credential (120 a minute), dashboard calls per person on their own limit (600 a minute since 2026-11-29, when it moved off the credentials' 120 because the web makes several reads a page), and claims, consent, organizations, rooms and invitations per person, using Cloudflare's rate-limit binding. Those limits are approximate: on staging, a limit of 20 a minute first refused at request 43 over one connection and 170 over new connections. Sign-in, OAuth and agent registration, and token requests use an exact count per route and client in a `StrictCounter` Durable Object: 20 a minute, plus 500 a day on the two registration routes, because they leave long-lived records. A day limit elsewhere would let anyone sharing an address lock out its agents' token refreshes. An hourly cron removes expired sign-in state and agents nobody claimed. A limiter failure lets requests through. `capability/list`, `describe` and `agent/status` count only per client, because agents poll them. Everyone on one address shares its limit, so an agent should poll its inbox at most every few seconds. JSON-RPC batches on `/mcp` are refused, with its bodies capped at 4 MiB. Sign-in and registration routes cap the body and the `Authorization` header at 16 KiB, and `next` at 8 KiB, because it's stored with extra encoding.

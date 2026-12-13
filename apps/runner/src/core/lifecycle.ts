@@ -109,7 +109,7 @@ import { pullRequestUrl, RepoPathError } from "./repository.js";
 import { deliverableOfFactsKey, type DeliverableType } from "./deliverables.js";
 import { readTaskDetail, sha256Hex, type TaskDetail } from "./prompt.js";
 import { readRoomFacts } from "./setup.js";
-import { cleanIdea, cleanResult, cleanWorkLog, ideaFitsReview, composeBlockedNote, composeNote, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
+import { cleanIdea, cleanResult, cleanWorkLog, ideaFitsReview, composeBlockedNote, composeNote, machinePaths, type MachineHome, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
 import { parseRunResult, type RunIdea, type RunResult, type RunWorkLog } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
@@ -327,6 +327,11 @@ export type LifecycleDeps = {
    * may leave it out.
    */
   home?: string;
+  /**
+   * The machine's own home folder (`os.homedir()`, `process.platform`), written as `~` wherever the agent's words name it
+   * before they're shown or sent (review L2 on PR 1077). `run` always gives it; left out, only the generic rules apply.
+   */
+  machineHome?: MachineHome;
   /** The repository path; without it, a room with a repository refuses its tasks (`repository_unavailable`). */
   repository?: RepositoryPath;
   prompter: OwnerPrompter;
@@ -368,6 +373,8 @@ class Gate {
 }
 
 const keyOf = (workspace: string, task: string) => `${workspace}/${task}`;
+/** Passes on which a lost submit answer is asked for again while Podster can't be reached, before the log is left. */
+const REPLAY_PASSES = 3;
 /** A submission number from Podster's answer: a whole number from 1, or none. */
 const submissionNumber = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) && v >= 1 ? v : undefined);
 /** What marks an offer as new: its latest event, sequence, status and version, never the time it was last listed. */
@@ -434,6 +441,16 @@ export class Lifecycle {
   private readonly ideasShown = new Map<string, string>();
   /** Issue 980: the runs whose work log the owner was shown on a held review, so a yes covers it, by run. Memory only. */
   private readonly workLogsShown = new Map<string, string>();
+  /**
+   * Each run's last `submit_task` request, by task, so a lost answer can be asked for again under its key (review L1 on PR
+   * 1077): the submission number the work log goes to is then Podster's answer to this run's own send, never a later
+   * read's. It carries the note, so it's memory only and forgotten with the words.
+   */
+  private readonly submitsSent = new Map<string, { run_ref: string; args: Record<string, unknown> }>();
+  /** Passes on which asking again for a lost submit answer couldn't reach Podster, by task: bounded by `REPLAY_PASSES`. */
+  private readonly replayPasses = new Map<string, number>();
+  /** The machine-path rules for the agent's words, from the machine's home folder. */
+  private readonly paths: (text: string) => string;
   /** Issue 1029: rooms already told `pair_again_for_references`, so it's logged once until the room or pairing changes. */
   private readonly pairAgainForReferences = new Set<string>();
   /** Issue 1046: rooms already told `pair_again_for_room_rules`, so it's logged once. */
@@ -456,6 +473,7 @@ export class Lifecycle {
     this.policy = { evaluate, issueRunDecision, consumeRunDecision, pinRunBase, ...deps.policy };
     this.newId = deps.newId ?? (() => crypto.randomUUID());
     this.checkInMs = Math.min(Math.max(Math.round(deps.checkInMs ?? CHECK_IN_MS), MIN_CHECK_IN_MS), CHECK_IN_MS);
+    this.paths = machinePaths(deps.machineHome);
   }
 
   /**
@@ -1807,6 +1825,8 @@ export class Lifecycle {
     this.titles.delete(key);
     this.ideasShown.delete(key);
     this.workLogsShown.delete(key);
+    this.submitsSent.delete(key);
+    this.replayPasses.delete(key);
   }
 
   /** The entry as it stands in the record, which a step of the submission may have just saved. */
@@ -1849,8 +1869,15 @@ export class Lifecycle {
     if (signal.aborted) return;
     const task = detail?.task;
     if (task && entry.submission?.key && task.status === "submitted" && task.assignee === agent && entry.expected_version !== null && task.version > entry.expected_version) {
-      // An earlier send went through and its answer was lost: only this agent can have submitted it.
-      return this.submitted(entry, signal, task.submission_no);
+      // An earlier send went through and its answer was lost: only this agent can have submitted it. The submission number
+      // comes from Podster's answer to that send, asked for again under its key, never from this read (review L1 on PR 1077).
+      const replayed = await this.lostSubmissionNo(entry, signal);
+      if (signal.aborted) return;
+      if (replayed === "unknown") {
+        this.log("lifecycle.submit", "unknown", entry);
+        return;
+      }
+      return this.submitted(entry, signal, replayed);
     }
     if (!detail || !task) return notSubmitted("not_readable");
     if (task.assignee !== agent || task.status !== "accepted") return notSubmitted(`task_${task.status}`);
@@ -1865,7 +1892,7 @@ export class Lifecycle {
     }
     const kept = this.results.get(key);
     const result = kept && kept.run_ref === entry.run_ref ? kept.result : null;
-    const cleaned = result ? cleanResult(result) : null;
+    const cleaned = result ? cleanResult(result, this.paths) : null;
     if (sub.sharing === "review" && cleaned?.ok && this.now() - (sub.held_since ?? this.now()) >= REVIEW_HOLD_MS) {
       // Held past its limit with no answer: submitted with Runner's fixed note only, never the agent's words.
       sub = { ...sub, sharing: "withheld" };
@@ -1876,7 +1903,7 @@ export class Lifecycle {
       await this.tellHeld(entry);
       const review = this.deps.prompter.review;
       // Issue 952: the idea Runner would file, shown with the words, so the owner's one answer covers both.
-      let proposed = result?.idea && (await this.ideasAllowed(entry.workspace_id, consumed)) ? cleanIdea(result.idea) : null;
+      let proposed = result?.idea && (await this.ideasAllowed(entry.workspace_id, consumed)) ? cleanIdea(result.idea, this.paths) : null;
       // One too long to review whole is dropped, never shown or sent, and the words are offered as they'd be without it.
       if (proposed?.ok && !ideaFitsReview(proposed.idea)) {
         if (this.ideasShown.get(key) !== `dropped:${entry.run_ref}`) this.log("lifecycle.idea", "not_filed", entry, { code: "idea_too_long" });
@@ -1885,7 +1912,7 @@ export class Lifecycle {
       } else if (proposed?.ok) this.ideasShown.set(key, entry.run_ref as string);
       else this.ideasShown.delete(key);
       // Issue 980: the work log Runner would attach, shown with the words, so the owner's one answer covers it too.
-      const drafted = result?.work_log && (await this.workLogAllowed(entry.workspace_id, consumed)) ? cleanWorkLog(result.work_log) : null;
+      const drafted = result?.work_log && (await this.workLogAllowed(entry.workspace_id, consumed)) ? cleanWorkLog(result.work_log, this.paths) : null;
       if (drafted?.ok) this.workLogsShown.set(key, entry.run_ref as string);
       else this.workLogsShown.delete(key);
       const answer = review
@@ -1919,6 +1946,7 @@ export class Lifecycle {
     const ran = recordOf(this.current(entry));
     if (ran) args.specialists = ran;
     if (pr) Object.assign(args, { commit_sha: pr.commit, pr_number: pr.number, artifacts: [{ uri: pullRequestUrl(pr.full_name, pr.number), label: "Pull request" }] });
+    if (entry.run_ref) this.submitsSent.set(key, { run_ref: entry.run_ref, args });
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
       try {
         const answer = (await this.deps.poller.request("submit_task", args)) as Record<string, unknown> | null;
@@ -1986,7 +2014,7 @@ export class Lifecycle {
     }
     const kept = this.results.get(key);
     const result = kept && kept.run_ref === entry.run_ref ? kept.result : null;
-    const cleaned = result ? cleanResult(result) : null;
+    const cleaned = result ? cleanResult(result, this.paths) : null;
     if (rep.sharing === "review" && cleaned?.ok && this.now() - (rep.held_since ?? this.now()) >= REVIEW_HOLD_MS) {
       await save({ ...rep, sharing: "withheld" });
       this.log("lifecycle.review", "withheld", entry, { code: "review_hold_expired" });
@@ -2097,6 +2125,37 @@ export class Lifecycle {
     return "unknown";
   }
 
+  /**
+   * The submission number of a send whose answer was lost, from Podster's own answer to it: the same request under the same
+   * key, which Podster answers as it answered the first (its idempotency record), once a pass. Only asked when a work log
+   * waits on the number. `undefined` when it can't be known: Runner restarted, so the request and the log are gone;
+   * Podster refused it (its record of the key is gone, or `idempotency_mismatch`); or it couldn't be reached on
+   * `REPLAY_PASSES` passes. The log is then not attached, and the submission stands. `unknown` when Podster couldn't be
+   * reached or limited the rate, on fewer passes than that: the next pass asks again.
+   */
+  private async lostSubmissionNo(entry: RunEntry, signal: AbortSignal): Promise<number | undefined | "unknown"> {
+    const key = keyOf(entry.workspace_id, entry.task_id);
+    const kept = this.results.get(key);
+    if (!entry.run_ref || !kept || kept.run_ref !== entry.run_ref || !kept.result.work_log) return undefined;
+    const sent = this.submitsSent.get(key);
+    if (!sent || sent.run_ref !== entry.run_ref || sent.args.idempotency_key !== entry.submission?.key) return undefined;
+    if (signal.aborted) return "unknown";
+    try {
+      const answer = (await this.deps.poller.request("submit_task", sent.args)) as Record<string, unknown> | null;
+      return answer?.status === "submitted" ? submissionNumber(answer.submission_no) : undefined;
+    } catch (error) {
+      if (!(error instanceof GatewayError)) throw error;
+      if (meaningOf(error) === "refused") {
+        this.log("lifecycle.submit", "replay_refused", entry, { status: error.status, code: error.code });
+        return undefined;
+      }
+      // Unreachable, a server failure or a rate limit: asked again at the next pass, up to the bound.
+      const passes = (this.replayPasses.get(key) ?? 0) + 1;
+      this.replayPasses.set(key, passes);
+      return passes >= REPLAY_PASSES ? undefined : "unknown";
+    }
+  }
+
   private async submitted(entry: RunEntry, signal?: AbortSignal, submissionNo?: number) {
     const key = keyOf(entry.workspace_id, entry.task_id);
     // Issue 952: the run's idea and whether the owner was shown it, taken before the words are forgotten.
@@ -2139,13 +2198,15 @@ export class Lifecycle {
   private async attachWorkLog(entry: RunEntry, log: RunWorkLog, shown: boolean, submissionNo: number | undefined, signal: AbortSignal | undefined): Promise<void> {
     const notAttached = (code: string) => this.log("lifecycle.work_log", "not_attached", entry, { code });
     const consumed = entry.consumed;
-    if (!consumed || !entry.run_ref || submissionNo === undefined) return notAttached("work_log_record_invalid");
+    if (!consumed || !entry.run_ref) return notAttached("work_log_record_invalid");
+    // Podster's answer to this run's own send didn't name its submission, or was lost and can't be asked for again.
+    if (submissionNo === undefined) return notAttached("work_log_submission_unknown");
     if (!(await this.workLogAllowed(entry.workspace_id, consumed))) return notAttached("work_log_policy_off");
     const sharing = (entry.submission as Submission | null)?.sharing;
     if (!(sharing === "share" || (sharing === "approved" && shown))) return notAttached("work_log_words_withheld");
     // Issue 1046: words shared by the room's rule, not by the owner's yes, go only while the room's rules still allow it.
     if (sharing === "share" && (await this.rulesHoldNow(entry.workspace_id, entry.task_id))) return notAttached("work_log_review_required");
-    const cleaned = cleanWorkLog(log);
+    const cleaned = cleanWorkLog(log, this.paths);
     if (!cleaned.ok) return notAttached(cleaned.reason);
     // A pairing made before Runner named `attach_work_log` doesn't hold it, and calling it would read as an authority error.
     if (!(await this.deps.poller.granted()).has("attach_work_log")) return notAttached("pair_again_for_work_log");
@@ -2193,7 +2254,7 @@ export class Lifecycle {
     if (!(sharing === "share" || (sharing === "approved" && shown))) return notFiled("idea_words_withheld");
     // Issue 1046: as for the work log, the room's rules as they stand now.
     if (sharing === "share" && (await this.rulesHoldNow(entry.workspace_id, entry.task_id))) return notFiled("idea_review_required");
-    const cleaned = cleanIdea(idea);
+    const cleaned = cleanIdea(idea, this.paths);
     if (!cleaned.ok) return notFiled(cleaned.reason);
     // A pairing made before Runner named `submit_idea` doesn't hold it, and calling it would read as an authority error.
     if (!(await this.deps.poller.granted()).has("submit_idea")) return notFiled("pair_again_for_ideas");

@@ -98,7 +98,10 @@ type Parsed = { workspaceId: string; taskId?: string; roleId?: string; a2aId?: s
 function parse(method: LifecycleMethod, params: unknown, options: LifecycleOptions): Parsed {
   if (!params || typeof params !== "object" || Array.isArray(params)) throw malformed("params must be an object.");
   const p = params as Record<string, unknown>;
-  const names = ALLOWED[method];
+  // A task's pull request exists only while managed repositories are on, as MCP's submit_task offers pr_number only
+  // then. Off, `prNumber` is refused by name like any other parameter the method doesn't take, as MCP's strict tool
+  // refuses pr_number, and nothing reaches the API.
+  const names = method === "podster.lifecycle.v1.SubmitTask" && !options.managedRepositories ? ALLOWED[method].filter((k) => k !== "prNumber") : ALLOWED[method];
   for (const key of Object.keys(p)) {
     // A2A's own `tenant` may come along empty. A non-empty one is refused like any other parameter, by name: Podster
     // never reads a client's tenant for anything.
@@ -176,9 +179,8 @@ function parse(method: LifecycleMethod, params: unknown, options: LifecycleOptio
       if (typeof p.commitSha !== "string") throw malformed("commitSha is the commit's SHA, as text.");
       args.commit_sha = p.commitSha;
     }
-    // A task's pull request exists only while managed repositories are on, as MCP's submit_task offers pr_number only
-    // then. Off, it's dropped unread, as MCP's tool drops a field it doesn't offer, and never reaches the API.
-    if (p.prNumber !== undefined && options.managedRepositories) {
+    // Only reached while managed repositories are on: off, the key check above refused `prNumber`.
+    if (p.prNumber !== undefined) {
       if (!Number.isSafeInteger(p.prNumber)) throw malformed("prNumber is the pull request's number, a whole number.");
       args.pr_number = p.prNumber;
     }

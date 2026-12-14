@@ -16,6 +16,11 @@
  *   passed a check-in under it, or been stopped; with it goes the effective summary ruling 89 (1) allows: attended or not,
  *   shell or not, outputs held or not, the run limit in minutes, and the **number** of allowed sites, never their names.
  *   Each confirmation is sent with a key stored before it's first sent, retried with it, and a newer one replaces it.
+ * - **The confirmed repository** (decision 7 as the architect ruled it on 2026-12-14, ruling 103). An applied confirmation
+ *   also says which repository the machine's owner last confirmed at the terminal for the room: GitHub's numeric ID from
+ *   `policy.json`'s `rooms[].repository`, never its name, or null for none, so the agent's controller sees "Changed.
+ *   Confirm it in your terminal" when the room links another. When that local repository changes after Podster took an
+ *   applied confirmation, an applied one is owed again for the same revision, with a new key (`owedForRepository`).
  *
  * Nothing here logs. The record holds revisions, codes, a hash and the rules, which are Podster's room settings, never a
  * task's words.
@@ -37,7 +42,22 @@ export const ROOM_RULES_KEPT = 500;
  * one also stores its effective summary before it's first sent (`null` when the local policy couldn't give one; absent
  * until then), so a retry under the same key always sends the same body.
  */
-export type OwedConfirmation = { revision: number; outcome: "applied" | "not_applied"; code: RulesFailCode | null; key: string; summary?: RulesSummary | null };
+export type OwedConfirmation = {
+  revision: number;
+  outcome: "applied" | "not_applied";
+  code: RulesFailCode | null;
+  key: string;
+  summary?: RulesSummary | null;
+  /**
+   * With an applied one's summary, stored with it before it's first sent (ruling 103): the room's repository in the local
+   * policy, as its ID alone, or null for none. Absent when the summary is null or absent, or for one owed before Runner
+   * reported repositories: then the confirmation doesn't carry one, so a retry sends the same body.
+   */
+  repository?: ConfirmedRepository | null;
+};
+
+/** What an applied confirmation reports of the repository the machine's owner confirmed (ruling 103): its ID alone. */
+export type ConfirmedRepository = { provider_repo_id: number };
 
 /** One room's record. Revisions only move forward. */
 export type RoomRulesRecord = {
@@ -50,6 +70,11 @@ export type RoomRulesRecord = {
   confirmed: number;
   /** A confirmation owed, or null. */
   owed: OwedConfirmation | null;
+  /**
+   * The repository ID Podster last took with an applied confirmation that reported one (ruling 103), null for one that
+   * reported none; absent when no confirmation Podster took reported it (before this Runner, or since a new pairing).
+   */
+  confirmed_repo?: number | null;
   updated_at: number;
 };
 
@@ -132,7 +157,7 @@ export function applyAnswer(record: RoomRulesRecord, answer: RulesAnswer, now: n
  * or another agent's record found at open), so it confirms the revisions it holds as itself (`owedFor`).
  */
 export function forPairing(rooms: Record<string, RoomRulesRecord>): Record<string, RoomRulesRecord> {
-  return Object.fromEntries(Object.entries(rooms).map(([k, r]) => [k, { ...r, confirmed: 0, owed: null }]));
+  return Object.fromEntries(Object.entries(rooms).map(([k, { confirmed_repo: _, ...r }]) => [k, { ...r, confirmed: 0, owed: null }]));
 }
 
 /**
@@ -147,9 +172,36 @@ export function owedFor(record: RoomRulesRecord, newId: () => string): OwedConfi
   return failed ? { revision, outcome: "not_applied", code: failed, key: newId() } : { revision, outcome: "applied", code: null, key: newId() };
 }
 
-/** The record after Podster took a confirmation: `confirmed` moves forward, and the owed one goes if it was this one. */
-export function confirmedAt(record: RoomRulesRecord, revision: number, now: number): RoomRulesRecord {
-  return { ...record, confirmed: Math.max(record.confirmed, revision), owed: record.owed && record.owed.revision <= revision ? null : record.owed, updated_at: now };
+/**
+ * The record after Podster took a confirmation: `confirmed` moves forward, and the owed one goes if it was this one. An
+ * applied one that reported a repository (`repository` not undefined) records it as the one Podster holds now.
+ */
+export function confirmedAt(record: RoomRulesRecord, revision: number, now: number, repository?: ConfirmedRepository | null): RoomRulesRecord {
+  const taken = { ...record, confirmed: Math.max(record.confirmed, revision), owed: record.owed && record.owed.revision <= revision ? null : record.owed, updated_at: now };
+  return repository === undefined ? taken : { ...taken, confirmed_repo: repository === null ? null : repository.provider_repo_id };
+}
+
+/**
+ * An applied confirmation to owe again for the revision Podster already took one for, when the room's repository in the
+ * local policy (`local`: its ID, or null for none) isn't the one Podster holds (ruling 103): the machine's owner confirmed
+ * a new one at the terminal, or the record predates the report. Null when the revision isn't applied here, something is
+ * owed already, or nothing changed. Podster takes an applied for the same revision again and replaces what it holds.
+ */
+export function owedForRepository(record: RoomRulesRecord, local: number | null, newId: () => string): OwedConfirmation | null {
+  if (!mayReportRepository(record) || record.confirmed_repo === local) return null;
+  return { revision: knownRevision(record), outcome: "applied", code: null, key: newId() };
+}
+
+/** Whether a room's record could owe a repository report: its highest revision applied and taken, nothing owed. */
+export function mayReportRepository(record: RoomRulesRecord): boolean {
+  const stored = record.stored;
+  return !record.owed && stored !== null && unusable(record) === null && knownRevision(record) === stored.revision && record.confirmed >= stored.revision;
+}
+
+/** A repository ID as Podster takes it: a whole number from 1 to 2^53 - 1. */
+const isRepoId = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
+function isConfirmedRepository(v: unknown): v is ConfirmedRepository {
+  return isObj(v) && Object.keys(v).length === 1 && isRepoId(v.provider_repo_id);
 }
 
 /** The effective summary ruling 89 (1) lets Runner report with an applied confirmation: counts and flags, never a host. */
@@ -188,12 +240,13 @@ export function checkRoomRules(v: unknown): string | null {
     const at = `room_rules[${JSON.stringify(key.slice(0, 80))}]`;
     if (!isObj(r) || r.workspace_id !== key || !isPolicyId(key)) return at;
     if (!isCount(r.confirmed) || !isCount(r.updated_at)) return `${at}.numbers`;
+    if (!(r.confirmed_repo === undefined || r.confirmed_repo === null || isRepoId(r.confirmed_repo))) return `${at}.confirmed_repo`;
     const s = r.stored;
     if (s !== null && (!isObj(s) || !isCount(s.revision) || s.revision < 1 || typeof s.hash !== "string" || !/^[0-9a-f]{64}$/.test(s.hash) || parseRoomRules(s.rules) === null)) return `${at}.stored`;
     const f = r.failed;
     if (f !== null && (!isObj(f) || !isCount(f.revision) || f.revision < 1 || (f.code !== "runner_update_needed" && f.code !== "rules_invalid"))) return `${at}.failed`;
     const o = r.owed;
-    if (o !== null && (!isObj(o) || !isCount(o.revision) || o.revision < 1 || (o.outcome !== "applied" && o.outcome !== "not_applied") || typeof o.key !== "string" || o.key.length < 1 || o.key.length > 128 || (o.outcome === "applied" ? o.code !== null : o.code !== "runner_update_needed" && o.code !== "rules_invalid") || !(o.summary === undefined || o.summary === null || (o.outcome === "applied" && isSummary(o.summary))))) return `${at}.owed`;
+    if (o !== null && (!isObj(o) || !isCount(o.revision) || o.revision < 1 || (o.outcome !== "applied" && o.outcome !== "not_applied") || typeof o.key !== "string" || o.key.length < 1 || o.key.length > 128 || (o.outcome === "applied" ? o.code !== null : o.code !== "runner_update_needed" && o.code !== "rules_invalid") || !(o.summary === undefined || o.summary === null || (o.outcome === "applied" && isSummary(o.summary))) || !(o.repository === undefined || (isObj(o.summary) && (o.repository === null || isConfirmedRepository(o.repository)))))) return `${at}.owed`;
   }
   return null;
 }

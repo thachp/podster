@@ -42,7 +42,9 @@ pub enum WorkLogError {
     Closed,
     /// `work_log_exists` (409): the submission already has its one log, in any state.
     Exists,
-    /// `not_allowed` (403): the log carries prompt excerpts, but its agent's controller hasn't turned them on.
+    /// `not_allowed` (403): the log carries prompt excerpts, but its agent's controller hasn't turned them on, or the agent
+    /// is paired through Runner, which never has them or "share without review"; or a controller's edit wrote an excerpt
+    /// rather than removing one.
     ExcerptsOff,
     /// `version_conflict` (409): the log changed since the caller read it.
     VersionConflict,
@@ -484,13 +486,19 @@ pub struct AttachFacts {
     pub existing: Option<WorkLogState>,
     /// The log carries prompt excerpts.
     pub has_excerpts: bool,
-    /// The agent's controller turned prompt excerpts on for it.
+    /// The agent may send prompt excerpts: its controller turned them on, and it isn't paired through Runner (excerpts are
+    /// MCP only, owner's Q1). Policy decides it from the agent's settings ([`WorkLogSettings`]).
     pub excerpts_on: bool,
+    /// The agent's controller turned "share without review" on for it.
+    pub share_without_review: bool,
 }
 
-/// Whether a log may be attached to this submission now (section 8): one log a submission, only while it's the latest and
-/// still waiting for review, and excerpts only with the controller's opt-in. Who may is policy's; this is what.
-pub fn decide_attach(facts: AttachFacts) -> Result<(), WorkLogError> {
+/// Whether a log may be attached to this submission now (section 8), and the state it's stored in: one log a submission,
+/// only while it's the latest and still waiting for review, and excerpts only with the controller's opt-in. It's
+/// [`WorkLogState::Shared`] at once only with "share without review" on and no excerpts (section 5: a log with excerpts
+/// is always reviewed), and a [`WorkLogState::Draft`] for its controller otherwise. Who may attach is policy's; this is
+/// what.
+pub fn decide_attach(facts: AttachFacts) -> Result<WorkLogState, WorkLogError> {
     if !facts.latest || !facts.awaiting_review {
         return Err(WorkLogError::Closed);
     }
@@ -500,7 +508,58 @@ pub fn decide_attach(facts: AttachFacts) -> Result<(), WorkLogError> {
     if facts.has_excerpts && !facts.excerpts_on {
         return Err(WorkLogError::ExcerptsOff);
     }
-    Ok(())
+    Ok(if facts.share_without_review && !facts.has_excerpts {
+        WorkLogState::Shared
+    } else {
+        WorkLogState::Draft
+    })
+}
+
+/// An agent's work-log settings (section 5 and owner's Q1), on its `Principal`. Both are off by default, and only its
+/// controller or an admin of its organization changes them (`podster_policy::work_log_settings`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkLogSettings {
+    /// A log it sends with no excerpts is shared at once, without its controller's review.
+    pub share_without_review: bool,
+    /// It may send prompt excerpts, at most [`MAX_EXCERPTS`] of [`MAX_EXCERPT_BYTES`], each log always reviewed.
+    pub prompt_excerpts: bool,
+}
+
+/// What a settings write does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsChange {
+    /// The settings already say this: nothing is written and no event is recorded.
+    Unchanged,
+    /// The new settings, to write with their event.
+    Changed(WorkLogSettings),
+}
+
+/// Whether the agent's settings may become `requested` (owner's Q1): an agent paired through Runner can have neither
+/// turned on ([`WorkLogError::ExcerptsOff`], answered `not_allowed`). Prompt excerpts are MCP only, since Runner never
+/// quotes a person; and Runner's sharing follows its owner's review on their machine (Q2), so "share without review" stays
+/// off for it until the spec says Runner may share without review (architect 2026-12-14). Turning either off is always
+/// allowed. Asking for what's already set changes nothing.
+pub fn decide_settings(
+    current: WorkLogSettings,
+    requested: WorkLogSettings,
+    runner_paired: bool,
+) -> Result<SettingsChange, WorkLogError> {
+    if runner_paired && (requested.prompt_excerpts || requested.share_without_review) {
+        return Err(WorkLogError::ExcerptsOff);
+    }
+    Ok(if requested == current {
+        SettingsChange::Unchanged
+    } else {
+        SettingsChange::Changed(requested)
+    })
+}
+
+/// Whether a controller's edit of a draft kept only excerpts the draft already had (section 5: they may remove an
+/// excerpt, never write or change one, since an excerpt is a person's own words). `after` must be `before` with some
+/// excerpts left out, in the same order.
+pub fn excerpts_only_removed(before: &[String], after: &[String]) -> bool {
+    let mut rest = before.iter();
+    after.iter().all(|kept| rest.any(|had| had == kept))
 }
 
 /// A move on an existing log (AGENT-WORK-LOG.md section 5). Who may make each is policy's.

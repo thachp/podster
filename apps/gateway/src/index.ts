@@ -1632,6 +1632,20 @@ const appHandler = {
       const response = await callApi(env, identity, { method: request.method, path: `/v1/agents/${creation[1]}/workroom-creation`, body });
       return json(await response.json(), response.status);
     }
+    // An agent's work-log settings (issue 980), for its controller and its organization's admins. The directory states the
+    // person's own link to the agent, as for its disconnect; the API checks it and decides.
+    const workLog = url.pathname.match(/^\/api\/agents\/([\w-]+)\/work-log-settings$/);
+    if (workLog && ["GET", "PUT"].includes(request.method)) {
+      const body = request.method === "PUT" ? await request.text() : undefined;
+      if (body !== undefined && body.length > 1024) return denied("invalid_argument", 400);
+      let who = identity;
+      if (identity.kind === "person") {
+        const agentLink = await agentLinkOf(env, identity.id, workLog[1]);
+        if (agentLink) who = { ...identity, agentLink };
+      }
+      const response = await callApi(env, who, { method: request.method, path: `/v1/agents/${workLog[1]}/work-log-settings`, body, idempotencyKey: request.headers.get("idempotency-key") ?? undefined });
+      return json(await response.json(), response.status);
+    }
     const agent = url.pathname.match(/^\/api\/agents\/([\w-]+)$/);
     if (agent && request.method === "GET") {
       const response = await callApi(env, identity, { method: "GET", path: `/v1/agents/${agent[1]}` });

@@ -451,8 +451,9 @@ describe("the agent's workrooms", () => {
   it("come from the rooms route, with no 'may be incomplete' and no reads of each room", async () => {
     render(<Screen />);
     await opened();
-    // Each current room's Runner rules status is its own read (issue 1046), and nothing else is read per room.
-    expect(calls.map((call) => call.url).filter((url) => !url.includes("/runner-rules/status/")).sort()).toEqual(["/api/agents/agt_1", "/api/v1/agents/agt_1/rooms", "/api/v1/workspaces"]);
+    // Each current room's Runner rules status is its own read (issue 1046), and nothing else is read per room. The agent's
+    // work-log settings (issue 980) are one read for the agent, not per room.
+    expect(calls.map((call) => call.url).filter((url) => !url.includes("/runner-rules/status/")).sort()).toEqual(["/api/agents/agt_1", "/api/agents/agt_1/work-log-settings", "/api/v1/agents/agt_1/rooms", "/api/v1/workspaces"]);
     expect(screen.queryByText(/may be incomplete/)).toBeNull();
     expect(screen.queryByText(/list was cut/)).toBeNull();
   });
@@ -646,9 +647,43 @@ describe("each workroom's Runner rules (issue 1046, ruling 89 (1))", () => {
     await opened();
     expect(await screen.findByText("podsterdev/customer-order-tracker")).toBeInTheDocument();
     expect(screen.getAllByText("Repository")).toHaveLength(1);
-    // No read says which repository a machine last confirmed, so the demo's flag isn't shown.
+    // Its Runner reported no confirmed repository (an older Runner, or a viewer who doesn't control it): no flag.
     expect(screen.queryByText(/Confirm it in your terminal/)).toBeNull();
     expect(calls.map((call) => call.url)).not.toContain("/api/v1/workspaces/ws_other/repository");
+  });
+
+  // Ruling 103: the flag shows only when its Runner applied the current revision and reported a repository ID other than
+  // the room's ready link's. The room's own name shows as text; the confirmed one is never named.
+  const link = (over: object = {}) => ({ request: null, repository: { id: "rep_1", provider: "github", provider_repo_id: 77, full_name: "podsterdev/order-tracker-v2", visibility: "private", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1, ...over } });
+  const sheetWith = async (statusOver: object, linkOver: object = {}) => {
+    special = (url) => {
+      if (url === "/api/v1/workspaces/ws_mine/runner-rules/status/agt_1") return Response.json(status(statusOver));
+      if (url === "/api/v1/workspaces/ws_other/runner-rules/status/agt_1") return Response.json({ error: { code: "not_found" } }, { status: 404 });
+      if (url === "/api/v1/workspaces/ws_mine/runner-rules") return Response.json(rules);
+      if (url === "/api/v1/workspaces/ws_mine/repository") return Response.json(link(linkOver));
+      return undefined;
+    };
+    render(<Screen />);
+    await opened();
+    expect(await screen.findByText("podsterdev/order-tracker-v2")).toBeInTheDocument();
+  };
+
+  it("flags a repository its Runner confirmed that isn't the room's linked one", async () => {
+    await sheetWith({ confirmed_repository_id: 41 });
+    expect(await screen.findByText("Changed. Confirm it in your terminal")).toBeInTheDocument();
+    expect(screen.getByText("Runner asks you before it writes or checks out the new repository. Workroom rules never name one.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /order-tracker/ })).toBeNull();
+  });
+
+  it.each([
+    ["the repository matches", { confirmed_repository_id: 77 }, {}],
+    ["the status isn't applied", { status: "pending", confirmed_revision: 3, confirmed_repository_id: 41 }, {}],
+    ["nothing was reported", {}, {}],
+    ["the link isn't ready", { confirmed_repository_id: 41 }, { status: "suspended" }],
+  ])("shows no flag when %s", async (_, statusOver, linkOver) => {
+    await sheetWith(statusOver, linkOver);
+    expect(screen.getAllByText("Repository")).toHaveLength(1);
+    expect(screen.queryByText(/Confirm it in your terminal/)).toBeNull();
   });
 
   it("shows no Repository row while managed repositories are off or the room has no link", async () => {

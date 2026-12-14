@@ -170,7 +170,7 @@ describe("attaching a work log (attachWorkLog)", () => {
     ]) expect(refused(await attach(r, body)), JSON.stringify(body).slice(0, 60)).toEqual([400, "invalid_argument"]);
     // Runner's observed part needs a proven Runner pairing (ruling 104; work-log-observed.spec.ts): refused by name here.
     expect(refused(await attach(r, { ...LOG, observed: { tools: [] } }))).toEqual([403, "not_allowed"]);
-    // Prompt excerpts wait for their controller's opt-in, a later slice.
+    // Prompt excerpts need their controller's opt-in, off by default (work-log-settings.spec.ts turns it on).
     expect(refused(await attach(r, { ...LOG, excerpts: ["Make it work offline."] }))).toEqual([403, "not_allowed"]);
     expect(await stored(r)).toEqual([]);
     expect((await attach(r)).status).toBe(200);

@@ -41,6 +41,7 @@ pub mod specialists;
 pub mod task_archive;
 pub mod testing;
 pub mod work_log;
+pub mod work_log_settings;
 pub mod workroom_creation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

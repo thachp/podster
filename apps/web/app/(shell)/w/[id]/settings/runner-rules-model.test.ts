@@ -1,9 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { allowsShell, changesOf, revisionText, rulesTitle, effectiveText, heldAtAccept, rulesSummary, runLimitText, sameRules, siteOf, statusDetail, statusLabel, switchedOff, toBody, validSite, withShell, type RunnerRules } from "./runner-rules-model";
+import { allowsShell, changesOf, repositoryChanged, revisionText, rulesTitle, effectiveText, heldAtAccept, rulesSummary, runLimitText, sameRules, siteOf, statusDetail, statusLabel, switchedOff, toBody, validSite, withShell, type RunnerRules } from "./runner-rules-model";
 
 const NONE: RunnerRules = { require_attended: false, tools: null, network: null, outputs_review: false, max_run_minutes: null };
 
 describe("Runner rules' model", () => {
+  it("flags a changed repository only when applied, reported and different from the room's ready link (ruling 103)", () => {
+    const applied = { agent_id: "agt_1", revision: 2, status: "applied" as const, code: null, confirmed_revision: 2, updated_at: 1, confirmed_repository_id: 41 };
+    const ready = { provider_repo_id: 42, status: "ready" };
+    expect(repositoryChanged(applied, ready)).toBe(true);
+    expect(repositoryChanged(applied, { ...ready, provider_repo_id: 41 })).toBe(false);
+    expect(repositoryChanged({ ...applied, status: "pending" }, ready)).toBe(false);
+    expect(repositoryChanged({ ...applied, confirmed_repository_id: undefined }, ready)).toBe(false);
+    expect(repositoryChanged(applied, { ...ready, status: "degraded" })).toBe(false);
+    expect(repositoryChanged(applied, { provider_repo_id: "42", status: "ready" })).toBe(false);
+    expect(repositoryChanged(applied, null)).toBe(false);
+  });
+
   it("takes shell away and gives it back without touching the room's other tools", () => {
     expect(withShell(null, false)).toEqual(["read", "search", "write", "edit"]);
     expect(withShell(null, true)).toBeNull();

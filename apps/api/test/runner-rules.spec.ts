@@ -388,6 +388,74 @@ describe("status reads (RP-11; gate (3))", () => {
   });
 });
 
+describe("the confirmed repository (decision 7, ruling 103; RP-09)", () => {
+  it("comes only with Applied, by ID alone, from the agent's own Runner pairing, and only its controller reads it back", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    for (const [sent, field] of [
+      [{ revision: 1, outcome: "not_applied", code: "rules_invalid", repository: { provider_repo_id: 41 } }, "repository"],
+      [{ revision: 1, outcome: "not_applied", code: "rules_invalid", repository: null }, "repository"],
+      [{ revision: 1, outcome: "applied", repository: { provider_repo_id: 0 } }, "repository"],
+      [{ revision: 1, outcome: "applied", repository: { provider_repo_id: 9007199254740992 } }, "repository"],
+      [{ revision: 1, outcome: "applied", repository: { provider_repo_id: 4.5 } }, "repository"],
+      [{ revision: 1, outcome: "applied", repository: { provider_repo_id: 41, full_name: "podsterdev/order-tracker" } }, "repository"],
+      [{ revision: 1, outcome: "applied", repository: { full_name: "podsterdev/order-tracker" } }, "repository"],
+      [{ revision: 1, outcome: "applied", repository: "https://github.com/podsterdev/order-tracker" }, "repository"],
+    ] as const) {
+      const r = await confirm(id, sent as Record<string, unknown>);
+      expect([JSON.stringify(sent), r.status, r.code, r.body.error?.details?.field]).toEqual([JSON.stringify(sent), 400, "invalid_argument", field]);
+      expect(r.text).not.toContain("order-tracker");
+    }
+    expect(await all(id, "SELECT * FROM runner_rules_status")).toEqual([]);
+    // Only the agent's own Runner pairing: the same agent's other credential stores nothing.
+    expect((await confirm(id, { revision: 1, outcome: "applied", repository: { provider_repo_id: 41 } }, RUNNER_BARE)).code).toBe("not_allowed");
+    expect(await all(id, "SELECT * FROM runner_rules_status")).toEqual([]);
+    const taken = await confirm(id, { revision: 1, outcome: "applied", repository: { provider_repo_id: 41 } });
+    expect([taken.status, taken.body.status, "confirmed_repository_id" in taken.body]).toEqual([200, "applied", false]);
+    const one = (who: Who) => api(who, "GET", `${rulesPath(id)}/status/${RUNNER.id}`);
+    expect((await one(CONTROLLER)).body.confirmed_repository_id).toBe(41);
+    expect((await one(OWNER)).body.confirmed_repository_id).toBe(41);
+    // The room never sees it: not its admin as such, not its list, and a member reads no row at all.
+    const byAdmin = await one(ADMIN);
+    expect([byAdmin.status, "confirmed_repository_id" in byAdmin.body]).toEqual([200, false]);
+    const listed = (await api(OWNER, "GET", `${rulesPath(id)}/status`)).body.agents;
+    for (const row of listed) expect(row).not.toHaveProperty("confirmed_repository_id");
+    expect((await one(MEMBER)).code).toBe("not_allowed");
+    // The machine's owner confirmed a new repository: the same revision applied again replaces it.
+    expect((await confirm(id, { revision: 1, outcome: "applied", repository: { provider_repo_id: 42 } })).status).toBe(200);
+    expect((await one(CONTROLLER)).body.confirmed_repository_id).toBe(42);
+    expect(await all(id, "SELECT confirmed_repo_id FROM runner_rules_status")).toEqual([{ confirmed_repo_id: 42 }]);
+    // Couldn't apply a later revision keeps it; it shows for the applied revision only, so not while that's pending.
+    expect((await set(id, { outputs_review: true })).status).toBe(200);
+    expect((await confirm(id, { revision: 2, outcome: "not_applied", code: "rules_invalid" })).status).toBe(200);
+    expect(await all(id, "SELECT confirmed_repo_id FROM runner_rules_status")).toEqual([{ confirmed_repo_id: 42 }]);
+    // An Applied that reports none, as null or by leaving it out (an older Runner), holds none.
+    expect((await confirm(id, { revision: 2, outcome: "applied", repository: null })).status).toBe(200);
+    expect(await one(CONTROLLER)).toMatchObject({ status: 200, body: { status: "applied" } });
+    expect((await one(CONTROLLER)).body).not.toHaveProperty("confirmed_repository_id");
+    expect((await confirm(id, { revision: 2, outcome: "applied", repository: { provider_repo_id: 43 } })).status).toBe(200);
+    expect((await confirm(id, { revision: 2, outcome: "applied" })).status).toBe(200);
+    expect((await one(CONTROLLER)).body).not.toHaveProperty("confirmed_repository_id");
+  });
+
+  it("the table holds the ID in range and only beside an applied revision", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    expect((await confirm(id, { revision: 1, outcome: "applied", repository: { provider_repo_id: 41 } })).status).toBe(200);
+    const refused = async (query: string) => inRoom(id, (sql) => {
+      try {
+        sql.exec(query);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    expect(await refused("UPDATE runner_rules_status SET confirmed_repo_id = 0")).toBe(true);
+    expect(await refused("UPDATE runner_rules_status SET confirmed_repo_id = 'podsterdev/order-tracker'")).toBe(true);
+    expect(await refused("UPDATE runner_rules_status SET applied_revision = 0, failed_revision = 1, failed_code = 'rules_invalid', effective_attended = NULL")).toBe(true);
+  });
+});
+
 describe("the accept gate (RP-17; gate (2))", () => {
   it("holds an agent that confirmed here before until it applies the current revision; others aren't held", async () => {
     const id = await room();

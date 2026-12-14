@@ -31,6 +31,7 @@ mod public_claims;
 mod rename;
 pub(crate) mod service_ledger;
 mod specialists;
+mod work_log_settings;
 mod workroom_creation;
 
 const SCHEMA: &str = "
@@ -235,6 +236,27 @@ pub async fn workroom_creation_grant(
     }
     let answer: Value = response.json().await?;
     Ok((text(&answer["org_id"]), text(&answer["granted_org"])))
+}
+
+/// An agent's work-log settings and whether it's paired through Runner, from its own Principal, for a room deciding its
+/// attach (issue 980): `(share_without_review, prompt_excerpts, runner_paired)`. A disconnected agent reads as both off.
+/// An answer that isn't 200 is an error, so a log is never attached on a guess.
+pub async fn work_log_settings_for(env: &Env, agent: &str) -> R<(bool, bool, bool)> {
+    let mut response = internal(env, agent, "/internal/work-log-settings", &json!({})).await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("work log settings unavailable"));
+    }
+    let answer: Value = response.json().await?;
+    let flag = |name: &str| {
+        answer[name]
+            .as_bool()
+            .ok_or_else(|| ApiError::internal("work log settings unavailable"))
+    };
+    Ok((
+        flag("share_without_review")?,
+        flag("prompt_excerpts")?,
+        flag("runner_paired")?,
+    ))
 }
 
 pub async fn departed_since(env: &Env, person: &str, org: &str, since: i64) -> R<bool> {
@@ -1555,6 +1577,9 @@ fn begin_disconnect(sql: &SqlStorage) -> R<()> {
     specialists::clear(sql)?;
     // And its workroom-creation grant (issue 972), which was given for this connection.
     workroom_creation::reset(sql, now_ms())?;
+    // And its work-log settings (issue 980, architect 2026-12-14): set for this connection, so both are off after a
+    // reconnect until someone sets them again.
+    work_log_settings::reset(sql, now_ms())?;
     Ok(())
 }
 
@@ -2731,6 +2756,10 @@ impl Principal {
                 };
                 return Ok(json!({ "org_id": org, "granted_org": granted }));
             }
+            // A room deciding an agent's work-log attach (issue 980): its settings now, and whether it's Runner-paired.
+            "/internal/work-log-settings" => {
+                return work_log_settings::facts(&sql);
+            }
             "/internal/departed" => {
                 let body: Value = req.json().await?;
                 // Tests can't otherwise make this Principal fail to answer.
@@ -3200,7 +3229,9 @@ impl Principal {
                         .is_some_and(|since| *since <= link.since)
             });
         let disconnecting = method == Method::Post && verb.as_deref() == Some("disconnect");
-        if !is_org_admin && !is_self && !(disconnecting && owns_agent) {
+        // Its work-log settings (issue 980) are its controller's too: the same link as a disconnect's.
+        let work_log_settings = verb.as_deref() == Some("work-log-settings");
+        if !is_org_admin && !is_self && !((disconnecting || work_log_settings) && owns_agent) {
             return Err(ApiError::agent_not_found());
         }
         match (method, verb.as_deref()) {
@@ -3456,6 +3487,47 @@ impl Principal {
                 })
             }
             (_, Some("rename")) => Err(ApiError::not_found()),
+            // Its work-log settings (issue 980): read and set by its controller or its organization's admins, never the
+            // agent itself.
+            (method @ (Method::Get | Method::Put), Some("work-log-settings")) => {
+                let kind = if caller.kind == "person" {
+                    podster_policy::PrincipalKind::Person
+                } else {
+                    podster_policy::PrincipalKind::Agent
+                };
+                if !podster_policy::work_log_settings::may_manage_settings(
+                    kind,
+                    is_org_admin,
+                    owns_agent,
+                ) {
+                    return Err(ApiError::not_allowed());
+                }
+                if method == Method::Get {
+                    return work_log_settings::json(&sql);
+                }
+                let body: Value = serde_json::from_str(&req.text().await?)
+                    .map_err(|_| ApiError::invalid_argument())?;
+                crate::closed_bodies::only_keys(
+                    &body,
+                    crate::closed_bodies::SET_AGENT_WORK_LOG_SETTINGS,
+                )?;
+                // As for its other settings: the connection is checked again in the transaction that writes, against the
+                // generation seen before the body arrived, so nothing set before a disconnect is written after it.
+                let seen_generation = int(&conn["generation"]);
+                let key = req.headers().get("idempotency-key")?;
+                let (store, actor, now) = (sql.clone(), caller.id.clone(), now_ms());
+                self.in_transaction(move || {
+                    let still = connection(&store)?.is_some_and(|c| {
+                        c["status"].as_str() == Some(ACTIVE)
+                            && int(&c["generation"]) == seen_generation
+                    });
+                    if !still {
+                        return Err(ApiError::agent_disconnected());
+                    }
+                    work_log_settings::command(&store, &actor, &body, key.as_deref(), now)
+                })
+            }
+            (_, Some("work-log-settings")) => Err(ApiError::not_found()),
             _ => Err(ApiError::not_found()),
         }
     }

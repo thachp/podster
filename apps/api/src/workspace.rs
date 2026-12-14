@@ -6911,6 +6911,8 @@ impl Workspace {
                 } else {
                     None
                 };
+                // The agent's work-log settings, from its own Principal now (issue 980); nobody else's are read.
+                let settings = work_log::settings_of(&self.env, &identity).await?;
                 self.command(
                     &identity,
                     key,
@@ -6923,6 +6925,7 @@ impl Workspace {
                             &who.caller,
                             controller.as_deref(),
                             pairing.as_ref(),
+                            settings,
                             &task,
                             &number,
                             &body,

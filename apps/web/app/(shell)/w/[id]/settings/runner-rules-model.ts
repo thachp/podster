@@ -16,7 +16,23 @@ export type RunnerRulesRoomStatus = { agent_id: string; status: RunnerRulesState
 export type RunnerRulesStatusList = { revision: number; agents: RunnerRulesRoomStatus[] };
 /** What its Runner reported of its effective policy here (ruling 89 (1)): only to the agent's controller, sites as a count. */
 export type RunnerRulesEffective = { attended: boolean; shell: boolean; outputs_held: boolean; run_limit_minutes: number; allowed_sites: number };
-export type RunnerRulesStatus = RunnerRulesRoomStatus & { revision: number; effective?: RunnerRulesEffective };
+/**
+ * `confirmed_repository_id` (ruling 103): the GitHub repository ID its Runner last confirmed at the terminal here, only to
+ * the agent's controller and only once its Runner reported one with an Applied. Never a name or a link.
+ */
+export type RunnerRulesStatus = RunnerRulesRoomStatus & { revision: number; effective?: RunnerRulesEffective; confirmed_repository_id?: number };
+
+/**
+ * Whether the sheet flags "Changed. Confirm it in your terminal" (ruling 103): only when all three hold — its Runner applied
+ * the current revision, it reported the repository it confirmed, and the room's ready link is another repository. An older
+ * Runner, one that reported none, or a room with no ready link shows no flag. Display only: Runner still asks at the
+ * terminal before it writes or checks out a repository, whatever this says.
+ */
+export function repositoryChanged(status: RunnerRulesStatus, link: { provider_repo_id?: unknown; status?: unknown } | null | undefined): boolean {
+  const confirmed = status.confirmed_repository_id;
+  const linked = link?.provider_repo_id;
+  return status.status === "applied" && typeof confirmed === "number" && Number.isSafeInteger(confirmed) && link?.status === "ready" && typeof linked === "number" && linked !== confirmed;
+}
 
 /** The tools in the contract's order, each once. */
 export const RUNNER_TOOLS: RunnerTool[] = ["read", "search", "write", "edit", "shell"];

@@ -378,6 +378,9 @@ pub(crate) const OMIT_WORK_LOG: &[&str] = &["version"];
 pub(crate) const WITHDRAW_WORK_LOG: &[&str] = &["version"];
 /// `removeWorkLog`
 pub(crate) const REMOVE_WORK_LOG: &[&str] = &["version"];
+/// `setAgentWorkLogSettings`
+pub(crate) const SET_AGENT_WORK_LOG_SETTINGS: &[&str] =
+    &["share_without_review", "prompt_excerpts"];
 
 /// `addAppService`
 pub(crate) const ADD_APP_SERVICE: &[&str] = &["binding", "kind", "expected_version"];

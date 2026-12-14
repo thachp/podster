@@ -75,6 +75,17 @@ pub(super) fn json(sql: &SqlStorage) -> R<Value> {
     }))
 }
 
+/// Cleared on a disconnect (architect 2026-12-14), in its transaction: a reconnect starts with both off. An agent never set
+/// writes nothing; one that was records the change, IDs only, as Podster's own.
+pub(super) fn reset(sql: &SqlStorage, now: i64) -> R<()> {
+    if row(sql)?.is_none() {
+        return Ok(());
+    }
+    exec(sql, "DELETE FROM work_log_settings", vec![])?;
+    exec(sql, archive::EVENT_SCHEMA, vec![])?;
+    archive::event(sql, CHANGED, "system", "disconnect", now)
+}
+
 fn request_hash(agent: &str, settings: WorkLogSettings) -> String {
     format!(
         "{:x}",

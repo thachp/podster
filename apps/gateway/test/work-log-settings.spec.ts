@@ -87,13 +87,15 @@ describe("an agent's work-log settings, through the gateway", () => {
     expect(first.status, first.text).toBe(200);
     expect(first.body).toEqual({ share_without_review: false, prompt_excerpts: false, runner_paired: true, set_by: null, set_at: null });
 
-    const on = await dash(controller, "PUT", path, { share_without_review: true, prompt_excerpts: false });
-    expect(on.status, on.text).toBe(200);
-    expect(on.body).toMatchObject({ share_without_review: true, prompt_excerpts: false, set_by: controller.id });
-    expect((await dash(admin, "GET", path)).body).toMatchObject({ share_without_review: true, set_by: controller.id });
-
-    // Runner never quotes a person, so excerpts can't be turned on for a paired agent, by anyone.
-    expect((await dash(admin, "PUT", path, { share_without_review: true, prompt_excerpts: true })).code).toBe("not_allowed");
+    // Neither can be turned on for a Runner-paired agent, by anyone (architect 2026-12-14): Runner never quotes a person,
+    // and its sharing follows its owner's review on their machine. Setting both off is the controller's and the admins'.
+    for (const body of [{ share_without_review: true, prompt_excerpts: false }, { share_without_review: false, prompt_excerpts: true }]) {
+      expect((await dash(controller, "PUT", path, body)).code).toBe("not_allowed");
+      expect((await dash(admin, "PUT", path, body)).code).toBe("not_allowed");
+    }
+    const off = await dash(controller, "PUT", path, { share_without_review: false, prompt_excerpts: false });
+    expect(off.status, off.text).toBe(200);
+    expect(off.body).toMatchObject({ share_without_review: false, prompt_excerpts: false, set_by: null });
     // A closed body.
     expect((await dash(controller, "PUT", path, { share_without_review: false, prompt_excerpts: false, extra: 1 })).code).toBe("invalid_argument");
 
@@ -102,6 +104,6 @@ describe("an agent's work-log settings, through the gateway", () => {
     expect((await dash(bystander, "GET", path)).code).toBe("agent_not_found");
     expect((await dash(bystander, "PUT", path, { share_without_review: false, prompt_excerpts: false })).code).toBe("agent_not_found");
     expect((await dash(controller, "PUT", `/v1${path}`, { share_without_review: false, prompt_excerpts: false })).status).toBe(404);
-    expect((await dash(admin, "GET", path)).body.share_without_review).toBe(true);
+    expect((await dash(admin, "GET", path)).body).toMatchObject({ share_without_review: false, prompt_excerpts: false });
   });
 });

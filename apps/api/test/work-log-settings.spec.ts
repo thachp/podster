@@ -12,7 +12,7 @@ import { alarmQuiet, manualAlarms } from "./alarm";
 
 const BINDINGS = env as any;
 let key: any;
-type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[]; linker?: string; link?: { agent: string; since: number } };
+type Who = { id: string; org: string; kind?: "person" | "agent"; gen?: number; adminOrgs?: string[]; linker?: string; link?: { agent: string; since: number } };
 const AGENT_ORG = "org_wls_agents";
 const CONTROLLER_ID = "per_wls_Controller";
 const ADMIN: Who = { id: "per_wls_admin", org: AGENT_ORG, adminOrgs: [AGENT_ORG] };
@@ -20,7 +20,7 @@ const ADMIN: Who = { id: "per_wls_admin", org: AGENT_ORG, adminOrgs: [AGENT_ORG]
 async function assertion(who: Who) {
   const now = Math.floor(Date.now() / 1000);
   const claims = who.kind === "agent"
-    ? { kind: "agent", org: who.org, gen: 1, linker: { person: who.linker ?? CONTROLLER_ID, since: 10 } }
+    ? { kind: "agent", org: who.org, gen: who.gen ?? 1, linker: { person: who.linker ?? CONTROLLER_ID, since: 10 } }
     : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 }, ...(who.link ? { agent_link: who.link } : {}) };
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
@@ -153,10 +153,23 @@ describe("reading and setting an agent's work-log settings", () => {
     expect(await agentEvents(agent.id)).toHaveLength(1);
   });
 
-  it("can't change a disconnected agent's settings", async () => {
+  it("can't change a disconnected agent's settings, and a disconnect clears them: both are off after a reconnect", async () => {
     const { agent, controller } = await newAgent();
+    expect((await setSettings(controller, agent, ON)).status).toBe(200);
     expect((await api(ADMIN, "POST", `/v1/agents/${agent.id}/disconnect`)).status).toBe(200);
     expect(refused(await setSettings(controller, agent, ON))).toEqual([403, "agent_disconnected"]);
+    expect((await api(ADMIN, "POST", `/v1/agents/${agent.id}/reconnect`)).status).toBe(200);
+    expect((await api(controller, "GET", settingsPath(agent))).body).toEqual({ share_without_review: false, prompt_excerpts: false, runner_paired: false, set_by: null, set_at: null });
+    // Recorded as Podster's own change, IDs only.
+    expect((await agentEvents(agent.id)).filter((e) => e.type === "agent.work_log_settings_changed").map((e) => [e.actor_id, e.reason])).toEqual([
+      [CONTROLLER_ID, "owner.set"],
+      ["system", "disconnect"],
+    ]);
+    // And a log it attaches now, with its new credential, waits for review, excerpts refused.
+    const reconnected: Who = { ...agent, gen: (await api(ADMIN, "GET", `/v1/agents/${agent.id}`)).body.generation };
+    const r = await room(reconnected);
+    expect(refused(await attach(r, reconnected, { ...LOG, excerpts: EXCERPTS }))).toEqual([403, "not_allowed"]);
+    expect((await attach(r, reconnected)).body).toMatchObject({ state: "draft" });
   });
 });
 

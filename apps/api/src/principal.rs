@@ -1577,6 +1577,9 @@ fn begin_disconnect(sql: &SqlStorage) -> R<()> {
     specialists::clear(sql)?;
     // And its workroom-creation grant (issue 972), which was given for this connection.
     workroom_creation::reset(sql, now_ms())?;
+    // And its work-log settings (issue 980, architect 2026-12-14): set for this connection, so both are off after a
+    // reconnect until someone sets them again.
+    work_log_settings::reset(sql, now_ms())?;
     Ok(())
 }
 

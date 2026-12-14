@@ -43,7 +43,8 @@ pub enum WorkLogError {
     /// `work_log_exists` (409): the submission already has its one log, in any state.
     Exists,
     /// `not_allowed` (403): the log carries prompt excerpts, but its agent's controller hasn't turned them on, or the agent
-    /// is paired through Runner, which never has them; or a controller's edit wrote an excerpt rather than removing one.
+    /// is paired through Runner, which never has them or "share without review"; or a controller's edit wrote an excerpt
+    /// rather than removing one.
     ExcerptsOff,
     /// `version_conflict` (409): the log changed since the caller read it.
     VersionConflict,
@@ -265,16 +266,17 @@ pub enum SettingsChange {
     Changed(WorkLogSettings),
 }
 
-/// Whether the agent's settings may become `requested` (owner's Q1): prompt excerpts are MCP only, so an agent paired
-/// through Runner, which never quotes a person, can't have them turned on ([`WorkLogError::ExcerptsOff`]); turning them
-/// off is always allowed. "Share without review" may be set either way for any agent. Asking for what's already set
-/// changes nothing.
+/// Whether the agent's settings may become `requested` (owner's Q1): an agent paired through Runner can have neither
+/// turned on ([`WorkLogError::ExcerptsOff`], answered `not_allowed`). Prompt excerpts are MCP only, since Runner never
+/// quotes a person; and Runner's sharing follows its owner's review on their machine (Q2), so "share without review" stays
+/// off for it until the spec says Runner may share without review (architect 2026-12-14). Turning either off is always
+/// allowed. Asking for what's already set changes nothing.
 pub fn decide_settings(
     current: WorkLogSettings,
     requested: WorkLogSettings,
     runner_paired: bool,
 ) -> Result<SettingsChange, WorkLogError> {
-    if requested.prompt_excerpts && runner_paired {
+    if runner_paired && (requested.prompt_excerpts || requested.share_without_review) {
         return Err(WorkLogError::ExcerptsOff);
     }
     Ok(if requested == current {

@@ -272,22 +272,29 @@ fn settings_are_off_by_default_and_excerpts_are_mcp_only() {
         decide_settings(off, off, true),
         Ok(SettingsChange::Unchanged)
     );
-    // A Runner-paired agent never quotes a person: excerpts can't be turned on for it, but can be turned off.
-    assert_eq!(
-        decide_settings(off, both, true),
-        Err(WorkLogError::ExcerptsOff)
-    );
+    // A Runner-paired agent has neither on (architect 2026-12-14): it never quotes a person, and its sharing follows its
+    // owner's review on their machine. Either can be turned off.
     let share_only = WorkLogSettings {
         share_without_review: true,
         prompt_excerpts: false,
     };
+    let excerpts_only = WorkLogSettings {
+        share_without_review: false,
+        prompt_excerpts: true,
+    };
+    for requested in [both, share_only, excerpts_only] {
+        assert_eq!(
+            decide_settings(off, requested, true),
+            Err(WorkLogError::ExcerptsOff)
+        );
+        assert_eq!(
+            decide_settings(requested, requested, true),
+            Err(WorkLogError::ExcerptsOff)
+        );
+    }
     assert_eq!(
-        decide_settings(off, share_only, true),
-        Ok(SettingsChange::Changed(share_only))
-    );
-    assert_eq!(
-        decide_settings(both, share_only, true),
-        Ok(SettingsChange::Changed(share_only))
+        decide_settings(both, off, true),
+        Ok(SettingsChange::Changed(off))
     );
 }
 

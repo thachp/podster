@@ -71,6 +71,15 @@ check(finds("RunnerRulesStatusList.agents: must be RunnerRulesRoomStatus", ({ ap
 check(finds("RunnerRulesEffective: holds exactly", ({ api }) => { schema(api, "RunnerRulesEffective").properties.hosts = { type: "array" }; }), "an effective summary naming hosts is found");
 check(finds("ConfirmRunnerRules: takes exactly", ({ api }) => { schema(api, "ConfirmRunnerRules").properties.site_names = { type: "array" }; }), "a confirmation that sends site names is found");
 
+// The confirmed repository (ruling 103): an ID alone, sent with a confirmation and read back by the controller only.
+check(finds("RunnerRulesRoomStatus: the room never sees `confirmed_repository_id`", ({ api }) => { schema(api, "RunnerRulesRoomStatus").properties.confirmed_repository_id = { type: "integer" }; }), "a confirmed repository shown to the room is found");
+check(finds("RunnerConfirmedRepository: holds exactly provider_repo_id", ({ api }) => { schema(api, "RunnerConfirmedRepository").properties.full_name = { type: "string" }; }), "a confirmed repository carrying its name is found");
+check(finds("ConfirmRunnerRules.repository: must be RunnerConfirmedRepository or null", ({ api }) => { schema(api, "ConfirmRunnerRules").properties.repository = { type: "string" }; }), "a confirmed repository sent as a link is found");
+check(finds("RunnerConfirmedRepository.provider_repo_id: an integer from 1", ({ api }) => { delete schema(api, "RunnerConfirmedRepository").properties.provider_repo_id.maximum; }), "an unbounded repository ID is found");
+check(finds("RunnerRulesStatus.confirmed_repository_id: an optional integer", ({ api }) => { delete schema(api, "RunnerRulesStatus").properties.confirmed_repository_id["x-audience"]; }), "a confirmed repository not marked for people is found");
+check(finds("RunnerRulesAttention.confirmed_repository_id: an optional integer", ({ api }) => { schema(api, "RunnerRulesAttention").required.push("confirmed_repository_id"); }), "a required confirmed repository is found");
+check(finds("RunnerRulesStatus.repository_name: a rules schema can't name", ({ api }) => { schema(api, "RunnerRulesStatus").properties.repository_name = { type: "string" }; }), "any other repository field is still found");
+
 // The rest of the surface.
 check(finds("Task.runner_rules_revision: must be an integer", ({ api }) => { delete schema(api, "Task").properties.runner_rules_revision; }), "a task read without the revision is found");
 check(finds("Task.runner_rules_revision: must be an integer or null", ({ api }) => { schema(api, "Task").properties.runner_rules_revision.type = "integer"; }), "a revision that can't say unknown is found");

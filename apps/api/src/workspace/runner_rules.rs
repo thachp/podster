@@ -20,7 +20,10 @@
 //! - **Status** (`listRunnerRulesStatus`, `getRunnerRulesStatus`): the room learns status, code, confirmed revision and
 //!   time. The effective summary (ruling 89 (1)) goes only to a person who controls the agent: an admin of the agent's
 //!   organization now, from the gateway's current membership read (`admin_orgs`) against the organization the room holds
-//!   the agent in (gate (3)).
+//!   the agent in (gate (3)). So does `confirmed_repository_id` (decision 7 as ruled 2026-12-14, ruling 103): the GitHub
+//!   repository ID the agent's Runner last confirmed at the terminal, reported with an Applied, which the web compares
+//!   with the room's linked repository to show "Changed. Confirm it in your terminal". Never a name or a link, and never
+//!   to the room. The step `runner_rules_repo` (`0129_runner_rules_repo.sql`) adds its column.
 //! - **The accept gate** ([`require_accept_gate`], gate (2)): an agent that confirmed here before can't accept a task while
 //!   the current revision isn't applied (`runner_rules_pending`), decided by core's `accept_gate` in `acceptTask`'s own
 //!   transaction.
@@ -38,8 +41,9 @@
 use super::*;
 use podster_core::runner_rules::{
     accept_gate, check_keys, check_rules, decide_confirm, decide_set, over_confirm_limit, status,
-    ConfirmOutcome, Confirmation, Current, EffectiveSummary, FailCode, RulesDraft, RulesError,
-    RunnerRules, SetOutcome, Status, StatusRow, CHANGED, CONFIRM_WINDOW_MS, SCHEMA,
+    ConfirmOutcome, Confirmation, Current, EffectiveSummary, FailCode, RepoReport, RulesDraft,
+    RulesError, RunnerRules, SetOutcome, Status, StatusRow, CHANGED, CONFIRM_WINDOW_MS,
+    MAX_REPO_ID, SCHEMA,
 };
 use podster_policy::runner_rules::{
     authorize_agent_status, authorize_paired_confirm, controls_agent, may_list_status,
@@ -51,8 +55,9 @@ use std::collections::HashMap;
 /// agent's confirmation status: room settings and agent IDs, revisions and codes, naming no other table.
 pub(super) const ERASED: &[&str] = &["runner_rules", "runner_rules_status"];
 
-/// A confirmation body's keys: the revision, the outcome, a code and the effective summary's five fields.
-const CONFIRM_KEYS: [&str; 8] = [
+/// A confirmation body's keys: the revision, the outcome, a code, the effective summary's five fields and the repository
+/// its Runner last confirmed (ruling 103).
+const CONFIRM_KEYS: [&str; 9] = [
     "revision",
     "outcome",
     "code",
@@ -61,6 +66,7 @@ const CONFIRM_KEYS: [&str; 8] = [
     "outputs_held",
     "run_limit_minutes",
     "allowed_sites",
+    "repository",
 ];
 
 thread_local! {
@@ -434,11 +440,24 @@ fn confirmation_of(body: &Value) -> Result<Confirmation, RulesError> {
         }
         _ => return Err(RulesError::InvalidArgument("effective")),
     };
+    // `repository` is absent (not reported), null (no repository on the machine) or exactly `{ provider_repo_id }`, an
+    // integer; core checks its range and that it comes only with Applied.
+    let repository = match object.get("repository") {
+        None => RepoReport::NotReported,
+        Some(Value::Null) => RepoReport::NoRepository,
+        Some(Value::Object(repo)) if repo.len() == 1 => RepoReport::Repository(
+            repo.get("provider_repo_id")
+                .and_then(Value::as_i64)
+                .ok_or(RulesError::InvalidArgument("repository"))?,
+        ),
+        Some(_) => return Err(RulesError::InvalidArgument("repository")),
+    };
     Ok(Confirmation {
         revision,
         applied,
         code,
         effective,
+        repository,
     })
 }
 
@@ -447,7 +466,8 @@ fn status_row(sql: &SqlStorage, agent: &str) -> R<(StatusRow, Option<i64>)> {
     let found = rows(
         sql,
         "SELECT applied_revision, failed_revision, failed_code, effective_attended, effective_shell, effective_outputs_held,
-           effective_run_limit_minutes, effective_allowed_sites, updated_at FROM runner_rules_status WHERE agent_id = ?",
+           effective_run_limit_minutes, effective_allowed_sites, confirmed_repo_id, updated_at FROM runner_rules_status
+           WHERE agent_id = ?",
         vec![agent.into()],
     )?;
     let Some(row) = found.first() else {
@@ -481,13 +501,25 @@ fn status_row(sql: &SqlStorage, agent: &str) -> R<(StatusRow, Option<i64>)> {
             allowed_sites: number("effective_allowed_sites")?,
         })
     };
+    let confirmed_repo_id = match &row["confirmed_repo_id"] {
+        Value::Null => None,
+        value => Some(
+            value
+                .as_u64()
+                .filter(|id| (1..=MAX_REPO_ID).contains(id))
+                .ok_or_else(unreadable)?,
+        ),
+    };
     let status = StatusRow {
         applied_revision: revision("applied_revision")?,
         failed_revision: revision("failed_revision")?,
         failed_code,
         effective,
+        confirmed_repo_id,
     };
-    if (status.failed_revision == 0) != status.failed_code.is_none() {
+    if (status.failed_revision == 0) != status.failed_code.is_none()
+        || (status.confirmed_repo_id.is_some() && status.applied_revision == 0)
+    {
         return Err(unreadable());
     }
     Ok((status, row["updated_at"].as_i64()))
@@ -498,14 +530,16 @@ fn store_status(sql: &SqlStorage, agent: &str, row: &StatusRow, now: i64) -> R<(
     exec(
         sql,
         "INSERT INTO runner_rules_status (agent_id, applied_revision, failed_revision, failed_code, effective_attended,
-           effective_shell, effective_outputs_held, effective_run_limit_minutes, effective_allowed_sites, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           effective_shell, effective_outputs_held, effective_run_limit_minutes, effective_allowed_sites, confirmed_repo_id,
+           updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (agent_id) DO UPDATE SET applied_revision = excluded.applied_revision,
              failed_revision = excluded.failed_revision, failed_code = excluded.failed_code,
              effective_attended = excluded.effective_attended, effective_shell = excluded.effective_shell,
              effective_outputs_held = excluded.effective_outputs_held,
              effective_run_limit_minutes = excluded.effective_run_limit_minutes,
-             effective_allowed_sites = excluded.effective_allowed_sites, updated_at = excluded.updated_at",
+             effective_allowed_sites = excluded.effective_allowed_sites,
+             confirmed_repo_id = excluded.confirmed_repo_id, updated_at = excluded.updated_at",
         vec![
             agent.into(),
             (row.applied_revision as i64).into(),
@@ -516,9 +550,25 @@ fn store_status(sql: &SqlStorage, agent: &str, row: &StatusRow, now: i64) -> R<(
             e.map_or(V::Null, |e| flag(e.outputs_held)),
             e.map_or(V::Null, |e| V::from(i64::from(e.run_limit_minutes))),
             e.map_or(V::Null, |e| V::from(i64::from(e.allowed_sites))),
+            row.confirmed_repo_id
+                .map_or(V::Null, |id| V::from(i64::try_from(id).unwrap_or(i64::MAX))),
             now.into(),
         ],
     )
+}
+
+/// What only the agent's controller reads of its row, once it applied a revision: the effective summary (ruling 89 (1)) and
+/// the repository ID its Runner last confirmed (ruling 103). The room never gets either.
+fn add_controller_fields(answer: &mut Value, row: &StatusRow) {
+    if row.applied_revision == 0 {
+        return;
+    }
+    if let Some(effective) = row.effective {
+        answer["effective"] = effective_json(&effective);
+    }
+    if let Some(repo) = row.confirmed_repo_id {
+        answer["confirmed_repository_id"] = json!(repo);
+    }
 }
 
 fn effective_json(e: &EffectiveSummary) -> Value {
@@ -646,7 +696,7 @@ pub(super) fn agent_org(sql: &SqlStorage, agent: &str) -> R<Option<String>> {
 /// `getRunnerRulesStatus`: one agent's row, for the owner and human admins, or a person who controls the agent (an admin of
 /// its organization now: `administers_agent_org`, from the gateway's current membership read against the organization the
 /// room holds the agent in), in the room or not (`caller.role` is `None` outside it). Only that controller also gets
-/// `effective`. An agent not taking part is `not_found` to whoever may ask.
+/// `effective` and `confirmed_repository_id`. An agent not taking part is `not_found` to whoever may ask.
 pub(super) fn get_status(
     sql: &SqlStorage,
     caller: &Caller,
@@ -667,9 +717,7 @@ pub(super) fn get_status(
     let mut answer = room_row(agent, revision, &row, updated_at);
     answer["revision"] = json!(revision);
     if may_see_effective(caller, administers_agent_org) {
-        if let Some(effective) = row.effective.filter(|_| row.applied_revision > 0) {
-            answer["effective"] = effective_json(&effective);
-        }
+        add_controller_fields(&mut answer, &row);
     }
     Ok(answer)
 }
@@ -770,9 +818,7 @@ pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
         }
         let mut answer = room_row(&agent, revision, &row, updated_at);
         answer["revision"] = json!(revision);
-        if let Some(effective) = row.effective.filter(|_| row.applied_revision > 0) {
-            answer["effective"] = effective_json(&effective);
-        }
+        add_controller_fields(&mut answer, &row);
         agents.push(answer);
     }
     Ok(

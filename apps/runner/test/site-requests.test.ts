@@ -33,7 +33,7 @@ import { MemorySecretStore } from "../src/core/storage.js";
 import { TRUST_STATEMENT_SHA256, TRUST_STATEMENT_VERSION } from "../src/core/trust.js";
 import { notListedHosts } from "../src/node/egress-network.js";
 import { runConfigNetwork, type ConfigNetworkDeps, type SiteCloser } from "../src/node/config-network-command.js";
-import { GatewayError } from "../src/core/errors.js";
+import { GatewayError, meaningOf, roomAccessEnded } from "../src/core/errors.js";
 import { AuthorityEnded } from "../src/core/poller.js";
 import { logLine } from "../src/core/runtime.js";
 import { policyText } from "../src/node/policy-file.js";
@@ -349,6 +349,31 @@ describe("the lifecycle files site requests", () => {
     expect(t.lines().filter((l) => l.at === "lifecycle.site_request" && l.outcome === "refused").map((l) => l.code)).toEqual(["site_request_refused"]);
   });
 
+  it("a room that removed or disconnected the agent refuses its request as that room's, never as an ended pairing", async () => {
+    const t = await setup();
+    t.gateway.siteRefusal = { status: 403, code: "access_revoked" };
+    t.offer(detail("tsk_one"));
+    t.refuseNext(["pypi.org"]);
+    await t.pass();
+    await t.pass();
+    // The refusal is final for that request, and the run's submission goes on.
+    expect(t.gateway.submissions.map((s) => s.task_id)).toEqual(["tsk_one"]);
+    expect(t.lines().filter((l) => l.at === "lifecycle.site_request" && l.outcome === "refused")).toMatchObject([{ code: "room_access_ended", workspace: ROOM }]);
+    expect(t.lines().some((l) => l.at === "runner.authority")).toBe(false);
+    // Here the pairing still acts: the next poll is "ok" (pass checks it), and the next offer runs.
+    t.gateway.siteRefusal = null;
+    t.offer(detail("tsk_two"));
+    await t.pass();
+    await t.pass();
+    expect(t.gateway.submissions.map((s) => s.task_id)).toEqual(["tsk_one", "tsk_two"]);
+    const told = explain("room_access_ended");
+    expect(told.known).toBe(true);
+    expect(told.todo).toBe("A room owner can re-add or reconnect it there. Pairing again won't help.");
+    // Never a claim about the agent's other rooms: a disconnect everywhere then a reconnect leaves every old room refusing.
+    expect(`${told.what} ${told.todo}`).not.toMatch(/other rooms|only that room/i);
+    expect(`${told.what} ${told.todo}`).not.toMatch(/pair again from/i);
+  });
+
   it("SR-02: an allow for this task reaches the host from the task's next run only, never widens a run going, and ends with the task", async () => {
     let caps = CAPS;
     const t = await setup({ config: () => policyConfig({}, caps) });
@@ -605,6 +630,7 @@ describe("podster config network closes Podster's request before it applies any 
     ["a refusal", () => fakeCloser({ answer: () => { throw new GatewayError(403, "not_allowed"); } }), "refused to close this request (not_allowed)"],
     ["an unknown request", () => fakeCloser({ answer: () => { throw new GatewayError(403, "not_allowed"); } }), "not_allowed"],
     ["an ended connection", () => fakeCloser({ answer: () => { throw new AuthorityEnded(); } }), "connection has ended"],
+    ["a room that disconnected the agent", () => fakeCloser({ answer: () => { throw new GatewayError(403, "access_revoked"); } }), `isn't connected to room ${ROOM} any more`],
     ["a pairing without the close", () => fakeCloser({ granted: ["request_runner_site"] }), "before Runner could close"],
     ["no pairing here", () => fakeCloser({ open: () => { throw new Error("not paired"); } }), "is it paired?"],
     ["an answer for another request", () => fakeCloser({ answer: (a) => ({ request_id: `srq_${"1".repeat(32)}`, state: a.outcome }) }), "didn't say this request closed"],
@@ -633,6 +659,22 @@ describe("podster config network closes Podster's request before it applies any 
       }
     });
   }
+
+  it("tells a room that disconnected the agent apart from an ended or outdated pairing, by the API's code alone", async () => {
+    const room = await command(["l"], [request()], { close: fakeCloser({ answer: () => { throw new GatewayError(403, "access_revoked"); } }) });
+    expect(room.said[0]).toBe(`Podster says this agent isn't connected to room ${ROOM} any more. A room owner can reconnect it there; pairing again won't help. Runner applies an answer only once Podster has closed its request, so nothing was changed or recorded for this one.`);
+    expect(room.logged).toEqual([logLine("site_request.closed", "not_closed", { workspace: ROOM, task: "tsk_one", target: SRQ, code: "room_access_ended", status: 403 })]);
+    // The agent's own connection ending (agent_disconnected, which the poller reads as AuthorityEnded) keeps its words.
+    const ended = await command(["l"], [request()], { close: fakeCloser({ answer: () => { throw new AuthorityEnded(); } }) });
+    expect(ended.said[0]).toContain("Podster says this agent's connection has ended. Pair again from Podster to go on.");
+    expect(meaningOf(new GatewayError(403, "agent_disconnected"))).toBe("authority");
+    expect(roomAccessEnded(new GatewayError(403, "agent_disconnected"))).toBe(false);
+    expect(roomAccessEnded(new GatewayError(404, "access_revoked"))).toBe(false);
+    // So does a pairing made before Runner could close (no bit 31), whatever the room says.
+    const old = await command(["l"], [request()], { close: fakeCloser({ granted: ["request_runner_site"], answer: () => { throw new GatewayError(403, "access_revoked"); } }) });
+    expect(old.said[0]).toContain("This agent's pairing was made before Runner could close a site request. Only a new pairing, which makes a new agent, can.");
+    expect(old.close.calls).toEqual([]);
+  });
 
   it("takes a request already closed with the same answer as closed, so an answer whose write failed applies on the next try", async () => {
     // The first try closed it as added, then policy.json changed before the write: nothing was added or recorded.

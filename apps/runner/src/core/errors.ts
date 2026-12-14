@@ -125,6 +125,22 @@ export function meaningOf(error: unknown): Meaning {
 }
 
 /**
+ * Whether a refusal says this agent is no longer taking part in the one room it asked about (`403 access_revoked`): a
+ * room owner or admin removed it, its owner withdrew it, or a disconnect removed it there. Only that room is affected,
+ * and the fix is in that room, so the owner is never told to pair again for it. The agent's
+ * own connection ending is `agent_disconnected`, which is never room-scoped: the API raises a room's disconnect fence
+ * only for a disconnect of the agent everywhere (`meaningOf` reads it as `authority`).
+ */
+export function roomAccessEnded(error: unknown): boolean {
+  return error instanceof GatewayError && error.status === 403 && error.code === "access_revoked";
+}
+
+/** The owner's words for `roomAccessEnded`, naming the room by its ID and nothing else. */
+export function roomAccessEndedWords(workspaceId: string): string {
+  return `Podster says this agent isn't connected to room ${workspaceId} any more. A room owner can reconnect it there; pairing again won't help.`;
+}
+
+/**
  * An error whose message is a fixed code, with the facts a person needs to see why (the owner's request of 2026-11-20):
  * a command's exit code and the tail of its error output. The detail goes only to the local diagnostics file, redacted
  * there, never to a log line, Podster or the network.

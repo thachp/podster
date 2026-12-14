@@ -110,7 +110,7 @@
  * result's only to show the owner and to submit. Logs carry IDs and codes only.
  */
 import type { GateCounts, RunAdapter, RunHandle, RunReport, ScratchCounts, StopResult } from "./adapter.js";
-import { GatewayError, meaningOf } from "./errors.js";
+import { GatewayError, meaningOf, roomAccessEnded } from "./errors.js";
 import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
 import { consumeRunDecision, effectiveRoom, evaluate, factsFit, factsKey, rulesRevisionOf, type RoomRules, ideasOf, workLogOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
@@ -1840,6 +1840,11 @@ export class Lifecycle {
         if (error.code === "site_request_declined") {
           this.log("lifecycle.site_request", "declined", entry, { status: error.status, code: "site_request_declined" });
           return { state: "declined" };
+        }
+        if (roomAccessEnded(error)) {
+          // Removed from, or disconnected in, this one room: its fix is in the room, never a new pairing.
+          this.log("lifecycle.site_request", "refused", entry, { status: error.status, code: "room_access_ended" });
+          return { state: "refused" };
         }
         if (meaningOf(error) !== "transient") {
           this.log("lifecycle.site_request", "refused", entry, { status: error.status, code: "site_request_refused" });

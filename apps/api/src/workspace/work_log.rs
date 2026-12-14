@@ -6,20 +6,23 @@
 //! controller), who is told by a `work_log_review` notification. The controller edits, shares or omits the draft
 //! ([`handle_move`]); a shared log never changes again, and is withdrawn by its controller or removed by the room's owner or
 //! a human admin. Omitting, withdrawing and removing erase the text and keep an ID-only row. Anyone reads what policy lets
-//! them. Runner's observed part and prompt excerpts come with later slices, so a log with either is refused.
+//! them. The agent's work-log settings, on its own Principal and set by its controller or its organization's admins, let
+//! it send prompt excerpts (MCP only, always a draft) and share a log with none at once, without review
+//! ([`settings_of`]). Runner's observed part comes with a later slice, so a log with one is refused.
 //!
 //! **A log's text is data and goes nowhere but its row and the reads policy allows:** no log line, event, notification
 //! or stored replay answer carries it. Every answer of the attach is IDs, a state and a version.
 use super::*;
 use podster_core::work_log::{
-    check, decide_attach, decide_move, draft_expired, edit_marks, recorded_commit, sweep_due,
-    AttachFacts, EditMarks, LogBody, MoveFacts, Reported, WorkLogError, WorkLogMove, WorkLogSource,
-    WorkLogState, DRAFT_TTL_MS,
+    check, decide_attach, decide_move, draft_expired, edit_marks, excerpts_only_removed,
+    recorded_commit, sweep_due, AttachFacts, EditMarks, LogBody, MoveFacts, Reported, WorkLogError,
+    WorkLogMove, WorkLogSource, WorkLogState, DRAFT_TTL_MS,
 };
 use podster_policy::work_log::{
     may_attach, may_remove, may_review, may_withdraw, reads_log, LogFacts, WORK_LOG_DRAFTED,
     WORK_LOG_OMITTED, WORK_LOG_REMOVED, WORK_LOG_SHARED, WORK_LOG_WITHDRAWN,
 };
+use podster_policy::work_log_settings::excerpts_on;
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A submission's Agent work log (issue 980, step 109): it names the submission, so it goes before it.
 pub(super) const ERASED: &[&str] = &["submission_work_log"];
@@ -154,13 +157,40 @@ fn stored_reported(stored: Option<&str>) -> (Reported, EditMarks) {
     )
 }
 
-/// `PUT …/tasks/{t}/submissions/{n}/work-log`, `attach_work_log`: the submission's agent attaches its log as a draft, in
-/// the room's transaction. The task and submission must be the caller's to read; then policy; then the submission's
-/// state (latest, still waiting for review, no log yet); only then is the body read and checked whole.
+/// What an attach is decided on from the agent's own Principal (issue 980): its work-log settings now, and whether it's
+/// paired through Runner. Only an agent's own are read; anyone else gets none, which no policy lets attach anyway.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct AgentSettings {
+    pub share_without_review: bool,
+    pub prompt_excerpts: bool,
+    pub runner_paired: bool,
+}
+
+/// Reads the calling agent's settings from its Principal before the room's transaction. A failed read is an error, so a
+/// log is never attached, or shared, on a guess.
+pub(super) async fn settings_of(env: &Env, identity: &Verified) -> R<AgentSettings> {
+    if identity.kind != "agent" {
+        return Ok(AgentSettings::default());
+    }
+    let (share_without_review, prompt_excerpts, runner_paired) =
+        principal::work_log_settings_for(env, &identity.id).await?;
+    Ok(AgentSettings {
+        share_without_review,
+        prompt_excerpts,
+        runner_paired,
+    })
+}
+
+/// `PUT …/tasks/{t}/submissions/{n}/work-log`, `attach_work_log`: the submission's agent attaches its log, in the room's
+/// transaction. The task and submission must be the caller's to read; then policy; then the submission's state (latest,
+/// still waiting for review, no log yet) and what its settings allow; only then is the body read and checked whole. It's
+/// a draft for its controller, or shared at once with "share without review" on and no excerpts.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_attach(
     sql: &SqlStorage,
     caller: &Caller,
     controller: Option<&str>,
+    settings: AgentSettings,
     task_id: &str,
     number: &str,
     body: &Value,
@@ -196,7 +226,7 @@ pub(super) fn handle_attach(
         .get("excerpts")
         .and_then(Value::as_array)
         .is_some_and(|items| !items.is_empty());
-    decide_attach(AttachFacts {
+    let state = decide_attach(AttachFacts {
         latest: i64::from(task.submission_no) == number,
         awaiting_review: task.status == TaskStatus::Submitted,
         existing: existing
@@ -204,41 +234,68 @@ pub(super) fn handle_attach(
             .and_then(|row| row["state"].as_str())
             .and_then(WorkLogState::from_name),
         has_excerpts,
-        // Prompt excerpts wait for their controller's setting (owner's Q1), which a later slice adds: off until then.
-        excerpts_on: false,
+        // Prompt excerpts only with its controller's opt-in, and never from a Runner-paired agent (owner's Q1).
+        excerpts_on: excerpts_on(settings.prompt_excerpts, settings.runner_paired),
+        share_without_review: settings.share_without_review,
     })
     .map_err(refused)?;
     let log = check(&body_of(body)?).map_err(refused)?;
+    let shared = state == WorkLogState::Shared;
+    let excerpts = (!log.excerpts.is_empty()).then(|| json!(log.excerpts).to_string());
     exec(
         sql,
-        "INSERT INTO submission_work_log (task_id, submission_no, source, state, commit_sha, reported_json, has_excerpts,
-           controller_id, attached_by, attached_at, version)
-         VALUES (?, ?, ?, 'draft', ?, ?, 0, ?, ?, ?, 1)",
+        "INSERT INTO submission_work_log (task_id, submission_no, source, state, commit_sha, reported_json, excerpts_json,
+           has_excerpts, controller_id, attached_by, attached_at, shared_by, shared_at, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
         vec![
             task_id.into(),
             number.into(),
             WorkLogSource::Mcp.name().into(),
+            state.name().into(),
             // Only a full commit ID is copied, as the table holds it; anything else is left out, never an error.
             recorded_commit(submission["commit_sha"].as_str()).map_or(V::Null, V::from),
             reported_json(&log.reported, None).into(),
+            excerpts.as_deref().map_or(V::Null, V::from),
+            i64::from(excerpts.is_some()).into(),
             controller.into(),
             caller.id.as_str().into(),
             now.into(),
+            if shared { V::from(caller.id.as_str()) } else { V::Null },
+            if shared { V::from(now) } else { V::Null },
         ],
     )?;
-    // The controller is told, and no one else: the event's subject is them, and only they and the agent see it.
-    store::record_event_about(
-        sql,
-        WORK_LOG_DRAFTED,
-        &caller.id,
-        Some(controller),
-        Some(task_id),
-        &Transition::NONE,
-        vec![controller.to_string()],
-        now,
-    )?;
+    if shared {
+        // Shared without review, as its controller set: told as a controller's share is, to the reviewer and the
+        // controller, so no draft ever existed to hide.
+        let mut told = vec![task.reviewer.clone(), controller.to_string()];
+        told.retain(|who| who != &caller.id);
+        told.sort();
+        told.dedup();
+        store::record_event_about(
+            sql,
+            WORK_LOG_SHARED,
+            &caller.id,
+            Some(controller),
+            Some(task_id),
+            &Transition::NONE,
+            told,
+            now,
+        )?;
+    } else {
+        // The controller is told, and no one else: the event's subject is them, and only they and the agent see it.
+        store::record_event_about(
+            sql,
+            WORK_LOG_DRAFTED,
+            &caller.id,
+            Some(controller),
+            Some(task_id),
+            &Transition::NONE,
+            vec![controller.to_string()],
+            now,
+        )?;
+    }
     Ok(json!({
-        "task_id": task_id, "submission_no": number, "state": WorkLogState::Draft.name(),
+        "task_id": task_id, "submission_no": number, "state": state.name(),
         "source": WorkLogSource::Mcp.name(), "version": 1,
     }))
 }
@@ -276,7 +333,7 @@ pub(super) fn handle_move(
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::Read))?;
     let found = rows(
         sql,
-        "SELECT l.state, l.controller_id, l.attached_by, l.attached_at, l.version, l.reported_json, s.submitted_by, s.submitted_org
+        "SELECT l.state, l.controller_id, l.attached_by, l.attached_at, l.version, l.reported_json, l.excerpts_json, s.submitted_by, s.submitted_org
          FROM submission_work_log l JOIN submission s ON s.task_id = l.task_id AND s.submission_no = l.submission_no
          WHERE l.task_id = ? AND l.submission_no = ?",
         vec![task_id.into(), number.into()],
@@ -352,18 +409,33 @@ pub(super) fn handle_move(
             if let Some(map) = lists.as_object_mut() {
                 map.remove("version");
             }
-            if lists.get("excerpts").and_then(Value::as_array).is_some_and(|x| !x.is_empty()) {
+            let log = check(&body_of(&lists)?).map_err(refused)?;
+            // Excerpts are a person's own words: the controller may leave some out, never write or change one.
+            let had: Vec<String> = row["excerpts_json"]
+                .as_str()
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or_default();
+            if !excerpts_only_removed(&had, &log.excerpts) {
                 return Err(refused(WorkLogError::ExcerptsOff));
             }
-            let log = check(&body_of(&lists)?).map_err(refused)?;
+            let excerpts = (!log.excerpts.is_empty()).then(|| json!(log.excerpts).to_string());
             // Which items are now the controller's words, for the "edited by" mark: decided here from the stored draft,
             // never from the body.
             let (before, marks) = stored_reported(row["reported_json"].as_str());
             let marks = edit_marks(&before, &marks, &log.reported);
             exec(
                 sql,
-                "UPDATE submission_work_log SET reported_json = ?, version = ? WHERE task_id = ? AND submission_no = ?",
-                [vec![reported_json(&log.reported, Some(&marks)).into(), version.into()], keys()].concat(),
+                "UPDATE submission_work_log SET reported_json = ?, excerpts_json = ?, has_excerpts = ?, version = ? WHERE task_id = ? AND submission_no = ?",
+                [
+                    vec![
+                        reported_json(&log.reported, Some(&marks)).into(),
+                        excerpts.as_deref().map_or(V::Null, V::from),
+                        i64::from(excerpts.is_some()).into(),
+                        version.into(),
+                    ],
+                    keys(),
+                ]
+                .concat(),
             )?;
         }
         WorkLogMove::Share => exec(

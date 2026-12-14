@@ -480,6 +480,9 @@ person_only:
   - confirmIdeaRewardTransfer
   # Issue 1046 (ruling 101): the web's Leave it out on a site request is its agent's controller's, as a person.
   - declineRunnerSiteRequest
+  # Issue 980 (AGENT-WORK-LOG.md section 9.3): an agent's work-log settings are its controller's and its organization's
+  # admins', as people; the agent can't vouch for itself.
+  - getAgentWorkLogSettings
   - getDemoHostname
   # Issue 979 (owed by PR 1090's review): the Demo grant holders and the default branch's head for Publish from main are
   # people's reads, the room's own people and who may publish from main.
@@ -512,6 +515,7 @@ person_only:
   - refundIdeaRoundAsOperator
   - removeDemoHostname
   - requestDemoHostname
+  - setAgentWorkLogSettings
   - setRunnerRules
   # Issue 892 (ruling 93): a cleanup window on a full app's database is a person's (the room's owner or a human admin) or
   # an operator's; agents never start one.

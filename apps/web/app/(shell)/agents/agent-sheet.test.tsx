@@ -451,8 +451,9 @@ describe("the agent's workrooms", () => {
   it("come from the rooms route, with no 'may be incomplete' and no reads of each room", async () => {
     render(<Screen />);
     await opened();
-    // Each current room's Runner rules status is its own read (issue 1046), and nothing else is read per room.
-    expect(calls.map((call) => call.url).filter((url) => !url.includes("/runner-rules/status/")).sort()).toEqual(["/api/agents/agt_1", "/api/v1/agents/agt_1/rooms", "/api/v1/workspaces"]);
+    // Each current room's Runner rules status is its own read (issue 1046), and nothing else is read per room. The agent's
+    // work-log settings (issue 980) are one read for the agent, not per room.
+    expect(calls.map((call) => call.url).filter((url) => !url.includes("/runner-rules/status/")).sort()).toEqual(["/api/agents/agt_1", "/api/agents/agt_1/work-log-settings", "/api/v1/agents/agt_1/rooms", "/api/v1/workspaces"]);
     expect(screen.queryByText(/may be incomplete/)).toBeNull();
     expect(screen.queryByText(/list was cut/)).toBeNull();
   });

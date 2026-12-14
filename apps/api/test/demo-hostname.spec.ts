@@ -204,6 +204,8 @@ describe("the custom Demo hostname's routes (issue 979, slice G6)", () => {
     for (const who of [r.admin, r.member, r.agent]) {
       expect((await api(who, "GET", path(r))).code).toBe("not_allowed");
       expect((await ask(r, newName(), who)).code).toBe("not_allowed");
+      // Closed bodies (architect 2026-12-13): the same answer with a field it doesn't take.
+      expect((await api(who, "PUT", path(r), { hostname: newName(), role: "demo" })).code).toBe("not_allowed");
       expect((await api(who, "DELETE", path(r))).code).toBe("not_allowed");
       expect((await api(who, "POST", `${path(r)}/check`)).code).toBe("not_allowed");
     }
@@ -226,6 +228,8 @@ describe("the custom Demo hostname's routes (issue 979, slice G6)", () => {
     const version = (await api(r.owner, "GET", `/v1/workspaces/${r.id}`)).body.policy_version;
     expect((await api(r.owner, "PUT", `/v1/workspaces/${r.id}/design/settings`, { policy_version: version, enabled: false })).status).toBe(200);
     expect((await ask(r, newName())).code).toBe("design_off");
+    // A field it doesn't take is asked after Design's switch (closed bodies, 2026-12-13).
+    expect((await api(r.owner, "PUT", path(r), { hostname: newName(), role: "demo" })).code).toBe("design_off");
     expect((await api(r.owner, "POST", `${path(r)}/check`)).code).toBe("design_off");
     expect((await ask(r, newName(), r.admin)).code).toBe("not_allowed");
     const removed = await api(r.owner, "DELETE", path(r));
@@ -243,10 +247,16 @@ describe("the custom Demo hostname's routes (issue 979, slice G6)", () => {
       "INSERT INTO hostname_request (id, hostname, state, role, open, challenge, generation, requested_by, requested_at, expires_at, updated_at) VALUES ('hnr_00000000000000000000000000000001', ?, 'pending', 'production', 1, ?, 0, ?, ?, ?, ?)",
       taken, "0".repeat(64), r.owner.id, Date.now(), Date.now() + 3_600_000, Date.now()));
     expect((await ask(r, taken)).code).toBe("hostname_unavailable");
+    // Closed bodies (architect 2026-12-13): a field it doesn't name is asked after what the room answers, so a name the
+    // room holds is refused the same with one.
+    expect((await api(r.owner, "PUT", path(r), { hostname: taken, role: "demo" })).code).toBe("hostname_unavailable");
     expect((await ask(r, "x.podster.site")).code).toBe("hostname_reserved");
+    const before = (await all(r.id, "SELECT count(*) AS n FROM hostname_request"))[0].n;
+    expect((await api(r.owner, "PUT", path(r), { hostname: newName(), role: "production" })).code).toBe("invalid_argument");
+    expect((await all(r.id, "SELECT count(*) AS n FROM hostname_request"))[0].n).toBe(before);
     expect((await ask(r, newName())).status).toBe(200);
     expect((await ask(r, newName())).code).toBe("hostname_limit");
-    expect((await api(r.owner, "PUT", path(r), { hostname: newName(), role: "production" })).code).toBe("invalid_argument");
+    expect((await api(r.owner, "PUT", path(r), { hostname: newName(), role: "production" })).code).toBe("hostname_limit");
   }));
 });
 

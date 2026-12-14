@@ -101,6 +101,9 @@ export class FakeGateway {
   readonly linkedTasks = new Set<string>();
   /** The repository a room read names to this agent, as the API's `setup` does for an agent with a push grant on it. */
   roomRepository: { full_name: string; provider_repo_id: number } | null = null;
+  /** Issue 1046: the site requests the API took, and a refusal every new one gets, as `createRunnerSiteRequest` would. */
+  siteRequests: Record<string, unknown>[] = [];
+  siteRefusal: { status: number; code: string } | null = null;
   /** Capabilities whose next answer is applied, then lost on the way back, as a dropped connection would. */
   loseAnswers: string[] = [];
   /** Every call fails at the network, as Podster unreachable would. */
@@ -414,6 +417,19 @@ export class FakeGateway {
       const answer = { agent_id: this.identity, revision: args.revision, status: args.outcome, code: args.code ?? null, confirmed_revision: args.outcome === "applied" ? args.revision : 0, updated_at: this.clock.now() };
       this.stored.set(key, answer);
       return answer;
+    }
+    if (capability === "request_runner_site") {
+      // Issue 1046: keyed; only the task's assignee while it's accepted; one open request per host, answered again.
+      const key = `site:${String(args.idempotency_key)}`;
+      if (this.stored.has(key)) return structuredClone(this.stored.get(key));
+      if (this.siteRefusal) throw new Refusal(this.siteRefusal.status, this.siteRefusal.code);
+      const detail = this.details[String(args.task_id)];
+      if (!detail || detail.workspace_id !== args.workspace_id) throw new Refusal(404, "task_not_found");
+      if (detail.task.assignee !== this.identity || detail.task.status !== "accepted") throw new Refusal(403, "not_allowed");
+      this.siteRequests.push(structuredClone(args));
+      const answer = { request_id: `srq_${String(this.siteRequests.length).padStart(32, "0")}`, state: "open", expires_at: this.clock.now() + 7 * 24 * 60 * 60 * 1000 };
+      this.stored.set(key, answer);
+      return structuredClone(answer);
     }
     if (capability === "list_messages") {
       // A task's thread, oldest first, 50 at a time after the message `after` names.

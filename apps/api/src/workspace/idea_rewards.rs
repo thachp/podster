@@ -644,13 +644,14 @@ pub(super) fn read_offer(sql: &SqlStorage, caller: &Caller, switches: Switches) 
     Ok(json!({ "state": said.name(), "amount_minor": amount, "currency": CURRENCY }))
 }
 
-/// Exactly `base_minor`, `budget_minor` and `currency` (`usd`). Core checks the figures.
+/// Exactly `base_minor`, `budget_minor` and `currency` (`usd`), `openIdeaRound`'s list in closed_bodies.rs, asked once
+/// the caller may fund. Core checks the figures.
 fn open_body(body: &Value) -> R<(i64, i64)> {
+    only_keys(body, crate::closed_bodies::OPEN_IDEA_ROUND)?;
     let fields = body
         .as_object()
         .filter(|f| {
-            f.len() == 3
-                && f.contains_key("base_minor")
+            f.contains_key("base_minor")
                 && f.contains_key("budget_minor")
                 && f.get("currency").and_then(Value::as_str) == Some(CURRENCY)
         })
@@ -664,11 +665,10 @@ fn open_body(body: &Value) -> R<(i64, i64)> {
     Ok((base, budget))
 }
 
-/// Exactly `version`.
-pub(super) fn version_body(body: &Value) -> R<i64> {
-    body.as_object()
-        .filter(|f| f.len() == 1)
-        .and_then(|f| f.get("version"))
+/// Exactly `version`: `allowed` is the command's list in closed_bodies.rs.
+pub(super) fn version_body(body: &Value, allowed: &[&str]) -> R<i64> {
+    only_keys(body, allowed)?;
+    body.get("version")
         .and_then(Value::as_i64)
         .filter(|v| *v >= 1)
         .ok_or_else(ApiError::invalid_argument)
@@ -1251,7 +1251,7 @@ impl Workspace {
         if !may_fund(&who.caller) {
             return Err(ApiError::not_allowed());
         }
-        let version = version_body(&body)?;
+        let version = version_body(&body, crate::closed_bodies::CLOSE_IDEA_ROUND)?;
         let id = round.to_string();
         self.command_checked(
             identity,

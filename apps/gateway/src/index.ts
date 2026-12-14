@@ -83,7 +83,7 @@ export interface Env {
    */
   RUNNER_ROOM_RULES?: string;
   /**
-   * Lists Runner's site request tool, request_runner_site, to Runner pairings that hold it, and answers people's site
+   * Lists Runner's site request tools, request_runner_site and close_runner_site_request, to Runner pairings that hold them, and answers people's site
    * request routes and Today's site request cards, when exactly "true" (issue 1046, RUNNER-POLICY.md section 12, ruling
    * 101); never to MCP, A2A or other Agent Auth clients. Unset everywhere until Runner's and the web's slices and the
    * security review.
@@ -1664,10 +1664,10 @@ const appHandler = {
   },
 };
 
-/** The attention read with no site requests, for while RUNNER_SITE_REQUESTS is off. Anything else is answered as it came. */
+/** The attention read with no site requests and none counted as left out, for while RUNNER_SITE_REQUESTS is off. Anything else is answered as it came. */
 export function withoutSiteRequests(body: unknown): unknown {
   if (!body || typeof body !== "object" || Array.isArray(body) || !("site_requests" in body)) return body;
-  return { ...(body as Record<string, unknown>), site_requests: [] };
+  return { ...(body as Record<string, unknown>), site_requests: [], site_requests_left_out: 0 };
 }
 
 /** Stateless MCP: one server per request, one tool per capability, on the same code path as Agent Auth. */

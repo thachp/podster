@@ -679,3 +679,57 @@ describe("PR 955's security review", () => {
     expect(await ledger(pay)).toBe(1);
   });
 });
+
+describe("closed bodies (architect 2026-12-13)", () => {
+  it("a budget, its removal and checkout refuse an unnamed field only to someone who may act, before Stripe or the ledger", async () => {
+    const r = await room();
+    const task = await offered(r);
+    const path = at(r, `/tasks/${task.id}/payment`);
+    const extra = { bogus: true };
+    /** Someone who may not act is answered the same, extra field or not. */
+    const same = async (who: Who, method: string, tail: string, body: object) => {
+      const plain = await api(who, method, `${path}${tail}`, body);
+      const more = await api(who, method, `${path}${tail}`, { ...body, ...extra });
+      expect(plain.status, plain.text).toBeGreaterThanOrEqual(400);
+      expect(plain.code).not.toBe("invalid_argument");
+      expect(refused(more), more.text).toEqual(refused(plain));
+    };
+    const ledgerRows = (pay: string) => runInDurableObject(principal(r.ledger), (_: any, state: any) => {
+      const sql = state.storage.sql;
+      if (sql.exec("SELECT name FROM sqlite_master WHERE name = 'payment_ledger'").toArray().length === 0) return 0;
+      return sql.exec("SELECT count(*) AS n FROM payment_ledger WHERE payment_id = ?", pay).one().n as number;
+    });
+
+    // A budget: a member may not set one; the payer's extra field is refused and nothing is kept.
+    const body = { amount_minor: 2500, currency: "usd", version: null };
+    await same(r.member, "PUT", "", body);
+    expect(refused(await api(r.owner, "PUT", path, { ...body, ...extra }))).toEqual([400, "invalid_argument"]);
+    expect(await row(r, task.id)).toEqual({});
+    const set = await budget(r, task.id, 2500);
+    expect(set.status, set.text).toBe(200);
+
+    // Checkout: the admin isn't the payer; the payer's extra field is refused before Stripe, the payee's index or the ledger.
+    await same(r.admin, "POST", "/checkout", { version: set.body.version });
+    expect(refused(await api(r.owner, "POST", `${path}/checkout`, { version: set.body.version, ...extra }))).toEqual([400, "invalid_argument"]);
+    expect(await sessionCalls(set.body.id)).toEqual([]);
+    expect(await ledgerRows(set.body.id)).toBe(0);
+    expect(await stripeCalls(`id=${set.body.id}`)).toEqual([]);
+    const kept = await row(r, task.id);
+    expect([kept.status, kept.version]).toEqual(["budgeted", set.body.version]);
+
+    // Removal: a member may not remove it; the payer's extra field is refused and the record stays.
+    await same(r.member, "DELETE", "", { version: set.body.version });
+    expect(refused(await api(r.owner, "DELETE", path, { version: set.body.version, ...extra }))).toEqual([400, "invalid_argument"]);
+    expect((await row(r, task.id)).version).toBe(set.body.version);
+    // With no record there's nothing to remove, extra field or not.
+    const other = await offered(r);
+    const bare = await api(r.owner, "DELETE", at(r, `/tasks/${other.id}/payment`), { version: 1 });
+    expect(refused(await api(r.owner, "DELETE", at(r, `/tasks/${other.id}/payment`), { version: 1, ...extra }))).toEqual(refused(bare));
+    expect(bare.code).not.toBe("invalid_argument");
+
+    // The named fields still go through, and only then is Stripe asked.
+    const open = await checkout(r, task.id, set.body.version);
+    expect(open.status, open.text).toBe(200);
+    expect(await ledgerRows(set.body.id)).toBe(1);
+  });
+});

@@ -173,6 +173,15 @@ const TABLE = new Map<string, Explanation>([
   ...group(["publish_task_unreadable"], "Runner couldn't read the task just before pushing, so it can't tell whether the room's rules now ask for review, and the push waits.", "Nothing to do; it's tried again, and released after an hour if it still can't be read."),
   ...group(["check_in_failed"], "A run's check-in couldn't finish (Runner's record couldn't be saved, or its grants couldn't be read), so Runner stopped the run rather than leave it unsupervised.", RESTART),
   ...group(["rules_stale"], "Podster answered an older revision of this room's Runner rules than one Runner already applied, so Runner ignored it.", "Nothing to do."),
+  // Site requests (issue 1046, RUNNER-POLICY.md section 12): only the machine's owner adds a site, with `config network`.
+  ...group(["site_requests_not_offered"], "This Podster doesn't take site requests from Runner yet, so Runner paired without them. When a task's run tries a site this machine doesn't list, Runner asks nobody; the run goes on without the site.", "Nothing to do. To let a room's runs reach a site, list that exact host in rooms[].network in policy.json. Once Podster takes site requests, pair again for Runner to ask you on Podster's Today."),
+  ...group(["pair_again_for_site_requests"], "A task's run tried a site this machine doesn't list, and this pairing can't ask you about it on Podster, so Runner didn't.", "Nothing to do unless you want the site: list that exact host in rooms[].network in policy.json. Pairing again makes a new agent with a new ID that can ask."),
+  ...group(["room_forbids"], "A task's run tried a site this machine lists for the room, but the room's Runner rules leave it out, so the run couldn't reach it. Rooms only ever narrow what a machine allows, so adding it here changes nothing, and Runner asked nobody.", "Nothing to do on this machine. The room's owner can list the site in the room's Runner rules."),
+  ...group(["allowed_since", "already_asked", "host_invalid"], "A task's run tried a site this machine doesn't list, and Runner didn't ask about it again: it was already allowed after the run started, already asked about for this task, or not a host name Runner takes.", "Nothing to do."),
+  ...group(["left_out"], "A task's run tried a site you, or the agent's controller on Podster, left out in this room in the last 30 days, so Runner didn't ask again.", "Nothing to do. To allow it after all, list that exact host in rooms[].network in policy.json."),
+  ...group(["run_limit", "room_day_limit"], "A task's run tried more sites this machine doesn't list than Runner asks about at once (3 a run, 10 a room a day), so it didn't ask about the rest.", "Nothing to do; answer the open ones with `podster config network`."),
+  ...group(["site_request_declined"], "Podster refused a site request because that site was left out for this agent in the room in the last 30 days, so Runner won't ask about it here for that long.", "Nothing to do."),
+  ...group(["site_request_refused", "site_request_unknown", "run_id_invalid"], "Runner couldn't file a site request: Podster refused it (site requests may be switched off, or a limit was reached), or didn't answer.", "Nothing to do; the run went on without the site. To allow it anyway, list that exact host in rooms[].network in policy.json."),
   // F-2 of M7's security review: the push and the pull request held for the owner's review.
   ...group(["publish_held", "outputs_held", "repository_public", "repository_public_unreviewed"], "A run finished, and Runner holds its commit, push and pull request for your yes at this terminal: the room's outputs are held for review, or GitHub reads the repository as public, so a push would publish the work to anyone.", "Look at the work in the task's folder, then answer y to publish it or n to release the task. Nothing leaves this machine until you do."),
   ...group(["public_share_not_acknowledged"], "The room is public and its outputs are \"share\", but you haven't accepted the public-sharing acknowledgement for it while it's public, so Runner holds the agent's words and its push for your review.", "If anyone who can see the room may read what the agent writes, accept it at a terminal with `podster trust <ws_…> --share`; otherwise set the room's outputs to \"hold\". Runner asks again if it sees the room go private and then public."),
@@ -233,6 +242,8 @@ export const FAILURE_OUTCOMES = new Set([
   "without_repository",
   // Not a failure either: a pairing that went without what Podster didn't offer, named by its code.
   "without_switched",
+  // Issue 1046: a site a run tried that Runner didn't ask the agent's controllers about, and why (a room that forbids it).
+  "not_asked",
 ]);
 
 /**

@@ -60,14 +60,14 @@ pub fn is_payment_id(id: &str) -> bool {
         })
 }
 
-/// Exactly `{ "version": n }`, n at least 1.
-fn version_of(body: Option<&str>) -> R<i64> {
+/// Exactly `{ "version": n }`, n at least 1, after the operator was checked: `allowed` is the action's list in
+/// closed_bodies.rs.
+fn version_of(body: Option<&str>, allowed: &[&str]) -> R<i64> {
     let parsed: Value =
         serde_json::from_str(body.unwrap_or("")).map_err(|_| ApiError::invalid_argument())?;
+    crate::closed_bodies::only_keys(&parsed, allowed)?;
     parsed
-        .as_object()
-        .filter(|fields| fields.len() == 1)
-        .and_then(|fields| fields.get("version"))
+        .get("version")
         .and_then(Value::as_i64)
         .filter(|v| *v >= 1)
         .ok_or_else(ApiError::invalid_argument)
@@ -94,7 +94,7 @@ pub async fn confirm(
     if !is_payment_id(payment) {
         return Err(ApiError::not_found());
     }
-    let version = version_of(body)?;
+    let version = version_of(body, crate::closed_bodies::CONFIRM_TASK_PAYMENT_RELEASE)?;
     let key = key
         .filter(|k| !k.is_empty() && k.len() <= MAX_KEY_BYTES)
         .ok_or_else(ApiError::idempotency_required)?;
@@ -246,19 +246,21 @@ pub async fn queue(env: &Env, caller: &Caller, url: &Url) -> R<Response> {
     )?)
 }
 
-/// Exactly `{ "version": n }`, or for a resume or a close exactly `{ "version": n, "reason": code }`.
+/// Exactly `{ "version": n }`, or for a resume or a close exactly `{ "version": n, "reason": code }`, each the action's
+/// list in closed_bodies.rs, asked after the operator was checked.
 fn act_body(action: &str, body: Option<&str>) -> R<(i64, Option<String>)> {
     let parsed: Value =
         serde_json::from_str(body.unwrap_or("")).map_err(|_| ApiError::invalid_argument())?;
-    let fields = parsed.as_object().ok_or_else(ApiError::invalid_argument)?;
-    let wanted = if matches!(action, "resume" | "close") {
-        2
-    } else {
-        1
+    let allowed = match action {
+        "settle" => crate::closed_bodies::SETTLE_TASK_PAYMENT_TRANSFER,
+        "resume" => crate::closed_bodies::RESUME_TASK_PAYMENT,
+        "refund" => crate::closed_bodies::REFUND_TASK_PAYMENT_AS_OPERATOR,
+        "close" => crate::closed_bodies::CLOSE_TASK_PAYMENT,
+        "refund_remainder" => crate::closed_bodies::REFUND_TASK_PAYMENT_REMAINDER,
+        _ => return Err(ApiError::not_found()),
     };
-    if fields.len() != wanted {
-        return Err(ApiError::invalid_argument());
-    }
+    crate::closed_bodies::only_keys(&parsed, allowed)?;
+    let fields = parsed.as_object().ok_or_else(ApiError::invalid_argument)?;
     let version = fields
         .get("version")
         .and_then(Value::as_i64)

@@ -362,6 +362,11 @@ export interface TaskSandbox {
   gone(run_ref: string): Promise<boolean>;
   /** How many files the run left in its HOME and /tmp, counts only; null if the container isn't open. Asked at a succeeded run's end. */
   scratch?(run_ref: string, signal: AbortSignal): Promise<ScratchCounts | null>;
+  /**
+   * Issue 1046: the hosts the run's egress proxy refused as `host_not_listed`, known once the run was killed, each handed
+   * over once. A sandbox without a proxy has none.
+   */
+  refusedHosts?(run_ref: string): string[];
 }
 
 // ---- The provider ----

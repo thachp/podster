@@ -312,6 +312,7 @@ describe("the preview routes (M8 step 6)", () => {
     expect((await request(r, AGENT)).code).toBe("not_allowed");
     expect((await deletePreview(r, AGENT)).code).toBe("not_allowed");
     expect((await request(r, MEMBER)).code).toBe("not_allowed");
+    expect((await request(r, MEMBER, { body: { commit_sha: COMMIT_A, bogus: true } })).code).toBe("not_allowed");
     expect((await deletePreview(r, MEMBER)).code).toBe("not_allowed");
     expect((await getPreview(r, MEMBER)).body).toEqual({ preview: null });
     expect((await getPreview(r, OUTSIDER)).code).toBe("workspace_not_found");
@@ -325,6 +326,8 @@ describe("the preview routes (M8 step 6)", () => {
     expect((await request(r, OWNER, { body: {} })).code).toBe("invalid_argument");
     expect((await request(r, OWNER, { body: { commit_sha: "nope" } })).code).toBe("invalid_argument");
     expect((await request(r, OWNER, { task: "tsk_pw_none" })).code).toBe("task_not_found");
+    // Closed bodies (architect 2026-12-13): a task the caller can't see is one that isn't there, extra field or not.
+    expect((await request(r, OWNER, { task: "tsk_pw_none", body: { commit_sha: COMMIT_A, bogus: true } })).code).toBe("task_not_found");
     expect((await request(r, OWNER, { commit: COMMIT_B })).code).toBe("commit_not_releasable");
     // A task its creator marked no code (2026-12-03) is never previewed, whatever its rows say.
     await inRoom(r.id, (sql) => sql.exec("INSERT INTO task_no_code (task_id) VALUES (?)", TASK_A));
@@ -1235,6 +1238,11 @@ describe("a preview of the release candidate (issue 835, slice R5)", () => {
     expect([stale.status, stale.code, stale.body.error.details?.candidate_sha]).toEqual([409, "release_candidate_stale", COMMIT_B]);
     expect((await candidatePreview(r, COMMIT_B, AGENT)).code).toBe("not_allowed");
     expect((await candidatePreview(r, COMMIT_B, MEMBER)).code).toBe("not_allowed");
+    // Closed bodies (architect 2026-12-13): the same answer with a field it doesn't take; the owner's is refused.
+    const extra = (who: Who) => api(who, "POST", `/v1/workspaces/${r.id}/release-candidate/preview`, { expected_sha: COMMIT_B, bogus: true });
+    expect((await extra(MEMBER)).code).toBe("not_allowed");
+    expect((await extra(OWNER)).code).toBe("invalid_argument");
+    expect(await slot(r)).toBeNull();
     const asked = await candidatePreview(r, COMMIT_B);
     expect(asked.status, JSON.stringify(asked.body)).toBe(200);
     expect(asked.body).toMatchObject({ task_id: TASK_B, commit_sha: COMMIT_B, state: "queued" });

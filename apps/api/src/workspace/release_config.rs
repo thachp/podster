@@ -171,7 +171,8 @@ pub(super) fn caller_holds(sql: &SqlStorage, reads: &ConfigReads, caller_id: &st
 }
 
 /// The request's body: `{ enabled, expected_version }` and, optionally, `release_branch` (a name, or null for the
-/// Preview branch), and nothing else.
+/// Preview branch). That it names nothing else is asked once the caller's authority for the change was checked
+/// (`setReleaseConfig`'s list in closed_bodies.rs).
 struct SetBody {
     enabled: bool,
     expected_version: u64,
@@ -181,12 +182,6 @@ struct SetBody {
 
 fn parse(body: &Value) -> R<SetBody> {
     let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields
-        .keys()
-        .any(|key| key != "enabled" && key != "expected_version" && key != "release_branch")
-    {
-        return Err(ApiError::invalid_argument());
-    }
     let enabled = body["enabled"]
         .as_bool()
         .ok_or_else(ApiError::invalid_argument)?;
@@ -251,8 +246,8 @@ pub(super) fn handle_set(
 ) -> R<Value> {
     let caller = &who.caller;
     // Who first, by the room's rows: someone who can't configure release learns nothing of its version or of what
-    // their body should be. Then the body, then whether their authority still holds, which only their own
-    // `Principal` says.
+    // their body should be. Then the body's fields, then whether their authority still holds, which only their own
+    // `Principal` says, and only then whether the body names a field it doesn't take.
     may_configure(who)?;
     let SetBody {
         enabled,
@@ -290,6 +285,8 @@ pub(super) fn handle_set(
         ConfigChange::TurnOn | ConfigChange::Change => on_room(sql, reads)?,
     };
     authorize_release_config(caller, holds, &room, policy_change).map_err(denial)?;
+    // Only someone whose authority holds for this change is told about the body's other fields.
+    only_keys(body, crate::closed_bodies::SET_RELEASE_CONFIG)?;
     // The Release branch (issue 835, slice R4): where, then what, then whether GitHub already has the name.
     let branch_change = match &release_branch {
         None => None,

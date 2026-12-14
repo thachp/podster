@@ -21,7 +21,9 @@
 //!   page and Explore entry too, and the listing drops the room's rows.
 //!
 //! **After it, from the alarm** ([`Workspace::room_delete_upkeep`]): the organization's room slot is given back, and 7 days on the room's tasks,
-//! messages, plans, files and the rest of its content are erased.
+//! messages, plans, files and the rest of its content are erased. Just before the erasure its rows in D1's
+//! `stripe_object_index` are deleted, and the erasure waits until they are; until then a restore still finds its payment
+//! records' and idea rewards' objects routed to it.
 //!
 //! **Until then a Podster operator may restore it** ([`restore`], `restoreWorkspace`): archived and private, with its
 //! content and its owner's place, and nothing the delete ended outside its own rows (`docs/runbooks/workroom-delete.md`).
@@ -516,6 +518,28 @@ fn deleted_rooms_down(sql: &SqlStorage) -> bool {
     false
 }
 
+/// Test builds only: whether a test made D1's `stripe_object_index` unreachable for this room, by its
+/// `test_stripe_index_down` table. Always false in a deployed build.
+fn stripe_index_down(sql: &SqlStorage) -> bool {
+    #[cfg(feature = "failpoints")]
+    if rows(
+        sql,
+        "SELECT 1 AS t FROM sqlite_master WHERE type = 'table' AND name = 'test_stripe_index_down'",
+        vec![],
+    )
+    .is_ok_and(|found| !found.is_empty())
+    {
+        return true;
+    }
+    let _ = sql;
+    false
+}
+
+/// Rows of D1's `stripe_object_index` one statement of the erasure deletes, and the statements one pass sends: a pilot room
+/// holds far fewer, and a room holding more finishes on later passes.
+const STRIPE_INDEX_BATCH: usize = 200;
+const STRIPE_INDEX_BATCHES: usize = 10;
+
 /// Test builds only: whether a test made the organization's object refuse this room's slot release, by its
 /// `test_slot_release_down` table. Always false in a deployed build.
 fn slot_release_down(sql: &SqlStorage) -> bool {
@@ -854,6 +878,12 @@ impl Workspace {
                 );
             }
         }
+        // The room's rows in D1's `stripe_object_index` go before its erasure, which waits for them, as it waits for the
+        // owing note: once the 7 days are up no restore can bring the room back, and a room with any payment record or idea
+        // reward not final was never deleted (`payments_open`), so no money still moving needs them.
+        if erasure_due(&sql)? {
+            self.forget_stripe_objects(&sql).await?;
+        }
         let erasing = sql.clone();
         let erased = Rc::new(RefCell::new(false));
         let slot = erased.clone();
@@ -866,6 +896,53 @@ impl Workspace {
             console_log!("{}", json!({ "at": "workspace.erased", "ws": room }));
         }
         released
+    }
+
+    /// Deletes the room's rows from D1's `stripe_object_index`, the read model that routes a Stripe nudge or an operator's
+    /// payment command to a room (PAID-TASKS.md section 4.3; IDEAS.md), in bounded batches, before the room's erasure. A
+    /// person's own rows (their connected account, kind `account`) name no room and stay. Anything left after the pass, or
+    /// a D1 that doesn't answer, fails the pass, logged by the room's ID and a code, and the erasure waits for the next
+    /// one with the upkeep's backoff, so the room is never marked erased with its rows still routed to it. Deleting again
+    /// changes nothing.
+    async fn forget_stripe_objects(&self, sql: &SqlStorage) -> R<()> {
+        let room = objects::room_id(sql)?;
+        let forgotten = async {
+            if stripe_index_down(sql) {
+                return Err(ApiError::internal("stripe object index down (test)"));
+            }
+            let db = self.env.d1("DB")?;
+            for _ in 0..STRIPE_INDEX_BATCHES {
+                let done = db
+                    .prepare("DELETE FROM stripe_object_index WHERE object_id IN (SELECT object_id FROM stripe_object_index WHERE workspace_id = ? LIMIT ?)")
+                    .bind(&[room.as_str().into(), JsValue::from_f64(STRIPE_INDEX_BATCH as f64)])?
+                    .run()
+                    .await?;
+                if done
+                    .meta()?
+                    .and_then(|meta| meta.changes)
+                    .is_some_and(|changes| changes < STRIPE_INDEX_BATCH)
+                {
+                    break;
+                }
+            }
+            let left = db
+                .prepare("SELECT 1 AS n FROM stripe_object_index WHERE workspace_id = ? LIMIT 1")
+                .bind(&[room.as_str().into()])?
+                .first::<Value>(None)
+                .await?;
+            match left {
+                Some(_) => Err(ApiError::internal("stripe object index rows left")),
+                None => Ok(()),
+            }
+        }
+        .await;
+        if forgotten.is_err() {
+            console_error!(
+                "{}",
+                json!({ "at": "workspace.erase", "ws": room, "code": "stripe_index_forget_failed" })
+            );
+        }
+        forgotten
     }
 
     /// The index's wake (ruling of 2026-12-12): what the room still owes. A room never made owes nothing. One at an older

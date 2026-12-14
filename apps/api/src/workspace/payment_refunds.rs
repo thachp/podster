@@ -28,7 +28,7 @@
 use super::payment_release::{in_transaction, transfer_of};
 use super::payments::{
     event, index, load, load_by_id, now, owe_ledger_close, readable_task, record_json, refused,
-    status_of, version_body,
+    status_of, version_of,
 };
 use super::*;
 use crate::stripe::{Failure, Stripe};
@@ -498,13 +498,15 @@ fn request_refund(
     body: &Value,
     now: i64,
 ) -> R<Value> {
-    let version = version_body(body)?;
     let task = readable_task(sql, caller, task_id)?;
     let row = load(sql, task_id)?.ok_or_else(|| refused(PaymentRefusal::NotFound))?;
     let payer = row["payer_person_id"].as_str().unwrap_or_default();
     if !podster_policy::payments::may_refund(caller, payer, operator) {
         return Err(ApiError::not_allowed());
     }
+    // Only someone who may refund the record is told about the body's fields.
+    only_keys(body, crate::closed_bodies::REFUND_TASK_PAYMENT)?;
+    let version = version_of(body)?;
     let id = text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
     let attempt = decide_refund(&RefundFacts {
         status: status_of(&row)?,

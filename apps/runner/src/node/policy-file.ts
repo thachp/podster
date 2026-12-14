@@ -3,7 +3,8 @@
  * every evaluation (L7 on #458), so switching a room's unattended runs off counts at the next evaluation with no
  * restart. A file that's missing or can't be read is no policy, and the policy refuses.
  *
- * Runner writes it only for the owner's `setup` and for a room change the owner approved (issue 523): whole or not at
+ * Runner writes it only for the owner's `setup`, for a room change the owner approved (issue 523), and for a site the owner
+ * allows in a room with `config network` (issue 1046, one host into one room's `network`): whole or not at
  * all (a new file, flushed, renamed over the old one, mode 600 in Runner's own folder), and only while the file still
  * holds exactly the text the change was made from, checked once before the new file is written and again just before
  * the rename. After the rename it's read back: if it holds anything but what Runner wrote, another writer got in, and

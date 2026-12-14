@@ -290,6 +290,8 @@ pub(crate) const SET_PUBLIC_CLAIMS_PAUSED: &[&str] = &["paused"];
 pub(crate) const SET_PUBLIC_CLAIMS_AUTO_ACCEPT: &[&str] = &["auto_accept"];
 /// `createRunnerSiteRequest`
 pub(crate) const CREATE_RUNNER_SITE_REQUEST: &[&str] = &["task_id", "run_id", "host", "room_lists"];
+/// `closeRunnerSiteRequest`
+pub(crate) const CLOSE_RUNNER_SITE_REQUEST: &[&str] = &["outcome"];
 
 /// `submitIdea`
 pub(crate) const SUBMIT_IDEA: &[&str] = &["title", "description"];
@@ -374,3 +376,92 @@ pub(crate) const START_STORAGE_CLEANUP_AS_OPERATOR: &[&str] = &["reason"];
 pub(crate) const STOP_CONTENT_DOMAIN: &[&str] = &["reason"];
 /// `resumeContentDomain`
 pub(crate) const RESUME_CONTENT_DOMAIN: &[&str] = &["reason"];
+/// `requestAppHostname`
+pub(crate) const REQUEST_APP_HOSTNAME: &[&str] = &["hostname"];
+/// `requestPreviewHostname`
+pub(crate) const REQUEST_PREVIEW_HOSTNAME: &[&str] = &["hostname"];
+/// `requestDemoHostname`
+pub(crate) const REQUEST_DEMO_HOSTNAME: &[&str] = &["hostname"];
+/// `attachWorkLog`
+pub(crate) const ATTACH_WORK_LOG: &[&str] = &[
+    "instructions",
+    "choices",
+    "checked",
+    "unverified",
+    "excerpts",
+    "version",
+];
+
+/// `setTaskBudget`
+pub(crate) const SET_TASK_BUDGET: &[&str] = &["amount_minor", "currency", "version"];
+/// `removeTaskBudget`
+pub(crate) const REMOVE_TASK_BUDGET: &[&str] = &["version"];
+/// `startTaskCheckout`
+pub(crate) const START_TASK_CHECKOUT: &[&str] = &["version"];
+/// `approveTaskPaymentRelease`
+pub(crate) const APPROVE_TASK_PAYMENT_RELEASE: &[&str] = &["version"];
+/// `refundTaskPayment`
+pub(crate) const REFUND_TASK_PAYMENT: &[&str] = &["version"];
+/// `confirmTaskPaymentRelease`
+pub(crate) const CONFIRM_TASK_PAYMENT_RELEASE: &[&str] = &["version"];
+/// `settleTaskPaymentTransfer`
+pub(crate) const SETTLE_TASK_PAYMENT_TRANSFER: &[&str] = &["version"];
+/// `resumeTaskPayment`
+pub(crate) const RESUME_TASK_PAYMENT: &[&str] = &["version", "reason"];
+/// `refundTaskPaymentAsOperator`
+pub(crate) const REFUND_TASK_PAYMENT_AS_OPERATOR: &[&str] = &["version"];
+/// `closeTaskPayment`
+pub(crate) const CLOSE_TASK_PAYMENT: &[&str] = &["version", "reason"];
+/// `refundTaskPaymentRemainder`
+pub(crate) const REFUND_TASK_PAYMENT_REMAINDER: &[&str] = &["version"];
+/// `setPersonPaidTasksPayer`
+pub(crate) const SET_PERSON_PAID_TASKS_PAYER: &[&str] = &["approved", "reason"];
+/// `setPersonPayoutsApproval`
+pub(crate) const SET_PERSON_PAYOUTS_APPROVAL: &[&str] = &["approved", "reason"];
+/// `startPayoutOnboarding`
+pub(crate) const START_PAYOUT_ONBOARDING: &[&str] = &[];
+/// `createPayoutDashboardLink`
+pub(crate) const CREATE_PAYOUT_DASHBOARD_LINK: &[&str] = &[];
+
+/// `openIdeaRound`
+pub(crate) const OPEN_IDEA_ROUND: &[&str] = &["base_minor", "budget_minor", "currency"];
+/// `closeIdeaRound`
+pub(crate) const CLOSE_IDEA_ROUND: &[&str] = &["version"];
+/// `confirmIdeaRewardTransfer`
+pub(crate) const CONFIRM_IDEA_REWARD_TRANSFER: &[&str] = &["version"];
+/// `refundIdeaRewardAsOperator`
+pub(crate) const REFUND_IDEA_REWARD_AS_OPERATOR: &[&str] = &["version"];
+/// `refundIdeaRoundAsOperator`
+pub(crate) const REFUND_IDEA_ROUND_AS_OPERATOR: &[&str] = &["version"];
+
+/// `requestRelease`
+pub(crate) const REQUEST_RELEASE: &[&str] = &[
+    "task_id",
+    "commit_sha",
+    "candidate",
+    "expected_sha",
+    "environment",
+    "from_preview",
+];
+/// `approveRelease`
+pub(crate) const APPROVE_RELEASE: &[&str] = &["build", "env_version", "services_version"];
+/// `promoteRelease`
+pub(crate) const PROMOTE_RELEASE: &[&str] = &["expected_sha"];
+/// `recheckReleasePromotion`
+pub(crate) const RECHECK_RELEASE_PROMOTION: &[&str] = &[];
+/// `previewReleaseCandidate`
+pub(crate) const PREVIEW_RELEASE_CANDIDATE: &[&str] = &["expected_sha"];
+/// `setReleaseConfig`
+pub(crate) const SET_RELEASE_CONFIG: &[&str] = &["enabled", "expected_version", "release_branch"];
+/// `requestPreview`
+pub(crate) const REQUEST_PREVIEW: &[&str] = &["commit_sha"];
+
+/// `requestRepository`
+pub(crate) const REQUEST_REPOSITORY: &[&str] = &["name", "visibility"];
+/// `retryRepositorySetup`
+pub(crate) const RETRY_REPOSITORY_SETUP: &[&str] = &[];
+/// `grantRepositoryAction`
+pub(crate) const GRANT_REPOSITORY_ACTION: &[&str] =
+    &["policy_version", "principal_id", "action", "expires_at"];
+/// `revokeRepositoryGrant`
+pub(crate) const REVOKE_REPOSITORY_GRANT: &[&str] = &["policy_version"];

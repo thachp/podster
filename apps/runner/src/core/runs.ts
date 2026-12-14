@@ -17,6 +17,7 @@
 import { isReferenceRecord, type ReferenceRecordEntry } from "./references.js";
 import type { RunDecisionRecord } from "./policy.js";
 import { checkRoomRules, forPairing, type RoomRulesRecord } from "./room-rules.js";
+import { checkSiteRequests, type SiteRequest } from "./site-requests.js";
 import { isSpecialistRecord, isSpecialistRun, type SpecialistRun } from "./specialists.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -189,6 +190,12 @@ export type RunsState = {
    * Missing in a record from before. Never `policy.json`, which Runner doesn't rewrite.
    */
   room_rules?: Record<string, RoomRulesRecord>;
+  /**
+   * Issue 1046 (RUNNER-POLICY.md section 12): the site requests Runner filed, each stored with its key before it's first
+   * sent (`site-requests.ts`). Kept while Runner holds the task, 30 days at most; `forget` drops them, and with them every
+   * allow-for-this-task. Missing in a record from before.
+   */
+  site_requests?: SiteRequest[];
 };
 
 export const emptyRuns = (): RunsState => ({ version: 1, agent_id: null, entries: {}, ledger: { day: 0, spent_micro_usd: 0, reservations: {} }, next_reservation: 1 });
@@ -299,6 +306,10 @@ export function checkRuns(v: unknown): string | null {
   if (v.room_rules !== undefined) {
     const rules = checkRoomRules(v.room_rules);
     if (rules) return rules;
+  }
+  if (v.site_requests !== undefined) {
+    const sites = checkSiteRequests(v.site_requests);
+    if (sites) return sites;
   }
   if (!isObj(v.entries)) return "entries";
   for (const [key, e] of Object.entries(v.entries)) {

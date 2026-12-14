@@ -267,13 +267,11 @@ fn role_refusal(refusal: RoleRefusal) -> ApiError {
     ApiError::api(409, code)
 }
 
-/// The body: `{ hostname }`, and nothing else. The name is normalized here, so a name that can't be one is refused
-/// before anything is asked.
+/// The body's `hostname`. The name is normalized here, so a name that can't be one is refused before anything is asked:
+/// that refusal is about the value alone and says nothing of the room. That the body names nothing else is asked last,
+/// in [`handle_request`], after who may ask and everything the room's state answers (closed bodies, 2026-12-13).
 pub(super) fn asked(body: &Value) -> R<Asked> {
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|key| key != "hostname") {
-        return Err(ApiError::invalid_argument());
-    }
+    body.as_object().ok_or_else(ApiError::invalid_argument)?;
     let input = body["hostname"]
         .as_str()
         .filter(|name| name.chars().count() <= 253)
@@ -718,6 +716,17 @@ pub(super) fn handle_request(
     if !request_rate_allows(usize::try_from(made).unwrap_or(usize::MAX)) {
         return Err(ApiError::api(429, "hostname_rate_limited"));
     }
+    // Closed bodies (architect 2026-12-13): a field the body doesn't name is refused only here, after who may ask, where,
+    // and every answer the room's state gives (its standing, its hosts, its limits), so someone who may not ask is
+    // answered the same with or without one. Nothing is written before it, and the sweep above rolls back with it.
+    only_keys(
+        body,
+        match role {
+            HostnameRole::Production => crate::closed_bodies::REQUEST_APP_HOSTNAME,
+            HostnameRole::Preview => crate::closed_bodies::REQUEST_PREVIEW_HOSTNAME,
+            HostnameRole::Demo => crate::closed_bodies::REQUEST_DEMO_HOSTNAME,
+        },
+    )?;
     let id = format!("{HOSTNAME_REQUEST_PREFIX}{}", uuid::Uuid::new_v4().simple());
     let challenge = challenge_value(random_32()?);
     exec(

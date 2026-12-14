@@ -54,7 +54,7 @@ import { toolchainEnv, type Toolchain } from "../core/toolchains.js";
 import { checkContainerSpec, CONTAINER_ENV, CONTAINER_WORKDIR, EGRESS_ENV, MAX_TOOL_OUTPUT_BYTES, TASK_HOME, TASK_HOME_IN_FOLDER, TASK_NPM_CACHE, type ContainerSpec, type SandboxEvents, type TaskSandbox, type ToolOutput } from "../core/run-interface.js";
 import type { ScratchCounts } from "../core/adapter.js";
 import { silentLogger, type Logger } from "../core/runtime.js";
-import { egressNames, logProxyDecisions, openEgress, removeNetworks, ROLE_NETWORK, ROLE_PROXY, type EgressOpts } from "./egress-network.js";
+import { egressNames, logProxyDecisions, notListedHosts, openEgress, removeNetworks, ROLE_NETWORK, ROLE_PROXY, type EgressOpts } from "./egress-network.js";
 import { onWindowsDrive } from "../core/policy.js";
 import { onWindowsFilesystem } from "./platform.js";
 import type { AllowedCall } from "../core/tool-policy.js";
@@ -120,6 +120,8 @@ export const dockerFailure = (step: string, code: number) => new Error(`docker_$
 
 /** How many times, and how long apart, a removal is checked before it counts as lingering. **Proposed** figures. */
 export const REMOVAL_CHECKS = 20;
+/** The most runs whose refused hosts the sandbox keeps until the lifecycle takes them (issue 1046). */
+export const REFUSALS_KEPT = 64;
 export const REMOVAL_CHECK_MS = 250;
 const realWait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -295,6 +297,7 @@ export class DockerSandbox implements TaskSandbox {
   private readonly egress: EgressOpts | null;
   private readonly toolchainImage: ToolchainImages | null;
   private engineChecked = false;
+  private readonly refused = new Map<string, string[]>();
   private readonly log: Logger;
   private readonly now: () => number;
 
@@ -555,11 +558,31 @@ export class DockerSandbox implements TaskSandbox {
     const proxies = async () => [...new Set([...(await this.list([`label=${LABEL_RUN}=${run_ref}`, `label=${LABEL_ROLE}=${ROLE_PROXY}`])), ...(await this.list([`name=^/${egressNames(run_ref).proxy}$`]))])];
     await attempt(async () => {
       const found = await proxies();
-      if (found.length > 0) await logProxyDecisions(this.docker, run_ref, this.log).catch(() => undefined);
+      if (found.length > 0) {
+        const tally = await logProxyDecisions(this.docker, run_ref, this.log).catch(() => []);
+        this.noteRefused(run_ref, notListedHosts(tally));
+      }
       await removeContainers(this.docker, found, proxies, this.wait);
     });
     await attempt(() => removeNetworks(this.docker, [`label=${LABEL_RUN}=${run_ref}`, `label=${LABEL_ROLE}=${ROLE_NETWORK}`], this.wait));
     if (failures.length > 0) throw failures[0];
+  }
+
+  /**
+   * Issue 1046: the hosts the run's proxy refused as `host_not_listed`, read once its decisions are logged at the kill,
+   * and handed over once: the lifecycle takes them for site requests after the run's stop is confirmed. At most
+   * `REFUSALS_KEPT` runs are kept, the oldest dropped.
+   */
+  refusedHosts(run_ref: string): string[] {
+    const hosts = this.refused.get(run_ref) ?? [];
+    this.refused.delete(run_ref);
+    return hosts;
+  }
+
+  private noteRefused(run_ref: string, hosts: string[]) {
+    if (hosts.length === 0) return;
+    this.refused.set(run_ref, [...new Set([...(this.refused.get(run_ref) ?? []), ...hosts])].sort());
+    while (this.refused.size > REFUSALS_KEPT) this.refused.delete(this.refused.keys().next().value as string);
   }
 
   /** Nothing of the run's task container or egress is listed, by labels or by name (Docker names carry a leading slash). */

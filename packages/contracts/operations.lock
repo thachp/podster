@@ -30,6 +30,7 @@ claimRole POST /v1/workspaces/{ws}/roles/{role}/claim
 clearRemoval POST /v1/workspaces/{ws}/members/{principal}/clear-removal
 closeIdeaRound POST /v1/workspaces/{ws}/ideas/rounds/{round}/close
 closeRole DELETE /v1/workspaces/{ws}/roles/{role}
+closeRunnerSiteRequest POST /v1/workspaces/{ws}/runner-site-requests/{request}/close
 closeTaskPayment POST /v1/operator/payments/{payment}/close
 confirmIdeaRewardTransfer POST /v1/operator/idea-rewards/{reward}/confirm
 confirmRunnerRules POST /v1/workspaces/{ws}/runner-rules/confirmations

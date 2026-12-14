@@ -168,14 +168,8 @@ pub(super) fn approval_build(sql: &SqlStorage, release_id: &str, sent: Option<&s
 /// nothing else. Any other is `invalid_argument`. This answers the build; [`approval_env_version`] the app variables'
 /// version (decision 277), [`approval_services_version`] the managed services' (decision 279).
 pub(super) fn approval_body(body: &Value) -> R<Option<String>> {
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields
-        .keys()
-        .any(|key| key != "build" && key != "env_version" && key != "services_version")
-    {
-        return Err(ApiError::invalid_argument());
-    }
-    match fields.get("build") {
+    only_keys(body, crate::closed_bodies::APPROVE_RELEASE)?;
+    match body.get("build") {
         None => Ok(None),
         Some(build) => build
             .as_str()

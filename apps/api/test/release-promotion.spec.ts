@@ -189,6 +189,9 @@ describe("a promotion into the separate Release branch (issue 835, slice R5)", (
     for (const who of [r.member, AGENT]) {
       const refused = await promote(r, { expected_sha: NEWER }, who);
       expect([refused.status, refused.code], who.id).toEqual([403, "not_allowed"]);
+      // Closed bodies (architect 2026-12-13): the same answer with a field the route doesn't take.
+      const extra = await promote(r, { expected_sha: NEWER, bogus: true }, who);
+      expect([extra.status, extra.code], who.id).toEqual([403, "not_allowed"]);
     }
     const listed = await list(r, AGENT);
     expect(listed.code).toBe("not_allowed");
@@ -384,7 +387,10 @@ describe("a promotion into the separate Release branch (issue 835, slice R5)", (
     expect((await releaseMoves(r)).at(-1)).toEqual({ sha: START, kind: "start", promoted: 0 });
     const recheck = (who: Who, which = id, body: object = {}) => switchedOn(() => api(who, "POST", `/v1/workspaces/${r.room}/release-promotions/${which}/recheck`, body));
     // Who: the promotion's people only.
-    for (const who of [r.member, AGENT]) expect((await recheck(who)).status).toBe(403);
+    for (const who of [r.member, AGENT]) {
+      expect((await recheck(who)).status).toBe(403);
+      expect((await recheck(who, id, { force: true })).status).toBe(403);
+    }
     expect((await recheck(r.owner, `prm_${"0".repeat(32)}`)).status).toBe(404);
     expect((await recheck(r.owner, id, { force: true })).code).toBe("invalid_argument");
     // Still unreadable: one more read, then given up again, never merged.

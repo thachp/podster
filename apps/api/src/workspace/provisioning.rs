@@ -274,12 +274,10 @@ pub(super) fn may_request(caller: &Caller, requesters: &Requesters) -> R<()> {
     requesters.authorize(caller).map_err(repositories::denied)
 }
 
-/// A request's two fields, checked: the chosen name and visibility. Nothing else is accepted.
+/// A request's two fields, checked: the chosen name and visibility. That it names nothing else is asked apart
+/// (`requestRepository`'s list in closed_bodies.rs), once the organization's delegation was.
 fn requested(body: &Value) -> R<(&str, RepoVisibility)> {
-    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if fields.keys().any(|k| k != "name" && k != "visibility") {
-        return Err(ApiError::invalid_argument());
-    }
+    body.as_object().ok_or_else(ApiError::invalid_argument)?;
     let name = body["name"]
         .as_str()
         .filter(|name| valid_repo_name(name))
@@ -310,6 +308,8 @@ pub(super) fn worth_counting(
 ) -> R<Option<Opening>> {
     may_request(&who.caller, requesters)?;
     requested(body)?;
+    // A body the command will refuse takes no place in either count.
+    only_keys(body, crate::closed_bodies::REQUEST_REPOSITORY)?;
     Ok(opening(sql)?.ok())
 }
 
@@ -479,6 +479,8 @@ pub(super) fn request(
     if !delegated {
         return refuse(403, "not_delegated");
     }
+    // Only someone whose organization delegated it is told about the body's other fields.
+    only_keys(body, crate::closed_bodies::REQUEST_REPOSITORY)?;
     // One request a room, unless it ended `failed` holding nothing live, which this one then replaces.
     let opening = open_for_request(sql)?;
     // Last, and in this transaction: both caps were asked for this caller, this organization and this place, by this
@@ -543,12 +545,11 @@ pub(super) fn retry(
         return Err(ApiError::not_found());
     }
     may_request(&who.caller, requesters)?;
-    if !body.as_object().is_some_and(|fields| fields.is_empty()) {
-        return Err(ApiError::invalid_argument());
-    }
     if !delegated {
         return refuse(403, "not_delegated");
     }
+    // Only someone whose organization delegated it is told about the body, which names nothing.
+    only_keys(body, crate::closed_bodies::RETRY_REPOSITORY_SETUP)?;
     let request = request_row(sql)?;
     let state = request
         .as_ref()

@@ -718,3 +718,33 @@ describe("Paid out: the payee's bank payout (PT-01)", () => {
     expect((await row(r, t.task)).due_read_at).toBe(before);
   });
 });
+
+describe("closed bodies (architect 2026-12-13)", () => {
+  it("the payer's release and an operator's confirm refuse an unnamed field only to someone who may act, before Stripe", async () => {
+    const r = await room();
+    const f = await funded(r);
+    await completed(r, f);
+    const version = (await row(r, f.task)).version;
+    const extra = { bogus: true };
+    const path = at(r, `/tasks/${f.task}/payment/release`);
+    // The admin isn't the payer: the same answer, extra field or not.
+    const plain = await api(r.admin, "POST", path, { version });
+    expect(refused(plain)).toEqual([403, "not_allowed"]);
+    expect(refused(await api(r.admin, "POST", path, { version, ...extra }))).toEqual(refused(plain));
+    // The payer's extra field is refused, and the record is neither approved nor indexed for an operator.
+    expect(refused(await api(r.owner, "POST", path, { version, ...extra }))).toEqual([400, "invalid_argument"]);
+    expect((await row(r, f.task)).status).toBe("funded");
+    expect(await indexed(f.pay)).toBeNull();
+    const asked = await release(r, f.task, version);
+    expect([asked.status, asked.body?.status], asked.text).toEqual([200, "release_approved"]);
+
+    // An operator's confirm: anyone else is answered as a route that doesn't exist, extra field or not.
+    const confirmPath = `/v1/operator/payments/${f.pay}/confirm`;
+    for (const body of [{ version: asked.body.version }, { version: asked.body.version, ...extra }]) {
+      expect(refused(await api(r.member, "POST", confirmPath, body))).toEqual([404, "not_found"]);
+    }
+    expect(refused(await api(OP, "POST", confirmPath, { version: asked.body.version, ...extra }))).toEqual([400, "invalid_argument"]);
+    expect(await transfers(f.pay)).toEqual([]);
+    expect((await row(r, f.task)).status).toBe("release_approved");
+  });
+});

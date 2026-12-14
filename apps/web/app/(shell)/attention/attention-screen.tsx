@@ -23,7 +23,8 @@ import { PAYMENT_HEADLINE } from "../notifications/notifications-model";
 import { TestModeTag } from "../w/[id]/tasks/task-payment";
 import { reviewHref } from "../w/[id]/tasks/task-work-log";
 import { RunnerRulesCards, RunnerRulesNotes } from "./runner-rules-cards";
-import { rulesCardsOf } from "./runner-rules-today";
+import { rulesCardsOf, siteGroupsOf } from "./runner-rules-today";
+import { SiteRequestCards, SiteRequestsLeftOut } from "./site-request-cards";
 import { scopeAttention } from "./scope-notes";
 
 /** Today (DEMO-TO-WEB.md slice 4, following `apps/demo` at efda2c06). The route stays `/attention` (decision 261). */
@@ -233,7 +234,11 @@ export function AttentionScreen({ attention: everything, me, names, orgNames, ro
   const rules = attention.runnerRules;
   const rulesCards = rules?.state === "read" ? rulesCardsOf(rules.rows).filter((card) => shown(card.workspace)) : [];
   // The demo counts both its Runner rules cards in Today's heading (`nAll`), the hold card included.
-  const rulesNeedYou = rulesCards.length;
+  // Site requests of the viewer's own agents (RUNNER-POLICY.md section 12): each card needs the person, as the demo counts `rpSiteCard`.
+  const siteGroups = rules?.state === "read" ? siteGroupsOf(rules.sites.filter((row) => shown(row.workspace_id))) : [];
+  const siteCards = siteGroups.reduce((sum, group) => sum + group.shown.length, 0);
+  const sitesLeftOut = rules?.state === "read" ? rules.sitesLeftOut : 0;
+  const rulesNeedYou = rulesCards.length + siteCards;
 
   const complete =
     reviews !== null &&
@@ -263,11 +268,13 @@ export function AttentionScreen({ attention: everything, me, names, orgNames, ro
           <Partial attention={attention} here={here} />
           <RunnerRulesNotes rules={rules} roomScoped={scope === "room"} />
           <RunnerRulesCards cards={rulesCards} me={me} names={names} roomNames={attention.roomNames} />
+          <SiteRequestCards groups={siteGroups} me={me} names={names} roomNames={attention.roomNames} />
+          <SiteRequestsLeftOut count={sitesLeftOut} roomScoped={scope === "room"} />
           {ordered.map((card) => (
             <div key={card.key}>{card.node}</div>
           ))}
           {/* With approved tasks left unchecked, "all caught up" would claim more than Today read. */}
-          {ordered.length === 0 && rulesCards.length === 0 && complete ? (
+          {ordered.length === 0 && rulesCards.length === 0 && siteCards === 0 && sitesLeftOut === 0 && complete ? (
             live.state === "read" && live.unchecked > 0 ? (
               <EmptyState>Nothing here needs you. Some approved tasks weren&apos;t checked, so Ship shows whether they&apos;re live.</EmptyState>
             ) : (

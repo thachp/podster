@@ -127,10 +127,9 @@ export function TaskPage({ me, names, orgNames = {}, room, task }: { me: string;
 
 const isThisTask = (value: unknown, id: string): value is TaskSummary => typeof value === "object" && value !== null && (value as TaskSummary).id === id && typeof (value as TaskSummary).version === "number";
 
-/** The task's tabs, in the issue's order (735), with Discussion first. */
+/** The task's tabs, in the issue's order (735), with Discussion first. Submissions are a section of the page, as the demo has them. */
 export const TASK_TABS = [
   { value: "discussion", label: "Discussion" },
-  { value: "submissions", label: "Submissions" },
   { value: "activity", label: "Activity" },
   { value: "release", label: "Release" },
 ] as const;
@@ -138,7 +137,7 @@ export type TaskTab = (typeof TASK_TABS)[number]["value"];
 
 /**
  * The task's body, in the Sheet and on its own page alike: the brief, its files and what the viewer can do on the left, then
- * tabs for Discussion, Submissions, Activity and Release. On the right (SheetColumns) a rail that stays in view on desktop:
+ * its Submissions section, then tabs for Discussion, Activity and Release. On the right (SheetColumns) a rail that stays in view on desktop:
  * properties, the Plan, then a next-step card that says what's next and who acts. Rarely used actions are in the header's
  * overflow menu. `onPage` is the task's own page, where the window scrolls rather than the Sheet.
  */
@@ -149,8 +148,11 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   const [notice, setNotice] = useState<string | null>(null);
   // Outlives each version's read, so a reload after a command doesn't move the person to another tab.
   const [tab, setTab] = useState<TaskTab>("discussion");
-  // A link to a submission or a message (ruling 106) brings its tab forward, then scrolls to it and marks it for a moment.
-  const marked = useAnchorArrival((anchor) => setTab(anchor.kind === "submission" ? "submissions" : "discussion"));
+  // A link to a submission or a message (ruling 106) scrolls to it and marks it for a moment. A message's tab comes forward
+  // first; submissions are a section of the page, always shown.
+  const marked = useAnchorArrival((anchor) => {
+    if (anchor.kind === "message") setTab("discussion");
+  });
   // Copy link names the task by its key, never its ID, so a task from before keys offers none.
   const linkTo: LinkTo = { workspace: data.workspace, key: task.key ?? null };
   const header = useContext(SheetHeaderSlot);
@@ -385,6 +387,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       {/* Issue 979, the demo's task Sheet: the Demo revision from this commit, then any approved design it references. */}
       <TaskDemoSection key={`demo:${version}`} api={actionsApi} me={me} demoRead={roomDemo.read} onPublished={roomDemo.reload} />
       <TaskDesignRefs key={`refs:${version}`} api={actionsApi} refs={held.current.design_refs ?? []} demoRead={roomDemo.read} mayEdit={can.edit && !showEdit} />
+      {/* The demo's Submissions section (ruling 106), after the Demo and design references and before the conversation. */}
+      <SubmissionList data={data} me={me} names={names} orgNames={orgNames} place={{ workspace: data.workspace, room: data.room }} linkTo={linkTo} marked={marked} section />
       {/* Fresh for each version, so a draft or key from before a change can't go out against what's on screen now. */}
       <TaskActions key={version} api={actionsApi} me={me} names={names} role={role} onNotice={setNotice} savedEdit={savedEdit} savedNote={savedNote} editing={showEdit} />
       <UnderlineTabs label="Task" items={[...TASK_TABS]} value={tab} onChange={setTab}>
@@ -392,9 +396,6 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         <div hidden={tab !== "discussion"} className="space-y-3">
           <Discussion data={data} me={me} names={names} orgNames={orgNames} linkTo={linkTo} marked={marked} />
           {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} initialText={mention} />}
-        </div>
-        <div hidden={tab !== "submissions"}>
-          <SubmissionList data={data} me={me} names={names} orgNames={orgNames} place={{ workspace: data.workspace, room: data.room }} linkTo={linkTo} marked={marked} />
         </div>
         <div hidden={tab !== "activity"}>
           <Activity data={data} me={me} names={names} orgNames={orgNames} />
@@ -505,9 +506,10 @@ export type OverseenIn = { workspace: string; agent: string };
  */
 /**
  * `linkTo` gives each submission its anchor, `#submission-{n}`, and a Copy link (ruling 106); `marked` is the anchor a link
- * just opened.
+ * just opened. `section` makes it the demo's Submissions section, headed with how many it lists, and shows nothing at all
+ * while there's nothing to show.
  */
-export function SubmissionList({ data, me, names, orgNames, overseen = false, place, overseenIn, linkTo, marked = null }: SectionProps & { overseen?: boolean; place?: { workspace: string; room: Room }; overseenIn?: OverseenIn; linkTo?: LinkTo; marked?: string | null }) {
+export function SubmissionList({ data, me, names, orgNames, overseen = false, place, overseenIn, linkTo, marked = null, section = false }: SectionProps & { overseen?: boolean; place?: { workspace: string; room: Room }; overseenIn?: OverseenIn; linkTo?: LinkTo; marked?: string | null; section?: boolean }) {
   const { task } = data;
   // Submissions are numbered, so the task already shows how many there are. Saying "may" would be coy.
   const hiddenSubmissions = data.visible?.submissions === "own" && task.submission_no > data.submissions.length;
@@ -521,7 +523,10 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
   // submission can show up here by its files alone.
   const filesOnly = [...new Set(files.map((file) => file.submission_no as number))].filter((no) => !data.submissions.some((submission) => submission.submission_no === no));
   const rows: (Submission | { submission_no: number; created_at: number; filesOnly: true })[] = [...data.submissions, ...filesOnly.map((no) => ({ submission_no: no, created_at: files.find((file) => file.submission_no === no && typeof file.created_at === "number")?.created_at ?? 0, filesOnly: true as const }))].sort((a, b) => b.submission_no - a.submission_no);
-  return (
+  const showUnsubmitted = unsubmitted.length > 0 && !inSubmitForm;
+  // The demo shows no Submissions section on a task with nothing handed in.
+  if (section && rows.length === 0 && !hiddenSubmissions && !showUnsubmitted) return null;
+  const list = (
     <div className="space-y-3">
       {hiddenSubmissions ? <p className="text-sm text-muted-foreground">{overseen ? "This task has submissions this agent's access doesn't show. Only what it submitted is listed." : filesOnly.length > 0 ? "This task has submissions your access doesn't show in full. As its reviewer, you see their files." : "This task has submissions your access doesn't show. Only what you submitted is listed."}</p> : rows.length === 0 ? <p className="text-sm text-muted-foreground">Nothing submitted yet.</p> : null}
       <ol className="space-y-3">
@@ -589,7 +594,7 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
           </li>
         ))}
       </ol>
-      {unsubmitted.length > 0 && !inSubmitForm ? (
+      {showUnsubmitted ? (
         <div className="space-y-2">
           <h4 className="text-sm font-medium">{overseen ? "Uploaded by this agent, not yet submitted" : "Uploaded by you, not yet submitted"}</h4>
           <p className="text-xs text-muted-foreground">No submission names these. They&apos;re cleared 24 hours after this task leaves Accepted.</p>
@@ -597,6 +602,15 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
         </div>
       ) : null}
     </div>
+  );
+  if (!section) return list;
+  return (
+    <section aria-labelledby="t-submissions-h" className="space-y-2">
+      <h3 id="t-submissions-h" className="font-medium">
+        Submissions{rows.length > 0 ? <> <span className="font-normal text-muted-foreground">{rows.length}</span></> : null}
+      </h3>
+      {list}
+    </section>
   );
 }
 

@@ -79,7 +79,7 @@ const askForChanges = async (user: User, reason: string) => {
 /** The Discussion tab's messages. Discussion is the tab a task opens on. */
 const stream = () => screen.getByRole("list", { name: "Messages" });
 /** Shows one of the task's tabs. */
-const showTab = (name: "Discussion" | "Submissions" | "Activity" | "Release") => fireEvent.click(screen.getByRole("tab", { name }));
+const showTab = (name: "Discussion" | "Activity" | "Release") => fireEvent.click(screen.getByRole("tab", { name }));
 /** The Activity tab's events, after showing it. */
 const events = () => {
   showTab("Activity");
@@ -182,7 +182,6 @@ describe("what the Sheet shows", () => {
     await open();
     expect(screen.getByText("Write it")).toBeInTheDocument();
     expect(screen.getByText("It works")).toBeInTheDocument();
-    showTab("Submissions");
     expect(screen.getByText("First try")).toBeInTheDocument();
     expect(screen.getByText("Second try")).toBeInTheDocument();
     const link = screen.getByRole("link", { name: /The design/ });
@@ -297,13 +296,25 @@ describe("what the Sheet shows", () => {
     expect(within(properties).queryByRole("button", { name: "Show plan" })).toBeNull();
   });
 
-  it("has Discussion, Submissions, Activity and Release tabs in that order, opening on Discussion (735)", async () => {
+  it("has Discussion, Activity and Release tabs in that order, opening on Discussion (735)", async () => {
     await open();
     const tabs = within(screen.getByRole("tablist", { name: "Task" })).getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Discussion", "Submissions", "Activity", "Release"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Discussion", "Activity", "Release"]);
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("tabpanel")).toContainElement(stream());
-    expect(screen.queryByText("First try")).not.toBeVisible();
+  });
+
+  it("shows submissions as a section of the page, newest first, headed with how many, before the tabs (the demo, ruling 106)", async () => {
+    await open();
+    const section = screen.getByRole("region", { name: "Submissions 2" });
+    expect(within(section).getByRole("heading", { level: 3 })).toHaveTextContent(/^Submissions\s*2$/);
+    expect(within(section).getByText("First try")).toBeVisible();
+    expect(within(section).getByText("Second try")).toBeVisible();
+    expect([...section.querySelectorAll("li[id^=submission-]")].map((row) => row.id)).toEqual(["submission-2", "submission-1"]);
+    expect(within(document.getElementById("submission-2")!).getByText("Latest")).toBeInTheDocument();
+    expect(within(document.getElementById("submission-1")!).queryByText("Latest")).toBeNull();
+    expect(section.compareDocumentPosition(screen.getByRole("tablist", { name: "Task" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("tabpanel")).not.toContainElement(section);
   });
 
   it("moves between tabs by arrow keys, and only the chosen tab is a tab stop", async () => {
@@ -312,8 +323,10 @@ describe("what the Sheet shows", () => {
     const discussion = screen.getByRole("tab", { name: "Discussion" });
     discussion.focus();
     await user.keyboard("{ArrowRight}");
-    expect(screen.getByRole("tab", { name: "Submissions" })).toHaveFocus();
-    expect(screen.getByRole("tab", { name: "Submissions" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Activity" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("list", { name: "Events" })).toBeVisible();
+    // Submissions aren't a tab, so they stay in view whichever tab is chosen.
     expect(screen.getByText("First try")).toBeVisible();
     await user.keyboard("{End}");
     expect(screen.getByRole("tab", { name: "Release" })).toHaveFocus();
@@ -1191,11 +1204,18 @@ describe("what the viewer's access leaves out", () => {
     expect(screen.queryByText("Nothing submitted yet.")).toBeNull();
   });
 
-  it("says nothing was submitted when the numbering shows that's true, even with limited access", async () => {
+  it("shows no Submissions section when the numbering shows nothing was submitted, even with limited access (the demo)", async () => {
     answer = () => json(200, detail({ submission_no: 0 }, { submissions: [], artifacts: [], messages: [], visible: { submissions: "own", conversation: false } }));
     await open();
-    expect(screen.getByText("Nothing submitted yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /^Submissions/ })).toBeNull();
+    expect(screen.queryByText("Nothing submitted yet.")).toBeNull();
     expect(screen.queryByText(/your access doesn't show/)).toBeNull();
+  });
+
+  it("keeps the Submissions section, uncounted, to say other submissions exist", async () => {
+    answer = () => json(200, detail({ submission_no: 2 }, { submissions: [], artifacts: [], messages: [], visible: { submissions: "own", conversation: false } }));
+    await open();
+    expect(within(screen.getByRole("region", { name: "Submissions" })).getByText(/has submissions your access doesn't show/)).toBeInTheDocument();
   });
 
   it("speaks of the agent, not the viewer, to an admin overseeing it", () => {
@@ -1230,7 +1250,8 @@ describe("what the viewer's access leaves out", () => {
     const user = userEvent.setup();
     answer = () => json(200, detail({}, { submissions: [], artifacts: [], messages: [], visible: { submissions: "all", conversation: true } }));
     await open();
-    expect(screen.getByText("Nothing submitted yet.")).toBeInTheDocument();
+    // As in the demo, a task with nothing handed in has no Submissions section.
+    expect(screen.queryByRole("region", { name: /^Submissions/ })).toBeNull();
     expect(screen.queryByText(/access doesn't show/)).toBeNull();
     expect(screen.getByText(/No messages yet/)).toBeInTheDocument();
     expect(screen.getByLabelText("Post a message")).toBeInTheDocument();
@@ -1479,14 +1500,14 @@ describe("attached files", () => {
     answer = (url) => (url.includes("/files?") ? json(200, attached) : json(200, detail()));
   });
 
-  it("sit between the criteria and the tabs, with a download for a ready file only, and Remove for whoever may attach", async () => {
+  it("sit between the criteria and the Submissions section, with a download for a ready file only, and Remove for whoever may attach", async () => {
     await open();
     const list = await screen.findByRole("list", { name: "Attached files" });
     expect(calls.some((call) => call.url === "/api/v1/workspaces/ws_1/files?task_id=tsk_1&cursor=")).toBe(true);
     const headings = screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
     expect(headings.indexOf("Attached files")).toBe(headings.indexOf("Acceptance criteria") + 1);
-    // The submissions are in their own tab, after the files.
-    expect(screen.getByRole("list", { name: "Attached files" }).compareDocumentPosition(screen.getByRole("tab", { name: "Submissions" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The submissions are a section after the files, as the demo has them.
+    expect(screen.getByRole("list", { name: "Attached files" }).compareDocumentPosition(screen.getByRole("region", { name: /^Submissions/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(list).getByRole("button", { name: "Download spec.pdf" })).toBeInTheDocument();
     expect(within(list).queryByRole("button", { name: "Download notes.txt" })).not.toBeInTheDocument();
     expect(within(list).getByText("Scanning")).toBeInTheDocument();
@@ -1676,7 +1697,6 @@ describe("links to a submission or a message (ruling 106)", () => {
     await user.click(within(message).getByRole("button", { name: "Copy link to this message" }));
     expect(writeText).toHaveBeenLastCalledWith(`${base}#message-msg_1`);
     expect(within(message).getByRole("status")).toHaveTextContent("Link copied.");
-    showTab("Submissions");
     for (const no of [1, 2]) {
       const row = document.getElementById(`submission-${no}`)!;
       expect(row).toHaveTextContent(`Submission ${no}`);
@@ -1692,7 +1712,6 @@ describe("links to a submission or a message (ruling 106)", () => {
   it("offers no Copy link for a task from before keys, since a link would have to name its ID", async () => {
     await open();
     expect(screen.queryAllByRole("button", { name: /^Copy link/ })).toEqual([]);
-    showTab("Submissions");
     expect(document.getElementById("submission-2")).toBeInTheDocument();
   });
 
@@ -1710,7 +1729,9 @@ describe("links to a submission or a message (ruling 106)", () => {
     answer = keyed;
     await open();
     await waitFor(() => expect(scrolled).toEqual(["submission-1"]));
-    expect(tabSelected("Submissions")).toBe(true);
+    // Submissions are a section of the page, so the tabs stay where they were.
+    expect(tabSelected("Discussion")).toBe(true);
+    expect(document.getElementById("submission-1")).toBeVisible();
     expect(document.getElementById("submission-1")).toHaveClass("bg-sunk");
     expect(document.getElementById("submission-2")).not.toHaveClass("bg-sunk");
   });
@@ -1727,7 +1748,8 @@ describe("links to a submission or a message (ruling 106)", () => {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     await waitFor(() => expect(scrolled).toEqual(["message-msg_1", "submission-2"]));
-    expect(tabSelected("Submissions")).toBe(true);
+    expect(tabSelected("Discussion")).toBe(true);
+    expect(document.getElementById("submission-2")).toBeVisible();
     expect(document.getElementById("submission-2")).toHaveClass("bg-sunk");
     expect(document.getElementById("message-msg_1")).not.toHaveClass("bg-sunk");
   });
@@ -1743,7 +1765,7 @@ describe("links to a submission or a message (ruling 106)", () => {
     // The page reads the task by the key in its address; the API resolves it within the room (ruling 106).
     expect(calls[0]!.url).toBe("/api/v1/workspaces/ws_1/tasks/CE-42");
     await waitFor(() => expect(scrolled).toEqual(["submission-1"]));
-    expect(tabSelected("Submissions")).toBe(true);
+    expect(document.getElementById("submission-1")).toBeVisible();
     expect(document.getElementById("submission-1")).toHaveClass("bg-sunk");
     await user.click(within(document.getElementById("submission-2")!).getByRole("button", { name: "Copy link to this submission" }));
     expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/w/ws_1/tasks/CE-42#submission-2`);

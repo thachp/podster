@@ -237,9 +237,8 @@ try {
   mkdirSync(shots, { recursive: true });
   const openSubmissions = async (page, t, waitText) => {
     await page.goto(`${APP}/w/${room}/tasks?task=${t}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-    const tab = page.getByRole("tab", { name: "Submissions" }).first();
-    await tab.waitFor({ timeout: 30_000 });
-    await tab.click();
+    // Submissions are a section of the task, not a tab (the demo, ruling 106).
+    await page.getByRole("region", { name: /^Submissions/ }).first().waitFor({ timeout: 30_000 });
     await page.getByText(waitText).filter({ visible: true }).first().waitFor({ timeout: 30_000 });
     await page.waitForTimeout(2500);
     await page.screenshot({ path: new URL(`./${t}-${Date.now()}.png`, shots).pathname, fullPage: true });

@@ -5,9 +5,9 @@ import { Status } from "@/components/design-system/status";
 import { clientQuery } from "@/lib/gateway/client";
 import { plainName } from "@/components/agent-content/text";
 import { readRoomRepository } from "../w/[id]/settings/repository-read";
-import { agentStatusPath, effectiveText, rulesPath, rulesSummary, rulesTitle, statusLabel, type RunnerRulesAnswer, type RunnerRulesStatus } from "../w/[id]/settings/runner-rules-model";
+import { agentStatusPath, effectiveText, repositoryChanged, rulesPath, rulesSummary, rulesTitle, statusLabel, type RunnerRulesAnswer, type RunnerRulesStatus } from "../w/[id]/settings/runner-rules-model";
 
-type Read = { status: RunnerRulesStatus; rules: RunnerRulesAnswer | null; owner: string | null; repository: string | null };
+type Read = { status: RunnerRulesStatus; rules: RunnerRulesAnswer | null; owner: string | null; repository: string | null; changed: boolean };
 
 /**
  * One workroom's Runner rules on an agent's sheet in Your agents (issue 1046; the demo's `rpRoleBlock` and `rpOrgSection`,
@@ -18,8 +18,10 @@ type Read = { status: RunnerRulesStatus; rules: RunnerRulesAnswer | null; owner:
  * when the read fails: the sheet says nothing about the machine then.
  *
  * Where the viewer is in the room, it also names the room's linked repository, as the demo's Repository row: the one that
- * room's runs work in. It comes from the room's own repository read and shows only when that answers with a link. The demo's
- * "Changed. Confirm it in your terminal" flag isn't shown: no read says which repository a machine last confirmed.
+ * room's runs work in. It comes from the room's own repository read and shows only when that answers with a link, as text,
+ * never a link. Beside it, the demo's "Changed. Confirm it in your terminal" (ruling 103) shows only to the agent's
+ * controller, the one the server sends `confirmed_repository_id` to, and only when its Runner applied the current revision
+ * and reported a repository ID that isn't the room's ready link's (`repositoryChanged`).
  */
 export function RunnerRulesRoom({ roomId, agentId, agentName, inRoom }: { roomId: string; agentId: string; agentName: string; inRoom: boolean }) {
   const [read, setRead] = useState<Read | null>(null);
@@ -40,13 +42,14 @@ export function RunnerRulesRoom({ roomId, agentId, agentName, inRoom }: { roomId
         : [null, null, null];
       const owner = room?.ok && typeof room.data?.owner_name === "string" && room.data.owner_name.trim() ? plainName(room.data.owner_name) : null;
       const repository = repo?.ok && typeof repo.data?.repository?.full_name === "string" && repo.data.repository.full_name ? repo.data.repository.full_name : null;
-      if (!controller.signal.aborted) setRead({ status: status.data, rules: rules?.ok ? rules.data : null, owner, repository });
+      const changed = repository !== null && repo?.ok === true && repositoryChanged(status.data, repo.data.repository);
+      if (!controller.signal.aborted) setRead({ status: status.data, rules: rules?.ok ? rules.data : null, owner, repository, changed });
     })();
     return () => controller.abort();
   }, [roomId, agentId, inRoom]);
 
   if (!read) return null;
-  const { status, rules, owner, repository } = read;
+  const { status, rules, owner, repository, changed } = read;
   const label = statusLabel(status);
   const failed = status.status === "not_applied";
   return (
@@ -77,8 +80,14 @@ export function RunnerRulesRoom({ roomId, agentId, agentName, inRoom }: { roomId
         <p className="flex flex-wrap items-center gap-2">
           <span className="text-muted-foreground">Repository</span>
           <span className="font-mono text-[12.5px] break-all">{repository}</span>
+          {changed ? (
+            <Status meaning="needs-you" needsYou>
+              Changed. Confirm it in your terminal
+            </Status>
+          ) : null}
         </p>
       ) : null}
+      {repository && changed ? <p className="text-faint">Runner asks you before it writes or checks out the new repository. Workroom rules never name one.</p> : null}
     </div>
   );
 }

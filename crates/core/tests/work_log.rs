@@ -156,8 +156,9 @@ fn one_log_per_submission_only_while_it_is_latest_and_waiting() {
         existing: None,
         has_excerpts: false,
         excerpts_on: false,
+        share_without_review: false,
     };
-    assert_eq!(decide_attach(open), Ok(()));
+    assert_eq!(decide_attach(open), Ok(WorkLogState::Draft));
     assert_eq!(
         decide_attach(AttachFacts {
             latest: false,
@@ -203,8 +204,124 @@ fn one_log_per_submission_only_while_it_is_latest_and_waiting() {
             excerpts_on: true,
             ..open
         }),
-        Ok(())
+        Ok(WorkLogState::Draft)
     );
+}
+
+#[test]
+fn share_without_review_shares_at_once_but_never_a_log_with_excerpts() {
+    let open = AttachFacts {
+        latest: true,
+        awaiting_review: true,
+        existing: None,
+        has_excerpts: false,
+        excerpts_on: true,
+        share_without_review: true,
+    };
+    assert_eq!(decide_attach(open), Ok(WorkLogState::Shared));
+    // Excerpts are always reviewed, whatever the setting.
+    assert_eq!(
+        decide_attach(AttachFacts {
+            has_excerpts: true,
+            ..open
+        }),
+        Ok(WorkLogState::Draft)
+    );
+    // Off, a log waits for its controller.
+    assert_eq!(
+        decide_attach(AttachFacts {
+            share_without_review: false,
+            ..open
+        }),
+        Ok(WorkLogState::Draft)
+    );
+    // The setting never opens a closed submission or a second log.
+    assert_eq!(
+        decide_attach(AttachFacts {
+            latest: false,
+            ..open
+        }),
+        Err(WorkLogError::Closed)
+    );
+    assert_eq!(
+        decide_attach(AttachFacts {
+            existing: Some(WorkLogState::Omitted),
+            ..open
+        }),
+        Err(WorkLogError::Exists)
+    );
+}
+
+#[test]
+fn settings_are_off_by_default_and_excerpts_are_mcp_only() {
+    let off = WorkLogSettings::default();
+    assert!(!off.share_without_review && !off.prompt_excerpts);
+    let both = WorkLogSettings {
+        share_without_review: true,
+        prompt_excerpts: true,
+    };
+    assert_eq!(
+        decide_settings(off, both, false),
+        Ok(SettingsChange::Changed(both))
+    );
+    assert_eq!(
+        decide_settings(both, both, false),
+        Ok(SettingsChange::Unchanged)
+    );
+    assert_eq!(
+        decide_settings(off, off, true),
+        Ok(SettingsChange::Unchanged)
+    );
+    // A Runner-paired agent has neither on (architect 2026-12-14): it never quotes a person, and its sharing follows its
+    // owner's review on their machine. Either can be turned off.
+    let share_only = WorkLogSettings {
+        share_without_review: true,
+        prompt_excerpts: false,
+    };
+    let excerpts_only = WorkLogSettings {
+        share_without_review: false,
+        prompt_excerpts: true,
+    };
+    for requested in [both, share_only, excerpts_only] {
+        assert_eq!(
+            decide_settings(off, requested, true),
+            Err(WorkLogError::ExcerptsOff)
+        );
+        assert_eq!(
+            decide_settings(requested, requested, true),
+            Err(WorkLogError::ExcerptsOff)
+        );
+    }
+    assert_eq!(
+        decide_settings(both, off, true),
+        Ok(SettingsChange::Changed(off))
+    );
+}
+
+#[test]
+fn a_controller_only_removes_excerpts() {
+    let had = vec![
+        "Keep it to one page.".to_string(),
+        "No screenshots.".to_string(),
+    ];
+    assert!(excerpts_only_removed(&had, &had));
+    assert!(excerpts_only_removed(&had, &[]));
+    assert!(excerpts_only_removed(&had, &had[1..]));
+    assert!(excerpts_only_removed(&had, &had[..1]));
+    // Changing, adding, repeating or reordering one is writing a person's words.
+    assert!(!excerpts_only_removed(
+        &had,
+        &["Keep it to two pages.".to_string()]
+    ));
+    assert!(!excerpts_only_removed(&[], &["New.".to_string()]));
+    assert!(!excerpts_only_removed(
+        &had,
+        &[had[0].clone(), had[0].clone()]
+    ));
+    assert!(!excerpts_only_removed(
+        &had,
+        &[had[1].clone(), had[0].clone()]
+    ));
 }
 
 #[test]

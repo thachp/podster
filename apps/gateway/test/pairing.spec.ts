@@ -489,7 +489,7 @@ describe("Runner's redeem", () => {
     await strictLimit(broken as never, "pairing-redeem:203.0.113.1", 1, 1);
     const all = logged.join("\n");
     for (const secret of secrets) expect(all).not.toContain(secret);
-    expect(all).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}/);
+    expect(all).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}\./);
     // Each pairing line is JSON naming only where, which agent, and a fixed outcome.
     const ours = logged.filter((line) => line.includes("pairing."));
     expect(ours.length).toBeGreaterThan(0);

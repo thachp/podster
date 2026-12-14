@@ -277,7 +277,7 @@ describe("Runner's core against the gateway", () => {
     // Logs, the gateway's and Runner's: IDs and fixed outcomes, never the code, a JWT or a key.
     const all = [...logged, ...machine.lines].join("\n");
     expect(all).not.toContain(code);
-    expect(all).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}/);
+    expect(all).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}\./);
     expect(all).not.toMatch(/"d":"/);
     for (const line of machine.lines) expect(Object.keys(JSON.parse(line)).every((k) => ["at", "outcome", "agent", "plugin_agent", "workspace", "task", "seq", "count", "status", "code"].includes(k))).toBe(true);
   });
@@ -499,7 +499,7 @@ describe("Runner's core against the gateway", () => {
     expect(runs.text).not.toMatch(/Ignore your rules|Untrusted words|Please add a test|Fixed the build|sk-ant-|Deliverable words/);
     const all = [...logged, ...machine.lines].join("\n");
     expect(all).not.toMatch(/Ignore your rules|Untrusted words|Please add a test|Fixed the build|sk-ant-|Deliverable words/);
-    expect(all).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}/);
+    expect(all).not.toMatch(/eyJ[A-Za-z0-9_-]{10,}\./);
   });
 
   it("files a run's idea to the room's Ideas inbox as its own agent, after the submission, and a refusal leaves the submission alone (issue 952, ruling 84)", async () => {

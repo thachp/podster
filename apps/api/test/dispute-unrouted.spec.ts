@@ -10,6 +10,10 @@ import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 // as detail, one row for each dispute however often Stripe sends it. A dispute on a live room's charge still goes to the
 // room and makes no finding. Only operators read the record. Stripe's stand-in (test/fake-stripe.ts) answers the dispute
 // reads; no test reaches Stripe, and nothing here writes to it.
+//
+// What isn't `202` (the 2026-12-13 review of PR 1207): a dispute Podster couldn't read records nothing and answers 5xx, so
+// Stripe sends it again; and a finding that isn't kept, because the record didn't write or this code's own 1,000 rows are
+// full, answers 5xx too. A finding is never lost behind a `202`.
 
 const BINDINGS = env as any;
 let key: any;
@@ -54,6 +58,7 @@ async function nudge(object: string, type: string, eventId = `evt_${unique()}`) 
   const res = await SELF.fetch("https://api.internal/v1/stripe/nudges", { method: "POST", headers: { "content-type": "application/json", "x-podster-assertion": token }, body });
   return { status: res.status, text: await res.text() };
 }
+const fault = (id: string, kind: string, times = 1) => fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id, kind, times }) });
 const script = (what: "charge" | "dispute", state: object) => fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
 const stripeCalls = async (id: string) => (await (await fetch(`https://stripe-fake.example.com/calls?id=${id}`)).json()) as { method: string; path: string }[];
 
@@ -69,6 +74,11 @@ const findingsOf = async (dispute: string) => {
   expect(read.status, read.text).toBe(200);
   return (read.body.findings as Finding[]).filter((f) => f.subject === dispute);
 };
+
+/** The operators' record itself, in the Moderation object, read and written straight, past the operators' page of 200. */
+const moderation = () => BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation"));
+const inRecord = <T>(fn: (sql: any) => T) => runInDurableObject(moderation(), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const kept = (subject: string) => inRecord((sql) => sql.exec("SELECT code, seen FROM takedown_finding WHERE subject = ?", subject).toArray() as any[]);
 
 const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
 const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
@@ -166,26 +176,103 @@ describe("a dispute whose room was erased", () => {
   });
 });
 
+/** A live room with a funded payment on an indexed charge, and a dispute scripted on that charge. */
+async function liveDispute() {
+  const id = await room();
+  const tag = `dur${unique()}`;
+  await indexCharge(id, tag);
+  const pay = `pay_${crypto.randomUUID().replaceAll("-", "")}`;
+  await inRoom(id, (sql) => {
+    sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Task', 'x', ?, ?, 'open', 1, 1, 1)", `tsk_${tag}`, OWNER.id, OWNER.id);
+    sql.exec(
+      `INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, checkout_session_id,
+         payment_intent_id, charge_id, funded_at, created_at, updated_at) VALUES (?, ?, ?, 'per_DurPayee', 2500, 'usd', 0, 'funded', 3, ?, ?, ?, 5, 10, 20)`,
+      pay, `tsk_${tag}`, OWNER.id, `cs_test_${tag}`, `pi_${tag}`, `ch_${tag}`);
+  });
+  const dispute = `dp_${tag}`;
+  await script("charge", { id: `ch_${tag}`, disputed: true });
+  await script("dispute", { id: dispute, charge: `ch_${tag}`, payment_intent: `pi_${tag}`, status: "needs_response" });
+  const due = async () => (await all(id, "SELECT due_read_at FROM task_payment WHERE id = ?", pay))[0].due_read_at;
+  expect(await due()).toBeNull();
+  return { dispute, due };
+}
+
 describe("a dispute on a live room's charge", () => {
   it("still goes to the room, and makes no finding", async () => {
-    const id = await room();
-    const tag = `dur${unique()}`;
-    await indexCharge(id, tag);
-    const pay = `pay_${crypto.randomUUID().replaceAll("-", "")}`;
-    await inRoom(id, (sql) => {
-      sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Task', 'x', ?, ?, 'open', 1, 1, 1)", `tsk_${tag}`, OWNER.id, OWNER.id);
-      sql.exec(
-        `INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, checkout_session_id,
-           payment_intent_id, charge_id, funded_at, created_at, updated_at) VALUES (?, ?, ?, 'per_DurPayee', 2500, 'usd', 0, 'funded', 3, ?, ?, ?, 5, 10, 20)`,
-        pay, `tsk_${tag}`, OWNER.id, `cs_test_${tag}`, `pi_${tag}`, `ch_${tag}`);
-    });
-    const dispute = `dp_${tag}`;
-    await script("charge", { id: `ch_${tag}`, disputed: true });
-    await script("dispute", { id: dispute, charge: `ch_${tag}`, payment_intent: `pi_${tag}`, status: "needs_response" });
-    expect((await all(id, "SELECT due_read_at FROM task_payment WHERE id = ?", pay))[0].due_read_at).toBeNull();
+    const { dispute, due } = await liveDispute();
     expect((await nudge(dispute, "charge.dispute.created")).status).toBe(202);
-    expect((await all(id, "SELECT due_read_at FROM task_payment WHERE id = ?", pay))[0].due_read_at).not.toBeNull();
+    expect(await due()).not.toBeNull();
     expect(await findingsOf(dispute)).toEqual([]);
+  });
+
+  it("that Stripe won't let Podster read is answered 5xx with no finding, and goes to the room when Stripe sends it again", async () => {
+    const { dispute, due } = await liveDispute();
+    // One read refused: Podster makes one read of a dispute for each nudge.
+    await fault(dispute, "status", 1);
+    const event = `evt_${unique()}`;
+    const failed = await nudge(dispute, "charge.dispute.created", event);
+    expect(failed.status, failed.text).toBeGreaterThanOrEqual(500);
+    expect(await kept(dispute)).toEqual([]);
+    expect(await due()).toBeNull();
+
+    const again = await nudge(dispute, "charge.dispute.created", event);
+    expect(again.status, again.text).toBe(202);
+    expect(await due()).not.toBeNull();
+    expect(await kept(dispute)).toEqual([]);
+  });
+});
+
+describe("a finding that isn't kept", () => {
+  it("is answered 5xx while the record doesn't write, and kept once when Stripe sends it again", async () => {
+    const dispute = `dp_dur${unique()}`;
+    await script("dispute", { id: dispute, charge: `ch_dur${unique()}`, status: "needs_response" });
+    await inRecord((sql) => sql.exec("CREATE TABLE test_finding_down (x INTEGER)"));
+    const event = `evt_${unique()}`;
+    try {
+      const failed = await nudge(dispute, "charge.dispute.created", event);
+      expect(failed.status, failed.text).toBeGreaterThanOrEqual(500);
+      expect(await kept(dispute)).toEqual([]);
+    } finally {
+      await inRecord((sql) => sql.exec("DROP TABLE test_finding_down"));
+    }
+    expect((await nudge(dispute, "charge.dispute.created", event)).status).toBe(202);
+    expect(await kept(dispute)).toEqual([{ code: CODE, seen: 1 }]);
+  });
+
+  it("is answered 5xx while this code's own 1,000 rows are full, which other kinds of finding don't fill", async () => {
+    const dispute = `dp_dur${unique()}`;
+    await script("dispute", { id: dispute, charge: `ch_dur${unique()}`, status: "needs_response" });
+    // Other kinds of finding fill the shared rows: a dispute is still kept in its own.
+    const other = `dp_dur${unique()}`;
+    await script("dispute", { id: other, charge: `ch_dur${unique()}`, status: "needs_response" });
+    await inRecord((sql) => {
+      for (let n = 0; n < 1000; n++) sql.exec("INSERT INTO takedown_finding (code, subject, first_seen_at, last_seen_at) VALUES ('host_refused_test_fill', ?, 1, 1)", `fill-${n}.example`);
+    });
+    try {
+      expect((await nudge(other, "charge.dispute.created")).status).toBe(202);
+      expect(await kept(other)).toEqual([{ code: CODE, seen: 1 }]);
+    } finally {
+      await inRecord((sql) => sql.exec("DELETE FROM takedown_finding WHERE code = 'host_refused_test_fill'"));
+    }
+
+    // This code's own rows full: the finding isn't kept, and the nudge isn't answered 202.
+    await inRecord((sql) => {
+      const held = (sql.exec("SELECT count(*) AS n FROM takedown_finding WHERE code = ?", CODE).one() as { n: number }).n;
+      for (let n = held; n < 1000; n++) sql.exec("INSERT INTO takedown_finding (code, subject, first_seen_at, last_seen_at) VALUES (?, ?, 1, 1)", CODE, `dp_fill${n}`);
+    });
+    const event = `evt_${unique()}`;
+    try {
+      const failed = await nudge(dispute, "charge.dispute.created", event);
+      expect(failed.status, failed.text).toBeGreaterThanOrEqual(500);
+      expect(await kept(dispute)).toEqual([]);
+    } finally {
+      await inRecord((sql) => {
+        sql.exec("DELETE FROM takedown_finding WHERE code = ? AND subject LIKE 'dp_fill%'", CODE);
+        sql.exec("DELETE FROM takedown_finding WHERE code = 'findings_full'");
+      });
+    }
+    expect((await nudge(dispute, "charge.dispute.created", event)).status).toBe(202);
+    expect(await kept(dispute)).toEqual([{ code: CODE, seen: 1 }]);
   });
 });
 

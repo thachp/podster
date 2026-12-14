@@ -95,7 +95,7 @@ const MAX_FAILING: i64 = 1000;
 /// The kinds of finding with room of their own, 1,000 rows each: a deletion a reconcile started, a host a room
 /// refused, and the stop key not as the stop says. Whatever fills the rest of the record, three passes of an outage
 /// that writes a thousand keys that keep failing among it, can't keep one of these out.
-const OWN_ROOM: [&str; 15] = [
+const OWN_ROOM: [&str; 16] = [
     "script_delete_queued",
     // The store reconcile (S5's second PR): a Podster-named store no room records, a room's made store read gone, and a
     // name the list settled. One row for each store at most.
@@ -118,6 +118,8 @@ const OWN_ROOM: [&str; 15] = [
     // A room the repository ceiling holds, and one whose ask stalled: one row for each room, by its ID.
     "repo_unpublish_held",
     "repo_unpublish_stalled",
+    // A Stripe dispute no room took: one row for each dispute. Its caller is told when one isn't kept (`keep`).
+    crate::stripe::DISPUTE_UNROUTED,
 ];
 /// How many findings are taken from one room's answer. A room's answer is built never to hold more
 /// (`workspace::takedown`), and that is checked when the Worker is compiled.
@@ -248,12 +250,20 @@ fn record(sql: &SqlStorage, code: &str, subject: &str, detail: Option<&str>, now
     )
 }
 
-/// `{ code, subject, detail? }` from another object of the Worker's: kept as [`record`] keeps one.
-pub(crate) fn keep(sql: &SqlStorage, body: &Value, now: i64) -> R<()> {
+/// `{ code, subject, detail? }` from another object of the Worker's: kept as [`record`] keeps one. Whether it was kept as
+/// itself: a finding the record turned away (its kind full, so only `findings_full` was counted) or dropped isn't.
+pub(crate) fn keep(sql: &SqlStorage, body: &Value, now: i64) -> R<bool> {
     let (Some(code), Some(subject)) = (body["code"].as_str(), body["subject"].as_str()) else {
         return Err(ApiError::invalid_argument());
     };
-    record(sql, code, subject, body["detail"].as_str(), now)
+    record(sql, code, subject, body["detail"].as_str(), now)?;
+    let subject: String = subject.chars().take(SUBJECT_MAX).collect();
+    Ok(!rows(
+        sql,
+        "SELECT 1 AS known FROM takedown_finding WHERE code = ? AND subject = ?",
+        vec![code.into(), subject.as_str().into()],
+    )?
+    .is_empty())
 }
 
 /// `{ subject }` from a room, about one of its scripts: `{ open }`, whether any finding is kept with that subject. A
@@ -290,7 +300,9 @@ pub(crate) fn open_for(sql: &SqlStorage, body: &Value) -> R<Value> {
 /// recently seen first. A room's ID appears only where a finding is about routing to that room: `app_label_taken` names
 /// it in `detail`, and `release_branch_unexpected` (issue 835, slice R3) is about the room by its ID as `subject`. No
 /// branch name, commit or provider text is among them. A Stripe dispute no room took (`crate::stripe::DISPUTE_UNROUTED`)
-/// is by the dispute's ID, with the event's type as `detail`.
+/// is by the dispute's ID, with the event's type as `detail`. A finding not seen again for 7 days is pruned by the 5-minute
+/// pass (a dispute's later event brings its finding back), and operators read the record only while `RELEASES` is on
+/// (`releases::route`).
 pub(crate) fn list(sql: &SqlStorage) -> R<Value> {
     let findings = rows(
         sql,

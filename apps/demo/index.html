@@ -3738,7 +3738,10 @@ function irwHold() {
   if (held.length) return held[0];
   return Object.keys(S.irw.rw).some((k) => ['paid_out', 'refunded'].indexOf(S.irw.rw[k].st) < 0) ? 'a promised idea reward isn\'t paid out yet' : '';
 }
-const irwHoldText = (what) => 'Idea reward payments here haven\'t settled yet, so this workroom can\'t be ' + what + ' until they do: ' + irwHold() + '. Podster\'s operators can help.';
+/* A funded round is closed by the owner (IDEAS.md 11.7: the owner's close, or the room's at closes_at), not by operators; operators
+   only confirm the promised rewards' transfers (Q4). Every other hold is operators' or Stripe's to finish. */
+const irwHoldText = (what) => { const why = irwHold(); return 'Idea reward payments here haven\'t settled yet, so this workroom can\'t be ' + what + ' until they do: ' + why + '. '
+  + (irwFunded() && why === 'a round of idea rewards is open' ? 'The owner can close the round from Rewards; Podster\'s operators then confirm any promised rewards.' : 'Podster\'s operators can help.'); };
 /* Never the owner (who is also the funder here), a human admin or an agent (rulings 44 and 51). */
 const irwEligible = (p) => !!IDEA_PEOPLE[p] && !ideaAgent(p) && IDEA_PEOPLE[p][2] !== 'Owner';
 /* Only the owner sees the round's figures (getIdeaRewards is the owner's alone): not a human admin, a Coordinator or anyone else. */

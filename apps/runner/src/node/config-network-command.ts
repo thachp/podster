@@ -15,13 +15,27 @@
  * - **Skip** (anything else): nothing recorded; it's offered again next time, until it expires.
  *
  * Before either Allow it shows the whole host again with RUNNER.md's warning that a listed site is a channel out of the
- * task (CDN fronting included), and takes only a typed y. Nothing is sent to Podster: the server's close isn't built yet,
- * so the card on Today stays until it expires or someone leaves it out there. No secret, key or token is read or shown;
- * every host shown passed `isHost` when Runner stored it, and again here. No lock: `run` never writes either file this
- * command writes, and reads both afresh.
+ * task (CDN fronting included), and takes only a typed y.
+ *
+ * **Close first** (the architect's ruling 2026-12-13): before it writes any answer, to `policy.json` or to
+ * `site-answers.json`, Runner closes Podster's request with that answer (`closeRunnerSiteRequest`), through the agent's
+ * own pairing, as `run` uses it: no other credential, and no token is read, shown or logged here. It applies the answer
+ * only when Podster's reply names that request closed with that same answer, by this close or an earlier one (a close
+ * again changes nothing on the server). A request the controller already left out on the web answers `declined`, and
+ * then nothing is applied or recorded. A close that fails, is refused, isn't held by this pairing or answers anything
+ * else applies nothing either, and says why. A Leave it out for a request Podster never confirmed (no request ID) has no
+ * row to close and is recorded here only, since it narrows; an Allow for one is refused.
+ *
+ * No secret, key or token is read or shown; every host shown passed `isHost` when Runner stored it, and again here. Logs
+ * carry the room, task and request IDs and a code, never a host. No lock: `run` never writes either file this command
+ * writes, and reads both afresh.
  */
+import { randomUUID } from "node:crypto";
+import { GatewayError } from "../core/errors.js";
+import { AuthorityEnded } from "../core/poller.js";
 import type { PolicyText } from "../core/room-facts.js";
 import { isHost } from "../core/policy.js";
+import type { Logger } from "../core/runtime.js";
 import type { RunsState } from "../core/runs.js";
 import {
   addAnswer,
@@ -31,7 +45,9 @@ import {
   openRequests,
   parseSiteAnswers,
   PUNYCODE_NOTE,
+  readCloseAnswer,
   ROOM_LISTS_TEXT,
+  SITE_CLOSE_CAPABILITY,
   SITE_ANSWERS_FILE,
   type SiteAnswers,
   type SiteOutcome,
@@ -50,6 +66,17 @@ export type ConfigNetworkDeps = {
   policy: PolicyText;
   /** `site-answers.json`: read (null when missing) and written whole. */
   answers: { read(): Promise<unknown>; write(record: SiteAnswers): Promise<void> };
+  /** The agent's own connection to Podster, opened only when an answer needs a close. */
+  closer: () => Promise<SiteCloser>;
+  /** A fresh idempotency key for one close. */
+  newKey?: () => string;
+  log?: Logger;
+};
+
+/** What closing needs of the agent's connection: the poller, as `run` and `config specialists` use it. */
+export type SiteCloser = {
+  granted(): Promise<ReadonlySet<string>>;
+  request(capability: typeof SITE_CLOSE_CAPABILITY, args: Record<string, unknown>): Promise<unknown>;
 };
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -100,19 +127,24 @@ export async function runConfigNetwork(deps: ConfigNetworkDeps): Promise<number>
     return 0;
   }
   let answered = 0;
+  let connection: Promise<SiteCloser> | null = null;
+  const closer = () => (connection ??= deps.closer());
   for (const [i, request] of open.entries()) {
     terminal.write(requestScreen(request, i + 1, open.length));
     const choice = (await terminal.question(CHOICES)).trim().toLowerCase();
     let outcome: SiteOutcome | null = null;
-    if (choice === "l") outcome = "left_out";
-    else if (choice === "t" || choice === "r") {
+    if (choice === "l") {
+      // Leave it out only narrows: one Podster never confirmed has no row to close and is recorded here alone.
+      if (request.request_id === null || (await closeFirst(deps, closer, request, "left_out"))) outcome = "left_out";
+    } else if (choice === "t" || choice === "r") {
       const where = choice === "t" ? `for task ${request.task_id} only` : `in room ${request.workspace_id}, for every task there, by adding it to policy.json`;
       terminal.write(["", `  You're about to allow ${request.host} ${where}.`, ...CHANNEL_WARNING.map((l) => `  ${l}`), ...(request.room_lists === "not_listed" ? ["  The room's rules don't list it, so runs there still can't reach it unless the room's owner lists it too."] : []), ""].join("\n"));
       const sure = (await terminal.question(`Allow ${request.host}? [y/N] `)).trim().toLowerCase();
       if (sure === "y" || sure === "yes") {
-        if (choice === "t") outcome = "added_once";
-        else {
-          const added = await allowInRoom(deps, request);
+        if (choice === "t") {
+          if (await closeFirst(deps, closer, request, "added_once")) outcome = "added_once";
+        } else {
+          const added = await allowInRoom(deps, closer, request);
           if (added) outcome = "added";
         }
       } else say("Not allowed. Nothing was recorded for this request.");
@@ -137,12 +169,55 @@ export async function runConfigNetwork(deps: ConfigNetworkDeps): Promise<number>
           : `Added ${request.host} to the room's network in policy.json. Runs there reach it from their next evaluation.`,
     );
   }
-  say(`${answered} of ${open.length} answered. Podster's card for each stays on Today until it ends or someone leaves it out there.`);
+  say(`${answered} of ${open.length} answered.`);
   return 0;
 }
 
-/** Adds the host to the room's local list. True once policy.json holds it. */
-async function allowInRoom(deps: ConfigNetworkDeps, request: SiteRequest): Promise<boolean> {
+/**
+ * Closes Podster's request with the owner's answer, before anything is applied. True only when Podster's reply names this
+ * request closed with this answer; otherwise it says why, nothing is to be applied, and the request is offered again.
+ */
+async function closeFirst(deps: ConfigNetworkDeps, closer: () => Promise<SiteCloser>, request: SiteRequest, outcome: SiteOutcome): Promise<boolean> {
+  const { say } = deps;
+  const fields = { workspace: request.workspace_id, task: request.task_id, ...(request.request_id ? { target: request.request_id } : {}) };
+  const refuse = (code: string, why: string, status?: number) => {
+    deps.log?.("site_request.closed", "not_closed", { ...fields, code, ...(status === undefined ? {} : { status }) });
+    say(`${why} Runner applies an answer only once Podster has closed its request, so nothing was changed or recorded for this one.`);
+    return false;
+  };
+  if (request.request_id === null) return refuse("not_filed", "Podster never confirmed this request, so it has nothing to close.");
+  let connection: SiteCloser;
+  try {
+    connection = await closer();
+  } catch {
+    return refuse("not_connected", "Runner couldn't open this agent's connection to Podster here (is it paired?).");
+  }
+  let answer: unknown;
+  try {
+    if (!(await connection.granted()).has(SITE_CLOSE_CAPABILITY)) {
+      return refuse("pair_again_for_site_requests", "This agent's pairing was made before Runner could close a site request. Only a new pairing, which makes a new agent, can.");
+    }
+    answer = await connection.request(SITE_CLOSE_CAPABILITY, { workspace_id: request.workspace_id, request_id: request.request_id, outcome, idempotency_key: (deps.newKey ?? randomUUID)() });
+  } catch (error) {
+    if (error instanceof AuthorityEnded) return refuse("authority_ended", "Podster says this agent's connection has ended. Pair again from Podster to go on.");
+    if (error instanceof GatewayError && error.status >= 400 && error.status < 500) return refuse(error.code, `Podster refused to close this request (${error.code}).`, error.status);
+    return refuse("site_request_unknown", "Podster couldn't be reached, or didn't answer, so Runner can't tell whether the request closed. Run `podster config network` again.");
+  }
+  const read = readCloseAnswer(request, outcome, answer);
+  if (read.kind === "closed") {
+    deps.log?.("site_request.closed", "closed", { ...fields, code: outcome });
+    return true;
+  }
+  if (read.kind === "declined") return refuse("declined", `Your controller already left ${request.host} out on Podster, so it stays out.`);
+  if (read.kind === "ended") return refuse(read.state, `Podster has this request closed already (${read.state}), not with this answer.`);
+  return refuse("site_request_unknown", "Podster's answer didn't say this request closed with this answer.");
+}
+
+/**
+ * Adds the host to the room's local list: the edit is worked out first, then Podster's request is closed as `added`, and
+ * only then is policy.json written. True once policy.json holds it.
+ */
+async function allowInRoom(deps: ConfigNetworkDeps, closer: () => Promise<SiteCloser>, request: SiteRequest): Promise<boolean> {
   const { say } = deps;
   const text = await deps.policy.read().catch(() => null);
   if (text === null) {
@@ -150,11 +225,7 @@ async function allowInRoom(deps: ConfigNetworkDeps, request: SiteRequest): Promi
     return false;
   }
   const change = applyNetworkAllow(text, request.workspace_id, request.host, deps.home);
-  if (!change.ok) {
-    if (change.problem === "already_listed") {
-      say(`policy.json already lists ${request.host} for this room.`);
-      return true;
-    }
+  if (!change.ok && change.problem !== "already_listed") {
     const why: Record<Exclude<typeof change.problem, "already_listed">, string> = {
       policy_invalid: "policy.json isn't a policy Runner can use as it stands",
       room_missing: `policy.json has no entry for room ${request.workspace_id}`,
@@ -164,11 +235,16 @@ async function allowInRoom(deps: ConfigNetworkDeps, request: SiteRequest): Promi
     say(`Nothing was added: ${why[change.problem]}. Nothing was recorded for this request.`);
     return false;
   }
+  if (!(await closeFirst(deps, closer, request, "added"))) return false;
+  if (!change.ok) {
+    say(`policy.json already lists ${request.host} for this room.`);
+    return true;
+  }
   const written = await deps.policy.write(change.text, text);
   if (written === "written") return true;
   say(
     written === "changed"
-      ? "policy.json changed while you answered, so Runner didn't write it. Run `podster config network` again. Nothing was recorded for this request."
+      ? "policy.json changed while you answered, so Runner didn't write it. Podster's request is closed; run `podster config network` again to add the host. Nothing was recorded for this request."
       : "policy.json was written, but something else wrote it at the same time. Check it, then run `podster config network` again. Nothing was recorded for this request.",
   );
   return false;

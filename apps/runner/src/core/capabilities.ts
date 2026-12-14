@@ -53,6 +53,11 @@
  * deployment with RUNNER_SITE_REQUESTS off doesn't list it, and a pairing made before it was listed doesn't hold it;
  * Runner then files nothing. Only `src/core/site-requests.ts` and `src/core/lifecycle.ts` name it; a test holds that.
  *
+ * `close_runner_site_request` (the same section, step 5) closes Runner's own request with the machine owner's answer.
+ * `podster config network` calls it before it applies any allow (the architect's ruling 2026-12-13), so a request the
+ * controller already left out on the web is never widened. Listed under the same switch; a pairing made before it was
+ * listed doesn't hold it, and Runner then applies no allow and says to pair again.
+ *
  * Step 6 calls only the reads and the inbox. The lifecycle calls are named now so the registered agent is the one later
  * steps use: Runner registers once per pairing and never again by itself.
  */
@@ -88,6 +93,7 @@ export const RUNNER_CAPABILITIES = [
   "get_runner_rules",
   "confirm_runner_rules",
   "request_runner_site",
+  "close_runner_site_request",
 ] as const;
 
 /**
@@ -140,4 +146,5 @@ export const STORED_CAPABILITY_BITS: readonly string[] = Object.freeze([
   "get_runner_rules",
   "confirm_runner_rules",
   "request_runner_site",
+  "close_runner_site_request",
 ]);

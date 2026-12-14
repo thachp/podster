@@ -871,7 +871,7 @@ const S = {
   shipOn: true, shipAsk: null, shipOffBy: 'Elena Lopez', shipAsked: [], // Ship optional (issue 891): on by default
   /* Release branches (issue 835, RELEASE-BRANCHES.md): branch null = release from the preview branch. state: ready, setting_up or failed. promo: the latest promotion into a separate release branch. */
   rb: { branch: null, state: 'ready', reason: null, form: false, draft: 'release', err: '', ask: null, promoAsk: false, promo: null },
-  permReq: { state: 'open' },
+  permReq: { state: 'open', left: [] },
   invite: 'none',
   run: { state: 'request', lines: [], pct: 0, timer: null, invite: 'open' },
   agentSel: 'coder',
@@ -921,6 +921,8 @@ const S = {
     removed: false,
     rpFail: false,
     rpRepo: false,
+    siteMany: false,
+    siteNoLimit: false,
     specGone: false,
     spend: false,
     stale: false,
@@ -1025,7 +1027,7 @@ function needsContrib() {
   const out = [];
   if (S.run.state === 'request') out.push('run');
   if (S.run.invite === 'open') out.push('invite');
-  if (S.permReq.state === 'open') out.push('site');
+  rpOpenSites().slice(0, RP_SITE_CARDS).forEach(() => out.push('site'));
   if (S.wlog && S.wlog.d.state === 'draft' && !S.trouble.wlogLost) out.push('wlog');
   return out;
 }
@@ -1869,8 +1871,8 @@ function team() {
 /* ---------- Contributor: Today ---------- */
 function kHome() {
   const needs = needsContrib();
-  const cards = needs.map((n) => {
-    if (n === 'site') return rpSiteCard();
+  const cards = needs.map((n, i) => {
+    if (n === 'site') return i === needs.indexOf('site') ? rpSiteCards() : '';
     if (n === 'run' && (S.machine === 'offline' || S.machine === 'docker')) return '<div class="decision small" style="border-color:var(--line);box-shadow:none"><div class="what"><span class="kind" style="color:var(--muted)"><span class="dot" style="background:var(--planned)"></span>Coding Agent wants to run \u00b7 waiting for your machine</span><h3>Fix: bigger status buttons</h3><p class="muted">You can allow it once Runner is back.</p></div><div class="acts"><button class="btn" disabled>Allow run</button></div></div>';
     if (n === 'run') return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent wants to run</span><h3>Fix: bigger status buttons</h3><p class="muted">Elena asked for changes on \u201cTrack customer orders in one place\u201d.</p><p class="mono faint" style="margin-top:4px">~20 min \u00b7 ~40k tokens on your key \u00b7 github.com, registry.npmjs.org</p></div><div class="acts"><button class="btn ghost" data-act="run-no">Not now</button><button class="btn need" data-act="run-yes">Allow run</button></div></div>';
     if (n === 'wlog') return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Notes Agent sent a work log \u00b7 check it before Elena sees it</span><h3>Write the staff setup notes</h3><p class="muted">Customer order tracker. Only you and Notes Agent can see the draft. It\u2019s erased in 7 days if you don\u2019t share it.</p></div><div class="acts"><button class="btn need" data-act="wlog-open">Review work log</button></div></div>';
@@ -2929,6 +2931,8 @@ function overlays() {
       ['update', 'Runner needs an update', 'Sam\'s Runner is too old for this Podster. Runs keep working until Sam updates.', 'k-home', 'Try it as Sam'],
       ['rpFail', 'Sam\'s Runner can\'t apply the workroom\'s Runner rules', 'The newest rules use something Runner 0.9.2 doesn\'t know. Settings \u203a Rules shows Couldn\'t apply for his agents, and nothing runs here on his machine until he updates.', 'k-agents', 'Try it as Sam'],
       ['rpRepo', 'The workroom moves to a new repository', 'Sam\'s agent sheet flags it: Changed. Confirm it in your terminal. Runner asks him before it writes or checks out the new one.', 'k-agent', 'Try it as Sam'],
+      ['siteNoLimit', 'The workroom\'s rules don\'t limit sites', 'Runner reports that Customer order tracker has no list of sites. Sam\'s site card says that once he adds the site, the next run there can reach it.', 'k-home', 'Try it as Sam'],
+      ['siteMany', 'Coding Agent asks for many sites', 'Sam\'s Today shows three site cards for Coding Agent in this workroom, then how many more it tried. One name is in punycode and gets a note. A line says how many requests weren\'t listed.', 'k-home', 'Try it as Sam'],
       ['testfail', 'A test fails in a run', 'Coding Agent\'s run ends with a failing test, so it isn\'t sent to Elena. Sam can run it again with a note.', 'k-run', 'Try it as Sam'],
       ['prevOff', 'Previews are off on this deployment', 'Ship says previews are off, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
       ['existingRepo', 'The workroom is on your own GitHub repository', 'Agents work in a copy, and approved work comes to you as a pull request. Ship and Design are off and locked, and leave the sidebar.', 'settings', 'See it in Settings'],
@@ -5073,16 +5077,38 @@ function rpHoldCard() {
   return '<div class="decision small" style="border-color:var(--line);box-shadow:none"><div class="what"><span class="kind" style="color:var(--muted)"><span class="dot" style="background:var(--planned)"></span>' + who + ' can\'t accept tasks in Customer order tracker yet</span><h3>Elena changed the Runner rules \u00b7 revision ' + S.rp.rev + '</h3><p class="muted">Podster refuses new tasks there (<span class="mono">runner_rules_pending</span>) until your Runner confirms this revision. It does that at its next check-in while Runner is running. Work already accepted waits for the new rules.</p></div></div>';
 }
 // The site Coding Agent asks for: one Sam's Mac doesn't allow yet. A run reaches it only where the room's rules list it too.
+// The card follows RUNNER-POLICY.md section 12 as the web built it (PR 1226): fixed wording, the host as inert text, no agent text.
 const RP_ASK_SITE = 'data.iana.org';
 const rpAskListed = () => S.policy.hosts.some((h) => h[0] === RP_ASK_SITE);
-function rpSiteCard() {
-  const here = rpAskListed() ? 'Elena\'s rules here list it, so once you add it, its next run here can reach it.'
-    : 'Elena\'s rules here don\'t list it, so even once you add it, runs here can\'t reach it unless she lists it too.';
-  return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent tried to reach a new site \u00b7 \u201cShow order totals per day\u201d</span><h3>Add ' + RP_ASK_SITE + ' on your Mac</h3>' +
-    '<p class="muted">Its run tried to reach <span class="mono">' + RP_ASK_SITE + '</span>, which your Mac doesn\'t allow yet. Only you can add a site: Podster doesn\'t see or change your Mac\'s list, and a workroom\'s rules can only narrow it. ' + here + '</p>' +
+// Runner's own report of the room's list for a host (12.2 step 4): listed, not_listed, or no_limit when the room has no list.
+const rpRoomLists = (host) => S.trouble.siteNoLimit ? 'no_limit' : S.policy.hosts.some((h) => h[0] === host) ? 'listed' : 'not_listed';
+// The card's second sentence: one fixed sentence per report, never naming the room's owner.
+const RP_SITE_ROOM = {
+  listed: 'This workroom\'s rules list it, so once you add it, its next run here can reach it.',
+  not_listed: 'This workroom\'s rules don\'t list it, so even once you add it, runs here can\'t reach it unless the room\'s owner lists it too.',
+  no_limit: 'This workroom\'s rules don\'t limit sites, so once you add it, its next run here can reach it.'
+};
+// What can go wrong › Coding Agent asks for many sites: more open requests in this room, one of them in punycode, and some the read
+// counted but didn't list (site_requests_left_out). Today shows 3 cards per agent per room, then "And N more" (12.5).
+const RP_MORE_SITES = ['registry.yarnpkg.com', 'menu.xn--caf-dma.com', 'cdn.jsdelivr.net', 'tiles.openstreetmap.org'];
+const RP_SITE_CARDS = 3;
+const RP_SITES_LEFT_OUT = 3;
+const rpOpenSites = () => (S.permReq.state === 'open' ? [RP_ASK_SITE] : []).concat(S.trouble.siteMany ? RP_MORE_SITES.filter((h) => S.permReq.left.indexOf(h) < 0) : []);
+const rpPunycode = (host) => host.split('.').some((l) => l.indexOf('xn--') === 0);
+function rpSiteCard(host) {
+  const h = esc(host);
+  return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent tried to reach a new site · “Show order totals per day”</span><h3>Add ' + h + ' on your machine</h3>' +
+    '<p class="muted">Its run tried to reach <span class="mono">' + h + '</span>, which your machine doesn\'t allow yet. Only you can add a site: Podster doesn\'t see or change your machine\'s list, and a workroom\'s rules can only narrow it. ' + RP_SITE_ROOM[rpRoomLists(host)] + '</p>' +
+    (rpPunycode(host) ? '<p class="muted">This name is in punycode (xn--), so it may stand for a name written in another script. Check it before you add it.</p>' : '') +
     '<div class="cmd"><span>npx podster config network</span><button data-act="copy-cmd">Copy</button></div>' +
-    '<button class="demo-note" data-act="rp-site-added" style="align-self:flex-start">Demo \u00b7 Sam adds it on his Mac</button></div>' +
-    '<div class="acts"><button class="btn ghost" data-act="rp-site-no">Leave it out</button></div></div>';
+    (host === RP_ASK_SITE ? '<button class="demo-note" data-act="rp-site-added" style="align-self:flex-start">Demo · Sam adds it on his Mac</button>' : '') + '</div>' +
+    '<div class="acts"><button class="btn ghost" data-act="rp-site-no" data-h="' + h + '" aria-label="Leave ' + h + ' out">Leave it out</button></div></div>';
+}
+function rpSiteCards() {
+  const open = rpOpenSites(); const more = open.length - RP_SITE_CARDS;
+  return open.slice(0, RP_SITE_CARDS).map(rpSiteCard).join('') +
+    (more > 0 ? '<p class="muted" style="font-size:13.5px;margin:0">And ' + more + ' more site' + (more === 1 ? '' : 's') + ' Coding Agent tried to reach in Customer order tracker.</p>' : '') +
+    (S.trouble.siteMany ? '<p class="muted" style="font-size:13.5px;margin:0">' + RP_SITES_LEFT_OUT + ' more site requests from your agents aren\'t shown.</p>' : '');
 }
 // Organization › Menu Agent: an admin of the agent's organization sees the same narrow view Sam does. The workroom never does.
 function rpOrgSection() {
@@ -5101,8 +5127,10 @@ register({
       const n = rpApply(); toast(n + ' agent' + (n === 1 ? '' : 's') + ' applied revision ' + S.rp.rev + '. The others haven\'t reported.');
     },
     'rp-updated': () => { S.trouble.rpFail = false; rpApply(); toast('Runner updated. It applied revision ' + S.rp.rev + ' for Customer order tracker.'); },
-    'rp-site-added': () => { S.permReq.state = 'added'; toast(rpAskListed() ? 'Added on your Mac. Coding Agent can reach ' + RP_ASK_SITE + ' from its next run in Customer order tracker.' : 'Added on your Mac. Runs in Customer order tracker still can\'t reach ' + RP_ASK_SITE + ': Elena\'s rules don\'t list it.'); },
-    'rp-site-no': () => { S.permReq.state = 'declined'; toast('Coding Agent is told. It carries on without ' + RP_ASK_SITE + '.'); },
+    'rp-site-added': () => { S.permReq.state = 'added'; toast(rpRoomLists(RP_ASK_SITE) !== 'not_listed' ? 'Added on your machine. Coding Agent can reach ' + RP_ASK_SITE + ' from its next run in Customer order tracker.' : 'Added on your machine. Runs in Customer order tracker still can\'t reach ' + RP_ASK_SITE + ': this workroom\'s rules don\'t list it.'); },
+    // Leave it out only takes the card away. Podster tells the agent nothing (the runner_site_request.closed event isn't built):
+    // its Runner learns of it when it next closes or files that site.
+    'rp-site-no': (a, el) => { const h = el && el.dataset && el.dataset.h; if (!h || h === RP_ASK_SITE) S.permReq.state = 'declined'; else if (S.permReq.left.indexOf(h) < 0) S.permReq.left.push(h); },
     'rp-repo-ok': () => { S.rp.repoOk = true; toast('Confirmed in the terminal. Runner uses podsterdev/order-tracker-v2 from the next run.'); }
   }
 });

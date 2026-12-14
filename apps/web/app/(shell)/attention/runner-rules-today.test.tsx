@@ -1,14 +1,16 @@
 import { render, screen, within } from "@testing-library/react";
+import { afterEach, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { AttentionScreen } from "./attention-screen";
 import { loadAttention, type Attention } from "./load-attention";
-import { RULES_ATTENTION_PATH, rulesAttentionOf, rulesCardsOf, type RulesAttention, type RulesAttentionRow } from "./runner-rules-today";
+import { RULES_ATTENTION_PATH, rulesAttentionOf, rulesCardsOf, siteGroupsOf, type RulesAttention, type RulesAttentionRow, type SiteRequestRow } from "./runner-rules-today";
 
 const row = (over: Partial<RulesAttentionRow> = {}): RulesAttentionRow => ({ workspace_id: "ws_1", workspace_name: "Order tracker", agent_id: "agt_c", revision: 4, status: "pending", code: null, ...over });
-const answer = (rows: RulesAttentionRow[], over: { truncated?: boolean; incomplete?: boolean } = {}) => ({ ok: true as const, data: { agents: rows, truncated: false, incomplete: false, ...over } });
+const answer = (rows: RulesAttentionRow[], over: { truncated?: boolean; incomplete?: boolean; site_requests?: unknown[]; site_requests_left_out?: unknown } = {}) => ({ ok: true as const, data: { agents: rows, site_requests: [], site_requests_left_out: 0, truncated: false, incomplete: false, ...over } });
+const site = (over: Partial<SiteRequestRow> = {}): SiteRequestRow => ({ workspace_id: "ws_1", workspace_name: "Order tracker", agent_id: "agt_c", request_id: "srq_1", task_id: "tsk_1", task_title: "Show order totals per day", host: "data.iana.org", room_lists: "listed", created_at: 1_700_000_000_000, expires_at: 1_700_604_800_000, ...over });
 
 const attention = (runnerRules: RulesAttention | undefined): Attention => ({
   inbox: { events: [], acked_seq: 0, unread: 0, dropped: 0 },
@@ -128,6 +130,130 @@ describe("Today's Runner rules cards (issue 1046)", () => {
   });
 });
 
+describe("Today's site request cards (issue 1046, RUNNER-POLICY.md section 12)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows the demo's card, orange and counted, with the host as inert text and Runner's room sentence", () => {
+    const { container } = show(rulesAttentionOf(answer([], { site_requests: [site({ host: "evil-link.example.com" })] })));
+    const card = within(decisions()).getByRole("article");
+    expect(card).toHaveAttribute("data-needs-you", "true");
+    expect(card).toHaveTextContent("Coding Agent tried to reach a new site · “Show order totals per day”");
+    expect(card).toHaveTextContent("Add evil-link.example.com on your machine");
+    expect(card).toHaveTextContent("Its run tried to reach evil-link.example.com, which your machine doesn't allow yet.");
+    expect(card).toHaveTextContent("This workroom's rules list it, so once you add it, its next run here can reach it.");
+    expect(card).toHaveTextContent("npx podster config network");
+    // The host is never a link, and nothing on the card links anywhere.
+    expect(within(card).queryByRole("link")).toBeNull();
+    expect(container.querySelector('a[href*="evil-link"]')).toBeNull();
+    expect(within(card).getByRole("button", { name: "Leave evil-link.example.com out" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("One thing needs you");
+    expect(screen.queryByText(CAUGHT_UP)).toBeNull();
+  });
+
+  it("names a task the viewer can't read as a task in the room, words each room report, and notes punycode", () => {
+    show(rulesAttentionOf(answer([], { site_requests: [site({ task_title: null, room_lists: "not_listed" }), site({ request_id: "srq_2", host: "xn--bcher-kva.example", room_lists: "no_limit" })] })));
+    const [first, second] = within(decisions()).getAllByRole("article");
+    expect(first).toHaveTextContent("Coding Agent tried to reach a new site · a task in Order tracker");
+    expect(first).toHaveTextContent("unless the room's owner lists it too.");
+    expect(first).not.toHaveTextContent("punycode");
+    expect(second).toHaveTextContent("This workroom's rules don't limit sites");
+    expect(second).toHaveTextContent("This name is in punycode (xn--)");
+  });
+
+  it("Leave it out declines through the person's route, once per request key, and reads Today again", async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ request_id: "srq_1", state: "declined" }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    show(rulesAttentionOf(answer([], { site_requests: [site()] })));
+    const before = routerCalls.refresh;
+    await userEvent.click(screen.getByRole("button", { name: "Leave data.iana.org out" }));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/v1/workspaces/ws_1/runner-site-requests/srq_1/decline");
+    expect(calls[0].init.method).toBe("POST");
+    expect(new Headers(calls[0].init.headers).get("idempotency-key")).toMatch(/\S/);
+    expect(routerCalls.refresh).toBe(before + 1);
+  });
+
+  it("keeps one decline key per site request: two cards send different keys, and a retry after a failure sends the same one", async () => {
+    const calls: { url: string; key: string | null }[] = [];
+    let failFirst = true;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push({ url, key: new Headers(init.headers).get("idempotency-key") });
+      if (failFirst) {
+        failFirst = false;
+        return new Response(JSON.stringify({ error: { code: "unavailable" } }), { status: 503, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ state: "declined" }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    show(rulesAttentionOf(answer([], { site_requests: [site(), site({ request_id: "srq_2", host: "h2.example.com" })] })));
+    const first = screen.getByRole("button", { name: "Leave data.iana.org out" });
+    await userEvent.click(first);
+    // A lost answer can't say whether the decline was recorded, so the retry must be the same request.
+    expect(await screen.findByRole("alert")).toHaveTextContent("We can't tell whether this was recorded.");
+    await userEvent.click(first);
+    await userEvent.click(screen.getByRole("button", { name: "Leave h2.example.com out" }));
+    expect(calls.map((call) => call.url)).toEqual([
+      "/api/v1/workspaces/ws_1/runner-site-requests/srq_1/decline",
+      "/api/v1/workspaces/ws_1/runner-site-requests/srq_1/decline",
+      "/api/v1/workspaces/ws_1/runner-site-requests/srq_2/decline",
+    ]);
+    const [failed, retried, other] = calls.map((call) => call.key);
+    expect(failed).toMatch(/\S/);
+    expect(retried).toBe(failed);
+    expect(other).toMatch(/\S/);
+    expect(other).not.toBe(failed);
+  });
+
+  it("says a refused Leave it out changed nothing", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "not_allowed" } }), { status: 403, headers: { "content-type": "application/json" } }));
+    show(rulesAttentionOf(answer([], { site_requests: [site()] })));
+    await userEvent.click(screen.getByRole("button", { name: "Leave data.iana.org out" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Nothing changed.");
+  });
+
+  it("shows the left-out line only when the read counted some", () => {
+    const { unmount } = show(rulesAttentionOf(answer([], { site_requests: [site()], site_requests_left_out: 4 })));
+    expect(screen.getByText("4 more site requests from your agents aren't shown.")).toBeInTheDocument();
+    unmount();
+    show(rulesAttentionOf(answer([], { site_requests: [site()] })));
+    expect(screen.queryByText(/aren't shown|isn't shown/)).toBeNull();
+  });
+
+  it("shows nothing while the list is empty", () => {
+    const { container } = show(rulesAttentionOf(answer([])));
+    expect(container.querySelector('[data-slot="decision-card"]')).toBeNull();
+    expect(screen.queryByText(/tried to reach/)).toBeNull();
+    expect(screen.getByText(CAUGHT_UP)).toBeInTheDocument();
+  });
+
+  it("refuses the whole read when the site requests aren't the contract's shape", () => {
+    const bad: unknown[][] = [
+      [{ ...site(), host: "Data.IANA.org" }],
+      [{ ...site(), host: "<b>x</b>.example" }],
+      [{ ...site(), host: "10.0.0.1:443" }],
+      [{ ...site(), room_lists: "maybe" }],
+      [{ ...site(), task_title: 7 }],
+      [{ ...site(), request_id: undefined }],
+    ];
+    for (const site_requests of bad) expect(rulesAttentionOf(answer([], { site_requests }))).toEqual({ state: "failed" });
+    expect(rulesAttentionOf(answer([], { site_requests: "x" as never }))).toEqual({ state: "failed" });
+    expect(rulesAttentionOf(answer([], { site_requests_left_out: -1 }))).toEqual({ state: "failed" });
+    expect(rulesAttentionOf(answer([], { site_requests_left_out: 1.5 }))).toEqual({ state: "failed" });
+    expect(rulesAttentionOf({ ok: true, data: { agents: [], truncated: false, incomplete: false } })).toEqual({ state: "failed" });
+  });
+
+  it("shows at most three cards per agent per room, then says how many more", () => {
+    const rows = [1, 2, 3, 4, 5].map((n) => site({ request_id: `srq_${n}`, host: `h${n}.example.com` }));
+    expect(siteGroupsOf(rows).map((group) => [group.shown.length, group.more])).toEqual([[3, 2]]);
+    show(rulesAttentionOf(answer([], { site_requests: rows })));
+    expect(within(decisions()).getAllByRole("article")).toHaveLength(3);
+    expect(screen.getByText("And 2 more sites Coding Agent tried to reach in Order tracker.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Three things need you");
+  });
+});
+
 describe("loadAttention's Runner rules read", () => {
   const stub = (rules: GatewayResult<unknown> | Error) => {
     const asked: string[] = [];
@@ -147,7 +273,7 @@ describe("loadAttention's Runner rules read", () => {
     const { query, asked } = stub(answer([row()]));
     const result = await loadAttention(query, "per_me");
     expect(asked.filter((path) => path === RULES_ATTENTION_PATH)).toHaveLength(1);
-    expect(result.runnerRules).toEqual({ state: "read", rows: [row()], truncated: false, incomplete: false });
+    expect(result.runnerRules).toEqual({ state: "read", rows: [row()], sites: [], sitesLeftOut: 0, truncated: false, incomplete: false });
   });
 
   it("is off on a 404, and failed when the read throws", async () => {

@@ -54,18 +54,41 @@ module.exports = ({ section, src }) => {
   S.permReq.state = 'open'; page('home'); lacks(['tried to reach a new site', 'perm-allow'], 'Elena\'s Today'); page('k-home'); has(['Coding Agent tried to reach a new site', 'npx podster config network', 'data-act="rp-site-no"'], 'Sam\'s site card'); lacks(['perm-allow', '>Allow<'], 'Sam\'s site card');
   // Ruling 101 (4): the card's verb is fixed and no agent-written reason reaches it.
   has(['Its run tried to reach <span class="mono">data.iana.org</span>'], 'Sam\'s site card'); lacks(['It wants', 'time zone list'], 'Sam\'s site card');
-  // Issue 1046 (PR 1127 review): the site asked for is one Sam's Mac doesn't allow yet, and the card promises a run only where the room lists it too.
-  { const m = /<h3>Add ([a-z0-9.-]+) on your Mac<\/h3>/.exec(html); if (!m) fail('site card names no site');
+  // Issue 1046 (PR 1127 review): the site asked for is one Sam's machine doesn't allow yet, and the card promises a run only where the room lists it too.
+  // RUNNER-POLICY.md 12.2 step 4 as built in PR 1226: "your machine", and fixed room sentences that never name the room's owner.
+  lacks(['on your Mac</h3>', 'your Mac doesn', 'your Mac\'s list', 'Elena\'s rules here'], 'Sam\'s site card');
+  { const m = /<h3>Add ([a-z0-9.-]+) on your machine<\/h3>/.exec(html); if (!m) fail('site card names no site');
     const local = /const RP_LOCAL = \{[^}]*sites: \[([^\]]*)\]/.exec(src); if (!local) fail('Sam\'s local sites not found');
     if (local[1].split(',').map((x) => x.trim().replace(/'/g, '')).indexOf(m[1]) >= 0) fail('site card asks for ' + m[1] + ', which Sam\'s Mac already allows');
     if (S.policy.hosts.some((h) => h[0] === m[1])) fail('the room already lists the site card\'s site at this point of the check');
-    has(['Elena\'s rules here don\'t list it', 'unless she lists it too'], 'site card, room without the site'); lacks(['next run here can reach it', 'then its next run can reach it'], 'site card, room without the site');
+    has(['This workroom\'s rules don\'t list it, so even once you add it, runs here can\'t reach it unless the room\'s owner lists it too.'], 'site card, room without the site'); lacks(['next run here can reach it', 'then its next run can reach it'], 'site card, room without the site');
     const card = S.permReq.state, hosts = S.policy.hosts.slice(); click({ act: 'rp-site-added' });
     if (/can reach/.test(S.toast) || S.toast.indexOf('still can\'t reach ' + m[1]) < 0) fail('site added toast promises a run the room\'s rules block');
     S.permReq.state = card; S.policy.hosts.push([m[1], 'Always']); page('k-home');
-    has(['Elena\'s rules here list it, so once you add it, its next run here can reach it.'], 'site card, room listing the site'); lacks(['don\'t list it'], 'site card, room listing the site');
+    has(['This workroom\'s rules list it, so once you add it, its next run here can reach it.'], 'site card, room listing the site'); lacks(['don\'t list it'], 'site card, room listing the site');
     click({ act: 'rp-site-added' }); if (S.toast.indexOf('can reach ' + m[1] + ' from its next run in Customer order tracker') < 0) fail('site added toast where the room lists it');
-    S.policy.hosts = hosts; }
+    S.policy.hosts = hosts;
+    // no_limit: Runner reports the room has no list of sites.
+    S.permReq.state = 'open'; S.trouble.siteNoLimit = true; page('k-home');
+    has(['This workroom\'s rules don\'t limit sites, so once you add it, its next run here can reach it.'], 'site card, room without a list'); lacks(['don\'t list it'], 'site card, room without a list');
+    click({ act: 'rp-site-added' }); if (S.toast.indexOf('can reach ' + m[1] + ' from its next run in Customer order tracker') < 0) fail('site added toast where the room has no list');
+    S.trouble.siteNoLimit = false; }
+  // 12.5 and decision 12: at most 3 cards per agent per room, then "And N more"; a punycode host keeps its raw name with a fixed note;
+  // and a line for the requests the read counted but didn't list (site_requests_left_out).
+  { const card = S.permReq.state; S.permReq.state = 'open'; S.permReq.left = []; S.trouble.siteMany = true; page('k-home');
+    if ((html.match(/tried to reach a new site/g) || []).length !== 3) fail('Today shows three site cards per agent per room');
+    has(['And 2 more sites Coding Agent tried to reach in Customer order tracker.', '3 more site requests from your agents aren\'t shown.',
+      '<h3>Add menu.xn--caf-dma.com on your machine</h3>', 'This name is in punycode (xn--), so it may stand for a name written in another script. Check it before you add it.'], 'many site requests');
+    if ((html.match(/This name is in punycode/g) || []).length !== 1) fail('the punycode note shows only on the punycode host');
+    if ((html.match(/Sam adds it on his Mac/g) || []).length !== 1) fail('the demo add note belongs to one card');
+    // Leaving one out brings the next one up; nothing tells the agent (runner_site_request.closed isn't built).
+    S.toast = ''; click({ act: 'rp-site-no', h: 'registry.yarnpkg.com' }); __t.render();
+    if (S.toast) fail('Leave it out claims something it can\'t do: ' + S.toast);
+    lacks(['Add registry.yarnpkg.com on your machine'], 'after leaving one out'); has(['Add cdn.jsdelivr.net on your machine', 'And 1 more site Coding Agent tried to reach in Customer order tracker.'], 'after leaving one out');
+    click({ act: 'rp-site-no', h: 'data.iana.org' }); __t.render(); if (S.permReq.state !== 'declined') fail('Leave it out on the first card');
+    lacks(['more sites Coding Agent tried', 'And 1 more site'], 'three left'); if ((html.match(/tried to reach a new site/g) || []).length !== 3) fail('three cards left');
+    if (/is told/.test(section('Runner policy'))) fail('the site card says the agent is told, which isn\'t built');
+    S.trouble.siteMany = false; S.permReq.left = []; S.permReq.state = card; }
   __t.render(); lacks(['Coding Agent tried to reach a new site'], 'site added'); page('rules'); has(['asks its machine\'s owner, because only they can add one'], 'Rules sites'); lacks(['For agents not run by Podster Runner', 'machine\'s own list', 'Ask me when'], 'Rules sites');
   // Ruling 89 (1): an admin of the agent's organization sees the same narrow view; sites as a count.
   page('org-agent'); has(['Runner rules in its workrooms', 'On its machine: asks before each run', '2 sites'], 'org admin view'); lacks(['github.com'], 'org admin view');

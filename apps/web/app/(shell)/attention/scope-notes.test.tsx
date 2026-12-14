@@ -127,7 +127,7 @@ describe("Today scoped to a room", () => {
   });
 
   it("words a Runner rules gap it can't place as about your workrooms, which may or may not include this one", () => {
-    show({ runnerRules: { state: "read", rows: [], incomplete: true, truncated: true } });
+    show({ runnerRules: { state: "read", rows: [], sites: [], sitesLeftOut: 0, incomplete: true, truncated: true } });
     expect(screen.getByText("Some of your workrooms didn't answer, so Runner rules holding your agents there may be missing. Today can't tell whether this workroom is one of them.")).toBeInTheDocument();
     expect(screen.getByText("Checked Runner rules in your first workrooms only, so some agents they hold may be missing. Today can't tell whether this workroom was checked.")).toBeInTheDocument();
     // Today can't tell, so it never says it's all caught up.
@@ -136,7 +136,7 @@ describe("Today scoped to a room", () => {
 
   it("keeps the unscoped Runner rules wording on All workrooms", () => {
     setUrl("/attention?room=ws_here&show=all");
-    show({ runnerRules: { state: "read", rows: [], incomplete: true, truncated: false } });
+    show({ runnerRules: { state: "read", rows: [], sites: [], sitesLeftOut: 0, incomplete: true, truncated: false } });
     expect(screen.getByText("Some workrooms didn't answer, so Runner rules holding your agents there may be missing.")).toBeInTheDocument();
   });
 });

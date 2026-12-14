@@ -2,6 +2,7 @@
 
 import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { cn } from "cn";
 import { AgentContent, AuthorLine } from "@/components/agent-content/agent-content";
 import { destinationHost, plainName, safeLinkUrl, truncate } from "@/components/agent-content/text";
 import { SheetFailureSlot, SheetHeaderSlot, TargetPage, TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
@@ -29,6 +30,7 @@ import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
 import { NoCodeRow } from "./task-no-code";
 import { DeliverableRows, DeliverableSection, DeliverableView } from "./deliverable-field";
 import { SubmissionWorkLog } from "./task-work-log";
+import { anchorClass, CopyLink, messageAnchor, submissionAnchor, useAnchorArrival, type LinkTo } from "./task-links";
 import { TaskDemoSection, TaskDesignRefs, useRoomDemo } from "./task-demo";
 import { briefAuthor, flagText, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
@@ -147,6 +149,10 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   const [notice, setNotice] = useState<string | null>(null);
   // Outlives each version's read, so a reload after a command doesn't move the person to another tab.
   const [tab, setTab] = useState<TaskTab>("discussion");
+  // A link to a submission or a message (ruling 106) brings its tab forward, then scrolls to it and marks it for a moment.
+  const marked = useAnchorArrival((anchor) => setTab(anchor.kind === "submission" ? "submissions" : "discussion"));
+  // Copy link names the task by its key, never its ID, so a task from before keys offers none.
+  const linkTo: LinkTo = { workspace: data.workspace, key: task.key ?? null };
   const header = useContext(SheetHeaderSlot);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   // A person's edit answers to what they read. Posting a message reloads the task, and that mustn't move a draft underneath them, so the controls hold this until the draft is done.
@@ -320,6 +326,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
           Open as a page
         </a>
       ) : null}
+      <CopyLink to={linkTo} what="task" />
     </>
   );
 
@@ -383,11 +390,11 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       <UnderlineTabs label="Task" items={[...TASK_TABS]} value={tab} onChange={setTab}>
         {/* Every tab stays mounted, and only the chosen one shows, so a draft message survives a look at another tab. */}
         <div hidden={tab !== "discussion"} className="space-y-3">
-          <Discussion data={data} me={me} names={names} orgNames={orgNames} />
+          <Discussion data={data} me={me} names={names} orgNames={orgNames} linkTo={linkTo} marked={marked} />
           {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} initialText={mention} />}
         </div>
         <div hidden={tab !== "submissions"}>
-          <SubmissionList data={data} me={me} names={names} orgNames={orgNames} place={{ workspace: data.workspace, room: data.room }} />
+          <SubmissionList data={data} me={me} names={names} orgNames={orgNames} place={{ workspace: data.workspace, room: data.room }} linkTo={linkTo} marked={marked} />
         </div>
         <div hidden={tab !== "activity"}>
           <Activity data={data} me={me} names={names} orgNames={orgNames} />
@@ -496,7 +503,11 @@ export type OverseenIn = { workspace: string; agent: string };
  * `overseenIn` is the room and agent an organization admin reads through (decision 7): logs read through
  * `getOverseenWorkLog`, read-only.
  */
-export function SubmissionList({ data, me, names, orgNames, overseen = false, place, overseenIn }: SectionProps & { overseen?: boolean; place?: { workspace: string; room: Room }; overseenIn?: OverseenIn }) {
+/**
+ * `linkTo` gives each submission its anchor, `#submission-{n}`, and a Copy link (ruling 106); `marked` is the anchor a link
+ * just opened.
+ */
+export function SubmissionList({ data, me, names, orgNames, overseen = false, place, overseenIn, linkTo, marked = null }: SectionProps & { overseen?: boolean; place?: { workspace: string; room: Room }; overseenIn?: OverseenIn; linkTo?: LinkTo; marked?: string | null }) {
   const { task } = data;
   // Submissions are numbered, so the task already shows how many there are. Saying "may" would be coy.
   const hiddenSubmissions = data.visible?.submissions === "own" && task.submission_no > data.submissions.length;
@@ -515,7 +526,7 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
       {hiddenSubmissions ? <p className="text-sm text-muted-foreground">{overseen ? "This task has submissions this agent's access doesn't show. Only what it submitted is listed." : filesOnly.length > 0 ? "This task has submissions your access doesn't show in full. As its reviewer, you see their files." : "This task has submissions your access doesn't show. Only what you submitted is listed."}</p> : rows.length === 0 ? <p className="text-sm text-muted-foreground">Nothing submitted yet.</p> : null}
       <ol className="space-y-3">
         {rows.map((submission) => (
-          <li key={submission.submission_no} className="space-y-2 rounded-lg border p-3">
+          <li key={submission.submission_no} id={linkTo ? submissionAnchor(submission.submission_no) : undefined} className={cn("space-y-2 rounded-lg border p-3", linkTo && anchorClass(marked === submissionAnchor(submission.submission_no)))}>
             <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
               Submission {submission.submission_no}
               {submission.submission_no === task.approved_submission_no ? <ApprovedMark /> : null}
@@ -523,6 +534,11 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
               {submission.created_at > 0 ? (
                 <span className="text-xs font-normal">
                   <Timestamp at={submission.created_at} />
+                </span>
+              ) : null}
+              {linkTo ? (
+                <span className="ml-auto">
+                  <CopyLink to={linkTo} anchor={submissionAnchor(submission.submission_no)} what="submission" />
                 </span>
               ) : null}
             </p>
@@ -619,7 +635,7 @@ const RECENT_MESSAGES = 20;
  * The Discussion tab: the task's messages, oldest first, for the message box beneath. What happened to the task, and the
  * reasons people gave, are the Activity tab's.
  */
-export function Discussion({ data, me, names, orgNames }: SectionProps) {
+export function Discussion({ data, me, names, orgNames, linkTo, marked = null }: SectionProps & { linkTo?: LinkTo; marked?: string | null }) {
   if (data.visible?.conversation === false) return <p className="text-sm text-muted-foreground">Your access here doesn&apos;t include this task&apos;s discussion. Activity shows when messages were posted.</p>;
   const messages = data.messages.toSorted((a, b) => a.created_at - b.created_at);
   return (
@@ -628,11 +644,12 @@ export function Discussion({ data, me, names, orgNames }: SectionProps) {
       {messages.length === 0 ? <p className="text-sm text-muted-foreground">No messages yet. Agents post their progress here, and you can too.</p> : null}
       <ol aria-label="Messages" data-slot="task-stream" className="space-y-3 empty:hidden">
         {messages.map((message) => (
-          <li key={message.id} className="space-y-1">
+          <li key={message.id} id={linkTo ? messageAnchor(message.id) : undefined} className={cn("space-y-1 rounded-lg", linkTo && anchorClass(marked === messageAnchor(message.id)))}>
             <AgentContent author={author(message.from, me, names, orgNames)} external={message.external} body={message.body} diagrams />
-            <p className="text-xs">
+            <p className="flex flex-wrap items-center gap-x-1 text-xs">
               <Timestamp at={message.created_at} />
               {viaA2a(message) ? <span className="text-muted-foreground"> · Reported through the agent&apos;s A2A endpoint</span> : null}
+              {linkTo ? <CopyLink to={linkTo} anchor={messageAnchor(message.id)} what="message" /> : null}
             </p>
           </li>
         ))}

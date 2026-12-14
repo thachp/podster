@@ -1650,3 +1650,94 @@ describe("running as a specialist (issue 749)", () => {
     expect(commands()[0]!.body).toEqual({ version: 5, assignee: "agt_a" });
   });
 });
+
+describe("links to a submission or a message (ruling 106)", () => {
+  // The address stays the Sheet's (`?task=`); only the fragment changes, as following a link does.
+  const at = (fragment: string) => window.history.replaceState(null, "", `${currentUrl()}${fragment}`);
+  const keyed = () => json(200, detail({ key: "CE-42" }));
+  const tabSelected = (name: string) => screen.getByRole("tab", { name }).getAttribute("aria-selected") === "true";
+  let scrolled: string[];
+  beforeEach(() => {
+    scrolled = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.id);
+    };
+    at("");
+  });
+
+  it("gives each submission and message its anchor, and copies a link that names the task by its key", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    answer = keyed;
+    await open();
+    const base = `${window.location.origin}/w/ws_1/tasks/CE-42`;
+    const message = document.getElementById("message-msg_1")!;
+    expect(message).toBeInTheDocument();
+    await user.click(within(message).getByRole("button", { name: "Copy link to this message" }));
+    expect(writeText).toHaveBeenLastCalledWith(`${base}#message-msg_1`);
+    expect(within(message).getByRole("status")).toHaveTextContent("Link copied.");
+    showTab("Submissions");
+    for (const no of [1, 2]) {
+      const row = document.getElementById(`submission-${no}`)!;
+      expect(row).toHaveTextContent(`Submission ${no}`);
+      await user.click(within(row).getByRole("button", { name: "Copy link to this submission" }));
+      expect(writeText).toHaveBeenLastCalledWith(`${base}#submission-${no}`);
+    }
+    await user.click(screen.getByRole("button", { name: "Copy link to this task" }));
+    expect(writeText).toHaveBeenLastCalledWith(base);
+    // Never the task's ID.
+    expect(writeText.mock.calls.some(([link]) => link.includes("tsk_1"))).toBe(false);
+  });
+
+  it("offers no Copy link for a task from before keys, since a link would have to name its ID", async () => {
+    await open();
+    expect(screen.queryAllByRole("button", { name: /^Copy link/ })).toEqual([]);
+    showTab("Submissions");
+    expect(document.getElementById("submission-2")).toBeInTheDocument();
+  });
+
+  it("shows the link as text when the browser won't copy it", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("denied"));
+    answer = keyed;
+    await open();
+    await user.click(screen.getByRole("button", { name: "Copy link to this message" }));
+    expect(screen.getByText(/^Couldn't copy it. The link is/)).toHaveTextContent(`${window.location.origin}/w/ws_1/tasks/CE-42#message-msg_1`);
+  });
+
+  it("opens on the submission a link names, scrolled to and marked", async () => {
+    at("#submission-1");
+    answer = keyed;
+    await open();
+    await waitFor(() => expect(scrolled).toEqual(["submission-1"]));
+    expect(tabSelected("Submissions")).toBe(true);
+    expect(document.getElementById("submission-1")).toHaveClass("bg-sunk");
+    expect(document.getElementById("submission-2")).not.toHaveClass("bg-sunk");
+  });
+
+  it("opens on a message from Discussion, and follows a new fragment while open", async () => {
+    at("#message-msg_1");
+    answer = keyed;
+    await open();
+    await waitFor(() => expect(scrolled).toEqual(["message-msg_1"]));
+    expect(tabSelected("Discussion")).toBe(true);
+    expect(document.getElementById("message-msg_1")).toHaveClass("bg-sunk");
+    act(() => {
+      at("#submission-2");
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    await waitFor(() => expect(scrolled).toEqual(["message-msg_1", "submission-2"]));
+    expect(tabSelected("Submissions")).toBe(true);
+    expect(document.getElementById("submission-2")).toHaveClass("bg-sunk");
+    expect(document.getElementById("message-msg_1")).not.toHaveClass("bg-sunk");
+  });
+
+  it.each(["#submission-0", "#submission-01", "#comment-1", "#message-", "#tsk_1"])("does nothing for %s, which isn't in the grammar", async (fragment) => {
+    at(fragment);
+    answer = keyed;
+    await open();
+    expect(tabSelected("Discussion")).toBe(true);
+    expect(scrolled).toEqual([]);
+    expect(document.querySelector(".bg-sunk[id]")).toBeNull();
+  });
+});

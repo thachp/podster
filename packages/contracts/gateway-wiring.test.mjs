@@ -25,6 +25,9 @@ check("a template's text holding the refusal doesn't count", passthroughRefuses(
 check("a single-quoted string holding the refusal doesn't count", passthroughRefuses(passthrough(`  const note = '!path.startsWith("/v1/pairing")';\n  return true;`), "/v1/pairing"), false);
 check("a refusal only rendered through a template's ${…} doesn't count", passthroughRefuses(passthrough('  const note = `refused: ${!path.startsWith("/v1/pairing")}`;\n  return true;'), "/v1/pairing"), false);
 check("an array entry only rendered through a template's ${…} doesn't count", passthroughRefuses(passthrough('  const note = `${["/v1/pairing"]}`;\n  return true;'), "/v1/pairing"), false);
+check("a refusal in a nested template's ${…} doesn't count", passthroughRefuses(passthrough('  const note = `${`${!path.startsWith("/v1/pairing")}`}`;\n  return true;'), "/v1/pairing"), false);
+check("a refusal after an escaped backtick in a template's text doesn't count", passthroughRefuses(passthrough('  const note = `\\` !path.startsWith("/v1/pairing")`;\n  return true;'), "/v1/pairing"), false);
+check("an array entry in a single-quoted string doesn't count", passthroughRefuses(passthrough(`  const note = '["/v1/pairing"]';\n  return true;`), "/v1/pairing"), false);
 check("a template-quoted prefix in real code passes", passthroughRefuses(passthrough('  return !path.startsWith(`/v1/pairing`);'), "/v1/pairing"), true);
 check("a real refusal after a template passes", passthroughRefuses(passthrough('  const note = `a ${b}`;\n  return !path.startsWith("/v1/pairing");'), "/v1/pairing"), true);
 check("no function, no refusal", passthroughRefuses('const allowedPassthrough = () => !path.startsWith("/v1/pairing");', "/v1/pairing"), false);

@@ -477,19 +477,20 @@ describe("SubmitTask's pull request, against a stand-in API with managed reposit
     expect(JSON.parse(submits(a2aSeen)[0].body).pr_number).toBe(-1);
   });
 
-  it("drops the pull request unread while managed repositories are off, as MCP's tool drops pr_number", async () => {
-    const run = async (via: "mcp" | "a2a", prNumber: unknown) => {
-      const stand = standIn(answering(() => reply(200, submitted)));
-      const off = { ...stand.env, MANAGED_REPOSITORIES: undefined };
-      if (via === "mcp") expect((await viaMcp(agent.mcp, "submit_task", { workspace_id: WS, task_id: TASK, version: 3, note: "Done.", commit_sha: SHA, pr_number: prNumber, idempotency_key: key() }, off)).code).toBeUndefined();
-      else expect((await viaA2a(agent.a2a, M("SubmitTask"), { id: `${WS}:${TASK}`, version: 3, requestId: key(), note: "Done.", commitSha: SHA, prNumber }, off)).body.result.metadata["podster.dev/status"]).toBe("submitted");
-      return submits(stand.seen);
-    };
-    // Unread means not checked either: a value that isn't a number is dropped too, as MCP's tool drops it.
+  it("drops the pull request unread over A2A while managed repositories are off, and MCP's tool, which has no pr_number then, refuses it before asking", async () => {
+    const off = (stand: ReturnType<typeof standIn>) => ({ ...stand.env, MANAGED_REPOSITORIES: undefined });
+    // Unread means not checked either: a value that isn't a number is dropped too.
     for (const prNumber of [7, "seven"]) {
-      const [mcpSent, a2aSent] = [await run("mcp", prNumber), await run("a2a", prNumber)];
-      expect(a2aSent, String(prNumber)).toEqual(mcpSent);
-      expect(JSON.parse(a2aSent[0].body), String(prNumber)).toEqual({ version: 3, note: "Done.", commit_sha: SHA });
+      const overA2a = standIn(answering(() => reply(200, submitted)));
+      const sent = await viaA2a(agent.a2a, M("SubmitTask"), { id: `${WS}:${TASK}`, version: 3, requestId: key(), note: "Done.", commitSha: SHA, prNumber }, off(overA2a));
+      expect(sent.body.result.metadata["podster.dev/status"], String(prNumber)).toBe("submitted");
+      expect(JSON.parse(submits(overA2a.seen)[0].body), String(prNumber)).toEqual({ version: 3, note: "Done.", commit_sha: SHA });
+      // MCP's top-level arguments are strict, so a key the tool doesn't define is refused by name, never dropped.
+      const overMcp = standIn(answering(() => reply(200, submitted)));
+      const refused = await viaMcp(agent.mcp, "submit_task", { workspace_id: WS, task_id: TASK, version: 3, note: "Done.", commit_sha: SHA, pr_number: prNumber, idempotency_key: key() }, off(overMcp));
+      expect(refused.code, String(prNumber)).toMatch(/Input validation error/);
+      expect(refused.code, String(prNumber)).toContain("pr_number");
+      expect(submits(overMcp.seen), String(prNumber)).toEqual([]);
     }
   });
 });

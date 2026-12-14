@@ -438,6 +438,31 @@ describe("the confirmed repository (decision 7, ruling 103; RP-09)", () => {
     expect((await one(CONTROLLER)).body).not.toHaveProperty("confirmed_repository_id");
   });
 
+  it("a room owner who doesn't control the agent never reads it; the agent's controller does", async () => {
+    // The owner of this room administers only its own organization, not the agent's: no control of RUNNER (ruling 27).
+    const roomOrg = "org_rru_room_only";
+    const owner: Who = { id: "per_rru_room_owner", kind: "person", org: roomOrg, adminOrgs: [roomOrg] };
+    const made = await api(owner, "POST", "/v1/workspaces", { name: "Runner rules elsewhere" });
+    expect(made.status, made.text).toBe(200);
+    const id: string = made.body.id;
+    madeRooms.push(id);
+    await manualAlarms(roomStub(id));
+    // Another organization's agent joins through an invitation; here its row is written as an accepted one leaves it.
+    await inRoom(id, (sql) => sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'member', ?, 1)", RUNNER.id, AGENT_ORG, owner.id));
+    const policy = (await api(owner, "GET", `/v1/workspaces/${id}`)).body.policy_version;
+    const rules = await api(owner, "PUT", rulesPath(id), { policy_version: policy, require_attended: true });
+    expect(rules.status, rules.text).toBe(200);
+    expect((await confirm(id, { revision: 1, outcome: "applied", repository: { provider_repo_id: 41 } })).status).toBe(200);
+    const one = (who: Who) => api(who, "GET", `${rulesPath(id)}/status/${RUNNER.id}`);
+    const byOwner = await one(owner);
+    expect([byOwner.status, byOwner.body.status, "confirmed_repository_id" in byOwner.body, "effective" in byOwner.body]).toEqual([200, "applied", false, false]);
+    const listed = await api(owner, "GET", `${rulesPath(id)}/status`);
+    expect(listed.status, listed.text).toBe(200);
+    for (const row of listed.body.agents) expect(row).not.toHaveProperty("confirmed_repository_id");
+    const byController = await one(CONTROLLER);
+    expect([byController.status, byController.body.confirmed_repository_id]).toEqual([200, 41]);
+  });
+
   it("the table holds the ID in range and only beside an applied revision", async () => {
     const id = await room();
     expect((await set(id, { require_attended: true })).status).toBe(200);

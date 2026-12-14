@@ -158,7 +158,6 @@ describe("attaching a work log (attachWorkLog)", () => {
       { ...LOG, choices: ["hid​den"] },
       { ...LOG, choices: ["two\nlines"] },
       { ...LOG, transcript: "everything" },
-      { ...LOG, observed: { tools: [] } },
       { ...LOG, recorded: { commit_sha: "a".repeat(40) } },
       // The contract names `version` for the controller's edit alone: an agent's attach is refused it.
       { ...LOG, version: 1 },
@@ -169,6 +168,8 @@ describe("attaching a work log (attachWorkLog)", () => {
       { ...LOG, unverified: Array.from({ length: 11 }, (_, i) => `item ${i}`) },
       { ...LOG, unverified: ["x".repeat(281)] },
     ]) expect(refused(await attach(r, body)), JSON.stringify(body).slice(0, 60)).toEqual([400, "invalid_argument"]);
+    // Runner's observed part needs a proven Runner pairing (ruling 104; work-log-observed.spec.ts): refused by name here.
+    expect(refused(await attach(r, { ...LOG, observed: { tools: [] } }))).toEqual([403, "not_allowed"]);
     // Prompt excerpts need their controller's opt-in, off by default (work-log-settings.spec.ts turns it on).
     expect(refused(await attach(r, { ...LOG, excerpts: ["Make it work offline."] }))).toEqual([403, "not_allowed"]);
     expect(await stored(r)).toEqual([]);

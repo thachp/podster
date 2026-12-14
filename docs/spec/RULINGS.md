@@ -481,3 +481,27 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 2. The room stores it in a new nullable `confirmed_repo_id` on `runner_rules_status`, added by the next free forward-only room step, which merges alone. `getRunnerRulesStatus` returns it as `confirmed_repository_id` only where `effective` is already returned: to the agent's controller, decided in Rust, never to the room.
 3. The web shows the flag only when all three hold: the status is applied, a repository ID was reported, and the room's ready linked repository has another ID. The room's own repository name is shown as text, never as a link.
 4. Runner sends `applied` again for its current revision whenever its local repository for the room changes, with a new idempotency key each time. Older pairings never send the field.
+
+### Ruling 104
+
+2026-12-14, issue [#980](https://github.com/thachp/podster/issues/980), [AGENT-WORK-LOG.md section 2](AGENT-WORK-LOG.md#2-what-a-log-holds-in-three-kinds), architect. This settles the Runner-observed part of a work log that [ruling 75](#ruling-75) held back until an assertion claim existed. The gateway's `runner_pairing` claim, now also on Runner's own `attach_work_log` call and checked in Rust against the agent's pairing now, is that claim. The six recommendations are accepted as written:
+
+1. **Limits.**
+   - The run's start and end are epoch milliseconds, the start above 0 and no later than the end. **Amended (architect, 2026-12-14):** the end may be up to 5 minutes after the submission by the room's clock, so a machine's clock a little ahead of the server's doesn't refuse a log. Beyond that it is `invalid_argument`.
+   - `provider` comes from the closed set `anthropic`, `openai`. `model` is 1 to 100 characters of `[A-Za-z0-9._:-]`.
+   - Tools: at most 50 entries `{ name, count }`, each name 1 to 64 characters of `[A-Za-z0-9_.-]`, names distinct, each count 1 to 100,000.
+   - Refused calls: at most 50 entries `{ tool, code, count }`, each code 1 to 64 characters of `[a-z0-9_]`, each pair once.
+   - Hosts reached and hosts refused: at most 50 each. Each is a distinct lowercase DNS name of at most 253 bytes.
+   - Changed paths: at most 200, each at most 1,024 bytes, relative (no leading `/`), with no `..` segment, each once.
+   - The branch is at most 255 bytes, by git's ref rules. The commit is 40 lowercase hex digits.
+   - "Tests: not run by Runner" is the view's fixed words, not a field.
+   - Every string is checked as the agent's lists are: `invalid_argument` for a control or hidden character, `work_log_secret` for a secret of a fixed shape.
+2. **Hosts off the allow-list** are counted only (`hosts_not_listed`), never named. The spec wins over the demo, which changes to match.
+3. **The observed commit** must equal the submission's `commit_sha`, else `invalid_argument`. A no-code task carries no commit and no branch.
+4. **An observed part counts on its own.** A log may carry it with none of the agent's items.
+5. **A log's source is `runner`** only when the observed part is present and the pairing is proven. Every other log is `mcp`. Anyone else who sends an observed part, MCP and A2A included, is refused `not_allowed` before the body is read.
+6. **Nobody edits the observed part.** Runner's review screen only shows it, and the controller's edit in Podster can't change it (`invalid_argument`), so it is kept as attached.
+- **Known limit (accepted 2026-12-14, review of PR 1233):** the room doesn't check the reported hosts against the room's allow-list, because it holds no machine's list. That is why the part is labelled "Reported by Runner", Runner's word and not Podster's fact.
+- **Review of PR 1233 (architect, 2026-12-14):**
+  - The refused-call tally names only tools in Runner's own tool set, and counts any other name a model asks for as `other`.
+  - When the room refuses a log carrying the observed part with `invalid_argument`, Runner sends the agent's lists again without the part, once, under their own key. It logs the refusal code only, and never retries any other refusal.

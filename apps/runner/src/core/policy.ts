@@ -1221,6 +1221,22 @@ export function workLogOf(stored: RunDecisionRecord): boolean {
   }
 }
 
+/**
+ * Issue 980 (ruling 104): the room's listed hosts a stored decision was made on, for the work log's observed part; null
+ * when the record doesn't read.
+ */
+export function runShapeOf(stored: RunDecisionRecord): { network: string[] } | null {
+  try {
+    const record = parseRecord(stored);
+    if (!record) return null;
+    const facts = copy(JSON.parse(record.facts_key));
+    if (!isObj(facts) || !Array.isArray(facts.network) || !facts.network.every((h) => typeof h === "string")) return null;
+    return { network: [...(facts.network as string[])] };
+  } catch {
+    return null;
+  }
+}
+
 /** The room's visibility a stored decision was made on; anything that doesn't read is `public`, the stricter. */
 export function visibilityOf(stored: RunDecisionRecord): "public" | "private" {
   try {

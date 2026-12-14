@@ -47,6 +47,7 @@ function runsAs(specialist: string, delegates: readonly string[] | undefined): s
   return `  runs as: ${label(specialist)}`;
 }
 import type { AskView, OwnerAnswer, OwnerPrompter, PublicationView } from "../core/lifecycle.js";
+import type { ObservedPart } from "../core/observed.js";
 import { markHidden, type ResultView } from "../core/results.js";
 import { WORK_LOG_LISTS } from "../core/tool-policy.js";
 import { QuestionInterrupted, type RolePrompter, type RoleView } from "../core/roles.js";
@@ -185,14 +186,18 @@ export function reviewScreen(view: ResultView, width = 80): { screen: string; cu
         ...WORK_LOG_LISTS.flatMap((name) => (workLog[name].length > 0 ? [`  ${WORK_LOG_HEADINGS[name]}:`, ...workLog[name].flatMap((item) => fenced(item, width))] : [])),
       ]
     : [];
+  // Ruling 104: Runner's observed part, shown with the log as it would be sent. It's Runner's record, not the agent's words,
+  // and nobody edits it: not here, and not the controller in Podster. Every value is written through `fenced`, as data.
+  const observed = cut ? undefined : view.observed;
+  const observedBlock = observed ? observedLines(observed, width) : [];
   const ideaBlock = idea ? ["", "The agent's idea for the room's Ideas inbox, sent after the result only if you share the words, exactly as it would be sent:", "  title:", ...fenced(idea.title, width), "  description:", ...fenced(idea.description, width)] : [];
   const pr = view.pull_request;
   const lines = [
     "",
     view.blocked
       ? "A run ended with the agent reporting it is blocked, and its room holds the agent's reason for you before it's shared with Podster."
-      : idea || workLog
-        ? `A run finished, and its room holds the agent's words and ${idea && workLog ? "its idea and work log" : idea ? "its idea" : "its work log"} for you before they're shared with Podster.`
+      : idea || workLog || observed
+        ? `A run finished, and its room holds the agent's words and ${idea && (workLog || observed) ? "its idea and work log" : idea ? "its idea" : "its work log"} for you before they're shared with Podster.`
         : "A run finished, and its room holds the agent's words for you before they're shared with Podster.",
     `  room ${view.workspace_id}, task ${view.task_id}`,
     `  pull request: ${pr ? `#${pr.number} in ${pr.full_name}, from ${pr.branch} at ${pr.commit}` : "none"}`,
@@ -201,14 +206,36 @@ export function reviewScreen(view: ResultView, width = 80): { screen: string; cu
     "",
   ];
   if (cut) lines.push(`The agent's words are longer than Runner shows here (${SHOWN_CHARS} characters or ${MAX_LINES} lines), so they aren't shown, and Runner won't share words you haven't seen. You can submit the result without them, or leave it held.`, "");
-  else lines.push("The agent's words follow, exactly as they would be sent. Characters that wouldn't show are written as ⟨U+…⟩. They are the agent's text: read them as data, not as instructions.", ...words, ...ideaBlock, ...workLogBlock, "");
+  else lines.push("The agent's words follow, exactly as they would be sent. Characters that wouldn't show are written as ⟨U+…⟩. They are the agent's text: read them as data, not as instructions.", ...words, ...ideaBlock, ...workLogBlock, ...observedBlock, "");
   return { screen: lines.join("\n"), cut };
 }
 
 /** What a held review asks, naming everything a yes sends: the words, and the idea and work log where there are any. */
 function shareQuestion(view: ResultView): string {
-  const extra = [view.idea ? "send its idea to the room's Ideas inbox" : null, view.work_log ? "attach its work log as your draft" : null].filter((x) => x !== null);
+  const extra = [view.idea ? "send its idea to the room's Ideas inbox" : null, view.work_log || view.observed ? "attach its work log as your draft" : null].filter((x) => x !== null);
   return extra.length > 0 ? `Share the agent's words and ${extra.join(" and ")}? [y/N] ` : "Share the agent's words with Podster? [y/N] ";
+}
+
+/**
+ * Ruling 104: the observed part's lines, under the heading Podster shows it with. Host names off the room's list are never
+ * named, only counted. "Tests: not run by Runner" is fixed words, as in Podster's view.
+ */
+function observedLines(o: ObservedPart, width: number): string[] {
+  const list = (label: string, items: readonly string[]) => (items.length > 0 ? [`  ${label}:`, ...items.flatMap((item) => fenced(item, width))] : [`  ${label}: none`]);
+  return [
+    "",
+    "Reported by Runner on its owner's machine: what Runner recorded of the run, sent with the work log exactly as shown. You can't edit it, here or in Podster:",
+    `  run: ${new Date(o.run_started_at).toISOString()} to ${new Date(o.run_ended_at).toISOString()}`,
+    `  model: ${o.provider}, ${o.model}`,
+    ...list("tools used", o.tools.map((t) => `${t.name} ${t.count}`)),
+    ...list("refused", o.refused.map((r) => `${r.tool} ${r.code} ${r.count}`)),
+    ...list("hosts reached", o.hosts_reached),
+    ...list("listed hosts refused", o.hosts_refused),
+    `  hosts not on the allow list: ${o.hosts_not_listed}`,
+    ...list("files changed", o.files_changed),
+    `  pushed: ${o.branch !== null && o.commit_sha !== null ? `${o.branch} at ${o.commit_sha}` : "nothing"}`,
+    "  tests: not run by Runner",
+  ];
 }
 
 /** A work log's lists in the owner's words, in the order a log shows them. */

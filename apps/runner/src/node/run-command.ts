@@ -95,6 +95,8 @@ export async function runInbox(deps: RunInboxDeps): Promise<LoopOutcome> {
         // Issue 1046: the hosts each run's egress proxy refused, from the task container's sandbox, and the owner's answers
         // to site requests, which only `config network` writes.
         refusedHosts: (run_ref) => engine.sandbox.refusedHosts?.(run_ref) ?? [],
+        // Issue 980 (ruling 104): what each run's egress proxy decided by host, for the work log's observed part.
+        egressSeen: (run_ref) => engine.sandbox.egressSeen?.(run_ref) ?? null,
         siteAnswers: trustFile(deps.home, SITE_ANSWERS_FILE),
         sightings: { read: trustFile(deps.home, SIGHTINGS_FILE), write: (record) => writeTrustRecord(deps.home, record, SIGHTINGS_FILE) },
         adapter,

@@ -225,12 +225,20 @@ const ARTIFACT = z.object({ uri: z.string(), label: z.string() }).strict();
 const SUBMISSION_FILE = z.object({ id: z.string(), label: z.string().optional() }).strict();
 const TEST_RESULT = z.object({ item_no: z.number().int(), result: z.string(), note: z.string().optional() }).strict();
 const TEST_TARGET = z.object({ kind: z.string(), release_id: z.string().optional(), commit_sha: z.string().optional(), submission_no: z.number().int().optional() }).strict();
+// Runner's observed part of a work log (ruling 104): shapes only, closed at every level; the API holds it to its limits.
+const WORK_LOG_OBSERVED = z.object({
+  run_started_at: z.number().int(), run_ended_at: z.number().int(), provider: z.string(), model: z.string(),
+  tools: z.array(z.object({ name: z.string(), count: z.number().int() }).strict()),
+  refused: z.array(z.object({ tool: z.string(), code: z.string(), count: z.number().int() }).strict()),
+  hosts_reached: z.array(z.string()), hosts_refused: z.array(z.string()), hosts_not_listed: z.number().int(),
+  files_changed: z.array(z.string()), branch: z.string().nullable(), commit_sha: z.string().nullable(),
+}).strict();
 /** A repository Runner confirmed at the terminal (ruling 103): GitHub's numeric ID alone, never a name or a link. */
 const CONFIRMED_REPOSITORY = z.object({ provider_repo_id: z.number().int() }).strict();
 const SPECIALIST_RUN = z.object({ catalog_id: z.string(), mode: z.string(), seq: z.number().int(), outcome: z.string(), tool_calls: z.number().int(), refusals: z.number().int() }).strict();
 
 function zodField(field: Field) {
-  const base = field.type === "string" ? z.string() : field.type === "integer" ? z.number().int() : field.type === "boolean" ? z.boolean() : field.type === "strings" ? z.array(z.string()) : field.type === "files" ? z.array(SUBMISSION_FILE) : field.type === "specialists" ? z.array(SPECIALIST_RUN) : field.type === "test_results" ? z.array(TEST_RESULT) : field.type === "test_target" ? TEST_TARGET : field.type === "confirmed_repository" ? CONFIRMED_REPOSITORY : z.array(ARTIFACT);
+  const base = field.type === "string" ? z.string() : field.type === "integer" ? z.number().int() : field.type === "boolean" ? z.boolean() : field.type === "strings" ? z.array(z.string()) : field.type === "files" ? z.array(SUBMISSION_FILE) : field.type === "specialists" ? z.array(SPECIALIST_RUN) : field.type === "test_results" ? z.array(TEST_RESULT) : field.type === "test_target" ? TEST_TARGET : field.type === "work_log_observed" ? WORK_LOG_OBSERVED : field.type === "confirmed_repository" ? CONFIRMED_REPOSITORY : z.array(ARTIFACT);
   const allowed = field.nullable ? base.nullable() : base;
   const described = field.description ? allowed.describe(field.description) : allowed;
   return field.required ? described : described.optional();

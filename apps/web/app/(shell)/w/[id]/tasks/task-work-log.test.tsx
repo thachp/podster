@@ -93,6 +93,43 @@ describe("a submission's work log", () => {
     expect(calls.map((call) => call.url)).toEqual([PATH]);
   });
 
+  it("shows Runner's part as the demo lays it out, its values plain text, and hosts off the allow-list only counted", async () => {
+    const observed = {
+      run_started_at: 1_796_385_000_000,
+      run_ended_at: 1_796_385_500_000,
+      provider: "anthropic" as const,
+      model: "claude-haiku-5-5",
+      tools: [{ name: "read", count: 14 }, { name: "shell", count: 9 }],
+      refused: [{ tool: "shell", code: "egress_not_allowed", count: 1 }],
+      hosts_reached: ["github.com", "registry.npmjs.org"],
+      hosts_refused: [],
+      hosts_not_listed: 2,
+      files_changed: ["src/pages/<b>orders</b>.tsx", "tests/orders.test.ts"],
+      branch: "podster/tsk_1",
+      commit_sha: "a1b2c3d".padEnd(40, "0"),
+    };
+    reads = [log({ source: "runner", observed, recorded: { ...base({}).recorded, connection: "runner", no_code: false, commit_sha: observed.commit_sha } })];
+    const { container } = show({ state: "shared", source: "runner" });
+    expect(await screen.findByText("Reported by Runner on its owner's machine")).toBeInTheDocument();
+    expect(screen.getByText("Drafted by Runner from what it observed, and reviewed by its owner.")).toBeInTheDocument();
+    for (const [label, text] of [
+      ["Model", "Anthropic, claude-haiku-5-5"],
+      ["Tools used", "read 14 · shell 9"],
+      ["Refused", "1 call · egress_not_allowed"],
+      ["Reached", "github.com, registry.npmjs.org"],
+      ["Not reached", "2 hosts not on the allow list"],
+      ["Files changed", "src/pages/<b>orders</b>.tsx, tests/orders.test.ts"],
+      ["Pushed", "podster/tsk_1 at a1b2c3d"],
+      ["Tests", "Tests: not run by Runner"],
+    ]) {
+      expect(screen.getByText(label)).toBeInTheDocument();
+      expect(screen.getByText(text)).toBeInTheDocument();
+    }
+    expect(screen.getByText("Run")).toBeInTheDocument();
+    // A path an agent named with markup is text, never elements or a link.
+    expect(container.querySelector("b, a[href*='orders']")).toBeNull();
+  });
+
   it("lets the room's owner remove a shared log behind a confirmation, at its version", async () => {
     reads = [log({ you: { review: false, withdraw: false, remove: true } }), log({ state: "removed", reported: null, ended_by: "per_me", ended_at: 5, version: 3 })];
     command = () => json(200, { task_id: "tsk_1", submission_no: 1, state: "removed", version: 3 });

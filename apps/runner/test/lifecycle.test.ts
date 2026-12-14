@@ -2237,6 +2237,95 @@ describe("a run's work log, attached to its submission as a draft (issue 980, W5
     expect(t.commands("attach_work_log")).toHaveLength(1);
   });
 
+  it("sends Runner's observed part from its own record (ruling 104), with the lists or alone, and shows it in a held review", async () => {
+    const gate = { tool_calls: 4, refusals: 1, started_at: 1, provider: "anthropic", model: "claude-haiku-5-5", tools: [{ name: "read", count: 3 }, { name: "write", count: 1 }], refused_calls: [{ tool: "shell", code: "shell_not_allowed", count: 1 }] };
+    const t = await setup(config());
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { ...RESULT, work_log: { instructions: [], choices: [], checked: ["Ran the unit tests"], unverified: [] } }, gate };
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    const args = t.commands("attach_work_log")[0].arguments as Record<string, any>;
+    expect(args.checked).toEqual(["Ran the unit tests"]);
+    // A room without a repository or listed hosts: nothing pushed, nothing reached.
+    expect(args.observed).toEqual({
+      run_started_at: 1,
+      run_ended_at: args.observed.run_ended_at,
+      provider: "anthropic",
+      model: "claude-haiku-5-5",
+      tools: gate.tools,
+      refused: gate.refused_calls,
+      hosts_reached: [],
+      hosts_refused: [],
+      hosts_not_listed: 0,
+      files_changed: [],
+      branch: null,
+      commit_sha: null,
+    });
+    expect(args.observed.run_ended_at).toBeGreaterThanOrEqual(1);
+    // Runner's record keeps codes, names and counts, never the agent's words.
+    expect(t.entry("tsk_one").observed_run).toMatchObject({ started_at: 1, provider: "anthropic", model: "claude-haiku-5-5", egress: false, tools: gate.tools });
+    expect(t.runs.text).not.toMatch(/unit tests/);
+
+    // No list from the agent: the observed part goes alone.
+    const u = await setup(config());
+    u.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: RESULT, gate };
+    u.offer(detail("tsk_two"));
+    await u.pass();
+    await u.pass();
+    const alone = u.commands("attach_work_log")[0].arguments;
+    expect(alone.observed).toMatchObject({ tools: gate.tools });
+    expect(alone).not.toHaveProperty("checked");
+
+    // Held words: the review shows the observed part, and only a yes sends it.
+    const v = await setup(config({ outputs: "hold" }));
+    v.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: RESULT, gate };
+    v.offer(detail("tsk_three"));
+    await v.pass();
+    v.prompter.reviewAnswers = ["decline"];
+    await v.pass();
+    expect(v.prompter.reviewed[0].observed).toMatchObject({ tools: gate.tools, refused: gate.refused_calls });
+    expect(v.commands("attach_work_log")).toHaveLength(0);
+  });
+
+  it("ruling 104: sends the agent's lists again without the observed part once, when the room refuses the part, and never otherwise", async () => {
+    const gate = { tool_calls: 1, refusals: 0, started_at: 1, provider: "anthropic", model: "claude-haiku-5-5", tools: [{ name: "read", count: 1 }], refused_calls: [] };
+    const run = async (task: string, refusal: { status: number; code: string }, withLists = true) => {
+      const t = await setup(config());
+      t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: withLists ? { ...RESULT, work_log: { instructions: [], choices: [], checked: ["Ran the unit tests"], unverified: [] } } : RESULT, gate };
+      t.gateway.observedRefusal = refusal;
+      t.offer(detail(task));
+      await t.pass();
+      await t.pass();
+      return t;
+    };
+    // An invalid observed part (a clock past the tolerance, a commit not the submission's): the lists go alone, once.
+    const t = await run("tsk_one", { status: 400, code: "invalid_argument" });
+    const sent = t.commands("attach_work_log").map((c) => c.arguments as Record<string, unknown>);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toHaveProperty("observed");
+    expect(sent[1]).not.toHaveProperty("observed");
+    expect(sent[1]).toMatchObject({ checked: ["Ran the unit tests"], idempotency_key: `work-log-${t.entry("tsk_one").run_ref}-lists` });
+    expect(t.gateway.workLogs).toHaveLength(1);
+    expect(logLines(t).map((l) => [l.outcome, l.code ?? null])).toEqual([["refused", "invalid_argument"], ["attached", null]]);
+    await t.pass();
+    expect(t.commands("attach_work_log")).toHaveLength(2);
+    // Any other refusal is final.
+    const u = await run("tsk_two", { status: 422, code: "work_log_secret" });
+    expect(u.commands("attach_work_log")).toHaveLength(1);
+    // With no list of the agent's, there's nothing to send again.
+    const v = await run("tsk_three", { status: 400, code: "invalid_argument" }, false);
+    expect(v.commands("attach_work_log")).toHaveLength(1);
+    // And a refusal of the lists themselves ends it there: one try without the part, no loop.
+    const w = await setup(config());
+    w.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { ...RESULT, work_log: { instructions: [], choices: [], checked: ["Ran it"], unverified: [] } }, gate };
+    w.gateway.workLogRefusal = { status: 400, code: "invalid_argument" };
+    w.offer(detail("tsk_four"));
+    await w.pass();
+    await w.pass();
+    await w.pass();
+    expect(w.commands("attach_work_log")).toHaveLength(2);
+  });
+
   it("attaches nothing where the room says work_log: false, isn't asked for one there, and submits as before", async () => {
     const t = await setup(config({ work_log: false }));
     withLog(t);

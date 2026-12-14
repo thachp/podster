@@ -25,6 +25,7 @@
  *   #465). They're cut once, to `NOTE_WORDS_BYTES` as the note lays them out, never inside a mark, when they're cleaned:
  *   the owner reviews exactly the cut words the note carries.
  */
+import type { ObservedPart } from "./observed.js";
 import { deliverableLabels, isDeliverableList, type DeliverableType } from "./deliverables.js";
 import { isFullName } from "./policy.js";
 import { pullRequestUrl } from "./repository.js";
@@ -424,4 +425,9 @@ export type ResultView = {
    * if the owner shares the words, cleaned as it would be sent. Only where the room drafts one; one answer covers all.
    */
   work_log?: RunWorkLog;
+  /**
+   * Ruling 104: Runner's observed part of the work log, exactly as it would be sent with it, shown and never edited: what
+   * Runner recorded of the run, not the agent's words.
+   */
+  observed?: ObservedPart;
 };

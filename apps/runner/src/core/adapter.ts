@@ -12,6 +12,7 @@
  * What the adapter reports is evidence Runner reads, never the outcome itself: Runner records its own (spike B ruling 4),
  * and a spend it doesn't report counts as the whole reservation.
  */
+import type { RefusedCount, ToolCount } from "./observed.js";
 import type { RunFacts } from "./policy.js";
 import type { ReferenceRecordEntry } from "./references.js";
 import type { Delegation } from "./specialists.js";
@@ -42,6 +43,17 @@ export type GateCounts = {
   delegations?: Delegation[];
   /** Issue 1029: the run's reference calls, IDs, versions, codes and counts only, at most 100; absent when there were none. */
   references?: ReferenceRecordEntry[];
+  /**
+   * Issue 980 (ruling 104): for the work log's observed part, when the run was made (epoch ms, Runner's clock), each
+   * tool's name with the calls it let run, and the calls it refused by tool and code. Runner's tool names and codes only,
+   * never a call's input; a name the gate doesn't know is `other`. Absent from an adapter that doesn't count.
+   */
+  started_at?: number;
+  /** The provider and model the run's driver runs, as its profile names them. */
+  provider?: string;
+  model?: string;
+  tools?: ToolCount[];
+  refused_calls?: RefusedCount[];
 };
 export type RunReport = { status: RunStatus; spent_micro_usd: number | null; result?: RunResult | null; stop_reason?: string | null; stop_detail?: string | null; scratch?: ScratchCounts | null; gate?: GateCounts | null };
 export type StopResult = "stopped" | "unknown";

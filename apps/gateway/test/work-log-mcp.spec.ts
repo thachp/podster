@@ -50,4 +50,16 @@ describe("attach_work_log over MCP", () => {
     expect(attached.code).toBeUndefined();
     expect(attached.data).toMatchObject({ state: "draft", source: "mcp", version: 1 });
   });
+
+  it("passes Runner's observed part on for the room to refuse by name: MCP carries no Runner pairing (ruling 104)", async () => {
+    const made = await dash(owner, "POST", `/v1/workspaces/${room}/tasks`, { title: "Fix the build", instructions: "Notes only.", assignee: agent.id });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    const accepted = await mcpTool(agent.mcp, "accept_task", { workspace_id: room, task_id: made.body.id, version: made.body.version, idempotency_key: crypto.randomUUID() });
+    const sent = await mcpTool(agent.mcp, "submit_task", { workspace_id: room, task_id: made.body.id, version: accepted.data.version, note: "Done.", idempotency_key: crypto.randomUUID() });
+    expect(sent.code).toBeUndefined();
+    const at = { workspace_id: room, task_id: made.body.id, submission_no: "1" };
+    const observed = { run_started_at: 1, run_ended_at: 2, provider: "anthropic", model: "claude-haiku-5-5", tools: [], refused: [], hosts_reached: [], hosts_refused: [], hosts_not_listed: 0, files_changed: [], branch: null, commit_sha: null };
+    expect(await codeOf("attach_work_log", { ...at, checked: ["Ran it."], observed, idempotency_key: crypto.randomUUID() })).toBe("not_allowed");
+    expect(await codeOf("get_work_log", at)).toBe("work_log_not_found");
+  });
 });

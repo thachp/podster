@@ -32,7 +32,7 @@
  */
 import type { GateCounts, RunAdapter, RunHandle, RunReport, RunStart, RunStatus, ScratchCounts, StopResult } from "./adapter.js";
 import { RunBroker, type BrokerRefusal, type BrokerRequest, type Forward, type HardStop, type ProviderProfile } from "./broker.js";
-import { RESULT_TOOL, type Adapter, type RunFacts } from "./policy.js";
+import { RESULT_TOOL, TOOLS, type Adapter, type RunFacts } from "./policy.js";
 import { deliverableGuidance } from "./deliverables.js";
 import { CHANGE_TYPES } from "./pull-text.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
@@ -53,6 +53,7 @@ import {
   type SpecialistId,
   type SpecialistOutcome,
 } from "./specialists.js";
+import { codeLabel, OBSERVED_LIMITS, type EgressSeen, refusedCounts, tally, toolCounts, toolLabel } from "./observed.js";
 import { REFERENCE_TOOLS, REFERENCES_GUIDANCE, ReferenceSession, type ReferenceReader } from "./references.js";
 import { isToolchainList, toolchainEnv, toolchainLine, type Toolchain } from "./toolchains.js";
 import { decideToolCall, MAX_IDEA_DESCRIPTION_BYTES, MAX_IDEA_TITLE_CHARS, MAX_RESULT_FILES, MAX_WORK_LOG_ITEM_CHARS, MAX_WORK_LOG_ITEMS, MAX_SUMMARY_CHARS, parseRunResult, TASK_FOLDER_IN_CONTAINER, type AllowedCall, type RunResult, type ToolCall, type ToolDecision } from "./tool-policy.js";
@@ -367,6 +368,8 @@ export interface TaskSandbox {
    * over once. A sandbox without a proxy has none.
    */
   refusedHosts?(run_ref: string): string[];
+  /** Issue 980 (ruling 104): what the run's egress proxy decided by host, read at the kill, handed over once; null if not read. */
+  egressSeen?(run_ref: string): EgressSeen | null;
 }
 
 // ---- The provider ----
@@ -515,6 +518,15 @@ type Scope = {
    */
   signal?: AbortSignal;
 };
+/**
+ * Runner's own tools, the only names the observed part's tallies keep (ruling 104, review of PR 1233); any other name a
+ * model asks for counts as `other`.
+ */
+export const RUNNER_TOOL_NAMES: ReadonlySet<string> = new Set<string>([...TOOLS, ...REFERENCE_TOOLS, DELEGATE_TOOL, RESULT_TOOL]);
+
+/** A call's tool name as the driver gave it, for the tally only: `toolLabel` keeps it to Runner's own tool set. */
+const toolOf = (call: unknown): unknown => (typeof call === "object" && call !== null ? (call as { tool?: unknown }).tool : undefined);
+
 /** One specialist run an Auto run started: its run ID and, once begun, the driver's run. */
 type Child = { ref: string; run: DriverRun | null };
 
@@ -612,6 +624,9 @@ class LiveRun {
   private readonly refused = new Set<string>();
   /** The gate's counts (issue 749, slice 5): calls that ran in the container, and calls refused at the hook or here. */
   private readonly counts: GateCounts = { tool_calls: 0, refusals: 0 };
+  /** Issue 980 (ruling 104): calls that ran by tool, and calls refused by tool and code, for the observed part. */
+  private readonly toolTally = new Map<string, number>();
+  private readonly refusedTally = new Map<string, number>();
   /** Under Auto (slice 6): each delegation the gate saw, in order; the specialist runs started; the one running now. */
   private readonly delegations: Delegation[] = [];
   private readonly children: Child[] = [];
@@ -672,6 +687,11 @@ class LiveRun {
   private gateCounts(): GateCounts {
     return {
       ...this.counts,
+      started_at: this.started,
+      provider: this.driver.profile.provider,
+      model: this.driver.models[0] ?? "",
+      tools: toolCounts(this.toolTally),
+      refused_calls: refusedCounts(this.refusedTally),
       ...(this.scope.kind === "lead" ? { delegations: this.delegations.map((d) => ({ ...d })) } : {}),
       ...(this.references.record.length > 0 ? { references: this.references.record.map((r) => ({ ...r })) } : {}),
     };
@@ -867,9 +887,10 @@ class LiveRun {
     return decision;
   }
 
-  private refuse(scope: Scope, code: string) {
+  private refuse(scope: Scope, code: string, tool: unknown) {
     scope.counts.refusals += 1;
     if (scope !== this.scope) this.counts.refusals += 1;
+    tally(this.refusedTally, `${toolLabel(tool, RUNNER_TOOL_NAMES)}\u0000${codeLabel(code)}`, OBSERVED_LIMITS.refused, "other\u0000refused");
     this.emit("tool_refused", code);
   }
 
@@ -892,7 +913,7 @@ class LiveRun {
       this.log("adapter.tool", "refused", decision.rule ?? decision.reason);
       // Which rule, as a code only: never the agent's words.
       if (decision.rule) this.deps.diagnostics?.record({ at: "adapter.tool", code: decision.rule, workspace: this.run.workspace_id, task: this.run.task_id, run_ref: this.run.run_ref });
-      this.refuse(scope, decision.rule ?? decision.reason);
+      this.refuse(scope, decision.rule ?? decision.reason, toolOf(call));
     } else if (decision.call.tool === DELEGATE_TOOL) {
       this.reserved = decision.call.call_id;
     }
@@ -915,7 +936,7 @@ class LiveRun {
     const decision = this.decide(call, scope);
     if (!decision.allow || decision.call.tool === DELEGATE_TOOL) {
       // Refused here without the hook asking first: never run, and the run stops.
-      this.refuse(scope, decision.allow ? "tool_not_allowed" : decision.reason);
+      this.refuse(scope, decision.allow ? "tool_not_allowed" : decision.reason, toolOf(call));
       void this.halt("tool_refused_unchecked");
       return REFUSED;
     }
@@ -923,6 +944,7 @@ class LiveRun {
     let output: ToolOutput;
     scope.counts.tool_calls += 1;
     if (scope !== this.scope) this.counts.tool_calls += 1;
+    tally(this.toolTally, toolLabel(decision.call.tool, RUNNER_TOOL_NAMES), OBSERVED_LIMITS.tools, "other");
     if (decision.call.tool === "list_references" || decision.call.tool === "read_reference") {
       // Issue 1029: in Runner's own process, with its own credential, never in the container; framed or refused there.
       const answer = await this.references.answer(decision.call);
@@ -951,7 +973,7 @@ class LiveRun {
   private async delegation(call: { call_id: string; input: unknown }, id: string | null): Promise<ToolOutput> {
     const again = id !== null && this.reserved === id ? decideDelegation(this.run.facts, call.input, { running: this.child !== null, started: this.children.length }) : null;
     if (!again?.allow) {
-      this.refuse(this.scope, again?.reason ?? "tool_not_allowed");
+      this.refuse(this.scope, again?.reason ?? "tool_not_allowed", DELEGATE_TOOL);
       void this.halt("tool_refused_unchecked");
       return REFUSED;
     }

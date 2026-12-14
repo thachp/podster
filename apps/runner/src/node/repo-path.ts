@@ -266,7 +266,7 @@ export class GitRepositoryPath implements RepositoryPath {
    * changes, read from Git's object store by ID (`cat-file --batch-check`), never from the work tree. A list past the
    * 1 MB Runner reads is too many paths.
    */
-  private async withinLimits(task: RepoTask & { base_commit: string }, signal: AbortSignal): Promise<void> {
+  private async withinLimits(task: RepoTask & { base_commit: string }, signal: AbortSignal): Promise<string[]> {
     const args = ["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff", "--no-textconv", "--end-of-options", task.base_commit, "--"];
     const listed = await this.git(task, args, { signal });
     if (listed.code === GIT_OUTPUT_CUT) throw new RepoPathError("work_tree_too_large");
@@ -274,13 +274,14 @@ export class GitRepositoryPath implements RepositoryPath {
     const limits = this.deps.commit_limits ?? COMMIT_LIMITS;
     const staged = readStagedChanges(listed.stdout_bytes);
     if (staged.paths > limits.files) throw new RepoPathError("work_tree_too_large");
-    if (staged.blobs.length === 0) return;
+    if (staged.blobs.length === 0) return staged.names;
     const sized = await this.git(task, ["cat-file", "--batch-check=%(objectsize)"], { signal, input: staged.blobs.map((id) => `${id}\n`).join("") });
     if (sized.code === GIT_OUTPUT_CUT) throw new RepoPathError("work_tree_too_large");
     const lines = sized.stdout.split("\n");
     if (lines.at(-1) === "") lines.pop();
     if (sized.code !== 0 || lines.length !== staged.blobs.length || !lines.every((line) => /^(0|[1-9][0-9]{0,14})$/.test(line))) throw new RepoPathError("commit_failed");
     checkCommitSize(staged.paths, lines.map(Number), limits);
+    return staged.names;
   }
 
   private async head(task: RepoTask, signal: AbortSignal, rev = "HEAD"): Promise<string> {
@@ -390,7 +391,8 @@ export class GitRepositoryPath implements RepositoryPath {
     // `:/` names the whole work tree from its top, whatever Git's working folder is.
     if ((await this.git(task, ["add", "--all", "--", ":/"], { signal })).code !== 0) throw new RepoPathError("commit_failed");
     await this.noWorkflowChange(task, signal);
-    await this.withinLimits(task, signal);
+    // Issue 980 (ruling 104): the paths changed from the pinned commit, for the work log's observed part.
+    const changed_paths = await this.withinLimits(task, signal);
     if (before === task.base_commit) {
       if (await this.clean(task, signal)) return { kind: "no_changes" };
       const identity = ["-c", `user.name=${COMMIT_IDENTITY.name}`, "-c", `user.email=${COMMIT_IDENTITY.email}`];
@@ -432,7 +434,7 @@ export class GitRepositoryPath implements RepositoryPath {
       }
     }
     this.deps.log("repo.publish", "pull_request", { workspace: task.workspace_id, task: task.task_id, count: pr });
-    return { kind: "published", branch, commit, pr_number: pr };
+    return { kind: "published", branch, commit, pr_number: pr, changed_paths };
   }
 
   async isPublic(task: RepoTask, signal: AbortSignal): Promise<boolean> {

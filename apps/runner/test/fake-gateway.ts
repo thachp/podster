@@ -129,6 +129,8 @@ export class FakeGateway {
   /** Work logs the API took as drafts (issue 980), and the refusal every one gets instead. */
   workLogs: Record<string, unknown>[] = [];
   workLogRefusal: { status: number; code: string } | null = null;
+  /** Ruling 104: a refusal only for a log carrying Runner's observed part, as the room refuses a part it can't take. */
+  observedRefusal: { status: number; code: string } | null = null;
   /** How many releases carrying a specialists record to refuse as the API's `specialist_record_invalid` (slice 5). */
   refuseRecords = 0;
   /**
@@ -397,10 +399,11 @@ export class FakeGateway {
       const detail = this.details[String(args.task_id)];
       if (!detail || detail.workspace_id !== args.workspace_id) throw new Refusal(404, "task_not_found");
       if (this.workLogRefusal) throw new Refusal(this.workLogRefusal.status, this.workLogRefusal.code);
+      if (this.observedRefusal && args.observed !== undefined) throw new Refusal(this.observedRefusal.status, this.observedRefusal.code);
       if (detail.task.status !== "submitted" || String(detail.task.submission_no) !== args.submission_no) throw new Refusal(409, "work_log_closed");
       if (this.workLogs.some((w) => w.task_id === args.task_id && w.submission_no === args.submission_no)) throw new Refusal(409, "work_log_exists");
       this.workLogs.push(structuredClone(args));
-      const answer = { task_id: args.task_id, submission_no: Number(args.submission_no), state: "draft", source: "mcp", version: 1 };
+      const answer = { task_id: args.task_id, submission_no: Number(args.submission_no), state: "draft", source: args.observed !== undefined ? "runner" : "mcp", version: 1 };
       this.stored.set(key, { body, answer: structuredClone(answer) });
       return answer;
     }

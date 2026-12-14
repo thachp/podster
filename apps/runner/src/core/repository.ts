@@ -165,8 +165,12 @@ export const WORK_TREE_EXCLUDE = [...WORK_TREE_CACHES.map((name) => `/${name}/`)
  */
 export const COMMIT_LIMITS = Object.freeze({ files: 5_000, bytes: 50 * 1024 * 1024, file_bytes: 50 * 1024 * 1024 });
 
-/** Changed paths in a commit-to-be, and the blobs it adds or changes, from `git diff --raw -z --no-abbrev`. */
-export type StagedChanges = { paths: number; blobs: string[] };
+/**
+ * Changed paths in a commit-to-be, and the blobs it adds or changes, from `git diff --raw -z --no-abbrev`. `names` are
+ * the paths that read as UTF-8, in git's order (issue 980, ruling 104: the work log's observed part); one that doesn't is
+ * counted but not named.
+ */
+export type StagedChanges = { paths: number; blobs: string[]; names: string[] };
 
 const NO_OBJECT = /^0+$/;
 
@@ -180,13 +184,20 @@ export function readStagedChanges(listing: Uint8Array): StagedChanges {
   if (parts.at(-1) === "") parts.pop();
   if (parts.length % 2 !== 0) throw new RepoPathError("commit_failed");
   const blobs: string[] = [];
+  const names: string[] = [];
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
   for (let at = 0; at < parts.length; at += 2) {
     const head = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) ([A-Z])$/.exec(parts[at]);
     if (!head || parts[at + 1] === "") throw new RepoPathError("commit_failed");
     const [, , mode, , id, status] = head;
     if (status !== "D" && mode !== "160000" && !NO_OBJECT.test(id)) blobs.push(id);
+    try {
+      names.push(utf8.decode(Buffer.from(parts[at + 1], "latin1")));
+    } catch {
+      // Not UTF-8: counted, never named.
+    }
   }
-  return { paths: parts.length / 2, blobs };
+  return { paths: parts.length / 2, blobs, names };
 }
 
 /**

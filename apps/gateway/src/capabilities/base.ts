@@ -1,7 +1,7 @@
 // What every capability shares: the shapes, the room and task fields most tools take, and the untrusted-text note.
 // Feature files under this folder import from here, never from ../capabilities, so there is no import cycle.
 
-export type FieldType = "string" | "integer" | "boolean" | "artifacts" | "files" | "strings" | "specialists" | "test_results" | "test_target" | "confirmed_repository";
+export type FieldType = "string" | "integer" | "boolean" | "artifacts" | "files" | "strings" | "specialists" | "test_results" | "test_target" | "work_log_observed" | "confirmed_repository";
 /** `body` names the field in the API's body when a path placeholder already holds the tool's own name for it. */
 export type Field = { type: FieldType; required?: boolean; nullable?: boolean; description?: string; body?: string };
 

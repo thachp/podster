@@ -44,6 +44,7 @@
  * The `docker` program is a seam (`DockerCli`), so tests run no Docker. It gets the allow-listed environment plus its
  * own settings: a throwaway `DOCKER_CONFIG`, and the daemon's address. Logs carry IDs and codes only.
  */
+import type { EgressSeen } from "../core/observed.js";
 import { DetailedError } from "../core/errors.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -54,7 +55,7 @@ import { toolchainEnv, type Toolchain } from "../core/toolchains.js";
 import { checkContainerSpec, CONTAINER_ENV, CONTAINER_WORKDIR, EGRESS_ENV, MAX_TOOL_OUTPUT_BYTES, TASK_HOME, TASK_HOME_IN_FOLDER, TASK_NPM_CACHE, type ContainerSpec, type SandboxEvents, type TaskSandbox, type ToolOutput } from "../core/run-interface.js";
 import type { ScratchCounts } from "../core/adapter.js";
 import { silentLogger, type Logger } from "../core/runtime.js";
-import { egressNames, logProxyDecisions, notListedHosts, openEgress, removeNetworks, ROLE_NETWORK, ROLE_PROXY, type EgressOpts } from "./egress-network.js";
+import { egressNames, egressSeenOf, logProxyDecisions, notListedHosts, openEgress, removeNetworks, ROLE_NETWORK, ROLE_PROXY, type EgressOpts } from "./egress-network.js";
 import { onWindowsDrive } from "../core/policy.js";
 import { onWindowsFilesystem } from "./platform.js";
 import type { AllowedCall } from "../core/tool-policy.js";
@@ -298,6 +299,8 @@ export class DockerSandbox implements TaskSandbox {
   private readonly toolchainImage: ToolchainImages | null;
   private engineChecked = false;
   private readonly refused = new Map<string, string[]>();
+  /** Issue 980 (ruling 104): each run's egress decisions by host, for the work log's observed part, taken once. */
+  private readonly seen = new Map<string, EgressSeen>();
   private readonly log: Logger;
   private readonly now: () => number;
 
@@ -559,8 +562,10 @@ export class DockerSandbox implements TaskSandbox {
     await attempt(async () => {
       const found = await proxies();
       if (found.length > 0) {
-        const tally = await logProxyDecisions(this.docker, run_ref, this.log).catch(() => []);
-        this.noteRefused(run_ref, notListedHosts(tally));
+        const tally = await logProxyDecisions(this.docker, run_ref, this.log).catch(() => null);
+        this.noteRefused(run_ref, notListedHosts(tally ?? []));
+        // A proxy whose decisions couldn't be read leaves nothing, so no observed part claims the run reached nothing.
+        if (tally) this.noteSeen(run_ref, egressSeenOf(tally));
       }
       await removeContainers(this.docker, found, proxies, this.wait);
     });
@@ -577,6 +582,21 @@ export class DockerSandbox implements TaskSandbox {
     const hosts = this.refused.get(run_ref) ?? [];
     this.refused.delete(run_ref);
     return hosts;
+  }
+
+  /**
+   * Issue 980 (ruling 104): what the run's proxy decided by host, read at the kill, handed over once for the work log's
+   * observed part. Null when nothing was read. At most `REFUSALS_KEPT` runs are kept, the oldest dropped.
+   */
+  egressSeen(run_ref: string): EgressSeen | null {
+    const seen = this.seen.get(run_ref) ?? null;
+    this.seen.delete(run_ref);
+    return seen;
+  }
+
+  private noteSeen(run_ref: string, seen: EgressSeen) {
+    this.seen.set(run_ref, seen);
+    while (this.seen.size > REFUSALS_KEPT) this.seen.delete(this.seen.keys().next().value as string);
   }
 
   private noteRefused(run_ref: string, hosts: string[]) {

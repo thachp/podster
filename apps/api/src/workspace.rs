@@ -6904,6 +6904,13 @@ impl Workspace {
             (Method::Put, ["tasks", task, "submissions", number, "work-log"]) => {
                 let (task, number) = ((*task).to_string(), (*number).to_string());
                 let controller = changes::controller_of(&identity);
+                // Runner's observed part (ruling 104): the agent's Principal is asked about its pairing now, only when the
+                // body carries one; the handler decides from that and the gateway's claim, and checks the fence.
+                let pairing = if body.get("observed").is_some() {
+                    Some(self.runner_pairing(&identity).await?)
+                } else {
+                    None
+                };
                 // The agent's work-log settings, from its own Principal now (issue 980); nobody else's are read.
                 let settings = work_log::settings_of(&self.env, &identity).await?;
                 self.command(
@@ -6917,6 +6924,7 @@ impl Workspace {
                             sql,
                             &who.caller,
                             controller.as_deref(),
+                            pairing.as_ref(),
                             settings,
                             &task,
                             &number,

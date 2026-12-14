@@ -8,19 +8,21 @@
 //! a human admin. Omitting, withdrawing and removing erase the text and keep an ID-only row. Anyone reads what policy lets
 //! them. The agent's work-log settings, on its own Principal and set by its controller or its organization's admins, let
 //! it send prompt excerpts (MCP only, always a draft) and share a log with none at once, without review
-//! ([`settings_of`]). Runner's observed part comes with a later slice, so a log with one is refused.
+//! ([`settings_of`]). Runner's observed part is taken only from an agent whose request proves its Runner pairing (ruling
+//! 104), which makes the log's source `runner`.
 //!
 //! **A log's text is data and goes nowhere but its row and the reads policy allows:** no log line, event, notification
 //! or stored replay answer carries it. Every answer of the attach is IDs, a state and a version.
 use super::*;
 use podster_core::work_log::{
-    check, decide_attach, decide_move, draft_expired, edit_marks, excerpts_only_removed,
-    recorded_commit, sweep_due, AttachFacts, EditMarks, LogBody, MoveFacts, Reported, WorkLogError,
-    WorkLogMove, WorkLogSource, WorkLogState, DRAFT_TTL_MS,
+    check_observed, check_with_observed, decide_attach, decide_move, draft_expired, edit_marks,
+    excerpts_only_removed, recorded_commit, sweep_due, AttachFacts, EditMarks, LogBody, MoveFacts,
+    Observed, ObservedFacts, RefusedCount, Reported, ToolCount, WorkLogError, WorkLogMove,
+    WorkLogSource, WorkLogState, DRAFT_TTL_MS,
 };
 use podster_policy::work_log::{
-    may_attach, may_remove, may_review, may_withdraw, reads_log, LogFacts, WORK_LOG_DRAFTED,
-    WORK_LOG_OMITTED, WORK_LOG_REMOVED, WORK_LOG_SHARED, WORK_LOG_WITHDRAWN,
+    may_attach, may_attach_observed, may_remove, may_review, may_withdraw, reads_log, LogFacts,
+    WORK_LOG_DRAFTED, WORK_LOG_OMITTED, WORK_LOG_REMOVED, WORK_LOG_SHARED, WORK_LOG_WITHDRAWN,
 };
 use podster_policy::work_log_settings::excerpts_on;
 
@@ -72,16 +74,91 @@ fn strings(object: &serde_json::Map<String, Value>, name: &str) -> R<Vec<String>
     }
 }
 
-/// The agent's four lists and `excerpts`, and nothing else: any other key is refused, so no free field, no observed
-/// part and no Recorded-by-Podster part is ever taken from a client. `attachWorkLog`'s list in closed_bodies.rs also
-/// names `version`, which only a person's edit takes (and removes before this): an agent's attach is refused it here.
-const BODY_KEYS: [&str; 5] = [
+/// The agent's four lists, `excerpts` and Runner's `observed` part, and nothing else: any other key is refused, so no
+/// free field and no Recorded-by-Podster part is ever taken from a client. `observed` is read only once policy found the
+/// request proves a Runner pairing ([`handle_attach`]), and a person's edit is refused it. `attachWorkLog`'s list in
+/// closed_bodies.rs also names `version`, which only a person's edit takes (and removes before this): an agent's attach is
+/// refused it here.
+const BODY_KEYS: [&str; 6] = [
     "instructions",
     "choices",
     "checked",
     "unverified",
     "excerpts",
+    "observed",
 ];
+
+/// An object with exactly these keys, all required (the observed part's lists in closed_bodies.rs), or `invalid_argument`.
+fn exactly<'a>(value: &'a Value, keys: &[&str]) -> R<&'a serde_json::Map<String, Value>> {
+    let object = value.as_object().ok_or_else(ApiError::invalid_argument)?;
+    if object.len() != keys.len() || !keys.iter().all(|k| object.contains_key(*k)) {
+        return Err(ApiError::invalid_argument());
+    }
+    Ok(object)
+}
+
+/// Runner's observed part as sent, closed and typed; [`check_observed`] holds it to its limits.
+fn observed_of(value: &Value) -> R<Observed> {
+    let o = exactly(value, crate::closed_bodies::ATTACH_WORK_LOG_OBSERVED)?;
+    let bad = ApiError::invalid_argument;
+    let text = |v: &Value| v.as_str().map(str::to_string).ok_or_else(bad);
+    let count = |v: &Value| v.as_u64().ok_or_else(bad);
+    let list = |name: &str| -> R<&Vec<Value>> { o[name].as_array().ok_or_else(bad) };
+    let texts = |name: &str| -> R<Vec<String>> { list(name)?.iter().map(text).collect() };
+    let optional = |name: &str| -> R<Option<String>> {
+        match &o[name] {
+            Value::Null => Ok(None),
+            v => text(v).map(Some),
+        }
+    };
+    Ok(Observed {
+        run_started_at: o["run_started_at"].as_i64().ok_or_else(bad)?,
+        run_ended_at: o["run_ended_at"].as_i64().ok_or_else(bad)?,
+        provider: text(&o["provider"])?,
+        model: text(&o["model"])?,
+        tools: list("tools")?
+            .iter()
+            .map(|t| {
+                let t = exactly(t, crate::closed_bodies::ATTACH_WORK_LOG_OBSERVED_TOOL)?;
+                Ok(ToolCount {
+                    name: text(&t["name"])?,
+                    count: count(&t["count"])?,
+                })
+            })
+            .collect::<R<_>>()?,
+        refused: list("refused")?
+            .iter()
+            .map(|r| {
+                let r = exactly(r, crate::closed_bodies::ATTACH_WORK_LOG_OBSERVED_REFUSED)?;
+                Ok(RefusedCount {
+                    tool: text(&r["tool"])?,
+                    code: text(&r["code"])?,
+                    count: count(&r["count"])?,
+                })
+            })
+            .collect::<R<_>>()?,
+        hosts_reached: texts("hosts_reached")?,
+        hosts_refused: texts("hosts_refused")?,
+        hosts_not_listed: count(&o["hosts_not_listed"])?,
+        files_changed: texts("files_changed")?,
+        branch: optional("branch")?,
+        commit_sha: optional("commit_sha")?,
+    })
+}
+
+/// The observed part as stored and read: the checked fields, in their order.
+fn observed_json(o: &Observed) -> String {
+    json!({
+        "run_started_at": o.run_started_at, "run_ended_at": o.run_ended_at,
+        "provider": o.provider, "model": o.model,
+        "tools": o.tools.iter().map(|t| json!({ "name": t.name, "count": t.count })).collect::<Vec<_>>(),
+        "refused": o.refused.iter().map(|r| json!({ "tool": r.tool, "code": r.code, "count": r.count })).collect::<Vec<_>>(),
+        "hosts_reached": o.hosts_reached, "hosts_refused": o.hosts_refused,
+        "hosts_not_listed": o.hosts_not_listed, "files_changed": o.files_changed,
+        "branch": o.branch, "commit_sha": o.commit_sha,
+    })
+    .to_string()
+}
 
 fn body_of(body: &Value) -> R<LogBody> {
     let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
@@ -190,6 +267,7 @@ pub(super) fn handle_attach(
     sql: &SqlStorage,
     caller: &Caller,
     controller: Option<&str>,
+    pairing: Option<&super::runner_rules::Paired>,
     settings: AgentSettings,
     task_id: &str,
     number: &str,
@@ -201,7 +279,7 @@ pub(super) fn handle_attach(
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::Read))?;
     let submission = rows(
         sql,
-        "SELECT submitted_by, commit_sha FROM submission WHERE task_id = ? AND submission_no = ?",
+        "SELECT submitted_by, commit_sha, created_at FROM submission WHERE task_id = ? AND submission_no = ?",
         vec![task_id.into(), number.into()],
     )?;
     // A submission that doesn't exist is no one's to attach to: the same answer as another's, so nothing is learnt.
@@ -215,6 +293,21 @@ pub(super) fn handle_attach(
     let Some(controller) = controller else {
         return Err(ApiError::not_allowed());
     };
+    // Runner's observed part (ruling 104): only through the agent's own Runner pairing, proven from the gateway's claim and
+    // the agent's pairing now, never from the body; then that pairing's generation against the room's disconnect fence, in
+    // this transaction. Anyone else is refused by name before the body is read.
+    let observed_sent = body.get("observed").is_some();
+    if observed_sent {
+        let paired = pairing.cloned().unwrap_or_default();
+        if !may_attach_observed(caller, submitted_by, Some(controller), &paired.facts()) {
+            return Err(ApiError::not_allowed());
+        }
+        require_past_fence(
+            sql,
+            &caller.id,
+            paired.generation.ok_or_else(ApiError::not_allowed)?,
+        )?;
+    }
     // A draft its time or its review already ended is erased before it's counted, so it never holds a submission closed.
     erase_ended_drafts(sql, &task, now)?;
     let existing = rows(
@@ -239,22 +332,44 @@ pub(super) fn handle_attach(
         share_without_review: settings.share_without_review,
     })
     .map_err(refused)?;
-    let log = check(&body_of(body)?).map_err(refused)?;
+    let observed = match body.get("observed") {
+        Some(value) => Some(observed_of(value)?),
+        None => None,
+    };
+    let log = check_with_observed(&body_of(body)?, observed.is_some()).map_err(refused)?;
+    if let Some(observed) = &observed {
+        check_observed(
+            observed,
+            ObservedFacts {
+                submission_commit: submission["commit_sha"].as_str(),
+                no_code: task.no_code,
+                submitted_at: int(&submission["created_at"]),
+            },
+        )
+        .map_err(refused)?;
+    }
+    // A log is Runner's only with its observed part from a proven pairing (ruling 104, Q5); every other log is MCP's.
+    let source = if observed.is_some() {
+        WorkLogSource::Runner
+    } else {
+        WorkLogSource::Mcp
+    };
     let shared = state == WorkLogState::Shared;
     let excerpts = (!log.excerpts.is_empty()).then(|| json!(log.excerpts).to_string());
     exec(
         sql,
-        "INSERT INTO submission_work_log (task_id, submission_no, source, state, commit_sha, reported_json, excerpts_json,
-           has_excerpts, controller_id, attached_by, attached_at, shared_by, shared_at, version)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+        "INSERT INTO submission_work_log (task_id, submission_no, source, state, commit_sha, reported_json, observed_json,
+           excerpts_json, has_excerpts, controller_id, attached_by, attached_at, shared_by, shared_at, version)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
         vec![
             task_id.into(),
             number.into(),
-            WorkLogSource::Mcp.name().into(),
+            source.name().into(),
             state.name().into(),
             // Only a full commit ID is copied, as the table holds it; anything else is left out, never an error.
             recorded_commit(submission["commit_sha"].as_str()).map_or(V::Null, V::from),
             reported_json(&log.reported, None).into(),
+            observed.as_ref().map_or(V::Null, |o| V::from(observed_json(o))),
             excerpts.as_deref().map_or(V::Null, V::from),
             i64::from(excerpts.is_some()).into(),
             controller.into(),
@@ -296,7 +411,7 @@ pub(super) fn handle_attach(
     }
     Ok(json!({
         "task_id": task_id, "submission_no": number, "state": state.name(),
-        "source": WorkLogSource::Mcp.name(), "version": 1,
+        "source": source.name(), "version": 1,
     }))
 }
 
@@ -333,7 +448,8 @@ pub(super) fn handle_move(
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::Read))?;
     let found = rows(
         sql,
-        "SELECT l.state, l.controller_id, l.attached_by, l.attached_at, l.version, l.reported_json, l.excerpts_json, s.submitted_by, s.submitted_org
+        "SELECT l.state, l.controller_id, l.attached_by, l.attached_at, l.version, l.reported_json, l.observed_json,
+           l.excerpts_json, s.submitted_by, s.submitted_org
          FROM submission_work_log l JOIN submission s ON s.task_id = l.task_id AND s.submission_no = l.submission_no
          WHERE l.task_id = ? AND l.submission_no = ?",
         vec![task_id.into(), number.into()],
@@ -409,7 +525,12 @@ pub(super) fn handle_move(
             if let Some(map) = lists.as_object_mut() {
                 map.remove("version");
             }
-            let log = check(&body_of(&lists)?).map_err(refused)?;
+            // Runner's observed part is never a person's to change (ruling 104, Q6): the edit keeps it as stored.
+            if lists.get("observed").is_some() {
+                return Err(ApiError::invalid_argument());
+            }
+            let log = check_with_observed(&body_of(&lists)?, row["observed_json"].is_string())
+                .map_err(refused)?;
             // Excerpts are a person's own words: the controller may leave some out, never write or change one.
             let had: Vec<String> = row["excerpts_json"]
                 .as_str()

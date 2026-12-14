@@ -23,14 +23,33 @@ export type EditMarks = Record<ListKey, boolean[]>;
 /** The moves the room would allow the viewer now. An offer to draw, never an authority: every command decides again. */
 export type Offers = { review: boolean; withdraw: boolean; remove: boolean };
 
-/** `getWorkLog`'s answer. `reported` is null once a log is ended; `observed` and `excerpts` are null until their slices. */
+/**
+ * Reported by Runner on its owner's machine (ruling 104): what Runner says it saw of the run. Agent-side data: every string
+ * is shown as plain text, never markup or a link. Hosts off the room's allow-list are only counted.
+ */
+export type ObservedPart = {
+  run_started_at: number;
+  run_ended_at: number;
+  provider: "anthropic" | "openai";
+  model: string;
+  tools: { name: string; count: number }[];
+  refused: { tool: string; code: string; count: number }[];
+  hosts_reached: string[];
+  hosts_refused: string[];
+  hosts_not_listed: number;
+  files_changed: string[];
+  branch: string | null;
+  commit_sha: string | null;
+};
+
+/** `getWorkLog`'s answer. `reported` is null once a log is ended; `observed` is Runner's part, null for an MCP log; `excerpts` are null until their slice. */
 export type WorkLog = {
   task_id: string;
   submission_no: number;
   state: Exclude<WorkLogState, "none">;
   source: WorkLogSource;
   recorded: { submission_no: number; task_version: number; submitted_by: { id: string; org: string }; external: boolean; submitted_at: number; commit_sha: string | null; no_code: boolean; connection: WorkLogSource; checks: RecordedChecks | null };
-  observed: Record<string, unknown> | null;
+  observed: ObservedPart | null;
   reported: Reported | null;
   edited: EditMarks | null;
   you: Offers;
@@ -166,3 +185,29 @@ export function offers(log: Pick<WorkLog, "state" | "you">, archived: boolean): 
 
 /** A draft the viewer reads but may no longer review: they linked the agent, but someone else controls it now. */
 export const lostControl = (log: Pick<WorkLog, "state" | "you">) => log.state === "draft" && !log.you.review;
+
+/** The fixed words for tests on every Runner part: Runner never runs them, whatever the agent says. */
+export const TESTS_NOT_RUN = "Tests: not run by Runner";
+
+const PROVIDERS: Record<ObservedPart["provider"], string> = { anthropic: "Anthropic", openai: "OpenAI" };
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The demo's rows for Runner's part, each a label and its text, in its order: Run, Model, Tools used, Refused, Reached,
+ * Not reached, Files changed, Pushed and Tests. Hosts off the allow-list are a count, never names (ruling 104, Q2). The run's
+ * times are left to the view, which formats them. All text is data, to be shown plain.
+ */
+export function observedRows(o: ObservedPart): [label: string, text: string][] {
+  const refusedCalls = o.refused.reduce((n, r) => n + r.count, 0);
+  const notReached = [...o.hosts_refused, ...(o.hosts_not_listed > 0 ? [`${plural(o.hosts_not_listed, "host", "hosts")} not on the allow list`] : [])];
+  return [
+    ["Model", `${PROVIDERS[o.provider] ?? o.provider}, ${o.model}`],
+    ["Tools used", o.tools.length > 0 ? o.tools.map((t) => `${t.name} ${t.count}`).join(" · ") : "None"],
+    ["Refused", o.refused.length > 0 ? `${plural(refusedCalls, "call", "calls")} · ${[...new Set(o.refused.map((r) => r.code))].join(", ")}` : "None"],
+    ["Reached", o.hosts_reached.length > 0 ? o.hosts_reached.join(", ") : "None"],
+    ["Not reached", notReached.length > 0 ? notReached.join(", ") : "None"],
+    ["Files changed", o.files_changed.length > 0 ? o.files_changed.join(", ") : "None"],
+    ["Pushed", o.branch && o.commit_sha ? `${o.branch} at ${o.commit_sha.slice(0, 7)}` : "Nothing: no commit for this task"],
+    ["Tests", TESTS_NOT_RUN],
+  ];
+}

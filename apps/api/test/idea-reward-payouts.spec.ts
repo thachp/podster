@@ -309,6 +309,56 @@ describe("operators' idea-reward routes", () => {
     expect((await api(r.coordinator, "GET", at(r, `/ideas/${idea}`))).body.reward.reward).toMatchObject({ status: "ended", review_reason: null, refund_status: null });
   });
 
+  it("settles no reward refund outcome from a read a nudge landed during: it stays due, and the next pass settles it once", async () => {
+    const r = await room();
+    const { who } = await sender(r, { ready: false });
+    const { reward } = await promised(r, who);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_reward SET payee_ready_by = 1 WHERE id = ?", reward.id));
+    await pass(r);
+    const reviewed = await rewardRow(r, reward.id);
+    expect(reviewed.status).toBe("needs_review");
+    // The fake names a refund after its key, so the refund this reward's create makes is scripted still pending.
+    const key = `podster:${reward.id}:refund`;
+    const refundId = `re_Fake${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+    await script("refund", { id: refundId, status: "pending" });
+    await listed(reward.id);
+    const asked = await api(OP, "POST", `/v1/operator/idea-rewards/${reward.id}/refund`, { version: reviewed.version });
+    expect(asked.status, asked.text).toBe(200);
+    expect(asked.body).toMatchObject({ status: "refunded", refund_status: "requested" });
+    expect((await rewardRow(r, reward.id)).refund_id).toBe(refundId);
+    const before = await counted(r.round);
+    const due = async () => (await inRoom(r.id, (sql) => sql.exec("SELECT due_read_at FROM idea_reward_refund WHERE reward_id = ?", reward.id).one().due_read_at)) as number | null;
+    const refundEvents = () => inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM event WHERE type = 'idea_reward.refunded'").one().n as number);
+    const eventsBefore = await refundEvents();
+    // Stripe has made it; the pass's read is held, having found it succeeded, and Stripe nudges about it meanwhile.
+    await script("refund", { id: refundId, status: "succeeded" });
+    const refundReads = async () => (await stripeCalls(`id=${refundId}`)).filter((c) => c.path === `/v1/refunds/${refundId}`).length;
+    const readsBefore = await refundReads();
+    await script("fault", { id: refundId, kind: "hold", times: 1 });
+    const reading = pass(r);
+    await vi.waitFor(async () => expect(await refundReads()).toBe(readsBefore + 1), { timeout: 15_000, interval: 25 });
+    await nudge(refundId, "refund.updated");
+    const nudged = await due();
+    expect(nudged).toBeGreaterThan(0);
+    await fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id: refundId, all: true }) });
+    await reading;
+    // No outcome written from that read: still requested, nothing counted, still due as the nudge left it.
+    expect(await rewardRow(r, reward.id)).toMatchObject({ status: "refunded", refund_status: "requested", refund_id: refundId });
+    expect(await due()).toBe(nudged);
+    expect(await counted(r.round)).toBe(before);
+    expect(await refundEvents()).toBe(eventsBefore);
+    // The next pass reads it again and settles it, once; a pass after that reads nothing more.
+    await alarmPass(stub(r.id));
+    expect((await rewardRow(r, reward.id)).refund_status).toBe("refunded");
+    expect(await due()).toBeNull();
+    expect(await refundReads()).toBe(readsBefore + 2);
+    await alarmPass(stub(r.id));
+    expect(await refundReads()).toBe(readsBefore + 2);
+    expect(await counted(r.round)).toBe(1_500);
+    expect(await refundEvents()).toBe(eventsBefore);
+    expect((await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter((c) => c.idempotencyKey === key)).toHaveLength(1);
+  });
+
   it("refunds a round held for review, and retries a refused round refund under a key of its own, re-indexing a held refund", async () => {
     const r = await room();
     // A closed round whose refund Stripe refused.

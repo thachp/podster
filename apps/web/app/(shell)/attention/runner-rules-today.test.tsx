@@ -172,7 +172,38 @@ describe("Today's site request cards (issue 1046, RUNNER-POLICY.md section 12)",
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("/api/v1/workspaces/ws_1/runner-site-requests/srq_1/decline");
     expect(calls[0].init.method).toBe("POST");
+    expect(new Headers(calls[0].init.headers).get("idempotency-key")).toMatch(/\S/);
     expect(routerCalls.refresh).toBe(before + 1);
+  });
+
+  it("keeps one decline key per site request: two cards send different keys, and a retry after a failure sends the same one", async () => {
+    const calls: { url: string; key: string | null }[] = [];
+    let failFirst = true;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      calls.push({ url, key: new Headers(init.headers).get("idempotency-key") });
+      if (failFirst) {
+        failFirst = false;
+        return new Response(JSON.stringify({ error: { code: "unavailable" } }), { status: 503, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ state: "declined" }), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    show(rulesAttentionOf(answer([], { site_requests: [site(), site({ request_id: "srq_2", host: "h2.example.com" })] })));
+    const first = screen.getByRole("button", { name: "Leave data.iana.org out" });
+    await userEvent.click(first);
+    // A lost answer can't say whether the decline was recorded, so the retry must be the same request.
+    expect(await screen.findByRole("alert")).toHaveTextContent("We can't tell whether this was recorded.");
+    await userEvent.click(first);
+    await userEvent.click(screen.getByRole("button", { name: "Leave h2.example.com out" }));
+    expect(calls.map((call) => call.url)).toEqual([
+      "/api/v1/workspaces/ws_1/runner-site-requests/srq_1/decline",
+      "/api/v1/workspaces/ws_1/runner-site-requests/srq_1/decline",
+      "/api/v1/workspaces/ws_1/runner-site-requests/srq_2/decline",
+    ]);
+    const [failed, retried, other] = calls.map((call) => call.key);
+    expect(failed).toMatch(/\S/);
+    expect(retried).toBe(failed);
+    expect(other).toMatch(/\S/);
+    expect(other).not.toBe(failed);
   });
 
   it("says a refused Leave it out changed nothing", async () => {

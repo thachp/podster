@@ -830,8 +830,19 @@ impl Moderation {
             // Something an operator should know, from an object the reconciles don't walk: a hostname's claim object.
             (Method::Post, reconcile::FINDING_PATH) => {
                 let body: Value = req.json().await?;
-                reconcile::keep(&sql, &body, now_ms())?;
-                Ok(json!({ "kept": true }))
+                // Test builds only: the record fails to write while this object holds `test_finding_down`.
+                #[cfg(feature = "failpoints")]
+                if !rows(
+                    &sql,
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_finding_down'",
+                    vec![],
+                )?
+                .is_empty()
+                {
+                    return Err(ApiError::internal("test: finding not written"));
+                }
+                let kept = reconcile::keep(&sql, &body, now_ms())?;
+                Ok(json!({ "kept": kept }))
             }
             (Method::Get, reconcile::FINDINGS_PATH) => reconcile::list(&sql),
             // Whether a finding is kept against one script, for a rollback's switch (M6 step 6, 6h).

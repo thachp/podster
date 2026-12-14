@@ -180,7 +180,7 @@ fn note_listed(sql: &SqlStorage, list: &[(String, String)]) -> R<u32> {
 }
 
 fn tell(sql: &SqlStorage, code: &str, subject: &str, now: i64) -> R<()> {
-    keep(sql, &json!({ "code": code, "subject": subject }), now)
+    keep(sql, &json!({ "code": code, "subject": subject }), now).map(|_| ())
 }
 
 fn untell(sql: &SqlStorage, code: &str, subject: &str) -> R<()> {

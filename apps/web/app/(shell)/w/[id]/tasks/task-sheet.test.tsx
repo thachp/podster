@@ -5,7 +5,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { currentUrl, navigate, routerCalls, setUrl } from "@/test/next-navigation";
 import type { Room, Task, TaskDetail } from "./task-model";
 import { goToSignIn } from "./go-to-sign-in";
-import { Details, TaskSheet } from "./task-sheet";
+import { Details, TaskPage, TaskSheet } from "./task-sheet";
 
 vi.mock("./go-to-sign-in", () => ({ goToSignIn: vi.fn() }));
 
@@ -1730,6 +1730,28 @@ describe("links to a submission or a message (ruling 106)", () => {
     expect(tabSelected("Submissions")).toBe(true);
     expect(document.getElementById("submission-2")).toHaveClass("bg-sunk");
     expect(document.getElementById("message-msg_1")).not.toHaveClass("bg-sunk");
+  });
+
+  it("loads the task's own page from a key link, reads it by that key, and its links and commands still work", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    setUrl("/w/ws_1/tasks/CE-42");
+    at("#submission-1");
+    answer = keyed;
+    render(<TaskPage me="per_me" names={{ agt_a: "Architect" }} room={ROOM} task="CE-42" />);
+    expect(await screen.findByRole("heading", { level: 1, name: "Design the API" })).toBeInTheDocument();
+    // The page reads the task by the key in its address; the API resolves it within the room (ruling 106).
+    expect(calls[0]!.url).toBe("/api/v1/workspaces/ws_1/tasks/CE-42");
+    await waitFor(() => expect(scrolled).toEqual(["submission-1"]));
+    expect(tabSelected("Submissions")).toBe(true);
+    expect(document.getElementById("submission-1")).toHaveClass("bg-sunk");
+    await user.click(within(document.getElementById("submission-2")!).getByRole("button", { name: "Copy link to this submission" }));
+    expect(writeText).toHaveBeenLastCalledWith(`${window.location.origin}/w/ws_1/tasks/CE-42#submission-2`);
+    // Commands go to the task's ID from the read, not the key.
+    answer = (url, method) => (method === "POST" ? json(200, task({ key: "CE-42", status: "completed", version: 6 })) : keyed());
+    await approve(user);
+    await waitFor(() => expect(commands()).toHaveLength(1));
+    expect(commands()[0]!.url).toBe("/api/v1/workspaces/ws_1/tasks/tsk_1/verify");
   });
 
   it.each(["#submission-0", "#submission-01", "#comment-1", "#message-", "#tsk_1"])("does nothing for %s, which isn't in the grammar", async (fragment) => {

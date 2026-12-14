@@ -5818,6 +5818,21 @@ impl Workspace {
                 read["organization"] = json!(provisioning::organization(&self.env, &sql));
                 return Ok(read);
             }
+            // The task read takes a stable key (`HW-24`) in place of the ID (ruling 106), for a link that names its task
+            // by key. The key becomes the ID it names in this room, and the read below runs, and authorizes, exactly as a
+            // read by that ID. An unknown key stays as it is and answers task_not_found, as an unknown ID does. It isn't logged.
+            let keyed = match tail {
+                ["tasks", key] => crate::task_keys::task_of_key(&sql, key)?,
+                _ => None,
+            };
+            let keyed_tail;
+            let tail: &[&str] = match &keyed {
+                Some(task_id) => {
+                    keyed_tail = ["tasks", task_id.as_str()];
+                    &keyed_tail
+                }
+                None => tail,
+            };
             return match tail {
                 [] => {
                     let read = queries::get_workspace(&sql, &who).and_then(|read| {

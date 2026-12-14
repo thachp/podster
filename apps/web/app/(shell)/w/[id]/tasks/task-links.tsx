@@ -10,6 +10,11 @@ import { useEffect, useRef, useState } from "react";
  */
 
 export const submissionAnchor = (no: number) => `submission-${no}`;
+/**
+ * A message's anchor is its ID as the room gave it. That assumes the room's message IDs (`msg_…`) stay within core's
+ * `valid_id` (letters, digits, `_`, `.`, `-`), which they are made of today; an ID outside it would still render an anchor,
+ * but a link to it wouldn't be in the grammar `parseAnchor` and Runner's references accept.
+ */
 export const messageAnchor = (id: string) => `message-${id}`;
 
 /** The task a list's items link to: its room and key. Without a key (a task from before keys) nothing offers a link. */

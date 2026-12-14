@@ -136,6 +136,41 @@ describe("task keys (issue 793)", () => {
     expect((await api(r.guest, "GET", path(r, `/tasks/${hidden.id}`))).status).not.toBe(200);
   });
 
+  it("reads a task by its key exactly as by its ID, in its own room only (ruling 106)", async () => {
+    const r = await room("Customer Experience");
+    const hidden = await task(r);
+    const own = await task(r, r.guest);
+    const answer = async (who: Who, room: Room, target: string) => {
+      const read = await api(who, "GET", path(room, `/tasks/${target}`));
+      return { status: read.status, code: read.body?.error?.code ?? null };
+    };
+    // The owner reads the same task, with the same answer, by key as by ID.
+    const byId = await api(r.owner, "GET", path(r, `/tasks/${hidden.id}`));
+    const byKey = await api(r.owner, "GET", path(r, "/tasks/CE-1"));
+    expect(byKey.status, byKey.text).toBe(200);
+    expect(byKey.body).toEqual(byId.body);
+    // A guest reads its own task by key, and gets for one it can't see what the ID gets.
+    expect((await api(r.guest, "GET", path(r, "/tasks/CE-2"))).body.task.id).toBe(own.id);
+    expect(await answer(r.guest, r, "CE-1")).toEqual(await answer(r.guest, r, hidden.id));
+    expect((await answer(r.guest, r, "CE-1")).status).not.toBe(200);
+    // Someone outside the room gets what an ID gets them.
+    const stranger: Who = { id: "per_tk_stranger", org: "org_tk_stranger" };
+    expect(await answer(stranger, r, "CE-1")).toEqual(await answer(stranger, r, hidden.id));
+    expect((await answer(stranger, r, "CE-1")).status).not.toBe(200);
+    // An unknown key answers as an unknown ID does: a number never given, a key that isn't this room's, or not quite a key.
+    const unknown = await answer(r.owner, r, "tsk_never_made");
+    expect(unknown.status).toBe(404);
+    const other = await room("Growth Team");
+    const theirs = await task(other);
+    expect(theirs.key).toBe("GT-1");
+    for (const target of ["CE-99", "GT-1", "ce-1", "CE-01", "CE-0"]) expect(await answer(r.owner, r, target), target).toEqual(unknown);
+    // Another room's CE-1 is its own task, read there.
+    const twin = await room("Customer Experience");
+    const twins = await task(twin);
+    expect((await api(twin.owner, "GET", path(twin, "/tasks/CE-1"))).body.task.id).toBe(twins.id);
+    expect(await answer(twin.owner, r, "CE-1")).toEqual(await answer(twin.owner, r, hidden.id));
+  });
+
   it("step 74 numbers a room's earlier tasks in the order they were made, and runs again safely", async () => {
     const r = await room("Release Train");
     const tasks = [await task(r), await task(r), await task(r)];

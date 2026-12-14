@@ -24,7 +24,7 @@ use podster_policy::work_log::{
     may_attach, may_attach_observed, may_remove, may_review, may_withdraw, reads_log, LogFacts,
     WORK_LOG_DRAFTED, WORK_LOG_OMITTED, WORK_LOG_REMOVED, WORK_LOG_SHARED, WORK_LOG_WITHDRAWN,
 };
-use podster_policy::work_log_settings::excerpts_on;
+use podster_policy::work_log_settings::{excerpts_on, share_without_review_on};
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. A submission's Agent work log (issue 980, step 109): it names the submission, so it goes before it.
 pub(super) const ERASED: &[&str] = &["submission_work_log"];
@@ -329,7 +329,12 @@ pub(super) fn handle_attach(
         has_excerpts,
         // Prompt excerpts only with its controller's opt-in, and never from a Runner-paired agent (owner's Q1).
         excerpts_on: excerpts_on(settings.prompt_excerpts, settings.runner_paired),
-        share_without_review: settings.share_without_review,
+        // Shared at once only while its controller's setting is on and it isn't paired through Runner now (owner's Q2),
+        // whatever the stored setting says.
+        share_without_review: share_without_review_on(
+            settings.share_without_review,
+            settings.runner_paired,
+        ),
     })
     .map_err(refused)?;
     let observed = match body.get("observed") {

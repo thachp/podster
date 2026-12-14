@@ -239,6 +239,31 @@ describe("a room honours the agent's settings when it attaches a log", () => {
     expect(refused(await api(later.owner, "GET", logPath(later)))).toEqual([404, "work_log_not_found"]);
   });
 
+  it("checks the Runner pairing at attach: settings turned on before pairing never share a Runner-paired agent's log", async () => {
+    const { agent, controller } = await newAgent();
+    // Turned on while it's unpaired, which is allowed; then it becomes Runner-paired with the setting row left on.
+    expect((await setSettings(controller, agent, ON)).status).toBe(200);
+    await runInDurableObject(principal(agent.id), (_: any, state: any) => {
+      const sql = state.storage.sql;
+      sql.exec(`CREATE TABLE IF NOT EXISTS pairing_session (id INTEGER PRIMARY KEY CHECK (id = 1), agent_id TEXT NOT NULL, org_id TEXT NOT NULL,
+        person_id TEXT NOT NULL, name TEXT NOT NULL, plugin_host_id TEXT NOT NULL, code_verifier TEXT NOT NULL, status TEXT NOT NULL,
+        attempts INTEGER NOT NULL, key_thumbprint TEXT, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+      sql.exec("DELETE FROM pairing_session");
+      sql.exec("INSERT INTO pairing_session VALUES (1, ?, ?, ?, 'runner', 'host_wls', 'v', 'activated', 0, 'thumb', 1, 9999999999999, 1)", agent.id, AGENT_ORG, CONTROLLER_ID);
+    });
+    expect((await api(controller, "GET", settingsPath(agent))).body).toMatchObject({ ...ON, runner_paired: true });
+    const r = await room(agent);
+    // Excerpts are refused and keep nothing; a plain log waits for its controller instead of being shared.
+    expect(refused(await attach(r, agent, { ...LOG, excerpts: EXCERPTS }))).toEqual([403, "not_allowed"]);
+    expect(await all(r.id, "SELECT * FROM submission_work_log")).toEqual([]);
+    const done = await attach(r, agent);
+    expect(done.status, done.text).toBe(200);
+    expect(done.body).toMatchObject({ state: "draft", source: "mcp" });
+    expect(await all(r.id, "SELECT state, shared_by, has_excerpts FROM submission_work_log")).toEqual([{ state: "draft", shared_by: null, has_excerpts: 0 }]);
+    expect((await logEvents(r)).map((e) => e.type)).toEqual(["submission.work_log_drafted"]);
+    expect(refused(await api(r.owner, "GET", logPath(r)))).toEqual([404, "work_log_not_found"]);
+  });
+
   it("reads another agent's settings for nobody: one agent's opt-in never reaches another's log", async () => {
     const first = await newAgent();
     expect((await setSettings(first.controller, first.agent, ON)).status).toBe(200);

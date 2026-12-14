@@ -193,6 +193,8 @@ const SEEDS = [
   `INSERT INTO invitation_invitee (invitation_id, kind, email) VALUES ('inv_er_person', 'person', 'SECRET@example.com')`,
   `INSERT INTO runner_rules (singleton, revision, schema, require_attended, tools, network, outputs_review, max_run_minutes, updated_at) VALUES (1, 2, 1, 1, 'read,search', 'secret.example.com', 1, 30, 1)`,
   `INSERT INTO runner_rules_status (agent_id, applied_revision, failed_revision, failed_code, updated_at) VALUES ('${A}', 1, 2, 'rules_invalid', 1)`,
+  // A held marker (ruling 105's amendment): the erasure empties it with the rules.
+  `INSERT INTO runner_rules_held (agent_id, first_held_at, last_held_at, last_held_revision) VALUES ('${A}_held', 1, 2, 2)`,
   // An open site request and a declined one (issue 1046, RUNNER-POLICY.md 12.7): the erasure empties both.
   `INSERT INTO runner_site_request (id, agent_id, task_id, run_id, host, room_lists, state, created_at, expires_at) VALUES ('srq_${hex("5", 32)}', '${A}', '${T}', '123e4567-e89b-42d3-a456-426614174000', 'secret.example.com', 'listed', 'open', 1, 9999999999999)`,
   `INSERT INTO runner_site_request (id, agent_id, task_id, run_id, host, room_lists, state, created_at, expires_at, closed_at) VALUES ('srq_${hex("6", 32)}', '${A}', '${T}', '123e4567-e89b-42d3-a456-426614174001', 'secret.example.org', 'not_listed', 'declined', 1, 9999999999999, 2)`,

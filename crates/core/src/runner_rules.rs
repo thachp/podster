@@ -15,6 +15,8 @@
 //! - [`status`] derives Applied, Couldn't apply or Pending for the room's current revision.
 //! - [`accept_gate`] holds new work for an agent that confirmed here before, or whose Runner pairing holding
 //!   `get_runner_rules` is proven on the request, until it confirms the current revision (ruling 89 (2), ruling 105, RP-17).
+//! - [`marks_held`] says whether a held accept leaves the marker Today's attention read lists as Pending (the amendment
+//!   to ruling 105); it decides nothing about accepting.
 //! - [`over_confirm_limit`] is the protective count on confirmations.
 //!
 //! Who may do each of these is `podster_policy::runner_rules`'s. Nothing here reads task text, messages, deliverables, the
@@ -573,6 +575,14 @@ pub fn accept_gate(
         Status::NoRules | Status::Applied => Ok(()),
         Status::NotApplied(_) | Status::Pending => Err(RulesError::RunnerRulesPending),
     }
+}
+
+/// Whether an accept that [`accept_gate`] held leaves the room's held marker (the amendment to ruling 105): only in a room
+/// with rules, and only for an agent that never confirmed here, which only a proven Runner pairing could have held. An
+/// agent that confirmed before needs none, since its status row already says it is held. The marker is for Today's
+/// attention read only, never authority: the accept gate decides from the request and the status row, never from it.
+pub fn marks_held(current_revision: u64, row: &StatusRow) -> bool {
+    current_revision > 0 && !row.confirmed_before()
 }
 
 /// Whether one more confirmation would pass the protective count, given how many this agent sent in this room within
@@ -1174,6 +1184,29 @@ mod tests {
         assert_eq!(over_confirm_limit(59), Ok(()));
         assert_eq!(over_confirm_limit(60), Err(RulesError::RateLimited));
         assert_eq!(CONFIRM_WINDOW_MS, 600_000);
+    }
+
+    // The held marker (amendment to ruling 105): a never-confirmed agent in a room with rules, and nobody else.
+    #[test]
+    fn only_a_never_confirmed_agent_in_a_room_with_rules_is_marked() {
+        let never = StatusRow::default();
+        assert!(marks_held(1, &never));
+        assert!(marks_held(7, &never));
+        assert!(!marks_held(0, &never));
+        let applied = written(decide_confirm(1, &never, &confirm(1, None)));
+        assert!(!marks_held(1, &applied));
+        assert!(!marks_held(2, &applied));
+        let failed = written(decide_confirm(
+            1,
+            &never,
+            &confirm(1, Some("runner_update_needed")),
+        ));
+        assert!(!marks_held(1, &failed));
+        // A marked agent reads as held exactly when a proven pairing would be held at accept.
+        assert_eq!(
+            accept_gate(1, &never, marks_held(1, &never)),
+            Err(RulesError::RunnerRulesPending)
+        );
     }
 
     #[test]

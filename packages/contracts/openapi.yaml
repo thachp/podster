@@ -3313,8 +3313,8 @@ components:
         tool_calls: { type: integer, minimum: 0, maximum: 100000, description: "Tool calls its gate let run." }
         refusals: { type: integer, minimum: 0, maximum: 100000, description: "Tool calls its gate refused." }
     TaskVersion: { type: object, required: [version], additionalProperties: false, properties: { version: { type: integer, minimum: 1, description: "The task's version as read." } } }
-    Artifact: { type: object, required: [uri, label], properties: { uri: { type: string, description: "HTTPS only, at most 2 KiB." }, label: { type: string, minLength: 1, description: "At most 256 bytes." } } }
-    SubmissionFile: { type: object, required: [id], additionalProperties: false, properties: { id: { type: string, description: "A file you uploaded for this task with create_upload's task_id, which has finished scanning as ready." }, label: { type: string, minLength: 1, description: "At most 256 bytes. Left out, it's the file's name." } } }
+    Artifact: { type: object, required: [uri, label], additionalProperties: false, description: "Closed: any other field is `invalid_argument` naming field `artifacts` with rule `wrong_type`.", properties: { uri: { type: string, description: "HTTPS only, at most 2 KiB." }, label: { type: string, minLength: 1, description: "At most 256 bytes." } } }
+    SubmissionFile: { type: object, required: [id], additionalProperties: false, description: "Closed: any other field is `invalid_argument` naming field `files` with rule `wrong_type`.", properties: { id: { type: string, description: "A file you uploaded for this task with create_upload's task_id, which has finished scanning as ready." }, label: { type: string, minLength: 1, description: "At most 256 bytes. Left out, it's the file's name." } } }
     SubmitTask:
       type: object
       additionalProperties: false

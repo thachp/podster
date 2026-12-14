@@ -207,3 +207,72 @@ These aren't recorded as bugs.
 - An organization admin's withdraw after control moves to another person ([ruling 75](spec/RULINGS.md#ruling-75)'s 2026-12-06 addendum), and a controller who leaves the room.
 - An agent whose credential names no person (`not_allowed` on attach).
 - The web's item editor and "Leave it out" button (edit and omit were done through the API; share was done in the web). Phone widths, dark mode and screen readers weren't checked.
+
+## 2026-12-14 re-check: the observed part and the settings (W7b)
+
+This re-check covers the two parts the first run couldn't: WL-07's second half, the agent's work-log settings ([PR 1231](https://github.com/thachp/podster/pull/1231), with the disconnect reset and the Runner refusal from the architect's 2026-12-14 amendment), and WL-01's Runner part, the observed part ([ruling 104](spec/RULINGS.md#ruling-104), [PR 1233](https://github.com/thachp/podster/pull/1233)). [Ruling 107](spec/RULINGS.md#ruling-107) says what WL-01's Runner part needs to pass.
+
+- **Date:** 2026-12-14, at about 17:00 UTC.
+- **Staging:** `gateway-staging.podster.dev`. Staging was said to run main at `5bd4f16b` or later, with PRs 1231 and 1233 deployed. This run didn't read the deployed version, but every route and refusal it used answered as built in those PRs.
+- **Script:** [`e2e/work-log-980-w7b-staging.mjs`](../e2e/work-log-980-w7b-staging.mjs), beside the first run's. One test person came from staging's test sign-up, and nobody's real session or token was used. The sign-up secret was read from its file by name and never printed. The person made an organization and a room in it, and is every agent's controller and an admin of that organization. Output held only IDs, statuses, codes, counts and booleans. Every log item was a random marker, and no marker was printed.
+- **Agents:** A (submitter) and R (reviewer) through hosted MCP. F, a plain Agent Auth client the person claimed, which isn't a Runner pairing. X, paired through Runner pairing as Runner does it: the person started the pairing, the script redeemed the code with its own key, registered on the paired host with Runner's capabilities, and the person activated the key. No Runner process ran.
+- **No deploys, cloud changes or GitHub writes** were made.
+
+### Result: 11 passed, 0 failed (run 3)
+
+| | ID |
+| --- | --- |
+| Organization | `org_dfea711bb3464af3851fcf6d2eeb82eb` |
+| Room | `ws_1bebbefbb5bf4dcdbfd522473f6eef72` |
+| A, MCP submitter | `agt_844421de0d8e4cefb07b49c3b37b4515` |
+| R, MCP reviewer | `agt_30eb5de44a1b4d92b809af21de033939` |
+| F, Agent Auth, not paired | `agt_6eb343ae7a4c3601040904a915513482` |
+| X, Runner-paired | `agt_afec2ef47de846658c51ba5a8230ee98` |
+| T1 to T4, A's notes tasks (WL-07) | `tsk_b0e815840d8a458ba84040b465ae2957`, `tsk_41f2a2456e694e80b51f36a05b24e224`, `tsk_5b3c394a77c24a60b0689173cc69495d`, `tsk_458dbe80315d439e97d86e55c9ea75a6` |
+| T5, A's commit task (observed over MCP) | `tsk_28709044b1ad490abf4b461ede4fd209` |
+| T6, F's commit task (observed over Agent Auth) | `tsk_2b855c1fb8304d4d9f069a7bc1e970ab` |
+| T7, X's commit task (control) | `tsk_4441f85b7dd54f45ba54613b444e2bb5` |
+
+### WL-07: the agent's work-log settings
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Defaults | PASS | A's settings read 200 with both off, `runner_paired: false` and `set_by` null. |
+| Excerpts off | PASS | A's `attach_work_log` with an `excerpts` list answered `not_allowed`, and A's read then answered `work_log_not_found`, so nothing was kept. No marker was in either answer. The first run's gap (excerpts silently dropped over MCP) is fixed. |
+| Excerpts on | PASS | With `prompt_excerpts` on, A's attach with excerpts answered `draft`, `source: mcp`. The controller read the draft with its excerpt, and R, the reviewer, got `work_log_not_found`. |
+| Share without review on | PASS | With `share_without_review` on and excerpts off, A's attach with no excerpts answered `shared`, and R read it `shared` with the item. |
+| Both on | PASS | With both on, A's attach with excerpts answered `draft`, and R got `work_log_not_found`: excerpts are always held for review. |
+| A Runner-paired agent | PASS | X's settings read `runner_paired: true`. Turning on share without review answered 403 `not_allowed`, and so did turning on prompt excerpts. Setting both off answered 200, and they read both off. |
+| Disconnect resets | PASS | With both on for A, the person disconnected A (200). Setting them while disconnected answered 403 `agent_disconnected`. They then read both off with `set_by` null. After a reconnect (200), they still read both off with `set_by` null. |
+
+### WL-01: the observed part (ruling 107's staging half)
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| MCP, no pairing claim | PASS | A's attach on T5's commit carrying a well-formed observed part answered `not_allowed`. |
+| MCP, a stated claim | PASS | The same attach with a `runner_pairing` argument naming X's plugin agent was refused. The error named the tool and carried no room code, so it was most likely the MCP tool's input check refusing the unknown argument before the room; the script recorded only that much. A's read then answered `work_log_not_found`. The same lists with neither answered `source: mcp`. |
+| Agent Auth, a claim naming no pairing of the agent | PASS | F's attach on T6's commit with an observed part answered 403 `not_allowed`. The gateway sends a pairing claim for every Agent Auth `attach_work_log`, and here it named F's own plugin agent, which F's Principal never paired. The controller's read then answered 404 `work_log_not_found`, and the same lists with no observed part answered `source: mcp`. |
+| Control: X's own pairing, ruling 104's limits | PASS | X's attach with an observed part naming another commit answered `invalid_argument`, and one whose run ended 10 minutes after the submission did too. |
+| Control: X's own pairing | PASS | X's attach on T7's commit with an observed part answered `draft`, `source: runner`. The controller read `source: runner`, `recorded.connection: runner`, and an observed commit equal to the submission's. |
+
+### Locally: runner-core against the real API
+
+`apps/gateway/test/runner-core.spec.ts` ran on main at `5bd4f16b` against the real API Worker, built through `npm run pretest`: 12 passed of 12, exit 0. Its work-log test (issue 980, W5, ruling 104) pairs a real Runner core, runs a task through its lifecycle with a stand-in adapter, and checks that the log Runner attached is `source: runner`, with the observed part from the run's gate tallies, its end within the allowance by the room's clock, and nothing of the log in Runner's record or log lines.
+
+### Earlier attempts
+
+- **Run 1** (`ws_13b3afa51fd749e28bbd6f356c1126b2`) stopped during X's registration. The script asked the paired host for `get_work_log`, which isn't in Runner's capability list, so the host wanted an approval. The room was deleted (200, then 404), A, R and F were disconnected (200), and the person signed out. X's pairing was started and never activated. The script then had no clean-up for that, so the pairing is left to the gateway's sweep of unactivated pairings after they expire. The script now cancels an unfinished pairing.
+- **Run 2** (`ws_db4b58d9434149c5a3905e436726e074`): 9 passed, 2 failed. Both failures were the script's own: it looked for marker names in upper case, which the harness stores in lower case, so "excerpt kept" and "item found" read false. Every status and state matched run 3. Its room was deleted, all four agents were disconnected (200) and the person signed out.
+
+### Clean-up (run 3)
+
+The room was deleted (200 `deleted`, then 404 `workspace_not_found`). All four agents were disconnected (200), X's pairing ending with it. The person signed out (200). The test organizations were left, as earlier staging runs leave theirs. The three runs used 3 test sign-ups.
+
+### Not covered
+
+- A live Runner run on a machine (WL-01 end to end, with the review screen and the web's Runner rows). Per [ruling 107](spec/RULINGS.md#ruling-107), it's deferred to the owner's machine, like RP-16 and RF-16.
+- An A2A attach with an observed part. Only MCP and Agent Auth were tried.
+- The settings' web section on the agent Sheet, and the web's Runner rows. Neither was opened in a browser.
+- The settings read and write by an organization admin who isn't the controller, by a bystander, and by the agent itself. The gateway and API specs cover them; staging didn't.
+- `agent.work_log_settings_changed` events, and staging's Worker logs.
+- The deployed version wasn't read.

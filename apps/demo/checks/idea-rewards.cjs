@@ -147,6 +147,10 @@ module.exports = ({ src: page0, section }) => {
   holdCheck(false); S.irw.rw = keepRw; S.irw.last = keepLast; want('held refunded', go('idea-rewards'), 'Refunded to you.');
   S.trouble.irwOff = false; input('irw-base', '20'); input('irw-budget', '50'); submit('irw-round'); eq('a new round after a held payment', S.irw.round.st, 'checkout_open');
   click({ act: 'irw-demo', v: 'paid' }); eq('the new round funds', S.irw.round.st, 'funded');
+  // A funded round holds the room too, and its owner closes it from Rewards: operators only confirm promised rewards.
+  { const was = S.brief.pub; S.brief.pub = false; S.brief.pubAsk = true; const b = go('brief');
+    want('funded hold', b, 'can\'t be made public until they do: a round of idea rewards is open. The owner can close the round from Rewards; Podster\'s operators then confirm any promised rewards.');
+    none('funded hold', b, 'Podster\'s operators can help'); S.brief.pub = was; S.brief.pubAsk = false; }
   // Switched off with no money settling: no Rewards link and no Settings row (a direct link still opens the page).
   { const keep = [S.irw.round, S.irw.last, S.irw.rw]; S.irw.round = null; S.irw.last = null; S.irw.rw = {}; S.trouble.irwOff = true;
     page('elena'); none('off, nothing settling: head', content(), 'href="#idea-rewards">Rewards'); S.setTab = 'general'; go('settings'); none('off, nothing settling: settings', content(), 'Rewards for accepted ideas');

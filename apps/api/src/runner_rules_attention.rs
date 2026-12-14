@@ -14,6 +14,8 @@
 //! **Site requests** (RUNNER-POLICY.md section 12; ruling 101): the same read carries `site_requests`, each room's open
 //! requests from agents this person controls now, decided by the room as above (`workspace::site_requests::attention`), with
 //! the host, Runner's `room_lists`, and the task's title only when this person may read that task. Never a room member's.
+//! Each room lists at most `podster_core::site_requests::ATTENTION_PER_ROOM` of them, reading no more than that from its
+//! own rows, and counts the rest; `site_requests_left_out` is the sum over the rooms that answered.
 //!
 //! **Bounds.** At most `MAX_ORGS` of the person's administered organizations are read, in one listing query, and at most
 //! `MAX_ROOMS` distinct rooms are asked, in parallel, each within `ROOM_TIMEOUT_MS`; `truncated` says either cap cut the
@@ -83,9 +85,11 @@ pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
     let mut agents = Vec::new();
     let mut site_requests = Vec::new();
     let mut incomplete = false;
+    let mut site_requests_left_out: u64 = 0;
     for (room, answer) in rooms.iter().zip(answers) {
         match answer {
-            RoomAnswer::Rows(name, rows, requests) => {
+            RoomAnswer::Rows(name, rows, requests, left_out) => {
+                site_requests_left_out = site_requests_left_out.saturating_add(left_out);
                 for mut row in rows.into_iter().filter(Value::is_object) {
                     row["workspace_id"] = json!(room);
                     row["workspace_name"] = name.clone();
@@ -112,13 +116,14 @@ pub async fn list(env: &Env, caller: &Caller) -> R<Response> {
         }
     }
     Ok(Response::from_json(&json!({
-        "agents": agents, "site_requests": site_requests, "truncated": truncated, "incomplete": incomplete,
+        "agents": agents, "site_requests": site_requests, "site_requests_left_out": site_requests_left_out,
+        "truncated": truncated, "incomplete": incomplete,
     }))?)
 }
 
 enum RoomAnswer {
-    /// The room's name, its rules rows and its site requests.
-    Rows(Value, Vec<Value>, Vec<Value>),
+    /// The room's name, its rules rows, its site requests and how many more it holds past its cap.
+    Rows(Value, Vec<Value>, Vec<Value>, u64),
     /// The room is gone, deleted or never made: it adds nothing.
     Refused,
     /// The room failed or didn't answer in time: how, for the log (an HTTP status, an error code, `timeout` or
@@ -156,11 +161,13 @@ async fn ask_room(env: &Env, caller: &Caller, room: &str) -> RoomAnswer {
             match (
                 answer["agents"].as_array(),
                 answer["site_requests"].as_array(),
+                answer["site_requests_left_out"].as_u64(),
             ) {
-                (Some(rows), Some(requests)) => RoomAnswer::Rows(
+                (Some(rows), Some(requests), Some(left_out)) => RoomAnswer::Rows(
                     answer["workspace_name"].clone(),
                     rows.clone(),
                     requests.clone(),
+                    left_out,
                 ),
                 _ => RoomAnswer::Unanswered(json!("bad_answer")),
             }

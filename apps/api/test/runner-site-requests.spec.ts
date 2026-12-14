@@ -536,6 +536,7 @@ describe("Today's attention read", () => {
     // The owner controls the agent and reads the task; the controller outside the room doesn't read it.
     expect(await attention(OWNER, id)).toEqual([{ ...item, task_title: "Install the parser" }]);
     expect(await attention(CONTROLLER, id)).toEqual([{ ...item, task_title: null }]);
+    expect((await api(CONTROLLER, "GET", "/v1/me/runner-rules/attention")).body.site_requests_left_out).toBe(0);
     for (const who of [ADMIN, MEMBER, STRANGER]) expect([who.id, await attention(who, id)]).toEqual([who.id, []]);
     // No room read carries it: not the task, the room, its History or its rules status.
     for (const path of [`/v1/workspaces/${id}`, `/v1/workspaces/${id}/tasks/${task}`, `/v1/workspaces/${id}/activity`, `/v1/workspaces/${id}/runner-rules/status`, `/v1/workspaces/${id}/events`, `/v1/workspaces/${id}/audit`]) {
@@ -545,6 +546,42 @@ describe("Today's attention read", () => {
     // Rules rows are unchanged beside it, and a room with no rules still lists requests.
     const read = await api(CONTROLLER, "GET", "/v1/me/runner-rules/attention");
     expect(read.body.agents.filter((row: any) => row.workspace_id === id)).toEqual([]);
+  });
+});
+
+// PR 1177's review: the read is bounded per room, and the count of what's left out covers only what this person would see.
+describe("Today's attention read, over the room's cap", () => {
+  it("lists 50 a room, oldest first, and counts the rest; rows the person wouldn't see are neither listed nor counted", async () => {
+    const { id, task } = await room("Sites over the cap");
+    const now = Date.now();
+    // 55 open on the task RUNNER holds: over the cap of 50 (seeded past core's 20 per agent, as a room of three agents would hold).
+    await seed(id, Array.from({ length: 55 }, (_, i) => ({ host: `c${i}.example.com`, state: "open", created_at: now - 60_000 + i, task })));
+    // Never listed, so never counted: ended at 7 days, on a task RUNNER doesn't hold, and closed.
+    const offered = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Not held", instructions: "Do it.", assignee: PLAIN.id });
+    expect(offered.status, offered.text).toBe(200);
+    await seed(id, [
+      { host: "ended.example.com", state: "open", created_at: now - 8 * DAY, expires_at: now - DAY, task },
+      { host: "other.example.com", state: "open", created_at: now - 60_000, task: offered.body.id },
+      { host: "closed.example.com", state: "declined", created_at: now - 60_000, closed_at: now - 1000, task },
+    ]);
+    const read = await api(OWNER, "GET", "/v1/me/runner-rules/attention");
+    expect(read.status, read.text).toBe(200);
+    const mine = (read.body.site_requests as any[]).filter((row) => row.workspace_id === id);
+    expect(mine.map((row) => row.host)).toEqual(Array.from({ length: 50 }, (_, i) => `c${i}.example.com`));
+    expect(mine.every((row) => row.task_title === "Install the parser")).toBe(true);
+    expect(read.body.site_requests_left_out).toBe(5);
+    // Someone who controls none of the room's agents gets no rows and no count, even when the listing sends the room their
+    // way (the stranger administers an organization the listing names for this room).
+    await BINDINGS.DB.prepare("INSERT OR IGNORE INTO membership_index (workspace_id, principal_id, org_id, role, workspace_name, removed, updated_seq) VALUES (?, 'agt_srq_listed', ?, 'member', 'Listed', 0, 1)").bind(id, STRANGER.org).run();
+    for (const who of [ADMIN, MEMBER, STRANGER]) {
+      const other = await api(who, "GET", "/v1/me/runner-rules/attention");
+      expect([who.id, other.status, other.body.site_requests, other.body.site_requests_left_out]).toEqual([who.id, 200, [], 0]);
+    }
+    // At the cap exactly nothing is left out.
+    await inRoom(id, (sql) => sql.exec("DELETE FROM runner_site_request WHERE host IN ('c50.example.com', 'c51.example.com', 'c52.example.com', 'c53.example.com', 'c54.example.com')"));
+    const at = await api(OWNER, "GET", "/v1/me/runner-rules/attention");
+    expect([(at.body.site_requests as any[]).filter((row) => row.workspace_id === id).length, at.body.site_requests_left_out]).toEqual([50, 0]);
+    await inRoom(id, (sql) => sql.exec("DELETE FROM runner_site_request"));
   });
 });
 

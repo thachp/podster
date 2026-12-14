@@ -32,12 +32,13 @@ use super::*;
 use podster_core::site_requests::{
     check_close, check_request, decide_close, decide_decline, delete_due, expired, refuses_now,
     CloseOutcome, Counts, CreateOutcome, DeclineOutcome, RequestDraft, SiteRequestError, State,
-    DAY_MS,
+    ATTENTION_PER_ROOM, DAY_MS,
 };
 use podster_policy::site_requests::{
     authorize_close, authorize_decline, authorize_request, closes_request, holds_task,
     sees_requests,
 };
+use std::collections::BTreeMap;
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`): agent, task and run IDs, hosts and states, naming no
 /// other table.
@@ -510,20 +511,45 @@ pub(super) fn on_departure(sql: &SqlStorage, principal: &str) -> R<()> {
 /// current membership read), oldest first per agent. Each carries the host and Runner's `room_lists`, and the task's title
 /// only when this person may read that task here by existing policy (decision 5), else null. A read writes nothing: a
 /// request that has ended is left out until the next sweep closes it. Nothing for an agent credential.
-pub(super) fn attention(sql: &SqlStorage, identity: &Identity, now: i64) -> R<Vec<Value>> {
-    if identity.kind != "person" {
-        return Ok(Vec::new());
+///
+/// **Bounded** (PR 1177's review): at most [`ATTENTION_PER_ROOM`] are listed, in the same order, and the second value
+/// counts the rest. The query itself keeps only rows the checks below would keep (the person's administered
+/// organizations, not past `expires_at`, its task accepted by that agent), so the cap and the count cover only what this
+/// person would see, and a task is loaded for its title at most once per listed row. The checks still run on every row
+/// listed: the SQL narrows what is read and never decides who sees what.
+pub(super) fn attention(sql: &SqlStorage, identity: &Identity, now: i64) -> R<(Vec<Value>, u64)> {
+    if identity.kind != "person" || identity.admin_orgs.is_empty() {
+        return Ok((Vec::new(), 0));
     }
     let reader = resolve_caller(sql, identity).ok();
+    let orgs = serde_json::to_string(&identity.admin_orgs).map_err(|_| unreadable())?;
     let found = rows(
         sql,
         "SELECT r.id, r.agent_id, r.task_id, r.host, r.room_lists, r.created_at, r.expires_at, m.org_id,
-           t.assignee_id, t.status FROM runner_site_request r
+           t.assignee_id, t.status, COUNT(*) OVER () AS listed FROM runner_site_request r
            JOIN member m ON m.principal_id = r.agent_id AND m.kind = 'agent' AND m.revoked_at IS NULL
-           LEFT JOIN task t ON t.id = r.task_id
-           WHERE r.state = 'open' ORDER BY r.agent_id, r.created_at, r.id",
-        vec![],
+           JOIN task t ON t.id = r.task_id AND t.assignee_id = r.agent_id AND t.status = ?
+           WHERE r.state = 'open' AND r.expires_at > ? AND m.org_id IN (SELECT value FROM json_each(?))
+           ORDER BY r.agent_id, r.created_at, r.id LIMIT ?",
+        vec![
+            TaskStatus::Accepted.name().into(),
+            now.into(),
+            orgs.as_str().into(),
+            i64::from(ATTENTION_PER_ROOM).into(),
+        ],
     )?;
+    let listed = found
+        .first()
+        .map(|row| {
+            row["listed"]
+                .as_i64()
+                .and_then(|n| u64::try_from(n).ok())
+                .ok_or_else(unreadable)
+        })
+        .transpose()?
+        .unwrap_or(0);
+    let left_out = listed.saturating_sub(found.len() as u64);
+    let mut titles: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut out = Vec::new();
     for row in found {
         let (Some(agent), Some(org)) = (text(&row["agent_id"]), text(&row["org_id"])) else {
@@ -542,13 +568,18 @@ pub(super) fn attention(sql: &SqlStorage, identity: &Identity, now: i64) -> R<Ve
             continue;
         }
         let task_id = text(&row["task_id"]).ok_or_else(unreadable)?;
-        let title = match &reader {
-            Some(who) => load_task(sql, &task_id)?
-                .filter(|task| {
-                    authorize_task(&who.caller, task, TaskAction::Read) == Verdict::Allow
-                })
-                .map(|task| task.title),
-            None => None,
+        let title = match (&reader, titles.get(&task_id)) {
+            (_, Some(title)) => title.clone(),
+            (Some(who), None) => {
+                let title = load_task(sql, &task_id)?
+                    .filter(|task| {
+                        authorize_task(&who.caller, task, TaskAction::Read) == Verdict::Allow
+                    })
+                    .map(|task| task.title);
+                titles.insert(task_id.clone(), title.clone());
+                title
+            }
+            (None, None) => None,
         };
         out.push(json!({
             "agent_id": agent,
@@ -561,5 +592,5 @@ pub(super) fn attention(sql: &SqlStorage, identity: &Identity, now: i64) -> R<Ve
             "expires_at": expires_at,
         }));
     }
-    Ok(out)
+    Ok((out, left_out))
 }

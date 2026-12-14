@@ -1664,10 +1664,10 @@ const appHandler = {
   },
 };
 
-/** The attention read with no site requests, for while RUNNER_SITE_REQUESTS is off. Anything else is answered as it came. */
+/** The attention read with no site requests and none counted as left out, for while RUNNER_SITE_REQUESTS is off. Anything else is answered as it came. */
 export function withoutSiteRequests(body: unknown): unknown {
   if (!body || typeof body !== "object" || Array.isArray(body) || !("site_requests" in body)) return body;
-  return { ...(body as Record<string, unknown>), site_requests: [] };
+  return { ...(body as Record<string, unknown>), site_requests: [], site_requests_left_out: 0 };
 }
 
 /** Stateless MCP: one server per request, one tool per capability, on the same code path as Agent Auth. */

@@ -354,7 +354,7 @@ describe("the site request tool's listing", () => {
   });
 
   it("empties only the attention read's site requests while off", () => {
-    expect(withoutSiteRequests({ agents: [1], site_requests: [{ host: HOST }], truncated: false })).toEqual({ agents: [1], site_requests: [], truncated: false });
+    expect(withoutSiteRequests({ agents: [1], site_requests: [{ host: HOST }], site_requests_left_out: 7, truncated: false })).toEqual({ agents: [1], site_requests: [], site_requests_left_out: 0, truncated: false });
     for (const other of [null, [], "x", { error: { code: "person_only" } }]) expect(withoutSiteRequests(other)).toEqual(other);
   });
 });

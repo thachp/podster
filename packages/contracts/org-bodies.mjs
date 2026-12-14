@@ -6,7 +6,7 @@
 // rather than a comment or a string, by one of the gateway files that answer those routes, so a list nothing checks fails
 // too. org-bodies.test.mjs shows each rule finds what it must.
 
-import { blank } from "./gateway-wiring.mjs";
+import { blank, unclear } from "./gateway-wiring.mjs";
 
 const METHODS = ["get", "post", "put", "patch", "delete"];
 const FORM = "application/x-www-form-urlencoded";
@@ -40,11 +40,18 @@ const resolve = (doc, schema) => (schema?.$ref ? doc.components?.schemas?.[schem
 /**
  * The operationIds whose list the given gateway sources read, outside comments and strings. A name ending in the
  * constant's, such as `OLD_ORG_BODY_FIELDS`, or a property of something else, such as `x.ORG_BODY_FIELDS`, isn't a read.
+ *
+ * It fails safe, as gateway-wiring.mjs's `passthroughRefuses` does: after a `/` that follows `)` or `]` and could be
+ * division or a regular expression (see `unclear`), what looks like code may be a string, so no later read in that source
+ * counts.
  */
 export function listsRead(sources, constant = ORG_LISTS.constant) {
   const read = new Set();
   const pattern = new RegExp(`(?<![\\w$.])${constant}\\.(\\w+)`, "g");
-  for (const source of sources) for (const [, operationId] of blank(source, { strings: true }).matchAll(pattern)) read.add(operationId);
+  for (const source of sources) {
+    const first = Math.min(Infinity, ...unclear(source));
+    for (const match of blank(source, { strings: true }).matchAll(pattern)) if (match.index < first) read.add(match[1]);
+  }
   return read;
 }
 

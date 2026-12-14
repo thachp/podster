@@ -220,11 +220,12 @@ async function routesAnswered(api: Api, clock: () => number): Promise<RoutesAnsw
 
 export const needsKey = (c: Capability) => c.kind === "command" && !c.idempotent;
 
-const ARTIFACT = z.object({ uri: z.string(), label: z.string() });
-const SUBMISSION_FILE = z.object({ id: z.string(), label: z.string().optional() });
+// Nested objects refuse a key they don't define, as A2A and Agent Auth do, so an agent's extra key is never dropped silently.
+const ARTIFACT = z.object({ uri: z.string(), label: z.string() }).strict();
+const SUBMISSION_FILE = z.object({ id: z.string(), label: z.string().optional() }).strict();
 const TEST_RESULT = z.object({ item_no: z.number().int(), result: z.string(), note: z.string().optional() }).strict();
 const TEST_TARGET = z.object({ kind: z.string(), release_id: z.string().optional(), commit_sha: z.string().optional(), submission_no: z.number().int().optional() }).strict();
-const SPECIALIST_RUN = z.object({ catalog_id: z.string(), mode: z.string(), seq: z.number().int(), outcome: z.string(), tool_calls: z.number().int(), refusals: z.number().int() });
+const SPECIALIST_RUN = z.object({ catalog_id: z.string(), mode: z.string(), seq: z.number().int(), outcome: z.string(), tool_calls: z.number().int(), refusals: z.number().int() }).strict();
 
 function zodField(field: Field) {
   const base = field.type === "string" ? z.string() : field.type === "integer" ? z.number().int() : field.type === "boolean" ? z.boolean() : field.type === "strings" ? z.array(z.string()) : field.type === "files" ? z.array(SUBMISSION_FILE) : field.type === "specialists" ? z.array(SPECIALIST_RUN) : field.type === "test_results" ? z.array(TEST_RESULT) : field.type === "test_target" ? TEST_TARGET : z.array(ARTIFACT);

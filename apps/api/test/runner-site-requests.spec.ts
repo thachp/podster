@@ -593,35 +593,38 @@ describe("Today's attention read, over the room's cap", () => {
     const registered = await api(OTHER_CONTROLLER, "PUT", `/v1/agents/${OUTSIDE.id}`, { org_id: OTHER_ORG, name: OUTSIDE.id });
     expect(registered.status, registered.text).toBe(200);
     const { id, task } = await room("Sites two organizations");
-    await inRoom(id, (sql) => sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'member', ?, 1)", OUTSIDE.id, OTHER_ORG, OWNER.id));
-    await BINDINGS.DB.prepare("INSERT OR IGNORE INTO membership_index (workspace_id, principal_id, org_id, role, workspace_name, removed, updated_seq) VALUES (?, ?, ?, 'member', 'Listed', 0, 1)").bind(id, OUTSIDE.id, OTHER_ORG).run();
-    const theirs = await acceptedTask(id, OUTSIDE);
-    const now = Date.now();
-    const rows = (prefix: string, from: number, to: number, agent: Who, on: string, at: number) =>
-      Array.from({ length: to - from }, (_, i) => ({ host: `${prefix}${from + i}.example.com`, state: "open", created_at: at + i, task: on, agent: agent.id }));
-    const hosts = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix}${i}.example.com`);
-    const read = async (who: Who) => {
-      const r = await api(who, "GET", "/v1/me/runner-rules/attention");
-      expect(r.status, r.text).toBe(200);
-      const mine = (r.body.site_requests as any[]).filter((row) => row.workspace_id === id);
-      return { hosts: mine.map((row) => row.host), agents: [...new Set(mine.map((row) => row.agent_id))], titles: [...new Set(mine.map((row) => row.task_title))], left: r.body.site_requests_left_out };
-    };
+    try {
+      await inRoom(id, (sql) => sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'member', ?, 1)", OUTSIDE.id, OTHER_ORG, OWNER.id));
+      await BINDINGS.DB.prepare("INSERT OR IGNORE INTO membership_index (workspace_id, principal_id, org_id, role, workspace_name, removed, updated_seq) VALUES (?, ?, ?, 'member', 'Listed', 0, 1)").bind(id, OUTSIDE.id, OTHER_ORG).run();
+      const theirs = await acceptedTask(id, OUTSIDE);
+      const now = Date.now();
+      const rows = (prefix: string, from: number, to: number, agent: Who, on: string, at: number) =>
+        Array.from({ length: to - from }, (_, i) => ({ host: `${prefix}${from + i}.example.com`, state: "open", created_at: at + i, task: on, agent: agent.id }));
+      const hosts = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix}${i}.example.com`);
+      const read = async (who: Who) => {
+        const r = await api(who, "GET", "/v1/me/runner-rules/attention");
+        expect(r.status, r.text).toBe(200);
+        const mine = (r.body.site_requests as any[]).filter((row) => row.workspace_id === id);
+        return { hosts: mine.map((row) => row.host), agents: [...new Set(mine.map((row) => row.agent_id))], titles: [...new Set(mine.map((row) => row.task_title))], left: r.body.site_requests_left_out };
+      };
 
-    // 30 each: 60 in the room, over the cap, but each controller sees 30 and nothing is left out for either.
-    await seed(id, [...rows("m", 0, 30, RUNNER, task, now - 120_000), ...rows("x", 0, 30, OUTSIDE, theirs, now - 120_000)]);
-    expect(await read(OWNER)).toEqual({ hosts: hosts("m", 30), agents: [RUNNER.id], titles: ["Install the parser"], left: 0 });
-    // The other organization's admin has no place in the room, so reads no title.
-    expect(await read(OTHER_CONTROLLER)).toEqual({ hosts: hosts("x", 30), agents: [OUTSIDE.id], titles: [null], left: 0 });
+      // 30 each: 60 in the room, over the cap, but each controller sees 30 and nothing is left out for either.
+      await seed(id, [...rows("m", 0, 30, RUNNER, task, now - 120_000), ...rows("x", 0, 30, OUTSIDE, theirs, now - 120_000)]);
+      expect(await read(OWNER)).toEqual({ hosts: hosts("m", 30), agents: [RUNNER.id], titles: ["Install the parser"], left: 0 });
+      // The other organization's admin has no place in the room, so reads no title.
+      expect(await read(OTHER_CONTROLLER)).toEqual({ hosts: hosts("x", 30), agents: [OUTSIDE.id], titles: [null], left: 0 });
 
-    // 55 each: each controller gets their own 50, oldest first, and 5 left out, never the other agent's 55.
-    await seed(id, [...rows("m", 30, 55, RUNNER, task, now - 60_000), ...rows("x", 30, 55, OUTSIDE, theirs, now - 60_000)]);
-    expect(await read(OWNER)).toEqual({ hosts: hosts("m", 50), agents: [RUNNER.id], titles: ["Install the parser"], left: 5 });
-    expect(await read(OTHER_CONTROLLER)).toEqual({ hosts: hosts("x", 50), agents: [OUTSIDE.id], titles: [null], left: 5 });
-    // Room people who control neither agent still get nothing and no count.
-    for (const who of [ADMIN, MEMBER]) expect([who.id, await read(who)]).toEqual([who.id, { hosts: [], agents: [], titles: [], left: 0 }]);
-
-    await inRoom(id, (sql) => sql.exec("DELETE FROM runner_site_request"));
-    await BINDINGS.DB.prepare("DELETE FROM membership_index WHERE workspace_id = ? AND principal_id = ?").bind(id, OUTSIDE.id).run();
+      // 55 each: each controller gets their own 50, oldest first, and 5 left out, never the other agent's 55.
+      await seed(id, [...rows("m", 30, 55, RUNNER, task, now - 60_000), ...rows("x", 30, 55, OUTSIDE, theirs, now - 60_000)]);
+      expect(await read(OWNER)).toEqual({ hosts: hosts("m", 50), agents: [RUNNER.id], titles: ["Install the parser"], left: 5 });
+      expect(await read(OTHER_CONTROLLER)).toEqual({ hosts: hosts("x", 50), agents: [OUTSIDE.id], titles: [null], left: 5 });
+      // Room people who control neither agent still get nothing and no count.
+      for (const who of [ADMIN, MEMBER]) expect([who.id, await read(who)]).toEqual([who.id, { hosts: [], agents: [], titles: [], left: 0 }]);
+    } finally {
+      // In finally, so a failing assertion above still leaves no rows for later tests.
+      await inRoom(id, (sql) => sql.exec("DELETE FROM runner_site_request"));
+      await BINDINGS.DB.prepare("DELETE FROM membership_index WHERE workspace_id = ? AND principal_id = ?").bind(id, OUTSIDE.id).run();
+    }
   });
 });
 

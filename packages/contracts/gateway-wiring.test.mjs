@@ -21,6 +21,12 @@ check("a refusal in a block comment doesn't count", passthroughRefuses(passthrou
 check("a longer prefix doesn't count", passthroughRefuses(passthrough('  return !path.startsWith("/v1/pairings");'), "/v1/pairing"), false);
 check("a refusal outside the function doesn't count", passthroughRefuses(`const x = !path.startsWith("/v1/pairing");\n${passthrough("  return true;")}`, "/v1/pairing"), false);
 check("a string holding the refusal doesn't count", passthroughRefuses(passthrough('  const note = "!path.startsWith(\\"/v1/pairing\\")";\n  return true;'), "/v1/pairing"), false);
+check("a template's text holding the refusal doesn't count", passthroughRefuses(passthrough('  const note = `!path.startsWith("/v1/pairing")`;\n  return true;'), "/v1/pairing"), false);
+check("a single-quoted string holding the refusal doesn't count", passthroughRefuses(passthrough(`  const note = '!path.startsWith("/v1/pairing")';\n  return true;`), "/v1/pairing"), false);
+check("a refusal only rendered through a template's ${…} doesn't count", passthroughRefuses(passthrough('  const note = `refused: ${!path.startsWith("/v1/pairing")}`;\n  return true;'), "/v1/pairing"), false);
+check("an array entry only rendered through a template's ${…} doesn't count", passthroughRefuses(passthrough('  const note = `${["/v1/pairing"]}`;\n  return true;'), "/v1/pairing"), false);
+check("a template-quoted prefix in real code passes", passthroughRefuses(passthrough('  return !path.startsWith(`/v1/pairing`);'), "/v1/pairing"), true);
+check("a real refusal after a template passes", passthroughRefuses(passthrough('  const note = `a ${b}`;\n  return !path.startsWith("/v1/pairing");'), "/v1/pairing"), true);
 check("no function, no refusal", passthroughRefuses('const allowedPassthrough = () => !path.startsWith("/v1/pairing");', "/v1/pairing"), false);
 const LINK = "/v1/workspaces/{ws}/repository/link";
 check("a path with a parameter passes as a regular expression's test", passthroughRefuses(passthrough('  return !path.startsWith("/v1/agents") && !/^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link(?:\\/|$)/.test(path);'), LINK), true);
@@ -29,6 +35,8 @@ check("a path with a parameter needs it anchored", passthroughRefuses(passthroug
 check("a path with a parameter needs the refusal negated", passthroughRefuses(passthrough('  return /^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link$/.test(path);'), LINK), false);
 check("a path with a parameter in a comment doesn't count", passthroughRefuses(passthrough('  // !/^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link$/.test(path)\n  return true;'), LINK), false);
 check("a path with a parameter tested on something else doesn't count", passthroughRefuses(passthrough('  return !/^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link$/.test(other);'), LINK), false);
+check("a path with a parameter in a template's ${…} doesn't count", passthroughRefuses(passthrough('  const note = `${!/^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link$/.test(path)}`;\n  return true;'), LINK), false);
+check("a path with a parameter in a string doesn't count", passthroughRefuses(passthrough(`  const note = '!/^\\\\/v1\\\\/workspaces\\\\/[^/]+\\\\/repository\\\\/link$/.test(path)';\n  return true;`), LINK), false);
 check("a parameter that may span segments doesn't count", passthroughRefuses(passthrough('  return !/^\\/v1\\/workspaces\\/.+\\/repository\\/link$/.test(path);'), LINK), false);
 check("a real call passes", calls("const r = await handlePairing(request, url, env, identity);", "handlePairing"), true);
 check("an import isn't a call", calls('import { handlePairing } from "./pairing";', "handlePairing"), false);

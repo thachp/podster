@@ -480,8 +480,8 @@ pub fn refund_replay_allowed(first_called_at: Option<i64>, now: i64) -> bool {
 /// to `now`, and only Podster's own read of Stripe moves anything. Only a round whose upkeep reads Stripe is touched, one
 /// waiting on its Checkout (`checkout_open`) or on its refund (`requested`), or one owed a read of its charge
 /// (`charge_read_owed`, slice R7, [`charge_read_after_nudge`]); a round backing off after failed reads (`backing_off`)
-/// keeps its due time, so a nudge never has Stripe asked sooner than the back-off allows. A round already due, whose read
-/// may be under way, is moved by a millisecond at least, as a task's payment is
+/// keeps a due time still to come, so a nudge never has Stripe asked sooner than the back-off allows. A round already
+/// due, whose read may be under way, backing off or not, is moved by a millisecond at least, as a task's payment is
 /// (`crate::stripe_nudges::due_after_nudge`): that read settles the round only if its due time is unchanged
 /// ([`crate::stripe_nudges::read_settles`]), so a nudge that lands during it keeps the round due. Nothing without a test
 /// key. The kill switches don't stop it: off keeps reads and nudges working (IDEAS.md section 7.6, owner decision
@@ -508,7 +508,7 @@ pub fn round_due_after_nudge(
         return None;
     }
     Some(match due {
-        Some(at) if backing_off => at,
+        Some(at) if backing_off && at > now => at,
         Some(at) if at > now => now,
         Some(at) => crate::stripe_nudges::due_after_nudge(Some(at), now),
         None => now,

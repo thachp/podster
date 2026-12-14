@@ -389,6 +389,40 @@ describe("operators' idea-reward routes", () => {
     const paid = await confirm(reward.id, reward.version);
     expect([paid.status, paid.body.status]).toEqual([200, "transferred"]);
   });
+
+  it("refuses transfers while a charge read is owed, and records no hold from a charge read a dispute nudge landed during (PR 1213)", async () => {
+    const r = await room();
+    const { who } = await sender(r);
+    const { reward } = await promised(r, who);
+    await listed(reward.id);
+    const hold = () => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT reason, read_owed FROM idea_round_hold WHERE round_id = ?", r.round).one() })) as Promise<any>;
+    // A nudge about the charge owes a read of it. Until that read is recorded, no transfer goes out.
+    await nudge(r.charge, "charge.refund.updated");
+    expect(await hold()).toEqual({ reason: null, read_owed: 1 });
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_locked"]);
+    expect(await transfers(reward.id)).toHaveLength(0);
+    // The pass's read of the charge is held, having found nothing; a dispute opens and Stripe nudges meanwhile.
+    const chargeReads = async () => (await stripeCalls(`id=${r.charge}`)).filter((c) => c.path === `/v1/charges/${r.charge}`).length;
+    const before = await chargeReads();
+    await script("fault", { id: r.charge, kind: "hold", times: 1 });
+    const reading = pass(r);
+    await vi.waitFor(async () => expect(await chargeReads()).toBe(before + 1), { timeout: 15_000, interval: 25 });
+    const dispute = `dp_IrpMid${unique()}`;
+    await script("dispute", { id: dispute, charge: r.charge, payment_intent: r.intent, status: "needs_response" });
+    await script("charge", { id: r.charge, disputed: true });
+    await nudge(dispute, "charge.dispute.created");
+    await fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id: r.charge, all: true }) });
+    await reading;
+    // The stale "nothing held" read is not recorded: the read stays owed, and transfers stay refused.
+    expect(await hold()).toEqual({ reason: null, read_owed: 1 });
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_locked"]);
+    // The next pass reads the charge again and holds it for the dispute.
+    await alarmPass(stub(r.id));
+    expect(await hold()).toEqual({ reason: "dispute", read_owed: 0 });
+    expect(await chargeReads()).toBe(before + 2);
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_locked"]);
+    expect(await transfers(reward.id)).toHaveLength(0);
+  });
 });
 
 describe("Paid out: a transferred reward's payout (IDEAS.md section 11.11)", () => {

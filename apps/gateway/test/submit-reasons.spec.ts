@@ -72,6 +72,30 @@ describe("submit_task's refusals over MCP", () => {
     expect(sent.data.status).toBe("submitted");
   });
 
+  it("refuses an unknown key inside artifacts, files or specialists before any API call, naming it, instead of dropping it", async () => {
+    const t = await acceptedTask();
+    const at = { workspace_id: room, task_id: t.task, version: t.version };
+    const record = { catalog_id: "product_manager", mode: "explicit", seq: 1, outcome: "completed", tool_calls: 2, refusals: 0 };
+    const cases: [string, Record<string, unknown>][] = [
+      ["submit_task", { note: "Fallback.", artifacts: [{ uri: "https://example.test/fallback", label: "fallback", unknown_artifact_key: "x" }] }],
+      ["submit_task", { note: "Fallback.", files: [{ id: "obj_fallback", unknown_file_key: "x" }] }],
+      ["submit_task", { note: "Fallback.", specialists: [{ ...record, unknown_specialist_key: "x" }] }],
+      ["release_task", { reason: "Not mine.", specialists: [{ ...record, unknown_specialist_key: "x" }] }],
+    ];
+    for (const [name, args] of cases) {
+      const got = await texts(name, { ...at, ...args, idempotency_key: crypto.randomUUID() });
+      const key = Object.keys(Object.values(args).find(Array.isArray)![0]).find((k) => k.startsWith("unknown_"))!;
+      expect(got.isError, `${name} ${key}`).toBe(true);
+      // The SDK's own refusal, so nothing reached the API: a dropped key would have answered from the room instead.
+      expect(got.texts[0], `${name} ${key}`).toMatch(/Input validation error/);
+      expect(got.texts[0], `${name} ${key}`).toContain(key);
+    }
+    // Nothing changed the task: it still takes a well-formed submission at the same version.
+    const sent = await mcpTool(agent.mcp, "submit_task", { ...at, note: "Fallback goes in the router.", artifacts: [{ uri: "https://example.test/fallback", label: "fallback" }], idempotency_key: crypto.randomUUID() });
+    expect(sent.code).toBeUndefined();
+    expect(sent.data.status).toBe("submitted");
+  });
+
   it("says the note's limit and the commit rule in the tool's own schema", () => {
     const submit = capabilitiesFor({ MANAGED_REPOSITORIES: "true" }).find((c) => c.name === "submit_task")!;
     expect(submit.fields!.note.description).toContain("16384 bytes");

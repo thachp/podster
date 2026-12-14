@@ -794,7 +794,8 @@ fn handle_task_command_with(
     payments::guard_task_move(sql, task_id, task_move)?;
     // The assignee's record of the specialists that ran, with its submit or release (issue 749, slice 5).
     let ran = match action {
-        TaskAction::Submit | TaskAction::Release => specialists::record_of(body)?,
+        TaskAction::Submit => specialists::record_of(body, closed::SUBMIT_TASK_SPECIALIST)?,
+        TaskAction::Release => specialists::record_of(body, closed::RELEASE_TASK_SPECIALIST)?,
         _ => vec![],
     };
     if let Command::Assign { assignee, .. } = &command {
@@ -1820,9 +1821,13 @@ fn handle_change_access(
                 .ok_or_else(ApiError::invalid_argument)?,
         ),
     };
+    // `scopes` is closed too: a field it doesn't name is refused before anything is written (`closed_bodies`).
     let adjustments = match body.get("scopes") {
         None => None,
-        Some(given) => Some(given.as_object().ok_or_else(ApiError::invalid_argument)?),
+        Some(given) => {
+            only_keys(given, closed::SET_MEMBER_ACCESS_SCOPES)?;
+            Some(given.as_object().ok_or_else(ApiError::invalid_argument)?)
+        }
     };
     if preset.is_none() && adjustments.is_none() {
         return Err(ApiError::invalid_argument());

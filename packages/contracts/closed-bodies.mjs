@@ -38,10 +38,7 @@ export const EXEMPT = {
  * `a[]` for an array's items, `a{kind=x}` for the `oneOf` branch whose `kind` is the one value `x`. An exempt operation's
  * nested objects aren't checked at all, as its body has no list.
  */
-export const NESTED_UNLISTED = [
-  "setMemberAccess scopes", "releaseTask specialists[]", "submitTask artifacts[]", "submitTask files[]",
-  "submitTask specialists[]",
-];
+export const NESTED_UNLISTED = [];
 
 /** Each `/// \`operationId\`` doc line and the string literals of the `&[&str]` list right under it. */
 export function rustBodyLists(source) {

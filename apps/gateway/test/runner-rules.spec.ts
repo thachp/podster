@@ -156,7 +156,7 @@ describe("the Runner rules tools' listing", () => {
   });
 
   it("are appended to Runner's pairing list, and the plugin's list names them only while the switch is exactly \"true\"", () => {
-    expect(RUNNER_CAPABILITIES.slice(-3, -1)).toEqual(NAMES);
+    expect(RUNNER_CAPABILITIES.slice(-4, -2)).toEqual(NAMES);
     expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, NAMES).map((c) => c.name).slice(-2).sort()).toEqual([...NAMES].sort());
     expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, ["get_runner_rules"]).map((c) => c.name).slice(-1)).toEqual(["get_runner_rules"]);
     expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }).map((c) => c.name)).toEqual(capabilitiesFor({}).map((c) => c.name));
@@ -300,6 +300,7 @@ describe("with RUNNER_ROOM_RULES on", () => {
 // listed and run only for a Runner pairing that holds it, only while RUNNER_SITE_REQUESTS is exactly "true", which is unset
 // everywhere; people's decline route answers 404 and Today's attention read carries no site requests while it's off.
 const SITE = "request_runner_site";
+const CLOSE = "close_runner_site_request";
 const HOST = "registry.npmjs.org";
 
 /** A room with the agent taking part and a task it has accepted. */
@@ -317,21 +318,24 @@ const siteArgs = (room: string, task: string) => ({ workspace_id: room, task_id:
 
 describe("the site request tool's listing", () => {
   it("is in CAPABILITIES on the room's own route, never in capabilitiesFor or A2A, and appended last to Runner's pairing list", () => {
-    expect([...RUNNER_SITE_CAPABILITIES]).toEqual([SITE]);
+    expect([...RUNNER_SITE_CAPABILITIES]).toEqual([SITE, CLOSE]);
     expect(tool(SITE)).toMatchObject({ kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/runner-site-requests" });
     expect(tool(SITE).description).toMatch(/no Allow/);
+    expect(tool(CLOSE)).toMatchObject({ kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/runner-site-requests/{request_id}/close" });
+    expect(tool(CLOSE).description).toMatch(/no Allow/);
     for (const environment of [{ MANAGED_REPOSITORIES: "true" }, { MANAGED_REPOSITORIES: "true", RUNNER_SITE_REQUESTS: "true" }, { RUNNER_ROOM_RULES: "true", RUNNER_SITE_REQUESTS: "true", RUNNER_REFERENCES: "true" }] as { MANAGED_REPOSITORIES?: string }[]) {
-      expect(capabilitiesFor(environment, { releases: true, appEnv: true, appServices: true, design: true }).map((c) => c.name)).not.toContain(SITE);
+      for (const name of [SITE, CLOSE]) expect(capabilitiesFor(environment, { releases: true, appEnv: true, appServices: true, design: true }).map((c) => c.name)).not.toContain(name);
     }
-    expect(A2A_CAPABILITIES as readonly string[]).not.toContain(SITE);
-    expect(RUNNER_CAPABILITIES.slice(-1)).toEqual([SITE]);
-    expect(agentAuthCapabilities({ RUNNER_SITE_REQUESTS: "true" }, {}, [SITE]).map((c) => c.name).slice(-1)).toEqual([SITE]);
+    for (const name of [SITE, CLOSE]) expect(A2A_CAPABILITIES as readonly string[]).not.toContain(name);
+    expect(RUNNER_CAPABILITIES.slice(-2)).toEqual([SITE, CLOSE]);
+    expect(agentAuthCapabilities({ RUNNER_SITE_REQUESTS: "true" }, {}, [SITE, CLOSE]).map((c) => c.name).slice(-2)).toEqual([SITE, CLOSE]);
     expect(agentAuthCapabilities({ RUNNER_SITE_REQUESTS: "true" }).map((c) => c.name)).toEqual(capabilitiesFor({}).map((c) => c.name));
     // RUNNER_ROOM_RULES doesn't switch it on.
-    expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, [SITE]).map((c) => c.name)).not.toContain(SITE);
+    expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, [SITE, CLOSE]).map((c) => c.name)).not.toContain(SITE);
+    expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, [SITE, CLOSE]).map((c) => c.name)).not.toContain(CLOSE);
     for (const value of [undefined, "", "1", "TRUE", "yes", " true"]) {
       expect(siteRequestsSwitchedOn({ RUNNER_SITE_REQUESTS: value })).toBe(false);
-      expect(agentAuthCapabilities({ RUNNER_SITE_REQUESTS: value }, {}, [SITE]).map((c) => c.name)).not.toContain(SITE);
+      for (const name of [SITE, CLOSE]) expect(agentAuthCapabilities({ RUNNER_SITE_REQUESTS: value }, {}, [SITE, CLOSE]).map((c) => c.name)).not.toContain(name);
     }
   });
 
@@ -339,6 +343,9 @@ describe("the site request tool's listing", () => {
     const call = toApiCall(tool(SITE), { workspace_id: "ws_1", idempotency_key: "k1", task_id: "tsk_1", run_id: "r", host: HOST, room_lists: "listed", reason: "free text" });
     expect(call).toMatchObject({ method: "POST", path: "/v1/workspaces/ws_1/runner-site-requests", idempotencyKey: "k1" });
     expect(JSON.parse(call.body ?? "{}")).toEqual({ task_id: "tsk_1", run_id: "r", host: HOST, room_lists: "listed" });
+    const close = toApiCall(tool(CLOSE), { workspace_id: "ws_1", idempotency_key: "k2", request_id: "srq_1", outcome: "added_once", host: HOST });
+    expect(close).toMatchObject({ method: "POST", path: "/v1/workspaces/ws_1/runner-site-requests/srq_1/close", idempotencyKey: "k2" });
+    expect(JSON.parse(close.body ?? "{}")).toEqual({ outcome: "added_once" });
     const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
     expect(config.vars?.RUNNER_SITE_REQUESTS).toBeUndefined();
     for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.RUNNER_SITE_REQUESTS, name).toBeUndefined();
@@ -347,7 +354,7 @@ describe("the site request tool's listing", () => {
   });
 
   it("empties only the attention read's site requests while off", () => {
-    expect(withoutSiteRequests({ agents: [1], site_requests: [{ host: HOST }], truncated: false })).toEqual({ agents: [1], site_requests: [], truncated: false });
+    expect(withoutSiteRequests({ agents: [1], site_requests: [{ host: HOST }], site_requests_left_out: 7, truncated: false })).toEqual({ agents: [1], site_requests: [], site_requests_left_out: 0, truncated: false });
     for (const other of [null, [], "x", { error: { code: "person_only" } }]) expect(withoutSiteRequests(other)).toEqual(other);
   });
 });
@@ -358,10 +365,10 @@ describe("site requests through a Runner pairing", () => {
     const person = await signUp(on);
     const runner = await runnerPairing(on, person);
     const host = await e.DB.prepare(`SELECT defaultCapabilities FROM agentHost WHERE id = ?`).bind(runner.host).first<{ defaultCapabilities: string }>();
-    expect(JSON.parse(host!.defaultCapabilities)).toContain(SITE);
-    await grant(runner.plugin, [SITE]);
+    expect(JSON.parse(host!.defaultCapabilities)).toEqual(expect.arrayContaining([SITE, CLOSE]));
+    await grant(runner.plugin, [SITE, CLOSE]);
     const as = await asAgent(on, runner.stored.agentKeypair, runner.plugin);
-    expect(await as.listed()).toContain(SITE);
+    expect(await as.listed()).toEqual(expect.arrayContaining([SITE, CLOSE]));
     const { room, task } = await roomWithAcceptedTask(on, person, runner.agent, as);
     const filed = await as.execute(SITE, siteArgs(room, task));
     expect([filed.status, filed.data?.state], JSON.stringify(filed)).toEqual([200, "open"]);
@@ -386,6 +393,27 @@ describe("site requests through a Runner pairing", () => {
     expect((await dash(on, person, "GET", "/v1/me/runner-rules/attention")).body.site_requests).toEqual([]);
     const again = await as.execute(SITE, siteArgs(room, task));
     expect([again.status, again.code]).toEqual([409, "site_request_declined"]);
+    // Runner's close of a request its controller already declined answers that, unchanged.
+    const late = await as.execute(CLOSE, { workspace_id: room, request_id: request, outcome: "added", idempotency_key: crypto.randomUUID() });
+    expect([late.status, late.data?.state], JSON.stringify(late)).toEqual([200, "declined"]);
+  });
+
+  it("the pairing closes its own request with its owner's answer, which leaves Today; off, it can't", async () => {
+    const on = gateway(true, true);
+    const person = await signUp(on);
+    const runner = await runnerPairing(on, person);
+    await grant(runner.plugin, [SITE, CLOSE]);
+    const as = await asAgent(on, runner.stored.agentKeypair, runner.plugin);
+    const { room, task } = await roomWithAcceptedTask(on, person, runner.agent, as);
+    const filed = await as.execute(SITE, siteArgs(room, task));
+    expect(filed.status, JSON.stringify(filed)).toBe(200);
+    const request = filed.data.request_id as string;
+    const asOff = await asAgent(gateway(true, false), runner.stored.agentKeypair, runner.plugin);
+    expect(await asOff.listed()).not.toContain(CLOSE);
+    expect((await asOff.execute(CLOSE, { workspace_id: room, request_id: request, outcome: "added", idempotency_key: crypto.randomUUID() })).status).toBe(404);
+    const closed = await as.execute(CLOSE, { workspace_id: room, request_id: request, outcome: "added_once", idempotency_key: crypto.randomUUID() });
+    expect([closed.status, closed.data], JSON.stringify(closed)).toEqual([200, { request_id: request, state: "added_once" }]);
+    expect((await dash(on, person, "GET", "/v1/me/runner-rules/attention")).body.site_requests).toEqual([]);
   });
 
   it("another Agent Auth client can't register the name, never sees it, and can't run it even holding a grant", async () => {
@@ -401,5 +429,10 @@ describe("site requests through a Runner pairing", () => {
     expect(await as.described(SITE)).toBe(404);
     expect((await as.execute(SITE, siteArgs("ws_none", "tsk_none"))).status).toBe(404);
     expect(await executableFor(on.environment, other.plugin, SITE, {}, [SITE])).toBeUndefined();
+    expect((await otherClient(on, person, ["get_identity", CLOSE])).res.status).toBe(400);
+    await grant(other.plugin, [CLOSE]);
+    expect(await as.described(CLOSE)).toBe(404);
+    expect((await as.execute(CLOSE, { workspace_id: "ws_none", request_id: "srq_none", outcome: "added", idempotency_key: crypto.randomUUID() })).status).toBe(404);
+    expect(await executableFor(on.environment, other.plugin, CLOSE, {}, [CLOSE])).toBeUndefined();
   });
 });

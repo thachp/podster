@@ -1006,3 +1006,40 @@ describe("giving a deploy grant (M6 step 6)", () => {
     expect((await audits(id, "repo_grant.revoked")).map((a) => [a.target_id, a.prior_json.reason])).toEqual([[given.id, "member_removed"]]);
   });
 });
+
+describe("closed bodies (architect 2026-12-13)", () => {
+  it("giving and taking back a grant refuse an unnamed field only to someone who may act", async () => {
+    const id = await room();
+    const extra = { bogus: true };
+    // An agent may not give one; a deploy grant in a private room is refused; each the same, extra field or not.
+    for (const [who, action] of [[AGENT, "push"], [MEMBER, "push"]] as const) {
+      const plain = await give(id, OTHER_AGENT.id, action, {}, who);
+      expect(plain.status, plain.text).toBeGreaterThanOrEqual(400);
+      expect(plain.code).not.toBe("invalid_argument");
+      expect([(await give(id, OTHER_AGENT.id, action, extra, who)).code]).toEqual([plain.code]);
+    }
+    await BINDINGS.DB.prepare("CREATE TABLE test_releases_on (x INTEGER)").run();
+    try {
+      const plain = await give(id, MEMBER.id, "deploy");
+      expect([plain.status, plain.code], plain.text).toEqual([409, "release_needs_public_room"]);
+      expect((await give(id, MEMBER.id, "deploy", extra)).code).toBe(plain.code);
+    } finally {
+      await BINDINGS.DB.prepare("DROP TABLE test_releases_on").run();
+    }
+    // The owner's extra field is refused, and nothing is given.
+    expect((await give(id, OTHER_AGENT.id, "push", extra)).code).toBe("invalid_argument");
+    expect(await grantRows(id)).toEqual([]);
+    const given = await give(id, OTHER_AGENT.id, "push");
+    expect(given.status, given.text).toBe(200);
+
+    // Taking it back: someone who may not is answered the same, extra field or not; the owner's extra field is refused.
+    const path = `${grants(id)}/${given.body.id}`;
+    const plain = await api(MEMBER, "DELETE", path, { policy_version: await version(id) });
+    expect(plain.status, plain.text).toBeGreaterThanOrEqual(400);
+    expect(plain.code).not.toBe("invalid_argument");
+    expect((await api(MEMBER, "DELETE", path, { policy_version: await version(id), ...extra })).code).toBe(plain.code);
+    expect((await api(OWNER, "DELETE", path, { policy_version: await version(id), ...extra })).code).toBe("invalid_argument");
+    expect((await grantRows(id)).map((g) => g.revoked_at)).toEqual([null]);
+    expect((await take(id, given.body.id)).status).toBe(200);
+  });
+});

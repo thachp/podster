@@ -380,13 +380,13 @@ pub(super) fn readable_task(sql: &SqlStorage, caller: &Caller, task_id: &str) ->
     Ok(task)
 }
 
-/// Exactly `amount_minor`, `currency` and `version`.
+/// Exactly `amount_minor`, `currency` and `version`, the fields `setTaskBudget`'s list in closed_bodies.rs names.
 fn budget_body(body: &Value) -> R<(i64, String, Option<i64>)> {
+    only_keys(body, crate::closed_bodies::SET_TASK_BUDGET)?;
     let fields = body
         .as_object()
         .filter(|f| {
-            f.len() == 3
-                && f.contains_key("amount_minor")
+            f.contains_key("amount_minor")
                 && f.contains_key("currency")
                 && f.contains_key("version")
         })
@@ -410,14 +410,18 @@ fn budget_body(body: &Value) -> R<(i64, String, Option<i64>)> {
     Ok((amount, currency, version))
 }
 
-/// Exactly `version`.
-pub(super) fn version_body(body: &Value) -> R<i64> {
-    body.as_object()
-        .filter(|f| f.len() == 1)
-        .and_then(|f| f.get("version"))
+/// The body's `version`, at least 1. Which other fields it may carry is `only_keys`'s, asked once the caller may act.
+pub(super) fn version_of(body: &Value) -> R<i64> {
+    body.get("version")
         .and_then(Value::as_i64)
         .filter(|v| *v >= 1)
         .ok_or_else(ApiError::invalid_argument)
+}
+
+/// Exactly `version`: `allowed` is the command's list in closed_bodies.rs.
+pub(super) fn version_body(body: &Value, allowed: &[&str]) -> R<i64> {
+    only_keys(body, allowed)?;
+    version_of(body)
 }
 
 /// `setTaskBudget`, in the command's transaction. The caller's `paid_tasks_payer` was read from their own object first.
@@ -503,7 +507,6 @@ fn remove_budget(
     now: i64,
 ) -> R<Value> {
     let task = readable_task(sql, caller, task_id)?;
-    let version = version_body(body)?;
     let row = load(sql, task_id)?;
     if let Some(row) = &row {
         if !podster_policy::payments::may_remove_budget(
@@ -513,6 +516,11 @@ fn remove_budget(
             return Err(ApiError::not_allowed());
         }
     }
+    // Only someone who may remove a record that's there is told about the body's fields.
+    if row.is_none() {
+        return Err(refused(PaymentRefusal::NotFound));
+    }
+    let version = version_body(body, crate::closed_bodies::REMOVE_TASK_BUDGET)?;
     let found = match &row {
         Some(row) => Some(Found {
             aside: aside_facts(sql, row, now)?,
@@ -1281,6 +1289,9 @@ impl Workspace {
         transaction_sync(&self.state, move || {
             *slot.borrow_mut() = Some(if body.get("round_id").is_some() {
                 super::idea_rewards::mark_round_due(&store, &body, switches, now())?
+            } else if body.get("reward_ids").is_some() {
+                // A payout nudge for idea rewards ("Paid out", IDEAS.md section 11.11), routed by the rewards' index rows.
+                super::idea_reward_paid_out::mark_due(&store, &body, now())?
             } else if body.get("payout_account").is_some() {
                 // A payout nudge ("Paid out"), routed by the payee's paid work, never by an object of the record's.
                 super::payment_payout::mark_due(&store, &body, now())?
@@ -1662,7 +1673,7 @@ impl Workspace {
         test_fail: bool,
     ) -> R<Value> {
         let sql = self.state.storage().sql();
-        let version = version_body(&body)?;
+        let version = version_of(&body)?;
         // A retry of a checkout that committed is answered from what it committed, by the command below, which checks the
         // caller's place again first. Before that, and before any call to Stripe, the rows are checked again as they are
         // now, at the record's current version (the task still offered, the record still `checkout_open`, the same payee),
@@ -1676,6 +1687,7 @@ impl Workspace {
                 .map(|row| int(&row["version"]))
                 .ok_or_else(|| refused(PaymentRefusal::NotFound))?;
             let (_, plan) = checkout_rows(&sql, &who.caller, task_id, current)?;
+            only_keys(&body, crate::closed_bodies::START_TASK_CHECKOUT)?;
             if !self.payer_approved(&plan.payer).await? {
                 return Err(refused(PaymentRefusal::PayerNotApproved));
             }
@@ -1686,7 +1698,8 @@ impl Workspace {
             }
             (String::new(), Checked::of(&plan))
         } else {
-            self.checkout_checks(&sql, who, task_id, version).await?
+            self.checkout_checks(&sql, who, task_id, version, &body)
+                .await?
         };
         let (account, checked) = account;
         // 3. The commit, the rows checked again in its transaction. A retry with the same key answers what it committed.
@@ -1786,8 +1799,12 @@ impl Workspace {
         who: &Participant,
         task_id: &str,
         version: i64,
+        body: &Value,
     ) -> R<(String, Checked)> {
         let (_, plan) = checkout_rows(sql, &who.caller, task_id, version)?;
+        // Only the payer the rows let through is told about the body's fields, and before Stripe, the payee's index or the
+        // ledger is asked anything.
+        only_keys(body, crate::closed_bodies::START_TASK_CHECKOUT)?;
         let payer_approved = self.payer_approved(&plan.payer).await?;
         // For a task offered to an agent, its controlling person must still be in the agent's organization (slice P5b).
         let account = if payer_approved && !self.agent_payee_departed(&plan).await? {

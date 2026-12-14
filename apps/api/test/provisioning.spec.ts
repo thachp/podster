@@ -2106,3 +2106,29 @@ describe("linking the room's tasks once its repository is ready", () => {
     expect(await linkEvents(r.id)).toHaveLength(3);
   });
 });
+
+describe("closed bodies (architect 2026-12-13)", () => {
+  it("asking for the repository and retrying its setup refuse an unnamed field only once the organization delegated it", async () => {
+    const r = await room({ delegated: false });
+    const body = { name: "engineering", visibility: "public" };
+    const extra = { bogus: true };
+    const retryPath = `/v1/workspaces/${r.id}/repository/retry`;
+    // Without the delegation: the same refusal, extra field or not.
+    for (const sent of [body, { ...body, ...extra }]) expect((await ask(r, sent)).code).toBe("not_delegated");
+    for (const sent of [{}, extra]) expect((await api(r.owner, "POST", retryPath, sent)).code).toBe("not_delegated");
+    // An agent in the room may not ask either way.
+    const agent = await memberAgent(r);
+    const plain = await ask(r, body, { who: agent });
+    expect(plain.code).not.toBe("invalid_argument");
+    expect((await ask(r, { ...body, ...extra }, { who: agent })).code).toBe(plain.code);
+
+    // Delegated: the owner's extra field is refused, takes no place in either count, and records nothing.
+    expect((await delegate(r.org)).status).toBe(200);
+    expect((await ask(r, { ...body, ...extra })).code).toBe("invalid_argument");
+    expect((await api(r.owner, "POST", retryPath, extra)).code).toBe("invalid_argument");
+    expect(await rowsOf(r.id, "repo_request")).toEqual([]);
+    expect(await counted(r.org)).not.toContain(r.id);
+    expect(await counted(r.owner.id)).not.toContain(r.id);
+    expect(await writes()).toEqual([]);
+  });
+});

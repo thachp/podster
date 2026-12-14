@@ -72,7 +72,25 @@ pub fn unmatched_too_long(
     dispute_open: bool,
     now: i64,
 ) -> bool {
-    status == Status::Transferred
+    unmatched_after(
+        status == Status::Transferred,
+        transferred_at,
+        recorded,
+        dispute_open,
+        now,
+    )
+}
+
+/// [`unmatched_too_long`] for any record whose state machine has a `transferred` state: `transferred` says the record is in
+/// it. Idea rewards (`crate::idea_rewards::reward_unmatched_too_long`) take the same rule through this, never a copy.
+pub fn unmatched_after(
+    transferred: bool,
+    transferred_at: Option<i64>,
+    recorded: Option<PayoutState>,
+    dispute_open: bool,
+    now: i64,
+) -> bool {
+    transferred
         && !dispute_open
         && recorded != Some(PayoutState::Paid)
         && transferred_at.is_some_and(|at| now.saturating_sub(at) >= UNMATCHED_REVIEW_MS)
@@ -212,9 +230,21 @@ pub fn observe_payout(
     recorded: Option<PayoutState>,
     dispute_open: bool,
 ) -> PayoutMove {
-    match (status, seen) {
-        (Status::Transferred, Some(PayoutState::Paid)) if !dispute_open => PayoutMove::PaidOut,
-        (Status::Transferred, Some(state)) if recorded != Some(state) => PayoutMove::Seen(state),
+    observe(status == Status::Transferred, seen, recorded, dispute_open)
+}
+
+/// [`observe_payout`] for any record whose state machine has a `transferred` state: `transferred` says the record is in it,
+/// and nothing else ever moves. Idea rewards (`crate::idea_rewards::observe_reward_payout`) take the same rule through
+/// this, never a copy.
+pub fn observe(
+    transferred: bool,
+    seen: Option<PayoutState>,
+    recorded: Option<PayoutState>,
+    dispute_open: bool,
+) -> PayoutMove {
+    match seen {
+        Some(PayoutState::Paid) if transferred && !dispute_open => PayoutMove::PaidOut,
+        Some(state) if transferred && recorded != Some(state) => PayoutMove::Seen(state),
         _ => PayoutMove::Stay,
     }
 }

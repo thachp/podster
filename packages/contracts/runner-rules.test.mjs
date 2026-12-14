@@ -97,6 +97,12 @@ check(finds("RunnerSiteRequestAttention: holds exactly", ({ api }) => { schema(a
 check(finds("RunnerSiteRequestAttention.task_title: must be a string or null", ({ api }) => { schema(api, "RunnerSiteRequestAttention").properties.task_title.type = "string"; }), "a title always shown is found");
 check(finds("RunnerSiteRequestDeclined.state: must be core's closed States", ({ api }) => { schema(api, "RunnerSiteRequestDeclined").properties.state.enum.push("open"); }), "a decline that leaves a request open is found");
 check(finds("RunnerRulesAttentionList.site_requests: must be RunnerSiteRequestAttention rows", ({ api }) => { delete schema(api, "RunnerRulesAttentionList").properties.site_requests; }), "an attention read without site requests is found");
+check(finds("closeRunnerSiteRequest: its one capability must be close_runner_site_request", ({ classes }) => { delete classes.capabilities.close_runner_site_request; }), "a missing close capability is found");
+check(finds("request_runner_site: reaches a site request route", ({ classes }) => { classes.capabilities.request_runner_site = { kind: "command", operation: "closeRunnerSiteRequest" }; }), "the filing capability on the close is found");
+check(finds("CloseRunnerSiteRequest.outcome: must be core's CLOSE_OUTCOMES", ({ api }) => { schema(api, "CloseRunnerSiteRequest").properties.outcome.enum.push("declined"); }), "a close that could claim the controller's decline is found");
+check(finds("CloseRunnerSiteRequest: takes exactly outcome", ({ api }) => { schema(api, "CloseRunnerSiteRequest").properties.host = { type: "string" }; }), "a close that names a host is found");
+check(finds("RunnerSiteRequestClosed.state: must be core's closed States", ({ api }) => { schema(api, "RunnerSiteRequestClosed").properties.state.enum.push("open"); }), "a close that leaves a request open is found");
+check(finds("closeRunnerSiteRequest: its summary must say whether or not the request exists", ({ api }) => { op(api, "closeRunnerSiteRequest").summary = op(api, "closeRunnerSiteRequest").summary.replace("whether or not the request exists", "if it's theirs"); }), "a close that tells another agent a request exists is found");
 check(finds("Error.code: must list site_request_declined", ({ api }) => { const e = schema(api, "Error").properties.error.properties.code; e.enum = e.enum.filter((c) => c !== "site_request_declined"); }), "a missing suppression code is found");
 
 if (failed) { console.error(`${failed} runner rules check(s) failed`); process.exit(1); }

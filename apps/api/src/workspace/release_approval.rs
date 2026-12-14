@@ -370,14 +370,15 @@ pub(super) fn approve(
     let now = release_now(sql);
     // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
     super::ship::require_on(sql)?;
-    // The body's form first: nothing, or `{ build }` alone (M8 step 9).
-    let sent = super::release_build::approval_body(body)?;
-    let sent_env = super::release_build::approval_env_version(body)?;
-    let sent_services = super::release_build::approval_services_version(body)?;
     // Release bookkeeping first, as at the start of every release command: one from before an unpublish is ended.
     end_stale(sql, now)?;
     let caller = &who.caller;
     let release = awaiting(sql, release_id)?;
+    // Then the body's form, once the release is one awaiting approval: nothing, `{ build }` (M8 step 9), and the versions
+    // the approver was shown, and no field `approveRelease`'s list in closed_bodies.rs doesn't name.
+    let sent = super::release_build::approval_body(body)?;
+    let sent_env = super::release_build::approval_env_version(body)?;
+    let sent_services = super::release_build::approval_services_version(body)?;
     // **An approval is valid only for its own build** (decision 259): a release made from a preview must be sent back
     // exactly the build it names, never the slot's preview now; any other release takes none.
     super::release_build::approval_build(sql, release_id, sent.as_deref())?;

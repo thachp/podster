@@ -61,13 +61,15 @@ use podster_policy::idea_rewards::{
 };
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables and before
-/// `ideas::ERASED`: a reward's transfer attempt and refund, and a round's hold (step 124, slice R7), name a reward or a
+/// `ideas::ERASED`: a reward's payout search (step 128), its transfer attempt and refund, and a round's hold (step 124,
+/// slice R7), name a reward or a
 /// round by ID only, so they go first; a reward names its idea and its round, so it goes next, then the round's upkeep,
 /// then the round. A room
 /// with an open round, a round holding money or refunding, a reward not yet final or a ledger settle owed can't be deleted
 /// (`payments_open`), so only final records are ever erased, as `payments::ERASED` erases a task's. People and Stripe
 /// objects by ID, amounts and codes; never an idea's text.
 pub(super) const ERASED: &[&str] = &[
+    "idea_reward_payout_read",
     "idea_reward_transfer",
     "idea_reward_refund",
     "idea_round_hold",
@@ -530,10 +532,11 @@ pub(super) fn mark_round_due(
 }
 
 /// When the room next has round work due: a read, a 30-day close or a refund, an owed ledger settle, a round ID whose
-/// round never came, a reward refund's read, or a reward waiting for its payee reaching its 60 days (slice R7). `None`
+/// round never came, a reward refund's read, a reward waiting for its payee reaching its 60 days (slice R7), or a transferred
+/// reward's payout search ("Paid out"). `None`
 /// when nothing is.
 pub(super) fn next_due(sql: &SqlStorage) -> R<Option<i64>> {
-    Ok(rows(
+    let rounds = rows(
         sql,
         "SELECT min(due) AS due FROM (
            SELECT min(due_read_at) AS due FROM idea_round_upkeep WHERE due_read_at IS NOT NULL
@@ -545,7 +548,16 @@ pub(super) fn next_due(sql: &SqlStorage) -> R<Option<i64>> {
         vec![ORPHAN_MS.into()],
     )?
     .first()
-    .and_then(|row| row["due"].as_i64()))
+    .and_then(|row| row["due"].as_i64());
+    // A transferred reward's payout search ("Paid out", section 11.11), apart: a compound SELECT takes at most five terms.
+    let payouts = rows(
+        sql,
+        "SELECT min(due_read_at) AS due FROM idea_reward_payout_read WHERE due_read_at IS NOT NULL",
+        vec![],
+    )?
+    .first()
+    .and_then(|row| row["due"].as_i64());
+    Ok(rounds.into_iter().chain(payouts).min())
 }
 
 /// `getIdeaRewards`: the owner's Rewards for ideas page.
@@ -632,13 +644,14 @@ pub(super) fn read_offer(sql: &SqlStorage, caller: &Caller, switches: Switches) 
     Ok(json!({ "state": said.name(), "amount_minor": amount, "currency": CURRENCY }))
 }
 
-/// Exactly `base_minor`, `budget_minor` and `currency` (`usd`). Core checks the figures.
+/// Exactly `base_minor`, `budget_minor` and `currency` (`usd`), `openIdeaRound`'s list in closed_bodies.rs, asked once
+/// the caller may fund. Core checks the figures.
 fn open_body(body: &Value) -> R<(i64, i64)> {
+    only_keys(body, crate::closed_bodies::OPEN_IDEA_ROUND)?;
     let fields = body
         .as_object()
         .filter(|f| {
-            f.len() == 3
-                && f.contains_key("base_minor")
+            f.contains_key("base_minor")
                 && f.contains_key("budget_minor")
                 && f.get("currency").and_then(Value::as_str) == Some(CURRENCY)
         })
@@ -652,11 +665,10 @@ fn open_body(body: &Value) -> R<(i64, i64)> {
     Ok((base, budget))
 }
 
-/// Exactly `version`.
-pub(super) fn version_body(body: &Value) -> R<i64> {
-    body.as_object()
-        .filter(|f| f.len() == 1)
-        .and_then(|f| f.get("version"))
+/// Exactly `version`: `allowed` is the command's list in closed_bodies.rs.
+pub(super) fn version_body(body: &Value, allowed: &[&str]) -> R<i64> {
+    only_keys(body, allowed)?;
+    body.get("version")
         .and_then(Value::as_i64)
         .filter(|v| *v >= 1)
         .ok_or_else(ApiError::invalid_argument)
@@ -1239,7 +1251,7 @@ impl Workspace {
         if !may_fund(&who.caller) {
             return Err(ApiError::not_allowed());
         }
-        let version = version_body(&body)?;
+        let version = version_body(&body, crate::closed_bodies::CLOSE_IDEA_ROUND)?;
         let id = round.to_string();
         self.command_checked(
             identity,

@@ -107,9 +107,7 @@ pub async fn onboard(
     let body = body.unwrap_or("").trim();
     if !body.is_empty() {
         let parsed: Value = serde_json::from_str(body).map_err(|_| ApiError::invalid_argument())?;
-        if parsed.as_object().is_none_or(|fields| !fields.is_empty()) {
-            return Err(ApiError::invalid_argument());
-        }
+        crate::closed_bodies::only_keys(&parsed, crate::closed_bodies::START_PAYOUT_ONBOARDING)?;
     }
     let key = command_key(key)?;
     // Stripe's idempotency key for the link comes from the caller's: a retry with the same key is answered the same link
@@ -148,9 +146,10 @@ pub async fn dashboard(
     let body = body.unwrap_or("").trim();
     if !body.is_empty() {
         let parsed: Value = serde_json::from_str(body).map_err(|_| ApiError::invalid_argument())?;
-        if parsed.as_object().is_none_or(|fields| !fields.is_empty()) {
-            return Err(ApiError::invalid_argument());
-        }
+        crate::closed_bodies::only_keys(
+            &parsed,
+            crate::closed_bodies::CREATE_PAYOUT_DASHBOARD_LINK,
+        )?;
     }
     let key = command_key(key)?;
     // As onboarding's link: Stripe's idempotency key comes from a hash of the caller's, so a retry gets the same link.
@@ -190,11 +189,16 @@ pub async fn set_flag(
     }
     let parsed: Value =
         serde_json::from_str(body.unwrap_or("")).map_err(|_| ApiError::invalid_argument())?;
+    crate::closed_bodies::only_keys(
+        &parsed,
+        match flag {
+            Flag::Payer => crate::closed_bodies::SET_PERSON_PAID_TASKS_PAYER,
+            Flag::Payouts => crate::closed_bodies::SET_PERSON_PAYOUTS_APPROVAL,
+        },
+    )?;
     let fields = parsed
         .as_object()
-        .filter(|fields| {
-            fields.len() == 2 && fields.contains_key("approved") && fields.contains_key("reason")
-        })
+        .filter(|fields| fields.contains_key("approved") && fields.contains_key("reason"))
         .ok_or_else(ApiError::invalid_argument)?;
     let (approved, reason) = podster_core::payouts::parse_flag_change(
         fields["approved"].as_bool(),

@@ -790,3 +790,27 @@ describe("logs and events (PT-12)", () => {
     }
   });
 });
+
+describe("closed bodies (architect 2026-12-13)", () => {
+  it("a refund refuses an unnamed field only to someone who may refund, before Stripe or the ledger", async () => {
+    const r = await room();
+    const f = await funded(r);
+    const version = (await row(r, f.task)).version;
+    const path = at(r, `/tasks/${f.task}/payment/refund`);
+    const extra = { bogus: true };
+    // Anyone but the payer or an operator: the same answer, extra field or not.
+    for (const who of [r.admin, r.member, r.payee]) {
+      const plain = await api(who, "POST", path, { version });
+      expect(refused(plain), who.id).toEqual([403, "not_allowed"]);
+      expect(refused(await api(who, "POST", path, { version, ...extra })), who.id).toEqual(refused(plain));
+    }
+    // The payer's extra field is refused: no refund asked of Stripe, no refund row, the record and its ledger place as they were.
+    expect(refused(await api(r.owner, "POST", path, { version, ...extra }))).toEqual([400, "invalid_argument"]);
+    expect(await refundCalls(f.pay)).toEqual([]);
+    expect(await refundRow(r, f.pay)).toEqual({});
+    expect((await row(r, f.task))).toMatchObject({ status: "funded", version });
+    expect(await ledgerOpen(r, f.pay)).toBe(1);
+    const done = await refund(r, f.task, version);
+    expect([done.status, done.body?.status], done.text).toEqual([200, "refund_pending"]);
+  });
+});

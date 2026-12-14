@@ -627,7 +627,9 @@ describe("reading the repository back before a new token", () => {
       expect(await degraded(r.id), name).toEqual([]);
       expect(await minted(), name).toEqual([]);
       expect(await tokens(r.id), name).toEqual([]);
-      // Once GitHub answers again, the same call mints.
+      // Once GitHub answers again, the same call mints, with the room's wait for the read back to ten seconds: under the
+      // test's one second, a loaded runner's healthy read could outlast it and fail closed again (CI run 49149984125).
+      await inRoom(r.id, (sql) => sql.exec("DROP TABLE test_call_timeout"));
       await ready({ script: {} });
       const next = await access(AGENT, r.id, r.task);
       expect(next.status, `${name}: ${next.text}`).toBe(200);

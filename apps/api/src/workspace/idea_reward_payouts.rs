@@ -605,7 +605,9 @@ fn commit_round_refund(sql: &SqlStorage, act: &Act, now: i64) -> R<Value> {
 /// A reward refund's outcome, kept on a reward still `refunded` and `requested`: its ID once Stripe made it, then
 /// `refunded` once a read says `succeeded`, which settles the round's ledger count lower; or, once Stripe refused or
 /// failed it, back to `needs_review` for the reason it was held for, `refund_status` `failed`. Anything else is read again
-/// in an hour, unless a nudge moved its due time while it was read (`due_seen`).
+/// in an hour. No outcome at all is written when a nudge moved its due time from `due_seen`, the one its pass began with
+/// (`idea_rewards::due_as_read`, as a round's refund): the refund stays due as the nudge left it, and the next pass reads
+/// it again. Answers whether it was still due as read.
 fn settle_reward_refund(
     sql: &SqlStorage,
     reward: &str,
@@ -613,21 +615,34 @@ fn settle_reward_refund(
     refund_id: Option<&str>,
     outcome: Option<RefundStatus>,
     now: i64,
-) -> R<()> {
+) -> R<bool> {
     let Some(row) = reward_row(sql, reward)? else {
-        return Ok(());
+        return Ok(true);
     };
     if row["status"].as_str() != Some("refunded")
         || row["refund_status"].as_str() != Some("requested")
     {
-        return Ok(());
+        return Ok(true);
     }
+    // A refund Stripe made is kept whatever else happens, so the reward never loses track of it: it's the reward's own
+    // object, not an outcome.
     if let Some(id) = refund_id {
         exec(
             sql,
             "UPDATE idea_reward SET refund_id = COALESCE(refund_id, ?) WHERE id = ?",
             vec![id.into(), reward.into()],
         )?;
+    }
+    // A nudge landed while this read ran: no outcome is settled from it, and the refund stays due as the nudge left it.
+    let current = rows(
+        sql,
+        "SELECT due_read_at FROM idea_reward_refund WHERE reward_id = ?",
+        vec![reward.into()],
+    )?
+    .first()
+    .and_then(|r| r["due_read_at"].as_i64());
+    if !super::idea_rewards::due_as_read(current, due_seen) {
+        return Ok(false);
     }
     let payee = text(&row["payee_person_id"]).unwrap_or_default();
     match outcome {
@@ -663,23 +678,14 @@ fn settle_reward_refund(
             reward_event(sql, NEEDS_REVIEW, PODSTER, &payee, now)?;
         }
         _ => {
-            let current = rows(
+            exec(
                 sql,
-                "SELECT due_read_at FROM idea_reward_refund WHERE reward_id = ?",
-                vec![reward.into()],
-            )?
-            .first()
-            .and_then(|r| r["due_read_at"].as_i64());
-            if current == due_seen {
-                exec(
-                    sql,
-                    "UPDATE idea_reward_refund SET due_read_at = ?, read_failures = 0 WHERE reward_id = ?",
-                    vec![(now + OPEN_READ_SLOW_MS).into(), reward.into()],
-                )?;
-            }
+                "UPDATE idea_reward_refund SET due_read_at = ?, read_failures = 0 WHERE reward_id = ?",
+                vec![(now + OPEN_READ_SLOW_MS).into(), reward.into()],
+            )?;
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 /// After a failed read or create of a reward refund that began at `due_seen`: read again after a back-off, unless a nudge
@@ -1146,6 +1152,33 @@ impl Workspace {
 
     /// One reward refund's work: the create under its attempt's key (only within the 23 hours Stripe keeps it, past which an
     /// outcome never learned is `failed`, never sent again), or a read of the refund Stripe made. Answers a word for the log.
+    /// [`settle_reward_refund`] in its own transaction, answering `word` for the log, or `nudged` when a nudge moved the
+    /// refund's due time while its pass ran and nothing was settled.
+    fn settle_reward_refund_as(
+        &self,
+        sql: &SqlStorage,
+        reward: &str,
+        due_seen: Option<i64>,
+        refund_id: Option<&str>,
+        outcome: Option<RefundStatus>,
+        word: &'static str,
+    ) -> R<&'static str> {
+        let kept = Rc::new(RefCell::new(true));
+        let (slot, store, id, refund) = (
+            kept.clone(),
+            sql.clone(),
+            reward.to_string(),
+            refund_id.map(str::to_string),
+        );
+        transaction_sync(&self.state, move || {
+            *slot.borrow_mut() =
+                settle_reward_refund(&store, &id, due_seen, refund.as_deref(), outcome, now())?;
+            Ok(())
+        })?;
+        let settled = *kept.borrow();
+        Ok(if settled { word } else { "nudged" })
+    }
+
     async fn reward_refund_pass(&self, stripe: &Stripe, reward: &str) -> R<&'static str> {
         let sql = self.state.storage().sql();
         let found = rows(
@@ -1176,36 +1209,28 @@ impl Workspace {
         let round = text(&row["round_id"]).unwrap_or_default();
         let amount = int(&row["amount_minor"]);
         let Some(intent) = text(&row["payment_intent_id"]) else {
-            let store = sql.clone();
-            transaction_sync(&self.state, move || {
-                settle_reward_refund(
-                    &store,
-                    &id,
-                    due_seen,
-                    None,
-                    Some(RefundStatus::Failed),
-                    now(),
-                )
-            })?;
-            return Ok("no_intent");
+            return self.settle_reward_refund_as(
+                &sql,
+                &id,
+                due_seen,
+                None,
+                Some(RefundStatus::Failed),
+                "no_intent",
+            );
         };
         let held = text(&row["refund_id"]);
         // Before the first create, the charge is read again, as for a round's refund.
         if held.is_none() && row["first_called_at"].is_null() {
             let round_now = round_row(&sql, &round)?.ok_or_else(ApiError::not_found)?;
             if !self.first_refund_clear(stripe, &round_now).await? {
-                let store = sql.clone();
-                transaction_sync(&self.state, move || {
-                    settle_reward_refund(
-                        &store,
-                        &id,
-                        due_seen,
-                        None,
-                        Some(RefundStatus::Failed),
-                        now(),
-                    )
-                })?;
-                return Ok("refund_unclear");
+                return self.settle_reward_refund_as(
+                    &sql,
+                    &id,
+                    due_seen,
+                    None,
+                    Some(RefundStatus::Failed),
+                    "refund_unclear",
+                );
             }
         }
         if held.is_none() {
@@ -1226,18 +1251,14 @@ impl Workspace {
                 Ok(podster_core::idea_rewards::refund_replay_allowed(first, at))
             })?;
             if !allowed {
-                let store = sql.clone();
-                transaction_sync(&self.state, move || {
-                    settle_reward_refund(
-                        &store,
-                        &id,
-                        due_seen,
-                        None,
-                        Some(RefundStatus::Failed),
-                        now(),
-                    )
-                })?;
-                return Ok("refund_outcome_unknown");
+                return self.settle_reward_refund_as(
+                    &sql,
+                    &id,
+                    due_seen,
+                    None,
+                    Some(RefundStatus::Failed),
+                    "refund_outcome_unknown",
+                );
             }
         }
         let answer = match &held {
@@ -1276,25 +1297,26 @@ impl Workspace {
                     }
                 }
                 let outcome = refund_read(answer["status"].as_str());
-                transaction_sync(&self.state, move || {
-                    settle_reward_refund(&store, &id, due_seen, refund.as_deref(), outcome, now())
-                })?;
-                Ok("refund_read")
+                self.settle_reward_refund_as(
+                    &store,
+                    &id,
+                    due_seen,
+                    refund.as_deref(),
+                    outcome,
+                    "refund_read",
+                )
             }
             Err(Failure::Status(status))
                 if held.is_none() && podster_core::payments::create_refused(status) =>
             {
-                transaction_sync(&self.state, move || {
-                    settle_reward_refund(
-                        &store,
-                        &id,
-                        due_seen,
-                        None,
-                        Some(RefundStatus::Failed),
-                        now(),
-                    )
-                })?;
-                Ok("refund_refused")
+                self.settle_reward_refund_as(
+                    &store,
+                    &id,
+                    due_seen,
+                    None,
+                    Some(RefundStatus::Failed),
+                    "refund_refused",
+                )
             }
             _ => {
                 transaction_sync(&self.state, move || {

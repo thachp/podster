@@ -643,7 +643,10 @@ describe("Runner's core against the gateway", () => {
     const runs = new MemoryRunStore();
     const prompter = { ask: async () => "later" as const, review: async () => "later" as const };
     const trust = { version: 1, rooms: [{ room_id: room, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, accepted_at: 0 }] };
-    const lifecycle = await Lifecycle.open({ poller, runs, config, trust, adapter, prompter, clock, log: machine.deps.log });
+    // The observed part's run must end by the submission, which the room times by its own clock, and this file's PersonClock
+    // runs ahead of it by every wait: the lifecycle reads the real time here, a little behind, as a machine's clock would.
+    const lifeClock: Clock = { now: () => Date.now() - 5_000, idle: (ms, signal) => clock.idle(ms, signal) };
+    const lifecycle = await Lifecycle.open({ poller, runs, config, trust, adapter, prompter, clock: lifeClock, log: machine.deps.log });
     const stop = new AbortController();
     expect(await poller.pollOnce()).toBe("ok");
     const task = await dash(person, "POST", `/v1/workspaces/${room}/tasks`, { title: "Fix the build", instructions: "Untrusted words", assignee: agent });
@@ -660,7 +663,7 @@ describe("Runner's core against the gateway", () => {
     // The person who paired the agent is its controller: they read the draft Runner attached, the four lists as sent and
     // nothing else, labelled as the agent's; the task stays as the submission left it.
     const log = await dash(person, "GET", `/v1/workspaces/${room}/tasks/${id}/submissions/1/work-log`);
-    expect(log.status, log.text).toBe(200);
+    expect(log.status, `${log.text} ${machine.lines.filter((l) => l.includes("lifecycle.work_log")).join(" ")}`).toBe(200);
     // Runner's observed part came through the agent's own pairing, proven in the room, so the log is Runner's (ruling 103).
     expect(log.body).toMatchObject({ task_id: id, submission_no: 1, state: "draft", source: "runner", reported: LOG, excerpts: null, shared_at: null, recorded: { connection: "runner" } });
     expect(log.body.observed).toMatchObject({ run_started_at: GATE.started_at, provider: "anthropic", tools: GATE.tools, refused: GATE.refused_calls, hosts_reached: [], hosts_not_listed: 0, files_changed: [], branch: null, commit_sha: null });

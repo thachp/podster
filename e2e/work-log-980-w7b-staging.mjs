@@ -2,7 +2,7 @@
 // Runner-observed part's refusal (WL-01's staging half under ruling 107). The report is docs/work-log-980-staging-report.md.
 // The first run's script, WL-01 to WL-09, is work-log-980-staging.mjs beside this one.
 //
-//   cd e2e && PODSTER_E2E_SIGNUP_SECRET="$(cat ~/.podster/e2e-signup-secret.staging)" node work-log-980-w7b-staging.mjs
+//   cd e2e && PODSTER_E2E_SIGNUP_SECRET="$(cat <the sign-up secret file>)" node work-log-980-w7b-staging.mjs
 //
 // It signs up one test person on staging, who makes an organization and a room in it and connects four agents there:
 // A and R through hosted MCP, F as a plain Agent Auth client (not a Runner pairing), and X through Runner pairing (the

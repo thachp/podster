@@ -954,6 +954,9 @@ export class Lifecycle {
       let sending = owed;
       if (owed.outcome === "applied" && owed.summary === undefined) {
         const local = await this.localReport(record);
+        // A policy that can't be read now gives no summary to send: the confirmation stays owed, unsent and unchanged, and
+        // the next pass tries again, so Podster never takes an applied with nothing reported for a passing read failure.
+        if (local === "unreadable") continue;
         sending = { ...owed, summary: local?.summary ?? null, ...(local ? { repository: local.repository } : {}) };
         await this.save({ ...this.state, room_rules: { ...(this.state.room_rules ?? {}), [record.workspace_id]: { ...record, owed: sending } } });
       }
@@ -993,13 +996,15 @@ export class Lifecycle {
 
   /**
    * What an applied confirmation reports from the local policy: the effective summary (ruling 89 (1)) and the room's
-   * repository as its ID alone, or null for none (ruling 103). Null when the local policy can't give them.
+   * repository as its ID alone, or null for none (ruling 103). `unreadable` when `policy.json` can't be read or isn't this
+   * pairing's organization's, so nothing is sent yet; null when the room has no stored rules or isn't in the local policy.
    */
-  private async localReport(record: RoomRulesRecord): Promise<{ summary: ReturnType<typeof summaryOf>; repository: ConfirmedRepository | null } | null> {
+  private async localReport(record: RoomRulesRecord): Promise<{ summary: ReturnType<typeof summaryOf>; repository: ConfirmedRepository | null } | "unreadable" | null> {
     if (!record.stored) return null;
     const parsed = parsePolicyConfig(await readConfig(this.deps.config), homeOf(this.deps));
-    const local = parsed.ok && parsed.value.owner_org === this.ownerOrg ? parsed.value.rooms.find((r) => r.room_id === record.workspace_id) : undefined;
-    if (!parsed.ok || !local) return null;
+    if (!parsed.ok || parsed.value.owner_org !== this.ownerOrg) return "unreadable";
+    const local = parsed.value.rooms.find((r) => r.room_id === record.workspace_id);
+    if (!local) return null;
     const effective = effectiveRoom(local, parsed.value.caps.run_time_ms, record.stored.rules);
     const trusted = acceptedRooms(this.deps.trust === undefined ? null : await readConfig(this.deps.trust), this.now()).includes(record.workspace_id);
     return { summary: summaryOf(effective.room, effective.run_time_ms, trusted), repository: local.repository === null ? null : { provider_repo_id: local.repository.provider_repo_id } };

@@ -5,7 +5,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { currentUrl, navigate, routerCalls, setUrl } from "@/test/next-navigation";
 import type { Room, Task, TaskDetail } from "./task-model";
 import { goToSignIn } from "./go-to-sign-in";
-import { Details, TaskPage, TaskSheet } from "./task-sheet";
+import { Details, SubmissionList, TaskPage, TaskSheet } from "./task-sheet";
 
 vi.mock("./go-to-sign-in", () => ({ goToSignIn: vi.fn() }));
 
@@ -1216,6 +1216,31 @@ describe("what the viewer's access leaves out", () => {
     answer = () => json(200, detail({ submission_no: 2 }, { submissions: [], artifacts: [], messages: [], visible: { submissions: "own", conversation: false } }));
     await open();
     expect(within(screen.getByRole("region", { name: "Submissions" })).getByText(/has submissions your access doesn't show/)).toBeInTheDocument();
+  });
+
+  it("heads the section with no count while some submissions are hidden, so the rows shown don't read as the total (1242 low)", async () => {
+    answer = () => json(200, detail({ submission_no: 3 }, { visible: { submissions: "own", conversation: false } }));
+    await open();
+    const section = screen.getByRole("region", { name: "Submissions" });
+    expect(within(section).getByRole("heading", { level: 3 })).toHaveTextContent(/^Submissions$/);
+    expect(within(section).getByText("First try")).toBeVisible();
+    expect(within(section).getByText(/has submissions your access doesn't show/)).toBeInTheDocument();
+  });
+
+  it("gives each mounted Submissions section its own heading id, still labelling its region", () => {
+    const data = detail();
+    render(
+      <>
+        <SubmissionList data={data} me="per_me" names={{}} orgNames={{}} section />
+        <SubmissionList data={{ ...data, task: { ...data.task, id: "tsk_2" } }} me="per_me" names={{}} orgNames={{}} section />
+      </>,
+    );
+    const regions = screen.getAllByRole("region", { name: /^Submissions/ });
+    expect(regions).toHaveLength(2);
+    const ids = regions.map((region) => region.getAttribute("aria-labelledby"));
+    expect(new Set(ids).size).toBe(2);
+    for (const [i, region] of regions.entries()) expect(within(region).getByRole("heading", { level: 3 })).toHaveAttribute("id", ids[i]!);
+    expect(document.getElementById("t-submissions-h")).toBeNull();
   });
 
   it("speaks of the agent, not the viewer, to an admin overseeing it", () => {

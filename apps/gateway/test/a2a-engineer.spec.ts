@@ -477,14 +477,15 @@ describe("SubmitTask's pull request, against a stand-in API with managed reposit
     expect(JSON.parse(submits(a2aSeen)[0].body).pr_number).toBe(-1);
   });
 
-  it("drops the pull request unread over A2A while managed repositories are off, and MCP's tool, which has no pr_number then, refuses it before asking", async () => {
+  it("refuses the pull request by name over both protocols while managed repositories are off, before asking", async () => {
     const off = (stand: ReturnType<typeof standIn>) => ({ ...stand.env, MANAGED_REPOSITORIES: undefined });
-    // Unread means not checked either: a value that isn't a number is dropped too.
-    for (const prNumber of [7, "seven"]) {
+    // Neither offers a pull request then, so any value, a number or not, is refused, never dropped.
+    for (const prNumber of [7, "seven", null]) {
+      // A2A refuses it like any other parameter SubmitTask doesn't take.
       const overA2a = standIn(answering(() => reply(200, submitted)));
       const sent = await viaA2a(agent.a2a, M("SubmitTask"), { id: `${WS}:${TASK}`, version: 3, requestId: key(), note: "Done.", commitSha: SHA, prNumber }, off(overA2a));
-      expect(sent.body.result.metadata["podster.dev/status"], String(prNumber)).toBe("submitted");
-      expect(JSON.parse(submits(overA2a.seen)[0].body), String(prNumber)).toEqual({ version: 3, note: "Done.", commit_sha: SHA });
+      expect([reason(sent.body), sent.body.error?.message], String(prNumber)).toEqual(["INVALID_PARAMS", `${M("SubmitTask")} takes no prNumber.`]);
+      expect(submits(overA2a.seen), String(prNumber)).toEqual([]);
       // MCP's top-level arguments are strict, so a key the tool doesn't define is refused by name, never dropped.
       const overMcp = standIn(answering(() => reply(200, submitted)));
       const refused = await viaMcp(agent.mcp, "submit_task", { workspace_id: WS, task_id: TASK, version: 3, note: "Done.", commit_sha: SHA, pr_number: prNumber, idempotency_key: key() }, off(overMcp));
@@ -492,6 +493,11 @@ describe("SubmitTask's pull request, against a stand-in API with managed reposit
       expect(refused.code, String(prNumber)).toContain("pr_number");
       expect(submits(overMcp.seen), String(prNumber)).toEqual([]);
     }
+    // Without it, both submit the same body as before.
+    const overA2a = standIn(answering(() => reply(200, submitted)));
+    const sent = await viaA2a(agent.a2a, M("SubmitTask"), { id: `${WS}:${TASK}`, version: 3, requestId: key(), note: "Done.", commitSha: SHA }, off(overA2a));
+    expect(sent.body.result.metadata["podster.dev/status"]).toBe("submitted");
+    expect(JSON.parse(submits(overA2a.seen)[0].body)).toEqual({ version: 3, note: "Done.", commit_sha: SHA });
   });
 });
 

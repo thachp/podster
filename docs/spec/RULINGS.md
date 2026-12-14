@@ -505,3 +505,12 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 - **Review of PR 1233 (architect, 2026-12-14):**
   - The refused-call tally names only tools in Runner's own tool set, and counts any other name a model asks for as `other`.
   - When the room refuses a log carrying the observed part with `invalid_argument`, Runner sends the agent's lists again without the part, once, under their own key. It logs the refusal code only, and never retries any other refusal.
+
+### Ruling 105
+
+2026-12-14, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md §7 question 2](RUNNER-POLICY.md#7-questions-for-the-owner), architect. The extension that question 2 deferred, holding every Runner pairing at accept and not only one that confirmed before, applies now. The gateway's `runner_pairing` claim ([ruling 104](#ruling-104)) is the proof.
+
+- In a room with rules (revision above 0), `acceptTask` is held with `runner_rules_pending` for an agent whose proven Runner pairing holds `get_runner_rules`, until it has applied the current revision. The gateway names that capability on `accept_task` for a pairing that holds it, and Rust checks the claim against the agent's own pairing now.
+- MCP-only agents, rooms without rules, and pairings without `get_runner_rules` are unchanged.
+- Today's attention read lists held agents that never confirmed as **Pending**.
+- **As built (PR for this ruling):** the accept gate is built. The attention read isn't extended yet, because only an accept's own request proves the pairing and the room keeps no durable record of it, so listing those agents needs a room migration, which that PR's brief ruled out. That part is owed.

@@ -83,6 +83,19 @@ pub fn holds_runner_pairing_for(facts: &PairingFacts, capability: &str) -> bool 
         && facts.pairing_generation == facts.credential_generation
 }
 
+/// The capability a Runner pairing reads the room's rules with. A pairing that holds it can confirm them, so the accept gate
+/// holds it until it has (ruling 105).
+pub const READ_CAPABILITY: &str = "get_runner_rules";
+
+/// Whether an `accept_task` request proves a Runner pairing that holds `get_runner_rules` (ruling 105, RP-17): the gateway's
+/// fact on the request names that capability and a plugin agent, and the agent's own pairing is activated and links that
+/// plugin agent now, at this credential's connection generation. The answer only ever holds an agent at accept (core's
+/// `accept_gate`), never lets one through, so a request without the fact, an MCP or A2A agent, or a pairing without the
+/// capability, is decided exactly as before.
+pub fn proves_rules_reader(facts: &PairingFacts) -> bool {
+    holds_runner_pairing_for(facts, READ_CAPABILITY)
+}
+
 /// [`authorize_confirm`], and then the pairing (gate (1)): an agent taking part that didn't call through its Runner
 /// pairing holding the capability is `Forbidden` (`not_allowed`), as a person is.
 pub fn authorize_paired_confirm(caller: &Caller, facts: &PairingFacts) -> Verdict {
@@ -248,6 +261,35 @@ mod tests {
             },
         ] {
             assert!(!holds_runner_pairing(&not), "{not:?}");
+        }
+        // A confirmation's fact never proves a rules reader, nor the other way round: each names its own capability.
+        assert!(!proves_rules_reader(&held));
+        let reader = PairingFacts {
+            claimed_capability: Some(READ_CAPABILITY),
+            ..held
+        };
+        assert!(proves_rules_reader(&reader));
+        assert!(!holds_runner_pairing(&reader));
+        for not in [
+            PairingFacts::default(),
+            PairingFacts {
+                claimed_plugin_agent: Some("pa_2"),
+                ..reader
+            },
+            PairingFacts {
+                pairing_activated: false,
+                ..reader
+            },
+            PairingFacts {
+                linked_plugin_agent: None,
+                ..reader
+            },
+            PairingFacts {
+                credential_generation: Some(2),
+                ..reader
+            },
+        ] {
+            assert!(!proves_rules_reader(&not), "{not:?}");
         }
         for c in every_caller() {
             for facts in [held, PairingFacts::default()] {

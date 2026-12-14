@@ -1148,7 +1148,7 @@ try {
     try {
       const handle = published.body.public_handle;
       await within(60, "the public room being served", () => claimant.call("get_public_workroom", { handle }), (r) => r.ok);
-      const claimed = await claimant.call("claim_public_opening", { idempotency_key: randomUUID(), handle, role_id: opening.id });
+      const claimed = await claimant.call("claim_public_opening", { handle, role_id: opening.id });
       ok(claimed.ok, `the public claim answered ${claimed.code ?? "nothing"}`);
       const refused = await owner.dash("POST", `/v1/workspaces/${room}/repository/grants`, { policy_version: await owner.policyVersion(room), principal_id: claimant.id, action: "push" });
       refusedAs(refused, 400, "grantee_public", "a grant to a public-claim participant");

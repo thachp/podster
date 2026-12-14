@@ -12,7 +12,7 @@ import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-dele
 import { AUTH_BODY_FIELDS } from "./auth-bodies";
 import { handleRepositoryRecheck } from "./repository-recheck";
 import { mintAssertion, mintHostTokenSpend, type AgentLink, type Identity } from "./assertion";
-import { CAPABILITIES, capabilitiesFor, InvalidArguments, invalidArgumentsReason, jsonSchema, refusalReason, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
+import { CAPABILITIES, capabilitiesFor, InvalidArguments, inputSchema, invalidArgumentsReason, jsonSchema, refusalReason, routeListing, toApiCall, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
 import { EMAIL_LINK_ROUTE, EMAIL_LINK_SECONDS, EMAIL_VERIFY_ROUTE, emailSignInEnabled, handleEmailLink, handleEmailVerify, linkMustNotReach, linkTokenHash, sendSignInLink, type EmailBinding } from "./email-sign-in";
 import { handleTestSignUp, isTestEmail, TEST_ID_PREFIX, TEST_SESSION_SECONDS, TEST_SIGNUP_ROUTE, testPeopleAdmitted } from "./test-people";
 import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from "./downloads";
@@ -1694,7 +1694,7 @@ const mcpHandler = {
     const server = new McpServer({ name: "podster", version: "0.0.0" });
     // `deploy_release` is a tool only while the API itself says it answers the release routes (M6 step 6, 6g).
     for (const capability of capabilitiesFor(env, await routeListing(env.API))) {
-      server.registerTool(capability.name, { description: capability.description, inputSchema: zodShape(capability) as any }, async (args: Record<string, unknown>) => {
+      server.registerTool(capability.name, { description: capability.description, inputSchema: inputSchema(capability) as any }, async (args: Record<string, unknown>) => {
         // The code first, alone, then any reason the refusal gave (issue 870): its field and rule, never what was sent.
         const fail = (code: string, reason?: string) => ({ isError: true, content: [{ type: "text" as const, text: code }, ...(reason ? [{ type: "text" as const, text: reason }] : [])] });
         try {

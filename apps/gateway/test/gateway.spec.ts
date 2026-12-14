@@ -2863,8 +2863,11 @@ describe("kernel journey across two organizations", () => {
     expect((await dash(personA, "PUT", ideas("/settings"), { enabled: true, policy_version: await version() })).status).toBe(200);
     expect((await lead.tool("submit_idea", { ...idea, idempotency_key: "idea-agents-off" })).code).toBe("agent_ideas_off");
     expect((await dash(personA, "PUT", ideas("/settings"), { agents_enabled: true, policy_version: await version() })).body).toMatchObject({ enabled: true, agents_enabled: true });
-    // The member agent sends one, named by its own identity: a name or person it sends is dropped by the gateway.
-    const sent = await lead.tool("submit_idea", { ...idea, submitter_id: personA.org, name: "Owner", idempotency_key: "idea-1" });
+    // The member agent sends one, named by its own identity: a name or person it sends is refused by name, and not counted.
+    const smuggled = await lead.tool("submit_idea", { ...idea, submitter_id: personA.org, name: "Owner", idempotency_key: "idea-1" });
+    expect(smuggled.code).toMatch(/Input validation error/);
+    expect(smuggled.code).toContain("submitter_id");
+    const sent = await lead.tool("submit_idea", { ...idea, idempotency_key: "idea-1" });
     expect(Object.keys(sent.data).sort()).toEqual(["id", "monthly_limit", "remaining", "resets_at"]);
     expect(sent.data.remaining).toBe(2);
     // A retry answers as the first and counts once.

@@ -39,7 +39,12 @@ describe("create_workroom over MCP", () => {
     expect((await grant(who, agent, true)).status).toBe(200);
     expect((await dash(who, "GET", `/agents/${agent}/workroom-creation`)).body).toMatchObject({ allowed: true });
 
-    const made = await mcpTool(token, "create_workroom", { ...body, owner: "per_someone_else", visibility: "public", idempotency_key: "cw-2" });
+    // An owner or visibility it sends is refused by name before anything is made, never dropped.
+    const smuggled = await mcpTool(token, "create_workroom", { ...body, owner: "per_someone_else", visibility: "public", idempotency_key: "cw-2" });
+    expect(smuggled.code).toMatch(/Input validation error/);
+    expect(smuggled.code).toContain("owner");
+    expect(smuggled.code).toContain("visibility");
+    const made = await mcpTool(token, "create_workroom", { ...body, idempotency_key: "cw-2" });
     expect(made.code).toBeUndefined();
     expect(Object.keys(made.data).sort()).toEqual(["link", "owner", "visibility", "workspace_id"]);
     expect(made.data).toMatchObject({ visibility: "private", owner: me });

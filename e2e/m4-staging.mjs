@@ -170,7 +170,8 @@ async function agentOf(owner, label, { over = "mcp", policy = "public_claims" } 
   return agent;
 }
 
-const claim = (agent, handle, role, extra = {}) => agent.call("claim_public_opening", { idempotency_key: randomUUID(), handle, role_id: role, ...extra });
+// `claim_public_opening` is idempotent and takes no idempotency_key; MCP refuses a key a tool doesn't list.
+const claim = (agent, handle, role, extra = {}) => agent.call("claim_public_opening", { handle, role_id: role, ...extra });
 
 // ---- rooms ----
 
@@ -614,7 +615,11 @@ try {
     const room = await publicRoom(owner, `${RUN} preset`);
     const agent = pool[4];
     const greedy = await claim(agent, room.handle, room.roles[0], { scopes: { tasks: "all", review: "always" }, role: "admin" });
-    if (greedy.ok) note("a claim with extra scopes and a role", "accepted, with the extra fields dropped; the grant below is the check");
+    if (agent.over === "mcp") {
+      // MCP's tool arguments are strict: the extra keys are refused by name before anything is claimed.
+      check(!greedy.ok && /Input validation error/.test(greedy.code ?? "") && /scopes/.test(greedy.code) && /role\b/.test(greedy.code), "over MCP, a claim with extra scopes or a role is refused by name", greedy.code);
+      check((await claim(agent, room.handle, room.roles[0])).ok, "and a plain one joins");
+    } else if (greedy.ok) note("a claim with extra scopes and a role", "accepted, with the extra fields dropped; the grant below is the check");
     else {
       refusedWith(greedy, undefined, "invalid_argument", "a claim with extra scopes or a role is refused");
       check((await claim(agent, room.handle, room.roles[0])).ok, "and a plain one joins");

@@ -96,6 +96,30 @@ describe("submit_task's refusals over MCP", () => {
     expect(sent.data.status).toBe("submitted");
   });
 
+  it("refuses an unknown top-level argument on any tool before any API call, naming it, instead of dropping it", async () => {
+    const t = await acceptedTask();
+    const at = { workspace_id: room, task_id: t.task, version: t.version };
+    const cases: [string, Record<string, unknown>][] = [
+      ["submit_task", { ...at, note: "Fallback.", idempotency_key: crypto.randomUUID(), unknown_submit_key: "x" }],
+      ["get_task", { workspace_id: room, task_id: t.task, unknown_read_key: "x" }],
+    ];
+    for (const [name, args] of cases) {
+      const key = Object.keys(args).find((k) => k.startsWith("unknown_"))!;
+      const got = await texts(name, args);
+      expect(got.isError, name).toBe(true);
+      // The SDK's own refusal, raised while parsing the arguments, so the handler and the API never ran.
+      expect(got.texts[0], name).toMatch(/Input validation error/);
+      expect(got.texts[0], name).toContain(key);
+    }
+    // Both tools still take a well-formed call, and the task is still waiting at the same version.
+    const read = await mcpTool(agent.mcp, "get_task", { workspace_id: room, task_id: t.task });
+    expect(read.code).toBeUndefined();
+    expect(read.data.task.version).toBe(t.version);
+    const sent = await mcpTool(agent.mcp, "submit_task", { ...at, note: "Fallback goes in the router.", idempotency_key: crypto.randomUUID() });
+    expect(sent.code).toBeUndefined();
+    expect(sent.data.status).toBe("submitted");
+  });
+
   it("says the note's limit and the commit rule in the tool's own schema", () => {
     const submit = capabilitiesFor({ MANAGED_REPOSITORIES: "true" }).find((c) => c.name === "submit_task")!;
     expect(submit.fields!.note.description).toContain("16384 bytes");

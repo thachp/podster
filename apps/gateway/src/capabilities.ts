@@ -242,9 +242,17 @@ export function zodShape(capability: Capability) {
   return shape;
 }
 
+/**
+ * A tool's whole input: it refuses a top-level key it doesn't define, as the nested objects do, so MCP's tools never
+ * drop an agent's extra argument silently.
+ */
+export function inputSchema(capability: Capability) {
+  return z.object(zodShape(capability)).strict();
+}
+
 /** The JSON schema for Agent Auth capabilities. */
 export function jsonSchema(capability: Capability) {
-  return z.toJSONSchema(z.object(zodShape(capability)).strict());
+  return z.toJSONSchema(inputSchema(capability));
 }
 
 export type ApiCall = { method: string; path: string; body?: string; idempotencyKey?: string };

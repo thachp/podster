@@ -5,6 +5,10 @@
 //! Each list is named for its `operationId` in the doc line above it, and `packages/contracts/check.mjs` reads this file and
 //! requires every list to equal its operation's contract properties exactly, and every operation it lists as closed to have
 //! one here. Keep each list a plain array of string literals, with no comments inside it.
+//!
+//! A nested object in a body is closed the same way, with a list whose doc line names its operation and then its place:
+//! `plugin` for a property, `plugin.agents[]` for each item of an array, and `invitee{kind=person}` for the branch of a
+//! `oneOf` whose `kind` is that one value. check.mjs holds each of those to the contract's object there too.
 
 use crate::error::ApiError;
 use serde_json::Value;
@@ -157,6 +161,10 @@ pub(crate) const CREATE_INVITATION: &[&str] = &[
     "invitee",
     "work_role_id",
 ];
+/// `createInvitation` `invitee{kind=person}`
+pub(crate) const CREATE_INVITATION_PERSON: &[&str] = &["kind", "email"];
+/// `createInvitation` `invitee{kind=agent}`
+pub(crate) const CREATE_INVITATION_AGENT: &[&str] = &["kind", "agent_id"];
 /// `withdrawInvitation`
 pub(crate) const WITHDRAW_INVITATION: &[&str] = &["policy_version"];
 /// `clearRemoval`
@@ -180,6 +188,17 @@ pub(crate) const START_PAIRING: &[&str] = &["org_id", "plugin_host_id", "code", 
 pub(crate) const REDEEM_PAIRING: &[&str] = &["code"];
 /// `activatePairing`
 pub(crate) const ACTIVATE_PAIRING: &[&str] = &["key_thumbprint", "plugin"];
+/// `activatePairing` `plugin`
+pub(crate) const ACTIVATE_PAIRING_PLUGIN: &[&str] = &[
+    "host_id",
+    "host_owner",
+    "host_active",
+    "host_thumbprint",
+    "hosts_holding_key",
+    "agents",
+];
+/// `activatePairing` `plugin.agents[]`
+pub(crate) const ACTIVATE_PAIRING_PLUGIN_AGENT: &[&str] = &["id", "active"];
 /// `settlePairingSweep`
 pub(crate) const SETTLE_PAIRING_SWEEP: &[&str] = &["agent_ids"];
 

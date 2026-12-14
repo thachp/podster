@@ -72,8 +72,7 @@ export async function linkTokenHash(token: string) {
 
 const escapeHtml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-// The link's anchor is built outside the paragraph's template, as no template here holds another: packages/contracts reads
-// this file for AUTH_BODY_FIELDS, and its scanner can't follow a backtick inside `${…}`.
+// The link's anchor is built outside the paragraph's template, so each line reads as one plain template.
 const htmlLine = (line: string, link?: string) => (line === link ? `<a href="${escapeHtml(line)}">Sign in to Podster</a>` : escapeHtml(line));
 
 const send = (env: Env, to: string, subject: string, lines: string[], link?: string) =>

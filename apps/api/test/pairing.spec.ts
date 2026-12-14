@@ -445,6 +445,63 @@ describe("confirming", () => {
   });
 });
 
+describe("a confirmation's closed body, at every depth", () => {
+  // The body, its `plugin` and each of its agents name only their own fields. The gateway writes `plugin` from its own tables.
+  const extras = (agent: string) => {
+    const facts = factsFor(agent);
+    return [
+      { ...plugged(agent, KEY), note: "x" },
+      { key_thumbprint: KEY, plugin: { ...facts, host_name: "x" } },
+      { key_thumbprint: KEY, plugin: { ...facts, agents: [{ ...facts.agents[0], name: "x" }] } },
+    ];
+  };
+
+  it("refuses an unnamed field from the starter, and activates, connects and links nothing", async () => {
+    const who = admin();
+    const { agent, code } = await start(who);
+    await redeem(agent, code);
+    for (const body of extras(agent)) {
+      const refused = await person(who, "POST", `/v1/pairing/${agent}/activate`, body);
+      expect([refused.status, refused.code], refused.text).toEqual([400, "invalid_argument"]);
+    }
+    const read = (await person(who, "GET", `/v1/pairing/${agent}`)).body;
+    expect([read.status, read.plugin_agent_id ?? null]).toEqual(["redeemed", null]);
+    expect(read.history.map((e: any) => e.type)).toEqual(["pairing.started", "pairing.redeemed"]);
+    expect((await person(who, "GET", `/v1/agents/${agent}`)).code).toBe("agent_not_found");
+    expect((await person(who, "POST", `/v1/pairing/${agent}/activate`, plugged(agent, KEY))).status).toBe(200);
+    // A repeat with one is refused too, and still names the agent it linked without it.
+    for (const body of extras(agent)) expect((await person(who, "POST", `/v1/pairing/${agent}/activate`, body)).code).toBe("invalid_argument");
+    expect((await person(who, "POST", `/v1/pairing/${agent}/activate`, plugged(agent, KEY))).status).toBe(200);
+  });
+
+  it("answers everyone else, and every other refusal, the same with or without one", async () => {
+    const who = admin();
+    const { agent, code } = await start(who);
+    const same = async (as: Person, plain: unknown, expected: string) => {
+      const answers = [];
+      for (const body of [plain, ...extras(agent)]) {
+        const res = await person(as, "POST", `/v1/pairing/${agent}/activate`, body);
+        answers.push([res.status, res.code]);
+      }
+      expect(answers[0][1]).toBe(expected);
+      expect(answers.every((a) => a[0] === answers[0][0] && a[1] === answers[0][1]), JSON.stringify(answers)).toBe(true);
+    };
+    // Not yet redeemed.
+    await same(who, plugged(agent, KEY), "invalid_transition");
+    await redeem(agent, code);
+    // Another admin, the starter no longer an admin, and a thumbprint other than the redeemed one.
+    await same(admin(), plugged(agent, KEY), "not_found");
+    await same({ ...who, adminOrgs: [] }, plugged(agent, KEY), "not_allowed");
+    const wrongKey = await person(who, "POST", `/v1/pairing/${agent}/activate`, { ...plugged(agent, OTHER_KEY), note: "x" });
+    expect(wrongKey.code).toBe("not_allowed");
+    // A plugin agent on another host is refused by the binding rule, extra field or not.
+    for (const body of [plugged(agent, KEY, { host_owner: "per_someone_else" }), { ...plugged(agent, KEY, { host_owner: "per_someone_else" }), note: "x" }]) {
+      expect((await person(who, "POST", `/v1/pairing/${agent}/activate`, body)).code).toBe("not_allowed");
+    }
+    expect((await person(who, "GET", `/v1/pairing/${agent}`)).body.status).toBe("redeemed");
+  });
+});
+
 describe("canceling", () => {
   it("is the starter's, ends the session for good, and is safe to repeat", async () => {
     const who = admin();

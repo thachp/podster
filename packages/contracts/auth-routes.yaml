@@ -48,6 +48,20 @@ paths:
           application/json: { schema: { $ref: "#/components/schemas/ClaimBody" } }
           application/x-www-form-urlencoded: { schema: { $ref: "#/components/schemas/ClaimBody" } }
       responses: { "200": { description: "agent_id, org_id" }, "400": { description: "`invalid_argument`" }, "401": { description: "`sign_in_required`" }, "403": { description: "`not_allowed` or `host_owned_by_another_person`" }, "409": { description: "`organization_deleting`" }, "429": { description: "`rate_limited`" } }
+  /authorize:
+    post:
+      operationId: approveConsentForm
+      tags: [commands]
+      summary: "The gateway's own host: its consent page's form, which approves an OAuth client as an agent. A signed-in person (401 `sign_in_required`), within their consent limit (429 `rate_limited`) and from our own origin (403 `not_allowed`). A body that isn't a form is 400 `invalid_argument`. Otherwise it is `decideConsent`'s approval, with the same checks and answers in the same order. A field the form doesn't name is refused with 400 `invalid_argument` only after all of those, and before anything is written. Answers a 302 to the client's redirect URI"
+      requestBody: { required: true, content: { application/x-www-form-urlencoded: { schema: { $ref: "#/components/schemas/ConsentFormBody" } } } }
+      responses: { "302": { description: "to the client" }, "400": { description: "`invalid_argument` or `invalid_request`" }, "401": { description: "`sign_in_required`" }, "403": { description: "`not_allowed`" }, "409": { description: "`organization_deleting` or `already_linked`" }, "429": { description: "`rate_limited`" } }
+  /sign-in:
+    post:
+      operationId: startProviderSignIn
+      tags: [commands]
+      summary: "The gateway's own host: its sign-in page's form, which starts a provider's sign-in. From our own origin (403 `not_allowed`); a body that isn't a form, or a `provider` that isn't set up here, is 400 `invalid_argument`. A field the form doesn't name is refused with 400 `invalid_argument` only after those, before the provider's sign-in is started, so a refused request sets no cookie. `next` is a page of ours to return to, else `/signed-in`. Answers a 302 to the provider, or 502 `sign_in_unavailable`"
+      requestBody: { required: true, content: { application/x-www-form-urlencoded: { schema: { $ref: "#/components/schemas/SignInFormBody" } } } }
+      responses: { "302": { description: "to the provider" }, "400": { description: "`invalid_argument`" }, "403": { description: "`not_allowed`" }, "502": { description: "`sign_in_unavailable`" } }
   /api/auth/sign-in/magic-link:
     post:
       operationId: requestEmailSignInLink
@@ -67,6 +81,21 @@ components:
         org_id: { type: string, description: "Required to approve" }
         link_agent_id: { type: string, description: "An existing agent to connect the client as; empty or absent for a new one" }
         agent_name: { type: string, description: "A new agent's name, trimmed, then at most 200 bytes" }
+    ConsentFormBody:
+      type: object
+      additionalProperties: false
+      properties:
+        oauth_query: { type: string, description: "The authorization request's query string, starting with `?`" }
+        org_id: { type: string }
+        link_agent_id: { type: string, description: "An existing agent to connect the client as; empty for a new one" }
+        agent_name: { type: string, description: "A new agent's name, trimmed, then at most 200 bytes" }
+    SignInFormBody:
+      type: object
+      additionalProperties: false
+      required: [provider]
+      properties:
+        provider: { type: string, enum: [github, google] }
+        next: { type: string }
     ClaimBody:
       type: object
       additionalProperties: false

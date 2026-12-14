@@ -4,18 +4,28 @@
 // so a quote or `//` inside one changes nothing; and a match must be a whole expression or array entry, not a substring
 // of a longer one.
 //
+// A template literal's `${…}` is read as code, nested templates included, so a read inside one is seen.
+//
 // What it can't see: a regular expression after `)` or `]` (read as division, as TypeScript's grammar mostly does), a
-// `${…}` holding a backtick inside a template literal, a call through another name, and a passthrough that refuses
-// `/v1/pairing` in a helper it calls.
+// call through another name, and a passthrough that refuses `/v1/pairing` in a helper it calls.
 
 /** Characters after which a `/` starts a regular expression rather than dividing. */
 const BEFORE_REGEX = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
 const KEYWORDS_BEFORE_REGEX = /(?:^|[^\w$])(?:return|typeof|case|do|else|in|of|void|yield|await)\s*$/;
 
-/** The source with every comment replaced by spaces, keeping line breaks. With `strings`, string contents are blanked too. */
+/**
+ * The source with every comment replaced by spaces, keeping line breaks. With `strings`, string contents are blanked too,
+ * but a template literal's `${…}` is code, read as code, so a read inside one counts as a read. Lengths are kept.
+ */
 export function blank(source, { strings = false } = {}) {
+  return scan(source, 0, false, strings).out;
+}
+
+/** Scans code from `start`; inside a `${…}`, stops at its closing brace and answers where that is. */
+function scan(source, start, interpolation, strings) {
   let out = "";
-  let i = 0;
+  let i = start;
+  let depth = 0;
   const keep = (text) => (out += text);
   const space = (text) => (out += text.replace(/[^\n]/g, " "));
   while (i < source.length) {
@@ -44,19 +54,47 @@ export function blank(source, { strings = false } = {}) {
       const literal = source.slice(i, j + 1);
       keep(strings ? literal.replace(/[^\n]/g, " ") : literal);
       i = j + 1;
-    } else if (c === '"' || c === "'" || c === "`") {
+    } else if (c === '"' || c === "'") {
       let j = i + 1;
       while (j < source.length && source[j] !== c) j += source[j] === "\\" ? 2 : 1;
       const literal = source.slice(i, j + 1);
       if (strings) keep(c + literal.slice(1, -1).replace(/[^\n]/g, " ") + (j < source.length ? c : ""));
       else keep(literal);
       i = j + 1;
+    } else if (c === "`") {
+      // A template literal: its text is a string's, and each `${…}` in it is code, scanned to its own closing brace.
+      keep(c);
+      let j = i + 1;
+      const text = (part) => (strings ? space(part) : keep(part));
+      while (j < source.length && source[j] !== "`") {
+        if (source[j] === "\\") {
+          text(source.slice(j, j + 2));
+          j += 2;
+        } else if (source[j] === "$" && source[j + 1] === "{") {
+          keep("${");
+          const inner = scan(source, j + 2, true, strings);
+          keep(inner.out);
+          j = inner.end;
+          if (j < source.length) keep("}");
+          j += 1;
+        } else {
+          text(source[j]);
+          j += 1;
+        }
+      }
+      if (j < source.length) keep("`");
+      i = j + 1;
     } else {
+      if (interpolation && c === "{") depth += 1;
+      if (interpolation && c === "}") {
+        if (depth === 0) return { out, end: i };
+        depth -= 1;
+      }
       keep(c);
       i += 1;
     }
   }
-  return out;
+  return { out, end: source.length };
 }
 
 /** The body of a top-level `function name(...) {...}`, braces balanced over blanked text, or null. */

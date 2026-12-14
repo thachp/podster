@@ -280,3 +280,81 @@ describe("a sign-in link request's closed body", () => {
     expect([...s.sent, ...limited.sent]).toEqual([]);
   });
 });
+
+/** As `sameRefusal`, for a form: the same status, code and answer with or without a field the form doesn't name. */
+async function sameFormRefusal(send: (fields: Record<string, string>) => Promise<Response>, fields: Record<string, string>, expected: [number, string]) {
+  const plain = await answerOf(await send(fields));
+  const extra = await answerOf(await send({ ...fields, invited_org_id: "org_other" }));
+  expect([plain.status, plain.code]).toEqual(expected);
+  expect([extra.status, extra.code, extra.body]).toEqual([plain.status, plain.code, plain.body]);
+}
+const onGateway = (path: string, init: RequestInit, overrides: object = {}) => worker.fetch(new Request(BASE + path, { redirect: "manual", ...init }), { ...e, ...overrides } as never, ctx);
+const formInit = (fields: Record<string, string>, headers: Record<string, string> = {}): RequestInit => ({ method: "POST", headers: { origin: BASE, "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(fields) });
+
+describe("the consent page's form is closed", () => {
+  const VERIFIER = "local-test-verifier-".padEnd(64, "y");
+  async function authorizeQuery() {
+    const reg = await post("/oauth/register", { redirect_uris: ["https://client.test/cb"], client_name: "Form client", token_endpoint_auth_method: "none" });
+    const { client_id } = await reg.json<{ client_id: string }>();
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(VERIFIER));
+    const challenge = btoa(String.fromCharCode(...new Uint8Array(digest))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    return `?${new URLSearchParams({ response_type: "code", client_id, redirect_uri: "https://client.test/cb", scope: "mcp", code_challenge: challenge, code_challenge_method: "S256", state: "s" })}`;
+  }
+  const approve = (who: Person | null, { origin = BASE, overrides = {} }: { origin?: string; overrides?: object } = {}) => (fields: Record<string, string>) =>
+    onGateway("/authorize", formInit(fields, { origin, ...(who ? { cookie: who.cookie } : {}) }), overrides);
+
+  it("refuses a field the form doesn't name from someone who may approve, and connects nothing", async () => {
+    const a = await signUp();
+    const query = await authorizeQuery();
+    const before = await agentsOf(a);
+    for (const extra of [{ note: "x" }, { decision: "approve" }] as Record<string, string>[]) {
+      const refused = await approve(a)({ oauth_query: query, org_id: a.org, agent_name: "Form agent", ...extra });
+      expect([refused.status, (await answerOf(refused)).code]).toEqual([400, "invalid_argument"]);
+    }
+    expect(await agentsOf(a)).toEqual(before);
+    const approved = await approve(a)({ oauth_query: query, org_id: a.org, agent_name: "Form agent", link_agent_id: "" });
+    expect(approved.status).toBe(302);
+    expect(new URL(approved.headers.get("location")!).searchParams.get("code")).toBeTruthy();
+    expect((await agentsOf(a)).length).toBe(before.length + 1);
+  });
+
+  it("answers whoever its own checks refuse the same with or without one", async () => {
+    const [a, b] = [await signUp(), await signUp()];
+    const query = await authorizeQuery();
+    const before = await agentsOf(a);
+    const fields = { oauth_query: query, org_id: a.org };
+    await sameFormRefusal(approve(null), fields, [401, "sign_in_required"]);
+    await sameFormRefusal(approve(a, { origin: "https://elsewhere.test" }), fields, [403, "not_allowed"]);
+    await sameFormRefusal(approve(a, { overrides: { RL_SENSITIVE: refusing("consent:") } }), fields, [429, "rate_limited"]);
+    await sameFormRefusal(approve(a), { ...fields, oauth_query: "?client_id=nope" }, [400, "invalid_request"]);
+    await sameFormRefusal(approve(a), { ...fields, org_id: b.org }, [403, "not_allowed"]);
+    await sameFormRefusal(approve(a), { ...fields, agent_name: "x".repeat(201) }, [400, "invalid_argument"]);
+    await sameFormRefusal(approve(a), { ...fields, link_agent_id: "agt_nope" }, [403, "not_allowed"]);
+    expect(await agentsOf(a)).toEqual(before);
+    const team = await newOrg(a);
+    await holdForDelete(team, await personOf(a));
+    await sameFormRefusal(approve(a), { oauth_query: await authorizeQuery(), org_id: team }, [409, "organization_deleting"]);
+  });
+});
+
+describe("the sign-in page's form is closed", () => {
+  const start = (fields: Record<string, string>, origin = BASE) => onGateway("/sign-in", formInit(fields, { origin }));
+
+  it("refuses a field the form doesn't name before the provider's sign-in starts, so it sets no cookie", async () => {
+    for (const extra of [{ note: "x" }, { callbackURL: "https://evil.test" }] as Record<string, string>[]) {
+      const refused = await start({ provider: "github", next: "/claim?agent_id=a", ...extra });
+      expect([refused.status, (await answerOf(refused)).code]).toEqual([400, "invalid_argument"]);
+      expect(refused.headers.getSetCookie()).toEqual([]);
+      expect(refused.headers.get("location")).toBeNull();
+    }
+    const started = await start({ provider: "github", next: "/claim?agent_id=a" });
+    expect(started.status).toBe(302);
+    expect(started.headers.getSetCookie().length).toBeGreaterThan(0);
+  });
+
+  it("answers what it refuses before then the same with or without one", async () => {
+    await sameFormRefusal((fields) => start(fields, "https://elsewhere.test"), { provider: "github" }, [403, "not_allowed"]);
+    await sameFormRefusal(start, { provider: "google" }, [400, "invalid_argument"]);
+    await sameFormRefusal(start, { provider: "nope", next: "/" }, [400, "invalid_argument"]);
+  });
+});

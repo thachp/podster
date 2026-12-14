@@ -28,8 +28,16 @@
 //!   a Runner pairing holding `get_runner_rules` (ruling 105: the gateway's `runner_pairing` claim on `accept_task`, checked
 //!   against the agent's Principal's pairing now), can't accept a task while the current revision isn't applied
 //!   (`runner_rules_pending`), decided by core's `accept_gate` in `acceptTask`'s own transaction.
-//! - **Departure** ([`on_departure`], gate (4)): an agent's status row is deleted in the transaction that removes it from
-//!   the room, whatever the path, and when a room deletion ends every place; it comes back as Pending if it rejoins.
+//! - **The held marker** ([`mark_held`], the amendment to ruling 105): when the gate holds an accept whose request proved
+//!   such a pairing for an agent that never confirmed here, a small transaction of its own, after the refused accept rolled
+//!   back, records the agent's ID with when and at which revision (`runner_rules_held`, the step `runner_rules_held`,
+//!   `0130_runner_rules_held.sql`). It is a state row, not an event: no room member reads it as a room fact, and only
+//!   Today's attention read ([`attention`]) uses it, to list that agent as Pending to its controller. It never authorizes:
+//!   the accept gate keeps deciding from the request and the status row now. A confirmation that writes the agent's status
+//!   row deletes it, since the row then speaks for the agent.
+//! - **Departure** ([`on_departure`], gate (4)): an agent's status row and held marker are deleted in the transaction that
+//!   removes it from the room, whatever the path, and when a room deletion ends every place; it comes back as Pending if
+//!   it rejoins.
 //!
 //! **The tables' CHECKs are looser than core** (gate (6)): they hold types, ranges and the character sets, while
 //! `RunnerRules::from_stored` holds the canonical form (tools in order and each once, hosts sorted, unique and each a host
@@ -41,10 +49,10 @@
 //! hosts and tools are never in a log line, an event, an audit row or an inbox event: the audit row holds the revision only.
 use super::*;
 use podster_core::runner_rules::{
-    accept_gate, check_keys, check_rules, decide_confirm, decide_set, over_confirm_limit, status,
-    ConfirmOutcome, Confirmation, Current, EffectiveSummary, FailCode, RepoReport, RulesDraft,
-    RulesError, RunnerRules, SetOutcome, Status, StatusRow, CHANGED, CONFIRM_WINDOW_MS,
-    MAX_REPO_ID, SCHEMA,
+    accept_gate, check_keys, check_rules, decide_confirm, decide_set, marks_held,
+    over_confirm_limit, status, ConfirmOutcome, Confirmation, Current, EffectiveSummary, FailCode,
+    RepoReport, RulesDraft, RulesError, RunnerRules, SetOutcome, Status, StatusRow, CHANGED,
+    CONFIRM_WINDOW_MS, MAX_REPO_ID, SCHEMA,
 };
 use podster_policy::runner_rules::{
     authorize_agent_status, authorize_paired_confirm, controls_agent, may_list_status,
@@ -52,9 +60,10 @@ use podster_policy::runner_rules::{
 };
 use std::collections::HashMap;
 
-/// Erased with a deleted room's content (`room_delete::erase_if_due`), before the core tables. The room's rules and each
-/// agent's confirmation status: room settings and agent IDs, revisions and codes, naming no other table.
-pub(super) const ERASED: &[&str] = &["runner_rules", "runner_rules_status"];
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), before the core tables. The room's rules, each
+/// agent's confirmation status and the held markers: room settings and agent IDs, times, revisions and codes, naming no
+/// other table.
+pub(super) const ERASED: &[&str] = &["runner_rules", "runner_rules_status", "runner_rules_held"];
 
 /// A confirmation body's keys: the revision, the outcome, a code, the effective summary's five fields and the repository
 /// its Runner last confirmed (ruling 103).
@@ -660,6 +669,8 @@ pub(super) fn handle_confirm(
         ConfirmOutcome::Unchanged => (row, updated_at),
         ConfirmOutcome::Write(next) => {
             store_status(sql, &caller.id, &next, now)?;
+            // Its status row now says whether it is held, so the held marker has nothing left to say.
+            clear_held(sql, &caller.id)?;
             (next, Some(now))
         }
     };
@@ -772,14 +783,92 @@ pub(super) fn proves_runner_pairing(paired: &Paired) -> bool {
     proves_rules_reader(&paired.facts())
 }
 
-/// Deletes a leaver's status row, in the departure's transaction (decision 11; the #1046 server-slice gate (4)): it comes
-/// back as Pending if it rejoins, and holds nothing about an agent no longer here.
+/// Whether an accept refused with this error, whose request proved a Runner pairing (`proven_runner`), may have been held
+/// by the gate for an agent that never confirmed, so [`mark_held`] should look.
+pub(super) fn held_by_gate(proven_runner: bool, refused: &ApiError) -> bool {
+    proven_runner && refused.code() == Some("runner_rules_pending")
+}
+
+/// Records the held marker (the amendment to ruling 105) after the accept gate held an accept whose request proved a Runner
+/// pairing holding `get_runner_rules`. Its own transaction, since the refused accept rolled back and wrote nothing (no task
+/// state, no event, no outbox). It decides again from the room's state now: only an agent taking part, with no status row
+/// (core's `marks_held`), in a room with rules. An agent that confirmed before needs none, as its status row lists it.
+///
+/// A failure here changes nothing about the accept, which was already refused before this runs: it is logged by the room's
+/// and agent's IDs and dropped, and Today misses that row until the agent's next held accept.
+pub(super) fn mark_held(state: &State, identity: &Identity) {
+    let sql = state.storage().sql();
+    let who = identity.clone();
+    let marked = transaction_sync(state, move || {
+        let caller = resolve_caller(&sql, &who)?.caller;
+        if caller.kind != PrincipalKind::Agent {
+            return Ok(());
+        }
+        let revision = current(&sql)?.revision;
+        let (row, _) = status_row(&sql, &caller.id)?;
+        if !marks_held(revision, &row) {
+            return Ok(());
+        }
+        #[cfg(feature = "failpoints")]
+        if rows(
+            &sql,
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_fail_runner_held'",
+            vec![],
+        )
+        .is_ok_and(|found| !found.is_empty())
+        {
+            return Err(ApiError::internal("injected held marker failure"));
+        }
+        let now = now_ms();
+        exec(
+            &sql,
+            "INSERT INTO runner_rules_held (agent_id, first_held_at, last_held_at, last_held_revision) VALUES (?, ?, ?, ?)
+               ON CONFLICT (agent_id) DO UPDATE SET last_held_at = max(excluded.last_held_at, runner_rules_held.last_held_at),
+                 last_held_revision = excluded.last_held_revision",
+            vec![
+                caller.id.as_str().into(),
+                now.into(),
+                now.into(),
+                i64::try_from(revision).unwrap_or(i64::MAX).into(),
+            ],
+        )
+    });
+    if marked.is_err() {
+        let room = super::objects::room_id(&state.storage().sql()).unwrap_or_default();
+        console_log!(
+            "{}",
+            json!({ "at": "runner_rules.held_unrecorded", "room": room, "agent": identity.id })
+        );
+    }
+}
+
+/// Whether the agent holds a held marker here.
+fn is_marked_held(sql: &SqlStorage, agent: &str) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT agent_id FROM runner_rules_held WHERE agent_id = ?",
+        vec![agent.into()],
+    )?
+    .is_empty())
+}
+
+fn clear_held(sql: &SqlStorage, agent: &str) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM runner_rules_held WHERE agent_id = ?",
+        vec![agent.into()],
+    )
+}
+
+/// Deletes a leaver's status row and held marker, in the departure's transaction (decision 11; the #1046 server-slice gate
+/// (4)): it comes back as Pending if it rejoins, and holds nothing about an agent no longer here.
 pub(super) fn on_departure(sql: &SqlStorage, principal: &str) -> R<()> {
     exec(
         sql,
         "DELETE FROM runner_rules_status WHERE agent_id = ?",
         vec![principal.into()],
-    )
+    )?;
+    clear_held(sql, principal)
 }
 
 /// The room's side of `listRunnerRulesAttention` (`crate::runner_rules_attention`, its `INTERNAL_ATTENTION` path): the
@@ -792,12 +881,13 @@ pub(super) fn on_departure(sql: &SqlStorage, principal: &str) -> R<()> {
 /// administers that organization now, from the gateway's current membership read (`admin_orgs`). A room's owner or admin
 /// who doesn't control an agent gets none of its rows here, though `listRunnerRulesStatus` shows them the room's status.
 ///
-/// A row needs attention exactly when core's `accept_gate` refuses the agent on its status row alone
-/// (`runner_rules_pending`): it confirmed here before, either way, and hasn't applied the current revision, so its status
-/// is `pending` (held until it confirms) or `not_applied` (Couldn't apply). An agent that never confirmed isn't listed:
-/// ruling 105 holds a never-confirmed Runner pairing at accept, but only its accept's request proves the pairing, and the
-/// room keeps no durable record of that, so this read can't tell it apart from an MCP agent. A room with no rules, or an
-/// archived one, where nothing is accepted, lists none.
+/// A row needs attention exactly when core's `accept_gate` refuses the agent (`runner_rules_pending`), taking the held
+/// marker for the proven pairing: it confirmed here before, either way, and hasn't applied the current revision, so its
+/// status is `pending` (held until it confirms) or `not_applied` (Couldn't apply); or it never confirmed but the gate held
+/// an accept whose request proved its Runner pairing holding `get_runner_rules` ([`mark_held`], ruling 105 and its
+/// amendment), so its status is `pending`. An agent that never confirmed and was never held so (an MCP agent) isn't
+/// listed. The marker only lists a row here; the accept gate never reads it. A room with no rules, or an archived one,
+/// where nothing is accepted, lists none.
 pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
     if identity.kind != "person" {
         return Err(ApiError::api(403, "person_only"));
@@ -832,7 +922,8 @@ pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
             continue;
         }
         let (row, updated_at) = status_row(sql, &agent)?;
-        if accept_gate(revision, &row, false).is_ok() {
+        let marked = !row.confirmed_before() && is_marked_held(sql, &agent)?;
+        if accept_gate(revision, &row, marked).is_ok() {
             continue;
         }
         let mut answer = room_row(&agent, revision, &row, updated_at);

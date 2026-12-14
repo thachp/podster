@@ -128,6 +128,17 @@ describe("Today's Runner rules cards (issue 1046)", () => {
       ["ws_2", "held", ["agt_c", "agt_p"]],
     ]);
   });
+
+  it("shows an agent held before its Runner ever confirmed (ruling 105) on the same hold card as the demo's", () => {
+    // The API's row for it: pending, nothing confirmed, never reported.
+    const never = { ...row(), confirmed_revision: 0, updated_at: null };
+    const read = rulesAttentionOf(answer([never, row({ agent_id: "agt_p", confirmed_revision: 3, updated_at: 1 } as Partial<RulesAttentionRow>)]));
+    expect(read.state).toBe("read");
+    if (read.state !== "read") return;
+    expect(rulesCardsOf(read.rows).map((card) => [card.workspace, card.kind, card.agents])).toEqual([["ws_1", "held", ["agt_c", "agt_p"]]]);
+    show(read);
+    expect(within(decisions()).getByRole("article")).toHaveTextContent("Coding Agent and Planner can't accept tasks in Order tracker yet");
+  });
 });
 
 describe("Today's site request cards (issue 1046, RUNNER-POLICY.md section 12)", () => {

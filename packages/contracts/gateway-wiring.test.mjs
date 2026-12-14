@@ -31,6 +31,10 @@ check("an array entry in a single-quoted string doesn't count", passthroughRefus
 check("a template-quoted prefix in real code passes", passthroughRefuses(passthrough('  return !path.startsWith(`/v1/pairing`);'), "/v1/pairing"), true);
 check("a real refusal after a template passes", passthroughRefuses(passthrough('  const note = `a ${b}`;\n  return !path.startsWith("/v1/pairing");'), "/v1/pairing"), true);
 check("no function, no refusal", passthroughRefuses('const allowedPassthrough = () => !path.startsWith("/v1/pairing");', "/v1/pairing"), false);
+check("a refusal hidden after a regular expression after `)` doesn't count", passthroughRefuses(passthrough(`  if (x) /'/.test(y);\n  const note = '!path.startsWith("/v1/pairing")';\n  if (z) /'/.test(w);\n  return true;`), "/v1/pairing"), false);
+check("a regular expression after `)` before the function also fails safe", passthroughRefuses(`if (x) /'/.test(y);\nconst note = '${passthrough('  return !path.startsWith("/v1/pairing");')}';`, "/v1/pairing"), false);
+check("a real refusal after a real division after `)` passes", passthroughRefuses(passthrough('  const half = (a + b) / 2;\n  return !path.startsWith("/v1/pairing");'), "/v1/pairing"), true);
+check("a real refusal after a real division passes", passthroughRefuses(passthrough('  const half = a / 2;\n  return !path.startsWith("/v1/pairing");'), "/v1/pairing"), true);
 const LINK = "/v1/workspaces/{ws}/repository/link";
 check("a path with a parameter passes as a regular expression's test", passthroughRefuses(passthrough('  return !path.startsWith("/v1/agents") && !/^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link(?:\\/|$)/.test(path);'), LINK), true);
 check("a path with a parameter needs the whole path", passthroughRefuses(passthrough('  return !/^\\/v1\\/workspaces\\/[^/]+\\/repository/.test(path);'), LINK), false);

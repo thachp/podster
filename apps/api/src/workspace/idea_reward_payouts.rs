@@ -1150,8 +1150,6 @@ impl Workspace {
         })
     }
 
-    /// One reward refund's work: the create under its attempt's key (only within the 23 hours Stripe keeps it, past which an
-    /// outcome never learned is `failed`, never sent again), or a read of the refund Stripe made. Answers a word for the log.
     /// [`settle_reward_refund`] in its own transaction, answering `word` for the log, or `nudged` when a nudge moved the
     /// refund's due time while its pass ran and nothing was settled.
     fn settle_reward_refund_as(
@@ -1179,6 +1177,8 @@ impl Workspace {
         Ok(if settled { word } else { "nudged" })
     }
 
+    /// One reward refund's work: the create under its attempt's key (only within the 23 hours Stripe keeps it, past which an
+    /// outcome never learned is `failed`, never sent again), or a read of the refund Stripe made. Answers a word for the log.
     async fn reward_refund_pass(&self, stripe: &Stripe, reward: &str) -> R<&'static str> {
         let sql = self.state.storage().sql();
         let found = rows(

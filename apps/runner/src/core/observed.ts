@@ -75,9 +75,12 @@ const bytes = (text: string) => new TextEncoder().encode(text).byteLength;
 /** A lowercase DNS name, as the server takes it. */
 export const isObservedHost = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= OBSERVED_LIMITS.host_bytes && v.split(".").every((l) => LABEL.test(l));
 
-/** A tool's name for the tally: the gate's own name when it is one, else `other`, so a model's made-up name never travels. */
-export function toolLabel(name: unknown): string {
-  return typeof name === "string" && TOOL.test(name) ? name : "other";
+/**
+ * A tool's name for the tally (ruling 104, review of PR 1233): a name in `known`, Runner's own tool set, as it is; any other
+ * name the model asks for counts as `other`, so no model-chosen name is ever stored or sent.
+ */
+export function toolLabel(name: unknown, known: ReadonlySet<string>): string {
+  return typeof name === "string" && known.has(name) && TOOL.test(name) ? name : "other";
 }
 
 /** A refusal's code for the tally: Runner's own codes are `[a-z0-9_]`; anything else reads as `refused`. */

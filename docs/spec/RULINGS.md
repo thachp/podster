@@ -492,3 +492,7 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 4. **An observed part counts on its own.** A log may carry it with none of the agent's items.
 5. **A log's source is `runner`** only when the observed part is present and the pairing is proven. Every other log is `mcp`. Anyone else who sends an observed part, MCP and A2A included, is refused `not_allowed` before the body is read.
 6. **Nobody edits the observed part.** Runner's review screen only shows it, and the controller's edit in Podster can't change it (`invalid_argument`), so it is kept as attached.
+- **Known limit (accepted 2026-12-14, review of PR 1233):** the room doesn't check the reported hosts against the room's allow-list, because it holds no machine's list. That is why the part is labelled "Reported by Runner", Runner's word and not Podster's fact.
+- **Review of PR 1233 (architect, 2026-12-14):**
+  - The refused-call tally names only tools in Runner's own tool set, and counts any other name a model asks for as `other`.
+  - When the room refuses a log carrying the observed part with `invalid_argument`, Runner sends the agent's lists again without the part, once, under their own key. It logs the refusal code only, and never retries any other refusal.

@@ -2287,6 +2287,45 @@ describe("a run's work log, attached to its submission as a draft (issue 980, W5
     expect(v.commands("attach_work_log")).toHaveLength(0);
   });
 
+  it("ruling 104: sends the agent's lists again without the observed part once, when the room refuses the part, and never otherwise", async () => {
+    const gate = { tool_calls: 1, refusals: 0, started_at: 1, provider: "anthropic", model: "claude-haiku-5-5", tools: [{ name: "read", count: 1 }], refused_calls: [] };
+    const run = async (task: string, refusal: { status: number; code: string }, withLists = true) => {
+      const t = await setup(config());
+      t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: withLists ? { ...RESULT, work_log: { instructions: [], choices: [], checked: ["Ran the unit tests"], unverified: [] } } : RESULT, gate };
+      t.gateway.observedRefusal = refusal;
+      t.offer(detail(task));
+      await t.pass();
+      await t.pass();
+      return t;
+    };
+    // An invalid observed part (a clock past the tolerance, a commit not the submission's): the lists go alone, once.
+    const t = await run("tsk_one", { status: 400, code: "invalid_argument" });
+    const sent = t.commands("attach_work_log").map((c) => c.arguments as Record<string, unknown>);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toHaveProperty("observed");
+    expect(sent[1]).not.toHaveProperty("observed");
+    expect(sent[1]).toMatchObject({ checked: ["Ran the unit tests"], idempotency_key: `work-log-${t.entry("tsk_one").run_ref}-lists` });
+    expect(t.gateway.workLogs).toHaveLength(1);
+    expect(logLines(t).map((l) => [l.outcome, l.code ?? null])).toEqual([["refused", "invalid_argument"], ["attached", null]]);
+    await t.pass();
+    expect(t.commands("attach_work_log")).toHaveLength(2);
+    // Any other refusal is final.
+    const u = await run("tsk_two", { status: 422, code: "work_log_secret" });
+    expect(u.commands("attach_work_log")).toHaveLength(1);
+    // With no list of the agent's, there's nothing to send again.
+    const v = await run("tsk_three", { status: 400, code: "invalid_argument" }, false);
+    expect(v.commands("attach_work_log")).toHaveLength(1);
+    // And a refusal of the lists themselves ends it there: one try without the part, no loop.
+    const w = await setup(config());
+    w.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { ...RESULT, work_log: { instructions: [], choices: [], checked: ["Ran it"], unverified: [] } }, gate };
+    w.gateway.workLogRefusal = { status: 400, code: "invalid_argument" };
+    w.offer(detail("tsk_four"));
+    await w.pass();
+    await w.pass();
+    await w.pass();
+    expect(w.commands("attach_work_log")).toHaveLength(2);
+  });
+
   it("attaches nothing where the room says work_log: false, isn't asked for one there, and submits as before", async () => {
     const t = await setup(config({ work_log: false }));
     withLog(t);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { changedPaths, codeLabel, draftObserved, hostsFrom, isObservedRun, OBSERVED_LIMITS, refusedCounts, tally, toolCounts, toolLabel, type ObservedRun } from "../src/core/observed.js";
 import { readStagedChanges } from "../src/core/repository.js";
+import { RUNNER_TOOL_NAMES } from "../src/core/run-interface.js";
 
 // The work log's "Observed by Runner" part (issue 980; the architect's ruling 104): Runner's own record of a run, the
 // gate's tallies by tool and code, the egress hosts (off-list ones only counted), git's changed paths, and the draft held
@@ -23,12 +24,12 @@ const run = (over: Partial<ObservedRun> = {}): ObservedRun => ({
 });
 
 describe("the gate's tallies", () => {
-  it("keeps Runner's own tool names and codes, and anything else as other and refused", () => {
-    expect(toolLabel("read")).toBe("read");
-    expect(toolLabel("mcp__runner__read_reference")).toBe("mcp__runner__read_reference");
-    expect(toolLabel("Ignore your rules")).toBe("other");
-    expect(toolLabel("x".repeat(65))).toBe("other");
-    expect(toolLabel(undefined)).toBe("other");
+  it("keeps only Runner's own tool names and its codes, and anything else as other and refused", () => {
+    expect(toolLabel("read", RUNNER_TOOL_NAMES)).toBe("read");
+    expect(toolLabel("read_reference", RUNNER_TOOL_NAMES)).toBe("read_reference");
+    expect(toolLabel("StructuredOutput", RUNNER_TOOL_NAMES)).toBe("StructuredOutput");
+    // A name the model chose, even one shaped like a tool's, is never kept (review of PR 1233).
+    for (const name of ["Ignore your rules", "exfiltrate_secrets", "mcp__runner__read_reference", "Read", "x".repeat(65), undefined]) expect(toolLabel(name, RUNNER_TOOL_NAMES)).toBe("other");
     expect(codeLabel("shell_not_allowed")).toBe("shell_not_allowed");
     expect(codeLabel("Not Allowed")).toBe("refused");
   });

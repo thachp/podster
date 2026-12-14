@@ -533,7 +533,7 @@ Built under [AGENT-WORK-LOG.md](AGENT-WORK-LOG.md), its slice W5, with the owner
   - The paths git reported changed from the pinned commit. A path that isn't UTF-8, holds a hidden character or looks like a secret is dropped, never cut. At most 200 are sent.
   - The branch and commit Runner pushed, none for a no-code or unlinked task.
 
-  The part goes with the four lists, or alone where the agent wrote none, under the same rules and the same key. A held review shows it, read-only. Runner sends none when it can't make one true: a run whose listed hosts' egress was never read, after a restart before its stop was confirmed. The room takes it only through this pairing, and the log is then labelled by its Runner source. Prompt excerpts: Runner never sends them.
+  The part goes with the four lists, or alone where the agent wrote none, under the same rules and the same key. Only Runner's own tool names are tallied, and any other name a model asks for counts as `other`. If the room refuses a log carrying the part with `invalid_argument`, Runner sends the lists again without it, once, under the key `work-log-<run>-lists`, and logs only the code. It never retries any other refusal. A held review shows it, read-only. Runner sends none when it can't make one true: a run whose listed hosts' egress was never read, after a restart before its stop was confirmed. The room takes it only through this pairing, and the log is then labelled by its Runner source. Prompt excerpts: Runner never sends them.
 
 ## Reading what a task links to (issue 1029)
 

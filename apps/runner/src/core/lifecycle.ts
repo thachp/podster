@@ -2388,7 +2388,12 @@ export class Lifecycle {
     if (!(await this.deps.poller.granted()).has("attach_work_log")) return notAttached("pair_again_for_work_log");
     // Ruling 104: the observed part is Runner's own record, built again from it now, never from the agent's words; the room
     // takes it only through this pairing, proven in Rust.
-    const args = { workspace_id: entry.workspace_id, task_id: entry.task_id, submission_no: String(submissionNo), ...(cleaned?.ok ? cleaned.log : {}), ...(observed ? { observed } : {}), idempotency_key: `work-log-${entry.run_ref}` };
+    const lists = { workspace_id: entry.workspace_id, task_id: entry.task_id, submission_no: String(submissionNo), ...(cleaned?.ok ? cleaned.log : {}) };
+    let args: Record<string, unknown> = { ...lists, ...(observed ? { observed } : {}), idempotency_key: `work-log-${entry.run_ref}` };
+    // Ruling 104 (review of PR 1233): once only, an `invalid_argument` on a log carrying the observed part is taken as the
+    // part refused (a clock past the tolerance, a commit that isn't the submission's), and the agent's own lists are sent
+    // again without it, under their own key, so they aren't lost. Never for any other refusal, and never a second time.
+    let withoutObserved = !observed || !cleaned?.ok;
     const wait = signal ?? new AbortController().signal;
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
       if (wait.aborted) return;
@@ -2402,7 +2407,11 @@ export class Lifecycle {
         if (meaningOf(error) !== "transient") {
           // Podster decides: no person linked on the credential, the submission reviewed or replaced, a secret it still sees.
           this.log("lifecycle.work_log", "refused", entry, { status: error.status, code: error.code });
-          return;
+          if (withoutObserved || error.code !== "invalid_argument") return;
+          withoutObserved = true;
+          args = { ...lists, idempotency_key: `work-log-${entry.run_ref}-lists` };
+          attempt = -1;
+          continue;
         }
         if (attempt + 1 < COMMAND_TRIES) await this.backoff(attempt, wait, error);
       }

@@ -49,8 +49,12 @@ check(finds("createOrganization: the contract names `slug`", { mutate: (d) => { 
   check(finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + "\nnamesOnly(body, OLD_ORG_BODY_FIELDS.createOrganization);"] }), "a longer name ending in the list's is no read");
   check(finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + "\nnamesOnly(body, other.ORG_BODY_FIELDS.createOrganization);"] }), "another object's property of that name is no read");
   check(!finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + "\nnamesOnly(body, ORG_BODY_FIELDS.createOrganization);"] }), "a real read still counts");
+  check(!finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + "\nconst t = `${namesOnly(body, ORG_BODY_FIELDS.createOrganization)}`;"] }), "a read inside a template's ${…} counts");
+  check(!finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + "\nconst t = `a ${`b ${namesOnly(body, ORG_BODY_FIELDS.createOrganization)}`} c`;"] }), "a read inside a nested template's ${…} counts");
+  check(finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + "\nconst t = `${x} ORG_BODY_FIELDS.createOrganization ${y}`;"] }), "a list named in a template's text, between two ${…}, is no read");
 }
 check(listsRead(['const a = "x"; namesOnly(b, ORG_BODY_FIELDS.one); // ORG_BODY_FIELDS.two\nconst c = "ORG_BODY_FIELDS.three";']).size === 1, "listsRead counts code, not comments or strings");
+check([...listsRead(["const p = `<p>${namesOnly(b, ORG_BODY_FIELDS.one) ? `${{ a: 1 }.a}` : \"ORG_BODY_FIELDS.two\"}</p> ORG_BODY_FIELDS.three`; ORG_BODY_FIELDS.four;"])].sort().join(), "four,one", "listsRead counts code inside a template's ${…}, braces and nested templates included");
 
 // The sign-in and connect routes, against AUTH_BODY_FIELDS (architect 2026-12-13).
 {
@@ -65,7 +69,7 @@ check(listsRead(['const a = "x"; namesOnly(b, ORG_BODY_FIELDS.one); // ORG_BODY_
   check(orgBodyProblems(parse(authText), auth, authReaders, AUTH_LISTS).length === 0, "auth-routes.yaml and AUTH_BODY_FIELDS as they are pass");
   {
     const { lists, problems } = gatewayBodyLists(auth, AUTH_LISTS);
-    check(problems.length === 0 && ["decideConsent", "decideClaim", "claimAgent", "requestEmailSignInLink"].every((id) => lists.has(id)), "every sign-in and connect body has a list in auth-bodies.ts");
+    check(problems.length === 0 && ["decideConsent", "decideClaim", "claimAgent", "requestEmailSignInLink", "approveConsentForm", "startProviderSignIn"].every((id) => lists.has(id)), "every sign-in and connect body has a list in auth-bodies.ts");
   }
   check(findsAuth("decideConsent: its body isn't closed", { mutate: (d) => { delete d.components.schemas.ConsentDecisionBody.additionalProperties; } }), "an open consent body is found");
   check(findsAuth("requestEmailSignInLink: the contract names `name`", { mutate: (d) => { d.components.schemas.EmailLinkBody.properties.name = { type: "string" }; } }), "a sign-in field the gateway refuses is found");
@@ -73,8 +77,11 @@ check(listsRead(['const a = "x"; namesOnly(b, ORG_BODY_FIELDS.one); // ORG_BODY_
   check(findsAuth("decideClaim: AUTH_BODY_FIELDS has no list", { source: auth.replace(/  decideClaim: \[[^\]]*\],\n/, "") }), "a missing claim list is found");
   check(findsAuth("claimAgent: its application/x-www-form-urlencoded body isn't closed", { mutate: (d) => { d.paths["/claim"].post.requestBody.content["application/x-www-form-urlencoded"].schema = { type: "object", properties: {} }; } }), "an open form body is found");
   check(findsAuth("claimAgent: its application/x-www-form-urlencoded body names other fields", { mutate: (d) => { d.paths["/claim"].post.requestBody.content["application/x-www-form-urlencoded"].schema = { type: "object", additionalProperties: false, properties: { agent_id: { type: "string" } } }; } }), "a form body naming other fields is found");
+  check(findsAuth("startProviderSignIn: its body isn't closed", { mutate: (d) => { delete d.components.schemas.SignInFormBody.additionalProperties; } }), "an open form-only body is found");
+  check(findsAuth("approveConsentForm: the contract names `decision`", { mutate: (d) => { d.components.schemas.ConsentFormBody.properties.decision = { type: "string" }; } }), "a form-only field the gateway refuses is found");
+  check(findsAuth("startProviderSignIn has a body that isn't JSON or only a form", { mutate: (d) => { d.paths["/sign-in"].post.requestBody.content["text/plain"] = { schema: { type: "string" } }; } }), "a form body beside another that isn't JSON is found");
   check(findsAuth("no `export const AUTH_BODY_FIELDS", { source: auth.replace("export const AUTH_BODY_FIELDS", "const AUTH_BODY_FIELDS") }), "a moved auth block is found");
-  for (const [id, file] of [["requestEmailSignInLink", 1], ["decideConsent", 0], ["claimAgent", 0]]) {
+  for (const [id, file] of [["requestEmailSignInLink", 1], ["decideConsent", 0], ["claimAgent", 0], ["approveConsentForm", 0], ["startProviderSignIn", 0]]) {
     const unread = authReaders.map((text, i) => (i === file ? text.replaceAll(`AUTH_BODY_FIELDS.${id}`, "[]") : text));
     check(unread[file] !== authReaders[file], `the gateway reads AUTH_BODY_FIELDS.${id}`);
     check(findsAuth(`no gateway code reads AUTH_BODY_FIELDS.${id}`, { using: unread }), `${id}'s list unread is found`);

@@ -46,7 +46,10 @@ pub(super) fn create(
     let invitee = body["invitee"]
         .as_object()
         .ok_or_else(ApiError::invalid_argument)?;
-    if invitee.keys().any(|k| k != "kind" && k != "agent_id") {
+    if invitee
+        .keys()
+        .any(|k| !closed::CREATE_INVITATION_AGENT.contains(&k.as_str()))
+    {
         return Err(ApiError::invalid_argument());
     }
     let agent = invitee

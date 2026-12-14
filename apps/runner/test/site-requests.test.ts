@@ -21,6 +21,7 @@ import {
   parseSiteAnswers,
   planSiteRequests,
   pruneSiteRequests,
+  readCloseAnswer,
   roomListsOf,
   SITE_LIMITS,
   type SiteAnswer,
@@ -31,7 +32,10 @@ import { MemoryStateStore } from "../src/core/state.js";
 import { MemorySecretStore } from "../src/core/storage.js";
 import { TRUST_STATEMENT_SHA256, TRUST_STATEMENT_VERSION } from "../src/core/trust.js";
 import { notListedHosts } from "../src/node/egress-network.js";
-import { runConfigNetwork, type ConfigNetworkDeps } from "../src/node/config-network-command.js";
+import { runConfigNetwork, type ConfigNetworkDeps, type SiteCloser } from "../src/node/config-network-command.js";
+import { GatewayError } from "../src/core/errors.js";
+import { AuthorityEnded } from "../src/core/poller.js";
+import { logLine } from "../src/core/runtime.js";
 import { policyText } from "../src/node/policy-file.js";
 import { trustFile } from "../src/node/trust-file.js";
 import type { Terminal } from "../src/node/prompter.js";
@@ -409,7 +413,28 @@ function terminal(replies: string[], tty = true): Terminal & { shown: string[]; 
   return { inputIsTTY: tty, outputIsTTY: tty, shown, asked, write: (text) => void shown.push(text), question: async (prompt) => (asked.push(prompt), replies.shift() ?? "") };
 }
 
-async function command(replies: string[], requests: SiteRequest[], opts: { tty?: boolean; answers?: unknown; policy?: string; readAnswers?: () => Promise<unknown> } = {}) {
+type CloseCall = { capability: string; args: Record<string, unknown> };
+/** A stand-in for the agent's connection: answers each close as the server would for an open request, unless told otherwise. */
+function fakeCloser(opts: { answer?: (args: Record<string, unknown>) => unknown; granted?: string[]; open?: () => never } = {}) {
+  const calls: CloseCall[] = [];
+  const events: string[] = [];
+  let opened = 0;
+  const closer = async (): Promise<SiteCloser> => {
+    opened += 1;
+    if (opts.open) opts.open();
+    return {
+      granted: async () => new Set(opts.granted ?? ["close_runner_site_request"]),
+      request: async (capability, args) => {
+        calls.push({ capability, args: structuredClone(args) });
+        events.push(`close:${String(args.outcome)}`);
+        return opts.answer ? opts.answer(args) : { request_id: args.request_id, state: args.outcome };
+      },
+    };
+  };
+  return { closer, calls, events, opened: () => opened };
+}
+
+async function command(replies: string[], requests: SiteRequest[], opts: { tty?: boolean; answers?: unknown; policy?: string; readAnswers?: () => Promise<unknown>; close?: ReturnType<typeof fakeCloser> } = {}) {
   // Under this worktree, never the owner's real Runner home.
   const home = await mkdtemp(join(new URL(".", import.meta.url).pathname, ".tmp-config-network-"));
   made.push(home);
@@ -420,16 +445,22 @@ async function command(replies: string[], requests: SiteRequest[], opts: { tty?:
   const said: string[] = [];
   const term = terminal(replies, opts.tty);
   const runs: RunsState = { ...emptyRuns(), site_requests: requests };
+  const close = opts.close ?? fakeCloser();
+  const logged: string[] = [];
+  const files = policyText(home);
   const deps: ConfigNetworkDeps = {
     home,
     terminal: term,
     now: () => NOW + 1_000,
     say: (line) => void said.push(line),
     runs: async () => runs,
-    policy: policyText(home),
-    answers: { read: opts.readAnswers ?? (async () => stored), write: async (record) => void (written.push(record), (stored = record)) },
+    policy: { read: files.read, write: async (next, previous) => (close.events.push("policy"), files.write(next, previous)) },
+    answers: { read: opts.readAnswers ?? (async () => stored), write: async (record) => void (close.events.push("answers"), written.push(record), (stored = record)) },
+    closer: close.closer,
+    newKey: () => "close_key_1",
+    log: (at, outcome, fields) => void logged.push(logLine(at, outcome, fields)),
   };
-  return { home, term, said, written, text, code: await runConfigNetwork(deps), policy: async () => readFile(join(home, "policy.json"), "utf8") };
+  return { home, term, said, written, text, close, logged, code: await runConfigNetwork(deps), policy: async () => readFile(join(home, "policy.json"), "utf8") };
 }
 
 describe("podster config network", () => {
@@ -526,7 +557,7 @@ describe("podster config network", () => {
     };
     // The command read the policy before the owner's edit: the guarded write must keep the edit.
     const guarded = { ...policy, read: async () => text };
-    const code = await runConfigNetwork({ home, terminal: term, now: () => NOW, say: (l) => void said.push(l), runs: async () => ({ ...emptyRuns(), site_requests: [request()] }), policy: guarded, answers: { read: async () => null, write: async (r) => void written.push(r) } });
+    const code = await runConfigNetwork({ home, terminal: term, now: () => NOW, say: (l) => void said.push(l), runs: async () => ({ ...emptyRuns(), site_requests: [request()] }), policy: guarded, answers: { read: async () => null, write: async (r) => void written.push(r) }, closer: fakeCloser().closer });
     expect(code).toBe(0);
     expect(written).toEqual([]);
     expect(said.some((l) => l.includes("changed while you answered"))).toBe(true);
@@ -534,13 +565,127 @@ describe("podster config network", () => {
   });
 });
 
+describe("podster config network closes Podster's request before it applies any answer (the architect's ruling 2026-12-13)", () => {
+  const SRQ = `srq_${"0".repeat(32)}`;
+  const answersText = JSON.stringify({ version: 1, answers: [answer({ key: "key_old", host: "old.example.com", outcome: "left_out" })] });
+
+  it("reads Podster's answer strictly: only this request closed with this answer lets anything apply", () => {
+    const r = request();
+    expect(readCloseAnswer(r, "added_once", { request_id: SRQ, state: "added_once" })).toEqual({ kind: "closed" });
+    expect(readCloseAnswer(r, "added", { request_id: SRQ, state: "declined" })).toEqual({ kind: "declined" });
+    expect(readCloseAnswer(r, "added", { request_id: SRQ, state: "expired" })).toEqual({ kind: "ended", state: "expired" });
+    expect(readCloseAnswer(r, "added", { request_id: SRQ, state: "added_once" })).toEqual({ kind: "ended", state: "added_once" });
+    for (const bad of [null, "added", {}, { request_id: SRQ }, { request_id: SRQ, state: "open" }, { request_id: SRQ, state: "Added" }, { request_id: `srq_${"1".repeat(32)}`, state: "added" }]) {
+      expect(readCloseAnswer(r, "added", bad)).toEqual({ kind: "unclear" });
+    }
+    expect(readCloseAnswer(request({ request_id: null }), "added", { request_id: null, state: "added" })).toEqual({ kind: "unclear" });
+  });
+
+  it("closes with the owner's answer first, then writes: Allow for this task, Allow in this room and Leave it out", async () => {
+    const once = await command(["t", "y"], [request()]);
+    expect(once.close.events).toEqual(["close:added_once", "answers"]);
+    expect(once.close.calls).toEqual([{ capability: "close_runner_site_request", args: { workspace_id: ROOM, request_id: SRQ, outcome: "added_once", idempotency_key: "close_key_1" } }]);
+    const room = await command(["r", "y"], [request()]);
+    expect(room.close.events).toEqual(["close:added", "policy", "answers"]);
+    expect(JSON.parse(await room.policy()).rooms[0].network).toContain("pypi.org");
+    const left = await command(["l"], [request()]);
+    expect(left.close.events).toEqual(["close:left_out", "answers"]);
+    expect(left.written.at(-1)?.answers.map((a) => a.outcome)).toEqual(["left_out"]);
+    // IDs and codes only in the log: never the host.
+    expect([...once.logged, ...room.logged, ...left.logged].every((l) => !/pypi\.org/.test(l) && l.includes(SRQ))).toBe(true);
+    expect(once.logged).toEqual([logLine("site_request.closed", "closed", { workspace: ROOM, task: "tsk_one", target: SRQ, code: "added_once" })]);
+    // A refused y, or a skip, closes nothing.
+    const no = await command(["t", "n", ""], [request(), request({ key: "key_2", host: "files.example.com", filed_at: NOW + 1 })]);
+    expect(no.close.calls).toEqual([]);
+  });
+
+  const failures: [string, () => ReturnType<typeof fakeCloser>, string][] = [
+    ["a network error", () => fakeCloser({ answer: () => { throw new GatewayError(0, "network"); } }), "couldn't be reached"],
+    ["a server error", () => fakeCloser({ answer: () => { throw new GatewayError(503, "unavailable"); } }), "couldn't be reached"],
+    ["a refusal", () => fakeCloser({ answer: () => { throw new GatewayError(403, "not_allowed"); } }), "refused to close this request (not_allowed)"],
+    ["an unknown request", () => fakeCloser({ answer: () => { throw new GatewayError(403, "not_allowed"); } }), "not_allowed"],
+    ["an ended connection", () => fakeCloser({ answer: () => { throw new AuthorityEnded(); } }), "connection has ended"],
+    ["a pairing without the close", () => fakeCloser({ granted: ["request_runner_site"] }), "before Runner could close"],
+    ["no pairing here", () => fakeCloser({ open: () => { throw new Error("not paired"); } }), "is it paired?"],
+    ["an answer for another request", () => fakeCloser({ answer: (a) => ({ request_id: `srq_${"1".repeat(32)}`, state: a.outcome }) }), "didn't say this request closed"],
+    ["an unreadable answer", () => fakeCloser({ answer: () => "closed" }), "didn't say this request closed"],
+    ["a request still open", () => fakeCloser({ answer: (a) => ({ request_id: a.request_id, state: "open" }) }), "didn't say this request closed"],
+    ["a request that expired", () => fakeCloser({ answer: (a) => ({ request_id: a.request_id, state: "expired" }) }), "closed already (expired)"],
+    ["a request the controller declined on the web", () => fakeCloser({ answer: (a) => ({ request_id: a.request_id, state: "declined" }) }), "already left pypi.org out on Podster"],
+  ];
+  for (const [name, make, says] of failures) {
+    it(`applies and records nothing after ${name}, leaving policy.json and site-answers.json byte for byte`, async () => {
+      for (const replies of [["t", "y"], ["r", "y"], ["l"]]) {
+        const home = await mkdtemp(join(new URL(".", import.meta.url).pathname, ".tmp-config-network-"));
+        made.push(home);
+        await writeFile(join(home, "site-answers.json"), answersText, { mode: 0o600 });
+        const close = make();
+        const r = await command(replies, [request()], { close, readAnswers: trustFile(home, "site-answers.json") });
+        expect(r.code).toBe(0);
+        expect(r.written).toEqual([]);
+        expect(close.events.filter((e) => !e.startsWith("close:"))).toEqual([]);
+        expect(await r.policy()).toBe(r.text);
+        expect(await readFile(join(home, "site-answers.json"), "utf8")).toBe(answersText);
+        expect(r.said.join("\n")).toContain(says);
+        expect(r.said.join("\n")).toContain("nothing was changed or recorded for this one");
+        expect(r.said.at(-1)).toBe("0 of 1 answered.");
+        expect(r.logged.every((l) => !/pypi\.org/.test(l) && l.includes('"outcome":"not_closed"'))).toBe(true);
+      }
+    });
+  }
+
+  it("takes a request already closed with the same answer as closed, so an answer whose write failed applies on the next try", async () => {
+    // The first try closed it as added, then policy.json changed before the write: nothing was added or recorded.
+    const home = await mkdtemp(join(new URL(".", import.meta.url).pathname, ".tmp-config-network-"));
+    made.push(home);
+    const text = `${JSON.stringify(policyConfig(), null, 2)}\n`;
+    await writeFile(join(home, "policy.json"), text, { mode: 0o600 });
+    const server = new Map<string, string>();
+    const closer = fakeCloser({ answer: (a) => (server.has(String(a.request_id)) || server.set(String(a.request_id), String(a.outcome)), { request_id: a.request_id, state: server.get(String(a.request_id)) }) });
+    const written: SiteAnswers[] = [];
+    const said: string[] = [];
+    const files = policyText(home);
+    const first = await runConfigNetwork({ home, terminal: terminal(["r", "y"]), now: () => NOW, say: (l) => void said.push(l), runs: async () => ({ ...emptyRuns(), site_requests: [request()] }), policy: { read: files.read, write: async (next) => files.write(next, "not the text read") }, answers: { read: async () => null, write: async (r) => void written.push(r) }, closer: closer.closer });
+    expect([first, written, await readFile(join(home, "policy.json"), "utf8")]).toEqual([0, [], text]);
+    expect(said.join("\n")).toContain("Podster's request is closed; run `podster config network` again");
+    // The second try closes again: the server answers added, unchanged, and the host is added.
+    const second = await runConfigNetwork({ home, terminal: terminal(["r", "y"]), now: () => NOW, say: (l) => void said.push(l), runs: async () => ({ ...emptyRuns(), site_requests: [request()] }), policy: files, answers: { read: async () => null, write: async (r) => void written.push(r) }, closer: closer.closer });
+    expect(second).toBe(0);
+    expect(JSON.parse(await readFile(join(home, "policy.json"), "utf8")).rooms[0].network).toContain("pypi.org");
+    expect(written.at(-1)?.answers.map((a) => a.outcome)).toEqual(["added"]);
+    expect(closer.calls.map((c) => c.args.outcome)).toEqual(["added", "added"]);
+    // A host policy.json already lists is still closed first, then recorded.
+    const listed = await command(["r", "y"], [request({ host: "github.com" })]);
+    expect(listed.close.events).toEqual(["close:added", "answers"]);
+  });
+
+  it("a request Podster never confirmed: Leave it out is recorded here only, an Allow is refused, and nothing is sent", async () => {
+    const left = await command(["l"], [request({ state: "unknown", request_id: null })]);
+    expect([left.close.calls, left.close.opened()]).toEqual([[], 0]);
+    expect(left.written.at(-1)?.answers.map((a) => a.outcome)).toEqual(["left_out"]);
+    for (const replies of [["t", "y"], ["r", "y"]]) {
+      const r = await command(replies, [request({ state: "unknown", request_id: null })]);
+      expect([r.close.calls, r.close.opened(), r.written, await r.policy()]).toEqual([[], 0, [], r.text]);
+      expect(r.said.join("\n")).toContain("never confirmed this request");
+    }
+  });
+
+  it("opens the agent's connection once for many answers, and not at all for skips", async () => {
+    const r = await command(["t", "y", "l"], [request(), request({ key: "key_2", host: "files.example.com", filed_at: NOW + 1, request_id: `srq_${"2".repeat(32)}` })]);
+    expect(r.close.opened()).toBe(1);
+    expect(r.close.calls.map((c) => [c.args.request_id, c.args.outcome])).toEqual([[SRQ, "added_once"], [`srq_${"2".repeat(32)}`, "left_out"]]);
+    const skipped = await command([""], [request()]);
+    expect(skipped.close.opened()).toBe(0);
+  });
+});
+
 describe("who names the site request tool", () => {
-  it("only the site requests module, the lifecycle's import of it and the capability list name request_runner_site", async () => {
+  it("only the site requests module, the lifecycle's import of it and the capability list name request_runner_site or close_runner_site_request", async () => {
     const src = new URL("../src/", import.meta.url);
     for (const file of (await readdir(src, { recursive: true })).filter((f) => f.endsWith(".ts"))) {
       const text = await readFile(new URL(file, src), "utf8");
       const allowed = ["core/site-requests.ts", "core/capabilities.ts"].includes(file);
-      expect([file, /["']request_runner_site["']/.test(text) && !allowed]).toEqual([file, false]);
+      expect([file, /["'](request_runner_site|close_runner_site_request)["']/.test(text) && !allowed]).toEqual([file, false]);
     }
   });
 });

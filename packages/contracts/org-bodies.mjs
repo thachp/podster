@@ -9,6 +9,7 @@
 import { blank } from "./gateway-wiring.mjs";
 
 const METHODS = ["get", "post", "put", "patch", "delete"];
+const FORM = "application/x-www-form-urlencoded";
 
 /** Which list a contract's bodies are checked against, and where it lives. The defaults are organizations.yaml's. */
 export const ORG_LISTS = { constant: "ORG_BODY_FIELDS", file: "organizations.ts", contract: "organizations.yaml" };
@@ -56,16 +57,18 @@ export function orgBodyProblems(doc, gatewaySource, readers = null, which = ORG_
       const op = item[method];
       if (!op || !op.requestBody) continue;
       const content = op.requestBody.content ?? {};
-      const schema = resolve(doc, content["application/json"]?.schema);
-      if (!schema) { problems.push(`${contract}: ${op.operationId} has a body that isn't JSON`); continue; }
+      // A JSON body, or a form only: a route that answers only our own pages' forms, such as `/authorize` and `/sign-in`.
+      const media = content["application/json"] ? "application/json" : Object.keys(content).join() === FORM ? FORM : null;
+      const schema = media && resolve(doc, content[media]?.schema);
+      if (!schema) { problems.push(`${contract}: ${op.operationId} has a body that isn't JSON or only a form`); continue; }
       if (schema.additionalProperties !== false) problems.push(`${contract}: ${op.operationId}: its body isn't closed`);
       const properties = Object.keys(schema.properties ?? {});
       // A route that also takes a form takes the same fields, closed the same way.
-      for (const [media, entry] of Object.entries(content)) {
-        if (media === "application/json") continue;
+      for (const [type, entry] of Object.entries(content)) {
+        if (type === media) continue;
         const other = resolve(doc, entry?.schema);
-        if (other?.additionalProperties !== false) problems.push(`${contract}: ${op.operationId}: its ${media} body isn't closed`);
-        if (Object.keys(other?.properties ?? {}).sort().join() !== [...properties].sort().join()) problems.push(`${contract}: ${op.operationId}: its ${media} body names other fields than its JSON body`);
+        if (other?.additionalProperties !== false) problems.push(`${contract}: ${op.operationId}: its ${type} body isn't closed`);
+        if (Object.keys(other?.properties ?? {}).sort().join() !== [...properties].sort().join()) problems.push(`${contract}: ${op.operationId}: its ${type} body names other fields than its JSON body`);
       }
       bodies.set(op.operationId, new Set(properties));
     }

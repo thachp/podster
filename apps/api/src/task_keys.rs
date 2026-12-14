@@ -3,8 +3,9 @@
 //!
 //! A key is given in the transaction that makes its task, from the counter that transaction moves on, so two tasks never
 //! share a number and a number is never given twice. The prefix is written with the room's first task, or by step 74 for
-//! a room that already had tasks, and a trigger refuses any change to it after. A key is a label only: nothing is looked
-//! up or allowed by it, and each read that shows one has already decided the reader may see its task.
+//! a room that already had tasks, and a trigger refuses any change to it after. A key is a label only: nothing is allowed
+//! by it, and each read that shows one has already decided the reader may see its task. The task read alone also takes a
+//! key in place of the ID (ruling 106, [`task_of_key`]), and then authorizes the ID it names exactly as a read by ID.
 use crate::error::ApiError;
 use crate::store::{exec, int, rows, text};
 use podster_core::task_key::{format_key, prefix_from_name, valid_prefix, FALLBACK_PREFIX};
@@ -104,6 +105,31 @@ pub fn of_task(sql: &SqlStorage, task_id: &str) -> R<Option<String>> {
     )?
     .first()
     .map(|r| format_key(&prefix, int(&r["number"]) as u64)))
+}
+
+/// The task a stable key (`HW-24`) names in this room, or `None` for anything that isn't one of this room's keys: another
+/// prefix, a number never given, or text that isn't a key at all (a task ID). It decides nothing about who may read the
+/// task: the caller passes the ID it answers to the same read, and its authorization, as an ID (ruling 106).
+pub fn task_of_key(sql: &SqlStorage, key: &str) -> R<Option<String>> {
+    if !podster_core::references::is_task_key(key) {
+        return Ok(None);
+    }
+    let Some((given, number)) = key.split_once('-') else {
+        return Ok(None);
+    };
+    let (Some(prefix), Ok(number)) = (prefix(sql)?, number.parse::<i64>()) else {
+        return Ok(None);
+    };
+    if given != prefix {
+        return Ok(None);
+    }
+    Ok(rows(
+        sql,
+        "SELECT task_id FROM task_key WHERE number = ?",
+        vec![number.into()],
+    )?
+    .first()
+    .and_then(|r| text(&r["task_id"])))
 }
 
 /// A task's key from a row read with [`NUMBER_COLUMN`], and the room's prefix read once for the whole read.

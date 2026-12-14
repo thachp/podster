@@ -115,5 +115,6 @@ export default defineConfig({
   // same pinned version, so this suite needs no install in apps/runner.
   resolve: { alias: { "@auth/agent": fileURLToPath(new URL("./node_modules/@auth/agent/dist/index.js", import.meta.url)) } },
   // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
-  test: { testTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] },
+  // A hook gets the bound a test gets: a CI runner can stall about 21 s, past vitest's 10 s default hook bound (as in apps/api).
+  test: { testTimeout: 30000, hookTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] },
 });

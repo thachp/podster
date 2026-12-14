@@ -518,6 +518,15 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 - **Known limit (accepted 2026-12-14, security review of PR 1239):** before an agent first confirms in a room, the hold is per credential, not per agent. A Runner-paired agent that has never confirmed can still accept over MCP or another credential, which carries no claim, and its owner can revoke its `get_runner_rules` grant. Once it has confirmed, its status row holds it on every credential. This gap is accepted for now, together with the deferred attention row.
 - **Availability (same review):** the room reads its own rules revision first and asks the agent's Principal about its pairing only for a claimed accept in a room with rules. A failed Principal read refuses that accept (fail closed). A room that gets rules between that read and the accept's transaction decides that one accept as it did before this ruling.
 
+### Ruling 106
+
+2026-12-14, issue [#1029](https://github.com/thachp/podster/issues/1029) follow-up, [RUNNER-REFERENCES.md section 7](RUNNER-REFERENCES.md#7-out-of-scope), architect. Anchors and **Copy link** for a task's submissions and thread messages, demo first, then the web:
+
+1. **Copy link always names the task by its stable key**, as `/w/{room}/tasks/HW-24#submission-2`, never by the task's ID.
+2. **The link grammar is the one `crates/core/src/references.rs` reads:** `#submission-{n}` and `#message-{id}`. Opening such a link shows the task, scrolled to its target and marked briefly.
+3. A link is plain text. It grants nothing, and who may open the task still decides what it shows.
+4. **Amended (architect, 2026-12-14):** the task page and the API's task read resolve a stable key (`HW-24`) within the room's own tasks, authorized exactly as a read by ID; an unknown key answers the same not-found as an unknown ID.
+
 ### Ruling 107
 
 2026-12-14, issue [#980](https://github.com/thachp/podster/issues/980), [AGENT-WORK-LOG.md section 10](AGENT-WORK-LOG.md#10-what-the-demo-needs-first-and-slices), architect. WL-01's Runner part passes on two things:

@@ -267,6 +267,7 @@ Each step is its own PR. Only step 2 changes `packages/contracts`, and it merges
 - **Putting references into the prompt** before the run starts. They stay on-demand tool results, outside the input hash.
 - **Runner's A2A server mode** and `/a2a` tokens; the **Deep Agents adapter** (#749); the Auto lead.
 - **Web anchors and "Copy link"** for a submission or a message. The grammar accepts `#submission-{n}` and `#message-{id}`, but the web shows neither yet. Adding them is a demo-first follow-up.
+  *Update, 2026-12-14 ([ruling 106](RULINGS.md#ruling-106)):* being added, demo first, then the web. Copy link always names the task by its key (`/w/{room}/tasks/HW-24#submission-2`), never its ID, and uses only this grammar. The task page and the API's task read resolve a stable key (`HW-24`) within the room's own tasks, authorized exactly as a read by ID; an unknown key answers the same not-found as an unknown ID.
 - **The work log's observed part** carrying the call record (decision 9).
 
 ## 8. Alternatives considered

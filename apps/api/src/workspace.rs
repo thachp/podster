@@ -5818,6 +5818,21 @@ impl Workspace {
                 read["organization"] = json!(provisioning::organization(&self.env, &sql));
                 return Ok(read);
             }
+            // The task read takes a stable key (`HW-24`) in place of the ID (ruling 106), for a link that names its task
+            // by key. The key becomes the ID it names in this room, and the read below runs, and authorizes, exactly as a
+            // read by that ID. An unknown key stays as it is and answers task_not_found, as an unknown ID does. It isn't logged.
+            let keyed = match tail {
+                ["tasks", key] => crate::task_keys::task_of_key(&sql, key)?,
+                _ => None,
+            };
+            let keyed_tail;
+            let tail: &[&str] = match &keyed {
+                Some(task_id) => {
+                    keyed_tail = ["tasks", task_id.as_str()];
+                    &keyed_tail
+                }
+                None => tail,
+            };
             return match tail {
                 [] => {
                     let read = queries::get_workspace(&sql, &who).and_then(|read| {
@@ -6495,16 +6510,24 @@ impl Workspace {
                     .await,
                     proven_runner,
                 };
-                let task = self.command(
-                    &identity,
-                    key,
-                    hash,
-                    stops_when_archived,
-                    test_fail,
-                    move |sql, who, now| {
-                        handle_task_command_with(sql, who, &target, &verb, &body, context, now)
-                    },
-                )?;
+                let task = self
+                    .command(
+                        &identity,
+                        key,
+                        hash,
+                        stops_when_archived,
+                        test_fail,
+                        move |sql, who, now| {
+                            handle_task_command_with(sql, who, &target, &verb, &body, context, now)
+                        },
+                    )
+                    .inspect_err(|refused| {
+                        // A held never-confirmed Runner pairing leaves Today's marker, in its own transaction (ruling 105's
+                        // amendment). The accept stays refused whatever happens there.
+                        if runner_rules::held_by_gate(proven_runner, refused) {
+                            runner_rules::mark_held(&self.state, &identity);
+                        }
+                    })?;
                 // Then, on its own, a response the agent's A2A endpoint sent before the accept is submitted (decision 174).
                 // The accept's answer is the one stored for it, so a replay answers the same.
                 if accept {

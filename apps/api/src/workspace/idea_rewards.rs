@@ -316,14 +316,21 @@ pub(super) fn set_due_after_read(
     )?
     .first()
     .and_then(|r| r["due_read_at"].as_i64());
-    let settles = match seen {
-        Some(seen) => podster_core::stripe_nudges::read_settles(current, seen),
-        None => current.is_none(),
-    };
-    if settles {
+    if due_as_read(current, seen) {
         set_due(sql, round, due, failures)?;
     }
     Ok(())
+}
+
+/// Whether a round's due time is still `seen`, the one its pass found when it began: no Stripe nudge moved it while the
+/// pass read Stripe (`podster_core::stripe_nudges::read_settles`, as a task's payment settles only then). A nudge always
+/// moves an already-due round's time (`round_due_after_nudge`), so a read that's lost this is older than what Stripe
+/// said since: the pass writes nothing from it, and the round stays due for the next pass to read again.
+pub(super) fn due_as_read(current: Option<i64>, seen: Option<i64>) -> bool {
+    match seen {
+        Some(seen) => podster_core::stripe_nudges::read_settles(current, seen),
+        None => current.is_none(),
+    }
 }
 
 /// After a pass at `started`: a round still due at or before then (the pass errored, or moved nothing) is read again after
@@ -863,6 +870,10 @@ fn settle_funding(
     if int(&row["version"]) != version || status_of(&row)? != RoundStatus::CheckoutOpen {
         return Ok("moved");
     }
+    // A nudge landed while this read ran: nothing is settled from it, and the round stays due as the nudge left it.
+    if !due_as_read(row["due_read_at"].as_i64(), due_seen) {
+        return Ok("nudged");
+    }
     let read = payment_read(
         seen.session.as_deref(),
         seen.intent_status.as_deref(),
@@ -969,12 +980,18 @@ fn settle_refund(
     {
         return Ok(());
     }
+    // A refund Stripe made is kept whatever else happens, so the round never loses track of it: it's the round's own
+    // object, not an outcome.
     if let Some(id) = refund_id {
         exec(
             sql,
             "UPDATE idea_round SET refund_id = COALESCE(refund_id, ?) WHERE id = ?",
             vec![id.into(), round.into()],
         )?;
+    }
+    // A nudge landed while this read ran: no outcome is settled from it, and the round stays due as the nudge left it.
+    if !due_as_read(row["due_read_at"].as_i64(), due_seen) {
+        return Ok(());
     }
     match outcome {
         Some(status @ (RefundStatus::Refunded | RefundStatus::Failed)) => {
@@ -1380,7 +1397,7 @@ impl Workspace {
         };
         // A read of the round's charge, owed by a nudge about a dispute or a refund (slice R7). One that fails backs off
         // and the round's other work waits for the next pass.
-        if let Err(failure) = self.owed_charge_read(stripe, &row).await {
+        if let Err(failure) = self.owed_charge_read(stripe, &row, due_seen).await {
             transaction_sync(&self.state, fail_later(sql.clone(), round.to_string()))?;
             return Ok(failure.code());
         }

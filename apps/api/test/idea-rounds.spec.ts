@@ -493,6 +493,67 @@ describe("Stripe nudges for a round's own objects (slice R6, item 3)", () => {
     expect([(await roundRow(a, roundA)).status, (await roundRow(b, roundB)).status]).toEqual(["checkout_open", "checkout_open"]);
   });
 
+  it("settles nothing from a read a nudge landed during: the round stays due, and the next pass settles it once", async () => {
+    const fault = (id: string) => fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id, times: 1, kind: "hold" }) });
+    const release = (id: string) => fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id, all: true }) });
+    const events = (r: Room) => inRoom(r.id, (sql) => sql.exec("SELECT type FROM event WHERE type LIKE 'idea_round.%' ORDER BY seq").toArray().map((e: any) => e.type));
+    const WAIT = { timeout: 15_000, interval: 25 };
+
+    // Funding: the pass's read of the PaymentIntent is held, having found it succeeded; Stripe nudges meanwhile.
+    const r = await room();
+    const round = (await open(r)).body.round.id as string;
+    const session = (await roundRow(r, round)).checkout_session_id as string;
+    const intent = `pi_IrMidRead${unique()}`;
+    await script("intent", { id: intent, status: "succeeded", amount: 10_000, amount_received: 10_000, currency: "usd", latest_charge: `ch_IrMidRead${unique()}` });
+    await script("session", { id: session, status: "complete", payment_intent: intent });
+    await fault(intent);
+    const intentReads = async () => (await stripeCalls(`id=${intent}`)).filter((c) => c.path === `/v1/payment_intents/${intent}`).length;
+    const reading = pass(r);
+    await vi.waitFor(async () => expect(await intentReads()).toBe(1), WAIT);
+    await nudge(session, "checkout.session.completed");
+    const nudged = await due(r);
+    expect(nudged).toBeGreaterThan(0);
+    await release(intent);
+    await reading;
+    // Nothing written from that read: still waiting, nothing learned or counted, still due as the nudge left it.
+    expect(await roundRow(r, round)).toMatchObject({ status: "checkout_open", funded_minor: 0, payment_intent_id: null, charge_id: null });
+    expect((await upkeep(r))[0]).toMatchObject({ due_read_at: nudged, read_failures: 0 });
+    expect(await events(r)).toEqual(["idea_round.opened"]);
+    // The next pass reads again and funds it, once.
+    await alarmPass(stub(r.id));
+    expect(await roundRow(r, round)).toMatchObject({ status: "funded", funded_minor: 10_000, payment_intent_id: intent });
+    expect(await intentReads()).toBe(2);
+    await alarmPass(stub(r.id));
+    expect(await events(r)).toEqual(["idea_round.opened", "idea_round.funded"]);
+
+    // A refund: its outcome unknown at the close, the pass's replay of the create is held while Stripe nudges.
+    const s = await room();
+    const f = await funded(s);
+    const refundKey = `podster:${f.round}:refund`;
+    await fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id: refundKey, times: 1, kind: "status" }) });
+    const closed = await api(s.owner, "POST", at(s, `/ideas/rounds/${f.round}/close`), { version: 2 });
+    expect(closed.body).toMatchObject({ status: "closed", refund_status: "requested" });
+    const settledBefore = await counted(s);
+    await fault(refundKey);
+    const refundCalls = async () => (await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter((c) => c.idempotencyKey === refundKey).length;
+    const refunding = pass(s);
+    await vi.waitFor(async () => expect(await refundCalls()).toBe(2), WAIT);
+    await nudge(f.intent, "payment_intent.succeeded");
+    const nudgedRefund = await due(s);
+    await release(refundKey);
+    await refunding;
+    // The refund Stripe made is kept, so it's never asked for again, but no outcome is settled from that answer.
+    const kept = await roundRow(s, f.round);
+    expect(kept.refund_status).toBe("requested");
+    expect(kept.refund_id).toMatch(/^re_/);
+    expect((await upkeep(s))[0].due_read_at).toBe(nudgedRefund);
+    expect(await counted(s)).toEqual(settledBefore);
+    await alarmPass(stub(s.id));
+    expect((await roundRow(s, f.round)).refund_status).toBe("refunded");
+    expect(await refundCalls()).toBe(2);
+    expect(await counted(s)).toEqual([{ round_id: f.round, outstanding_minor: 0, seq: 2 }]);
+  });
+
   it("keeps a round backing off after failed reads on its back-off", async () => {
     const r = await room();
     const round = (await open(r)).body.round.id as string;

@@ -505,3 +505,12 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 - **Review of PR 1233 (architect, 2026-12-14):**
   - The refused-call tally names only tools in Runner's own tool set, and counts any other name a model asks for as `other`.
   - When the room refuses a log carrying the observed part with `invalid_argument`, Runner sends the agent's lists again without the part, once, under their own key. It logs the refusal code only, and never retries any other refusal.
+
+### Ruling 107
+
+2026-12-14, issue [#980](https://github.com/thachp/podster/issues/980), [AGENT-WORK-LOG.md section 10](AGENT-WORK-LOG.md#10-what-the-demo-needs-first-and-slices), architect. WL-01's Runner part passes on two things:
+
+1. `apps/gateway/test/runner-core.spec.ts` driving Runner against the real API, run locally.
+2. A staging check that `attach_work_log` carrying an observed part is refused without the agent's own Runner pairing claim, or with one that names no pairing of the agent.
+
+The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLICY.md](RUNNER-POLICY.md)) and RF-16 ([RUNNER-REFERENCES.md](RUNNER-REFERENCES.md)). Both checks ran on 2026-12-14, recorded in the [staging report](../work-log-980-staging-report.md#2026-12-14-re-check-the-observed-part-and-the-settings-w7b).

@@ -28,7 +28,7 @@ export function blank(source, { strings = false, templates = false } = {}) {
 }
 
 /** Where a `/` after `)` or `]` could be either division or a regular expression. */
-function unclear(source) {
+export function unclear(source) {
   const found = [];
   scan(source, 0, false, false, false, found);
   return found;

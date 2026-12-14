@@ -506,6 +506,18 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
   - The refused-call tally names only tools in Runner's own tool set, and counts any other name a model asks for as `other`.
   - When the room refuses a log carrying the observed part with `invalid_argument`, Runner sends the agent's lists again without the part, once, under their own key. It logs the refusal code only, and never retries any other refusal.
 
+### Ruling 105
+
+2026-12-14, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md §7 question 2](RUNNER-POLICY.md#7-questions-for-the-owner), architect. The extension that question 2 deferred, holding every Runner pairing at accept and not only one that confirmed before, applies now. The gateway's `runner_pairing` claim ([ruling 104](#ruling-104)) is the proof.
+
+- In a room with rules (revision above 0), `acceptTask` is held with `runner_rules_pending` for an agent whose proven Runner pairing holds `get_runner_rules`, until it has applied the current revision. The gateway names that capability on `accept_task` for a pairing that holds it, and Rust checks the claim against the agent's own pairing now.
+- MCP-only agents, rooms without rules, and pairings without `get_runner_rules` are unchanged.
+- Today's attention read lists held agents that never confirmed as **Pending**.
+- **As built ([PR 1239](https://github.com/thachp/podster/pull/1239)):** the accept gate is built, and the contract's `acceptTask`, `confirmRunnerRules` and `listRunnerRulesAttention` summaries say so.
+- **Amendment (architect, 2026-12-14, review of PR 1239):** the attention read's **Pending** row for held agents that never confirmed is deferred to its own later slice. Only an accept's own request proves the pairing and the room keeps no durable record of it, so the row needs a durable marker, which is a room migration. Until then, that hold shows only as the accept's `runner_rules_pending` refusal.
+- **Known limit (accepted 2026-12-14, security review of PR 1239):** before an agent first confirms in a room, the hold is per credential, not per agent. A Runner-paired agent that has never confirmed can still accept over MCP or another credential, which carries no claim, and its owner can revoke its `get_runner_rules` grant. Once it has confirmed, its status row holds it on every credential. This gap is accepted for now, together with the deferred attention row.
+- **Availability (same review):** the room reads its own rules revision first and asks the agent's Principal about its pairing only for a claimed accept in a room with rules. A failed Principal read refuses that accept (fail closed). A room that gets rules between that read and the accept's transaction decides that one accept as it did before this ruling.
+
 ### Ruling 106
 
 2026-12-14, issue [#1029](https://github.com/thachp/podster/issues/1029) follow-up, [RUNNER-REFERENCES.md section 7](RUNNER-REFERENCES.md#7-out-of-scope), architect. Anchors and **Copy link** for a task's submissions and thread messages, demo first, then the web:

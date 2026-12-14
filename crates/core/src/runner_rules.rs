@@ -13,8 +13,8 @@
 //!   and the repository its Runner last confirmed at the terminal (decision 7 as the architect ruled it on 2026-12-14,
 //!   ruling 103): GitHub's numeric ID only, never a name or a link.
 //! - [`status`] derives Applied, Couldn't apply or Pending for the room's current revision.
-//! - [`accept_gate`] holds new work for an agent that confirmed here before until it confirms the current revision (ruling
-//!   89 (2), RP-17).
+//! - [`accept_gate`] holds new work for an agent that confirmed here before, or whose Runner pairing holding
+//!   `get_runner_rules` is proven on the request, until it confirms the current revision (ruling 89 (2), ruling 105, RP-17).
 //! - [`over_confirm_limit`] is the protective count on confirmations.
 //!
 //! Who may do each of these is `podster_policy::runner_rules`'s. Nothing here reads task text, messages, deliverables, the
@@ -555,11 +555,18 @@ pub fn status(current_revision: u64, row: &StatusRow) -> Status {
     Status::Pending
 }
 
-/// Whether an agent may accept a task in this room now (ruling 89 (2), RP-17): an agent that has confirmed here before,
-/// either way, must have applied the current revision. An agent that never confirmed here (an MCP agent, an older Runner
-/// pairing) isn't held, until a pairing claim lets the room tell Runner pairings apart.
-pub fn accept_gate(current_revision: u64, row: &StatusRow) -> Result<(), RulesError> {
-    if !row.confirmed_before() {
+/// Whether an agent may accept a task in this room now (ruling 89 (2) and ruling 105, RP-17): in a room with rules, an
+/// agent that has confirmed here before, either way, or whose request proves a Runner pairing that holds
+/// `get_runner_rules` (`proven_runner`, decided by `podster_policy::runner_rules` from the gateway's `runner_pairing` claim
+/// and the agent's pairing now), must have applied the current revision. Anyone else (an MCP agent, a pairing without
+/// `get_runner_rules`) isn't held, and nothing is held in a room without rules. Only ever narrows: `proven_runner` can
+/// hold an agent, never let one through.
+pub fn accept_gate(
+    current_revision: u64,
+    row: &StatusRow,
+    proven_runner: bool,
+) -> Result<(), RulesError> {
+    if !row.confirmed_before() && !proven_runner {
         return Ok(());
     }
     match status(current_revision, row) {
@@ -1092,14 +1099,14 @@ mod tests {
     #[test]
     fn an_agent_that_confirmed_before_waits_for_the_current_revision() {
         let never = StatusRow::default();
-        assert_eq!(accept_gate(4, &never), Ok(()));
+        assert_eq!(accept_gate(4, &never, false), Ok(()));
         let applied_three = StatusRow {
             applied_revision: 3,
             ..StatusRow::default()
         };
-        assert_eq!(accept_gate(3, &applied_three), Ok(()));
+        assert_eq!(accept_gate(3, &applied_three, false), Ok(()));
         assert_eq!(
-            accept_gate(4, &applied_three),
+            accept_gate(4, &applied_three, false),
             Err(RulesError::RunnerRulesPending)
         );
         let failed_four = StatusRow {
@@ -1108,7 +1115,7 @@ mod tests {
             ..StatusRow::default()
         };
         assert_eq!(
-            accept_gate(4, &failed_four),
+            accept_gate(4, &failed_four, false),
             Err(RulesError::RunnerRulesPending)
         );
         assert_eq!(
@@ -1117,7 +1124,49 @@ mod tests {
         );
         // Once it confirms the current revision it may accept again.
         let now = written(decide_confirm(4, &applied_three, &confirm(4, None)));
-        assert_eq!(accept_gate(4, &now), Ok(()));
+        assert_eq!(accept_gate(4, &now, false), Ok(()));
+        // A proven pairing changes nothing for an agent that confirmed before: the same rows decide.
+        assert_eq!(
+            accept_gate(4, &applied_three, true),
+            Err(RulesError::RunnerRulesPending)
+        );
+        assert_eq!(
+            accept_gate(4, &failed_four, true),
+            Err(RulesError::RunnerRulesPending)
+        );
+        assert_eq!(accept_gate(4, &now, true), Ok(()));
+    }
+
+    // RP-17 extended (ruling 105): a proven Runner pairing holding `get_runner_rules` is held even if it never confirmed.
+    #[test]
+    fn a_proven_runner_pairing_waits_even_before_its_first_confirmation() {
+        let never = StatusRow::default();
+        assert_eq!(
+            accept_gate(1, &never, true),
+            Err(RulesError::RunnerRulesPending)
+        );
+        // Not proven (an MCP agent, a pairing without get_runner_rules): unchanged, not held.
+        assert_eq!(accept_gate(1, &never, false), Ok(()));
+        // A room without rules holds nobody.
+        assert_eq!(accept_gate(0, &never, true), Ok(()));
+        assert_eq!(accept_gate(0, &never, false), Ok(()));
+        // Once it applies the current revision it may accept; a later revision holds it again.
+        let applied = written(decide_confirm(1, &never, &confirm(1, None)));
+        assert_eq!(accept_gate(1, &applied, true), Ok(()));
+        assert_eq!(
+            accept_gate(2, &applied, true),
+            Err(RulesError::RunnerRulesPending)
+        );
+        // Couldn't apply the current revision holds it.
+        let failed = written(decide_confirm(
+            1,
+            &never,
+            &confirm(1, Some("runner_update_needed")),
+        ));
+        assert_eq!(
+            accept_gate(1, &failed, true),
+            Err(RulesError::RunnerRulesPending)
+        );
     }
 
     #[test]

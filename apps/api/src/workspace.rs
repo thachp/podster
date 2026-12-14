@@ -757,10 +757,10 @@ fn handle_task_command_with(
     ApiError::from_verdict(verdict)?;
     // A task whose specialist the room no longer grants can't be accepted or submitted as it (issue 749, slice 3).
     specialists::require_not_revoked(sql, &task, action)?;
-    // An agent that confirmed this room's Runner rules before accepts only once it applied the current revision (issue
-    // 1046, ruling 89 (2)), decided by core in this same transaction.
+    // An agent that confirmed this room's Runner rules before, or whose proven Runner pairing can read them, accepts only
+    // once it applied the current revision (issue 1046, rulings 89 (2) and 105), decided by core in this same transaction.
     if action == TaskAction::Accept {
-        runner_rules::require_accept_gate(sql, caller)?;
+        runner_rules::require_accept_gate(sql, caller, context.proven_runner)?;
     }
     if matches!(action, TaskAction::RequestChanges | TaskAction::Verify)
         && !may_decide_review(caller.kind, store::requires_person_review(sql)?)
@@ -6483,6 +6483,14 @@ impl Workspace {
                 let fresh = self
                     .read_for_command(&identity, &target, &verb, &body, switched_on)
                     .await;
+                // Whether an accept proves a Runner pairing that can read the room's rules (ruling 105): the agent's
+                // Principal is asked about its pairing only for an accept carrying the gateway's claim, in a room that has
+                // rules now, so a Principal outage refuses (fail closed) only accepts the gate could hold. A room that gets
+                // rules between this read and the transaction decides that one accept as before ruling 105.
+                let proven_runner = accept
+                    && identity.runner_pairing.is_some()
+                    && runner_rules::has_rules(&sql)?
+                    && runner_rules::proves_runner_pairing(&self.runner_pairing(&identity).await?);
                 // Test builds only: holds the command between its read and its transaction, so a test can change the room.
                 #[cfg(feature = "failpoints")]
                 self.test_hold(&sql, "test_hold_task_command").await;
@@ -6500,6 +6508,7 @@ impl Workspace {
                         &body,
                     )
                     .await,
+                    proven_runner,
                 };
                 let task = self.command(
                     &identity,

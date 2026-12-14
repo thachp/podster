@@ -418,6 +418,8 @@ describe("browser calls on Your agents' agent Sheet (issue 1046)", () => {
     expect(browser.toSorted()).toEqual(
       [
         "/api/agents/agt_1",
+        // Its work-log settings (issue 980): one read for the agent, never per room.
+        "/api/agents/agt_1/work-log-settings",
         "/api/v1/agents/agt_1/rooms",
         "/api/v1/workspaces",
         ...roomReads("ws_a"),

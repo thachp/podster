@@ -258,6 +258,46 @@ describe("a budget", () => {
   });
 });
 
+describe("a dispute (the architect's ruling of 2026-12-13, PR 1201's review)", () => {
+  /** The task's record as a final one, `paid_out` or `refunded`, carrying `dispute`: as the room records them, by its rows. */
+  const finalWith = (r: Room, task: string, status: "paid_out" | "refunded", dispute: string | null) =>
+    inRoom(r.id, (sql) => {
+      sql.exec(
+        `UPDATE task_payment SET status = ?, dispute_status = ?, payee_person_id = ?, funded_at = 1, release_approved_by = ?, release_approved_at = 1,
+           release_confirmed_by = ?, release_confirmed_at = 1, transferred_at = 1, due_read_at = NULL WHERE task_id = ?`,
+        status, dispute, r.payee.id, r.owner.id, OP, task,
+      );
+    });
+  const remove = async (r: Room) => {
+    const read = await api(r.owner, "GET", at(r, ""));
+    return api(r.owner, "POST", at(r, "/delete"), { policy_version: read.body.policy_version, confirm_name: "Paid work" });
+  };
+
+  it("open keeps the room from being deleted, even on a paid_out record, and a won one lets it go", async () => {
+    const r = await room();
+    const task = await offered(r);
+    expect((await budget(r, task.id, 2500)).status).toBe(200);
+    await finalWith(r, task.id, "paid_out", "open");
+    const deleted = await remove(r);
+    expect(refused(deleted)).toEqual([409, "payments_open"]);
+    // Nothing was written: the room is still here.
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT status FROM workspace").one().status)).not.toBe("deleted");
+    await finalWith(r, task.id, "paid_out", "won");
+    const gone = await remove(r);
+    expect(gone.status, gone.text).toBe(200);
+  });
+
+  it("open keeps it on a refunded record too, and a lost one lets it go", async () => {
+    const r = await room();
+    const task = await offered(r);
+    expect((await budget(r, task.id, 2500)).status).toBe(200);
+    await finalWith(r, task.id, "refunded", "open");
+    expect(refused(await remove(r))).toEqual([409, "payments_open"]);
+    await finalWith(r, task.id, "refunded", "lost");
+    expect((await remove(r)).status).toBe(200);
+  });
+});
+
 describe("checkout", () => {
   it("refuses, before anything is sent to Stripe, anyone but the payer, a self-payment, an agent's task, a payee not ready and a payer not approved", async () => {
     const r = await room();

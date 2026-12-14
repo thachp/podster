@@ -357,6 +357,30 @@ describe("the site request tool's listing", () => {
     expect(withoutSiteRequests({ agents: [1], site_requests: [{ host: HOST }], site_requests_left_out: 7, truncated: false })).toEqual({ agents: [1], site_requests: [], site_requests_left_out: 0, truncated: false });
     for (const other of [null, [], "x", { error: { code: "person_only" } }]) expect(withoutSiteRequests(other)).toEqual(other);
   });
+
+  // PR 1199's review: through the route, the switch off zeroes the count of what's left out as well as the rows, whatever
+  // the API answered; on, both pass as the API answered them.
+  it("off, Today's attention read through the gateway carries no rows and a count of 0, whatever the API counted", async () => {
+    const counted = { workspace_id: "ws_rrl_counted", agent_id: "agt_rrl_counted", request_id: `srq_${"c".repeat(32)}`, task_id: "tsk_rrl_counted", task_title: null, host: HOST, room_lists: "listed", created_at: 1, expires_at: 2 };
+    // The real API, with the attention read's answer standing as a room over the cap would leave it.
+    const API = {
+      fetch: async (request: Request) => {
+        const response = await e.API.fetch(request);
+        if (new URL(request.url).pathname !== "/v1/me/runner-rules/attention" || !response.ok) return response;
+        return Response.json({ ...(await response.json() as object), site_requests: [counted], site_requests_left_out: 7 });
+      },
+    } as unknown as Fetcher;
+    const through = (sites: boolean) => {
+      const environment = { ...gateway(true, sites).environment, API } as Env;
+      const call = (path: string, init: RequestInit = {}) => worker.fetch(fromOwnAddress(new Request(BASE + path, { redirect: "manual", ...init })), environment as never, ctx);
+      return { ...gateway(true, sites), environment, call };
+    };
+    const person = await signUp(gateway(true, true));
+    const on = await dash(through(true), person, "GET", "/v1/me/runner-rules/attention");
+    expect([on.status, on.body?.site_requests, on.body?.site_requests_left_out], on.text).toEqual([200, [counted], 7]);
+    const off = await dash(through(false), person, "GET", "/v1/me/runner-rules/attention");
+    expect([off.status, off.body?.site_requests, off.body?.site_requests_left_out, off.body?.agents], off.text).toEqual([200, [], 0, on.body.agents]);
+  });
 });
 
 describe("site requests through a Runner pairing", () => {

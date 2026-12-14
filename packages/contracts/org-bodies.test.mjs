@@ -52,6 +52,12 @@ check(finds("createOrganization: the contract names `slug`", { mutate: (d) => { 
   check(!finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + "\nconst t = `${namesOnly(body, ORG_BODY_FIELDS.createOrganization)}`;"] }), "a read inside a template's ${…} counts");
   check(!finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + "\nconst t = `a ${`b ${namesOnly(body, ORG_BODY_FIELDS.createOrganization)}`} c`;"] }), "a read inside a nested template's ${…} counts");
   check(finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + "\nconst t = `${x} ORG_BODY_FIELDS.createOrganization ${y}`;"] }), "a list named in a template's text, between two ${…}, is no read");
+  // A `/` after `)` that could be a regular expression (gateway-wiring.mjs's `unclear`) makes later reads fail safe.
+  const misread = (tail) => finds("no gateway code reads ORG_BODY_FIELDS.createOrganization", { using: [readers[0], readers[1], unread + tail] });
+  check(misread("\nif (x) /'/.test(y);\nconst note = 'namesOnly(body, ORG_BODY_FIELDS.createOrganization)';\nif (z) /'/.test(w);"), "a read hidden in a string between regular expressions after `)` is no read");
+  check(misread("\nif (x) /re/.test(y);\nnamesOnly(body, ORG_BODY_FIELDS.createOrganization);"), "a read after a regular expression after `)` also fails safe");
+  check(!misread("\nconst half = (a + b) / 2;\nnamesOnly(body, ORG_BODY_FIELDS.createOrganization);"), "a real read after a real division after `)` counts");
+  check(!misread("\nconst half = a / 2;\nnamesOnly(body, ORG_BODY_FIELDS.createOrganization);"), "a real read after a real division counts");
 }
 check(listsRead(['const a = "x"; namesOnly(b, ORG_BODY_FIELDS.one); // ORG_BODY_FIELDS.two\nconst c = "ORG_BODY_FIELDS.three";']).size === 1, "listsRead counts code, not comments or strings");
 check([...listsRead(["const p = `<p>${namesOnly(b, ORG_BODY_FIELDS.one) ? `${{ a: 1 }.a}` : \"ORG_BODY_FIELDS.two\"}</p> ORG_BODY_FIELDS.three`; ORG_BODY_FIELDS.four;"])].sort().join(), "four,one", "listsRead counts code inside a template's ${…}, braces and nested templates included");

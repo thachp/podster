@@ -360,7 +360,7 @@ describe("the lifecycle files site requests", () => {
     expect(t.gateway.submissions.map((s) => s.task_id)).toEqual(["tsk_one"]);
     expect(t.lines().filter((l) => l.at === "lifecycle.site_request" && l.outcome === "refused")).toMatchObject([{ code: "room_access_ended", workspace: ROOM }]);
     expect(t.lines().some((l) => l.at === "runner.authority")).toBe(false);
-    // The pairing still acts: the next poll is "ok" (pass checks it), and the next offer runs.
+    // Here the pairing still acts: the next poll is "ok" (pass checks it), and the next offer runs.
     t.gateway.siteRefusal = null;
     t.offer(detail("tsk_two"));
     await t.pass();
@@ -368,7 +368,9 @@ describe("the lifecycle files site requests", () => {
     expect(t.gateway.submissions.map((s) => s.task_id)).toEqual(["tsk_one", "tsk_two"]);
     const told = explain("room_access_ended");
     expect(told.known).toBe(true);
-    expect(`${told.what} ${told.todo}`).toContain("A room owner can reconnect it there");
+    expect(told.todo).toBe("A room owner can re-add or reconnect it there. Pairing again won't help.");
+    // Never a claim about the agent's other rooms: a disconnect everywhere then a reconnect leaves every old room refusing.
+    expect(`${told.what} ${told.todo}`).not.toMatch(/other rooms|only that room/i);
     expect(`${told.what} ${told.todo}`).not.toMatch(/pair again from/i);
   });
 

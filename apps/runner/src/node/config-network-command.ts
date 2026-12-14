@@ -200,7 +200,7 @@ async function closeFirst(deps: ConfigNetworkDeps, closer: () => Promise<SiteClo
     answer = await connection.request(SITE_CLOSE_CAPABILITY, { workspace_id: request.workspace_id, request_id: request.request_id, outcome, idempotency_key: (deps.newKey ?? randomUUID)() });
   } catch (error) {
     if (error instanceof AuthorityEnded) return refuse("authority_ended", "Podster says this agent's connection has ended. Pair again from Podster to go on.");
-    // Removed from, or disconnected in, this one room: the pairing still acts elsewhere, so pairing again isn't the fix.
+    // Removed from, or disconnected in, this one room: the fix is in that room, so pairing again isn't it.
     if (roomAccessEnded(error)) return refuse("room_access_ended", roomAccessEndedWords(request.workspace_id), 403);
     if (error instanceof GatewayError && error.status >= 400 && error.status < 500) return refuse(error.code, `Podster refused to close this request (${error.code}).`, error.status);
     return refuse("site_request_unknown", "Podster couldn't be reached, or didn't answer, so Runner can't tell whether the request closed. Run `podster config network` again.");

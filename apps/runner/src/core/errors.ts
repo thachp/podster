@@ -127,7 +127,7 @@ export function meaningOf(error: unknown): Meaning {
 /**
  * Whether a refusal says this agent is no longer taking part in the one room it asked about (`403 access_revoked`): a
  * room owner or admin removed it, its owner withdrew it, or a disconnect removed it there. Only that room is affected,
- * and the fix is in that room, so a pairing that still acts elsewhere is never told to pair again for it. The agent's
+ * and the fix is in that room, so the owner is never told to pair again for it. The agent's
  * own connection ending is `agent_disconnected`, which is never room-scoped: the API raises a room's disconnect fence
  * only for a disconnect of the agent everywhere (`meaningOf` reads it as `authority`).
  */

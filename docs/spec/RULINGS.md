@@ -526,3 +526,12 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 2. **The link grammar is the one `crates/core/src/references.rs` reads:** `#submission-{n}` and `#message-{id}`. Opening such a link shows the task, scrolled to its target and marked briefly.
 3. A link is plain text. It grants nothing, and who may open the task still decides what it shows.
 4. **Amended (architect, 2026-12-14):** the task page and the API's task read resolve a stable key (`HW-24`) within the room's own tasks, authorized exactly as a read by ID; an unknown key answers the same not-found as an unknown ID.
+
+### Ruling 107
+
+2026-12-14, issue [#980](https://github.com/thachp/podster/issues/980), [AGENT-WORK-LOG.md section 10](AGENT-WORK-LOG.md#10-what-the-demo-needs-first-and-slices), architect. WL-01's Runner part passes on two things:
+
+1. `apps/gateway/test/runner-core.spec.ts` driving Runner against the real API, run locally.
+2. A staging check that `attach_work_log` carrying an observed part is refused without the agent's own Runner pairing claim, or with one that names no pairing of the agent.
+
+The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLICY.md](RUNNER-POLICY.md)) and RF-16 ([RUNNER-REFERENCES.md](RUNNER-REFERENCES.md)). Both checks ran on 2026-12-14, recorded in the [staging report](../work-log-980-staging-report.md#2026-12-14-re-check-the-observed-part-and-the-settings-w7b).

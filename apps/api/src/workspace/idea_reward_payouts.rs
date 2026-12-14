@@ -46,11 +46,12 @@ use super::*;
 use crate::principal::idea_ledger;
 use crate::stripe::{Failure, Stripe};
 use podster_core::idea_rewards::{
-    charge_hold, decide_confirm, decide_reward_refund, decide_round_refund, gate_transfer,
-    next_read_after_failure, payee_overdue, refund_clear, refund_read, transfer_outcome,
-    transfer_step, BeforeTransfer, ConfirmFacts, ConfirmMove, RefundStatus, RewardError,
-    RewardStatus, RoundHold, RoundStatus, Switches, TransferGate, TransferOutcome, TransferStage,
-    OPEN_READ_SLOW_MS, PAYEE_READY_MS, REVIEW_PAYEE_NOT_READY_SIXTY_DAYS, REVIEW_TRANSFER_UNKNOWN,
+    charge_hold, decide_charge_reread, decide_confirm, decide_reward_refund, decide_round_refund,
+    gate_transfer, next_read_after_failure, payee_overdue, refund_clear, refund_read,
+    transfer_outcome, transfer_step, BeforeTransfer, ChargeRereadFacts, ConfirmFacts, ConfirmMove,
+    RefundStatus, RewardError, RewardStatus, RoundHold, RoundStatus, Switches, TransferGate,
+    TransferOutcome, TransferStage, OPEN_READ_SLOW_MS, PAYEE_READY_MS,
+    REVIEW_PAYEE_NOT_READY_SIXTY_DAYS, REVIEW_TRANSFER_UNKNOWN,
 };
 use podster_core::payment_operator::{dispute_from_list, DisputeSeen};
 use podster_egress::stripe::{self as policy, Answer, ListKind, ReadKind, TransferAnswer};
@@ -258,26 +259,94 @@ fn queue(sql: &SqlStorage, room: &str) -> R<Value> {
     }
     for row in rows(
         sql,
-        "SELECT r.*, h.reason AS hold FROM idea_round r LEFT JOIN idea_round_hold h ON h.round_id = r.id
-           WHERE r.status = 'needs_review' OR r.refund_status = 'failed' OR h.reason IS NOT NULL
-           ORDER BY r.updated_at, r.id",
+        &format!(
+            "{ROUND_ITEM} WHERE r.status = 'needs_review' OR r.refund_status = 'failed' OR h.reason IS NOT NULL
+               OR h.read_owed = 1 ORDER BY r.updated_at, r.id"
+        ),
         vec![],
     )? {
-        items.push(json!({
-            "kind": "round",
-            "id": row["id"],
-            "since": row["updated_at"],
-            "workspace_id": room,
-            "round": round_json(&row)?,
-            "hold": row["hold"],
-            "stripe": {
-                "payment_intent_id": stripe_id(&row, "payment_intent_id", &["pi"]),
-                "charge_id": stripe_id(&row, "charge_id", &["ch", "py"]),
-                "refund_id": stripe_id(&row, "refund_id", &["re", "pyr"]),
-            },
-        }));
+        items.push(round_item(&row, room)?);
     }
     Ok(json!({ "items": items }))
+}
+
+/// A round with its charge's hold, as the queue and an operator's read of the charge show it.
+const ROUND_ITEM: &str =
+    "SELECT r.*, h.reason AS hold, COALESCE(h.read_owed, 0) AS read_owed FROM idea_round r
+  LEFT JOIN idea_round_hold h ON h.round_id = r.id";
+
+/// One round on the operators' queue: the round, why its charge is held, whether a read of it is owed, and the Stripe IDs
+/// to find it in Stripe's Dashboard.
+fn round_item(row: &Value, room: &str) -> R<Value> {
+    Ok(json!({
+        "kind": "round",
+        "id": row["id"],
+        "since": row["updated_at"],
+        "workspace_id": room,
+        "round": round_json(row)?,
+        "hold": row["hold"],
+        "charge_read_owed": int(&row["read_owed"]) == 1,
+        "stripe": {
+            "payment_intent_id": stripe_id(row, "payment_intent_id", &["pi"]),
+            "charge_id": stripe_id(row, "charge_id", &["ch", "py"]),
+            "refund_id": stripe_id(row, "refund_id", &["re", "pyr"]),
+        },
+    }))
+}
+
+/// The round as an operator's read of its charge answers it: the queue's item, without the queue's own fields.
+fn operator_round(sql: &SqlStorage, id: &str) -> R<Value> {
+    let row = rows(
+        sql,
+        &format!("{ROUND_ITEM} WHERE r.id = ?"),
+        vec![id.into()],
+    )?
+    .into_iter()
+    .next()
+    .ok_or_else(|| ApiError::internal("a round not kept"))?;
+    let mut item = round_item(&row, &room_id(sql)?)?;
+    if let Some(fields) = item.as_object_mut() {
+        for queue_only in ["kind", "id", "since"] {
+            fields.remove(queue_only);
+        }
+    }
+    Ok(item)
+}
+
+/// Core's checks on an operator's read of a round's charge, from its row and its hold row as [`hold_seen`] reads it.
+fn reread_rows(
+    row: &Value,
+    seen: &(Value, i64, Option<i64>),
+    act: &Act,
+) -> std::result::Result<(), RewardError> {
+    decide_charge_reread(&ChargeRereadFacts {
+        has_charge: text(&row["charge_id"]).is_some(),
+        held: seen.0.is_string() || seen.1 == 1,
+        version: int(&row["version"]),
+        expected_version: act.version,
+        operator_id: &act.operator,
+        funder_id: row["funder_id"].as_str().unwrap_or_default(),
+        switches: act.switches,
+    })
+}
+
+/// What a round's charge hold row says now: its reason, whether a read is owed, and when it last changed. An operator's
+/// read records what it saw only if this is unchanged since the read began, so a nudge that landed meanwhile keeps its read
+/// owed.
+fn hold_seen(sql: &SqlStorage, round: &str) -> R<(Value, i64, Option<i64>)> {
+    Ok(rows(
+        sql,
+        "SELECT reason, read_owed, updated_at FROM idea_round_hold WHERE round_id = ?",
+        vec![round.into()],
+    )?
+    .first()
+    .map_or((Value::Null, 0, None), |h| {
+        (
+            h["reason"].clone(),
+            int(&h["read_owed"]),
+            h["updated_at"].as_i64(),
+        )
+    }))
 }
 
 /// One operator command, as `crate::operator_idea_rewards` passed it on.
@@ -564,7 +633,8 @@ fn round_refund_rows(sql: &SqlStorage, act: &Act) -> R<(i64, Value)> {
 fn commit_round_refund(sql: &SqlStorage, act: &Act, now: i64) -> R<Value> {
     let (amount, row) = round_refund_rows(sql, act)?;
     let id = act.id.as_str();
-    if status_of(&row)? == RoundStatus::NeedsReview && refund_status_of(&row).is_none() {
+    let closes = status_of(&row)? == RoundStatus::NeedsReview && refund_status_of(&row).is_none();
+    if closes {
         exec(
             sql,
             "UPDATE idea_round SET status = 'closed', closed_at = ?, close_reason = 'operator_refund', refund_minor = ?,
@@ -591,8 +661,9 @@ fn commit_round_refund(sql: &SqlStorage, act: &Act, now: i64) -> R<Value> {
         vec![id.into()],
     )?;
     set_due(sql, id, Some(now), 0)?;
-    // `idea_round.closed` only when this closes the round; a retry of a closed round's refund records no second close.
-    if status_of(&row)? == RoundStatus::NeedsReview {
+    // `idea_round.closed` only when this closes the round, the branch above that does; a retry of a refused refund, of a
+    // closed round or one still in review, records no second close.
+    if closes {
         let funder = text(&row["funder_id"]).unwrap_or_default();
         round_event(sql, CLOSED, &act.operator, &funder, now)?;
     }
@@ -818,6 +889,7 @@ impl Workspace {
             "confirm" => self.confirm_reward(act).await,
             "refund_reward" => self.refund_reward(act).await,
             "refund_round" => self.refund_round(act).await,
+            "read_round_charge" => self.read_round_charge(act).await,
             _ => Err(ApiError::not_found()),
         }
     }
@@ -1079,6 +1151,50 @@ impl Workspace {
             );
         }
         Ok(hold.is_none() && refund_clear(refunded, made))
+    }
+
+    /// `readIdeaRoundChargeAsOperator`: core's checks on the rows first (a round held or owing a read of its charge, at its
+    /// version, never its funder), then one read of the charge from Stripe now, then what it shows recorded as the round's
+    /// hold, or none, with no read owed after, in one transaction. It moves no money and records no event. A read that fails
+    /// changes nothing (`provider_unavailable`), so the hold and any owed read stay. A read a nudge or another read
+    /// overtook (the hold row or the round's due time moved meanwhile) records nothing either: the answer shows the round as
+    /// it is, its read still owed, and isn't kept under the key, so asking again reads again.
+    async fn read_round_charge(&self, act: Rc<Act>) -> R<Value> {
+        let sql = self.state.storage().sql();
+        let row = round_row(&sql, &act.id)?.ok_or_else(ApiError::not_found)?;
+        let seen = hold_seen(&sql, &act.id)?;
+        reread_rows(&row, &seen, &act).map_err(refused)?;
+        let stripe = self
+            .stripe()
+            .ok_or_else(|| refused(RewardError::RewardsOff))?;
+        let charge = text(&row["charge_id"]).unwrap_or_default();
+        let (dispute, refunded) = match read_charge(&stripe, &charge).await {
+            Ok(read) => read,
+            Err(failure) => {
+                log("charge_reread", &act.id, "read_failed");
+                return Err(payments::unavailable(failure));
+            }
+        };
+        let (store, held) = (sql.clone(), act.clone());
+        let due_seen = row["due_read_at"].as_i64();
+        let outcome = payment_release::in_transaction(&self.state, move || {
+            let current = round_row(&store, &held.id)?.ok_or_else(ApiError::not_found)?;
+            let now_seen = hold_seen(&store, &held.id)?;
+            let overtaken = now_seen != seen
+                || !super::idea_rewards::due_as_read(current["due_read_at"].as_i64(), due_seen)
+                || reread_rows(&current, &now_seen, &held).is_err();
+            if overtaken {
+                return Ok((operator_round(&store, &held.id)?, "overtaken"));
+            }
+            let hold = charge_hold(dispute, refunded, podster_refunded(&store, &current)?);
+            let at = now();
+            record_hold(&store, &held.id, hold, at)?;
+            let answer = operator_round(&store, &held.id)?;
+            store_answer(&store, &held.operator, &held.key, &held.hash, &answer, at)?;
+            Ok((answer, hold.map_or("nothing_held", RoundHold::name)))
+        })?;
+        log("charge_reread", &act.id, outcome.1);
+        Ok(outcome.0)
     }
 
     /// `refundIdeaRewardAsOperator`: the rows, a fresh read of the round's charge, the commit, then the refund asked for at

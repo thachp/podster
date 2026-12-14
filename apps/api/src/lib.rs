@@ -653,14 +653,18 @@ async fn route(
             )
             .await;
         }
-        ["v1", "operator", "idea-rounds", round, "refund"] if method == Method::Post => {
+        // An operator's refund of a round, or read of a held round's charge from Stripe now (the gate before
+        // `IDEA_REWARDS` goes on, IDEAS.md section 11.10).
+        ["v1", "operator", "idea-rounds", round, action @ ("refund" | "read-charge")]
+            if method == Method::Post =>
+        {
             let key = req.headers().get("idempotency-key")?;
             return operator_idea_rewards::act(
                 &env,
                 &caller,
                 round,
                 true,
-                "refund",
+                action,
                 body.as_deref(),
                 key,
             )

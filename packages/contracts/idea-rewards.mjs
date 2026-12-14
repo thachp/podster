@@ -23,11 +23,12 @@ export const REWARDS = {
   confirmIdeaRewardTransfer: ["post", "/v1/operator/idea-rewards/{reward}/confirm", "R7"],
   refundIdeaRewardAsOperator: ["post", "/v1/operator/idea-rewards/{reward}/refund", "R7"],
   refundIdeaRoundAsOperator: ["post", "/v1/operator/idea-rounds/{round}/refund", "R7"],
+  readIdeaRoundChargeAsOperator: ["post", "/v1/operator/idea-rounds/{round}/read-charge", "R7"],
 };
 /** What an unbuilt route answers when the room already reads its path as something else: `GET .../ideas/{idea}`. */
 const UNBUILT = { getIdeaRewards: "a person gets `idea_not_found` (404), as for an idea that doesn't exist" };
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = ["getIdeaRewards", "getIdeaRewardOffer", "openIdeaRound", "closeIdeaRound", "listOperatorIdeaRewards", "confirmIdeaRewardTransfer", "refundIdeaRewardAsOperator", "refundIdeaRoundAsOperator"];
+const BUILT = ["getIdeaRewards", "getIdeaRewardOffer", "openIdeaRound", "closeIdeaRound", "listOperatorIdeaRewards", "confirmIdeaRewardTransfer", "refundIdeaRewardAsOperator", "refundIdeaRoundAsOperator", "readIdeaRoundChargeAsOperator"];
 /** The kill switches (section 7.6): only a new round refuses while either is off. */
 const OFF_REFUSES = ["openIdeaRound"];
 const OFF = "while `IDEA_REWARDS` or `PAID_TASKS` isn't `\"true\"` it answers `rewards_off` (404)";
@@ -56,7 +57,7 @@ export const ALLOWED = {
   IdeaRewardOffer: ["state", "amount_minor", "currency"],
   IdeaRewards: ["switched_on", "round", "ended_rounds", "owed", "can"],
   OperatorIdeaReward: ["workspace_id", "reward", "stripe"],
-  OperatorIdeaRound: ["workspace_id", "round", "stripe", "hold"],
+  OperatorIdeaRound: ["workspace_id", "round", "stripe", "hold", "charge_read_owed"],
   OperatorIdeaRewardList: ["rewards", "rounds", "next_cursor"],
 };
 /** The states the demo (apps/demo, Idea rewards) shows, in IDEAS.md section 7.5's words. */
@@ -97,7 +98,7 @@ export function ideaRewardProblems(api, classes, text) {
     if (!(found.op.tags ?? []).includes(method === "get" ? "queries" : "commands")) problems.push(`${id}: must be a ${method === "get" ? "query" : "command"}`);
   }
   // Operators never act on a round they funded or a reward they're paid.
-  for (const id of ["confirmIdeaRewardTransfer", "refundIdeaRewardAsOperator", "refundIdeaRoundAsOperator"]) if (!operations.get(id)?.op.summary?.includes("`self_review` (403)")) problems.push(`${id}: its summary must refuse an operator who funded the round or is paid the reward, \`self_review\``);
+  for (const id of ["confirmIdeaRewardTransfer", "refundIdeaRewardAsOperator", "refundIdeaRoundAsOperator", "readIdeaRoundChargeAsOperator"]) if (!operations.get(id)?.op.summary?.includes("`self_review` (403)")) problems.push(`${id}: its summary must refuse an operator who funded the round or is paid the reward, \`self_review\``);
   // Funded only on Podster's own read of a succeeded payment, ACH over 1,000 USD (ruling 43), checks before Stripe.
   const open = operations.get("openIdeaRound")?.op.summary ?? "";
   for (const phrase of ["`succeeded`, for exactly the budget", "card for 100000 cents (1,000 USD) or less, ACH Direct Debit (Stripe's `us_bank_account`) over it", "Every one of these checks passes before anything is sent to Stripe", "`idea_rewards_limit` (429)", "`payer_not_approved` (403)"]) if (!open.includes(phrase)) problems.push(`openIdeaRound: its summary must say "${phrase}"`);

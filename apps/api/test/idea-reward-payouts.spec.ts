@@ -473,6 +473,107 @@ describe("operators' idea-reward routes", () => {
     expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_locked"]);
     expect(await transfers(reward.id)).toHaveLength(0);
   });
+
+  it("lets an operator read a held round's charge now: a failed read keeps the hold and the owed read, a good one records what Stripe shows, and nothing moves", async () => {
+    const r = await room();
+    const { who } = await sender(r);
+    const { reward } = await promised(r, who);
+    await listed(reward.id);
+    const hold = () => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT reason, read_owed FROM idea_round_hold WHERE round_id = ?", r.round).one() })) as Promise<any>;
+    const readCharge = (version: number, who: Who = OP, idempotencyKey?: string) => api(who, "POST", `/v1/operator/idea-rounds/${r.round}/read-charge`, { version }, idempotencyKey);
+    const ours = (c: any) => [r.round, reward.id].some((id) => (c.idempotencyKey ?? "").startsWith(`podster:${id}:`));
+    const moneyCalls = async () => (await stripeCalls(`path=${encodeURIComponent("/v1/transfers")}`)).filter(ours).length + (await stripeCalls(`path=${encodeURIComponent("/v1/refunds")}`)).filter(ours).length;
+    // A dispute opens and Stripe nudges: a read of the charge is owed, and the queue lists the round for it.
+    const dispute = `dp_IrpRead${unique()}`;
+    await script("dispute", { id: dispute, charge: r.charge, payment_intent: r.intent, status: "needs_response" });
+    await script("charge", { id: r.charge, disputed: true });
+    await nudge(dispute, "charge.dispute.created");
+    expect(await hold()).toEqual({ reason: null, read_owed: 1 });
+    const item = await listed(r.round);
+    expect(item).toMatchObject({ workspace_id: r.id, hold: null, charge_read_owed: true, round: { id: r.round, status: "funded" } });
+    const version = item.round.version as number;
+    // Only operators, people, at the round's version, with a closed body.
+    expect(refused(await readCharge(version, AGENT))).toEqual([403, "person_only"]);
+    for (const person of [r.owner, r.coordinator, who]) expect(refused(await readCharge(version, person)), person.id).toEqual([404, "not_found"]);
+    expect(refused(await readCharge(version + 1))).toEqual([409, "version_conflict"]);
+    expect(refused(await api(OP, "POST", `/v1/operator/idea-rounds/${r.round}/read-charge`, { version, extra: 1 }))).toEqual([400, "invalid_argument"]);
+    expect(refused(await api(OP, "POST", `/v1/operator/idea-rounds/ird_${"0".repeat(32)}/read-charge`, { version: 1 }))).toEqual([404, "not_found"]);
+    expect(await hold()).toEqual({ reason: null, read_owed: 1 });
+    const money = await moneyCalls();
+    // A read that fails changes nothing: the read stays owed, and no transfer goes out.
+    await script("fault", { id: r.charge, kind: "status", times: 1 });
+    expect(refused(await readCharge(version))).toEqual([502, "provider_unavailable"]);
+    expect(await hold()).toEqual({ reason: null, read_owed: 1 });
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_locked"]);
+    // A good read records the open dispute as the hold, with nothing owed after; transfers stay refused.
+    const held = await readCharge(version);
+    expect(held.status, held.text).toBe(200);
+    expect(held.body).toMatchObject({ workspace_id: r.id, hold: "dispute", charge_read_owed: false, round: { id: r.round, version }, stripe: { charge_id: r.charge } });
+    expect(held.body.kind).toBeUndefined();
+    expect(await hold()).toEqual({ reason: "dispute", read_owed: 0 });
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_locked"]);
+    // The dispute is won in Stripe and no nudge comes: a stale hold no longer waits for one. A failed read keeps it.
+    await script("dispute", { id: dispute, status: "won" });
+    await script("fault", { id: r.charge, kind: "status", times: 1 });
+    expect(refused(await readCharge(version))).toEqual([502, "provider_unavailable"]);
+    expect(await hold()).toEqual({ reason: "dispute", read_owed: 0 });
+    const lifted = await readCharge(version);
+    expect([lifted.status, lifted.body.hold, lifted.body.charge_read_owed]).toEqual([200, null, false]);
+    expect(await hold()).toEqual({ reason: null, read_owed: 0 });
+    // The reads moved no money and left the round's version where it was.
+    expect(await moneyCalls()).toBe(money);
+    expect((await roundRow(r, r.round)).version).toBe(version);
+    // Nothing held now: off the queue, and another read is refused before Stripe is asked.
+    expect(await listed(r.round)).toBeUndefined();
+    const reads = (await stripeCalls(`id=${r.charge}`)).length;
+    expect(refused(await readCharge(version))).toEqual([409, "payment_locked"]);
+    expect((await stripeCalls(`id=${r.charge}`)).length).toBe(reads);
+    // A transfer is confirmed again once the hold is lifted.
+    const paid = await confirm(reward.id, reward.version);
+    expect([paid.status, paid.body.status]).toEqual([200, "transferred"]);
+  });
+
+  it("records a Dashboard refund an operator's read finds, and records nothing from a read a nudge overtook", async () => {
+    const r = await room();
+    const { who } = await sender(r);
+    const { reward } = await promised(r, who);
+    await listed(reward.id);
+    const hold = () => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT reason, read_owed FROM idea_round_hold WHERE round_id = ?", r.round).one() })) as Promise<any>;
+    const readCharge = (version: number, idempotencyKey?: string) => api(OP, "POST", `/v1/operator/idea-rounds/${r.round}/read-charge`, { version }, idempotencyKey);
+    await nudge(r.charge, "charge.refund.updated");
+    const version = (await listed(r.round)).round.version as number;
+    // The operator's read is held at Stripe; a dispute opens and Stripe nudges meanwhile.
+    const chargeReads = async () => (await stripeCalls(`id=${r.charge}`)).filter((c) => c.path === `/v1/charges/${r.charge}`).length;
+    const before = await chargeReads();
+    await script("fault", { id: r.charge, kind: "hold", times: 1 });
+    const key = `irp-key-${unique()}`;
+    const reading = readCharge(version, key);
+    await vi.waitFor(async () => expect(await chargeReads()).toBe(before + 1), { timeout: 15_000, interval: 25 });
+    const dispute = `dp_IrpOver${unique()}`;
+    await script("dispute", { id: dispute, charge: r.charge, payment_intent: r.intent, status: "needs_response" });
+    await script("charge", { id: r.charge, disputed: true });
+    await nudge(dispute, "charge.dispute.created");
+    await fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id: r.charge, all: true }) });
+    const overtaken = await reading;
+    // The stale "nothing held" read is not recorded: the read stays owed, and the answer says so.
+    expect([overtaken.status, overtaken.body.hold, overtaken.body.charge_read_owed]).toEqual([200, null, true]);
+    expect(await hold()).toEqual({ reason: null, read_owed: 1 });
+    // Asking again under the same key reads again, since nothing was kept under it, and records the dispute.
+    const again = await readCharge(version, key);
+    expect([again.status, again.body.hold, again.body.charge_read_owed]).toEqual([200, "dispute", false]);
+    expect(await chargeReads()).toBe(before + 2);
+    // The same key now answers what it recorded, without asking Stripe.
+    expect((await readCharge(version, key)).body.hold).toBe("dispute");
+    expect(await chargeReads()).toBe(before + 2);
+    // Won, then refunded in Stripe's Dashboard: the next read holds it for that.
+    await script("dispute", { id: dispute, status: "won" });
+    await script("charge", { id: r.charge, disputed: false, amount_refunded: 500 });
+    const dashboard = await readCharge(version);
+    expect([dashboard.status, dashboard.body.hold]).toEqual([200, "refunded_outside_podster"]);
+    expect(await hold()).toEqual({ reason: "refunded_outside_podster", read_owed: 0 });
+    expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_locked"]);
+    expect(await transfers(reward.id)).toHaveLength(0);
+  });
 });
 
 describe("Paid out: a transferred reward's payout (IDEAS.md section 11.11)", () => {

@@ -574,6 +574,40 @@ describe("operators' idea-reward routes", () => {
     expect(refused(await confirm(reward.id, reward.version))).toEqual([409, "payment_locked"]);
     expect(await transfers(reward.id)).toHaveLength(0);
   });
+
+  it("refuses an operator's read of a round they funded before Stripe is asked, and lets another operator read it", async () => {
+    const r = await room();
+    // The round's funder is also an operator.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_round SET funder_id = ? WHERE id = ?", OP.id, r.round));
+    await nudge(r.charge, "charge.refund.updated");
+    const version = (await listed(r.round)).round.version as number;
+    const chargeReads = async () => (await stripeCalls(`id=${r.charge}`)).length;
+    const before = await chargeReads();
+    expect(refused(await api(OP, "POST", `/v1/operator/idea-rounds/${r.round}/read-charge`, { version }))).toEqual([403, "self_review"]);
+    expect(await chargeReads()).toBe(before);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT read_owed FROM idea_round_hold WHERE round_id = ?", r.round).one().read_owed)).toBe(1);
+    const read = await api(OP_TWO, "POST", `/v1/operator/idea-rounds/${r.round}/read-charge`, { version });
+    expect([read.status, read.body.hold, read.body.charge_read_owed], read.text).toEqual([200, null, false]);
+    expect(await chargeReads()).toBe(before + 1);
+  });
+
+  it("records idea_round.closed only when an operator's refund closes a round in review, never for a retry that leaves it there", async () => {
+    const closes = (r: Room) => inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM event WHERE type = 'idea_round.closed'").one().n as number);
+    // A round in review whose earlier refund Stripe refused: the retry asks again and the round stays in review.
+    const failed = await room();
+    await inRoom(failed.id, (sql) => sql.exec("UPDATE idea_round SET status = 'needs_review', failure_code = 'rewards_off', refund_status = 'failed', refund_minor = 2500, closed_at = NULL, close_reason = NULL WHERE id = ?", failed.round));
+    const retried = await api(OP, "POST", `/v1/operator/idea-rounds/${failed.round}/refund`, { version: (await listed(failed.round)).round.version });
+    expect(retried.status, retried.text).toBe(200);
+    expect(retried.body.status).toBe("needs_review");
+    expect(await closes(failed)).toBe(0);
+    // A round in review with no refund yet: the operator's refund closes it, and records one close.
+    const held = await room();
+    await inRoom(held.id, (sql) => sql.exec("UPDATE idea_round SET status = 'needs_review', failure_code = 'rewards_off', refund_status = NULL, refund_minor = 0, closed_at = NULL, close_reason = NULL WHERE id = ?", held.round));
+    const refunded = await api(OP, "POST", `/v1/operator/idea-rounds/${held.round}/refund`, { version: (await listed(held.round)).round.version });
+    expect(refunded.status, refunded.text).toBe(200);
+    expect(refunded.body).toMatchObject({ status: "closed", close_reason: "operator_refund" });
+    expect(await closes(held)).toBe(1);
+  });
 });
 
 describe("Paid out: a transferred reward's payout (IDEAS.md section 11.11)", () => {

@@ -15,6 +15,7 @@ import { ConnectionBadge, LastSeen } from "./connection-badge";
 import { ParticipationPolicySection } from "./participation-policy";
 import { RunnerRulesRoom } from "./runner-rules-room";
 import { WorkroomCreationSection } from "./workroom-creation";
+import { WorkLogSettingsSection } from "./work-log-settings";
 import { announceStatus, isArchived, oversightPath, profilePath, seenOf, wakeHost, wakeLabel, type AgentConnection, type AgentRoom } from "./model";
 import { Notice } from "@/components/design-system/layout";
 
@@ -257,6 +258,8 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
       <ParticipationPolicySection policy={agent.participation_policy} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
 
       <WorkroomCreationSection allowed={agent.workroom_creation} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
+
+      <WorkLogSettingsSection agentId={agent.id} name={name} paired={agent.paired === true} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
 
       {description === null ? (
         <p role="alert" className="text-sm">

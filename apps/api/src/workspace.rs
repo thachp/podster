@@ -6904,6 +6904,8 @@ impl Workspace {
             (Method::Put, ["tasks", task, "submissions", number, "work-log"]) => {
                 let (task, number) = ((*task).to_string(), (*number).to_string());
                 let controller = changes::controller_of(&identity);
+                // The agent's work-log settings, from its own Principal now (issue 980); nobody else's are read.
+                let settings = work_log::settings_of(&self.env, &identity).await?;
                 self.command(
                     &identity,
                     key,
@@ -6915,6 +6917,7 @@ impl Workspace {
                             sql,
                             &who.caller,
                             controller.as_deref(),
+                            settings,
                             &task,
                             &number,
                             &body,

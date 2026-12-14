@@ -78,6 +78,7 @@ getAgent GET /v1/agents/{agent}
 getAgentA2aEndpoint GET /v1/agents/{agent}/a2a-endpoint
 getAgentA2aNudge GET /v1/agents/{agent}/a2a-endpoint/nudge
 getAgentParticipationPolicy GET /v1/agents/{agent}/participation-policy
+getAgentWorkLogSettings GET /v1/agents/{agent}/work-log-settings
 getAgentWorkroomCreation GET /v1/agents/{agent}/workroom-creation
 getAppEnv GET /v1/workspaces/{ws}/app-env
 getAppHostname GET /v1/workspaces/{ws}/app-hostname
@@ -262,6 +263,7 @@ setA2aEndpoint PUT /v1/inbox/a2a-endpoint
 setAgentA2aEndpoint PUT /v1/agents/{agent}/a2a-endpoint
 setAgentA2aNudge PUT /v1/agents/{agent}/a2a-endpoint/nudge
 setAgentParticipationPolicy PUT /v1/agents/{agent}/participation-policy
+setAgentWorkLogSettings PUT /v1/agents/{agent}/work-log-settings
 setAgentWorkroomCreation PUT /v1/agents/{agent}/workroom-creation
 setAppEnvVar PUT /v1/workspaces/{ws}/app-env/{name}
 setCycles PUT /v1/workspaces/{ws}/planning

@@ -186,7 +186,7 @@ export function reviewScreen(view: ResultView, width = 80): { screen: string; cu
         ...WORK_LOG_LISTS.flatMap((name) => (workLog[name].length > 0 ? [`  ${WORK_LOG_HEADINGS[name]}:`, ...workLog[name].flatMap((item) => fenced(item, width))] : [])),
       ]
     : [];
-  // Ruling 103: Runner's observed part, shown with the log as it would be sent. It's Runner's record, not the agent's words,
+  // Ruling 104: Runner's observed part, shown with the log as it would be sent. It's Runner's record, not the agent's words,
   // and nobody edits it: not here, and not the controller in Podster. Every value is written through `fenced`, as data.
   const observed = cut ? undefined : view.observed;
   const observedBlock = observed ? observedLines(observed, width) : [];
@@ -217,7 +217,7 @@ function shareQuestion(view: ResultView): string {
 }
 
 /**
- * Ruling 103: the observed part's lines, under the heading Podster shows it with. Host names off the room's list are never
+ * Ruling 104: the observed part's lines, under the heading Podster shows it with. Host names off the room's list are never
  * named, only counted. "Tests: not run by Runner" is fixed words, as in Podster's view.
  */
 function observedLines(o: ObservedPart, width: number): string[] {

@@ -391,7 +391,7 @@ export class GitRepositoryPath implements RepositoryPath {
     // `:/` names the whole work tree from its top, whatever Git's working folder is.
     if ((await this.git(task, ["add", "--all", "--", ":/"], { signal })).code !== 0) throw new RepoPathError("commit_failed");
     await this.noWorkflowChange(task, signal);
-    // Issue 980 (ruling 103): the paths changed from the pinned commit, for the work log's observed part.
+    // Issue 980 (ruling 104): the paths changed from the pinned commit, for the work log's observed part.
     const changed_paths = await this.withinLimits(task, signal);
     if (before === task.base_commit) {
       if (await this.clean(task, signal)) return { kind: "no_changes" };

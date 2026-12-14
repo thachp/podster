@@ -155,7 +155,7 @@ pub fn check(body: &LogBody) -> Result<LogBody, WorkLogError> {
 }
 
 /// [`check`], where `observed` says the log carries Runner's observed part ([`Observed`], checked by [`check_observed`]):
-/// that part counts on its own, so the agent's lists may then be empty (ruling 103, Q4).
+/// that part counts on its own, so the agent's lists may then be empty (ruling 104, Q4).
 pub fn check_with_observed(body: &LogBody, observed: bool) -> Result<LogBody, WorkLogError> {
     let mut out = LogBody::default();
     let mut items = 0;
@@ -212,7 +212,7 @@ pub fn check_with_observed(body: &LogBody, observed: bool) -> Result<LogBody, Wo
     Ok(out)
 }
 
-/// Providers Runner runs (ruling 103, Q1): the observed part's `provider` is one of these, never free text.
+/// Providers Runner runs (ruling 104, Q1): the observed part's `provider` is one of these, never free text.
 pub const OBSERVED_PROVIDERS: [&str; 2] = ["anthropic", "openai"];
 /// A model's name, in characters from `[A-Za-z0-9._:-]`.
 pub const MAX_OBSERVED_MODEL_CHARS: usize = 100;
@@ -234,6 +234,9 @@ pub const MAX_OBSERVED_FILES: usize = 200;
 pub const MAX_OBSERVED_PATH_BYTES: usize = 1024;
 /// The branch Runner pushed, in bytes.
 pub const MAX_OBSERVED_BRANCH_BYTES: usize = 255;
+/// How far after the submission, by the room's clock, Runner's run end may be (ruling 104's amendment of 2026-12-14): a
+/// machine's clock a little ahead of the server's must not refuse a log. Past it, `invalid_argument`.
+pub const OBSERVED_CLOCK_TOLERANCE_MS: i64 = 5 * 60 * 1000;
 /// The largest count any entry may carry; a tool's or a refusal's is at least 1.
 pub const MAX_OBSERVED_COUNT: u64 = 100_000;
 
@@ -252,7 +255,7 @@ pub struct RefusedCount {
     pub count: u64,
 }
 
-/// What Runner says it observed of the run (AGENT-WORK-LOG.md section 2, ruling 103): fixed fields, nothing free. Taken only
+/// What Runner says it observed of the run (AGENT-WORK-LOG.md section 2, ruling 104): fixed fields, nothing free. Taken only
 /// from an agent whose request proves its Runner pairing (`podster_policy::work_log::may_attach_observed`), and labelled
 /// "Reported by Runner on its owner's machine": Podster can't prove Runner's own code wrote it. Hosts not on the room's
 /// allow-list are only counted (`hosts_not_listed`), never named. "Tests: not run by Runner" is Podster's fixed words at
@@ -289,14 +292,18 @@ pub struct ObservedFacts<'a> {
     pub submitted_at: i64,
 }
 
-/// Checks Runner's observed part whole (ruling 103, Q1 and Q3): every limit and character rule, every string through
-/// [`hidden`] and [`holds_secret`] as the agent's lists are, a run that ended no later than the submission, and a commit
+/// Checks Runner's observed part whole (ruling 104, Q1 and Q3): every limit and character rule, every string through
+/// [`hidden`] and [`holds_secret`] as the agent's lists are, a run that ended no later than
+/// [`OBSERVED_CLOCK_TOLERANCE_MS`] after the submission, and a commit
 /// that is the submission's own (none, with no branch, for a no-code task). Any refusal refuses the whole log.
 pub fn check_observed(o: &Observed, facts: ObservedFacts) -> Result<(), WorkLogError> {
     let bad = |field: &'static str| Err(WorkLogError::InvalidArgument(field));
     if o.run_started_at <= 0
         || o.run_ended_at < o.run_started_at
-        || o.run_ended_at > facts.submitted_at
+        || o.run_ended_at
+            > facts
+                .submitted_at
+                .saturating_add(OBSERVED_CLOCK_TOLERANCE_MS)
     {
         return bad("observed.run");
     }

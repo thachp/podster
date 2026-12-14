@@ -2237,7 +2237,7 @@ describe("a run's work log, attached to its submission as a draft (issue 980, W5
     expect(t.commands("attach_work_log")).toHaveLength(1);
   });
 
-  it("sends Runner's observed part from its own record (ruling 103), with the lists or alone, and shows it in a held review", async () => {
+  it("sends Runner's observed part from its own record (ruling 104), with the lists or alone, and shows it in a held review", async () => {
     const gate = { tool_calls: 4, refusals: 1, started_at: 1, provider: "anthropic", model: "claude-haiku-5-5", tools: [{ name: "read", count: 3 }, { name: "write", count: 1 }], refused_calls: [{ tool: "shell", code: "shell_not_allowed", count: 1 }] };
     const t = await setup(config());
     t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { ...RESULT, work_log: { instructions: [], choices: [], checked: ["Ran the unit tests"], unverified: [] } }, gate };

@@ -1,5 +1,5 @@
 /**
- * The "Observed by Runner" part of a work log (issue 980; AGENT-WORK-LOG.md section 2; the architect's ruling 103):
+ * The "Observed by Runner" part of a work log (issue 980; AGENT-WORK-LOG.md section 2; the architect's ruling 104):
  * what Runner saw of a run, from its own records only, never from the model's words, thinking or tool inputs and outputs.
  *
  * - **What.** The run's start and end, the provider and model its driver runs, each tool's name and call count from the
@@ -16,7 +16,7 @@
  */
 import { findsSecret, markHidden } from "./results.js";
 
-/** As `crates/core` `work_log`'s limits (ruling 103, Q1). */
+/** As `crates/core` `work_log`'s limits (ruling 104, Q1). */
 export const OBSERVED_LIMITS = Object.freeze({ tools: 50, refused: 50, hosts: 50, files: 200, path_bytes: 1024, branch_bytes: 255, count: 100_000, name_chars: 64, code_chars: 64, model_chars: 100, host_bytes: 253 });
 
 /** A tool and how many times the gate let it run. */
@@ -108,7 +108,7 @@ export function refusedCounts(map: ReadonlyMap<string, number>): RefusedCount[] 
 
 /**
  * The hosts from what the proxy decided, against the room's allow-list the run had: reached names, refused names that are
- * on the list, and how many hosts off the list were refused, never their names (ruling 103, Q2).
+ * on the list, and how many hosts off the list were refused, never their names (ruling 104, Q2).
  */
 export function hostsFrom(seen: EgressSeen, listed: readonly string[]): { hosts_reached: string[]; hosts_refused: string[]; hosts_not_listed: number } {
   const onList = new Set(listed);

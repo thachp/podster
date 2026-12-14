@@ -274,7 +274,7 @@ export type RepoTask = { workspace_id: string; task_id: string; task_folder: str
  * the type the agent proposed. Both are held in memory only, so after a restart they are null and the title falls back.
  */
 export type PublishWords = { title: string | null; change_type: string | null };
-/** `changed_paths`: the paths git reported changed from the pinned commit (issue 980, ruling 103), for the observed part. */
+/** `changed_paths`: the paths git reported changed from the pinned commit (issue 980, ruling 104), for the observed part. */
 export type Publication = { kind: "published"; branch: string; commit: string; pr_number: number; changed_paths?: string[] } | { kind: "no_changes" };
 
 /**
@@ -371,7 +371,7 @@ export type LifecycleDeps = {
    */
   refusedHosts?: (run_ref: string) => string[];
   /**
-   * Issue 980 (ruling 103): what the run's egress proxy decided, by host, handed over once after its container was removed
+   * Issue 980 (ruling 104): what the run's egress proxy decided, by host, handed over once after its container was removed
    * (the sandbox's `egressSeen`), for the work log's observed part. Left out, or null, a run with listed hosts sends no
    * observed part, since Runner can't say what it reached.
    */
@@ -1733,7 +1733,7 @@ export class Lifecycle {
     const runs = specialistRunsOf(entry.consumed?.facts_key, outcome, gate);
     // Issue 1029: the run's reference calls, IDs and codes only, kept with the run's record for `why`.
     const referenced = gate?.references && gate.references.length > 0 ? { ...entry, reference_calls: gate.references.map((r) => ({ ...r })) } : entry;
-    // Issue 980 (ruling 103): the run's times, provider and model, and the gate's tallies, kept for the work log's observed part.
+    // Issue 980 (ruling 104): the run's times, provider and model, and the gate's tallies, kept for the work log's observed part.
     const shape = entry.consumed ? runShapeOf(entry.consumed) : null;
     const read: RunEntry =
       typeof gate?.started_at === "number" && typeof gate.provider === "string" && typeof gate.model === "string" && shape
@@ -1790,7 +1790,7 @@ export class Lifecycle {
   }
 
   /**
-   * Issue 980 (ruling 103): the run's egress, as its proxy decided, added to its observed record once its stop is
+   * Issue 980 (ruling 104): the run's egress, as its proxy decided, added to its observed record once its stop is
    * confirmed: hosts reached, hosts on the room's list refused, and a count of hosts off the list, never their names. A
    * run without listed hosts had no proxy and reached nothing. Anything unreadable leaves the record without hosts, and a
    * run with listed hosts then sends no observed part.
@@ -1953,7 +1953,7 @@ export class Lifecycle {
         await this.giveUp({ ...base, publish_since: null, publish_review: null, retry_at: null, published: pub }, "accepted", "run_no_changes");
         return;
       }
-      // Issue 980 (ruling 103): the paths this run's own commit changed, for the observed part.
+      // Issue 980 (ruling 104): the paths this run's own commit changed, for the observed part.
       const observed_run = base.observed_run && published.changed_paths ? { ...base.observed_run, files_changed: published.changed_paths } : (base.observed_run ?? null);
       await this.put({ ...base, phase: "finished", publish_since: null, publish_review: null, retry_at: null, ran_hash: consumed?.input_hash ?? null, published: pub, outcome: published.outcome === "succeeded" ? entry.outcome : published.outcome, submission: owedSubmission(), observed_run });
     }
@@ -2085,7 +2085,7 @@ export class Lifecycle {
       // Issue 980: the work log Runner would attach, shown with the words, so the owner's one answer covers it too.
       const logOn = await this.workLogAllowed(entry.workspace_id, consumed);
       const drafted = result?.work_log && logOn ? cleanWorkLog(result.work_log, this.paths) : null;
-      // Ruling 103: Runner's observed part, shown as it would be sent and never edited here; it goes with the log or alone.
+      // Ruling 104: Runner's observed part, shown as it would be sent and never edited here; it goes with the log or alone.
       const observed = logOn && (!result?.work_log || drafted?.ok) ? this.observedPartOf(this.current(entry)) : null;
       if (drafted?.ok || observed) this.workLogsShown.set(key, entry.run_ref as string);
       else this.workLogsShown.delete(key);
@@ -2353,7 +2353,7 @@ export class Lifecycle {
         this.log("lifecycle.idea", "unknown", current);
       }
     }
-    // Ruling 103: Runner's observed part goes with the agent's lists, or alone where the agent wrote none.
+    // Ruling 104: Runner's observed part goes with the agent's lists, or alone where the agent wrote none.
     const observed = this.observedPartOf(current);
     if (!workLog && !observed) return;
     // The same for the work log: it never fails, retries or changes the submission it's attached to.
@@ -2386,7 +2386,7 @@ export class Lifecycle {
     if (cleaned && !cleaned.ok) return notAttached(cleaned.reason);
     // A pairing made before Runner named `attach_work_log` doesn't hold it, and calling it would read as an authority error.
     if (!(await this.deps.poller.granted()).has("attach_work_log")) return notAttached("pair_again_for_work_log");
-    // Ruling 103: the observed part is Runner's own record, built again from it now, never from the agent's words; the room
+    // Ruling 104: the observed part is Runner's own record, built again from it now, never from the agent's words; the room
     // takes it only through this pairing, proven in Rust.
     const args = { workspace_id: entry.workspace_id, task_id: entry.task_id, submission_no: String(submissionNo), ...(cleaned?.ok ? cleaned.log : {}), ...(observed ? { observed } : {}), idempotency_key: `work-log-${entry.run_ref}` };
     const wait = signal ?? new AbortController().signal;
@@ -2411,7 +2411,7 @@ export class Lifecycle {
   }
 
   /**
-   * Ruling 103: the observed part for the entry's last run, from Runner's own record and what it pushed for this run's
+   * Ruling 104: the observed part for the entry's last run, from Runner's own record and what it pushed for this run's
    * repository (none for a no-code or unlinked task), or null when there is no record or it can't make one.
    */
   private observedPartOf(entry: RunEntry): ObservedPart | null {

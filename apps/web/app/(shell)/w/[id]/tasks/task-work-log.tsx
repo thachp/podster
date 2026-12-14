@@ -276,7 +276,7 @@ function LogParts({ log, reported, me, names, agent, edited = log.edited }: { lo
 }
 
 /**
- * Runner's part (ruling 103), as the demo lays it out. What Runner reported from its owner's machine: every value is plain
+ * Runner's part (ruling 104), as the demo lays it out. What Runner reported from its owner's machine: every value is plain
  * text, never markup or a link, and hosts off the allow-list are only counted.
  */
 function ObservedRows({ observed }: { observed: ObservedPart }) {

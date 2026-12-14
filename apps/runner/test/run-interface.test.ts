@@ -666,7 +666,7 @@ describe("a run that keeps to its policy", () => {
     const report = await handle.done;
     expect(t.progress.map((p) => p.kind)).toEqual(["started", "tool_refused", "model_request", "ended"]);
     // The refusal is counted for a specialist's record (slice 5), and the handle answers the same counts.
-    // And by tool and code for the work log's observed part (ruling 103): Runner's names and codes, never the command.
+    // And by tool and code for the work log's observed part (ruling 104): Runner's names and codes, never the command.
     const counted = { tool_calls: 0, refusals: 1, started_at: expect.any(Number), provider: expect.any(String), model: expect.any(String), tools: [], refused_calls: [{ tool: "shell", code: "shell_not_allowed", count: 1 }] };
     expect(report.gate).toEqual(counted);
     expect(handle.gate?.()).toEqual(counted);

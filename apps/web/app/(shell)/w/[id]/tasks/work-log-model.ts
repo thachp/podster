@@ -24,7 +24,7 @@ export type EditMarks = Record<ListKey, boolean[]>;
 export type Offers = { review: boolean; withdraw: boolean; remove: boolean };
 
 /**
- * Reported by Runner on its owner's machine (ruling 103): what Runner says it saw of the run. Agent-side data: every string
+ * Reported by Runner on its owner's machine (ruling 104): what Runner says it saw of the run. Agent-side data: every string
  * is shown as plain text, never markup or a link. Hosts off the room's allow-list are only counted.
  */
 export type ObservedPart = {
@@ -194,7 +194,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /**
  * The demo's rows for Runner's part, each a label and its text, in its order: Run, Model, Tools used, Refused, Reached,
- * Not reached, Files changed, Pushed and Tests. Hosts off the allow-list are a count, never names (ruling 103, Q2). The run's
+ * Not reached, Files changed, Pushed and Tests. Hosts off the allow-list are a count, never names (ruling 104, Q2). The run's
  * times are left to the view, which formats them. All text is data, to be shown plain.
  */
 export function observedRows(o: ObservedPart): [label: string, text: string][] {

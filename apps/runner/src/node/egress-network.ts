@@ -183,7 +183,7 @@ export async function logProxyDecisions(docker: DockerCli, ref: string, log: Log
 }
 
 /**
- * Issue 980 (ruling 103): the proxy's decisions by host, for the work log's observed part: each host it let through, and
+ * Issue 980 (ruling 104): the proxy's decisions by host, for the work log's observed part: each host it let through, and
  * each named host it refused with its code. Refusals without a host (an IP literal, a bad request) name nothing and count
  * nothing. Host names only, already checked by `tallyProxyLog`.
  */

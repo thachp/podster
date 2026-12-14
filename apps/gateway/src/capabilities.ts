@@ -225,7 +225,7 @@ const ARTIFACT = z.object({ uri: z.string(), label: z.string() }).strict();
 const SUBMISSION_FILE = z.object({ id: z.string(), label: z.string().optional() }).strict();
 const TEST_RESULT = z.object({ item_no: z.number().int(), result: z.string(), note: z.string().optional() }).strict();
 const TEST_TARGET = z.object({ kind: z.string(), release_id: z.string().optional(), commit_sha: z.string().optional(), submission_no: z.number().int().optional() }).strict();
-// Runner's observed part of a work log (ruling 103): shapes only, closed at every level; the API holds it to its limits.
+// Runner's observed part of a work log (ruling 104): shapes only, closed at every level; the API holds it to its limits.
 const WORK_LOG_OBSERVED = z.object({
   run_started_at: z.number().int(), run_ended_at: z.number().int(), provider: z.string(), model: z.string(),
   tools: z.array(z.object({ name: z.string(), count: z.number().int() }).strict()),

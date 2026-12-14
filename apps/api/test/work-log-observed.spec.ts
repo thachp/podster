@@ -3,7 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 
-// The Runner-observed part of an Agent work log (issue 980; AGENT-WORK-LOG.md section 2; the architect's ruling 103):
+// The Runner-observed part of an Agent work log (issue 980; AGENT-WORK-LOG.md section 2; the architect's ruling 104):
 // accepted only from an agent whose request proves its own Runner pairing (the gateway's `runner_pairing` claim naming
 // `attach_work_log`, checked against the agent's Principal now), which makes the log's source `runner`; refused by name
 // from MCP, A2A and any other Agent Auth client; closed and limited; bound to the submission's commit; checked for hidden
@@ -137,7 +137,7 @@ beforeAll(async () => {
   await seedPairing(RUNNER.id, PLUGIN);
 });
 
-describe("Runner's observed part of a work log (ruling 103)", () => {
+describe("Runner's observed part of a work log (ruling 104)", () => {
   it("is accepted through the agent's own Runner pairing, making the log Runner's, and reads back as stored", async () => {
     const r = await room();
     const body = { ...LISTS, observed: observed(r) };
@@ -210,7 +210,7 @@ describe("Runner's observed part of a work log (ruling 103)", () => {
       { branch: "a..b" },
       { commit_sha: "1".repeat(40) },
       { commit_sha: null },
-      { run_ended_at: r.submittedAt + 60_000 },
+      { run_ended_at: r.submittedAt + 6 * 60_000 },
       { run_started_at: r.submittedAt, run_ended_at: r.submittedAt - 1 },
       { transcript: "everything" },
     ]) expect(refused(await attach(r, { ...LISTS, observed: observed(r, over) })), JSON.stringify(over).slice(0, 80)).toEqual([400, "invalid_argument"]);
@@ -221,6 +221,14 @@ describe("Runner's observed part of a work log (ruling 103)", () => {
     expect(refused(await attach(r, { ...LISTS, observed: observed(r, { files_changed: [`notes/ghp_${"A".repeat(36)}.txt`] }) }))).toEqual([422, "work_log_secret"]);
     expect(await stored(r)).toEqual([]);
     expect((await attach(r, { ...LISTS, observed: observed(r) })).status).toBe(200);
+  });
+
+  it("takes a run that ends a little after the submission by the room's clock, up to five minutes (ruling 104)", async () => {
+    const r = await room();
+    expect(refused(await attach(r, { ...LISTS, observed: observed(r, { run_ended_at: r.submittedAt + 6 * 60_000 }) }))).toEqual([400, "invalid_argument"]);
+    const ahead = await attach(r, { ...LISTS, observed: observed(r, { run_ended_at: r.submittedAt + 4 * 60_000 }) });
+    expect(ahead.status, ahead.text).toBe(200);
+    expect(ahead.body.source).toBe("runner");
   });
 
   it("carries no commit or branch for a no-code task", async () => {

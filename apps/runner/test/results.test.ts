@@ -407,7 +407,7 @@ describe("the owner's review of a held result, at the terminal", () => {
     expect(reviewScreen(view).screen).not.toContain("work log");
   });
 
-  it("ruling 103: shows Runner's observed part with the log, read-only, and asks about the log even with no agent list", async () => {
+  it("ruling 104: shows Runner's observed part with the log, read-only, and asks about the log even with no agent list", async () => {
     const asked: string[] = [];
     const yes = terminal(["y"]);
     const t = { ...yes.t, question: async (q: string) => (asked.push(q), "y") };

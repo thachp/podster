@@ -299,7 +299,7 @@ export class DockerSandbox implements TaskSandbox {
   private readonly toolchainImage: ToolchainImages | null;
   private engineChecked = false;
   private readonly refused = new Map<string, string[]>();
-  /** Issue 980 (ruling 103): each run's egress decisions by host, for the work log's observed part, taken once. */
+  /** Issue 980 (ruling 104): each run's egress decisions by host, for the work log's observed part, taken once. */
   private readonly seen = new Map<string, EgressSeen>();
   private readonly log: Logger;
   private readonly now: () => number;
@@ -585,7 +585,7 @@ export class DockerSandbox implements TaskSandbox {
   }
 
   /**
-   * Issue 980 (ruling 103): what the run's proxy decided by host, read at the kill, handed over once for the work log's
+   * Issue 980 (ruling 104): what the run's proxy decided by host, read at the kill, handed over once for the work log's
    * observed part. Null when nothing was read. At most `REFUSALS_KEPT` runs are kept, the oldest dropped.
    */
   egressSeen(run_ref: string): EgressSeen | null {

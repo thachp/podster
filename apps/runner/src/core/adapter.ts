@@ -44,7 +44,7 @@ export type GateCounts = {
   /** Issue 1029: the run's reference calls, IDs, versions, codes and counts only, at most 100; absent when there were none. */
   references?: ReferenceRecordEntry[];
   /**
-   * Issue 980 (ruling 103): for the work log's observed part, when the run was made (epoch ms, Runner's clock), each
+   * Issue 980 (ruling 104): for the work log's observed part, when the run was made (epoch ms, Runner's clock), each
    * tool's name with the calls it let run, and the calls it refused by tool and code. Runner's tool names and codes only,
    * never a call's input; a name the gate doesn't know is `other`. Absent from an adapter that doesn't count.
    */

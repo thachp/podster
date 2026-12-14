@@ -167,7 +167,7 @@ export const COMMIT_LIMITS = Object.freeze({ files: 5_000, bytes: 50 * 1024 * 10
 
 /**
  * Changed paths in a commit-to-be, and the blobs it adds or changes, from `git diff --raw -z --no-abbrev`. `names` are
- * the paths that read as UTF-8, in git's order (issue 980, ruling 103: the work log's observed part); one that doesn't is
+ * the paths that read as UTF-8, in git's order (issue 980, ruling 104: the work log's observed part); one that doesn't is
  * counted but not named.
  */
 export type StagedChanges = { paths: number; blobs: string[]; names: string[] };

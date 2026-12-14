@@ -173,7 +173,7 @@ export type RunEntry = {
    */
   reference_calls?: ReferenceRecordEntry[] | null;
   /**
-   * Issue 980 (ruling 103): Runner's record of what the last run did, for the work log's observed part: its times,
+   * Issue 980 (ruling 104): Runner's record of what the last run did, for the work log's observed part: its times,
    * adapter, the gate's tallies by tool and code, the egress hosts, and the paths it published. Runner's facts only, never
    * the agent's words; null or absent before a run, or in a record from before.
    */

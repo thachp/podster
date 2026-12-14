@@ -473,12 +473,12 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 
 2026-12-13, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md §12.2](RUNNER-POLICY.md#12-site-requests-to-the-machines-owner) and [§12.13](RUNNER-POLICY.md#1213-as-built-the-runner-slice), architect, accepted. (1) The `runner_site_request.closed` inbox event is deferred, since it needs a delivery path that records no room event. Runner learns of a web decline from the close's `declined` answer, or on refile, and must call `closeRunnerSiteRequest` before it applies any allow, so a declined request is never widened. This is to be built after PR 1198. (2) Known channel: an agent chooses the hosts it tries, so up to about 3 x 253 characters of `[a-z0-9.-]` per run, at most 10 requests per room per day, reach its controllers' Today card outside the outputs hold. This is accepted because the host is shown only to the agent's own controllers.
 
-### Ruling 103
+### Ruling 104
 
 2026-12-14, issue [#980](https://github.com/thachp/podster/issues/980), [AGENT-WORK-LOG.md section 2](AGENT-WORK-LOG.md#2-what-a-log-holds-in-three-kinds), architect. This settles the Runner-observed part of a work log that [ruling 75](#ruling-75) held back until an assertion claim existed. The gateway's `runner_pairing` claim, now also on Runner's own `attach_work_log` call and checked in Rust against the agent's pairing now, is that claim. The six recommendations are accepted as written:
 
 1. **Limits.**
-   - The run's start and end are epoch milliseconds, the start above 0, the start no later than the end, and the end no later than the submission.
+   - The run's start and end are epoch milliseconds, the start above 0 and no later than the end. **Amended (architect, 2026-12-14):** the end may be up to 5 minutes after the submission by the room's clock, so a machine's clock a little ahead of the server's doesn't refuse a log. Beyond that it is `invalid_argument`.
    - `provider` comes from the closed set `anthropic`, `openai`. `model` is 1 to 100 characters of `[A-Za-z0-9._:-]`.
    - Tools: at most 50 entries `{ name, count }`, each name 1 to 64 characters of `[A-Za-z0-9_.-]`, names distinct, each count 1 to 100,000.
    - Refused calls: at most 50 entries `{ tool, code, count }`, each code 1 to 64 characters of `[a-z0-9_]`, each pair once.

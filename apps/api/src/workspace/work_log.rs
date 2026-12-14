@@ -6,7 +6,7 @@
 //! controller), who is told by a `work_log_review` notification. The controller edits, shares or omits the draft
 //! ([`handle_move`]); a shared log never changes again, and is withdrawn by its controller or removed by the room's owner or
 //! a human admin. Omitting, withdrawing and removing erase the text and keep an ID-only row. Anyone reads what policy lets
-//! them. Runner's observed part is taken only from an agent whose request proves its Runner pairing (ruling 103), which
+//! them. Runner's observed part is taken only from an agent whose request proves its Runner pairing (ruling 104), which
 //! makes the log's source `runner`; prompt excerpts come with a later slice, so a log with them is refused.
 //!
 //! **A log's text is data and goes nowhere but its row and the reads policy allows:** no log line, event, notification
@@ -264,7 +264,7 @@ pub(super) fn handle_attach(
     let Some(controller) = controller else {
         return Err(ApiError::not_allowed());
     };
-    // Runner's observed part (ruling 103): only through the agent's own Runner pairing, proven from the gateway's claim and
+    // Runner's observed part (ruling 104): only through the agent's own Runner pairing, proven from the gateway's claim and
     // the agent's pairing now, never from the body; then that pairing's generation against the room's disconnect fence, in
     // this transaction. Anyone else is refused by name before the body is read.
     let observed_sent = body.get("observed").is_some();
@@ -318,7 +318,7 @@ pub(super) fn handle_attach(
         )
         .map_err(refused)?;
     }
-    // A log is Runner's only with its observed part from a proven pairing (ruling 103, Q5); every other log is MCP's.
+    // A log is Runner's only with its observed part from a proven pairing (ruling 104, Q5); every other log is MCP's.
     let source = if observed.is_some() {
         WorkLogSource::Runner
     } else {
@@ -472,7 +472,7 @@ pub(super) fn handle_move(
             if lists.get("excerpts").and_then(Value::as_array).is_some_and(|x| !x.is_empty()) {
                 return Err(refused(WorkLogError::ExcerptsOff));
             }
-            // Runner's observed part is never a person's to change (ruling 103, Q6): the edit keeps it as stored.
+            // Runner's observed part is never a person's to change (ruling 104, Q6): the edit keeps it as stored.
             if lists.get("observed").is_some() {
                 return Err(ApiError::invalid_argument());
             }

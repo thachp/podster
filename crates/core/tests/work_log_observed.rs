@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
-//! The Runner-observed part of an Agent work log (AGENT-WORK-LOG.md section 2, ruling 103): its closed fields and their
+//! The Runner-observed part of an Agent work log (AGENT-WORK-LOG.md section 2, ruling 104): its closed fields and their
 //! limits, the commit bound to the submission's own, the run ending before the submission, and the character and secret
 //! checks every log's text gets.
 use podster_core::work_log::*;
@@ -69,7 +69,7 @@ fn a_full_observed_part_is_accepted() {
 }
 
 #[test]
-fn the_run_starts_and_ends_in_order_no_later_than_the_submission() {
+fn the_run_starts_and_ends_in_order_no_later_than_five_minutes_after_the_submission() {
     refused_as(
         &Observed {
             run_started_at: 0,
@@ -84,21 +84,40 @@ fn the_run_starts_and_ends_in_order_no_later_than_the_submission() {
         },
         "observed.run",
     );
+    // A machine's clock a little ahead: up to five minutes after the submission is taken (ruling 104's amendment).
+    let minute = 60_000;
+    for ended in [
+        3_000,
+        3_000 + 4 * minute,
+        3_000 + OBSERVED_CLOCK_TOLERANCE_MS,
+    ] {
+        assert!(check_observed(
+            &Observed {
+                run_ended_at: ended,
+                ..observed()
+            },
+            facts()
+        )
+        .is_ok());
+    }
+    for ended in [3_000 + OBSERVED_CLOCK_TOLERANCE_MS + 1, 3_000 + 6 * minute] {
+        refused_as(
+            &Observed {
+                run_ended_at: ended,
+                ..observed()
+            },
+            "observed.run",
+        );
+    }
+    // The start still comes no later than the end, wherever the end falls.
     refused_as(
         &Observed {
-            run_ended_at: 3_001,
+            run_started_at: 3_000 + 4 * minute + 1,
+            run_ended_at: 3_000 + 4 * minute,
             ..observed()
         },
         "observed.run",
     );
-    assert!(check_observed(
-        &Observed {
-            run_ended_at: 3_000,
-            ..observed()
-        },
-        facts()
-    )
-    .is_ok());
 }
 
 #[test]

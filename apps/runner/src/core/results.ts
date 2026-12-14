@@ -426,7 +426,7 @@ export type ResultView = {
    */
   work_log?: RunWorkLog;
   /**
-   * Ruling 103: Runner's observed part of the work log, exactly as it would be sent with it, shown and never edited: what
+   * Ruling 104: Runner's observed part of the work log, exactly as it would be sent with it, shown and never edited: what
    * Runner recorded of the run, not the agent's words.
    */
   observed?: ObservedPart;

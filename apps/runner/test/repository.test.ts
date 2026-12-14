@@ -1556,7 +1556,7 @@ describe("the commit's limits (2026-11-21)", () => {
         entry("100644", "120000", ID("f"), ID("1"), "T", "now-a-link"),
       "utf8",
     );
-    // Every path is named too, as UTF-8, for the work log's observed part (ruling 103).
+    // Every path is named too, as UTF-8, for the work log's observed part (ruling 104).
     expect(readStagedChanges(listing)).toEqual({ paths: 5, blobs: [ID("a"), ID("c"), ID("1")], names: ["new.txt", "dir/changed é.txt", "gone.txt", "vendor/sub", "now-a-link"] });
     expect(readStagedChanges(new Uint8Array())).toEqual({ paths: 0, blobs: [], names: [] });
     // SHA-256 repositories' 64-character IDs too.

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { changedPaths, codeLabel, draftObserved, hostsFrom, isObservedRun, OBSERVED_LIMITS, refusedCounts, tally, toolCounts, toolLabel, type ObservedRun } from "../src/core/observed.js";
 import { readStagedChanges } from "../src/core/repository.js";
 
-// The work log's "Observed by Runner" part (issue 980; the architect's ruling 103): Runner's own record of a run, the
+// The work log's "Observed by Runner" part (issue 980; the architect's ruling 104): Runner's own record of a run, the
 // gate's tallies by tool and code, the egress hosts (off-list ones only counted), git's changed paths, and the draft held
 // to the server's limits.
 

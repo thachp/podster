@@ -368,7 +368,7 @@ export interface TaskSandbox {
    * over once. A sandbox without a proxy has none.
    */
   refusedHosts?(run_ref: string): string[];
-  /** Issue 980 (ruling 103): what the run's egress proxy decided by host, read at the kill, handed over once; null if not read. */
+  /** Issue 980 (ruling 104): what the run's egress proxy decided by host, read at the kill, handed over once; null if not read. */
   egressSeen?(run_ref: string): EgressSeen | null;
 }
 
@@ -618,7 +618,7 @@ class LiveRun {
   private readonly refused = new Set<string>();
   /** The gate's counts (issue 749, slice 5): calls that ran in the container, and calls refused at the hook or here. */
   private readonly counts: GateCounts = { tool_calls: 0, refusals: 0 };
-  /** Issue 980 (ruling 103): calls that ran by tool, and calls refused by tool and code, for the observed part. */
+  /** Issue 980 (ruling 104): calls that ran by tool, and calls refused by tool and code, for the observed part. */
   private readonly toolTally = new Map<string, number>();
   private readonly refusedTally = new Map<string, number>();
   /** Under Auto (slice 6): each delegation the gate saw, in order; the specialist runs started; the one running now. */

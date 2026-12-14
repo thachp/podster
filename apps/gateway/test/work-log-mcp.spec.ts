@@ -51,7 +51,7 @@ describe("attach_work_log over MCP", () => {
     expect(attached.data).toMatchObject({ state: "draft", source: "mcp", version: 1 });
   });
 
-  it("passes Runner's observed part on for the room to refuse by name: MCP carries no Runner pairing (ruling 103)", async () => {
+  it("passes Runner's observed part on for the room to refuse by name: MCP carries no Runner pairing (ruling 104)", async () => {
     const made = await dash(owner, "POST", `/v1/workspaces/${room}/tasks`, { title: "Fix the build", instructions: "Notes only.", assignee: agent.id });
     expect(made.status, JSON.stringify(made.body)).toBe(200);
     const accepted = await mcpTool(agent.mcp, "accept_task", { workspace_id: room, task_id: made.body.id, version: made.body.version, idempotency_key: crypto.randomUUID() });

@@ -634,7 +634,7 @@ describe("Runner's core against the gateway", () => {
     const adapter: RunAdapter = {
       async start(run) {
         starts.push(run);
-        // Ruling 103: the gate's tallies, which Runner turns into the log's observed part.
+        // Ruling 104: the gate's tallies, which Runner turns into the log's observed part.
         return { done: Promise.resolve({ status: "succeeded", spent_micro_usd: 1_000, result: { status: "completed", summary: "Done.", files: [], work_log: LOG }, gate: GATE }), stop: async () => "stopped" as const };
       },
       confirmStopped: async () => true,
@@ -664,7 +664,7 @@ describe("Runner's core against the gateway", () => {
     // nothing else, labelled as the agent's; the task stays as the submission left it.
     const log = await dash(person, "GET", `/v1/workspaces/${room}/tasks/${id}/submissions/1/work-log`);
     expect(log.status, `${log.text} ${machine.lines.filter((l) => l.includes("lifecycle.work_log")).join(" ")}`).toBe(200);
-    // Runner's observed part came through the agent's own pairing, proven in the room, so the log is Runner's (ruling 103).
+    // Runner's observed part came through the agent's own pairing, proven in the room, so the log is Runner's (ruling 104).
     expect(log.body).toMatchObject({ task_id: id, submission_no: 1, state: "draft", source: "runner", reported: LOG, excerpts: null, shared_at: null, recorded: { connection: "runner" } });
     expect(log.body.observed).toMatchObject({ run_started_at: GATE.started_at, provider: "anthropic", tools: GATE.tools, refused: GATE.refused_calls, hosts_reached: [], hosts_not_listed: 0, files_changed: [], branch: null, commit_sha: null });
     const entry = lifecycle.record.entries[`${room}/${id}`];

@@ -1222,7 +1222,7 @@ export function workLogOf(stored: RunDecisionRecord): boolean {
 }
 
 /**
- * Issue 980 (ruling 103): the room's listed hosts a stored decision was made on, for the work log's observed part; null
+ * Issue 980 (ruling 104): the room's listed hosts a stored decision was made on, for the work log's observed part; null
  * when the record doesn't read.
  */
 export function runShapeOf(stored: RunDecisionRecord): { network: string[] } | null {

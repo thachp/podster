@@ -512,7 +512,7 @@ export function createAuth(env: Env, { testPeople = false, releases = false, app
             identity = { ...(await resolveAgent(env, "agent_auth", agentSession.agent.id)), spends } as Identity;
             // A Runner rules tool is run here only for a Runner pairing that holds it (`executableFor`): the plugin agent
             // and the capability go to the API, which asks the agent's own Principal about its pairing and decides
-            // (issue 1046, the server-slice gate (1)). `attach_work_log` carries the same claim (ruling 103), so the API
+            // (issue 1046, the server-slice gate (1)). `attach_work_log` carries the same claim (ruling 104), so the API
             // can decide whether a Runner-observed part comes from the agent's own pairing; the gateway decides nothing,
             // and an Agent Auth client that isn't that pairing names a plugin agent the Principal never linked. No other
             // call carries it, and MCP and A2A never do.

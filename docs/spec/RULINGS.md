@@ -472,3 +472,12 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 ### Ruling 102
 
 2026-12-13, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md §12.2](RUNNER-POLICY.md#12-site-requests-to-the-machines-owner) and [§12.13](RUNNER-POLICY.md#1213-as-built-the-runner-slice), architect, accepted. (1) The `runner_site_request.closed` inbox event is deferred, since it needs a delivery path that records no room event. Runner learns of a web decline from the close's `declined` answer, or on refile, and must call `closeRunnerSiteRequest` before it applies any allow, so a declined request is never widened. This is to be built after PR 1198. (2) Known channel: an agent chooses the hosts it tries, so up to about 3 x 253 characters of `[a-z0-9.-]` per run, at most 10 requests per room per day, reach its controllers' Today card outside the outputs hold. This is accepted because the host is shown only to the agent's own controllers.
+
+### Ruling 103
+
+2026-12-14, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md decision 7](RUNNER-POLICY.md#decision-7-what-the-room-sees-and-what-it-must-never-see), architect, accepted as proposed. The agent sheet's **Changed. Confirm it in your terminal** flag:
+
+1. A Runner reports the repository the machine's owner last confirmed at the terminal for a room as `repository: { provider_repo_id } | null` on `confirmRunnerRules`, sent only with `applied`. It's GitHub's numeric repository ID only, never the full name or a URL. Leaving it out means it isn't reported.
+2. The room stores it in a new nullable `confirmed_repo_id` on `runner_rules_status`, added by the next free forward-only room step, which merges alone. `getRunnerRulesStatus` returns it as `confirmed_repository_id` only where `effective` is already returned: to the agent's controller, decided in Rust, never to the room.
+3. The web shows the flag only when all three hold: the status is applied, a repository ID was reported, and the room's ready linked repository has another ID. The room's own repository name is shown as text, never as a link.
+4. Runner sends `applied` again for its current revision whenever its local repository for the room changes, with a new idempotency key each time. Older pairings never send the field.

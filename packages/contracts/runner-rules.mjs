@@ -8,8 +8,11 @@
 //   them, while the gateway's RUNNER_ROOM_RULES is on. Setting them and both status reads are person_only, and no capability reaches them.
 // - The rules' fields are exactly `crates/core`'s `FIELDS`, the tools exactly its `Tool`, and the confirmation codes
 //   exactly its `FailCode`, read from its source. No field names an acknowledgment, a trust record or a repository, and
-//   every rules schema is closed, so Podster can't widen a machine.
-// - The room's status rows never carry `effective` (ruling 89 (1)); only the one-agent read may, for its controller.
+//   every rules schema is closed, so Podster can't widen a machine. The one exception is a report, never a rule (ruling
+//   103): a confirmation's `repository` is exactly `{ provider_repo_id }` or null, and the controller's status reads it back
+//   as `confirmed_repository_id`, an integer marked `x-audience: people`; never a name or a link.
+// - The room's status rows never carry `effective` or `confirmed_repository_id` (rulings 89 (1) and 103); only the
+//   one-agent read may, for its controller.
 // - `getTask` carries `runner_rules_revision`, an integer or null for unknown (ruling 98), never only an integer that would
 //   make an unreadable record read as a revision, and `acceptTask` can answer `runner_rules_pending`.
 // - Site requests (RUNNER-POLICY.md section 12; ruling 101): Runner files one through `request_runner_site` only, listed only
@@ -61,7 +64,10 @@ const SITE_SCHEMAS = ["CreateRunnerSiteRequest", "RunnerSiteRequestFiled", "Clos
 
 /** Names no rules schema may hold: Podster never accepts an acknowledgment or names a repository for a machine. */
 const FORBIDDEN = /trust|acknowledg|warning|share|repositor|repo|mode|unattended|allowed_orgs|caps/;
-const CLOSED = ["RunnerRules", "SetRunnerRules", "RunnerRulesAnswer", "RunnerRulesEffective", "ConfirmRunnerRules", "RunnerRulesStatus", "RunnerRulesRoomStatus", "RunnerRulesStatusList", "RunnerRulesAttention", "RunnerRulesAttentionList"];
+const CLOSED = ["RunnerRules", "SetRunnerRules", "RunnerRulesAnswer", "RunnerRulesEffective", "ConfirmRunnerRules", "RunnerConfirmedRepository", "RunnerRulesStatus", "RunnerRulesRoomStatus", "RunnerRulesStatusList", "RunnerRulesAttention", "RunnerRulesAttentionList"];
+/** The only repository fields the rules schemas may hold, each a report of what a machine confirmed (ruling 103). */
+const REPO_REPORTS = { ConfirmRunnerRules: "repository", RunnerConfirmedRepository: "provider_repo_id", RunnerRulesStatus: "confirmed_repository_id", RunnerRulesAttention: "confirmed_repository_id" };
+const MAX_REPO_ID = 9007199254740991;
 const sameList = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Problems with the Runner rules contract. `classes` is capabilities.yaml parsed. */
@@ -94,11 +100,24 @@ export function runnerRulesProblems(api, classes) {
   const rules = schemas.RunnerRules?.properties ?? {};
   if (!sameList(Object.keys(rules), FIELDS)) problems.push(`RunnerRules: must hold exactly core's FIELDS (${FIELDS.join(", ")})`);
   if (!sameList(Object.keys(schemas.SetRunnerRules?.properties ?? {}), ["policy_version", ...FIELDS])) problems.push("SetRunnerRules: takes exactly policy_version and core's FIELDS");
-  for (const name of CLOSED) for (const field of Object.keys(schemas[name]?.properties ?? {})) if (FORBIDDEN.test(field)) problems.push(`${name}.${field}: a rules schema can't name an acknowledgment, a mode, a cap or a repository`);
+  for (const name of CLOSED) for (const field of Object.keys(schemas[name]?.properties ?? {})) if (FORBIDDEN.test(field) && REPO_REPORTS[name] !== field) problems.push(`${name}.${field}: a rules schema can't name an acknowledgment, a mode, a cap or a repository`);
+  // Ruling 103: the confirmed repository is GitHub's ID alone, sent as `{ provider_repo_id }` or null, read back by people only.
+  const reported = schemas.ConfirmRunnerRules?.properties?.repository;
+  const branches = (reported?.oneOf ?? []).map((b) => b.$ref ?? b.type).sort();
+  if (!sameList(branches, ["#/components/schemas/RunnerConfirmedRepository", "null"])) problems.push("ConfirmRunnerRules.repository: must be RunnerConfirmedRepository or null (ruling 103)");
+  const repo = schemas.RunnerConfirmedRepository;
+  if (!sameList(Object.keys(repo?.properties ?? {}), ["provider_repo_id"]) || !sameList(repo?.required, ["provider_repo_id"])) problems.push("RunnerConfirmedRepository: holds exactly provider_repo_id, required (ruling 103)");
+  const isRepoId = (f) => f?.type === "integer" && f.minimum === 1 && f.maximum === MAX_REPO_ID;
+  if (!isRepoId(repo?.properties?.provider_repo_id)) problems.push("RunnerConfirmedRepository.provider_repo_id: an integer from 1 to 2^53 - 1");
+  for (const name of ["RunnerRulesStatus", "RunnerRulesAttention"]) {
+    const field = schemas[name]?.properties?.confirmed_repository_id;
+    if (!isRepoId(field) || field["x-audience"] !== "people" || (schemas[name]?.required ?? []).includes("confirmed_repository_id")) problems.push(`${name}.confirmed_repository_id: an optional integer from 1 to 2^53 - 1, marked x-audience: people (ruling 103)`);
+  }
   if (!sameList(rules.tools?.items?.enum, TOOLS)) problems.push(`RunnerRules.tools: must be core's Tool (${TOOLS.join(", ")})`);
   if (!sameList(schemas.ConfirmRunnerRules?.properties?.code?.enum, FAIL_CODES)) problems.push(`ConfirmRunnerRules.code: must be core's FailCode (${FAIL_CODES.join(", ")})`);
   for (const name of ["RunnerRulesStatus", "RunnerRulesRoomStatus"]) if (!sameList(schemas[name]?.properties?.code?.enum, [...FAIL_CODES, null])) problems.push(`${name}.code: must be core's FailCode or null`);
   if ("effective" in (schemas.RunnerRulesRoomStatus?.properties ?? {})) problems.push("RunnerRulesRoomStatus: the room never sees `effective` (ruling 89 (1))");
+  if ("confirmed_repository_id" in (schemas.RunnerRulesRoomStatus?.properties ?? {})) problems.push("RunnerRulesRoomStatus: the room never sees `confirmed_repository_id` (ruling 103)");
   // Today's attention read gives each controller exactly getRunnerRulesStatus's answer, plus the room it's from: nothing more.
   const statusFields = Object.keys(schemas.RunnerRulesStatus?.properties ?? {});
   if (!sameList(Object.keys(schemas.RunnerRulesAttention?.properties ?? {}).sort(), ["workspace_id", "workspace_name", ...statusFields].sort())) problems.push("RunnerRulesAttention: holds exactly RunnerRulesStatus's fields plus workspace_id and workspace_name");
@@ -108,7 +127,7 @@ export function runnerRulesProblems(api, classes) {
   const effective = Object.keys(schemas.RunnerRulesEffective?.properties ?? {}).sort().join();
   if (effective !== "allowed_sites,attended,outputs_held,run_limit_minutes,shell") problems.push("RunnerRulesEffective: holds exactly attended, shell, outputs_held, run_limit_minutes and allowed_sites (ruling 89 (1))");
   const sent = Object.keys(schemas.ConfirmRunnerRules?.properties ?? {}).sort().join();
-  if (sent !== "allowed_sites,attended,code,outcome,outputs_held,revision,run_limit_minutes,shell") problems.push("ConfirmRunnerRules: takes exactly revision, outcome, code and the effective summary's five fields (ruling 89 (1))");
+  if (sent !== "allowed_sites,attended,code,outcome,outputs_held,repository,revision,run_limit_minutes,shell") problems.push("ConfirmRunnerRules: takes exactly revision, outcome, code, the effective summary's five fields (ruling 89 (1)) and repository (ruling 103)");
   if (!sameList(schemas.Task?.properties?.runner_rules_revision?.type, ["integer", "null"])) problems.push("Task.runner_rules_revision: must be an integer or null (unknown, ruling 98)");
   if (!(schemas.Error?.properties?.error?.properties?.code?.enum ?? []).includes("runner_rules_pending")) problems.push("Error.code: must list runner_rules_pending");
   const set = operations.get("setRunnerRules")?.op ?? {};

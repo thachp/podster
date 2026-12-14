@@ -528,6 +528,15 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 3. A link is plain text. It grants nothing, and who may open the task still decides what it shows.
 4. **Amended (architect, 2026-12-14):** the task page and the API's task read resolve a stable key (`HW-24`) within the room's own tasks, authorized exactly as a read by ID; an unknown key answers the same not-found as an unknown ID.
 
+### Ruling 107
+
+2026-12-14, issue [#980](https://github.com/thachp/podster/issues/980), [AGENT-WORK-LOG.md section 10](AGENT-WORK-LOG.md#10-what-the-demo-needs-first-and-slices), architect. WL-01's Runner part passes on two things:
+
+1. `apps/gateway/test/runner-core.spec.ts` driving Runner against the real API, run locally.
+2. A staging check that `attach_work_log` carrying an observed part is refused without the agent's own Runner pairing claim, or with one that names no pairing of the agent.
+
+The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLICY.md](RUNNER-POLICY.md)) and RF-16 ([RUNNER-REFERENCES.md](RUNNER-REFERENCES.md)). Both checks ran on 2026-12-14, recorded in the [staging report](../work-log-980-staging-report.md#2026-12-14-re-check-the-observed-part-and-the-settings-w7b).
+
 ### Ruling 108
 
 2026-12-14, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md §12.6](RUNNER-POLICY.md#126-contracts-proposed), architect. **No `runner_site_request.closed` (or "declined") inbox event is built.** It would need a side outbox that records no room event, a room migration for it, and bending [ARCHITECTURE.md](ARCHITECTURE.md)'s design, where every inbox item is a room event delivered through the room's outbox; that costs more than it buys. A late decline only narrows. Runner learns of a decline from `closeRunnerSiteRequest`'s `declined` answer, or when it next files that host and is refused `site_request_declined`. Accepted cost: until then, `podster config network` may still list a request that was already declined. To be revisited on pilot feedback. This withdraws the event that [ruling 102](#ruling-102) (1) deferred.

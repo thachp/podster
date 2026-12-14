@@ -1,6 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 
 // A deleted room's rows in D1's `stripe_object_index` (PAID-TASKS.md section 4.3; IDEAS.md) go with its erasure, 7 days on
@@ -52,6 +52,7 @@ const all = (id: string, query: string, ...values: unknown[]) => inRoom(id, (sql
 
 const madeRooms: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const id of madeRooms.splice(0)) await alarmQuiet(stub(id));
 });
 
@@ -179,5 +180,60 @@ describe("a deleted room's Stripe index rows", () => {
     expect((await all(id, "SELECT due_read_at FROM task_payment WHERE id = ?", pay))[0].due_read_at).toBeNull();
     expect((await nudge(`cs_test_${tag}`)).status).toBe(202);
     expect((await all(id, "SELECT due_read_at FROM task_payment WHERE id = ?", pay))[0].due_read_at).not.toBeNull();
+  });
+});
+
+// PR 1201's review: the erasure's own transaction failing after the D1 delete, a Stripe nudge after erasure, and a room
+// holding more rows than one pass deletes.
+describe("a deleted room's Stripe index rows, past one pass", () => {
+  it("are gone when the erasure fails after the D1 delete, and the next pass erases the room clean", async () => {
+    const id = await room();
+    await indexRoom(id, unique());
+    await del(id);
+    await sevenDaysOn(id);
+    // The erasure's transaction aborts at its rename of the room, after the D1 delete has run.
+    await inRoom(id, (sql) => void sql.exec("CREATE TRIGGER test_erase_held BEFORE UPDATE ON workspace BEGIN SELECT RAISE(ABORT, 'erasure held'); END"));
+    await alarmPass(stub(id));
+    expect(await erasedAt(id)).toBeNull();
+    expect(await indexedFor(id)).toBe(0);
+    expect((await all(id, "SELECT name FROM workspace"))[0].name).toBe(NAME);
+
+    await inRoom(id, (sql) => void sql.exec("DROP TRIGGER test_erase_held"));
+    await alarmPass(stub(id));
+    expect(await erasedAt(id)).not.toBeNull();
+    expect(await indexedFor(id)).toBe(0);
+    expect((await all(id, "SELECT name FROM workspace"))[0].name).toBe("");
+  });
+
+  it("route no Stripe nudge after erasure: one for the room's objects finds no record", async () => {
+    const id = await room();
+    const tag = unique();
+    await indexRoom(id, tag);
+    await del(id);
+    await sevenDaysOn(id);
+    await alarmPass(stub(id));
+    expect(await erasedAt(id)).not.toBeNull();
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    for (const object of [`cs_test_${tag}`, `pi_${tag}`, `ch_${tag}`]) expect((await nudge(object)).status).toBe(202);
+    const routed = lines.filter((line) => line.includes('"stripe.nudge"')).map((line) => JSON.parse(line));
+    expect(routed.map((line) => [line.room, line.outcome])).toEqual([[null, "no_record"], [null, "no_record"], [null, "no_record"]]);
+    expect(lines.join("\n")).not.toContain(id);
+  });
+
+  it("go over several passes when the room holds more than one pass deletes, and the erasure waits for the last", async () => {
+    const id = await room();
+    // 2,109 rows: one pass deletes at most 2,000 (10 statements of 200).
+    const written = await indexRoom(id, unique(), 2100);
+    expect(written).toBeGreaterThan(2000);
+    await del(id);
+    await sevenDaysOn(id);
+    await alarmPass(stub(id));
+    expect(await erasedAt(id)).toBeNull();
+    expect(await indexedFor(id)).toBe(written - 2000);
+
+    await alarmPass(stub(id));
+    expect(await erasedAt(id)).not.toBeNull();
+    expect(await indexedFor(id)).toBe(0);
   });
 });

@@ -668,3 +668,102 @@ describe("an invitation's invitee is closed too, for each kind", () => {
     expect((await must(OWNER, "GET", `${ws}/invitations`)).invitations).toEqual([]);
   });
 });
+
+describe("the remaining nested lists are closed: an agent's scopes, and a submission's links, files and specialists", () => {
+  const RUN = { catalog_id: "product_manager", mode: "explicit", seq: 1, outcome: "completed", tool_calls: 1, refusals: 0 };
+
+  it("setMemberAccess: scopes with an unnamed field are refused and change nothing; the named scopes change the access", async () => {
+    const { id } = await room();
+    const ws = `/v1/workspaces/${id}`;
+    const scopes = { tasks: "own", artifacts: "own", conversations: "own", review: "none" };
+    const before = await must(OWNER, "GET", ws);
+    for (const extra of [EXTRA, { admin: "all" }, { merge: "all" }]) {
+      const refused = await api(OWNER, "PUT", `${ws}/members/${WORKER.id}/access`, { policy_version: before.policy_version, scopes: { ...scopes, ...extra } });
+      expect([refused.status, refused.code], refused.text).toEqual([400, "invalid_argument"]);
+      // An unnamed field alone, with nothing else to adjust, is refused the same.
+      const alone = await api(OWNER, "PUT", `${ws}/members/${WORKER.id}/access`, { policy_version: before.policy_version, preset: "member", scopes: extra });
+      expect([alone.status, alone.code], alone.text).toEqual([400, "invalid_argument"]);
+    }
+    const after = await must(OWNER, "GET", ws);
+    expect([after.policy_version, after.members]).toEqual([before.policy_version, before.members]);
+    const changed = await must(OWNER, "PUT", `${ws}/members/${WORKER.id}/access`, { policy_version: before.policy_version, scopes });
+    expect(changed.access).toMatchObject(scopes);
+  });
+
+  it("setMemberAccess: whoever may not manage access is answered the same with or without an unnamed scope", async () => {
+    const { id } = await room();
+    const ws = `/v1/workspaces/${id}`;
+    const scopes = { tasks: "all", artifacts: "all", conversations: "all", review: "when_named" };
+    for (const who of [WORKER, CHECKER, OUTSIDER, OUTSIDER_ADMIN]) {
+      const body = { policy_version: await version(id), scopes };
+      const plain = await api(who, "PUT", `${ws}/members/${WORKER.id}/access`, body);
+      const extra = await api(who, "PUT", `${ws}/members/${WORKER.id}/access`, { ...body, scopes: { ...scopes, ...EXTRA } });
+      expect([extra.status, extra.code], `${who.id}: ${extra.text}`).toEqual([plain.status, plain.code]);
+      expect(plain.status, plain.text).toBeGreaterThanOrEqual(400);
+      expect(plain.code).not.toBe("invalid_argument");
+    }
+  });
+
+  /** A task the worker accepted, with the checker as its reviewer. */
+  async function accepted(tasks: string) {
+    let task = await must(OWNER, "POST", tasks, { title: "Write it", instructions: "Write the note.", assignee: WORKER.id, reviewer: CHECKER.id });
+    task = await must(WORKER, "POST", `${tasks}/${task.id}/accept`, { version: task.version });
+    return task;
+  }
+
+  it("submitTask and releaseTask: a link, file or specialist entry with an unnamed field is refused and changes nothing", async () => {
+    const { tasks } = await room();
+    const task = await accepted(tasks);
+    const link = { uri: "https://example.com/result", label: "Result" };
+    const refusals: [string, object, string][] = [
+      ["submit", { artifacts: [link, { ...link, ...EXTRA }] }, "artifacts"],
+      ["submit", { artifacts: [{ ...link, id: "art_cb_forged" }] }, "artifacts"],
+      ["submit", { artifacts: [link], files: [{ id: "obj_cb_missing", ...EXTRA }] }, "files"],
+      ["submit", { artifacts: [link], files: [{ id: "obj_cb_missing", sha256: "0".repeat(64) }] }, "files"],
+      ["submit", { artifacts: [link], specialists: [{ ...RUN, ...EXTRA }] }, "specialists"],
+      ["release", { reason: "Can't finish.", specialists: [{ ...RUN, note: "ran well" }] }, "specialists"],
+    ];
+    for (const [verb, fields, field] of refusals) {
+      const before = await read(tasks, task.id);
+      const refused = await api(WORKER, "POST", `${tasks}/${task.id}/${verb}`, { version: before.version, ...(verb === "submit" ? { note: "Done." } : {}), ...fields });
+      expect([refused.status, refused.code, refused.body?.error?.details?.field], `${verb} ${field}: ${refused.text}`).toEqual([400, "invalid_argument", field]);
+      const after = await read(tasks, task.id);
+      expect([after.version, after.status, after.submission_no], `${verb} ${field}`).toEqual([before.version, before.status, before.submission_no]);
+    }
+    // Without the unnamed field, the same file and specialist are looked at, and refused for what they are, not their shape.
+    const missing = await api(WORKER, "POST", `${tasks}/${task.id}/submit`, { version: task.version, artifacts: [link], files: [{ id: "obj_cb_missing" }] });
+    expect(missing.code, missing.text).not.toBe("invalid_argument");
+    const unchosen = await api(WORKER, "POST", `${tasks}/${task.id}/submit`, { version: task.version, artifacts: [link], specialists: [RUN] });
+    expect(unchosen.code, unchosen.text).not.toBe("invalid_argument");
+    expect((await read(tasks, task.id)).status).toBe("accepted");
+    const submitted = await must(WORKER, "POST", `${tasks}/${task.id}/submit`, { version: task.version, note: "Done.", artifacts: [link], files: [], specialists: [] });
+    expect(submitted.status).toBe("submitted");
+
+    const other = await accepted(tasks);
+    const released = await must(WORKER, "POST", `${tasks}/${other.id}/release`, { version: other.version, reason: "Can't finish.", specialists: [] });
+    expect(released.status).not.toBe("accepted");
+  });
+
+  it("submitTask and releaseTask: whoever may not is answered the same with or without an unnamed nested field", async () => {
+    const { tasks } = await room();
+    const task = await accepted(tasks);
+    const link = { uri: "https://example.com/result", label: "Result" };
+    const bodies: [string, object, object][] = [
+      ["submit", { artifacts: [link] }, { artifacts: [{ ...link, ...EXTRA }] }],
+      ["submit", { artifacts: [link], files: [{ id: "obj_cb_missing" }] }, { artifacts: [link], files: [{ id: "obj_cb_missing", ...EXTRA }] }],
+      ["submit", { artifacts: [link], specialists: [RUN] }, { artifacts: [link], specialists: [{ ...RUN, ...EXTRA }] }],
+      ["release", { reason: "Not mine.", specialists: [RUN] }, { reason: "Not mine.", specialists: [{ ...RUN, ...EXTRA }] }],
+    ];
+    for (const who of [CHECKER, OUTSIDER]) {
+      for (const [verb, plainFields, extraFields] of bodies) {
+        const plain = await api(who, "POST", `${tasks}/${task.id}/${verb}`, { version: task.version, ...plainFields });
+        const extra = await api(who, "POST", `${tasks}/${task.id}/${verb}`, { version: task.version, ...extraFields });
+        expect([extra.status, extra.code], `${who.id} ${verb}: ${extra.text}`).toEqual([plain.status, plain.code]);
+        expect(plain.status, plain.text).toBeGreaterThanOrEqual(400);
+        expect(plain.code).not.toBe("invalid_argument");
+      }
+    }
+    const after = await read(tasks, task.id);
+    expect([after.version, after.status]).toEqual([task.version, "accepted"]);
+  });
+});

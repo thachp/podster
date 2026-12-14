@@ -295,20 +295,10 @@ pub(super) fn with_task(sql: &SqlStorage, caller: &Caller, mut read: Value) -> R
 
 // ---- The record of the specialists that ran (slice 5) ----
 
-/// The keys one entry of `specialists` has, all required.
-const RUN_KEYS: [&str; 6] = [
-    "catalog_id",
-    "mode",
-    "seq",
-    "outcome",
-    "tool_calls",
-    "refusals",
-];
-
 /// A submit's or release's `specialists`: absent, null or empty for none. Anything not exactly a list of entries with
 /// the six keys, a catalog-ID-shaped string, a known mode and outcome and whole numbers is `invalid_argument` naming the
-/// field and never what was sent.
-pub(super) fn record_of(body: &Value) -> R<Vec<SpecialistRun>> {
+/// field and never what was sent. `keys` is the verb's list of an entry's fields (`closed_bodies`), all of them required.
+pub(super) fn record_of(body: &Value, keys: &[&str]) -> R<Vec<SpecialistRun>> {
     let wrong = || ApiError::invalid_field("specialists", FieldRule::WrongType);
     let items = match body.get("specialists") {
         None | Some(Value::Null) => return Ok(vec![]),
@@ -323,9 +313,7 @@ pub(super) fn record_of(body: &Value) -> R<Vec<SpecialistRun>> {
         .iter()
         .map(|item| {
             let fields = item.as_object().ok_or_else(wrong)?;
-            if fields.len() != RUN_KEYS.len()
-                || fields.keys().any(|k| !RUN_KEYS.contains(&k.as_str()))
-            {
+            if fields.len() != keys.len() || fields.keys().any(|k| !keys.contains(&k.as_str())) {
                 return Err(wrong());
             }
             let catalog_id = fields["catalog_id"]

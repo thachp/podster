@@ -65,10 +65,21 @@ check(finds("createInvitation invitee{kind=agent}: the API takes `agent_id`", { 
 check(finds("activatePairing plugin.agents[]: closed_bodies.rs has no list for this nested object", { source: rust.replace("/// `activatePairing` `plugin.agents[]`", "/// `activatePairing` `plugin.agent[]`") }), "a nested object with no list is found");
 check(finds("closed_bodies.rs: activatePairing plugin.agent[] isn't a nested object", { source: rust.replace("/// `activatePairing` `plugin.agents[]`", "/// `activatePairing` `plugin.agent[]`") }), "a nested list for no object is found");
 check(finds("closed_bodies.rs: activatePairing plugin has two lists", { source: rust.replace("/// `activatePairing` `plugin.agents[]`", "/// `activatePairing` `plugin`") }), "two lists for one nested object are found");
-check(finds("setMemberAccess scopes: closed_bodies.rs has no list for this nested object", { unlisted: NESTED_UNLISTED.filter((x) => x !== "setMemberAccess scopes") }), "an unlisting taken away without a list is found");
+// Every nested object has its list now, so NESTED_UNLISTED is empty and stays so (it can only shrink).
+check(NESTED_UNLISTED.length === 0, "no nested object goes without a list");
+{
+  const { nested } = rustBodyLists(rust);
+  check(nested.get("submitTask artifacts[]")?.join() === "uri,label" && nested.get("submitTask files[]")?.join() === "id,label", "a submission's links and files are listed");
+  check(nested.get("setMemberAccess scopes")?.join() === "tasks,artifacts,conversations,review", "an agent's scopes are listed");
+  check(["submitTask specialists[]", "releaseTask specialists[]"].every((id) => nested.get(id)?.join() === "catalog_id,mode,seq,outcome,tool_calls,refusals"), "the specialists record is listed for both verbs");
+}
+const noScopesList = rust.replace("/// `setMemberAccess` `scopes`", "/// `setMemberAccess` `scope`");
+check(finds("setMemberAccess scopes: closed_bodies.rs has no list for this nested object", { source: noScopesList }), "a nested object whose list is taken away is found");
+check(!finds("setMemberAccess scopes: closed_bodies.rs has no list", { source: noScopesList, unlisted: ["setMemberAccess scopes"] }), "an unlisting still covers an object with no list");
+check(finds("submitTask artifacts[]: this nested object isn't closed", { mutateApi: (api) => { delete api.components.schemas.Artifact.additionalProperties; } }), "an open referenced array item is found");
 check(finds("closed-bodies.mjs: activatePairing plugin is unlisted but has a list", { unlisted: [...NESTED_UNLISTED, "activatePairing plugin"] }), "an unlisting for an object with a list is found");
 check(finds("closed-bodies.mjs: setMemberAccess gone is unlisted but isn't", { unlisted: [...NESTED_UNLISTED, "setMemberAccess gone"] }), "an unlisting for no object is found");
-check(finds("closed-bodies.mjs: submitTask files[] is unlisted twice", { unlisted: [...NESTED_UNLISTED, "submitTask files[]"] }), "an object unlisted twice is found");
+check(finds("closed-bodies.mjs: submitTask files[] is unlisted twice", { unlisted: ["submitTask files[]", "submitTask files[]"] }), "an object unlisted twice is found");
 check(finds("newCommand thing: closed_bodies.rs has no list for this nested object", { source: rust.replace("/// `renameAgent`", "/// `newCommand`"), mutateApi: (api) => {
   api.paths["/v1/new"] = { post: { operationId: "newCommand", requestBody: { required: true, content: { "application/json": { schema: { type: "object", additionalProperties: false, properties: { name: { type: "string" }, thing: { type: "object", additionalProperties: false, properties: {} } } } } } } } };
 } }), "a new listed operation's nested object with no list is found");

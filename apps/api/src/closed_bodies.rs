@@ -65,6 +65,15 @@ pub(crate) const DECLINE_TASK: &[&str] = &["version", "reason"];
 pub(crate) const CANCEL_TASK: &[&str] = &["version", "reason"];
 /// `releaseTask`
 pub(crate) const RELEASE_TASK: &[&str] = &["version", "reason", "specialists"];
+/// `releaseTask` `specialists[]`
+pub(crate) const RELEASE_TASK_SPECIALIST: &[&str] = &[
+    "catalog_id",
+    "mode",
+    "seq",
+    "outcome",
+    "tool_calls",
+    "refusals",
+];
 /// `submitTask`
 pub(crate) const SUBMIT_TASK: &[&str] = &[
     "version",
@@ -74,6 +83,19 @@ pub(crate) const SUBMIT_TASK: &[&str] = &[
     "commit_sha",
     "pr_number",
     "specialists",
+];
+/// `submitTask` `artifacts[]`
+pub(crate) const SUBMIT_TASK_ARTIFACT: &[&str] = &["uri", "label"];
+/// `submitTask` `files[]`
+pub(crate) const SUBMIT_TASK_FILE: &[&str] = &["id", "label"];
+/// `submitTask` `specialists[]`
+pub(crate) const SUBMIT_TASK_SPECIALIST: &[&str] = &[
+    "catalog_id",
+    "mode",
+    "seq",
+    "outcome",
+    "tool_calls",
+    "refusals",
 ];
 /// `requestChanges`
 pub(crate) const REQUEST_CHANGES: &[&str] = &["submission_no", "reason"];
@@ -132,6 +154,9 @@ pub(crate) const REMOVE_PLANNED_RELATIONSHIP: &[&str] = &["policy_version"];
 pub(crate) const SET_WORKSPACE_BRIEF: &[&str] = &["policy_version", "goal", "context"];
 /// `setMemberAccess`
 pub(crate) const SET_MEMBER_ACCESS: &[&str] = &["policy_version", "preset", "scopes"];
+/// `setMemberAccess` `scopes`
+pub(crate) const SET_MEMBER_ACCESS_SCOPES: &[&str] =
+    &["tasks", "artifacts", "conversations", "review"];
 /// `archiveWorkspace`
 pub(crate) const ARCHIVE_WORKSPACE: &[&str] = &["policy_version"];
 /// `unarchiveWorkspace`

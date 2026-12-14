@@ -1,5 +1,6 @@
 //! Reading a `submit_task` body (issue 870). Each refusal is `invalid_argument` naming its field and the rule it broke, as
 //! `ApiError::invalid_field` writes it, and never anything that was sent: a note or a link is agent content.
+use crate::closed_bodies as closed;
 use crate::error::ApiError;
 use podster_core::field_rules::FieldRule;
 use podster_core::{Artifact, Command};
@@ -24,6 +25,17 @@ fn required(body: &Value, key: &str, name: &'static str) -> R<String> {
     }
 }
 
+/// One item of a closed list (`closed_bodies`): an object with a field `allowed` doesn't name is refused for `name`. Anything
+/// that isn't an object is left to the item's own field checks, which refuse it as before.
+fn closed_item<'a>(item: &'a Value, allowed: &[&str], name: &'static str) -> R<&'a Value> {
+    match item.as_object() {
+        Some(fields) if fields.keys().any(|k| !allowed.contains(&k.as_str())) => {
+            Err(ApiError::invalid_field(name, FieldRule::WrongType))
+        }
+        _ => Ok(item),
+    }
+}
+
 /// `submit_task`'s command. What the room checks next (files, the pull request) and what `decide` checks (limits, the
 /// commit a linked task needs) name their fields the same way.
 pub(super) fn parse(b: &Value) -> R<Command> {
@@ -32,6 +44,7 @@ pub(super) fn parse(b: &Value) -> R<Command> {
         Some(Value::Array(items)) => items
             .iter()
             .map(|a| {
+                let a = closed_item(a, closed::SUBMIT_TASK_ARTIFACT, "artifacts")?;
                 Ok(Artifact {
                     uri: required(a, "uri", "artifacts.uri")?,
                     label: required(a, "label", "artifacts.label")?,
@@ -62,6 +75,7 @@ pub(super) fn files(b: &Value) -> R<Vec<(&str, Option<String>)>> {
     items
         .iter()
         .map(|item| {
+            let item = closed_item(item, closed::SUBMIT_TASK_FILE, "files")?;
             let id = item["id"]
                 .as_str()
                 .ok_or_else(|| ApiError::invalid_field("files.id", FieldRule::Required))?;

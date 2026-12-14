@@ -1778,3 +1778,69 @@ fn a_paid_out_reward_still_reads_transferred_outside_ruling_92s_list() {
         Err(RewardError::PaymentLocked)
     );
 }
+
+#[test]
+fn an_operator_rereads_only_a_held_round_with_a_charge_at_its_version_and_never_their_own() {
+    let held = ChargeRereadFacts {
+        has_charge: true,
+        held: true,
+        version: 3,
+        expected_version: 3,
+        operator_id: "per_Op",
+        funder_id: "per_Owner",
+        switches: ON,
+    };
+    assert_eq!(decide_charge_reread(&held), Ok(()));
+    let live_key = Switches {
+        test_key: false,
+        ..ON
+    };
+    assert_eq!(
+        decide_charge_reread(&ChargeRereadFacts {
+            switches: live_key,
+            ..held
+        }),
+        Err(RewardError::RewardsOff)
+    );
+    // Switched off still reads: a held round must have a way out whatever the kill switches say.
+    let off = Switches {
+        idea_rewards: false,
+        paid_tasks: false,
+        test_key: true,
+    };
+    assert_eq!(
+        decide_charge_reread(&ChargeRereadFacts {
+            switches: off,
+            ..held
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        decide_charge_reread(&ChargeRereadFacts {
+            operator_id: "per_Owner",
+            ..held
+        }),
+        Err(RewardError::SelfReview)
+    );
+    assert_eq!(
+        decide_charge_reread(&ChargeRereadFacts {
+            held: false,
+            ..held
+        }),
+        Err(RewardError::PaymentLocked)
+    );
+    assert_eq!(
+        decide_charge_reread(&ChargeRereadFacts {
+            has_charge: false,
+            ..held
+        }),
+        Err(RewardError::PaymentLocked)
+    );
+    assert_eq!(
+        decide_charge_reread(&ChargeRereadFacts {
+            expected_version: 2,
+            ..held
+        }),
+        Err(RewardError::VersionConflict)
+    );
+}

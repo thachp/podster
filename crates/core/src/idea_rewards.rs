@@ -1111,6 +1111,39 @@ pub fn refund_clear(amount_refunded_minor: i64, podster_refunded_minor: i64) -> 
     amount_refunded_minor >= 0 && amount_refunded_minor <= podster_refunded_minor.max(0)
 }
 
+/// The facts an operator's read of a held round's charge is decided on, from the room's rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChargeRereadFacts<'a> {
+    /// Whether the round keeps a charge to read.
+    pub has_charge: bool,
+    /// Whether the round's charge is held (`idea_round_hold.reason` kept) or a read of it is owed (`read_owed`).
+    pub held: bool,
+    pub version: i64,
+    pub expected_version: i64,
+    pub operator_id: &'a str,
+    pub funder_id: &'a str,
+    pub switches: Switches,
+}
+
+/// Decides an operator's read of a held round's charge from Stripe now (the gate before `IDEA_REWARDS` goes on, IDEAS.md
+/// section 11.10): only a round whose charge is held or owes a read, that keeps a charge, at its current `version`, never
+/// by the operator who funded it, and never outside test mode (`rewards_off`). Every check here passes before Stripe is
+/// asked. The read itself moves no money: it records what Stripe shows as the round's hold, or none, and clears an owed
+/// read, only when it succeeds.
+pub fn decide_charge_reread(facts: &ChargeRereadFacts<'_>) -> Result<(), RewardError> {
+    facts.switches.check_test_key()?;
+    if facts.operator_id == facts.funder_id {
+        return Err(RewardError::SelfReview);
+    }
+    if !facts.held || !facts.has_charge {
+        return Err(RewardError::PaymentLocked);
+    }
+    if facts.version != facts.expected_version {
+        return Err(RewardError::VersionConflict);
+    }
+    Ok(())
+}
+
 /// Decides an operator's refund of a reward to the round's funder: only from `needs_review`, with no transfer made or in
 /// doubt, and never by an operator who funded the round or is paid the reward. Never outside test mode (`rewards_off`).
 pub fn decide_reward_refund(

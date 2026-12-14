@@ -566,6 +566,31 @@ describe("the lifecycle with room rules", () => {
     expect(t.rules()).toMatchObject({ confirmed: 1, owed: null });
   });
 
+  it("a policy that can't be read when an applied confirmation goes keeps it owed and unsent, and the next pass sends it", async () => {
+    let readable = true;
+    const t = await setup(() => {
+      if (!readable) throw new Error("policy.json unreadable");
+      return policyConfig();
+    });
+    // Runner opened on a readable policy; it can't be read when the confirmation is due.
+    readable = false;
+    t.gateway.runnerRules[ROOM] = answer(1);
+    t.notice(ROOM);
+    await t.pass();
+    // Nothing went, and the owed confirmation holds no summary yet, so it isn't taken as sent with nothing reported.
+    expect(t.commands("confirm_runner_rules")).toHaveLength(0);
+    expect(t.rules()).toMatchObject({ confirmed: 0, owed: { revision: 1, outcome: "applied" } });
+    expect(t.rules()?.owed?.summary).toBeUndefined();
+    const key = t.rules()?.owed?.key;
+    await t.pass();
+    expect(t.commands("confirm_runner_rules")).toHaveLength(0);
+    // Readable again: the same owed confirmation goes, under its key, with the summary.
+    readable = true;
+    await t.pass();
+    expect(t.gateway.rulesConfirmations).toMatchObject([{ workspace_id: ROOM, revision: 1, outcome: "applied", allowed_sites: 3, idempotency_key: key }]);
+    expect(t.rules()).toMatchObject({ confirmed: 1, owed: null });
+  });
+
   it("ruling 103: an applied confirmation reports the room's repository by ID alone, and again when the machine's owner confirms a new one", async () => {
     let local = policyConfig({ repository: { full_name: "podsterdev/order-tracker", provider_repo_id: 41 } });
     const t = await setup(() => local);

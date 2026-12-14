@@ -535,3 +535,7 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 2. A staging check that `attach_work_log` carrying an observed part is refused without the agent's own Runner pairing claim, or with one that names no pairing of the agent.
 
 The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLICY.md](RUNNER-POLICY.md)) and RF-16 ([RUNNER-REFERENCES.md](RUNNER-REFERENCES.md)). Both checks ran on 2026-12-14, recorded in the [staging report](../work-log-980-staging-report.md#2026-12-14-re-check-the-observed-part-and-the-settings-w7b).
+
+### Ruling 109
+
+2026-12-14, issue [#846](https://github.com/thachp/podster/issues/846), architect. No operator path is built for paid-task records stuck at `checkout_open`. [PR 1034](https://github.com/thachp/podster/pull/1034) fixed the cause: a definite Stripe refusal now moves the attempt to a new key, so one checkout unsticks a record. The few old test records left on staging can be cleared by their payer through checkout. An operator path is built only if a real payer gets stuck.

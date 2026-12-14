@@ -540,3 +540,7 @@ The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLI
 ### Ruling 108
 
 2026-12-14, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md §12.6](RUNNER-POLICY.md#126-contracts-proposed), architect. **No `runner_site_request.closed` (or "declined") inbox event is built.** It would need a side outbox that records no room event, a room migration for it, and bending [ARCHITECTURE.md](ARCHITECTURE.md)'s design, where every inbox item is a room event delivered through the room's outbox; that costs more than it buys. A late decline only narrows. Runner learns of a decline from `closeRunnerSiteRequest`'s `declined` answer, or when it next files that host and is refused `site_request_declined`. Accepted cost: until then, `podster config network` may still list a request that was already declined. To be revisited on pilot feedback. This withdraws the event that [ruling 102](#ruling-102) (1) deferred.
+
+### Ruling 109
+
+2026-12-14, issue [#846](https://github.com/thachp/podster/issues/846), architect. No operator path is built for paid-task records stuck at `checkout_open`. [PR 1034](https://github.com/thachp/podster/pull/1034) fixed the cause: a definite Stripe refusal now moves the attempt to a new key, so one checkout unsticks a record. The few old test records left on staging can be cleared by their payer through checkout. An operator path is built only if a real payer gets stuck.

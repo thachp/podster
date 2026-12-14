@@ -494,7 +494,7 @@ describe("the task's own page", () => {
     render(<TaskPage me="per_me" names={{}} room={ROOM} task="tsk_1" />);
     await screen.findByRole("heading", { level: 1, name: "Design the API" });
     expect(screen.getByRole("complementary", { name: "Task properties" })).toHaveAttribute("data-sticky", "page");
-    expect(within(screen.getByRole("tablist", { name: "Task" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Discussion", "Submissions", "Activity", "Release"]);
+    expect(within(screen.getByRole("tablist", { name: "Task" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Discussion", "Activity", "Release"]);
     expect(screen.getByRole("tab", { name: "Discussion" })).toHaveAttribute("aria-selected", "true");
     const more = screen.getByRole("button", { name: "More task actions" });
     expect(more.closest("header")).not.toBeNull();

@@ -329,6 +329,15 @@ describe("named testers", () => {
     expect(read.text).not.toContain("Private thread");
     expect((await api(r.guest, "GET", path(r, `/tasks/${hidden.id}`))).code).toBe("task_not_found");
     expect((await api(r.guest, "GET", path(r, `/tasks/${t.id}/messages`))).code).toBe("task_not_found");
+    // By the task's key a named tester, person or agent, gets exactly what the ID gets (ruling 106), and a member agent
+    // reads it by key as get_task would by ID. A hidden task's key answers as its ID does.
+    const keyOf = async (id: string) => (await api(r.owner, "GET", path(r, `/tasks/${id}`))).body.task.key as string;
+    for (const who of [r.guest, agents.guest, agents.member]) {
+      const byKey = await api(who, "GET", path(r, `/tasks/${await keyOf(t.id)}`));
+      expect([who.id, byKey.status]).toEqual([who.id, 200]);
+      expect(byKey.body).toEqual((await api(who, "GET", path(r, `/tasks/${t.id}`))).body);
+    }
+    expect((await api(r.guest, "GET", path(r, `/tasks/${await keyOf(hidden.id)}`))).code).toBe("task_not_found");
     const version = read.body.task.version;
     const filed = await report(r, t.id, passing(version), agents.guest);
     expect(filed.status, filed.text).toBe(200);

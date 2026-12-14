@@ -425,6 +425,7 @@ One contract PR, merged alone:
 - **`declineRunnerSiteRequest`:** `POST …/runner-site-requests/{id}/decline`. People only (`person_only` for an agent), controller only.
 - **Read:** `listRunnerRulesAttention` gains `site_requests[]`. Each item is `{ workspace_id, workspace_name, agent_id, request_id, task_id, task_title, host, room_lists, created_at, expires_at }`. `task_title` is present only when the viewer may read that task by existing policy, and null otherwise ("a task in *room*"). One fan-out serves both card kinds (12.11, decision 10).
 - **Inbox event:** `runner_site_request.closed` `{ workspace_id, request_id, outcome }` to the agent. IDs and a fixed code only.
+  - **Withdrawn (architect, 2026-12-14, [ruling 108](RULINGS.md#ruling-108)):** this event won't be built. Runner learns of a decline from the close's `declined` answer, or from `site_request_declined` when it next files that host.
 - **Capability:** `request_runner_site`, appended to both `RUNNER_CAPABILITIES` lists and to `STORED_CAPABILITY_BITS`, so new pairings only ([ruling 84](RULINGS.md#ruling-84)). It's listed only to a Runner pairing, and never as a tool the model sees. Runner calls it itself.
 - **Switch:** the gateway's `RUNNER_SITE_REQUESTS`, exactly `"true"`, staging first. Until then the people's routes answer 404 before the API, as for `RUNNER_ROOM_RULES`.
 

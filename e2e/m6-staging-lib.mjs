@@ -88,7 +88,6 @@ export const KEPT_MARGIN_SECONDS = 15 * 60;
 export const KEPT_KIND = "podster-m6-staging-s04";
 /** Where the first phase keeps what the second needs: outside the repository, under the runner's home. */
 export const keptFile = (home) => join(home, ".podster", "m6-staging", "s04.json");
-const KEPT_FILE_SHOWN = "~/.podster/m6-staging/s04.json";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
@@ -133,7 +132,7 @@ node m6-staging.mjs --base-url ${STAGING} --after-deploy --deployed-commit SHA [
 
   --before-deploy   M6-S04's first phase, before a deploy: 1 test sign-up, a room, an agent and a task part-way
                     through its life. It keeps the owner's test session, the IDs and the commit staging is at in
-                    ${KEPT_FILE_SHOWN}, mode 0600, until ${(SESSION_SECONDS - KEPT_MARGIN_SECONDS) / 60} minutes after the sign-up.
+                    a kept file under your home directory, mode 0600, until ${(SESSION_SECONDS - KEPT_MARGIN_SECONDS) / 60} minutes after the sign-up.
                     It refuses while an earlier kept file is still usable, and deletes one that is stale.
   --after-deploy    the second phase, after the deploy: no sign-up. It refuses unless the kept file is there, is
                     staging's, isn't stale and names another commit. It finishes the task in that older room, reads

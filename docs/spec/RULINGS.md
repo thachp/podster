@@ -517,6 +517,7 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 - **Amendment (architect, 2026-12-14, review of PR 1239):** the attention read's **Pending** row for held agents that never confirmed is deferred to its own later slice. Only an accept's own request proves the pairing and the room keeps no durable record of it, so the row needs a durable marker, which is a room migration. Until then, that hold shows only as the accept's `runner_rules_pending` refusal.
 - **Known limit (accepted 2026-12-14, security review of PR 1239):** before an agent first confirms in a room, the hold is per credential, not per agent. A Runner-paired agent that has never confirmed can still accept over MCP or another credential, which carries no claim, and its owner can revoke its `get_runner_rules` grant. Once it has confirmed, its status row holds it on every credential. This gap is accepted for now, together with the deferred attention row.
 - **Availability (same review):** the room reads its own rules revision first and asks the agent's Principal about its pairing only for a claimed accept in a room with rules. A failed Principal read refuses that accept (fail closed). A room that gets rules between that read and the accept's transaction decides that one accept as it did before this ruling.
+- **Built (2026-12-14, [PR 1241](https://github.com/thachp/podster/pull/1241)):** Today's **Pending** row for a held agent that never confirmed, from a durable `runner_rules_held` marker the accept gate never reads.
 
 ### Ruling 106
 
@@ -526,3 +527,7 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 2. **The link grammar is the one `crates/core/src/references.rs` reads:** `#submission-{n}` and `#message-{id}`. Opening such a link shows the task, scrolled to its target and marked briefly.
 3. A link is plain text. It grants nothing, and who may open the task still decides what it shows.
 4. **Amended (architect, 2026-12-14):** the task page and the API's task read resolve a stable key (`HW-24`) within the room's own tasks, authorized exactly as a read by ID; an unknown key answers the same not-found as an unknown ID.
+
+### Ruling 108
+
+2026-12-14, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md §12.6](RUNNER-POLICY.md#126-contracts-proposed), architect. **No `runner_site_request.closed` (or "declined") inbox event is built.** It would need a side outbox that records no room event, a room migration for it, and bending [ARCHITECTURE.md](ARCHITECTURE.md)'s design, where every inbox item is a room event delivered through the room's outbox; that costs more than it buys. A late decline only narrows. Runner learns of a decline from `closeRunnerSiteRequest`'s `declined` answer, or when it next files that host and is refused `site_request_declined`. Accepted cost: until then, `podster config network` may still list a request that was already declined. To be revisited on pilot feedback. This withdraws the event that [ruling 102](#ruling-102) (1) deferred.

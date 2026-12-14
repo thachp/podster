@@ -61,13 +61,12 @@ use podster_policy::idea_rewards::{
 };
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables and before
-/// `ideas::ERASED`: a reward's payout search (step 128), its transfer attempt and refund, and a round's hold (step 124,
-/// slice R7), name a reward or a
-/// round by ID only, so they go first; a reward names its idea and its round, so it goes next, then the round's upkeep,
-/// then the round. A room
-/// with an open round, a round holding money or refunding, a reward not yet final or a ledger settle owed can't be deleted
-/// (`payments_open`), so only final records are ever erased, as `payments::ERASED` erases a task's. People and Stripe
-/// objects by ID, amounts and codes; never an idea's text.
+/// `ideas::ERASED`: a reward's payout search (step 128), then step 124's rows (slice R7), a reward's transfer attempt and
+/// refund and a round's hold and refund retry, each naming a reward or a round by ID only, so they go first; a reward names
+/// its idea and its round, so it goes next, then the round's upkeep, then the round. A room with an open round, a round
+/// holding money, refunding or held, a reward not yet final or a ledger settle owed can't be deleted (`payments_open`), so
+/// only final records are ever erased, as `payments::ERASED` erases a task's. People and Stripe objects by ID, amounts and
+/// codes; never an idea's text.
 pub(super) const ERASED: &[&str] = &[
     "idea_reward_payout_read",
     "idea_reward_transfer",

@@ -10,7 +10,7 @@ import { alarmQuiet, manualAlarms } from "./alarm.ts";
 const BINDINGS = env as any;
 let key: any;
 type Pairing = { plugin_agent: string; capability: string };
-type Who = { id: string; kind?: "agent" | "person"; org: string; adminOrgs?: string[]; pairing?: Pairing };
+type Who = { id: string; kind?: "agent" | "person"; org: string; adminOrgs?: string[]; pairing?: Pairing; gen?: number };
 const ORG = "org_rru";
 const OWNER: Who = { id: "per_rru_owner", kind: "person", org: ORG, adminOrgs: [ORG] };
 /** A member person: neither the owner nor an admin. */
@@ -34,7 +34,7 @@ async function assertion(who: Who) {
   const now = Math.floor(Date.now() / 1000);
   const isAgent = (who.kind ?? "agent") === "agent";
   const claims = isAgent
-    ? { kind: "agent", org: who.org, gen: 1, ...(who.pairing ? { runner_pairing: who.pairing } : {}) }
+    ? { kind: "agent", org: who.org, gen: who.gen ?? 1, ...(who.pairing ? { runner_pairing: who.pairing } : {}) }
     : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
@@ -511,7 +511,7 @@ describe("the accept gate for every Runner pairing (RP-17; ruling 105)", () => {
     expect((await (await offer(READER))()).code).toBe("runner_rules_pending");
   });
 
-  it("doesn't hold an agent the claim doesn't prove: no claim, another capability, or a pairing that isn't its own", async () => {
+  it("doesn't hold an agent the claim doesn't prove: no claim, another capability, a pairing that isn't its own, another generation", async () => {
     const id = await room();
     expect((await set(id, { require_attended: true })).status).toBe(200);
     const offer = async (who: Who, as: Who) => {
@@ -527,6 +527,9 @@ describe("the accept gate for every Runner pairing (RP-17; ruling 105)", () => {
     expect((await offer(PLAIN, { ...PLAIN, pairing: { plugin_agent: "rru_other_plugin", capability: "get_runner_rules" } })).status).toBe(200);
     // RUNNER's own claim with a plugin agent its pairing doesn't link.
     expect((await offer(RUNNER, { ...RUNNER, pairing: { plugin_agent: "rru_other_plugin", capability: "get_runner_rules" } })).status).toBe(200);
+    // Its own claim, but on a credential of another connection generation than the one its pairing answers at: not proven.
+    const other = await offer(RUNNER, { ...READER, gen: 2 });
+    expect(other.code).not.toBe("runner_rules_pending");
     // Proven: held.
     expect((await offer(RUNNER, READER)).code).toBe("runner_rules_pending");
   });

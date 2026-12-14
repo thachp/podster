@@ -6469,9 +6469,12 @@ impl Workspace {
                     .read_for_command(&identity, &target, &verb, &body, switched_on)
                     .await;
                 // Whether an accept proves a Runner pairing that can read the room's rules (ruling 105): the agent's
-                // Principal is asked about its pairing only for an accept carrying the gateway's claim.
+                // Principal is asked about its pairing only for an accept carrying the gateway's claim, in a room that has
+                // rules now, so a Principal outage refuses (fail closed) only accepts the gate could hold. A room that gets
+                // rules between this read and the transaction decides that one accept as before ruling 105.
                 let proven_runner = accept
                     && identity.runner_pairing.is_some()
+                    && runner_rules::has_rules(&sql)?
                     && runner_rules::proves_runner_pairing(&self.runner_pairing(&identity).await?);
                 // Test builds only: holds the command between its read and its transaction, so a test can change the room.
                 #[cfg(feature = "failpoints")]

@@ -758,6 +758,12 @@ pub(super) fn require_accept_gate(sql: &SqlStorage, caller: &Caller, proven_runn
     accept_gate(current(sql)?.revision, &row, proven_runner).map_err(|e| refusal(&e))
 }
 
+/// Whether the room has rules now (revision above 0): read before an accept's transaction, so the agent's Principal is asked
+/// about its pairing only where the accept gate could hold it (ruling 105).
+pub(super) fn has_rules(sql: &SqlStorage) -> R<bool> {
+    Ok(current(sql)?.revision > 0)
+}
+
 /// Whether an accept's request proves a Runner pairing holding `get_runner_rules` (ruling 105): the gateway's claim on it
 /// and the agent's own Principal's pairing now, decided by `podster_policy::runner_rules::proves_rules_reader`. Only ever
 /// holds an agent at accept, so the pairing read it rests on needs no fence: a stale read can only hold, or not, an agent

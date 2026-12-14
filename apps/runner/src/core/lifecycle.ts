@@ -112,11 +112,12 @@
 import type { GateCounts, RunAdapter, RunHandle, RunReport, ScratchCounts, StopResult } from "./adapter.js";
 import { GatewayError, meaningOf, roomAccessEnded } from "./errors.js";
 import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
-import { consumeRunDecision, effectiveRoom, evaluate, factsFit, factsKey, rulesRevisionOf, type RoomRules, ideasOf, workLogOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
+import { consumeRunDecision, effectiveRoom, evaluate, factsFit, factsKey, rulesRevisionOf, type RoomRules, ideasOf, workLogOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, runShapeOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
 import { deliverableOfFactsKey, type DeliverableType } from "./deliverables.js";
 import { readTaskDetail, sha256Hex, type TaskDetail } from "./prompt.js";
 import { readRoomFacts } from "./setup.js";
+import { changedPaths, draftObserved, hostsFrom, type EgressSeen, type ObservedPart } from "./observed.js";
 import { cleanIdea, cleanResult, cleanWorkLog, ideaFitsReview, composeBlockedNote, composeNote, machinePaths, type MachineHome, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
 import { parseRunResult, type RunIdea, type RunResult, type RunWorkLog } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
@@ -273,7 +274,8 @@ export type RepoTask = { workspace_id: string; task_id: string; task_folder: str
  * the type the agent proposed. Both are held in memory only, so after a restart they are null and the title falls back.
  */
 export type PublishWords = { title: string | null; change_type: string | null };
-export type Publication = { kind: "published"; branch: string; commit: string; pr_number: number } | { kind: "no_changes" };
+/** `changed_paths`: the paths git reported changed from the pinned commit (issue 980, ruling 103), for the observed part. */
+export type Publication = { kind: "published"; branch: string; commit: string; pr_number: number; changed_paths?: string[] } | { kind: "no_changes" };
 
 /**
  * The repository path (M7 step 10; `src/node/repo-path.ts`). It holds the task's token in memory, outside every
@@ -368,6 +370,12 @@ export type LifecycleDeps = {
    * removed (the sandbox's `refusedHosts`). Left out, Runner files no site requests.
    */
   refusedHosts?: (run_ref: string) => string[];
+  /**
+   * Issue 980 (ruling 103): what the run's egress proxy decided, by host, handed over once after its container was removed
+   * (the sandbox's `egressSeen`), for the work log's observed part. Left out, or null, a run with listed hosts sends no
+   * observed part, since Runner can't say what it reached.
+   */
+  egressSeen?: (run_ref: string) => EgressSeen | null;
   /**
    * Issue 1046: the owner's answers to site requests (`site-answers.json`, written only by `config network`), read afresh
    * on every evaluation. Missing, unreadable or malformed is none: no host allowed for any task.
@@ -988,7 +996,7 @@ export class Lifecycle {
       this.log("lifecycle.decision", "waiting", known, { code: "attempts_exhausted" });
       return;
     }
-    let entry: RunEntry = { ...known, marker, attempts: { day: today, count: attempts.count + (counted ? 1 : 0) }, retry_at: null, decision: null, consumed: null, reservation: null, accept_key: null, expected_version: null, run_ref: null, give_up: null, after_stop: null, submission: null, specialist_run: null, specialist_runs: null, reference_calls: null };
+    let entry: RunEntry = { ...known, marker, attempts: { day: today, count: attempts.count + (counted ? 1 : 0) }, retry_at: null, decision: null, consumed: null, reservation: null, accept_key: null, expected_version: null, run_ref: null, give_up: null, after_stop: null, submission: null, specialist_run: null, specialist_runs: null, reference_calls: null, observed_run: null };
     const detail = await this.read(offer.workspace_id, offer.task_id);
     const task = detail?.task;
     if (!detail || !task || task.assignee !== this.deps.poller.agentId || (task.status !== "offered" && task.status !== "accepted")) {
@@ -1267,7 +1275,7 @@ export class Lifecycle {
       if (signal.aborted) return "aborted" as const;
       const run_ref = this.newId();
       // Stored as returned, with the run's ID, before the adapter starts anything.
-      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref, specialist_run: null, specialist_runs: null, reference_calls: null, ...(task.no_code === true ? { no_code: true } : {}) };
+      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref, specialist_run: null, specialist_runs: null, reference_calls: null, observed_run: null, ...(task.no_code === true ? { no_code: true } : {}) };
       await this.put(running);
       const title = prompt?.inputs.find((i) => i.input === "title")?.text;
       if (consumed.record.repository_id !== null && title !== undefined) this.titles.set(keyOf(entry.workspace_id, entry.task_id), { run_ref, title });
@@ -1426,7 +1434,7 @@ export class Lifecycle {
    * through the broker. Answers what to store, or null when the task was given up instead. After a local stop nothing
    * reaches Podster or GitHub: the finish waits, held, for a restart.
    */
-  private async publish(entry: RunEntry, signal: AbortSignal | undefined): Promise<{ published: Published | null; outcome: string } | null | "wait" | { wait: string } | { held: PublishReview }> {
+  private async publish(entry: RunEntry, signal: AbortSignal | undefined): Promise<{ published: Published | null; outcome: string; changed_paths?: string[] } | null | "wait" | { wait: string } | { held: PublishReview }> {
     const consumed = entry.consumed;
     const facts = consumed && consumed.repository_id !== null ? repositoryOf(consumed) : null;
     if (!consumed || consumed.repository_id === null) return { published: entry.published ?? null, outcome: entry.outcome ?? "succeeded" };
@@ -1473,7 +1481,7 @@ export class Lifecycle {
         return { published: entry.published ?? null, outcome: "no_changes" };
       }
       this.log("lifecycle.publish", "published", entry, { count: publication.pr_number });
-      return { published: { repository_id: consumed.repository_id as string, branch: publication.branch, commit: publication.commit, pr_number: publication.pr_number }, outcome: "published" };
+      return { published: { repository_id: consumed.repository_id as string, branch: publication.branch, commit: publication.commit, pr_number: publication.pr_number }, outcome: "published", changed_paths: changedPaths(publication.changed_paths ?? []) };
     } catch (error) {
       if (signal?.aborted) return "wait";
       if (!(error instanceof RepoPathError)) throw error;
@@ -1724,7 +1732,13 @@ export class Lifecycle {
     // An explicit run's one entry, or an Auto run's delegations (slice 6); none for a plain run or a lead that delegated nothing.
     const runs = specialistRunsOf(entry.consumed?.facts_key, outcome, gate);
     // Issue 1029: the run's reference calls, IDs and codes only, kept with the run's record for `why`.
-    const read = gate?.references && gate.references.length > 0 ? { ...entry, reference_calls: gate.references.map((r) => ({ ...r })) } : entry;
+    const referenced = gate?.references && gate.references.length > 0 ? { ...entry, reference_calls: gate.references.map((r) => ({ ...r })) } : entry;
+    // Issue 980 (ruling 103): the run's times, provider and model, and the gate's tallies, kept for the work log's observed part.
+    const shape = entry.consumed ? runShapeOf(entry.consumed) : null;
+    const read: RunEntry =
+      typeof gate?.started_at === "number" && typeof gate.provider === "string" && typeof gate.model === "string" && shape
+        ? { ...referenced, observed_run: { started_at: gate.started_at, ended_at: Math.max(gate.started_at, this.now()), provider: gate.provider, model: gate.model, egress: shape.network.length > 0, tools: (gate.tools ?? []).map((t) => ({ ...t })), refused: (gate.refused_calls ?? []).map((r) => ({ ...r })) } }
+        : referenced;
     return runs === null || runs.length === 0 ? read : { ...read, specialist_run: null, specialist_runs: runs };
   }
 
@@ -1773,6 +1787,27 @@ export class Lifecycle {
     if (requests.length === 0) return [];
     const before = entry.phase === "running" && entry.consumed ? entry.consumed.issued_at : undefined;
     return grantedHosts(requests, await this.siteAnswers(), entry.workspace_id, entry.task_id, before);
+  }
+
+  /**
+   * Issue 980 (ruling 103): the run's egress, as its proxy decided, added to its observed record once its stop is
+   * confirmed: hosts reached, hosts on the room's list refused, and a count of hosts off the list, never their names. A
+   * run without listed hosts had no proxy and reached nothing. Anything unreadable leaves the record without hosts, and a
+   * run with listed hosts then sends no observed part.
+   */
+  private async withEgress(entry: RunEntry): Promise<RunEntry> {
+    const run = entry.observed_run;
+    if (!run || !entry.run_ref || !entry.consumed) return entry;
+    try {
+      const shape = runShapeOf(entry.consumed);
+      if (!shape) return entry;
+      if (!run.egress) return { ...entry, observed_run: { ...run, hosts_reached: [], hosts_refused: [], hosts_not_listed: 0 } };
+      const seen = this.deps.egressSeen?.(entry.run_ref) ?? null;
+      if (!seen) return entry;
+      return { ...entry, observed_run: { ...run, ...hostsFrom(seen, shape.network) } };
+    } catch {
+      return entry;
+    }
   }
 
   /**
@@ -1875,7 +1910,7 @@ export class Lifecycle {
     }
     // Issue 1046: while the task is still this agent's, before it's submitted or given up.
     await this.fileSiteRequests(settled);
-    await this.afterStop(settled, after);
+    await this.afterStop(await this.withEgress(settled), after);
   }
 
   private async afterStop(entry: RunEntry, after: After) {
@@ -1918,7 +1953,9 @@ export class Lifecycle {
         await this.giveUp({ ...base, publish_since: null, publish_review: null, retry_at: null, published: pub }, "accepted", "run_no_changes");
         return;
       }
-      await this.put({ ...base, phase: "finished", publish_since: null, publish_review: null, retry_at: null, ran_hash: consumed?.input_hash ?? null, published: pub, outcome: published.outcome === "succeeded" ? entry.outcome : published.outcome, submission: owedSubmission() });
+      // Issue 980 (ruling 103): the paths this run's own commit changed, for the observed part.
+      const observed_run = base.observed_run && published.changed_paths ? { ...base.observed_run, files_changed: published.changed_paths } : (base.observed_run ?? null);
+      await this.put({ ...base, phase: "finished", publish_since: null, publish_review: null, retry_at: null, ran_hash: consumed?.input_hash ?? null, published: pub, outcome: published.outcome === "succeeded" ? entry.outcome : published.outcome, submission: owedSubmission(), observed_run });
     }
     else if (after.kind === "release") {
       this.forgetWords(keyOf(entry.workspace_id, entry.task_id));
@@ -2046,13 +2083,16 @@ export class Lifecycle {
       } else if (proposed?.ok) this.ideasShown.set(key, entry.run_ref as string);
       else this.ideasShown.delete(key);
       // Issue 980: the work log Runner would attach, shown with the words, so the owner's one answer covers it too.
-      const drafted = result?.work_log && (await this.workLogAllowed(entry.workspace_id, consumed)) ? cleanWorkLog(result.work_log, this.paths) : null;
-      if (drafted?.ok) this.workLogsShown.set(key, entry.run_ref as string);
+      const logOn = await this.workLogAllowed(entry.workspace_id, consumed);
+      const drafted = result?.work_log && logOn ? cleanWorkLog(result.work_log, this.paths) : null;
+      // Ruling 103: Runner's observed part, shown as it would be sent and never edited here; it goes with the log or alone.
+      const observed = logOn && (!result?.work_log || drafted?.ok) ? this.observedPartOf(this.current(entry)) : null;
+      if (drafted?.ok || observed) this.workLogsShown.set(key, entry.run_ref as string);
       else this.workLogsShown.delete(key);
       const answer = review
         ? await review.call(
             this.deps.prompter,
-            { workspace_id: entry.workspace_id, task_id: entry.task_id, pull_request: pr, summary: cleaned.summary, files: cleaned.files, redactions: cleaned.redactions, ...(proposed?.ok ? { idea: proposed.idea } : {}), ...(drafted?.ok ? { work_log: drafted.log } : {}) },
+            { workspace_id: entry.workspace_id, task_id: entry.task_id, pull_request: pr, summary: cleaned.summary, files: cleaned.files, redactions: cleaned.redactions, ...(proposed?.ok ? { idea: proposed.idea } : {}), ...(drafted?.ok ? { work_log: drafted.log } : {}), ...(observed ? { observed } : {}) },
             signal,
           )
         : "later";
@@ -2313,10 +2353,12 @@ export class Lifecycle {
         this.log("lifecycle.idea", "unknown", current);
       }
     }
-    if (!workLog) return;
+    // Ruling 103: Runner's observed part goes with the agent's lists, or alone where the agent wrote none.
+    const observed = this.observedPartOf(current);
+    if (!workLog && !observed) return;
     // The same for the work log: it never fails, retries or changes the submission it's attached to.
     try {
-      await this.attachWorkLog(current, workLog, workLogShown, submissionNo, signal);
+      await this.attachWorkLog(current, workLog, observed, workLogShown, submissionNo, signal);
     } catch {
       this.log("lifecycle.work_log", "unknown", current);
     }
@@ -2329,7 +2371,7 @@ export class Lifecycle {
    * refusal is logged by its code and never touches the submission; an unknown outcome is tried again under the same key,
    * derived from the run, and then left.
    */
-  private async attachWorkLog(entry: RunEntry, log: RunWorkLog, shown: boolean, submissionNo: number | undefined, signal: AbortSignal | undefined): Promise<void> {
+  private async attachWorkLog(entry: RunEntry, log: RunWorkLog | null, observed: ObservedPart | null, shown: boolean, submissionNo: number | undefined, signal: AbortSignal | undefined): Promise<void> {
     const notAttached = (code: string) => this.log("lifecycle.work_log", "not_attached", entry, { code });
     const consumed = entry.consumed;
     if (!consumed || !entry.run_ref) return notAttached("work_log_record_invalid");
@@ -2340,11 +2382,13 @@ export class Lifecycle {
     if (!(sharing === "share" || (sharing === "approved" && shown))) return notAttached("work_log_words_withheld");
     // Issue 1046: words shared by the room's rule, not by the owner's yes, go only while the room's rules still allow it.
     if (sharing === "share" && (await this.rulesHoldNow(entry.workspace_id, entry.task_id))) return notAttached("work_log_review_required");
-    const cleaned = cleanWorkLog(log, this.paths);
-    if (!cleaned.ok) return notAttached(cleaned.reason);
+    const cleaned = log ? cleanWorkLog(log, this.paths) : null;
+    if (cleaned && !cleaned.ok) return notAttached(cleaned.reason);
     // A pairing made before Runner named `attach_work_log` doesn't hold it, and calling it would read as an authority error.
     if (!(await this.deps.poller.granted()).has("attach_work_log")) return notAttached("pair_again_for_work_log");
-    const args = { workspace_id: entry.workspace_id, task_id: entry.task_id, submission_no: String(submissionNo), ...cleaned.log, idempotency_key: `work-log-${entry.run_ref}` };
+    // Ruling 103: the observed part is Runner's own record, built again from it now, never from the agent's words; the room
+    // takes it only through this pairing, proven in Rust.
+    const args = { workspace_id: entry.workspace_id, task_id: entry.task_id, submission_no: String(submissionNo), ...(cleaned?.ok ? cleaned.log : {}), ...(observed ? { observed } : {}), idempotency_key: `work-log-${entry.run_ref}` };
     const wait = signal ?? new AbortController().signal;
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
       if (wait.aborted) return;
@@ -2364,6 +2408,19 @@ export class Lifecycle {
       }
     }
     this.log("lifecycle.work_log", "unknown", entry);
+  }
+
+  /**
+   * Ruling 103: the observed part for the entry's last run, from Runner's own record and what it pushed for this run's
+   * repository (none for a no-code or unlinked task), or null when there is no record or it can't make one.
+   */
+  private observedPartOf(entry: RunEntry): ObservedPart | null {
+    const run = entry.observed_run;
+    if (!run || !entry.consumed) return null;
+    const consumed = entry.consumed;
+    const pub = entry.published;
+    if (consumed.repository_id !== null && !(pub && pub.repository_id === consumed.repository_id)) return null;
+    return draftObserved(run, consumed.repository_id !== null && pub ? { branch: pub.branch, commit: pub.commit } : null);
   }
 
   /** Issue 980: whether the run was decided with the room's work log on, and the owner's policy still says so now. */

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useId, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useState } from "react";
 import { AuthorLine } from "@/components/agent-content/agent-content";
 import { plainLine, plainName } from "@/components/agent-content/text";
 import { Button } from "@/components/design-system/button";
@@ -21,6 +21,7 @@ import {
   logPath,
   lostControl,
   MAX_ITEM_CHARS,
+  observedRows,
   offers,
   overseenLogPath,
   OPTIONAL_NOTE,
@@ -29,6 +30,7 @@ import {
   withItem,
   withoutItem,
   type ListKey,
+  type ObservedPart,
   type Reported,
   type WorkLog,
   type WorkLogBrief,
@@ -246,7 +248,7 @@ function LogParts({ log, reported, me, names, agent, edited = log.edited }: { lo
       <p className="text-muted-foreground">{SOURCE_TEXT[log.source]}</p>
       <RecordedPart log={log} me={me} names={names} />
       <Part title={log.source === "runner" ? "Reported by Runner on its owner's machine" : "Reported by Runner"} sub={log.source === "runner" ? "What Runner says it saw. Podster knows the agent is paired through Runner, but can't prove what Runner wrote." : "Only for agents paired through Runner."}>
-        <p className="text-muted-foreground">{log.observed ? "Runner's report isn't shown here yet." : "None. This agent isn't paired through Runner."}</p>
+        {log.observed ? <ObservedRows observed={log.observed} /> : <p className="text-muted-foreground">None. This agent isn&apos;t paired through Runner.</p>}
       </Part>
       <Part title="The agent says" sub="Its own account, not checked by Podster.">
         <AuthorLine author={{ name: agent.name, kind: "agent", organization: agent.organization }} external={agent.external} />
@@ -270,6 +272,27 @@ function LogParts({ log, reported, me, names, agent, edited = log.edited }: { lo
         ))}
       </Part>
     </div>
+  );
+}
+
+/**
+ * Runner's part (ruling 103), as the demo lays it out. What Runner reported from its owner's machine: every value is plain
+ * text, never markup or a link, and hosts off the allow-list are only counted.
+ */
+function ObservedRows({ observed }: { observed: ObservedPart }) {
+  return (
+    <dl className="grid grid-cols-[minmax(96px,auto)_minmax(0,1fr)] gap-x-3 gap-y-1">
+      <dt className="text-muted-foreground">Run</dt>
+      <dd>
+        <Timestamp at={observed.run_started_at} /> to <Timestamp at={observed.run_ended_at} />
+      </dd>
+      {observedRows(observed).map(([label, text]) => (
+        <Fragment key={label}>
+          <dt className="text-muted-foreground">{label}</dt>
+          <dd className="break-words [overflow-wrap:anywhere]">{plainLine(text)}</dd>
+        </Fragment>
+      ))}
+    </dl>
   );
 }
 

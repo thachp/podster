@@ -19,6 +19,7 @@
  *
  * Every Docker failure is a fixed code with its step and exit code. Logs carry the run's ID, hosts and codes only.
  */
+import type { EgressSeen } from "../core/observed.js";
 import { readFile } from "node:fs/promises";
 import { EGRESS_ALIAS } from "../core/run-interface.js";
 import type { Logger } from "../core/runtime.js";
@@ -179,6 +180,19 @@ export async function logProxyDecisions(docker: DockerCli, ref: string, log: Log
   const tally = tallyProxyLog(r.stdout);
   for (const t of tally) log("adapter.egress", t.outcome, { run: ref, count: t.count, ...(t.host ? { host: t.host } : {}), ...(t.code ? { code: t.code } : {}) });
   return tally;
+}
+
+/**
+ * Issue 980 (ruling 103): the proxy's decisions by host, for the work log's observed part: each host it let through, and
+ * each named host it refused with its code. Refusals without a host (an IP literal, a bad request) name nothing and count
+ * nothing. Host names only, already checked by `tallyProxyLog`.
+ */
+export function egressSeenOf(tally: readonly EgressTally[]): EgressSeen {
+  const named = (t: EgressTally): t is EgressTally & { host: string } => typeof t.host === "string" && isHostName(t.host);
+  return {
+    reached: [...new Set(tally.filter((t) => t.outcome === "host_allowed").filter(named).map((t) => t.host))].sort(),
+    refused: tally.filter((t) => t.outcome === "host_refused").filter(named).map((t) => ({ host: t.host, code: t.code ?? "refused" })),
+  };
 }
 
 /**

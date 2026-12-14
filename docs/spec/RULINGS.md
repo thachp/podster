@@ -472,3 +472,23 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 ### Ruling 102
 
 2026-12-13, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md §12.2](RUNNER-POLICY.md#12-site-requests-to-the-machines-owner) and [§12.13](RUNNER-POLICY.md#1213-as-built-the-runner-slice), architect, accepted. (1) The `runner_site_request.closed` inbox event is deferred, since it needs a delivery path that records no room event. Runner learns of a web decline from the close's `declined` answer, or on refile, and must call `closeRunnerSiteRequest` before it applies any allow, so a declined request is never widened. This is to be built after PR 1198. (2) Known channel: an agent chooses the hosts it tries, so up to about 3 x 253 characters of `[a-z0-9.-]` per run, at most 10 requests per room per day, reach its controllers' Today card outside the outputs hold. This is accepted because the host is shown only to the agent's own controllers.
+
+### Ruling 103
+
+2026-12-14, issue [#980](https://github.com/thachp/podster/issues/980), [AGENT-WORK-LOG.md section 2](AGENT-WORK-LOG.md#2-what-a-log-holds-in-three-kinds), architect. This settles the Runner-observed part of a work log that [ruling 75](#ruling-75) held back until an assertion claim existed. The gateway's `runner_pairing` claim, now also on Runner's own `attach_work_log` call and checked in Rust against the agent's pairing now, is that claim. The six recommendations are accepted as written:
+
+1. **Limits.**
+   - The run's start and end are epoch milliseconds, the start above 0, the start no later than the end, and the end no later than the submission.
+   - `provider` comes from the closed set `anthropic`, `openai`. `model` is 1 to 100 characters of `[A-Za-z0-9._:-]`.
+   - Tools: at most 50 entries `{ name, count }`, each name 1 to 64 characters of `[A-Za-z0-9_.-]`, names distinct, each count 1 to 100,000.
+   - Refused calls: at most 50 entries `{ tool, code, count }`, each code 1 to 64 characters of `[a-z0-9_]`, each pair once.
+   - Hosts reached and hosts refused: at most 50 each. Each is a distinct lowercase DNS name of at most 253 bytes.
+   - Changed paths: at most 200, each at most 1,024 bytes, relative (no leading `/`), with no `..` segment, each once.
+   - The branch is at most 255 bytes, by git's ref rules. The commit is 40 lowercase hex digits.
+   - "Tests: not run by Runner" is the view's fixed words, not a field.
+   - Every string is checked as the agent's lists are: `invalid_argument` for a control or hidden character, `work_log_secret` for a secret of a fixed shape.
+2. **Hosts off the allow-list** are counted only (`hosts_not_listed`), never named. The spec wins over the demo, which changes to match.
+3. **The observed commit** must equal the submission's `commit_sha`, else `invalid_argument`. A no-code task carries no commit and no branch.
+4. **An observed part counts on its own.** A log may carry it with none of the agent's items.
+5. **A log's source is `runner`** only when the observed part is present and the pairing is proven. Every other log is `mcp`. Anyone else who sends an observed part, MCP and A2A included, is refused `not_allowed` before the body is read.
+6. **Nobody edits the observed part.** Runner's review screen only shows it, and the controller's edit in Podster can't change it (`invalid_argument`), so it is kept as attached.

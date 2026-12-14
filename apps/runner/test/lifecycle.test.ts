@@ -2237,6 +2237,56 @@ describe("a run's work log, attached to its submission as a draft (issue 980, W5
     expect(t.commands("attach_work_log")).toHaveLength(1);
   });
 
+  it("sends Runner's observed part from its own record (ruling 103), with the lists or alone, and shows it in a held review", async () => {
+    const gate = { tool_calls: 4, refusals: 1, started_at: 1, provider: "anthropic", model: "claude-haiku-5-5", tools: [{ name: "read", count: 3 }, { name: "write", count: 1 }], refused_calls: [{ tool: "shell", code: "shell_not_allowed", count: 1 }] };
+    const t = await setup(config());
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: { ...RESULT, work_log: { instructions: [], choices: [], checked: ["Ran the unit tests"], unverified: [] } }, gate };
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    await t.pass();
+    const args = t.commands("attach_work_log")[0].arguments as Record<string, any>;
+    expect(args.checked).toEqual(["Ran the unit tests"]);
+    // A room without a repository or listed hosts: nothing pushed, nothing reached.
+    expect(args.observed).toEqual({
+      run_started_at: 1,
+      run_ended_at: args.observed.run_ended_at,
+      provider: "anthropic",
+      model: "claude-haiku-5-5",
+      tools: gate.tools,
+      refused: gate.refused_calls,
+      hosts_reached: [],
+      hosts_refused: [],
+      hosts_not_listed: 0,
+      files_changed: [],
+      branch: null,
+      commit_sha: null,
+    });
+    expect(args.observed.run_ended_at).toBeGreaterThanOrEqual(1);
+    // Runner's record keeps codes, names and counts, never the agent's words.
+    expect(t.entry("tsk_one").observed_run).toMatchObject({ started_at: 1, provider: "anthropic", model: "claude-haiku-5-5", egress: false, tools: gate.tools });
+    expect(t.runs.text).not.toMatch(/unit tests/);
+
+    // No list from the agent: the observed part goes alone.
+    const u = await setup(config());
+    u.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: RESULT, gate };
+    u.offer(detail("tsk_two"));
+    await u.pass();
+    await u.pass();
+    const alone = u.commands("attach_work_log")[0].arguments;
+    expect(alone.observed).toMatchObject({ tools: gate.tools });
+    expect(alone).not.toHaveProperty("checked");
+
+    // Held words: the review shows the observed part, and only a yes sends it.
+    const v = await setup(config({ outputs: "hold" }));
+    v.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: RESULT, gate };
+    v.offer(detail("tsk_three"));
+    await v.pass();
+    v.prompter.reviewAnswers = ["decline"];
+    await v.pass();
+    expect(v.prompter.reviewed[0].observed).toMatchObject({ tools: gate.tools, refused: gate.refused_calls });
+    expect(v.commands("attach_work_log")).toHaveLength(0);
+  });
+
   it("attaches nothing where the room says work_log: false, isn't asked for one there, and submits as before", async () => {
     const t = await setup(config({ work_log: false }));
     withLog(t);

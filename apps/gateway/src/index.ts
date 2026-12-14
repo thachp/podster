@@ -19,6 +19,7 @@ import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from ".
 import { handleUpload } from "./uploads";
 import { handleGithubWebhook } from "./github-webhook";
 import { handleStripeWebhook } from "./stripe-webhook";
+import { WORK_LOG_ATTACH } from "./capabilities/work-log";
 import { isRunnerRulesAttentionPath, isRunnerRulesPath, isSiteRequestPath, RUNNER_RULES_CAPABILITIES, RUNNER_SITE_CAPABILITIES, runnerRulesSwitchedOn, siteRequestsSwitchedOn } from "./capabilities/runner-rules";
 import { agentAuthCapabilities, executableFor, handlePairing, handlePairingRedeem, onPairingHost, referencesHeldBy, sweepPairings } from "./pairing";
 import { handleUpstreamApi, handleUpstreamCallback, UPSTREAM_CALLBACK_PATH } from "./upstream";
@@ -511,8 +512,11 @@ export function createAuth(env: Env, { testPeople = false, releases = false, app
             identity = { ...(await resolveAgent(env, "agent_auth", agentSession.agent.id)), spends } as Identity;
             // A Runner rules tool is run here only for a Runner pairing that holds it (`executableFor`): the plugin agent
             // and the capability go to the API, which asks the agent's own Principal about its pairing and decides
-            // (issue 1046, the server-slice gate (1)). No other call carries it.
-            if ((RUNNER_RULES_CAPABILITIES.has(capability) || RUNNER_SITE_CAPABILITIES.has(capability)) && identity.kind === "agent") identity = { ...identity, runnerPairing: { plugin_agent: agentSession.agent.id, capability } };
+            // (issue 1046, the server-slice gate (1)). `attach_work_log` carries the same claim (ruling 103), so the API
+            // can decide whether a Runner-observed part comes from the agent's own pairing; the gateway decides nothing,
+            // and an Agent Auth client that isn't that pairing names a plugin agent the Principal never linked. No other
+            // call carries it, and MCP and A2A never do.
+            if ((RUNNER_RULES_CAPABILITIES.has(capability) || RUNNER_SITE_CAPABILITIES.has(capability) || capability === WORK_LOG_ATTACH) && identity.kind === "agent") identity = { ...identity, runnerPairing: { plugin_agent: agentSession.agent.id, capability } };
           } catch (error) {
             if (error instanceof AgentRefused) throw new APIError("FORBIDDEN", { message: error.message });
             throw error;

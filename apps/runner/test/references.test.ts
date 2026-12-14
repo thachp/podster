@@ -389,7 +389,7 @@ describe("the tools through the run interface", () => {
     expect(w.driver.sessions[0].frame).not.toContain("list_references");
     expect(outputs).toEqual([{ ok: false, text: "refused:tool_not_allowed" }]);
     expect(calls).toEqual([]);
-    expect(report.gate).toEqual({ tool_calls: 0, refusals: 1 });
+    expect(report.gate).toMatchObject({ tool_calls: 0, refusals: 1, refused_calls: [{ tool: "list_references", code: "tool_not_allowed", count: 1 }] });
   });
 
   it("a linked message that tries to direct the run changes nothing (RF-10)", async () => {

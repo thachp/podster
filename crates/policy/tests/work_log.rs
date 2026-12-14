@@ -385,3 +385,85 @@ fn a_drafts_events_reach_only_its_agent_and_controller() {
     assert!(WORK_LOG_EVENTS.iter().all(|k| is_work_log_event(k)));
     assert!(!is_work_log_event("task.submitted"));
 }
+
+fn paired<'a>(
+    claimed: Option<&'a str>,
+    capability: Option<&'a str>,
+) -> runner_rules::PairingFacts<'a> {
+    runner_rules::PairingFacts {
+        claimed_plugin_agent: claimed,
+        claimed_capability: capability,
+        pairing_activated: true,
+        linked_plugin_agent: Some("plg_1"),
+        pairing_generation: Some(3),
+        credential_generation: Some(3),
+    }
+}
+
+#[test]
+fn only_a_proven_runner_pairing_attaches_the_observed_part() {
+    let agent = who(AGENT, Agent, Role::Member);
+    let proven = paired(Some("plg_1"), Some(ATTACH_CAPABILITY));
+    assert!(may_attach_observed(
+        &agent,
+        AGENT,
+        Some(CONTROLLER),
+        &proven
+    ));
+    // MCP, A2A and any other Agent Auth client carry no claim.
+    let none = runner_rules::PairingFacts::default();
+    assert!(
+        !may_attach_observed(&agent, AGENT, Some(CONTROLLER), &none),
+        "no pairing claim"
+    );
+    assert!(
+        !may_attach_observed(
+            &agent,
+            AGENT,
+            Some(CONTROLLER),
+            &paired(Some("plg_2"), Some(ATTACH_CAPABILITY))
+        ),
+        "another plugin agent"
+    );
+    assert!(
+        !may_attach_observed(
+            &agent,
+            AGENT,
+            Some(CONTROLLER),
+            &paired(Some("plg_1"), Some("confirm_runner_rules"))
+        ),
+        "a claim for another capability"
+    );
+    let unactivated = runner_rules::PairingFacts {
+        pairing_activated: false,
+        ..proven
+    };
+    assert!(!may_attach_observed(
+        &agent,
+        AGENT,
+        Some(CONTROLLER),
+        &unactivated
+    ));
+    let stale = runner_rules::PairingFacts {
+        credential_generation: Some(2),
+        ..proven
+    };
+    assert!(
+        !may_attach_observed(&agent, AGENT, Some(CONTROLLER), &stale),
+        "a pairing a disconnect overtook"
+    );
+    // The attach rule still holds underneath.
+    assert!(!may_attach_observed(&agent, AGENT, None, &proven));
+    assert!(!may_attach_observed(
+        &agent,
+        "agt_other",
+        Some(CONTROLLER),
+        &proven
+    ));
+    assert!(!may_attach_observed(
+        &who(AGENT, Person, Role::Owner),
+        AGENT,
+        Some(CONTROLLER),
+        &proven
+    ));
+}

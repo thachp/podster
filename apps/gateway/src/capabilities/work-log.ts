@@ -1,3 +1,7 @@
+/** The capability Runner attaches a work log with: the one Agent Auth call besides Runner's rules tools that carries the
+ * gateway's Runner-pairing claim (ruling 103), which the API checks against the agent's pairing. */
+export const WORK_LOG_ATTACH = "attach_work_log";
+
 /** A work log's four lists (issue 980), each at most 10 one-line items of 280 characters. */
 export const WORK_LOG_LISTS = {
   instructions: { type: "strings", description: "Instructions that shaped the result, in your words or by item. Not the task's text again." },
@@ -6,5 +10,8 @@ export const WORK_LOG_LISTS = {
   unverified: { type: "strings", description: "What you couldn't verify." },
   // Passed on as sent: the room decides whether excerpts may be kept (owner's Q1), and refuses them not_allowed until its
   // controller's opt-in exists. The gateway never drops or decides on them.
+  // Passed on as sent: the room takes it only through the agent's own Runner pairing, proven in Rust from this Worker's
+  // claim on Runner's call and the agent's pairing now (ruling 103). The gateway never decides on it.
+  observed: { type: "work_log_observed", description: "Leave this out: only Podster Runner sends it, about its own run, and from anyone else it's refused not_allowed and nothing of the log is kept." },
   excerpts: { type: "strings", description: "Up to 3 excerpts of what the person who controls you told you, 1 KB each, only once they turned prompt excerpts on for you. Refused not_allowed until then, and nothing of the log is kept." },
 } as const;

@@ -433,8 +433,28 @@ pub(crate) const ATTACH_WORK_LOG: &[&str] = &[
     "checked",
     "unverified",
     "excerpts",
+    "observed",
     "version",
 ];
+/// `attachWorkLog` `observed`
+pub(crate) const ATTACH_WORK_LOG_OBSERVED: &[&str] = &[
+    "run_started_at",
+    "run_ended_at",
+    "provider",
+    "model",
+    "tools",
+    "refused",
+    "hosts_reached",
+    "hosts_refused",
+    "hosts_not_listed",
+    "files_changed",
+    "branch",
+    "commit_sha",
+];
+/// `attachWorkLog` `observed.tools[]`
+pub(crate) const ATTACH_WORK_LOG_OBSERVED_TOOL: &[&str] = &["name", "count"];
+/// `attachWorkLog` `observed.refused[]`
+pub(crate) const ATTACH_WORK_LOG_OBSERVED_REFUSED: &[&str] = &["tool", "code", "count"];
 
 /// `setTaskBudget`
 pub(crate) const SET_TASK_BUDGET: &[&str] = &["amount_minor", "currency", "version"];

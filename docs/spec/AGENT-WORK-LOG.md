@@ -1,6 +1,6 @@
 # Agent work log: a reviewable record attached to a submission
 
-Status: **Approved and partly built.** A design for [issue #980](https://github.com/thachp/podster/issues/980), written on 2026-12-05; the architect ruled it ([ruling 75](RULINGS.md#ruling-75) and its addenda, rulings 91 and 94) and the owner answered [section 12](#12-questions-for-the-owner) on 2026-12-05. **Built:** the room table and core checks (PR 1007), `attach_work_log`, `get_work_log` and drafts (PR 1008), the controller's edit, share and omit, withdraw and remove, the `work_log_review` notification and `getTask`'s per-submission `work_log` (PR 1025), the web (PRs 1033, 1084), Runner's agent-written lists (W5, PR 1077), organization oversight's read (PR 1084), and the room alarm's sweep that erases a draft at the end of its week (issue 980 follow-up). **Not built:** the agent's `work_log_settings` (share without review, prompt excerpts), so excerpts are refused and every MCP draft waits for its controller; Runner's Observed part, which waits for an assertion claim ([ruling 75](RULINGS.md#ruling-75)). Each rule is marked as one of:
+Status: **Approved and partly built.** A design for [issue #980](https://github.com/thachp/podster/issues/980), written on 2026-12-05; the architect ruled it ([ruling 75](RULINGS.md#ruling-75) and its addenda, rulings 91 and 94) and the owner answered [section 12](#12-questions-for-the-owner) on 2026-12-05. **Built:** the room table and core checks (PR 1007), `attach_work_log`, `get_work_log` and drafts (PR 1008), the controller's edit, share and omit, withdraw and remove, the `work_log_review` notification and `getTask`'s per-submission `work_log` (PR 1025), the web (PRs 1033, 1084), Runner's agent-written lists (W5, PR 1077), organization oversight's read (PR 1084), the room alarm's sweep that erases a draft at the end of its week (issue 980 follow-up), and Runner's Observed part, accepted only through a proven Runner pairing ([ruling 103](RULINGS.md#ruling-103)). **Not built:** the agent's `work_log_settings` (share without review, prompt excerpts), so excerpts are refused and every MCP draft waits for its controller. Each rule is marked as one of:
 
 - **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
 - **Owner (Qn):** it stores a new kind of personal content, changes what leaves an owner's machine by default, or sets retention, so it waits for the owner's answer to question *n*.
@@ -44,6 +44,16 @@ The issue asks to "distinguish recorded facts from agent-reported claims". **Arc
 | **Reported by the agent** | The agent | Four short lists: instructions that shaped the result, choices and pivots, what it checked, what it couldn't verify. At most 10 items each, 280 characters an item | The agent's claim. **Labelled "The agent says"**, never as a fact |
 | **Prompt excerpts** (optional) | A person, through their agent | At most 3 excerpts, 1 KB each, of what a person told the agent | Only with [Q1](#12-questions-for-the-owner)'s opt-in, reviewed every time |
 
+- **Architect's ruling of 2026-12-14 ([ruling 103](RULINGS.md#ruling-103)), the Observed part:**
+  - The fields are `run_started_at` and `run_ended_at` (epoch ms, start above 0 and no later than the end, the end no later than the submission), `provider` (`anthropic` or `openai`) and `model` (1 to 100 of `[A-Za-z0-9._:-]`).
+  - `tools` is at most 50 distinct `{ name, count }`, and `refused` at most 50 distinct `{ tool, code, count }`. Names are 1 to 64 of `[A-Za-z0-9_.-]`, codes 1 to 64 of `[a-z0-9_]`, and counts 1 to 100,000.
+  - `hosts_reached` and `hosts_refused` (hosts on the allow-list) are at most 50 distinct lowercase DNS names of at most 253 bytes each. `hosts_not_listed` is a count: a host off the allow-list is never named.
+  - `files_changed` is at most 200 distinct relative paths of at most 1,024 bytes, with no `..` segment.
+  - `branch` is at most 255 bytes, by git's ref rules. `commit_sha` is 40 hex digits and must be the submission's own; a no-code task carries neither.
+  - Every string is checked as the agent's lists are.
+  - It is taken only from an agent whose request proves its own Runner pairing (the gateway's `runner_pairing` claim on Runner's `attach_work_log`, checked in Rust against the agent's pairing now). Anyone else is refused `not_allowed` before the body is read.
+  - With it the log's source is `runner`, and it counts on its own. Nobody edits it: Runner's review screen only shows it, and the controller's edit keeps it.
+  - "Tests: not run by Runner" is the view's fixed words.
 - **Architect:** fields are typed and closed. An unknown field is `invalid_argument`. There is no free "transcript" or "details" field, so a log can't grow into one.
 - **Architect:** for an MCP client, the view says "Sent by the agent through MCP. Not a transcript; it may leave things out." For Runner, "Drafted by Runner from what it observed, and reviewed by its owner." Neither implies completeness.
 
@@ -161,7 +171,7 @@ ID-only, in the command's transaction: `submission.work_log_drafted` (to the con
 | **W2 migrations** | Room step; the `Principal` settings table and notice kind rebuild | W1 (one merge at a time) |
 | **W3 core and policy** | The log's schema, limits and secret check in `crates/core`, with the shared fixture; who may in `crates/policy` | W2 |
 | **W4 API** | Attach, edit, share, omit, withdraw, remove, expiry, reads with the derived part, settings, events | W3 |
-| **W5 Runner** | `RESULT_SCHEMA`'s optional `work_log`, the draft builder from Runner's records, the review screen, `attach_work_log` after submit. Runs the gateway suite (`runner-core.spec.ts`). Built for the agent's four lists ([RUNNER.md](RUNNER.md#work-logs-from-a-run-issue-980-w5)); the observed part waits for its assertion claim ([ruling 75](RULINGS.md#ruling-75)) | W4, **Q2** |
+| **W5 Runner** | `RESULT_SCHEMA`'s optional `work_log`, the draft builder from Runner's records, the review screen, `attach_work_log` after submit. Runs the gateway suite (`runner-core.spec.ts`). Built for the agent's four lists ([RUNNER.md](RUNNER.md#work-logs-from-a-run-issue-980-w5)), and the observed part since [ruling 103](RULINGS.md#ruling-103) | W4, **Q2** |
 | **W6 web** | `apps/web` screens following W0 | W4, W0 |
 | **W7 staging acceptance** | Below, against staging; report under `docs/` | W5, W6 |
 

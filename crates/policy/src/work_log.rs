@@ -4,6 +4,7 @@
 //! | Act | Who |
 //! | --- | --- |
 //! | Attach a draft ([`may_attach`]) | The agent that made the submission, with a person linked on its credential |
+//! | Attach Runner's observed part ([`may_attach_observed`]) | That agent, only through its own Runner pairing, proven from the gateway's claim and the agent's pairing now (ruling 103) |
 //! | Read a draft ([`reads_log`]) | That agent, and its controller: the person linked when it attached the log. Never a reviewer, requester, the room's owner or admins, or an organization admin's oversight |
 //! | Read a shared log, or that one was withdrawn or removed ([`reads_log`]) | Whoever reads the submission it belongs to, and its controller |
 //! | Read an omitted log | Only the agent and its controller, as for a draft: nobody else learns a draft existed |
@@ -132,6 +133,23 @@ pub fn may_attach(caller: &Caller, submitted_by: &str, controller: Option<&str>)
     caller.kind == PrincipalKind::Agent
         && caller.id.as_str() == submitted_by
         && controller.is_some_and(|c| !c.is_empty())
+}
+
+/// The capability Runner attaches a log with, which the gateway names in its pairing claim on that call only.
+pub const ATTACH_CAPABILITY: &str = "attach_work_log";
+
+/// Whether the caller may attach Runner's observed part (ruling 103): [`may_attach`], and this request came through the
+/// agent's own Runner pairing holding `attach_work_log`, read in Rust from the gateway's claim and the agent's pairing now
+/// (`runner_rules::holds_runner_pairing_for`). Never from the body, the model's words or another of the agent's credentials:
+/// MCP, A2A and any other Agent Auth client carry no claim, so they never may.
+pub fn may_attach_observed(
+    caller: &Caller,
+    submitted_by: &str,
+    controller: Option<&str>,
+    pairing: &crate::runner_rules::PairingFacts,
+) -> bool {
+    may_attach(caller, submitted_by, controller)
+        && crate::runner_rules::holds_runner_pairing_for(pairing, ATTACH_CAPABILITY)
 }
 
 /// Whether the caller may read this log, in any state it's in.

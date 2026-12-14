@@ -148,8 +148,15 @@ pub struct LogBody {
 }
 
 /// Checks a log's text whole, and answers it trimmed. Limits and characters first, so a hidden character can't keep a
-/// secret from being seen, then secrets. Any refusal refuses the whole log: nothing of it is to be kept.
+/// secret from being seen, then secrets. Any refusal refuses the whole log: nothing of it is to be kept. A log needs at
+/// least one item; one that carries Runner's observed part is [`check_with_observed`]'s.
 pub fn check(body: &LogBody) -> Result<LogBody, WorkLogError> {
+    check_with_observed(body, false)
+}
+
+/// [`check`], where `observed` says the log carries Runner's observed part ([`Observed`], checked by [`check_observed`]):
+/// that part counts on its own, so the agent's lists may then be empty (ruling 103, Q4).
+pub fn check_with_observed(body: &LogBody, observed: bool) -> Result<LogBody, WorkLogError> {
     let mut out = LogBody::default();
     let mut items = 0;
     for (field, list) in body.reported.lists() {
@@ -175,7 +182,7 @@ pub fn check(body: &LogBody) -> Result<LogBody, WorkLogError> {
             _ => out.reported.unverified = kept,
         }
     }
-    if items == 0 {
+    if items == 0 && !observed {
         return Err(WorkLogError::InvalidArgument("work_log"));
     }
     if body.excerpts.len() > MAX_EXCERPTS {
@@ -203,6 +210,260 @@ pub fn check(body: &LogBody) -> Result<LogBody, WorkLogError> {
         }
     }
     Ok(out)
+}
+
+/// Providers Runner runs (ruling 103, Q1): the observed part's `provider` is one of these, never free text.
+pub const OBSERVED_PROVIDERS: [&str; 2] = ["anthropic", "openai"];
+/// A model's name, in characters from `[A-Za-z0-9._:-]`.
+pub const MAX_OBSERVED_MODEL_CHARS: usize = 100;
+/// Tool entries, each a distinct name with its call count.
+pub const MAX_OBSERVED_TOOLS: usize = 50;
+/// A tool's name, in characters from `[A-Za-z0-9_.-]`.
+pub const MAX_OBSERVED_TOOL_CHARS: usize = 64;
+/// Refused-call entries, each a distinct tool and code with its count.
+pub const MAX_OBSERVED_REFUSED: usize = 50;
+/// A refusal's code, in characters from `[a-z0-9_]`.
+pub const MAX_OBSERVED_CODE_CHARS: usize = 64;
+/// Hosts reached, and hosts on the allow-list refused, each list.
+pub const MAX_OBSERVED_HOSTS: usize = 50;
+/// A host name, in bytes: a lowercase DNS name.
+pub const MAX_OBSERVED_HOST_BYTES: usize = 253;
+/// Changed paths, from git (AGENT-WORK-LOG.md section 2).
+pub const MAX_OBSERVED_FILES: usize = 200;
+/// One changed path, in UTF-8 bytes.
+pub const MAX_OBSERVED_PATH_BYTES: usize = 1024;
+/// The branch Runner pushed, in bytes.
+pub const MAX_OBSERVED_BRANCH_BYTES: usize = 255;
+/// The largest count any entry may carry; a tool's or a refusal's is at least 1.
+pub const MAX_OBSERVED_COUNT: u64 = 100_000;
+
+/// One tool Runner let run, with how many times.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCount {
+    pub name: String,
+    pub count: u64,
+}
+
+/// Calls of one tool Runner's policy refused with one code, with how many.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedCount {
+    pub tool: String,
+    pub code: String,
+    pub count: u64,
+}
+
+/// What Runner says it observed of the run (AGENT-WORK-LOG.md section 2, ruling 103): fixed fields, nothing free. Taken only
+/// from an agent whose request proves its Runner pairing (`podster_policy::work_log::may_attach_observed`), and labelled
+/// "Reported by Runner on its owner's machine": Podster can't prove Runner's own code wrote it. Hosts not on the room's
+/// allow-list are only counted (`hosts_not_listed`), never named. "Tests: not run by Runner" is Podster's fixed words at
+/// read, not a field.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Observed {
+    /// When the run started and ended, in epoch milliseconds.
+    pub run_started_at: i64,
+    pub run_ended_at: i64,
+    /// One of [`OBSERVED_PROVIDERS`].
+    pub provider: String,
+    pub model: String,
+    pub tools: Vec<ToolCount>,
+    pub refused: Vec<RefusedCount>,
+    pub hosts_reached: Vec<String>,
+    /// Hosts on the allow-list that the run's egress refused.
+    pub hosts_refused: Vec<String>,
+    /// How many hosts off the allow-list the egress refused; never their names.
+    pub hosts_not_listed: u64,
+    pub files_changed: Vec<String>,
+    /// The branch and commit Runner pushed; none for a no-code task.
+    pub branch: Option<String>,
+    pub commit_sha: Option<String>,
+}
+
+/// What [`check_observed`] holds the observed part to, from the submission's own row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObservedFacts<'a> {
+    /// The commit the submission recorded, as stored.
+    pub submission_commit: Option<&'a str>,
+    /// The task is a no-code task.
+    pub no_code: bool,
+    /// When the submission was recorded, in epoch milliseconds.
+    pub submitted_at: i64,
+}
+
+/// Checks Runner's observed part whole (ruling 103, Q1 and Q3): every limit and character rule, every string through
+/// [`hidden`] and [`holds_secret`] as the agent's lists are, a run that ended no later than the submission, and a commit
+/// that is the submission's own (none, with no branch, for a no-code task). Any refusal refuses the whole log.
+pub fn check_observed(o: &Observed, facts: ObservedFacts) -> Result<(), WorkLogError> {
+    let bad = |field: &'static str| Err(WorkLogError::InvalidArgument(field));
+    if o.run_started_at <= 0
+        || o.run_ended_at < o.run_started_at
+        || o.run_ended_at > facts.submitted_at
+    {
+        return bad("observed.run");
+    }
+    if !OBSERVED_PROVIDERS.contains(&o.provider.as_str()) {
+        return bad("observed.provider");
+    }
+    if !charset(&o.model, MAX_OBSERVED_MODEL_CHARS, |c| {
+        c.is_ascii_alphanumeric() || "._:-".contains(c)
+    }) {
+        return bad("observed.model");
+    }
+    let tool_name = |name: &str| {
+        charset(name, MAX_OBSERVED_TOOL_CHARS, |c| {
+            c.is_ascii_alphanumeric() || "_.-".contains(c)
+        })
+    };
+    let counted = |count: u64| (1..=MAX_OBSERVED_COUNT).contains(&count);
+    if o.tools.len() > MAX_OBSERVED_TOOLS
+        || !o
+            .tools
+            .iter()
+            .all(|t| tool_name(&t.name) && counted(t.count))
+        || !distinct(o.tools.iter().map(|t| t.name.as_str()))
+    {
+        return bad("observed.tools");
+    }
+    if o.refused.len() > MAX_OBSERVED_REFUSED
+        || !o.refused.iter().all(|r| {
+            tool_name(&r.tool)
+                && charset(&r.code, MAX_OBSERVED_CODE_CHARS, |c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
+                })
+                && counted(r.count)
+        })
+        || !distinct(
+            o.refused
+                .iter()
+                .map(|r| format!("{}\u{0}{}", r.tool, r.code)),
+        )
+    {
+        return bad("observed.refused");
+    }
+    for (field, hosts) in [
+        ("observed.hosts_reached", &o.hosts_reached),
+        ("observed.hosts_refused", &o.hosts_refused),
+    ] {
+        if hosts.len() > MAX_OBSERVED_HOSTS
+            || !hosts.iter().all(|h| host_name(h))
+            || !distinct(hosts.iter().map(String::as_str))
+        {
+            return bad(field);
+        }
+    }
+    if o.hosts_not_listed > MAX_OBSERVED_COUNT {
+        return bad("observed.hosts_not_listed");
+    }
+    if o.files_changed.len() > MAX_OBSERVED_FILES
+        || !o.files_changed.iter().all(|p| changed_path(p))
+        || !distinct(o.files_changed.iter().map(String::as_str))
+    {
+        return bad("observed.files_changed");
+    }
+    if o.branch.as_deref().is_some_and(|b| !branch_name(b)) {
+        return bad("observed.branch");
+    }
+    if o.commit_sha.as_deref().is_some_and(|c| {
+        c.len() != 40
+            || !c
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) {
+        return bad("observed.commit_sha");
+    }
+    if facts.no_code {
+        if o.branch.is_some() || o.commit_sha.is_some() {
+            return bad("observed.commit_sha");
+        }
+    } else if o.commit_sha.as_deref() != facts.submission_commit {
+        return bad("observed.commit_sha");
+    }
+    for text in observed_texts(o) {
+        if text.chars().any(hidden) {
+            return bad("observed");
+        }
+    }
+    if observed_texts(o).any(holds_secret) {
+        return Err(WorkLogError::Secret);
+    }
+    Ok(())
+}
+
+/// Every string of the observed part, for the character and secret checks.
+fn observed_texts(o: &Observed) -> impl Iterator<Item = &str> {
+    [o.provider.as_str(), o.model.as_str()]
+        .into_iter()
+        .chain(o.tools.iter().map(|t| t.name.as_str()))
+        .chain(
+            o.refused
+                .iter()
+                .flat_map(|r| [r.tool.as_str(), r.code.as_str()]),
+        )
+        .chain(o.hosts_reached.iter().map(String::as_str))
+        .chain(o.hosts_refused.iter().map(String::as_str))
+        .chain(o.files_changed.iter().map(String::as_str))
+        .chain(o.branch.as_deref())
+        .chain(o.commit_sha.as_deref())
+}
+
+/// 1 to `max` characters, each `ok`.
+fn charset(text: &str, max: usize, ok: impl Fn(char) -> bool) -> bool {
+    !text.is_empty() && text.chars().count() <= max && text.chars().all(ok)
+}
+
+/// No two the same.
+fn distinct<T: Ord>(items: impl Iterator<Item = T>) -> bool {
+    let mut all: Vec<T> = items.collect();
+    let n = all.len();
+    all.sort();
+    all.dedup();
+    all.len() == n
+}
+
+/// A lowercase DNS name of at most [`MAX_OBSERVED_HOST_BYTES`]: labels of 1 to 63 of `[a-z0-9-]`, none starting or ending
+/// with `-`. Punycode (`xn--`) labels are names like any other.
+fn host_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= MAX_OBSERVED_HOST_BYTES
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// A path git reported changed: 1 to [`MAX_OBSERVED_PATH_BYTES`] bytes, relative (no leading `/`), and no `..` segment.
+/// Hidden and control characters are refused with every other string.
+fn changed_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_OBSERVED_PATH_BYTES
+        && !path.starts_with('/')
+        && path.split('/').all(|segment| segment != "..")
+}
+
+/// A branch name by git's ref rules (`git check-ref-format --branch`), at most [`MAX_OBSERVED_BRANCH_BYTES`]: no ASCII
+/// control, space or any of `~^:?*[\`; no `..`, `@{` or `//`; not `@`; no leading or trailing `/`; no segment starting
+/// with `.` or ending `.lock`; not ending with `.`; and not starting with `-`.
+fn branch_name(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch.len() <= MAX_OBSERVED_BRANCH_BYTES
+        && branch != "@"
+        && !branch.starts_with('-')
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && !branch.ends_with('.')
+        && !branch.contains("..")
+        && !branch.contains("@{")
+        && !branch.contains("//")
+        && !branch
+            .chars()
+            .any(|c| c.is_ascii_control() || " ~^:?*[\\\u{7f}".contains(c))
+        && branch
+            .split('/')
+            .all(|segment| !segment.starts_with('.') && !segment.ends_with(".lock"))
 }
 
 /// What [`decide_attach`] needs about the submission and its log, all from the room's current state.

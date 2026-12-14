@@ -407,6 +407,24 @@ describe("the owner's review of a held result, at the terminal", () => {
     expect(reviewScreen(view).screen).not.toContain("work log");
   });
 
+  it("ruling 103: shows Runner's observed part with the log, read-only, and asks about the log even with no agent list", async () => {
+    const asked: string[] = [];
+    const yes = terminal(["y"]);
+    const t = { ...yes.t, question: async (q: string) => (asked.push(q), "y") };
+    const observed = { run_started_at: 1_796_385_000_000, run_ended_at: 1_796_385_500_000, provider: "anthropic" as const, model: "claude-haiku-5-5", tools: [{ name: "read", count: 14 }], refused: [{ tool: "shell", code: "shell_not_allowed", count: 1 }], hosts_reached: ["github.com"], hosts_refused: [], hosts_not_listed: 2, files_changed: ["src/a\u202e.ts"], branch: "podster/tsk_1", commit_sha: "a".repeat(40) };
+    expect(await new TerminalPrompter(t).review({ ...view, observed })).toBe("approve");
+    const screen = yes.screens.join("");
+    expect(screen).toContain("Reported by Runner on its owner's machine");
+    expect(screen).toContain("You can't edit it, here or in Podster");
+    expect(screen).toContain("read 14");
+    expect(screen).toContain("shell shell_not_allowed 1");
+    expect(screen).toContain("hosts not on the allow list: 2");
+    expect(screen).toContain(`pushed: podster/tsk_1 at ${"a".repeat(40)}`);
+    expect(screen).toContain("tests: not run by Runner");
+    expect(asked).toEqual(["Share the agent's words and attach its work log as your draft? [y/N] "]);
+    expect(reviewScreen({ ...view, summary: "x".repeat(SHOWN_CHARS + 1), observed }).screen).not.toContain("Reported by Runner");
+  });
+
   it("review of PR 1030: an idea is its own block and never cuts the words; words too long to show take the idea with them", async () => {
     const long = { ...view, summary: "Short.", idea: { title: "Long", description: Array.from({ length: 500 }, (_, i) => `line ${i}`).join("\n") } };
     const { screen, cut } = reviewScreen(long);

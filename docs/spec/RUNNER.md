@@ -526,7 +526,14 @@ Built under [AGENT-WORK-LOG.md](AGENT-WORK-LOG.md), its slice W5, with the owner
 - **New pairings only.** `attach_work_log` is in both `RUNNER_CAPABILITIES` lists, the gateway's paired-host defaults and Runner's own, and is appended to `STORED_CAPABILITY_BITS`. A Runner paired earlier doesn't hold it; Runner calls nothing and logs `pair_again_for_work_log`.
 - **Refusals don't touch the task.** A refusal (`not_allowed` with no controller linked, `work_log_secret`, `work_log_closed`, `work_log_exists` and the rest) never fails, retries or changes the submission. It is logged once as `lifecycle.work_log` `refused`, with the status and code and IDs only. An unknown outcome is tried again under the same key a few times, then logged as `unknown`.
 - **Agent content is data.** The log is the agent's words, labelled in Podster as what the agent says. It lives only in memory with the result's words, so a restart loses it; it is never logged or stored in Runner's record.
-- **Not built yet.** The "Observed by Runner" part (run times, tool counts, refusals, hosts, changed paths): the API refuses it until an assertion claim proves the agent was paired through Runner ([ruling 75](RULINGS.md#ruling-75)), so Runner sends only the agent's four lists, and Podster labels the log by its MCP source. Prompt excerpts: Runner never sends them.
+- **The Observed part** ([ruling 103](RULINGS.md#ruling-103)). Runner adds what it recorded of the run as `observed`, from its own record of the run (`observed_run`), never from the agent's words, thinking, tool inputs or outputs:
+  - The run's start (the gate's) and end, and the provider and model of the run's adapter.
+  - The gate's tallies: calls let run by tool name, and calls refused by tool and code. A name the gate doesn't know counts as `other`.
+  - The egress proxy's decisions, read at the kill: hosts reached, hosts on the room's list refused, and a count of hosts off the list, never their names.
+  - The paths git reported changed from the pinned commit. A path that isn't UTF-8, holds a hidden character or looks like a secret is dropped, never cut. At most 200 are sent.
+  - The branch and commit Runner pushed, none for a no-code or unlinked task.
+
+  The part goes with the four lists, or alone where the agent wrote none, under the same rules and the same key. A held review shows it, read-only. Runner sends none when it can't make one true: a run whose listed hosts' egress was never read, after a restart before its stop was confirmed. The room takes it only through this pairing, and the log is then labelled by its Runner source. Prompt excerpts: Runner never sends them.
 
 ## Reading what a task links to (issue 1029)
 

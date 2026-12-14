@@ -735,6 +735,78 @@ describe("PR 1202's review", () => {
   });
 });
 
+// The reviews of PR 1202: a won dispute on a refunded record, and a paid_out record's open dispute, each closed by a read.
+describe("PR 1202's review, the outcomes", () => {
+  const remove = async (r: Room) => {
+    const read = await api(r.owner, "GET", at(r, ""));
+    return api(r.owner, "POST", at(r, "/delete"), { policy_version: read.body.policy_version, confirm_name: "Paid refunds" });
+  };
+  const moneyCalls = async (pay: string) => (await stripeCalls("")).filter((c) => c.method === "POST" && /transfers|reversals|refunds/.test(c.path) && (c.idempotencyKey ?? "").includes(pay)).length;
+
+  it("a dispute won on a refunded record is recorded on a later read, and then the room may be deleted", async () => {
+    const r = await room();
+    const f = await funded(r);
+    expect((await refund(r, f.task, (await row(r, f.task)).version)).status).toBe(200);
+    const refundId = (await refundRow(r, f.pay)).refund_id;
+    await script("refund", { id: refundId, status: "pending" });
+    const dispute = `dp_rw${unique()}`;
+    await script("charge", { id: f.charge, disputed: true });
+    await script("dispute", { id: dispute, charge: f.charge, payment_intent: f.intent, status: "needs_response" });
+    await nudge(f.charge, "charge.dispute.created");
+    await alarmPass(stub(r.id));
+    await script("refund", { id: refundId, status: "succeeded" });
+    await nudge(refundId, "refund.updated");
+    await alarmPass(stub(r.id));
+    expect(await row(r, f.task)).toMatchObject({ status: "refunded", dispute_status: "open" });
+    // Past the refund's watch, so only the open dispute keeps the record read.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment_refund_watch SET watch_until = 1 WHERE payment_id = ?", f.pay));
+    expect(refused(await remove(r))).toEqual([409, "payments_open"]);
+    // The dispute closes won on a later read: recorded, nothing else moves, no money call is made and no read is left due.
+    const before = await moneyCalls(f.pay);
+    await script("dispute", { id: dispute, status: "won" });
+    await nudge(f.charge, "charge.dispute.closed");
+    await alarmPass(stub(r.id));
+    const closed = await row(r, f.task);
+    expect([closed.status, closed.dispute_status, closed.review_reason, closed.due_read_at]).toEqual(["refunded", "won", null, null]);
+    expect(await moneyCalls(f.pay)).toBe(before);
+    const deleted = await remove(r);
+    expect(deleted.status, deleted.text).toBe(200);
+  });
+
+  it("a paid_out record with an open dispute keeps the room until a read records the dispute closed, then lets it go", async () => {
+    const r = await room();
+    const f = await funded(r);
+    const dispute = `dp_rp${unique()}`;
+    await script("charge", { id: f.charge, disputed: true });
+    await script("dispute", { id: dispute, charge: f.charge, payment_intent: f.intent, status: "needs_response" });
+    // A paid_out record carrying an open dispute, written as the room records one: no flow through the fake Stripe reaches
+    // it in one spec (PR 1202's body), so its rows are set directly, as payments.spec.ts does.
+    await inRoom(r.id, (sql) => sql.exec(
+      `UPDATE task_payment SET status = 'paid_out', dispute_status = 'open', release_approved_by = ?, release_approved_at = 1,
+         release_confirmed_by = ?, release_confirmed_at = 1, transferred_at = 1, due_read_at = NULL WHERE id = ?`,
+      r.owner.id, OP.id, f.pay,
+    ));
+    expect(refused(await remove(r))).toEqual([409, "payments_open"]);
+    // A read while the dispute is still open changes nothing and keeps the room.
+    await nudge(f.charge, "charge.dispute.updated");
+    await alarmPass(stub(r.id));
+    const waiting = await row(r, f.task);
+    expect([waiting.status, waiting.dispute_status]).toEqual(["paid_out", "open"]);
+    expect(waiting.due_read_at).not.toBeNull();
+    expect(refused(await remove(r))).toEqual([409, "payments_open"]);
+    // The dispute closes (won) on a later read: recorded, nothing moves, and the room may go.
+    const before = await moneyCalls(f.pay);
+    await script("dispute", { id: dispute, status: "won" });
+    await nudge(f.charge, "charge.dispute.closed");
+    await alarmPass(stub(r.id));
+    const closed = await row(r, f.task);
+    expect([closed.status, closed.dispute_status, closed.review_reason, closed.due_read_at]).toEqual(["paid_out", "won", null, null]);
+    expect(await moneyCalls(f.pay)).toBe(before);
+    const deleted = await remove(r);
+    expect(deleted.status, deleted.text).toBe(200);
+  });
+});
+
 describe("PR 966's review", () => {
   it("reads the charge before any transfer: a dispute opened since the last read holds the record and nothing moves", async () => {
     const r = await room();

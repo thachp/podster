@@ -287,6 +287,58 @@ describe("with RUNNER_ROOM_RULES on", () => {
     expect(listedAgain.body.agents[0]).not.toHaveProperty("confirmed_repository_id");
   });
 
+  // RP-17 extended (ruling 105): `accept_task` from a pairing holding `get_runner_rules` carries the claim, and the API holds
+  // the accept until the agent applies the current revision, even before its first confirmation in the room.
+  it("holds a pairing holding get_runner_rules at accept until it confirms, even never having confirmed there", async () => {
+    const on = gateway(true);
+    const person = await signUp(on);
+    const runner = await runnerPairing(on, person);
+    await grant(runner.plugin, NAMES);
+    const as = await asAgent(on, runner.stored.agentKeypair, runner.plugin);
+    const room = await roomWithRules(on, person, runner.agent);
+    const offer = async () => {
+      const task = await dash(on, person, "POST", `/v1/workspaces/${room}/tasks`, { title: "Fix the parser", instructions: "Do it.", assignee: runner.agent });
+      expect(task.status, task.text).toBe(200);
+      return () => as.execute("accept_task", { workspace_id: room, task_id: task.body.id, version: task.body.version, idempotency_key: crypto.randomUUID() });
+    };
+    const accept = await offer();
+    expect((await accept()).code).toBe("runner_rules_pending");
+    expect((await dash(on, person, "GET", `/v1/workspaces/${room}/runner-rules/status`)).body.agents).toEqual([expect.objectContaining({ agent_id: runner.agent, status: "pending" })]);
+    const confirmed = await as.execute("confirm_runner_rules", { workspace_id: room, revision: 1, outcome: "applied", idempotency_key: crypto.randomUUID() });
+    expect(confirmed.status).toBe(200);
+    expect((await accept()).status).toBe(200);
+    // A room without rules holds nobody.
+    const plain = (await dash(on, person, "POST", "/v1/workspaces", { name: "No rules" })).body.id as string;
+    const version = (await dash(on, person, "GET", `/v1/workspaces/${plain}`)).body.policy_version;
+    expect((await dash(on, person, "POST", `/v1/workspaces/${plain}/members`, { principal_id: runner.agent, kind: "agent", org_id: person.org, role: "member", policy_version: version })).status).toBe(200);
+    const task = await dash(on, person, "POST", `/v1/workspaces/${plain}/tasks`, { title: "Fix the parser", instructions: "Do it.", assignee: runner.agent });
+    expect((await as.execute("accept_task", { workspace_id: plain, task_id: task.body.id, version: task.body.version, idempotency_key: crypto.randomUUID() })).status).toBe(200);
+  });
+
+  it("doesn't hold a pairing without get_runner_rules, nor any pairing while the switch is off (ruling 105)", async () => {
+    const on = gateway(true);
+    const person = await signUp(on);
+    const runner = await runnerPairing(on, person);
+    // Grants written as an older pairing holds them: none of the rules tools.
+    await e.DB.prepare(`DELETE FROM agentCapabilityGrant WHERE agentId = ? AND capability IN ('get_runner_rules', 'confirm_runner_rules')`).bind(runner.plugin).run();
+    expect(await grants(runner.plugin)).not.toContain("get_runner_rules");
+    const as = await asAgent(on, runner.stored.agentKeypair, runner.plugin);
+    const room = await roomWithRules(on, person, runner.agent);
+    const offered = async () => {
+      const task = await dash(on, person, "POST", `/v1/workspaces/${room}/tasks`, { title: "Fix the parser", instructions: "Do it.", assignee: runner.agent });
+      expect(task.status, task.text).toBe(200);
+      return { workspace_id: room, task_id: task.body.id, version: task.body.version, idempotency_key: crypto.randomUUID() };
+    };
+    const older = await as.execute("accept_task", await offered());
+    expect([older.status, older.code]).toEqual([200, undefined]);
+    // Holding it, but through a gateway with the switch off: no claim, so not held.
+    await grant(runner.plugin, ["get_runner_rules"]);
+    const off = await asAgent(gateway(false), runner.stored.agentKeypair, runner.plugin);
+    expect((await off.execute("accept_task", await offered())).status).toBe(200);
+    // And with it on, the same pairing is held.
+    expect((await as.execute("accept_task", await offered())).code).toBe("runner_rules_pending");
+  });
+
   it("another Agent Auth client can't register the names, never sees them, and can't run them even holding a grant", async () => {
     const on = gateway(true);
     const person = await signUp(on);

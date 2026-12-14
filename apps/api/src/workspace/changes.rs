@@ -301,6 +301,9 @@ pub(super) struct Context {
     /// For an assignment that names a specialist, what the assignee advertised, read from its Principal just before
     /// (issue 749, slice 3). `None` when nothing was read, which refuses a named specialist.
     pub(super) advertised: Option<Vec<String>>,
+    /// For an accept, whether its request proved a Runner pairing holding `get_runner_rules` (ruling 105), read from the
+    /// agent's Principal just before. `false` for every other caller, which the accept gate decides as before.
+    pub(super) proven_runner: bool,
 }
 
 /// The person who controls whoever sent a request: a person is their own, and an agent's is whoever linked the

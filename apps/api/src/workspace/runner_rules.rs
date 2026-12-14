@@ -24,9 +24,10 @@
 //!   repository ID the agent's Runner last confirmed at the terminal, reported with an Applied, which the web compares
 //!   with the room's linked repository to show "Changed. Confirm it in your terminal". Never a name or a link, and never
 //!   to the room. The step `runner_rules_repo` (`0129_runner_rules_repo.sql`) adds its column.
-//! - **The accept gate** ([`require_accept_gate`], gate (2)): an agent that confirmed here before can't accept a task while
-//!   the current revision isn't applied (`runner_rules_pending`), decided by core's `accept_gate` in `acceptTask`'s own
-//!   transaction.
+//! - **The accept gate** ([`require_accept_gate`], gate (2)): an agent that confirmed here before, or whose accept proves
+//!   a Runner pairing holding `get_runner_rules` (ruling 105: the gateway's `runner_pairing` claim on `accept_task`, checked
+//!   against the agent's Principal's pairing now), can't accept a task while the current revision isn't applied
+//!   (`runner_rules_pending`), decided by core's `accept_gate` in `acceptTask`'s own transaction.
 //! - **Departure** ([`on_departure`], gate (4)): an agent's status row is deleted in the transaction that removes it from
 //!   the room, whatever the path, and when a room deletion ends every place; it comes back as Pending if it rejoins.
 //!
@@ -47,7 +48,7 @@ use podster_core::runner_rules::{
 };
 use podster_policy::runner_rules::{
     authorize_agent_status, authorize_paired_confirm, controls_agent, may_list_status,
-    may_read_rules, may_see_effective, may_set_rules, PairingFacts,
+    may_read_rules, may_see_effective, may_set_rules, proves_rules_reader, PairingFacts,
 };
 use std::collections::HashMap;
 
@@ -742,17 +743,33 @@ pub(super) fn status_from_route(sql: &SqlStorage, identity: &Identity, agent: &s
     get_status(sql, &caller, agent, administers)
 }
 
-/// `acceptTask`'s gate (ruling 89 (2), RP-17; the #1046 server-slice gate (2)), in the accept's own transaction: an agent
-/// that confirmed in this room before must have applied the current revision, or `runner_rules_pending`.
-pub(super) fn require_accept_gate(sql: &SqlStorage, caller: &Caller) -> R<()> {
+/// `acceptTask`'s gate (ruling 89 (2), ruling 105, RP-17; the #1046 server-slice gate (2)), in the accept's own
+/// transaction: an agent that confirmed in this room before, or whose request proved a Runner pairing holding
+/// `get_runner_rules` (`proven_runner`, from [`proves_rules_reader`] before the transaction), must have applied the current
+/// revision, or `runner_rules_pending`.
+pub(super) fn require_accept_gate(sql: &SqlStorage, caller: &Caller, proven_runner: bool) -> R<()> {
     if caller.kind != PrincipalKind::Agent {
         return Ok(());
     }
     let (row, _) = status_row(sql, &caller.id)?;
-    if !row.confirmed_before() {
+    if !row.confirmed_before() && !proven_runner {
         return Ok(());
     }
-    accept_gate(current(sql)?.revision, &row).map_err(|e| refusal(&e))
+    accept_gate(current(sql)?.revision, &row, proven_runner).map_err(|e| refusal(&e))
+}
+
+/// Whether the room has rules now (revision above 0): read before an accept's transaction, so the agent's Principal is asked
+/// about its pairing only where the accept gate could hold it (ruling 105).
+pub(super) fn has_rules(sql: &SqlStorage) -> R<bool> {
+    Ok(current(sql)?.revision > 0)
+}
+
+/// Whether an accept's request proves a Runner pairing holding `get_runner_rules` (ruling 105): the gateway's claim on it
+/// and the agent's own Principal's pairing now, decided by `podster_policy::runner_rules::proves_rules_reader`. Only ever
+/// holds an agent at accept, so the pairing read it rests on needs no fence: a stale read can only hold, or not, an agent
+/// whose pairing was proven when it was read.
+pub(super) fn proves_runner_pairing(paired: &Paired) -> bool {
+    proves_rules_reader(&paired.facts())
 }
 
 /// Deletes a leaver's status row, in the departure's transaction (decision 11; the #1046 server-slice gate (4)): it comes
@@ -775,10 +792,12 @@ pub(super) fn on_departure(sql: &SqlStorage, principal: &str) -> R<()> {
 /// administers that organization now, from the gateway's current membership read (`admin_orgs`). A room's owner or admin
 /// who doesn't control an agent gets none of its rows here, though `listRunnerRulesStatus` shows them the room's status.
 ///
-/// A row needs attention exactly when core's `accept_gate` refuses the agent (`runner_rules_pending`): it confirmed here
-/// before, either way, and hasn't applied the current revision, so its status is `pending` (held until it confirms) or
-/// `not_applied` (Couldn't apply). An agent that never confirmed isn't held (ruling 89 (2)), so it isn't listed. A room
-/// with no rules, or an archived one, where nothing is accepted, lists none.
+/// A row needs attention exactly when core's `accept_gate` refuses the agent on its status row alone
+/// (`runner_rules_pending`): it confirmed here before, either way, and hasn't applied the current revision, so its status
+/// is `pending` (held until it confirms) or `not_applied` (Couldn't apply). An agent that never confirmed isn't listed:
+/// ruling 105 holds a never-confirmed Runner pairing at accept, but only its accept's request proves the pairing, and the
+/// room keeps no durable record of that, so this read can't tell it apart from an MCP agent. A room with no rules, or an
+/// archived one, where nothing is accepted, lists none.
 pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
     if identity.kind != "person" {
         return Err(ApiError::api(403, "person_only"));
@@ -813,7 +832,7 @@ pub(super) fn attention(sql: &SqlStorage, identity: &Identity) -> R<Value> {
             continue;
         }
         let (row, updated_at) = status_row(sql, &agent)?;
-        if accept_gate(revision, &row).is_ok() {
+        if accept_gate(revision, &row, false).is_ok() {
             continue;
         }
         let mut answer = room_row(&agent, revision, &row, updated_at);

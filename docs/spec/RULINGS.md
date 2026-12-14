@@ -505,3 +505,11 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 - **Review of PR 1233 (architect, 2026-12-14):**
   - The refused-call tally names only tools in Runner's own tool set, and counts any other name a model asks for as `other`.
   - When the room refuses a log carrying the observed part with `invalid_argument`, Runner sends the agent's lists again without the part, once, under their own key. It logs the refusal code only, and never retries any other refusal.
+
+### Ruling 106
+
+2026-12-14, issue [#1029](https://github.com/thachp/podster/issues/1029) follow-up, [RUNNER-REFERENCES.md section 7](RUNNER-REFERENCES.md#7-out-of-scope), architect. Anchors and **Copy link** for a task's submissions and thread messages, demo first, then the web:
+
+1. **Copy link always names the task by its stable key**, as `/w/{room}/tasks/HW-24#submission-2`, never by the task's ID.
+2. **The link grammar is the one `crates/core/src/references.rs` reads:** `#submission-{n}` and `#message-{id}`. Opening such a link shows the task, scrolled to its target and marked briefly.
+3. A link is plain text. It grants nothing, and who may open the task still decides what it shows.

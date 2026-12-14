@@ -65,7 +65,7 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // Task discussion: Coding Agent's flowchart on #19, attributed as agent content and not clickable; #18's wide flowchart scrolls in its panel.
   S.taskId = 19; visit('task'); I = imgs();
   if (panels() !== 1 || I[0].alt !== 'Flowchart. Choose Source to read it as text.' || I[0].svg.indexOf('shop&#39;s time zone') < 0 && I[0].svg.indexOf('shop\'s time zone') < 0) fail('#19 flowchart');
-  const msg = html.slice(html.lastIndexOf('<div class="msg">', html.indexOf('<div class="mm"')), html.indexOf('<div class="mm"'));
+  const msg = html.slice(html.lastIndexOf('<div class="msg"', html.indexOf('<div class="mm"')), html.indexOf('<div class="mm"'));
   if (msg.indexOf('Coding Agent') < 0 || msg.indexOf('· agent') < 0) fail('flowchart is attributed to the agent');
   if (/<a [^>]*>[^<]*<img class="mm/.test(html) || /<img class="mm[^>]*(onclick|usemap|ismap)/.test(html)) fail('a diagram is clickable');
   S.taskId = 18; visit('task'); I = imgs();

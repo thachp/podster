@@ -8,14 +8,6 @@
   {
    "suite": "api",
    "file": "test/merge-task.spec.ts",
-   "test": "the review's findings (M5 step 7b) reads GitHub before ending a merge whose call went out, whatever ends it, and records what the call did (M5)",
-   "ci_ms_when_listed": [7962, 9999],
-   "reason": "A loop over every way a merge whose call went out can end, each with its own room and merge pass, in one test.",
-   "fix": "One test per way it can end (it.each), so each gets the whole bound."
-  },
-  {
-   "suite": "api",
-   "file": "test/merge-task.spec.ts",
    "test": "the review's findings (M5 step 7b) counts every request through the command itself: ten for a task in its whole life, twenty an hour for the room (M2) twenty an hour for the room, whichever tasks they're for",
    "ci_ms_when_listed": [7906, 9295],
    "reason": "It sends twenty-one merge requests through the real command, each for its own task, to reach the room's hourly limit.",

@@ -1626,9 +1626,10 @@ describe("the review's findings (M5 step 7b)", () => {
     });
   });
 
-  it("reads GitHub before ending a merge whose call went out, whatever ends it, and records what the call did (M5)", async () => {
+  describe("reads GitHub before ending a merge whose call went out, whatever ends it, and records what the call did (M5)", () => {
+    // One test per way it ends, each with its own room and repository from `beforeEach`: as one test, six rooms shared
+    // one bound, and on a slow runner it timed out still running, moving `REPO_ID` under the next test.
     const dieAfterCall = async () => {
-      await fresh();
       const r = await requested();
       await dies(r.id, "after_merge_call");
       await pass(r.id);
@@ -1636,63 +1637,68 @@ describe("the review's findings (M5 step 7b)", () => {
       return r;
     };
     // The call merged, and then: the grant goes, the room is archived, the repository's rules change.
-    for (const [what, then] of [
+    it.each([
       ["grant revoked", async (r: any) => void (await must(OWNER, "DELETE", `/v1/workspaces/${r.id}/repository/grants/${r.grant}`, { policy_version: await version(r.id) }))],
       ["room archived", async (r: any) => void (await must(OWNER, "POST", `/v1/workspaces/${r.id}/archive`, { policy_version: await version(r.id) }))],
       ["rules changed", async () => void (await ready({ rulesets: "no_update" }))],
-    ] as const) {
+    ] as const)("the call merged, then %s", async (what, then) => {
       const r = await dieAfterCall();
       await then(r);
       await pass(r.id);
       expect(await change(r.id, r.task), what).toMatchObject({ merge_state: "succeeded", merge_reason: null, merge_sha: MERGED });
       expect(await merges(), what).toHaveLength(1);
       if (what === "rules changed") expect(await link(r.id)).toEqual({ status: "degraded", status_reason: "ruleset_missing" });
-    }
-    // The intent to call was recorded and the call never went out: the read shows it open, so it ends as it would have.
-    await fresh();
-    const r = await requested();
-    await dies(r.id, "before_merge_call");
-    await pass(r.id);
-    expect((await change(r.id, r.task)).merge_called_at).toBeGreaterThan(0);
-    await dies(r.id, null);
-    await must(OWNER, "DELETE", `/v1/workspaces/${r.id}/repository/grants/${r.grant}`, { policy_version: await version(r.id) });
-    await pass(r.id);
-    expect(await change(r.id, r.task)).toMatchObject({ merge_state: "failed", merge_reason: "grant_required", merge_sha: null });
-    expect(await merges()).toEqual([]);
-    // Out of passes after a call, and GitHub can't be read: that isn't exhaustion and isn't failure. The outcome is
-    // recorded as unknown, said once, and the job goes on reading until it knows.
-    const spent = await dieAfterCall();
-    await inRoom(spent.id, (sql) => sql.exec("UPDATE task_change SET merge_attempts = 5"));
-    await fake({ mergeMint: 500 });
-    await pass(spent.id);
-    expect(await change(spent.id, spent.task)).toMatchObject({ merge_state: "outcome_unknown", merge_reason: "merge_attempts_exhausted", merge_finished_at: null });
-    expect((await change(spent.id, spent.task)).merge_next_at).toBeGreaterThan(Date.now() + 10 * 60_000);
-    await pass(spent.id);
-    await pass(spent.id);
-    expect((await change(spent.id, spent.task)).merge_state).toBe("outcome_unknown");
-    expect((await events(spent.id)).filter((e) => e.type === "merge.outcome_unknown")).toEqual([{ type: "merge.outcome_unknown", actor_id: "system", subject_id: MERGER.id, task_id: spent.task, reason: null }]);
-    // It can't be asked for again while nobody knows what the first call did.
-    const again = await merge(MERGER, spent.id, spent.task);
-    expect([again.status, again.code]).toEqual([409, "merge_already_requested"]);
-    expect((await must(OWNER, "GET", `/v1/workspaces/${spent.id}/tasks/${spent.task}`)).change.merge_state).toBe("outcome_unknown");
-    // Readable again: the merge the call made is recorded, with no second call.
-    await fake({ mergeMint: 201 });
-    await pass(spent.id);
-    expect(await change(spent.id, spent.task)).toMatchObject({ merge_state: "succeeded", merge_reason: null, merge_sha: MERGED });
-    expect(await merges()).toHaveLength(1);
-    // And one whose call didn't merge, read at last, ends with the reason it was about to end with.
-    await fresh();
-    const open = await requested();
-    await dies(open.id, "before_merge_call");
-    await pass(open.id);
-    await dies(open.id, null);
-    await must(OWNER, "DELETE", `/v1/workspaces/${open.id}/repository/grants/${open.grant}`, { policy_version: await version(open.id) });
-    await fake({ mergeMint: 500 });
-    await pass(open.id);
-    expect(await change(open.id, open.task)).toMatchObject({ merge_state: "outcome_unknown", merge_reason: "grant_required" });
-    await fake({ mergeMint: 201 });
-    await pass(open.id);
-    expect(await change(open.id, open.task)).toMatchObject({ merge_state: "failed", merge_reason: "grant_required", merge_sha: null });
+    });
+
+    it("the intent to call was recorded and the call never went out: the read shows it open, so it ends as it would have", async () => {
+      const r = await requested();
+      await dies(r.id, "before_merge_call");
+      await pass(r.id);
+      expect((await change(r.id, r.task)).merge_called_at).toBeGreaterThan(0);
+      await dies(r.id, null);
+      await must(OWNER, "DELETE", `/v1/workspaces/${r.id}/repository/grants/${r.grant}`, { policy_version: await version(r.id) });
+      await pass(r.id);
+      expect(await change(r.id, r.task)).toMatchObject({ merge_state: "failed", merge_reason: "grant_required", merge_sha: null });
+      expect(await merges()).toEqual([]);
+    });
+
+    it("out of passes after a call, and GitHub can't be read: recorded as unknown, said once, and read until it's known", async () => {
+      // That isn't exhaustion and isn't failure.
+      const spent = await dieAfterCall();
+      await inRoom(spent.id, (sql) => sql.exec("UPDATE task_change SET merge_attempts = 5"));
+      await fake({ mergeMint: 500 });
+      const before = Date.now();
+      await pass(spent.id);
+      expect(await change(spent.id, spent.task)).toMatchObject({ merge_state: "outcome_unknown", merge_reason: "merge_attempts_exhausted", merge_finished_at: null });
+      expect((await change(spent.id, spent.task)).merge_next_at).toBeGreaterThan(before + 10 * 60_000);
+      await pass(spent.id);
+      await pass(spent.id);
+      expect((await change(spent.id, spent.task)).merge_state).toBe("outcome_unknown");
+      expect((await events(spent.id)).filter((e) => e.type === "merge.outcome_unknown")).toEqual([{ type: "merge.outcome_unknown", actor_id: "system", subject_id: MERGER.id, task_id: spent.task, reason: null }]);
+      // It can't be asked for again while nobody knows what the first call did.
+      const again = await merge(MERGER, spent.id, spent.task);
+      expect([again.status, again.code]).toEqual([409, "merge_already_requested"]);
+      expect((await must(OWNER, "GET", `/v1/workspaces/${spent.id}/tasks/${spent.task}`)).change.merge_state).toBe("outcome_unknown");
+      // Readable again: the merge the call made is recorded, with no second call.
+      await fake({ mergeMint: 201 });
+      await pass(spent.id);
+      expect(await change(spent.id, spent.task)).toMatchObject({ merge_state: "succeeded", merge_reason: null, merge_sha: MERGED });
+      expect(await merges()).toHaveLength(1);
+    });
+
+    it("one whose call didn't merge, read at last, ends with the reason it was about to end with", async () => {
+      const open = await requested();
+      await dies(open.id, "before_merge_call");
+      await pass(open.id);
+      await dies(open.id, null);
+      await must(OWNER, "DELETE", `/v1/workspaces/${open.id}/repository/grants/${open.grant}`, { policy_version: await version(open.id) });
+      await fake({ mergeMint: 500 });
+      await pass(open.id);
+      expect(await change(open.id, open.task)).toMatchObject({ merge_state: "outcome_unknown", merge_reason: "grant_required" });
+      await fake({ mergeMint: 201 });
+      await pass(open.id);
+      expect(await change(open.id, open.task)).toMatchObject({ merge_state: "failed", merge_reason: "grant_required", merge_sha: null });
+    });
   });
 
   it("records a landed merge only once the default branch has been read, and waits until then", async () => {

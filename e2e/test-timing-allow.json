@@ -830,19 +830,6 @@
    "reason": "A lower bound from a clock reading taken after the action, plus or minus a margin: time on a slow runner shrinks it. Fix in the margins PR: read before = Date.now() before the action and assert >= before + D (or >= before)."
   },
   {
-   "file": "apps/api/test/merge-task.spec.ts",
-   "rule": "margin",
-   "where": "the review's findings (M5 step 7b) > reads GitHub before ending a merge whose call went out, whatever ends it, and records what the call did (M5)",
-   "category": "I",
-   "owed": true,
-   "listed_at": "86db135",
-   "lines_when_listed": [
-    1277
-   ],
-   "code": "expect((await change(spent.id, spent.task)).merge_next_at).toBeGreaterThan(Date.now() + 10 * 60_000);",
-   "reason": "A lower bound from a clock reading taken after the action, plus or minus a margin: time on a slow runner shrinks it. Fix in the margins PR: read before = Date.now() before the action and assert >= before + D (or >= before)."
-  },
-  {
    "file": "apps/api/test/provider-deliveries.spec.ts",
    "rule": "margin",
    "where": "a delivery as a nudge > forgets a delivery after seven days",

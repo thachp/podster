@@ -473,6 +473,20 @@ pub fn holds_money(status: Status) -> bool {
     )
 }
 
+/// Whether a read lists the record's charge and its disputes: while it holds money, and, whatever its status, while a
+/// dispute is recorded open on it, so a won or lost outcome is still recorded on a record already `refunded` (PR 1202's
+/// review: a dispute recorded while a refund was pending would otherwise stay open forever and hold the room). Reading
+/// moves no money.
+pub fn reads_charge(status: Status, dispute_open: bool) -> bool {
+    dispute_open || holds_money(status)
+}
+
+/// The due time after a settled read of a record with a dispute recorded open: every [`HOLDING_RECHECK_MS`] until the
+/// dispute is recorded won or lost, whatever the record's status. `None` once no dispute is open.
+pub fn dispute_recheck_after(dispute_open: bool, started: i64) -> Option<i64> {
+    dispute_open.then(|| started.saturating_add(HOLDING_RECHECK_MS))
+}
+
 /// The due time after a read that settled a record: every [`crate::payments::OPEN_RECHECK_MS`] while it waits on Stripe
 /// (Checkout open, or a refund pending), every [`HOLDING_RECHECK_MS`] while it holds money, or not at all.
 pub fn recheck_after(status: Status, waits_on_stripe: bool, started: i64) -> Option<i64> {

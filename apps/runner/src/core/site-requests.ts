@@ -30,6 +30,14 @@ import { isHost, isPolicyId, MAX_HOSTS, parsePolicyConfig, type RoomPolicy, type
 
 /** The capability Runner files a request with. Only this module and the capability list name it. */
 export const SITE_REQUEST_CAPABILITY = "request_runner_site";
+/**
+ * The capability Runner closes its own request with, once the machine's owner answered at the terminal (RUNNER-POLICY.md
+ * 12.2, step 5). `config network` calls it before it applies any answer (the architect's ruling 2026-12-13). Only this
+ * module and the capability list name it.
+ */
+export const SITE_CLOSE_CAPABILITY = "close_runner_site_request";
+/** Both site request capabilities: a deployment with RUNNER_SITE_REQUESTS off lists neither. */
+export const SITE_CAPABILITIES = [SITE_REQUEST_CAPABILITY, SITE_CLOSE_CAPABILITY] as const;
 /** The owner's answers, in Runner's home. Written only by `config network`. */
 export const SITE_ANSWERS_FILE = "site-answers.json";
 
@@ -217,6 +225,29 @@ export function parseSiteAnswers(v: unknown): SiteAnswers | null {
     if (typeof a.key !== "string" || !KEY.test(a.key) || !isPolicyId(a.workspace_id) || !isPolicyId(a.task_id) || !isHost(a.host) || !(OUTCOMES as readonly unknown[]).includes(a.outcome) || !isCount(a.at)) return null;
   }
   return { version: 1, answers: (v.answers as SiteAnswer[]).map((a) => ({ ...a })) };
+}
+
+/** Every state Podster answers a request in. */
+const SERVER_STATES = ["open", "added", "added_once", "left_out", "declined", "expired", "withdrawn"] as const;
+export type ServerSiteState = (typeof SERVER_STATES)[number];
+
+/**
+ * What Podster's answer to a close means for the owner's answer (the architect's ruling 2026-12-13): `closed` only when it
+ * names this request and the state is the outcome sent, whether this close closed it or an earlier one did; `declined`
+ * when the controller left it out on the web first; `ended` for any other closed state (expired, withdrawn, another
+ * answer); `unclear` for anything else, an answer Runner can't read included. Only `closed` lets Runner apply anything.
+ */
+export type CloseReading = { kind: "closed" } | { kind: "declined" } | { kind: "ended"; state: ServerSiteState } | { kind: "unclear" };
+
+export function readCloseAnswer(request: SiteRequest, outcome: SiteOutcome, answer: unknown): CloseReading {
+  if (!isObj(answer) || answer.request_id !== request.request_id || request.request_id === null) return { kind: "unclear" };
+  const state = answer.state;
+  if (!(SERVER_STATES as readonly unknown[]).includes(state)) return { kind: "unclear" };
+  if (state === outcome) return { kind: "closed" };
+  if (state === "declined") return { kind: "declined" };
+  // Still open after a close can't be a close: never taken as one.
+  if (state === "open") return { kind: "unclear" };
+  return { kind: "ended", state: state as ServerSiteState };
 }
 
 /** Why `applyNetworkAllow` changed nothing. */

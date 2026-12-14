@@ -573,6 +573,22 @@ fn a_record_holding_money_is_read_again_on_a_schedule() {
 }
 
 #[test]
+fn a_dispute_recorded_open_keeps_the_charge_read_whatever_the_status() {
+    // PR 1202's review: a dispute recorded while a refund was pending, then the record refunded, must still close.
+    for status in [Status::Refunded, Status::PaidOut, Status::Funded] {
+        assert!(reads_charge(status, true), "{status:?}");
+    }
+    assert!(!reads_charge(Status::Refunded, false));
+    assert!(!reads_charge(Status::PaidOut, false));
+    assert!(reads_charge(Status::RefundPending, false));
+    assert_eq!(
+        dispute_recheck_after(true, 10),
+        Some(10 + HOLDING_RECHECK_MS)
+    );
+    assert_eq!(dispute_recheck_after(false, 10), None);
+}
+
+#[test]
 fn every_review_reason_is_a_code_the_record_and_the_contract_take() {
     // Step 86's check and the contract's `review_reason` pattern: lower-case letters and `_`, 1 to 64 bytes, no digits.
     for reason in [

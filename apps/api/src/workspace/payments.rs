@@ -252,6 +252,23 @@ pub(super) fn require_none_open(sql: &SqlStorage) -> R<()> {
     super::idea_rewards::require_none_open(sql)
 }
 
+/// Whether any task payment here has a dispute recorded open, which keeps the room from being deleted (`payments_open`,
+/// the architect's ruling of 2026-12-13 on PR 1201's review). [`require_none_open`] reads only `status`, and a record
+/// `paid_out` or `refunded` can still carry an open dispute: erasing the room would leave that dispute's later events no
+/// record to find. Retired records count too. Only deletion asks this; it never widens anything.
+pub(super) fn require_no_open_dispute(sql: &SqlStorage) -> R<()> {
+    let open = rows(
+        sql,
+        "SELECT 1 FROM task_payment WHERE dispute_status = 'open' LIMIT 1",
+        vec![],
+    )?;
+    if open.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::api(409, "payments_open"))
+    }
+}
+
 /// The pilot's largest budget. Test builds only: a room holding `test_paid_tasks_max_budget` takes its amount instead, so a
 /// test can fund an amount over $1,000 and see ACH Direct Debit chosen. Everywhere else it's the pilot's 500 USD.
 fn max_budget(sql: &SqlStorage) -> R<i64> {
@@ -1006,9 +1023,11 @@ async fn read_objects(stripe: &Stripe, due: &Due) -> std::result::Result<Read, F
                 .map(str::to_string);
         }
     }
-    let holds = due
-        .status
-        .is_some_and(podster_core::payment_refunds::holds_money);
+    // While it holds money, or while a dispute is recorded open on it whatever its status, so a dispute recorded on a
+    // record that was then refunded still closes (PR 1202's review).
+    let holds = due.status.is_some_and(|status| {
+        podster_core::payment_refunds::reads_charge(status, due.dispute_open)
+    });
     if let Some(charge) = due.charge.as_ref().filter(|_| holds) {
         let answer = stripe.read(ReadKind::Charge, charge).await?;
         read.charge_disputed = answer["disputed"].as_bool();
@@ -1258,6 +1277,13 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
             Some(next) => Some(next),
             None => super::payment_operator::watch_recheck(sql, id, after, started)?,
         };
+        // A dispute recorded open keeps the record read until it's recorded won or lost (PR 1202's review).
+        let next = next.or_else(|| {
+            podster_core::payment_refunds::dispute_recheck_after(
+                now_row["dispute_status"].as_str() == Some("open"),
+                started,
+            )
+        });
         // A record sent to review because no payout matched its transfer isn't read on a schedule ("Paid out").
         let next = next.filter(|_| {
             !podster_core::payment_payout::reads_stop(after, now_row["review_reason"].as_str())

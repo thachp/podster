@@ -79,8 +79,6 @@ const open = async (me = "per_me") => {
     </>,
   );
   await screen.findByRole("heading", { name: "Design the API" });
-  // A submission's files are in the Submissions tab.
-  fireEvent.click(screen.getByRole("tab", { name: "Submissions" }));
 };
 
 describe("the submission file rules", () => {

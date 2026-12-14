@@ -3435,9 +3435,8 @@ async function keyboardPaths(s) {
       const sheet = own.getByRole("dialog");
       await sheet.waitFor({ timeout: 15_000 });
       await hydrated(own);
-      // Submissions are in their own tab (issue 735).
-      await sheet.getByRole("tab", { name: "Submissions" }).click();
-      const mark = sheet.getByText("Approved", { exact: true }).filter({ visible: true });
+      // Submissions are a section of the task, as the demo has them (ruling 106), not a tab.
+      const mark = sheet.getByRole("region", { name: /^Submissions/ }).getByText("Approved", { exact: true }).filter({ visible: true });
       await mark.waitFor({ timeout: 15_000 });
       ok((await mark.count()) === 1, `the Sheet shows ${await mark.count()} Approved marks for one approved submission`);
       await mark.scrollIntoViewIfNeeded();

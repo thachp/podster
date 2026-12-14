@@ -48,6 +48,11 @@ describe("reference reads before Runner's step", () => {
     expect(call).toEqual({ method: "GET", path: "/v1/workspaces/ws_1/tasks/tsk_1/references/submission%3Atsk_2%3A1?page=o32768" });
     expect(toApiCall(tool("list_task_references"), { workspace_id: "ws_1", task_id: "tsk_1", room: "ws_2" })).toEqual({ method: "GET", path: "/v1/workspaces/ws_1/tasks/tsk_1/references" });
   });
+
+  it("get_task says task_id may be the room's task key, and sends a key to the task read as given (ruling 106)", () => {
+    expect(tool("get_task").description).toMatch(/task_id may be the task's ID or the room's task key/);
+    expect(toApiCall(tool("get_task"), { workspace_id: "ws_1", task_id: "HW-24" })).toEqual({ method: "GET", path: "/v1/workspaces/ws_1/tasks/HW-24" });
+  });
 });
 
 const e = env as unknown as Env;

@@ -20,11 +20,11 @@
 //   node m6-staging.mjs --base-url https://gateway-staging.podster.dev --after-deploy --deployed-commit SHA
 //
 // The first takes one test sign-up and makes a room with a task part-way through its life. The test sign-up can't sign a
-// test person in again, so it keeps the owner's test session, with IDs only beside it, in ~/.podster/m6-staging/s04.json
-// at mode 0600, never printed. The second takes no sign-up. It refuses unless that file is usable, isn't stale and names
-// another commit than the one it's told staging is at now; staging doesn't say its commit to a signed-out caller, so
-// --deployed-commit is what scripts/deploy-staging printed. It finishes the task in the older room, then signs the session
-// out and deletes the file, whatever its checks found.
+// test person in again, so it keeps the owner's test session, with IDs only beside it, in a kept file under the
+// runner's home directory at mode 0600, never printed. The second takes no sign-up. It refuses unless that file is
+// usable, isn't stale and names another commit than the one it's told staging is at now; staging doesn't say its commit
+// to a signed-out caller, so --deployed-commit is what scripts/deploy-staging printed. It finishes the task in the older
+// room, then signs the session out and deletes the file, whatever its checks found.
 //
 // Staging's gateway is the only base URL it accepts. Before any sign-up, two signed-out reads show staging answers as
 // expected. People: two takes of staging's test sign-up, of its 6 a minute and 40 a day: the owner's first, and the

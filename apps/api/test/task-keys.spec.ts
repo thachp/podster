@@ -164,6 +164,12 @@ describe("task keys (issue 793)", () => {
     const theirs = await task(other);
     expect(theirs.key).toBe("GT-1");
     for (const target of ["CE-99", "GT-1", "ce-1", "CE-01", "CE-0"]) expect(await answer(r.owner, r, target), target).toEqual(unknown);
+    // Only the task read itself takes a key: a route under it by key answers as an unknown ID there does.
+    for (const tail of ["messages", "something"]) {
+      const byKey = await answer(r.owner, r, `CE-1/${tail}`);
+      expect([tail, byKey.status]).toEqual([tail, 404]);
+      expect(byKey, tail).toEqual(await answer(r.owner, r, `tsk_never_made/${tail}`));
+    }
     // Another room's CE-1 is its own task, read there.
     const twin = await room("Customer Experience");
     const twins = await task(twin);

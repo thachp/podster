@@ -1,7 +1,7 @@
 // Staging check for issue 980 (Agent work log), WL-01 to WL-09 in docs/spec/AGENT-WORK-LOG.md. The report is
 // docs/980-staging-check.md.
 //
-//   cd e2e && PODSTER_E2E_SIGNUP_SECRET="$(cat ~/.podster/e2e-signup-secret.staging)" node work-log-980-staging.mjs [--only WL-06]
+//   cd e2e && PODSTER_E2E_SIGNUP_SECRET="<staging's test sign-up secret, from the sign-up secret file>" node work-log-980-staging.mjs [--only WL-06]
 //
 // It signs up three test people on staging (owner, controller, outsider), connects five MCP agents, runs the checks
 // and then deletes the room, disconnects the agents and signs the people out. Output: IDs, statuses, codes and booleans

@@ -463,6 +463,42 @@ describe("the confirmed repository (decision 7, ruling 103; RP-09)", () => {
     expect([byController.status, byController.body.confirmed_repository_id]).toEqual([200, 41]);
   });
 
+  it("an organization admin who doesn't control the agent never reads it or sets it (ruling 103)", async () => {
+    // The room's organization's admin, an admin of the room too, and another organization's admin outside it: neither
+    // administers the agent's organization, so neither controls RUNNER (ruling 27).
+    const roomOrg = "org_rru_admin_room";
+    const owner: Who = { id: "per_rru_admin_room_owner", kind: "person", org: roomOrg, adminOrgs: [roomOrg] };
+    const orgAdmin: Who = { id: "per_rru_admin_room_admin", kind: "person", org: roomOrg, adminOrgs: [roomOrg] };
+    const otherAdmin: Who = { id: "per_rru_admin_other", kind: "person", org: "org_rru_admin_other", adminOrgs: ["org_rru_admin_other"] };
+    const made = await api(owner, "POST", "/v1/workspaces", { name: "Runner rules, org admin" });
+    expect(made.status, made.text).toBe(200);
+    const id: string = made.body.id;
+    madeRooms.push(id);
+    await manualAlarms(roomStub(id));
+    await inRoom(id, (sql) => {
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'member', ?, 1)", RUNNER.id, AGENT_ORG, owner.id);
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'admin', ?, 1)", orgAdmin.id, roomOrg, owner.id);
+    });
+    const policy = (await api(owner, "GET", `/v1/workspaces/${id}`)).body.policy_version;
+    expect((await api(owner, "PUT", rulesPath(id), { policy_version: policy, require_attended: true })).status).toBe(200);
+    const applied = { revision: 1, outcome: "applied", attended: true, shell: false, outputs_held: false, run_limit_minutes: 30, allowed_sites: 3 };
+    expect((await confirm(id, { ...applied, repository: { provider_repo_id: 41 } })).status).toBe(200);
+    const one = (who: Who) => api(who, "GET", `${rulesPath(id)}/status/${RUNNER.id}`);
+    const byOrgAdmin = await one(orgAdmin);
+    expect([byOrgAdmin.status, byOrgAdmin.body.status, "confirmed_repository_id" in byOrgAdmin.body, "effective" in byOrgAdmin.body]).toEqual([200, "applied", false, false]);
+    const listed = await api(orgAdmin, "GET", `${rulesPath(id)}/status`);
+    expect(listed.status, listed.text).toBe(200);
+    for (const row of listed.body.agents) expect(row).not.toHaveProperty("confirmed_repository_id");
+    expect((await one(otherAdmin)).code).toBe("workspace_not_found");
+    // Neither can set it: only the agent's own Runner pairing confirms, and nothing they send changes the stored ID.
+    for (const who of [orgAdmin, otherAdmin]) {
+      const tried = await confirm(id, { ...applied, repository: { provider_repo_id: 42 } }, who);
+      expect([who.id, tried.status === 200]).toEqual([who.id, false]);
+    }
+    expect(await all(id, "SELECT confirmed_repo_id FROM runner_rules_status")).toEqual([{ confirmed_repo_id: 41 }]);
+    expect((await one(CONTROLLER)).body).toMatchObject({ confirmed_repository_id: 41, effective: { allowed_sites: 3 } });
+  });
+
   it("the table holds the ID in range and only beside an applied revision", async () => {
     const id = await room();
     expect((await set(id, { require_attended: true })).status).toBe(200);
@@ -639,6 +675,51 @@ describe("Today's Pending row for a pairing held before it ever confirmed (rulin
     expect((await offerAndAccept(id, RUNNER, READER)).code).toBe("runner_rules_pending");
     expect(await marks(id)).toEqual([]);
     expect((await rowsIn(CONTROLLER, id)).map((r) => [r.agent_id, r.status, r.confirmed_revision])).toEqual([[RUNNER.id, "pending", 1]]);
+  });
+
+  it("never holds an accept itself: a marker already there doesn't stop the agent accepting over MCP or another credential", async () => {
+    const id = await ruled();
+    await inRoom(id, (sql) => {
+      for (const who of [RUNNER, PLAIN]) sql.exec("INSERT INTO runner_rules_held (agent_id, first_held_at, last_held_at, last_held_revision) VALUES (?, 1, 1, 1)", who.id);
+    });
+    // The marker lists the agent on Today, as the gate would hold its proven pairing; the gate itself never reads it.
+    expect((await rowsIn(CONTROLLER, id)).map((r) => r.agent_id).sort()).toEqual([RUNNER.id, PLAIN.id].sort());
+    expect((await offerAndAccept(id, RUNNER, RUNNER_BARE)).status).toBe(200);
+    expect((await offerAndAccept(id, PLAIN, { id: PLAIN.id, org: AGENT_ORG })).status).toBe(200);
+    expect((await all(id, "SELECT agent_id FROM runner_rules_status"))).toEqual([]);
+  });
+
+  it("leaves no marker for a proven pairing that isn't taking part in the room", async () => {
+    // A room RUNNER never joined: its proven pairing is refused before any gate, and nothing is marked.
+    const made = await api(OWNER, "POST", "/v1/workspaces", { name: "Runner rules, not joined" });
+    expect(made.status, made.text).toBe(200);
+    const elsewhere: string = made.body.id;
+    madeRooms.push(elsewhere);
+    await manualAlarms(roomStub(elsewhere));
+    expect((await set(elsewhere, { require_attended: true })).status).toBe(200);
+    const open = await api(OWNER, "POST", `/v1/workspaces/${elsewhere}/tasks`, { title: "Work", instructions: "Do it." });
+    expect(open.status, open.text).toBe(200);
+    const never = await api(READER, "POST", `/v1/workspaces/${elsewhere}/tasks/${open.body.id}/accept`, { version: open.body.version });
+    expect([never.status === 200, never.code === "runner_rules_pending"]).toEqual([false, false]);
+    expect(await marks(elsewhere)).toEqual([]);
+    // A room it has left: the offer was made while it took part, and the accept comes after its removal.
+    const id = await ruled();
+    const offered = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Work", instructions: "Do it.", assignee: RUNNER.id });
+    expect(offered.status, offered.text).toBe(200);
+    expect((await api(OWNER, "DELETE", `/v1/workspaces/${id}/members/${RUNNER.id}`, { policy_version: await version(id) })).status).toBe(200);
+    const left = await api(READER, "POST", `/v1/workspaces/${id}/tasks/${offered.body.id}/accept`, { version: offered.body.version });
+    expect([left.status === 200, left.code === "runner_rules_pending"]).toEqual([false, false]);
+    expect(await marks(id)).toEqual([]);
+  });
+
+  it("goes with the room's deletion, which ends every place", async () => {
+    const id = await ruled();
+    expect((await offerAndAccept(id, RUNNER, READER)).code).toBe("runner_rules_pending");
+    expect((await marks(id)).map((m: any) => m.agent_id)).toEqual([RUNNER.id]);
+    const room = (await api(OWNER, "GET", `/v1/workspaces/${id}`)).body;
+    const deleted = await api(OWNER, "POST", `/v1/workspaces/${id}/delete`, { confirm_name: room.name, policy_version: room.policy_version });
+    expect(deleted.status, deleted.text).toBe(200);
+    expect(await marks(id)).toEqual([]);
   });
 
   it("goes when the agent's Runner confirms, either way, and the status row speaks for it", async () => {

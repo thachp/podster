@@ -1397,9 +1397,14 @@ impl Workspace {
         };
         // A read of the round's charge, owed by a nudge about a dispute or a refund (slice R7). One that fails backs off
         // and the round's other work waits for the next pass.
-        if let Err(failure) = self.owed_charge_read(stripe, &row, due_seen).await {
-            transaction_sync(&self.state, fail_later(sql.clone(), round.to_string()))?;
-            return Ok(failure.code());
+        match self.owed_charge_read(stripe, &row, due_seen).await {
+            Err(failure) => {
+                transaction_sync(&self.state, fail_later(sql.clone(), round.to_string()))?;
+                return Ok(failure.code());
+            }
+            // A nudge landed during that read: the pass is already stale, so it asks Stripe nothing more.
+            Ok(true) => return Ok("nudged"),
+            Ok(false) => {}
         }
         match (status_of(&row)?, refund_status_of(&row)) {
             (RoundStatus::CheckoutOpen, _) => {

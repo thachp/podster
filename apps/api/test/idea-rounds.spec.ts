@@ -554,6 +554,33 @@ describe("Stripe nudges for a round's own objects (slice R6, item 3)", () => {
     expect(await counted(s)).toEqual([{ round_id: f.round, outstanding_minor: 0, seq: 2 }]);
   });
 
+  it("settles nothing from a backing-off round's retry read a nudge landed during, and settles it once on the next pass", async () => {
+    const r = await room();
+    const round = (await open(r)).body.round.id as string;
+    const session = (await roundRow(r, round)).checkout_session_id as string;
+    const intent = `pi_IrBackOff${unique()}`;
+    await script("intent", { id: intent, status: "succeeded", amount: 10_000, amount_received: 10_000, currency: "usd", latest_charge: `ch_IrBackOff${unique()}` });
+    await script("session", { id: session, status: "complete", payment_intent: intent });
+    // Backing off after three failed reads, its retry now due.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_round_upkeep SET due_read_at = 0, read_failures = 3"));
+    await fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id: intent, times: 1, kind: "hold" }) });
+    const intentReads = async () => (await stripeCalls(`id=${intent}`)).filter((c) => c.path === `/v1/payment_intents/${intent}`).length;
+    const reading = alarmPass(stub(r.id));
+    await vi.waitFor(async () => expect(await intentReads()).toBe(1), { timeout: 15_000, interval: 25 });
+    await nudge(session, "checkout.session.completed");
+    const nudged = await due(r);
+    expect(nudged).toBeGreaterThan(0);
+    await fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id: intent, all: true }) });
+    await reading;
+    expect(await roundRow(r, round)).toMatchObject({ status: "checkout_open", funded_minor: 0, payment_intent_id: null });
+    expect((await upkeep(r))[0].due_read_at).toBe(nudged);
+    await alarmPass(stub(r.id));
+    expect(await roundRow(r, round)).toMatchObject({ status: "funded", funded_minor: 10_000 });
+    expect((await upkeep(r))[0].read_failures).toBe(0);
+    const events = await inRoom(r.id, (sql) => sql.exec("SELECT type FROM event WHERE type LIKE 'idea_round.%' ORDER BY seq").toArray().map((e: any) => e.type));
+    expect(events).toEqual(["idea_round.opened", "idea_round.funded"]);
+  });
+
   it("keeps a round backing off after failed reads on its back-off", async () => {
     const r = await room();
     const round = (await open(r)).body.round.id as string;

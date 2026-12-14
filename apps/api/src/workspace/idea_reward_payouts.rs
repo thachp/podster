@@ -101,7 +101,8 @@ fn reward_row(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
         sql,
         "SELECT w.*, 'IDEA-' || printf('%04d', i.number) AS idea_key, r.funder_id AS round_funder,
            r.payment_intent_id AS round_intent, r.charge_id AS round_charge, r.received_minor AS round_received,
-           (SELECT h.reason FROM idea_round_hold h WHERE h.round_id = r.id) AS round_hold
+           (SELECT h.reason FROM idea_round_hold h WHERE h.round_id = r.id) AS round_hold,
+           (SELECT h.read_owed FROM idea_round_hold h WHERE h.round_id = r.id) AS round_read_owed
            FROM idea_reward w JOIN idea i ON i.id = w.idea_id JOIN idea_round r ON r.id = w.round_id
            WHERE w.id = ? AND w.line_state = 'promised'",
         vec![id.into()],
@@ -301,7 +302,9 @@ fn confirm_rows(sql: &SqlStorage, act: &Act, now: i64) -> R<(ConfirmMove, Value)
         payee_id: row["payee_person_id"].as_str().unwrap_or_default(),
         operator_id: &act.operator,
         funder_id: row["round_funder"].as_str().unwrap_or_default(),
-        round_held: row["round_hold"].is_string(),
+        // A read of the round's charge still owed counts as held: a dispute that landed while a pass read the charge
+        // is recorded only by the next pass (`owed_charge_read`), and no transfer goes out in between.
+        round_held: row["round_hold"].is_string() || int(&row["round_read_owed"]) == 1,
         switches: act.switches,
         now,
     })
@@ -1335,13 +1338,14 @@ impl Workspace {
     /// A read of a round's charge a nudge owed (slice R7): what it shows, a dispute or a refund made outside Podster, is
     /// recorded as the round's hold, and nothing is owed after. Nothing to read without an owed read or a charge. A read
     /// that fails is answered as such, and the read stays owed. Nor is a read recorded when a nudge moved the round's due
-    /// time from `due_seen`, the one its pass began with: the read stays owed for the next pass.
+    /// time from `due_seen`, the one its pass began with: the read stays owed for the next pass, and the answer is `true`
+    /// (nudged), so the pass stops there.
     pub(super) async fn owed_charge_read(
         &self,
         stripe: &Stripe,
         round: &Value,
         due_seen: Option<i64>,
-    ) -> std::result::Result<(), Failure> {
+    ) -> std::result::Result<bool, Failure> {
         let sql = self.state.storage().sql();
         let id = text(&round["id"]).unwrap_or_default();
         let owed = rows(
@@ -1351,7 +1355,7 @@ impl Workspace {
         )
         .map_err(|_| Failure::Unreadable)?;
         if owed.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let Some(charge) = text(&round["charge_id"]) else {
             let store = sql.clone();
@@ -1363,7 +1367,7 @@ impl Workspace {
                 )
             })
             .map_err(|_| Failure::Unreadable)?;
-            return Ok(());
+            return Ok(false);
         };
         let (dispute, refunded) = read_charge(stripe, &charge).await?;
         let accounted = podster_refunded(&sql, round).map_err(|_| Failure::Unreadable)?;
@@ -1392,6 +1396,7 @@ impl Workspace {
                 "nudged"
             },
         );
-        Ok(())
+        let nudged = !*kept.borrow();
+        Ok(nudged)
     }
 }

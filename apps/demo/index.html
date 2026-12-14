@@ -646,6 +646,17 @@ form[data-form="newtask"] > * { flex-shrink: 0; }
 .dpane { display: flex; flex-direction: column; gap: 16px; }
 .donelist { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .msg { display: flex; gap: 10px; align-items: flex-start; }
+/* Anchors (ruling 106): a submission or message a link points at, its Copy link, and the brief mark on arrival. */
+.subs { display: flex; flex-direction: column; gap: 10px; }
+.sub { display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.subhead { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.sub, .msg { scroll-margin: 80px 0; }
+.copylink { background: none; border: 0; padding: 0 2px; margin-left: 6px; font-size: 12px; color: var(--faint); cursor: pointer; border-radius: 4px; }
+.subhead .copylink { margin-left: auto; }
+.copylink:hover { color: var(--text); text-decoration: underline; }
+.flash { border-radius: 8px; animation: flash 2.4s ease-out; }
+@keyframes flash { 0%, 40% { background: var(--sunk); box-shadow: 0 0 0 6px var(--sunk); } 100% { background: transparent; box-shadow: 0 0 0 6px transparent; } }
+@media (prefers-reduced-motion: reduce) { .flash { background: var(--sunk); box-shadow: 0 0 0 6px var(--sunk); } }
 .composer { display: flex; flex-direction: column; gap: 8px; padding-top: 4px; }
 
 /* Collapsible sidebar */
@@ -1231,8 +1242,9 @@ function taskPage(sheet) {
   const doneTick = (i) => t.stage === 'done' || (t.stage === 'review') || (t.stage === 'building' && i === 0);
   const fs = S.files[t.id] || [];
   const ev = (EVENTS[t.id] || [['PM', 'Planner created this task', 'this week']]).map((e) => '<div class="ev"><span class="av' + (e[0] === 'EL' ? '' : ' agent') + '" style="width:20px;height:20px;font-size:8px">' + esc(e[0]) + '</span><span>' + e[1] + '</span><span class="faint">\u00b7 ' + e[2] + '</span></div>').join('');
-  const qMsgs = t.id === 19 ? '<div class="msg"><span class="av agent" style="width:26px;height:26px;font-size:9.5px">&lt;/&gt;</span><span><b style="font-weight:600">Coding Agent</b> <span class="faint" style="font-size:12px">12 min ago</span><br>' + Q_TEXT + '</span></div>' +
-    (S.q.state === 'answered' ? '<div class="msg"><span class="av" style="width:26px;height:26px;font-size:9.5px">EL</span><span><b style="font-weight:600">You</b> <span class="faint" style="font-size:12px">just now</span><br>' + esc(S.q.answer) + '</span></div><div class="msg"><span class="av agent" style="width:26px;height:26px;font-size:9.5px">&lt;/&gt;</span><span><b style="font-weight:600">Coding Agent</b> <span class="faint" style="font-size:12px">just now</span><br>Thanks. Using that and carrying on.</span></div>' : '') : '';
+  const qa = (k) => 'message-msg_19_' + k; const qHead = (k) => '<div class="msg' + flashCls(qa(k)) + '" id="' + qa(k) + '">';
+  const qMsgs = t.id === 19 ? qHead('q') + '<span class="av agent" style="width:26px;height:26px;font-size:9.5px">&lt;/&gt;</span><span><b style="font-weight:600">Coding Agent</b> <span class="faint" style="font-size:12px">12 min ago</span>' + copyLink(19, qa('q'), 'message') + '<br>' + Q_TEXT + '</span></div>' +
+    (S.q.state === 'answered' ? qHead('a') + '<span class="av" style="width:26px;height:26px;font-size:9.5px">EL</span><span><b style="font-weight:600">You</b> <span class="faint" style="font-size:12px">just now</span>' + copyLink(19, qa('a'), 'message') + '<br>' + esc(S.q.answer) + '</span></div>' + qHead('r') + '<span class="av agent" style="width:26px;height:26px;font-size:9.5px">&lt;/&gt;</span><span><b style="font-weight:600">Coding Agent</b> <span class="faint" style="font-size:12px">just now</span>' + copyLink(19, qa('r'), 'message') + '<br>Thanks. Using that and carrying on.</span></div>' : '') : '';
   const e = EST[t.id]; const ch = CHANGE[t.id];
   const prop = (k, v) => '<div class="prop"><span>' + k + '</span><span>' + v + '</span></div>';
   const tlock = t.stage !== 'planned' || S.archived;
@@ -1249,6 +1261,7 @@ function taskPage(sheet) {
     '<section><h2 class="sec">Files <span class="faint" style="font-weight:400">' + fs.length + '</span></h2><div class="thumbs">' + fs.map((f) => '<button class="thumbf" data-act="toast" data-msg="Opens ' + esc(f[0]) + '."' + (f[3] !== 'Checked' ? ' disabled' : '') + '><span class="tf-type">' + (/\.(png|jpe?g|gif|webp)$/i.test(f[0]) ? 'IMG' : /\.pdf$/i.test(f[0]) ? 'PDF' : 'DOC') + '</span><span class="tf-name">' + esc(f[0]) + '</span><span class="faint" style="font-size:11.5px">' + (f[3] === 'Checked' ? f[1] + ' \u00b7 ' + f[2] : 'Checking\u2026') + '</span></button>').join('') +
     (S.archived ? '' : '<button class="thumbf add" data-act="attach" data-id="' + t.id + '"><span style="font-size:20px">+</span><span class="faint" style="font-size:12px">Attach</span></button>') + '</div></section>' +
     demoTaskSection(t) + demoRefSection(t) +
+    submissionsSection(t) +
     '<section id="t-talk"><h2 class="sec">Activity</h2><div class="stream">' + ev + qMsgs + discussion(t.id, qOpen) + '</div></section>' +
     '</div>' +
     '<div class="side-col"><aside class="props panel">' +
@@ -1270,7 +1283,7 @@ function taskPage(sheet) {
     ideaFromProp(t) +
     prop('Workroom', 'Customer order tracker') +
     payProp(t) +
-    '<button class="btn ghost" style="align-self:flex-start;margin-top:4px" data-act="toast" data-msg="Link copied.">Copy link</button>' +
+    '<button class="btn ghost" style="align-self:flex-start;margin-top:4px" data-act="anchor-copy" data-id="' + t.id + '" data-a="">Copy link</button>' +
     '</aside>' + next + payPanel(t) + '</div></div>';
 }
 
@@ -1279,8 +1292,8 @@ const PEOPLE = { 'You': ['EL', false], 'Coding Agent': ['</>', true], 'Planner':
 function mdMentions(s, inert) { return md(s, inert, true).split(/(<div class="mm"[\s\S]*?<!--\/mm-->)/).map((part, i) => i % 2 ? part : part.replace(/@(Coding Agent|Planner|Review Agent|Sam Rivera)/g, '<b style="font-weight:600;color:var(--build)">@$1</b>')).join(''); } // a diagram panel is left alone
 function withMentions(s) { return esc(s).replace(/@(Coding Agent|Planner|Review Agent|Sam Rivera)/g, '<b style="font-weight:600;color:var(--build)">@$1</b>'); }
 function discussion(id, answering) {
-  const th = (S.threads[id] || []).concat(mmThread(id));
-  return th.map((m) => { const p = PEOPLE[m[0]] || ['?', true]; return '<div class="msg"><span class="av' + (p[1] ? ' agent' : '') + '" style="width:26px;height:26px;font-size:9.5px">' + esc(p[0]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + m[0] + '</b> <span class="faint" style="font-size:12px">' + m[2] + '</span>' + (p[1] ? ' <span class="faint" style="font-size:11.5px">\u00b7 agent</span>' : '') + '<div class="msgbody">' + mdMentions(m[1], !!p[1]) + '</div></span></div>'; }).join('') +
+  const own = (S.threads[id] || []).length; const th = (S.threads[id] || []).concat(mmThread(id));
+  return th.map((m, i) => { const p = PEOPLE[m[0]] || ['?', true]; const a = msgAnchor(id, m, i, i >= own); return '<div class="msg' + flashCls(a) + '" id="' + a + '"><span class="av' + (p[1] ? ' agent' : '') + '" style="width:26px;height:26px;font-size:9.5px">' + esc(p[0]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + m[0] + '</b> <span class="faint" style="font-size:12px">' + m[2] + '</span>' + (p[1] ? ' <span class="faint" style="font-size:11.5px">\u00b7 agent</span>' : '') + copyLink(id, a, 'message') + '<div class="msgbody">' + mdMentions(m[1], !!p[1]) + '</div></span></div>'; }).join('') +
     (th.length || id === 19 ? '' : '<p class="faint">No messages yet.</p>') +
     (S.archived ? '' : '<div class="composer"><textarea class="in" id="msg-draft" rows="2" data-input="draft" aria-label="Message" placeholder="' + (answering ? 'Answer Coding Agent\u2026' : 'Write to everyone on this task\u2026') + '">' + esc(S.draft) + '</textarea>' +
       (S.mentionOpen ? '<div class="chips">' + ['Coding Agent', 'Planner', 'Review Agent', 'Sam Rivera'].map((n) => '<button class="btn ghost" style="height:26px;font-size:12px;padding:0 8px" data-act="mention" data-n="' + n + '">@' + n + '</button>').join('') + '</div>' : '') +
@@ -4268,6 +4281,70 @@ register({
   }
 });
 
+// == feature: Links ==
+/* Ruling 106 (issue 1029 follow-up): every submission and thread message has an anchor, #submission-{n} or #message-{id}, the
+   grammar crates/core/src/references.rs reads, and a Copy link. A copied link always names the task by its key (COT-18), never
+   by its ID. Opening one scrolls to its target and marks it briefly. A link is plain text: it grants nothing, and who may open
+   the task still decides what it shows. In the demo, #COT-18#submission-1 stands for /w/{room}/tasks/COT-18#submission-1. */
+const LINK_ORIGIN = 'https://app.podster.dev'; const LINK_ROOM = 'ws_Hc2Pq7Rd'; const LINK_PREFIX = 'COT';
+const taskKey = (t) => LINK_PREFIX + '-' + t.id;
+const keyLink = (t, anchor) => LINK_ORIGIN + '/w/' + LINK_ROOM + '/tasks/' + taskKey(t) + (anchor ? '#' + anchor : '');
+const flashCls = (anchor) => (S.flash === anchor ? ' flash' : '');
+const copyLink = (id, anchor, what) => '<button class="copylink" data-act="anchor-copy" data-id="' + id + '" data-a="' + esc(anchor) + '" aria-label="Copy link to this ' + what + '">Copy link</button>';
+/* A message's anchor. Real IDs come from the room; here a thread's own messages are numbered in order (threads only grow),
+   and the extra diagram messages "What can go wrong" adds are named by their text. */
+function msgAnchor(taskId, m, i, extra) {
+  if (!extra) return 'message-msg_' + taskId + '_' + (i + 1);
+  let h = 0; for (const c of m[0] + m[1]) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return 'message-msg_' + taskId + '_d' + h.toString(36);
+}
+/* What each task's contributor handed in, oldest first. #18 gets one more each time it comes back for review. */
+const SUBMISSIONS = {
+  14: [['Planner', 'Three steps: **New**, **In progress** and **Ready**. Each order is in exactly one.', 'Mon']],
+  15: [['Coding Agent', 'The order list page loads empty, and orders are saved in the store.', 'Tue']],
+  16: [['Coding Agent', 'The form saves an order and puts it at the top of the list.', 'Tue'], ['Coding Agent', 'Fixed what you asked: the form remembers what you typed if you go back.', 'Wed']],
+  18: [['Coding Agent', 'Orders save, so they stay after a reload. I added tests for adding and moving orders. I did not test it on a phone.', '30 min ago']]
+};
+function submissionsOf(t) {
+  const list = (SUBMISSIONS[t.id] || []).slice();
+  if (t.id === 18) for (let n = 2; n <= S.rv.round; n += 1) list.push(['Coding Agent', 'Made the status buttons 44px tall and added a “No orders yet” line for an empty list. Checked it at phone width this time.', n === S.rv.round ? 'just now' : 'earlier']);
+  return list;
+}
+function submissionsSection(t) {
+  const list = submissionsOf(t);
+  if (!list.length) return '';
+  return '<section><h2 class="sec">Submissions <span class="faint" style="font-weight:400">' + list.length + '</span></h2><div class="subs">' +
+    list.map((s, i) => ({ s, n: i + 1 })).reverse().map(({ s, n }) => { const a = 'submission-' + n; const p = PEOPLE[s[0]] || ['?', true];
+      return '<div class="sub' + flashCls(a) + '" id="' + a + '"><div class="subhead"><b style="font-weight:600">Submission ' + n + '</b>' + (n === list.length ? '<span class="faint" style="font-size:12px">Latest</span>' : '') +
+        '<span class="faint" style="font-size:12px">· ' + esc(s[0]) + ' · ' + s[2] + '</span>' + copyLink(t.id, a, 'submission') + '</div><div class="msgbody">' + md(s[1], !!p[1]) + '</div></div>'; }).join('') +
+    '</div></section>';
+}
+/* A link opened on load: #COT-18, or #COT-18#submission-1 and #COT-18#message-msg_18_1 for one item on it. */
+function linkFromHash(h) {
+  // A message ID as core's valid_id reads it: letters, digits, _ . -, but never . or .. alone.
+  const m = /^COT-([1-9][0-9]*)(?:#(submission-[1-9][0-9]*|message-[A-Za-z0-9_.-]+))?$/.exec(h);
+  if (!m || !T(Number(m[1])) || m[2] === 'message-.' || m[2] === 'message-..') return null;
+  return { id: Number(m[1]), anchor: m[2] || null };
+}
+/* After the page renders: scroll the target into view and drop the mark after a moment. False when there's nothing to show. */
+function linkScroll() {
+  const a = S.flash; if (!a) return false;
+  clearTimeout(S.flashT); S.flashT = setTimeout(() => { S.flash = null; render(); }, 2400);
+  const el = document.getElementById(a);
+  if (!el || !el.scrollIntoView) return false;
+  el.scrollIntoView({ block: 'center' }); return true;
+}
+register({
+  state: { flash: null, flashT: null, linkCopied: '' },
+  acts: {
+    'anchor-copy': (a, el) => {
+      const t = T(Number(el.dataset.id)) || T(S.taskId) || T(18); const link = keyLink(t, el.dataset.a || ''); S.linkCopied = link;
+      const fail = () => { toast('Couldn\'t copy it. The link is ' + link); render(); };
+      try { navigator.clipboard.writeText(link).then(() => { toast('Link copied.'); render(); }, fail); } catch (err) { toast('Couldn\'t copy it. The link is ' + link); }
+    }
+  }
+});
+
 // == feature: Managed databases ==
 /* ---------- Ship › Infrastructure: the app's databases (issue 892, decision 279; docs/spec/MANAGED-SERVICES.md §3, §8 and §9) ----------
    Binding names, kinds and states only. Podster never shows a database's name, ID, tables, rows or row counts, and nothing here
@@ -5663,7 +5740,7 @@ function render() {
 }
 function go(r) { S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (location.hash.slice(1) !== r) location.hash = r; else { S.route = r; render(); } }
 function toast(m) { S.toast = m; clearTimeout(S.toastT); S.toastT = setTimeout(() => { S.toast = ''; render(); }, 2600); }
-function fromHash() { S.inl = null; S.dlv.ed = null; const h = location.hash.slice(1); S.route = VIEWS[h] ? h : 'home'; S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (S.afterNav) { const f = S.afterNav; S.afterNav = null; f(); } render(); window.scrollTo(0, 0); }
+function fromHash() { S.inl = null; S.dlv.ed = null; const h = location.hash.slice(1); const lk = linkFromHash(h); S.route = lk ? 'task' : VIEWS[h] ? h : 'home'; if (lk) { S.taskId = lk.id; S.flash = lk.anchor; } S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (S.afterNav) { const f = S.afterNav; S.afterNav = null; f(); } render(); if (!linkScroll()) window.scrollTo(0, 0); }
 function startRun() {
   const r = S.run; r.state = 'running'; r.lines = []; r.pct = 0; clearInterval(r.timer);
   r.timer = setInterval(() => {

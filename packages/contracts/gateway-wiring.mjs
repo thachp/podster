@@ -8,8 +8,11 @@
 // different: it must be real code outside every template literal, so neither a template's text nor a `${…}` whose value
 // is only rendered into text can stand in for one.
 //
-// What it can't see: a regular expression after `)` or `]` (read as division, as TypeScript's grammar mostly does), a
-// call through another name, and a passthrough that refuses `/v1/pairing` in a helper it calls.
+// A `/` after `)` or `]` is read as division, as TypeScript's grammar mostly does, but `if (x) /re/.test(y)` is a regular
+// expression, and reading it wrongly can turn a string into code. Such a `/` is division for sure only when no `/` closes
+// it as a regular expression on the same line; otherwise the scanner can't tell, and `passthroughRefuses` fails safe.
+//
+// What it can't see: a call through another name, and a passthrough that refuses `/v1/pairing` in a helper it calls.
 
 /** Characters after which a `/` starts a regular expression rather than dividing. */
 const BEFORE_REGEX = new Set(["", "(", ",", "=", ":", "[", "!", "&", "|", "?", "{", "}", ";", "+", "-", "*", "%", "<", ">", "~", "^"]);
@@ -24,8 +27,31 @@ export function blank(source, { strings = false, templates = false } = {}) {
   return scan(source, 0, false, strings, templates).out;
 }
 
-/** Scans code from `start`; inside a `${…}`, stops at its closing brace and answers where that is. */
-function scan(source, start, interpolation, strings, templates = false) {
+/** Where a `/` after `)` or `]` could be either division or a regular expression. */
+function unclear(source) {
+  const found = [];
+  scan(source, 0, false, false, false, found);
+  return found;
+}
+
+/** Where a regular expression literal starting at `i` would end (its closing `/`), or -1 if none closes it on its line. */
+function regexEnd(source, i) {
+  let j = i + 1;
+  let inClass = false;
+  while (j < source.length && source[j] !== "\n" && (inClass || source[j] !== "/")) {
+    if (source[j] === "\\") j += 1;
+    else if (source[j] === "[") inClass = true;
+    else if (source[j] === "]") inClass = false;
+    j += 1;
+  }
+  return source[j] === "/" ? j : -1;
+}
+
+/**
+ * Scans code from `start`; inside a `${…}`, stops at its closing brace and answers where that is. Each `/` after `)` or
+ * `]` that could also be a regular expression is added to `unclear`.
+ */
+function scan(source, start, interpolation, strings, templates = false, unclear = []) {
   let out = "";
   let i = start;
   let depth = 0;
@@ -44,6 +70,10 @@ function scan(source, start, interpolation, strings, templates = false) {
       const stop = end === -1 ? source.length : end + 2;
       space(source.slice(i, stop));
       i = stop;
+    } else if (c === "/" && /[)\]]/.test(out.trimEnd().slice(-1)) && regexEnd(source, i) !== -1) {
+      unclear.push(i);
+      keep(c);
+      i += 1;
     } else if (c === "/" && (BEFORE_REGEX.has(out.trimEnd().slice(-1)) || KEYWORDS_BEFORE_REGEX.test(out))) {
       let j = i + 1;
       let inClass = false;
@@ -74,7 +104,7 @@ function scan(source, start, interpolation, strings, templates = false) {
           text(source.slice(j, j + 2));
           j += 2;
         } else if (source[j] === "$" && source[j + 1] === "{") {
-          const inner = scan(source, j + 2, true, strings);
+          const inner = scan(source, j + 2, true, strings, false, unclear);
           if (templates) space("${" + inner.out);
           else keep("${" + inner.out);
           j = inner.end;
@@ -132,10 +162,14 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
  * Only real code counts. Each match is read again over the body with strings, regular expression literals and whole
  * template literals blanked: everything but the literal (group `lit`) must still be there, and the literal must have been
  * blanked as one, so a match inside a string, a template's text or a template's `${…}` doesn't count.
+ *
+ * It fails safe: if any `/` before the function's end could be division or a regular expression (see `unclear`), what
+ * looks like code may be a string, so nothing counts and the answer is false.
  */
 export function passthroughRefuses(source, prefix) {
   const range = functionRange(source, "allowedPassthrough");
   if (range === null) return false;
+  if (unclear(source).some((at) => at < range.end)) return false;
   const body = blank(source).slice(range.start, range.end);
   const real = blank(source, { strings: true, templates: true }).slice(range.start, range.end);
   const counts = (pattern) => {

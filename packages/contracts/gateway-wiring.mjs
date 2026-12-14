@@ -4,7 +4,9 @@
 // so a quote or `//` inside one changes nothing; and a match must be a whole expression or array entry, not a substring
 // of a longer one.
 //
-// A template literal's `${…}` is read as code, nested templates included, so a read inside one is seen.
+// A template literal's `${…}` is read as code, nested templates included, so a read inside one is seen. A refusal is
+// different: it must be real code outside every template literal, so neither a template's text nor a `${…}` whose value
+// is only rendered into text can stand in for one.
 //
 // What it can't see: a regular expression after `)` or `]` (read as division, as TypeScript's grammar mostly does), a
 // call through another name, and a passthrough that refuses `/v1/pairing` in a helper it calls.
@@ -15,14 +17,15 @@ const KEYWORDS_BEFORE_REGEX = /(?:^|[^\w$])(?:return|typeof|case|do|else|in|of|v
 
 /**
  * The source with every comment replaced by spaces, keeping line breaks. With `strings`, string contents are blanked too,
- * but a template literal's `${…}` is code, read as code, so a read inside one counts as a read. Lengths are kept.
+ * but a template literal's `${…}` is code, read as code, so a read inside one counts as a read. With `templates`, all of
+ * each template literal but its outer backticks is blanked, `${…}` included. Lengths are kept.
  */
-export function blank(source, { strings = false } = {}) {
-  return scan(source, 0, false, strings).out;
+export function blank(source, { strings = false, templates = false } = {}) {
+  return scan(source, 0, false, strings, templates).out;
 }
 
 /** Scans code from `start`; inside a `${…}`, stops at its closing brace and answers where that is. */
-function scan(source, start, interpolation, strings) {
+function scan(source, start, interpolation, strings, templates = false) {
   let out = "";
   let i = start;
   let depth = 0;
@@ -65,17 +68,17 @@ function scan(source, start, interpolation, strings) {
       // A template literal: its text is a string's, and each `${…}` in it is code, scanned to its own closing brace.
       keep(c);
       let j = i + 1;
-      const text = (part) => (strings ? space(part) : keep(part));
+      const text = (part) => (strings || templates ? space(part) : keep(part));
       while (j < source.length && source[j] !== "`") {
         if (source[j] === "\\") {
           text(source.slice(j, j + 2));
           j += 2;
         } else if (source[j] === "$" && source[j + 1] === "{") {
-          keep("${");
           const inner = scan(source, j + 2, true, strings);
-          keep(inner.out);
+          if (templates) space("${" + inner.out);
+          else keep("${" + inner.out);
           j = inner.end;
-          if (j < source.length) keep("}");
+          if (j < source.length) (templates ? space : keep)("}");
           j += 1;
         } else {
           text(source[j]);
@@ -99,7 +102,12 @@ function scan(source, start, interpolation, strings) {
 
 /** The body of a top-level `function name(...) {...}`, braces balanced over blanked text, or null. */
 export function functionBody(source, name) {
-  const code = blank(source);
+  const range = functionRange(source, name);
+  return range === null ? null : blank(source).slice(range.start, range.end);
+}
+
+/** Where the body of a top-level `function name(...) {...}` starts and ends in `source`, or null. */
+function functionRange(source, name) {
   const shape = blank(source, { strings: true });
   const start = new RegExp(`(?:^|[^\\w$.])function\\s+${name}\\s*\\(`).exec(shape);
   if (!start) return null;
@@ -108,7 +116,7 @@ export function functionBody(source, name) {
   let depth = 0;
   for (let i = open; i < shape.length; i++) {
     if (shape[i] === "{") depth++;
-    else if (shape[i] === "}" && --depth === 0) return code.slice(open + 1, i);
+    else if (shape[i] === "}" && --depth === 0) return { start: open + 1, end: i };
   }
   return null;
 }
@@ -120,17 +128,31 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
  * there. A path with a parameter, such as `/v1/workspaces/{ws}/repository/link`, is refused only by a negated regular
  * expression literal tested on `path` that is exactly that path, anchored at its start, with each parameter as one
  * segment (`[^/]+`), ending the path (`$`) or anything under it (`(?:\/|$)`).
+ *
+ * Only real code counts. Each match is read again over the body with strings, regular expression literals and whole
+ * template literals blanked: everything but the literal (group `lit`) must still be there, and the literal must have been
+ * blanked as one, so a match inside a string, a template's text or a template's `${…}` doesn't count.
  */
 export function passthroughRefuses(source, prefix) {
-  const body = functionBody(source, "allowedPassthrough");
-  if (body === null) return false;
+  const range = functionRange(source, "allowedPassthrough");
+  if (range === null) return false;
+  const body = blank(source).slice(range.start, range.end);
+  const real = blank(source, { strings: true, templates: true }).slice(range.start, range.end);
+  const counts = (pattern) => {
+    for (const match of body.matchAll(new RegExp(pattern, "gd"))) {
+      const [start, end] = match.indices[0];
+      const [litStart, litEnd] = match.indices.groups.lit;
+      const outside = (from, to) => body.slice(from, to) === real.slice(from, to);
+      if (outside(start, litStart) && outside(litEnd, end) && real.slice(litStart, litEnd).trim() === "") return true;
+    }
+    return false;
+  };
   if (prefix.includes("{")) {
     const path = prefix.split(/\{\w+\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")).join("[^/]+");
-    const literal = `!\\s*/${escapeRegExp(`^${path}`)}(?:${escapeRegExp("$")}|${escapeRegExp("(?:\\/|$)")})/[a-z]*\\.test\\(\\s*path\\s*\\)`;
-    return new RegExp(literal).test(body);
+    return counts(`!\\s*(?<lit>/${escapeRegExp(`^${path}`)}(?:${escapeRegExp("$")}|${escapeRegExp("(?:\\/|$)")})/[a-z]*)\\.test\\(\\s*path\\s*\\)`);
   }
-  const quoted = `(["'\`])${prefix.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\1`;
-  return new RegExp(`!\\s*path\\.startsWith\\(\\s*${quoted}\\s*\\)`).test(body) || new RegExp(`[\\[,]\\s*${quoted}\\s*[,\\]]`).test(body);
+  const quoted = `(?<q>["'\`])(?<lit>${prefix.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")})\\k<q>`;
+  return counts(`!\\s*path\\.startsWith\\(\\s*${quoted}\\s*\\)`) || counts(`[\\[,]\\s*${quoted}\\s*[,\\]]`);
 }
 
 /** Whether `name(` is called in real code: not in a comment or a string, not a declaration, and not a member of something else. */

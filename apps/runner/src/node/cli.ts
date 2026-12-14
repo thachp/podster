@@ -24,6 +24,9 @@
  *   config  specialists [--set <ids>|all|none]        Choose which of Runner's specialists to advertise (issue 749,
  *                                                     slice 2), kept in specialists.json, then tell Podster. Also
  *                                                     asked at the end of `pair`. It grants nothing in any room.
+ *   config  network                                   Answer the site requests Runner filed (issue 1046): allow a site for
+ *                                                     one task, add it to a room's network in policy.json, or leave it
+ *                                                     out. Only at a terminal; Podster has no Allow.
  *   stop                                              Stop the Runner running from this home, and any run, at once.
  *   status                                            Show what this Runner's record says, by IDs.
  *   forget                                            Delete this Runner's keys and record. The agent stays connected in Podster.
@@ -65,6 +68,9 @@ import { policyText } from "./policy-file.js";
 import { runSetup } from "./setup-command.js";
 import { runTrust } from "./trust-command.js";
 import { runSpecialists } from "./specialists-command.js";
+import { runConfigNetwork } from "./config-network-command.js";
+import { trustFile, writeTrustRecord } from "./trust-file.js";
+import { SITE_ANSWERS_FILE } from "../core/site-requests.js";
 
 const USAGE = `Podster Runner (M7: pairing, the inbox loop, and tasks through the Claude Agent SDK)
 
@@ -103,6 +109,10 @@ const USAGE = `Podster Runner (M7: pairing, the inbox loop, and tasks through th
                                                    or number, and tell Podster, with no new pairing. Advertising
                                                    nothing is the default. Advertising grants nothing: a workroom's
                                                    owner or admin decides whether this agent may use one there.
+  config  network                                  Answer the sites a task's run tried and this machine doesn't
+                                                   list: allow one for that task only, add it to the room's
+                                                   network in policy.json, or leave it out. Only at a terminal.
+                                                   Only you add a site: a workroom's rules can only narrow.
   stop                                             Stop the Runner running from this home at once, and any run.
                                                    It polls nothing until you start it again.
   status                                           Show this Runner's record, by IDs.
@@ -170,6 +180,20 @@ async function main(argv: string[]) {
     // No lock: the owner may accept while `run` goes on, which reads the record afresh at its next evaluation.
     const room = args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
     return runTrust({ home, room, share: args.includes("--share"), terminal: processTerminal(), now: () => systemClock.now(), say });
+  }
+
+  if (command === "config" && args[0] === "network") {
+    // No lock, like `trust`: `run` never writes site-answers.json, and writes policy.json only for `setup` and an approved
+    // room change, each only while the file holds the text it read (`policyText`), as this does.
+    return runConfigNetwork({
+      home,
+      terminal: processTerminal(),
+      now: () => systemClock.now(),
+      say,
+      runs: () => new FileRunStore(home).load(),
+      policy: policyText(home),
+      answers: { read: trustFile(home, SITE_ANSWERS_FILE), write: (record) => writeTrustRecord(home, record, SITE_ANSWERS_FILE) },
+    });
   }
 
   if (command === "config") {

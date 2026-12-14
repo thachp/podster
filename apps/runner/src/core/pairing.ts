@@ -23,6 +23,7 @@ import { AgentAuthClient, generateKeypair, signHostJWT, type Keypair } from "@au
 import { RUNNER_CAPABILITIES, SWITCHED } from "./capabilities.js";
 import { REFERENCE_CAPABILITIES } from "./references.js";
 import { ROOM_RULES_CAPABILITIES } from "./room-rules.js";
+import { SITE_REQUEST_CAPABILITY } from "./site-requests.js";
 import { Connection } from "./connection.js";
 import { errorFrom, GatewayError, meaningOf, readBounded } from "./errors.js";
 import { boundedBodies, gatewayFetch } from "./gateway.js";
@@ -272,7 +273,8 @@ async function register(deps: PairingDeps, storage: RunnerStorage): Promise<Regi
     // reference reads off doesn't list those (issue 1029): on `invalid_capabilities`, the same list without one set, then
     // the other, then both. Nothing else is ever dropped or added.
     // Each later list says what it leaves out, and the log names it once Podster takes one (review L4 of PR 1059).
-    // Issue 1046: one with Runner's room rules off doesn't list those either, so each list is tried with them, then without.
+    // Issue 1046: one with Runner's room rules off doesn't list those either, so each list is tried with them, then without;
+    // and one with site requests off (RUNNER_SITE_REQUESTS) doesn't list `request_runner_site`, dropped first.
     const without = (drop: readonly string[]) => RUNNER_CAPABILITIES.filter((c) => !drop.includes(c));
     const bases: [readonly string[], string | null][] = [
       [[], null],
@@ -282,7 +284,8 @@ async function register(deps: PairingDeps, storage: RunnerStorage): Promise<Regi
     ];
     const lists: [string[], string[]][] = bases.flatMap(([drop, code]): [string[], string[]][] => [
       [without(drop), code === null ? [] : [code]],
-      [without([...drop, ...ROOM_RULES_CAPABILITIES]), [...(code === null ? [] : [code]), "room_rules_not_offered"]],
+      [without([...drop, SITE_REQUEST_CAPABILITY]), [...(code === null ? [] : [code]), "site_requests_not_offered"]],
+      [without([...drop, SITE_REQUEST_CAPABILITY, ...ROOM_RULES_CAPABILITIES]), [...(code === null ? [] : [code]), "site_requests_not_offered", "room_rules_not_offered"]],
     ]);
     let connected;
     for (let i = 0; ; i++) {

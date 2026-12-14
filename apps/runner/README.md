@@ -203,6 +203,18 @@ npx --ignore-scripts podster@test trust ws_… --share
 
 Runner shows the whole acknowledgement and records it only when you type `share` (the trust statement's `accept` doesn't count). It's offered only for a room Runner last saw public: Runner learns a room's visibility from Podster when `run` reads one of its tasks, and keeps what it saw in `room-visibility.json`. It keeps, in `public-share.json` in Runner's home, the room, the acknowledgement's version and SHA-256, that the room was public, when its current public stretch began, and when you accepted. Don't write either file yourself. The acknowledgement stops counting if the statement changes, or if Runner sees the room go private and then public again, and then Runner holds the words and asks again. A private stretch during which Runner read none of the room's tasks can't be seen. It changes nothing else: a task with any words from outside your organization is still held, a private room is as before, a push to a public repository still asks you each time, and the trust statement is still needed for unattended runs. Set `outputs` to `"hold"` to stop sharing at the next evaluation.
 
+### Sites a run tried (`config network`)
+
+When a room's `network` lists hosts, a run reaches only those, through Runner's egress proxy. If the proxy refuses a host the policy doesn't list (`host_not_listed`), Runner can ask you about it on Podster's Today, once the run's container is gone and before the task is submitted. Runner sends only the room, task and run IDs, the host, and whether the room's Runner rules list it; never any words from the task or the agent. It asks about at most 3 hosts a run and 10 a room a day, never twice for one task, never about a host left out in the room in the last 30 days, and never about one your policy already lists but the room's rules leave out (only the room's owner can change that). It needs a pairing made while Podster takes site requests; an older one asks nothing (`pair_again_for_site_requests`). The run itself goes on without the site.
+
+Podster can only leave a site out. Only you add one, at a terminal on this machine:
+
+```bash
+npx --ignore-scripts podster@test config network
+```
+
+For each open request Runner shows the room, the task, the host exactly as the task tried it (a punycode `xn--` name is shown raw, with a note), and what the room's rules say, then offers: allow it for that task only (kept in `site-answers.json`, from the task's next run until the task leaves this machine), allow it in the room (added to that room's `network` in `policy.json`, raising the policy's `revision` and changing nothing else), or leave it out (Runner doesn't ask about it in the room for 30 days). Before either allow it shows the host again with the warning that a listed site is a way out of the task, CDN fronting included, and takes only a typed `y`. A room's rules still filter whatever you allow. If `policy.json` changes while you answer, nothing is written and you're asked to run it again. Don't write `site-answers.json` yourself. The card on Today stays until it ends (7 days, or sooner once the task leaves the agent) or someone leaves it out there.
+
 ### The experimental OpenAI adapter
 
 *Built 2026-11-22, off by default, and not verified for support.* Runner can run tasks through OpenAI's Agents SDK instead of the Claude Agent SDK. Use it with **test content only**: room content (the task's text, the files a tool reads and the tools' output) goes to OpenAI under OpenAI's standard data retention, sent with `store: false`. Whether real room content may go to OpenAI, and checking spend against OpenAI's own usage page, are still the owner's to decide.

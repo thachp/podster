@@ -21,6 +21,7 @@ import { FileRunStore } from "./file-runs.js";
 import { policyFile, policyText } from "./policy-file.js";
 import { trustFile, writeTrustRecord } from "./trust-file.js";
 import { SHARE_FILE, SIGHTINGS_FILE } from "../core/trust.js";
+import { SITE_ANSWERS_FILE } from "../core/site-requests.js";
 import { TerminalPrompter, type Terminal } from "./prompter.js";
 import { appOriginFor } from "../core/pull-text.js";
 import { hostRepositoryPath } from "./repo-path.js";
@@ -91,6 +92,10 @@ export async function runInbox(deps: RunInboxDeps): Promise<LoopOutcome> {
         trust: trustFile(deps.home),
         publicShare: trustFile(deps.home, SHARE_FILE),
         specialists: () => readChoiceFile(deps.home),
+        // Issue 1046: the hosts each run's egress proxy refused, from the task container's sandbox, and the owner's answers
+        // to site requests, which only `config network` writes.
+        refusedHosts: (run_ref) => engine.sandbox.refusedHosts?.(run_ref) ?? [],
+        siteAnswers: trustFile(deps.home, SITE_ANSWERS_FILE),
         sightings: { read: trustFile(deps.home, SIGHTINGS_FILE), write: (record) => writeTrustRecord(deps.home, record, SIGHTINGS_FILE) },
         adapter,
         home: deps.home,

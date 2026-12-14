@@ -215,7 +215,16 @@ pub async fn person_route(
             let plugin = plugin_facts(&body["plugin"]).ok_or_else(ApiError::invalid_argument)?;
             // Only the session's own Principal knows who may act on it, so it refuses a field this body doesn't name
             // after its own check: anyone else still learns nothing, not even that the session exists.
-            let unknown_fields = only_keys(&body, closed_bodies::ACTIVATE_PAIRING).is_err();
+            // `plugin` and each of its agents are closed too, though the gateway writes them from its own tables.
+            let unknown_fields = only_keys(&body, closed_bodies::ACTIVATE_PAIRING).is_err()
+                || only_keys(&body["plugin"], closed_bodies::ACTIVATE_PAIRING_PLUGIN).is_err()
+                || body["plugin"]["agents"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|agent| {
+                        only_keys(agent, closed_bodies::ACTIVATE_PAIRING_PLUGIN_AGENT).is_err()
+                    });
             (
                 *agent,
                 ACTIVATE,
@@ -721,9 +730,9 @@ impl Principal {
                 )
             }
             ACTIVATE => {
-                if body["unknown_fields"] == Value::Bool(true) {
-                    return Err(ApiError::invalid_argument());
-                }
+                // A field the body doesn't name, at any depth, is refused only once nothing else would refuse this
+                // confirmation, just before its writes, so every other answer is the same with or without one.
+                let unknown_fields = body["unknown_fields"] == Value::Bool(true);
                 let thumbprint =
                     text(&body["key_thumbprint"]).ok_or_else(ApiError::invalid_argument)?;
                 let facts = plugin_facts(&body["plugin"]).ok_or_else(ApiError::invalid_argument)?;
@@ -771,10 +780,15 @@ impl Principal {
                                         record(&store, "pairing.refused", &actor, Some(Refusal::BindingMismatch.code()), now)?;
                                         return Ok(json!({ "refused": Refusal::BindingMismatch.code() }));
                                     }
+                                    Some(_) if unknown_fields => return Err(ApiError::invalid_argument()),
                                     Some(_) => return Ok(json!({ "answer": view(&store, now)? })),
                                     None => {}
                                 }
-                            } else {
+                            }
+                            if unknown_fields {
+                                return Err(ApiError::invalid_argument());
+                            }
+                            if outcome == Outcome::Activated {
                                 // The one effective outcome: the agent's connection, written with the session's close.
                                 exec(&store, super::SCHEMA, vec![])?;
                                 exec(&store, "INSERT INTO connection (id, org_id, name, generation, status, created_at) VALUES (?, ?, ?, 1, ?, ?)",

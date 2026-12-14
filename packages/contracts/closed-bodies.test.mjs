@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { operationsOf } from "./paid-tasks.mjs";
-import { closedBodyProblems, EXEMPT, rustBodyLists } from "./closed-bodies.mjs";
+import { closedBodyProblems, EXEMPT, NESTED_UNLISTED, nestedObjects, rustBodyLists } from "./closed-bodies.mjs";
 
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed++; };
@@ -14,10 +14,10 @@ const body = (api, id) => {
   const schema = operationsOf(api).get(id).op.requestBody.content["application/json"].schema;
   return schema.$ref ? api.components.schemas[schema.$ref.split("/").pop()] : schema;
 };
-const finds = (prefix, { mutateApi = () => {}, source = rust, exemptions = EXEMPT } = {}) => {
+const finds = (prefix, { mutateApi = () => {}, source = rust, exemptions = EXEMPT, unlisted = NESTED_UNLISTED } = {}) => {
   const api = parse(text);
   mutateApi(api);
-  return closedBodyProblems(api, source, exemptions).some((p) => p.startsWith(prefix));
+  return closedBodyProblems(api, source, exemptions, unlisted).some((p) => p.startsWith(prefix));
 };
 const without = (id) => Object.fromEntries(Object.entries(EXEMPT).map(([reason, ids]) => [reason, ids.filter((x) => x !== id)]));
 
@@ -48,6 +48,30 @@ check(finds("setSpecialists: closed_bodies.rs has no list for it", { exemptions:
 check(finds("closed-bodies.mjs: ackInbox is exempt but has a list", { exemptions: { ...EXEMPT, extra: ["ackInbox"] } }), "an exemption for an operation with a list is found");
 check(finds("closed-bodies.mjs: goneCommand is exempt but isn't an operation", { exemptions: { ...EXEMPT, extra: ["goneCommand"] } }), "an exemption for no operation is found");
 check(finds("closed-bodies.mjs: setSpecialists is exempt twice", { exemptions: { ...EXEMPT, extra: ["setSpecialists"] } }), "an operation exempt twice is found");
+
+// Nested objects (activatePairing's plugin and its agents, createInvitation's two invitees).
+{
+  const { nested } = rustBodyLists(rust);
+  check(nested.get("activatePairing plugin.agents[]")?.join() === "id,active", "a nested list is read under its place");
+  check(nested.get("createInvitation invitee{kind=person}")?.join() === "kind,email", "a oneOf branch's list is read by its kind");
+  const places = [...nestedObjects(parse(text), body(parse(text), "createInvitation")).keys()];
+  check(places.join() === "invitee{kind=person},invitee{kind=agent}", "a nested oneOf's branches are named by their one-value kind");
+}
+const plugin = (api) => body(api, "activatePairing").properties.plugin;
+check(finds("activatePairing plugin: this nested object isn't closed", { mutateApi: (api) => { delete plugin(api).additionalProperties; } }), "an open nested object with a list is found");
+check(finds("activatePairing plugin.agents[]: this nested object isn't closed", { mutateApi: (api) => { delete plugin(api).properties.agents.items.additionalProperties; } }), "an open array item with a list is found");
+check(finds("activatePairing plugin: the contract names `host_name`", { mutateApi: (api) => { plugin(api).properties.host_name = { type: "string" }; } }), "a nested contract field the API refuses is found");
+check(finds("createInvitation invitee{kind=agent}: the API takes `agent_id`", { mutateApi: (api) => { body(api, "createInvitation").properties.invitee.oneOf[1].properties = { kind: { type: "string", enum: ["agent"] }, id: { type: "string" } }; } }), "a nested API field the contract doesn't name is found");
+check(finds("activatePairing plugin.agents[]: closed_bodies.rs has no list for this nested object", { source: rust.replace("/// `activatePairing` `plugin.agents[]`", "/// `activatePairing` `plugin.agent[]`") }), "a nested object with no list is found");
+check(finds("closed_bodies.rs: activatePairing plugin.agent[] isn't a nested object", { source: rust.replace("/// `activatePairing` `plugin.agents[]`", "/// `activatePairing` `plugin.agent[]`") }), "a nested list for no object is found");
+check(finds("closed_bodies.rs: activatePairing plugin has two lists", { source: rust.replace("/// `activatePairing` `plugin.agents[]`", "/// `activatePairing` `plugin`") }), "two lists for one nested object are found");
+check(finds("setMemberAccess scopes: closed_bodies.rs has no list for this nested object", { unlisted: NESTED_UNLISTED.filter((x) => x !== "setMemberAccess scopes") }), "an unlisting taken away without a list is found");
+check(finds("closed-bodies.mjs: activatePairing plugin is unlisted but has a list", { unlisted: [...NESTED_UNLISTED, "activatePairing plugin"] }), "an unlisting for an object with a list is found");
+check(finds("closed-bodies.mjs: setMemberAccess gone is unlisted but isn't", { unlisted: [...NESTED_UNLISTED, "setMemberAccess gone"] }), "an unlisting for no object is found");
+check(finds("closed-bodies.mjs: submitTask files[] is unlisted twice", { unlisted: [...NESTED_UNLISTED, "submitTask files[]"] }), "an object unlisted twice is found");
+check(finds("newCommand thing: closed_bodies.rs has no list for this nested object", { source: rust.replace("/// `renameAgent`", "/// `newCommand`"), mutateApi: (api) => {
+  api.paths["/v1/new"] = { post: { operationId: "newCommand", requestBody: { required: true, content: { "application/json": { schema: { type: "object", additionalProperties: false, properties: { name: { type: "string" }, thing: { type: "object", additionalProperties: false, properties: {} } } } } } } } };
+} }), "a new listed operation's nested object with no list is found");
 
 if (failed) { console.error(`${failed} closed-body check(s) failed`); process.exit(1); }
 console.log("closed-bodies: every rule finds what it must");

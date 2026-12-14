@@ -867,6 +867,9 @@ function signInPage(env: Env, next: string, failed: boolean) {
   return page("Sign in to Podster", notice + (buttons || "<p>Sign-in isn't set up here yet.</p>"), providers.length ? 200 : 503);
 }
 
+/** Whether a form names only `fields`, as `namesOnly` asks of a JSON body. */
+const formNamesOnly = (form: FormData, fields: readonly string[]) => [...form.keys()].every((field) => fields.includes(field));
+
 /** Starts a provider's sign-in as a form POST, so it needs no script on our page. */
 async function handleSignIn(request: Request, env: Env): Promise<Response> {
   if (!sameOrigin(request, env)) return denied("not_allowed", 403);
@@ -875,6 +878,8 @@ async function handleSignIn(request: Request, env: Env): Promise<Response> {
   const provider = String(form.get("provider") ?? "");
   const next = safeNext(String(form.get("next") ?? ""));
   if (!(configuredProviders(env) as string[]).includes(provider)) return denied("invalid_argument", 400);
+  // A field the form doesn't name is refused after the checks above, and before the provider's sign-in sets any cookie.
+  if (!formNamesOnly(form, AUTH_BODY_FIELDS.startProviderSignIn)) return denied("invalid_argument", 400);
   const started = await createAuth(env).api.signInSocial({ headers: request.headers, body: { provider, callbackURL: new URL(next, env.BASE_URL).toString(), errorCallbackURL: new URL(`/sign-in?next=${encodeURIComponent(next)}`, env.BASE_URL).toString() }, asResponse: true });
   const body = await started.json<{ url?: string }>().catch(() => null);
   if (!started.ok || !body?.url) return denied("sign_in_unavailable", 502);
@@ -1113,7 +1118,9 @@ async function handleAuthorize(request: Request, env: Env, userId: string): Prom
   if (request.method !== "POST" || !sameOrigin(request, env)) return denied("not_allowed", 403);
   const form = await request.formData().catch(() => null);
   if (!form) return denied("invalid_argument", 400);
-  const answer = await approveConsent(request, env, env.BASE_URL, userId, { query: String(form.get("oauth_query") ?? ""), org: String(form.get("org_id") ?? ""), linkAgent: String(form.get("link_agent_id") ?? ""), name: String(form.get("agent_name") ?? ""), closed: true });
+  // The form's fields are closed as a JSON body's are, refused after every check that doesn't write (architect 2026-12-13).
+  const closed = formNamesOnly(form, AUTH_BODY_FIELDS.approveConsentForm);
+  const answer = await approveConsent(request, env, env.BASE_URL, userId, { query: String(form.get("oauth_query") ?? ""), org: String(form.get("org_id") ?? ""), linkAgent: String(form.get("link_agent_id") ?? ""), name: String(form.get("agent_name") ?? ""), closed });
   return answer instanceof Response ? answer : Response.redirect(answer.redirectTo, 302);
 }
 

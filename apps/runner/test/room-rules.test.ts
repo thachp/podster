@@ -12,7 +12,7 @@ import { effectiveRoom, evaluate, factsFit, factsKey, parsePolicyConfig, parseRo
 import { Poller, type PollerDeps } from "../src/core/poller.js";
 import { readTaskDetail } from "../src/core/prompt.js";
 import { applyEvents } from "../src/core/record.js";
-import { applyAnswer, emptyRoomRules, readRulesAnswer, summaryOf, unusable } from "../src/core/room-rules.js";
+import { applyAnswer, confirmedAt, emptyRoomRules, forPairing, owedForRepository, readRulesAnswer, summaryOf, unusable } from "../src/core/room-rules.js";
 import { afterForget, checkRuns, emptyRuns, MemoryRunStore } from "../src/core/runs.js";
 import { emptyState, MemoryStateStore } from "../src/core/state.js";
 import { MemorySecretStore } from "../src/core/storage.js";
@@ -192,6 +192,40 @@ describe("Runner's record of a room's rules", () => {
     expect(checkRuns({ ...emptyRuns(), room_rules: { [ROOM]: { ...record, stored: { ...record.stored, rules: { ...NONE, tools: ["sudo"] } } } } })).toMatch(/room_rules/);
   });
 
+  it("ruling 103: owes an applied again for the taken revision only when the local repository isn't the one Podster holds", async () => {
+    const newId = ids();
+    const r2 = await readRulesAnswer(answer(2), ROOM);
+    let { record } = applyAnswer(emptyRoomRules(ROOM, 1), r2, 2, newId);
+    // Nothing is owed again while the revision's own confirmation is owed or not yet taken.
+    expect(owedForRepository(record, 42, newId)).toBeNull();
+    record = confirmedAt(record, 2, 3, { provider_repo_id: 42 });
+    expect([record.confirmed, record.confirmed_repo, record.owed]).toEqual([2, 42, null]);
+    expect(owedForRepository(record, 42, newId)).toBeNull();
+    expect(owedForRepository(record, 43, newId)).toEqual({ revision: 2, outcome: "applied", code: null, key: "key_2" });
+    expect(owedForRepository(record, null, newId)).toMatchObject({ revision: 2, outcome: "applied" });
+    // A confirmation that reported no repository holds null; one that didn't report leaves what was held.
+    expect(confirmedAt(record, 2, 4, null).confirmed_repo).toBeNull();
+    expect(confirmedAt(record, 2, 4).confirmed_repo).toBe(42);
+    // A record from before the report owes one once, whatever the local repository.
+    const { confirmed_repo: _, ...older } = record;
+    expect(owedForRepository(older, null, newId)).toMatchObject({ revision: 2 });
+    // A room that can't be used here owes no applied.
+    const failed = applyAnswer(record, await readRulesAnswer({ ...answer(3), schema: 9 }, ROOM), 5, newId).record;
+    expect(owedForRepository(confirmedAt(failed, 3, 6), 43, newId)).toBeNull();
+    // A new pairing forgets what Podster held for the earlier one.
+    expect(forPairing({ [ROOM]: record })[ROOM]).not.toHaveProperty("confirmed_repo");
+    // The record is checked whole: an ID, null or nothing, and an owed repository only beside an applied one's summary.
+    expect(checkRuns({ ...emptyRuns(), room_rules: { [ROOM]: record } })).toBeNull();
+    expect(checkRuns({ ...emptyRuns(), room_rules: { [ROOM]: { ...record, confirmed_repo: 0 } } })).toMatch(/confirmed_repo/);
+    expect(checkRuns({ ...emptyRuns(), room_rules: { [ROOM]: { ...record, confirmed_repo: "o/r" } } })).toMatch(/confirmed_repo/);
+    const summary = { attended: true, shell: false, outputs_held: true, run_limit_minutes: 30, allowed_sites: 1 };
+    const owed = { revision: 2, outcome: "applied", code: null, key: "k" };
+    expect(checkRuns({ ...emptyRuns(), room_rules: { [ROOM]: { ...record, owed: { ...owed, summary, repository: { provider_repo_id: 7 } } } } })).toBeNull();
+    expect(checkRuns({ ...emptyRuns(), room_rules: { [ROOM]: { ...record, owed: { ...owed, summary, repository: null } } } })).toBeNull();
+    expect(checkRuns({ ...emptyRuns(), room_rules: { [ROOM]: { ...record, owed: { ...owed, summary: null, repository: null } } } })).toMatch(/owed/);
+    expect(checkRuns({ ...emptyRuns(), room_rules: { [ROOM]: { ...record, owed: { ...owed, summary, repository: { provider_repo_id: 7, full_name: "o/r" } } } } })).toMatch(/owed/);
+  });
+
   it("records the inbox's rules notice by room, with no task, in the same save as the cursor", () => {
     const next = applyEvents(emptyState(), [{ seq: 4, type: "runner_rules.changed", workspace_id: ROOM, task_id: null }], 1);
     expect([next.inbox_cursor, next.rules_due, Object.keys(next.offers)]).toEqual([4, { [ROOM]: 4 }, []]);
@@ -281,7 +315,7 @@ describe("the lifecycle with room rules", () => {
     // The other room ran unattended, with no rules in its facts.
     expect(t.adapter.starts.map((s) => [s.workspace_id, s.facts.room_rules])).toEqual([[OTHER, undefined]]);
     await t.pass();
-    expect(t.gateway.rulesConfirmations).toEqual([{ workspace_id: ROOM, revision: 1, outcome: "applied", attended: true, shell: true, outputs_held: false, run_limit_minutes: 30, allowed_sites: 1, idempotency_key: expect.any(String) }]);
+    expect(t.gateway.rulesConfirmations).toEqual([{ workspace_id: ROOM, revision: 1, outcome: "applied", attended: true, shell: true, outputs_held: false, run_limit_minutes: 30, allowed_sites: 1, repository: null, idempotency_key: expect.any(String) }]);
     // The owner says yes: it runs, with the rules' facts.
     t.answers.push("approve");
     t.offer(detail("tsk_three", 1));
@@ -530,6 +564,49 @@ describe("the lifecycle with room rules", () => {
     expect(sent).toHaveLength(2);
     expect(sent[1]).toEqual(sent[0]);
     expect(t.rules()).toMatchObject({ confirmed: 1, owed: null });
+  });
+
+  it("ruling 103: an applied confirmation reports the room's repository by ID alone, and again when the machine's owner confirms a new one", async () => {
+    let local = policyConfig({ repository: { full_name: "podsterdev/order-tracker", provider_repo_id: 41 } });
+    const t = await setup(() => local);
+    t.gateway.runnerRules[ROOM] = answer(1);
+    t.notice(ROOM);
+    await t.pass();
+    expect(t.gateway.rulesConfirmations).toMatchObject([{ revision: 1, outcome: "applied", repository: { provider_repo_id: 41 } }]);
+    expect(JSON.stringify(t.gateway.rulesConfirmations)).not.toContain("order-tracker");
+    expect(t.rules()).toMatchObject({ confirmed: 1, confirmed_repo: 41, owed: null });
+    // Nothing changed: nothing more is sent.
+    await t.pass();
+    expect(t.gateway.rulesConfirmations).toHaveLength(1);
+    // The owner confirmed a new repository at the terminal: the same revision is applied again, under a new key.
+    local = policyConfig({ repository: { full_name: "podsterdev/order-tracker-v2", provider_repo_id: 42 } });
+    await t.pass();
+    expect(t.gateway.rulesConfirmations.map((c) => [c.revision, c.outcome, c.repository])).toEqual([[1, "applied", { provider_repo_id: 41 }], [1, "applied", { provider_repo_id: 42 }]]);
+    expect(t.gateway.rulesConfirmations[1].idempotency_key).not.toBe(t.gateway.rulesConfirmations[0].idempotency_key);
+    expect(t.rules()).toMatchObject({ confirmed: 1, confirmed_repo: 42, owed: null });
+    // A policy that can't be read owes nothing.
+    local = { not: "a policy" } as never;
+    await t.pass();
+    expect(t.gateway.rulesConfirmations).toHaveLength(2);
+    // The repository's name never reaches a log line.
+    expect(t.logged.join("\n")).not.toContain("order-tracker");
+  });
+
+  it("ruling 103: a pairing that can't confirm never reports a repository", async () => {
+    const t = await setup(() => policyConfig({ repository: { full_name: "podsterdev/order-tracker", provider_repo_id: 41 } }));
+    t.gateway.runnerRules[ROOM] = answer(1);
+    t.notice(ROOM);
+    await t.pass();
+    expect(t.gateway.rulesConfirmations).toHaveLength(1);
+    // Taken from an older pairing: the record holds no report, yet nothing goes without the capability.
+    const { confirmed_repo: _, ...older } = t.rules()!;
+    const store = new MemoryRunStore();
+    await store.save({ ...t.lifecycle.record, room_rules: { [ROOM]: older } });
+    await t.restart(store);
+    t.poller.granted = async () => new Set(["get_task", "get_runner_rules"]);
+    expect(t.rules()).not.toHaveProperty("confirmed_repo");
+    await t.pass();
+    expect(t.gateway.rulesConfirmations).toHaveLength(1);
   });
 
   it("review fix 6: a refused rules read leaves the room off the list; a transient one is tried again", async () => {

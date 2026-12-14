@@ -474,8 +474,9 @@ person_only:
   # features (sorted)
   - checkDemoHostname
   # Idea rewards (issue 919 phase 2, IDEAS.md section 7; idea-rewards.mjs): closeIdeaRound, confirmIdeaRewardTransfer,
-  # getIdeaRewardOffer, getIdeaRewards, listOperatorIdeaRewards, openIdeaRound, refundIdeaRewardAsOperator and
-  # refundIdeaRoundAsOperator. Only people fund, read, promise, confirm or refund a reward; no capability reaches one.
+  # getIdeaRewardOffer, getIdeaRewards, listOperatorIdeaRewards, openIdeaRound, readIdeaRoundChargeAsOperator,
+  # refundIdeaRewardAsOperator and refundIdeaRoundAsOperator. Only people fund, read, promise, confirm or refund a reward;
+  # no capability reaches one.
   - closeIdeaRound
   - confirmIdeaRewardTransfer
   # Issue 1046 (ruling 101): the web's Leave it out on a site request is its agent's controller's, as a person.
@@ -511,6 +512,7 @@ person_only:
   - listRunnerRulesStatus
   - listTaskTestVersions
   - openIdeaRound
+  - readIdeaRoundChargeAsOperator
   - refundIdeaRewardAsOperator
   - refundIdeaRoundAsOperator
   - removeDemoHostname

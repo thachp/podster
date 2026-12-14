@@ -9,7 +9,9 @@
 //!
 //! - [`check_keys`] and [`check_rules`] hold a write's shape (decision 3).
 //! - [`decide_set`] says whether a write changes the rules, and the next revision (decision 2).
-//! - [`decide_confirm`] moves an agent's status row forward only (decision 6), with the effective summary of ruling 89 (1).
+//! - [`decide_confirm`] moves an agent's status row forward only (decision 6), with the effective summary of ruling 89 (1)
+//!   and the repository its Runner last confirmed at the terminal (decision 7 as the architect ruled it on 2026-12-14,
+//!   ruling 103): GitHub's numeric ID only, never a name or a link.
 //! - [`status`] derives Applied, Couldn't apply or Pending for the room's current revision.
 //! - [`accept_gate`] holds new work for an agent that confirmed here before until it confirms the current revision (ruling
 //!   89 (2), RP-17).
@@ -29,6 +31,8 @@ pub const MIN_RUN_MINUTES: u32 = 1;
 pub const MAX_RUN_MINUTES: u32 = 1_440;
 /// At most this many allowed sites an effective summary may count: Runner's `MAX_HOSTS`.
 pub const MAX_ALLOWED_SITES: u32 = MAX_HOSTS as u32;
+/// The largest repository ID a confirmation may report: JSON's largest exact integer, so it reads back as sent everywhere.
+pub const MAX_REPO_ID: u64 = (1 << 53) - 1;
 /// The room event and the agents' inbox event, both `{ revision }` with IDs only.
 pub const CHANGED: &str = "runner_rules.changed";
 /// Confirmations one agent may send in one room within [`CONFIRM_WINDOW_MS`] (decision 6).
@@ -386,13 +390,27 @@ pub struct EffectiveSummary {
     pub allowed_sites: u32,
 }
 
-/// One confirmation as sent, before any check. `code` and `effective` are as the route parsed them.
+/// What a confirmation says of the repository its Runner last confirmed at the terminal for the room (decision 7, ruling
+/// 103): GitHub's numeric repository ID from the machine's own policy, never a name or a link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepoReport {
+    /// The confirmation doesn't carry `repository`: an older Runner, or one that couldn't read its own policy.
+    #[default]
+    NotReported,
+    /// `repository: null`: the machine names no repository for the room.
+    NoRepository,
+    /// `repository: { provider_repo_id }`, as sent, before core checks its range.
+    Repository(i64),
+}
+
+/// One confirmation as sent, before any check. `code`, `effective` and `repository` are as the route parsed them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Confirmation {
     pub revision: i64,
     pub applied: bool,
     pub code: Option<String>,
     pub effective: Option<EffectiveSummary>,
+    pub repository: RepoReport,
 }
 
 /// An agent's status row in a room. The default, all zeros, is no row: the agent has never confirmed here.
@@ -405,6 +423,9 @@ pub struct StatusRow {
     pub failed_code: Option<FailCode>,
     /// With `applied_revision`, what the Runner reported of its effective policy, if it did.
     pub effective: Option<EffectiveSummary>,
+    /// With `applied_revision`, the repository ID its Runner last confirmed at the terminal, if it reported one (ruling
+    /// 103). None for not reported and for no repository alike: the flag shows only for an ID that differs.
+    pub confirmed_repo_id: Option<u64>,
 }
 
 impl StatusRow {
@@ -452,6 +473,18 @@ pub fn decide_confirm(
             return Err(RulesError::InvalidArgument("effective"));
         }
     }
+    let confirmed_repo_id = match sent.repository {
+        RepoReport::NotReported | RepoReport::NoRepository => None,
+        RepoReport::Repository(id) => Some(
+            u64::try_from(id)
+                .ok()
+                .filter(|id| (1..=MAX_REPO_ID).contains(id))
+                .ok_or(RulesError::InvalidArgument("repository"))?,
+        ),
+    };
+    if sent.repository != RepoReport::NotReported && !sent.applied {
+        return Err(RulesError::InvalidArgument("repository"));
+    }
     let mut next = *row;
     match code {
         None => {
@@ -460,6 +493,7 @@ pub fn decide_confirm(
             }
             next.applied_revision = revision;
             next.effective = sent.effective;
+            next.confirmed_repo_id = confirmed_repo_id;
             next.failed_revision = 0;
             next.failed_code = None;
         }
@@ -578,6 +612,7 @@ mod tests {
             applied: code.is_none(),
             code: code.map(str::to_string),
             effective: None,
+            repository: RepoReport::NotReported,
         }
     }
 
@@ -906,6 +941,7 @@ mod tests {
             failed_revision: 5,
             failed_code: Some(FailCode::RunnerUpdateNeeded),
             effective: None,
+            confirmed_repo_id: None,
         };
         // An Applied older than a reported failure doesn't clear it.
         assert_eq!(
@@ -989,6 +1025,67 @@ mod tests {
                 Err(RulesError::InvalidArgument("effective"))
             );
         }
+    }
+
+    // RP-09 and ruling 103: the repository a Runner last confirmed comes only with Applied, as an ID in range, and a
+    // later Applied replaces it, at the same revision too, so a terminal yes reaches the controller without new rules.
+    #[test]
+    fn the_confirmed_repository_comes_only_with_applied_and_moves_with_each_applied() {
+        let row = StatusRow::default();
+        let mut sent = confirm(2, None);
+        sent.repository = RepoReport::Repository(42);
+        let first = written(decide_confirm(2, &row, &sent));
+        assert_eq!(first.confirmed_repo_id, Some(42));
+        assert_eq!(
+            decide_confirm(2, &first, &sent),
+            Ok(ConfirmOutcome::Unchanged)
+        );
+        sent.repository = RepoReport::Repository(43);
+        assert_eq!(
+            written(decide_confirm(2, &first, &sent)).confirmed_repo_id,
+            Some(43)
+        );
+        for cleared in [RepoReport::NoRepository, RepoReport::NotReported] {
+            sent.repository = cleared;
+            assert_eq!(
+                written(decide_confirm(2, &first, &sent)).confirmed_repo_id,
+                None
+            );
+        }
+        // An older revision's report changes nothing, its repository included.
+        let mut older = confirm(1, None);
+        older.repository = RepoReport::Repository(7);
+        assert_eq!(
+            decide_confirm(2, &first, &older),
+            Ok(ConfirmOutcome::Unchanged)
+        );
+        // Couldn't apply keeps the repository last confirmed with Applied, and can't carry one.
+        let kept = written(decide_confirm(
+            2,
+            &first,
+            &confirm(2, Some("rules_invalid")),
+        ));
+        assert_eq!(kept.confirmed_repo_id, Some(42));
+        for report in [RepoReport::NoRepository, RepoReport::Repository(42)] {
+            let mut failed = confirm(2, Some("rules_invalid"));
+            failed.repository = report;
+            assert_eq!(
+                decide_confirm(2, &row, &failed),
+                Err(RulesError::InvalidArgument("repository"))
+            );
+        }
+        for bad in [0, -1, (MAX_REPO_ID + 1) as i64, i64::MAX] {
+            sent.repository = RepoReport::Repository(bad);
+            assert_eq!(
+                decide_confirm(2, &row, &sent),
+                Err(RulesError::InvalidArgument("repository"))
+            );
+        }
+        sent.repository = RepoReport::Repository(MAX_REPO_ID as i64);
+        assert_eq!(
+            written(decide_confirm(2, &row, &sent)).confirmed_repo_id,
+            Some(MAX_REPO_ID)
+        );
     }
 
     // RP-17 (ruling 89 (2)).

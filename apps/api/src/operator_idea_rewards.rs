@@ -1,7 +1,8 @@
 //! The operators' idea-reward routes (issue 919 phase 2, slice R7; docs/spec/IDEAS.md sections 7.5 and 11.10; the owner's
 //! Q4): the queue, `GET /v1/operator/idea-rewards` (`listOperatorIdeaRewards`); an operator's confirm of one reward's
 //! transfer (`confirmIdeaRewardTransfer`); a reward's refund to the round's funder (`refundIdeaRewardAsOperator`); and a
-//! round's refund (`refundIdeaRoundAsOperator`). Each room decides everything from its own record
+//! round's refund (`refundIdeaRoundAsOperator`); and a read of a held round's charge from Stripe now
+//! (`readIdeaRoundChargeAsOperator`, which moves no money). Each room decides everything from its own record
 //! (`workspace::idea_reward_payouts`); this file gates, routes and merges.
 //!
 //! - **People only, operators only, test mode only,** in that order: an agent is `person_only`; anyone the deployment's
@@ -153,6 +154,7 @@ pub async fn queue(env: &Env, caller: &Caller, url: &Url) -> R<Response> {
         if item["kind"].as_str() == Some("round") {
             rounds.push(json!({
                 "workspace_id": item["workspace_id"], "round": item["round"], "stripe": item["stripe"], "hold": item["hold"],
+                "charge_read_owed": item["charge_read_owed"],
             }));
         } else {
             rewards.push(json!({
@@ -216,7 +218,7 @@ fn version_of(body: Option<&str>, allowed: &[&str]) -> R<i64> {
         .ok_or_else(ApiError::invalid_argument)
 }
 
-/// An operator's command on one reward (`confirm`, `refund`) or round (`refund`).
+/// An operator's command on one reward (`confirm`, `refund`) or round (`refund`, `read-charge`).
 pub async fn act(
     env: &Env,
     caller: &Caller,
@@ -230,6 +232,7 @@ pub async fn act(
         (false, "confirm") => "confirm",
         (false, "refund") => "refund_reward",
         (true, "refund") => "refund_round",
+        (true, "read-charge") => "read_round_charge",
         _ => return Err(ApiError::not_found()),
     };
     gates(env, caller)?;
@@ -246,6 +249,7 @@ pub async fn act(
         match action {
             "confirm" => crate::closed_bodies::CONFIRM_IDEA_REWARD_TRANSFER,
             "refund_reward" => crate::closed_bodies::REFUND_IDEA_REWARD_AS_OPERATOR,
+            "read_round_charge" => crate::closed_bodies::READ_IDEA_ROUND_CHARGE_AS_OPERATOR,
             _ => crate::closed_bodies::REFUND_IDEA_ROUND_AS_OPERATOR,
         },
     )?;

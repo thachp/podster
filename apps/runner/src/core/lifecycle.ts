@@ -123,7 +123,7 @@ import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
 import { MAX_PROMPT_BYTES } from "./run-interface.js";
 import { REFERENCE_CAPABILITIES } from "./references.js";
-import { applyAnswer, boundedRules, confirmedAt, emptyRoomRules, forPairing, knownRevision, narrowedBy, owedFor, readRulesAnswer, summaryOf, unusable, type RoomRulesRecord } from "./room-rules.js";
+import { applyAnswer, boundedRules, confirmedAt, emptyRoomRules, forPairing, knownRevision, mayReportRepository, narrowedBy, owedFor, owedForRepository, readRulesAnswer, summaryOf, unusable, type ConfirmedRepository, type RoomRulesRecord } from "./room-rules.js";
 import { grantedHosts, isRunId, parseSiteAnswers, planSiteRequests, pruneSiteRequests, SITE_LIMITS, SITE_REQUEST_CAPABILITY, type SiteAnswer, type SiteRequest } from "./site-requests.js";
 import { advertisedOf, AUTO, autoFacts, chooseSpecialist, delegatesOfFactsKey, modeOfFactsKey, specialistFacts, specialistRunsOf, type SpecialistRun } from "./specialists.js";
 import type { Offer } from "./state.js";
@@ -887,7 +887,37 @@ export class Lifecycle {
         return { ...state, rules_due: due };
       });
     }
+    await this.oweRepositoryReports();
     await this.confirmOwed(signal, null, true);
+  }
+
+  /**
+   * Ruling 103: owes an applied confirmation again, for the revision Podster already took, in each room whose repository
+   * in the local policy isn't the one Podster holds from this pairing, so the agent's controller stops seeing "Changed"
+   * once the machine's owner confirmed the new one at the terminal. Reads `policy.json` only when such a room exists, and
+   * owes nothing while it can't be read. A pairing that can't confirm owes nothing.
+   */
+  private async oweRepositoryReports(): Promise<void> {
+    const rooms = this.state.room_rules ?? {};
+    const candidates = Object.values(rooms).filter((r) => mayReportRepository(r));
+    if (candidates.length === 0) return;
+    let granted: ReadonlySet<string>;
+    try {
+      granted = await this.deps.poller.granted();
+    } catch {
+      return;
+    }
+    if (!granted.has("confirm_runner_rules")) return;
+    const parsed = parsePolicyConfig(await readConfig(this.deps.config), homeOf(this.deps));
+    if (!parsed.ok || parsed.value.owner_org !== this.ownerOrg) return;
+    const owing: Record<string, RoomRulesRecord> = {};
+    for (const record of candidates) {
+      const local = parsed.value.rooms.find((r) => r.room_id === record.workspace_id);
+      if (!local) continue;
+      const owed = owedForRepository(record, local.repository === null ? null : local.repository.provider_repo_id, this.newId);
+      if (owed) owing[record.workspace_id] = { ...record, owed, updated_at: this.now() };
+    }
+    if (Object.keys(owing).length > 0) await this.save({ ...this.state, room_rules: { ...(this.state.room_rules ?? {}), ...owing } });
   }
 
   /**
@@ -911,17 +941,20 @@ export class Lifecycle {
       const owed = record.owed;
       if (!owed || (only !== null && record.workspace_id !== only)) continue;
       if (owed.outcome === "applied" && !this.allCheckedUnder(record.workspace_id, owed.revision)) continue;
-      // The summary is stored with the key before it's first sent, so a retry under that key sends the same body.
+      // The summary and the repository are stored with the key before it's first sent, so a retry under that key sends the
+      // same body.
       let sending = owed;
       if (owed.outcome === "applied" && owed.summary === undefined) {
-        sending = { ...owed, summary: await this.summaryFor(record) };
+        const local = await this.localReport(record);
+        sending = { ...owed, summary: local?.summary ?? null, ...(local ? { repository: local.repository } : {}) };
         await this.save({ ...this.state, room_rules: { ...(this.state.room_rules ?? {}), [record.workspace_id]: { ...record, owed: sending } } });
       }
       const summary = sending.outcome === "applied" ? (sending.summary ?? null) : null;
+      const repository = sending.outcome === "applied" ? sending.repository : undefined;
       try {
-        await this.deps.poller.request("confirm_runner_rules", { workspace_id: record.workspace_id, revision: owed.revision, outcome: owed.outcome, ...(owed.code === null ? {} : { code: owed.code }), ...(summary ?? {}), idempotency_key: owed.key });
+        await this.deps.poller.request("confirm_runner_rules", { workspace_id: record.workspace_id, revision: owed.revision, outcome: owed.outcome, ...(owed.code === null ? {} : { code: owed.code }), ...(summary ?? {}), ...(repository === undefined ? {} : { repository }), idempotency_key: owed.key });
         const now = this.state.room_rules?.[record.workspace_id] ?? record;
-        await this.save({ ...this.state, room_rules: { ...(this.state.room_rules ?? {}), [record.workspace_id]: confirmedAt(now, owed.revision, this.now()) } });
+        await this.save({ ...this.state, room_rules: { ...(this.state.room_rules ?? {}), [record.workspace_id]: confirmedAt(now, owed.revision, this.now(), repository) } });
         this.deps.log(owed.outcome === "applied" ? "room_rules.applied" : "room_rules.not_applied", "confirmed", { agent, workspace: record.workspace_id, revision: owed.revision, ...(owed.code === null ? {} : { code: owed.code }) });
       } catch (error) {
         if (error instanceof AuthorityEnded) {
@@ -950,15 +983,18 @@ export class Lifecycle {
       .every((e) => Math.max(this.checkedUnder.get(keyOf(e.workspace_id, e.task_id)) ?? 0, rulesRevisionOf(e.consumed?.facts_key)) >= revision);
   }
 
-  /** The effective summary for an applied confirmation (ruling 89 (1)), or null when the local policy can't give one. */
-  private async summaryFor(record: RoomRulesRecord): Promise<ReturnType<typeof summaryOf> | null> {
+  /**
+   * What an applied confirmation reports from the local policy: the effective summary (ruling 89 (1)) and the room's
+   * repository as its ID alone, or null for none (ruling 103). Null when the local policy can't give them.
+   */
+  private async localReport(record: RoomRulesRecord): Promise<{ summary: ReturnType<typeof summaryOf>; repository: ConfirmedRepository | null } | null> {
     if (!record.stored) return null;
     const parsed = parsePolicyConfig(await readConfig(this.deps.config), homeOf(this.deps));
     const local = parsed.ok && parsed.value.owner_org === this.ownerOrg ? parsed.value.rooms.find((r) => r.room_id === record.workspace_id) : undefined;
     if (!parsed.ok || !local) return null;
     const effective = effectiveRoom(local, parsed.value.caps.run_time_ms, record.stored.rules);
     const trusted = acceptedRooms(this.deps.trust === undefined ? null : await readConfig(this.deps.trust), this.now()).includes(record.workspace_id);
-    return summaryOf(effective.room, effective.run_time_ms, trusted);
+    return { summary: summaryOf(effective.room, effective.run_time_ms, trusted), repository: local.repository === null ? null : { provider_repo_id: local.repository.provider_repo_id } };
   }
 
   /**

@@ -200,6 +200,7 @@ proposeDecision POST /v1/workspaces/{ws}/decisions
 publishDemoRevision POST /v1/workspaces/{ws}/demo/revisions
 putUploadBytes PUT /v1/uploads/{ws}/{object}
 readAgentInbox GET /v1/agents/{agent}/inbox
+readIdeaRoundChargeAsOperator POST /v1/operator/idea-rounds/{round}/read-charge
 readInbox GET /v1/inbox
 readTaskReference GET /v1/workspaces/{ws}/tasks/{t}/references/{ref}
 receiveGithubDelivery POST /v1/provider/github/deliveries

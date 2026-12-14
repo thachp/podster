@@ -103,10 +103,10 @@ async function room(revision: number) {
   }
   if (revision > 0) {
     await inRoom(id, (sql) => {
-      const insert = "INSERT INTO runner_rules_status (agent_id, applied_revision, failed_revision, failed_code, effective_attended, effective_shell, effective_outputs_held, effective_run_limit_minutes, effective_allowed_sites, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-      sql.exec(insert, HELD.id, revision - 1 || 1, 0, null, 1, 0, 1, 45, 2, 11);
-      sql.exec(insert, FAILED.id, 0, revision, "runner_update_needed", null, null, null, null, null, 12);
-      sql.exec(insert, APPLIED.id, revision, 0, null, 0, 1, 0, 60, 3, 13);
+      const insert = "INSERT INTO runner_rules_status (agent_id, applied_revision, failed_revision, failed_code, effective_attended, effective_shell, effective_outputs_held, effective_run_limit_minutes, effective_allowed_sites, confirmed_repo_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+      sql.exec(insert, HELD.id, revision - 1 || 1, 0, null, 1, 0, 1, 45, 2, 41, 11);
+      sql.exec(insert, FAILED.id, 0, revision, "runner_update_needed", null, null, null, null, null, null, 12);
+      sql.exec(insert, APPLIED.id, revision, 0, null, 0, 1, 0, 60, 3, null, 13);
     });
   }
   return id;
@@ -130,6 +130,9 @@ describe("listRunnerRulesAttention", () => {
     }
     // What the Runner reported of its effective policy goes to the controller, as on the one-agent read.
     expect((await rowsIn(CONTROLLER, id)).find((r) => r.agent_id === HELD.id).effective).toEqual({ attended: true, shell: false, outputs_held: true, run_limit_minutes: 45, allowed_sites: 2 });
+    // So does the repository it last confirmed (ruling 103), and only where it reported one.
+    const held = await rowsIn(CONTROLLER, id);
+    expect(held.map((r) => [r.agent_id, r.confirmed_repository_id])).toEqual([[FAILED.id, undefined], [HELD.id, 41]]);
   });
 
   it("gives none to a room admin or member who doesn't control the agents, nor to an admin of another organization", async () => {

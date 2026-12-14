@@ -12,7 +12,7 @@ import { MemoryStateStore } from "../../runner/src/core/state";
 import { MemorySecretStore, RunnerStorage } from "../../runner/src/core/storage";
 import { A2A_CAPABILITIES } from "../src/a2a/lifecycle";
 import { mintAssertion } from "../src/assertion";
-import { CAPABILITIES, capabilitiesFor, toApiCall } from "../src/capabilities";
+import { CAPABILITIES, capabilitiesFor, inputSchema, toApiCall } from "../src/capabilities";
 import { RUNNER_RULES_CAPABILITIES, RUNNER_SITE_CAPABILITIES, runnerRulesSwitchedOn, siteRequestsSwitchedOn } from "../src/capabilities/runner-rules";
 import worker, { type Env, withoutSiteRequests } from "../src/index";
 import { agentAuthCapabilities, executableFor, RUNNER_CAPABILITIES } from "../src/pairing";
@@ -184,6 +184,18 @@ describe("the Runner rules tools' listing", () => {
     expect(JSON.parse(call.body ?? "{}")).toEqual({ revision: 3, outcome: "applied", attended: true, shell: false, outputs_held: true, run_limit_minutes: 15, allowed_sites: 2 });
   });
 
+  it("send the confirmed repository as its ID alone, or null, and refuse a name beside it (ruling 103)", () => {
+    const body = (args: Record<string, unknown>) => JSON.parse(toApiCall(tool("confirm_runner_rules"), { workspace_id: "ws_1", idempotency_key: "k1", revision: 3, outcome: "applied", ...args }).body ?? "{}");
+    expect(body({ repository: { provider_repo_id: 42 } })).toEqual({ revision: 3, outcome: "applied", repository: { provider_repo_id: 42 } });
+    expect(body({ repository: null })).toEqual({ revision: 3, outcome: "applied", repository: null });
+    const schema = inputSchema(tool("confirm_runner_rules"));
+    const base = { workspace_id: "ws_1", idempotency_key: "k1", revision: 3, outcome: "applied" };
+    expect(schema.safeParse({ ...base, repository: { provider_repo_id: 42 } }).success).toBe(true);
+    expect(schema.safeParse({ ...base, repository: null }).success).toBe(true);
+    expect(schema.safeParse({ ...base, repository: { provider_repo_id: 42, full_name: "o/r" } }).success).toBe(false);
+    expect(schema.safeParse({ ...base, repository: "https://github.com/o/r" }).success).toBe(false);
+  });
+
   it("carry the pairing's plugin agent and capability in the API's assertion only when set, for an agent", async () => {
     const jwk = e.ASSERTION_SIGNING_JWK;
     const plain = decodeJwt(await mintAssertion({ kind: "agent", id: "agt_1", org: "org_1", generation: 1 }, jwk));
@@ -263,8 +275,16 @@ describe("with RUNNER_ROOM_RULES on", () => {
     expect([read.status, read.data?.revision, read.data?.rules?.require_attended]).toEqual([200, 1, true]);
     const confirmed = await as.execute("confirm_runner_rules", { workspace_id: room, revision: 1, outcome: "applied", idempotency_key: crypto.randomUUID() });
     expect([confirmed.status, confirmed.data?.status, confirmed.data?.confirmed_revision]).toEqual([200, "applied", 1]);
+    expect(confirmed.data).not.toHaveProperty("confirmed_repository_id");
     const status = await dash(on, person, "GET", `/v1/workspaces/${room}/runner-rules/status`);
     expect(status.body.agents).toEqual([expect.objectContaining({ agent_id: runner.agent, status: "applied" })]);
+    // Ruling 103: the same revision applied again carries the repository its machine confirmed; only the controller reads it.
+    const again = await as.execute("confirm_runner_rules", { workspace_id: room, revision: 1, outcome: "applied", repository: { provider_repo_id: 4242 }, idempotency_key: crypto.randomUUID() });
+    expect([again.status, again.data?.status]).toEqual([200, "applied"]);
+    const one = await dash(on, person, "GET", `/v1/workspaces/${room}/runner-rules/status/${runner.agent}`);
+    expect([one.status, one.body?.confirmed_repository_id]).toEqual([200, 4242]);
+    const listedAgain = await dash(on, person, "GET", `/v1/workspaces/${room}/runner-rules/status`);
+    expect(listedAgain.body.agents[0]).not.toHaveProperty("confirmed_repository_id");
   });
 
   it("another Agent Auth client can't register the names, never sees them, and can't run them even holding a grant", async () => {

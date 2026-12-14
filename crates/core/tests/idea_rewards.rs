@@ -1500,6 +1500,16 @@ fn a_stripe_nudge_brings_a_waiting_rounds_read_forward_and_nothing_else() {
             round_due_after_nudge(status, refund, Some(later), true, false, ON, now),
             Some(later)
         );
+        // But one backing off whose retry is due, so its read may be under way, is moved too, never earlier: that read
+        // must not settle it from what it found before the nudge.
+        assert_eq!(
+            round_due_after_nudge(status, refund, Some(now - 5), true, false, ON, now),
+            Some(now)
+        );
+        assert_eq!(
+            round_due_after_nudge(status, refund, Some(now), true, false, ON, now),
+            Some(now + 1)
+        );
     }
     // A round whose upkeep reads nothing from Stripe isn't touched.
     for (status, refund) in [

@@ -9,14 +9,14 @@ module.exports = () => {
   const visit = (h) => { location.hash = '#' + h; __t.fromHash(); };
   const copied = () => S.linkCopied;
   // The one grammar core reads: this room's /w/{room}/tasks/{key}, with an optional #submission-{n} or #message-{id}. Never an ID.
-  const GRAMMAR = /^https:\/\/[a-z0-9.-]+\/w\/ws_[A-Za-z0-9]+\/tasks\/[A-Z][A-Z0-9]{1,}-[1-9][0-9]*(#(submission-[1-9][0-9]*|message-[A-Za-z0-9_]+))?$/;
+  const GRAMMAR = /^https:\/\/[a-z0-9.-]+\/w\/ws_[A-Za-z0-9]+\/tasks\/[A-Z][A-Z0-9]{1,}-[1-9][0-9]*(#(submission-[1-9][0-9]*|message-(?!\.\.?$)[A-Za-z0-9_.-]+))?$/;
   const anchors = (re) => [...html.matchAll(re)].map((m) => m[1]);
 
   // #18's page: its submission and every message have an anchor and a Copy link for it.
   S.taskId = 18; visit('task');
   if (html.indexOf('<h2 class="sec">Submissions <span class="faint" style="font-weight:400">1</span></h2>') < 0) fail('#18 lists its one submission');
   if (anchors(/<div class="sub" id="(submission-[0-9]+)"/g).join() !== 'submission-1') fail('#18 submission anchor');
-  const msgs = anchors(/<div class="msg" id="(message-[A-Za-z0-9_]+)"/g);
+  const msgs = anchors(/<div class="msg" id="(message-[A-Za-z0-9_.-]+)"/g);
   if (msgs.length !== S.threads[18].length || new Set(msgs).size !== msgs.length) fail('#18 every message has its own anchor: ' + msgs.join());
   for (const a of ['submission-1'].concat(msgs)) if (html.indexOf('data-act="anchor-copy" data-id="18" data-a="' + a + '"') < 0) fail('no Copy link for ' + a);
 
@@ -34,13 +34,16 @@ module.exports = () => {
   visit('COT-18#' + msgs[1]);
   if (S.route !== 'task' || S.taskId !== 18 || S.flash !== msgs[1]) fail('message link opens #18');
   if (html.indexOf('<div class="msg flash" id="' + msgs[1] + '"') < 0 || (html.match(/ flash"/g) || []).length !== 1) fail('message link marks only its message');
+  // core's valid_id also takes . and -: such a message ID is a link, even if no message here has it.
+  visit('COT-18#message-msg.a-b'); if (S.route !== 'task' || S.flash !== 'message-msg.a-b') fail('a message ID with . and - is in the grammar');
+  if (!GRAMMAR.test('https://app.podster.dev/w/ws_1/tasks/COT-18#message-msg.a-b') || GRAMMAR.test('https://app.podster.dev/w/ws_1/tasks/COT-18#message-..')) fail('GRAMMAR matches valid_id');
   visit('COT-16#submission-1');
   if (S.taskId !== 16 || html.indexOf('<div class="sub flash" id="submission-1"') < 0 || html.indexOf('<div class="sub" id="submission-2"') < 0) fail('submission link on #16');
   if (html.indexOf('id="submission-2"') > html.indexOf('id="submission-1"')) fail('newest submission first');
   visit('COT-19'); if (S.route !== 'task' || S.taskId !== 19 || S.flash !== null) fail('a key alone opens the task');
   if (html.indexOf('id="message-msg_19_q"') < 0 || html.indexOf('data-a="message-msg_19_q"') < 0) fail('#19 question has an anchor');
   // Anything outside the grammar, or a task that isn't here, goes Home as any unknown address does.
-  for (const h of ['COT-404', 'COT-18#submission-0', 'COT-18#comment-1', 'tsk_18#submission-1', 'COT-018']) { visit(h); if (S.route !== 'home') fail('not a link: ' + h); }
+  for (const h of ['COT-404', 'COT-18#submission-0', 'COT-18#comment-1', 'tsk_18#submission-1', 'COT-018', 'COT-18#message-.', 'COT-18#message-..', 'COT-18#message-a/b']) { visit(h); if (S.route !== 'home') fail('not a link: ' + h); }
 
   // Coming back for round 2 adds submission 2, the latest.
   const kept = { stage: __t.S.tasks.find((t) => t.id === 18).stage, round: S.rv.round };

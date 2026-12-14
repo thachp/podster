@@ -4290,7 +4290,7 @@ const LINK_ORIGIN = 'https://app.podster.dev'; const LINK_ROOM = 'ws_Hc2Pq7Rd'; 
 const taskKey = (t) => LINK_PREFIX + '-' + t.id;
 const keyLink = (t, anchor) => LINK_ORIGIN + '/w/' + LINK_ROOM + '/tasks/' + taskKey(t) + (anchor ? '#' + anchor : '');
 const flashCls = (anchor) => (S.flash === anchor ? ' flash' : '');
-const copyLink = (id, anchor, what) => '<button class="copylink" data-act="anchor-copy" data-id="' + id + '" data-a="' + anchor + '" aria-label="Copy link to this ' + what + '">Copy link</button>';
+const copyLink = (id, anchor, what) => '<button class="copylink" data-act="anchor-copy" data-id="' + id + '" data-a="' + esc(anchor) + '" aria-label="Copy link to this ' + what + '">Copy link</button>';
 /* A message's anchor. Real IDs come from the room; here a thread's own messages are numbered in order (threads only grow),
    and the extra diagram messages "What can go wrong" adds are named by their text. */
 function msgAnchor(taskId, m, i, extra) {
@@ -4321,8 +4321,9 @@ function submissionsSection(t) {
 }
 /* A link opened on load: #COT-18, or #COT-18#submission-1 and #COT-18#message-msg_18_1 for one item on it. */
 function linkFromHash(h) {
-  const m = /^COT-([1-9][0-9]*)(?:#(submission-[1-9][0-9]*|message-[A-Za-z0-9_]+))?$/.exec(h);
-  if (!m || !T(Number(m[1]))) return null;
+  // A message ID as core's valid_id reads it: letters, digits, _ . -, but never . or .. alone.
+  const m = /^COT-([1-9][0-9]*)(?:#(submission-[1-9][0-9]*|message-[A-Za-z0-9_.-]+))?$/.exec(h);
+  if (!m || !T(Number(m[1])) || m[2] === 'message-.' || m[2] === 'message-..') return null;
   return { id: Number(m[1]), anchor: m[2] || null };
 }
 /* After the page renders: scroll the target into view and drop the mark after a moment. False when there's nothing to show. */

@@ -10,7 +10,7 @@ import { alarmQuiet, manualAlarms } from "./alarm.ts";
 const BINDINGS = env as any;
 let key: any;
 type Pairing = { plugin_agent: string; capability: string };
-type Who = { id: string; kind?: "agent" | "person"; org: string; adminOrgs?: string[]; pairing?: Pairing };
+type Who = { id: string; kind?: "agent" | "person"; org: string; adminOrgs?: string[]; pairing?: Pairing; gen?: number };
 const ORG = "org_rru";
 const OWNER: Who = { id: "per_rru_owner", kind: "person", org: ORG, adminOrgs: [ORG] };
 /** A member person: neither the owner nor an admin. */
@@ -34,7 +34,7 @@ async function assertion(who: Who) {
   const now = Math.floor(Date.now() / 1000);
   const isAgent = (who.kind ?? "agent") === "agent";
   const claims = isAgent
-    ? { kind: "agent", org: who.org, gen: 1, ...(who.pairing ? { runner_pairing: who.pairing } : {}) }
+    ? { kind: "agent", org: who.org, gen: who.gen ?? 1, ...(who.pairing ? { runner_pairing: who.pairing } : {}) }
     : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
@@ -438,6 +438,31 @@ describe("the confirmed repository (decision 7, ruling 103; RP-09)", () => {
     expect((await one(CONTROLLER)).body).not.toHaveProperty("confirmed_repository_id");
   });
 
+  it("a room owner who doesn't control the agent never reads it; the agent's controller does", async () => {
+    // The owner of this room administers only its own organization, not the agent's: no control of RUNNER (ruling 27).
+    const roomOrg = "org_rru_room_only";
+    const owner: Who = { id: "per_rru_room_owner", kind: "person", org: roomOrg, adminOrgs: [roomOrg] };
+    const made = await api(owner, "POST", "/v1/workspaces", { name: "Runner rules elsewhere" });
+    expect(made.status, made.text).toBe(200);
+    const id: string = made.body.id;
+    madeRooms.push(id);
+    await manualAlarms(roomStub(id));
+    // Another organization's agent joins through an invitation; here its row is written as an accepted one leaves it.
+    await inRoom(id, (sql) => sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'agent', ?, 'member', ?, 1)", RUNNER.id, AGENT_ORG, owner.id));
+    const policy = (await api(owner, "GET", `/v1/workspaces/${id}`)).body.policy_version;
+    const rules = await api(owner, "PUT", rulesPath(id), { policy_version: policy, require_attended: true });
+    expect(rules.status, rules.text).toBe(200);
+    expect((await confirm(id, { revision: 1, outcome: "applied", repository: { provider_repo_id: 41 } })).status).toBe(200);
+    const one = (who: Who) => api(who, "GET", `${rulesPath(id)}/status/${RUNNER.id}`);
+    const byOwner = await one(owner);
+    expect([byOwner.status, byOwner.body.status, "confirmed_repository_id" in byOwner.body, "effective" in byOwner.body]).toEqual([200, "applied", false, false]);
+    const listed = await api(owner, "GET", `${rulesPath(id)}/status`);
+    expect(listed.status, listed.text).toBe(200);
+    for (const row of listed.body.agents) expect(row).not.toHaveProperty("confirmed_repository_id");
+    const byController = await one(CONTROLLER);
+    expect([byController.status, byController.body.confirmed_repository_id]).toEqual([200, 41]);
+  });
+
   it("the table holds the ID in range and only beside an applied revision", async () => {
     const id = await room();
     expect((await set(id, { require_attended: true })).status).toBe(200);
@@ -478,6 +503,72 @@ describe("the accept gate (RP-17; gate (2))", () => {
     expect((await accept()).code).toBe("runner_rules_pending");
     expect((await confirm(id, { revision: 2, outcome: "applied" })).status).toBe(200);
     expect((await accept()).status).toBe(200);
+  });
+});
+
+describe("the accept gate for every Runner pairing (RP-17; ruling 105)", () => {
+  /** RUNNER's accept through its own pairing holding `get_runner_rules`: the gateway's claim on `accept_task`. */
+  const READER: Who = { ...RUNNER, pairing: { plugin_agent: PLUGIN, capability: "get_runner_rules" } };
+
+  it("holds a proven pairing holding get_runner_rules until it applies the current revision, though it never confirmed", async () => {
+    const id = await room();
+    const offer = async (who: Who) => {
+      const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Work", instructions: "Do it.", assignee: who.id });
+      expect(made.status, made.text).toBe(200);
+      return (as: Who = who) => api(as, "POST", `/v1/workspaces/${id}/tasks/${made.body.id}/accept`, { version: made.body.version });
+    };
+    // A room without rules holds nobody, a proven pairing included.
+    expect((await (await offer(READER))()).status).toBe(200);
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    expect(await all(id, "SELECT agent_id FROM runner_rules_status")).toEqual([]);
+    const accept = await offer(READER);
+    const held = await accept();
+    expect([held.status, held.code]).toEqual([409, "runner_rules_pending"]);
+    // A held accept writes nothing.
+    expect(await all(id, "SELECT agent_id FROM runner_rules_status")).toEqual([]);
+    // Couldn't apply holds too; applying the current revision lets it accept.
+    expect((await confirm(id, { revision: 1, outcome: "not_applied", code: "runner_update_needed" })).status).toBe(200);
+    expect((await accept()).code).toBe("runner_rules_pending");
+    expect((await confirm(id, { revision: 1, outcome: "applied" })).status).toBe(200);
+    expect((await accept()).status).toBe(200);
+    // A new revision holds it again.
+    expect((await set(id, { require_attended: true, outputs_review: true })).status).toBe(200);
+    expect((await (await offer(READER))()).code).toBe("runner_rules_pending");
+  });
+
+  it("doesn't hold an agent the claim doesn't prove: no claim, another capability, a pairing that isn't its own, another generation", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    const offer = async (who: Who, as: Who) => {
+      const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Work", instructions: "Do it.", assignee: who.id });
+      expect(made.status, made.text).toBe(200);
+      return api(as, "POST", `/v1/workspaces/${id}/tasks/${made.body.id}/accept`, { version: made.body.version });
+    };
+    // The same agent through MCP or another credential: no claim, never confirmed, not held (unchanged).
+    expect((await offer(RUNNER, RUNNER_BARE)).status).toBe(200);
+    // A claim naming another capability than get_runner_rules proves nothing for the accept gate.
+    expect((await offer(RUNNER, RUNNER)).status).toBe(200);
+    // A claim naming a plugin agent its Principal never linked: no pairing of its own, so not held.
+    expect((await offer(PLAIN, { ...PLAIN, pairing: { plugin_agent: "rru_other_plugin", capability: "get_runner_rules" } })).status).toBe(200);
+    // RUNNER's own claim with a plugin agent its pairing doesn't link.
+    expect((await offer(RUNNER, { ...RUNNER, pairing: { plugin_agent: "rru_other_plugin", capability: "get_runner_rules" } })).status).toBe(200);
+    // Its own claim, but on a credential of another connection generation than the one its pairing answers at: not proven.
+    const other = await offer(RUNNER, { ...READER, gen: 2 });
+    expect(other.code).not.toBe("runner_rules_pending");
+    // Proven: held.
+    expect((await offer(RUNNER, READER)).code).toBe("runner_rules_pending");
+  });
+
+  it("doesn't hold a pairing whose session isn't activated now", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Work", instructions: "Do it.", assignee: RUNNER.id });
+    await seedPairing(RUNNER.id, PLUGIN, "canceled");
+    try {
+      expect((await api(READER, "POST", `/v1/workspaces/${id}/tasks/${made.body.id}/accept`, { version: made.body.version })).status).toBe(200);
+    } finally {
+      await seedPairing(RUNNER.id, PLUGIN);
+    }
   });
 });
 

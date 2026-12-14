@@ -6,6 +6,7 @@
 //! | --- | --- |
 //! | Read or set "share without review" and "prompt excerpts" ([`may_manage_settings`]) | The agent's controller (the person who linked one of its credentials and still holds that link, on a membership of its organization from before it), or a person who administers its organization now. Never the agent itself |
 //! | Send prompt excerpts ([`excerpts_on`]) | The agent, only with "prompt excerpts" on and only when it isn't paired through Runner (MCP only) |
+//! | Have a log shared at attach without review ([`share_without_review_on`]) | The agent, only with "share without review" on and only when it isn't paired through Runner at attach |
 //!
 //! Whether a log is shared at attach is core's (`podster_core::work_log::decide_attach`): only with "share without
 //! review" on and no excerpts.
@@ -26,6 +27,13 @@ pub fn may_manage_settings(
 /// Runner, which runs from task text and has no person's words to quote.
 pub fn excerpts_on(prompt_excerpts: bool, runner_paired: bool) -> bool {
     prompt_excerpts && !runner_paired
+}
+
+/// Whether "share without review" counts when the agent attaches a log: its controller turned it on, and it isn't paired
+/// through Runner now, whose sharing follows its owner's review (owner's Q2). Setting it refuses a paired agent and a
+/// disconnect clears it, but the attach checks the pairing it reads then too, so a setting left on never shares Runner's log.
+pub fn share_without_review_on(share_without_review: bool, runner_paired: bool) -> bool {
+    share_without_review && !runner_paired
 }
 
 #[cfg(test)]
@@ -53,5 +61,13 @@ mod tests {
         assert!(!excerpts_on(false, false));
         assert!(!excerpts_on(true, true));
         assert!(!excerpts_on(false, true));
+    }
+
+    #[test]
+    fn share_without_review_only_when_on_and_not_runner_paired() {
+        assert!(share_without_review_on(true, false));
+        assert!(!share_without_review_on(false, false));
+        assert!(!share_without_review_on(true, true));
+        assert!(!share_without_review_on(false, true));
     }
 }

@@ -294,6 +294,21 @@ export async function executableFor(env: Env, pluginAgent: string, name: string,
   return (await onPairingHost(env, pluginAgent)) ? definition : undefined;
 }
 
+/** The rules read a Runner pairing holds, which the API's accept gate keys on (ruling 105). */
+const RULES_READ = "get_runner_rules";
+
+/**
+ * The `runner_pairing` claim an `accept_task` call carries (ruling 105, RP-17): for a plugin agent on a Runner pairing's
+ * host that holds an active `get_runner_rules` grant while RUNNER_ROOM_RULES is on, naming that capability, so the API can
+ * hold its accept until it applies the room's current rules. Undefined for anyone else. The gateway decides nothing: the
+ * API checks the claim against the agent's own pairing now, and the claim can only hold an accept, never let one through.
+ */
+export async function rulesReaderClaim(env: Pick<Env, "DB" | "RUNNER_ROOM_RULES">, pluginAgent: string): Promise<{ plugin_agent: string; capability: string } | undefined> {
+  if (!runnerRulesSwitchedOn(env) || !(await onPairingHost(env, pluginAgent))) return undefined;
+  const held = await env.DB.prepare(`SELECT 1 AS n FROM agentCapabilityGrant WHERE agentId = ? AND capability = ? AND status = 'active'`).bind(pluginAgent, RULES_READ).first();
+  return held ? { plugin_agent: pluginAgent, capability: RULES_READ } : undefined;
+}
+
 /** Whether a plugin agent is on a host a pairing made: such a host's agents are linked only by its starter's confirmation. */
 export async function onPairingHost(env: Pick<Env, "DB">, pluginAgent: string) {
   return (await env.DB.prepare(`SELECT 1 AS n FROM pairing_host WHERE host_id = (SELECT hostId FROM agent WHERE id = ?)`).bind(pluginAgent).first()) !== null;

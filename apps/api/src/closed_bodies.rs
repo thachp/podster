@@ -497,6 +497,8 @@ pub(crate) const CONFIRM_IDEA_REWARD_TRANSFER: &[&str] = &["version"];
 pub(crate) const REFUND_IDEA_REWARD_AS_OPERATOR: &[&str] = &["version"];
 /// `refundIdeaRoundAsOperator`
 pub(crate) const REFUND_IDEA_ROUND_AS_OPERATOR: &[&str] = &["version"];
+/// `readIdeaRoundChargeAsOperator`
+pub(crate) const READ_IDEA_ROUND_CHARGE_AS_OPERATOR: &[&str] = &["version"];
 
 /// `requestRelease`
 pub(crate) const REQUEST_RELEASE: &[&str] = &[

@@ -384,7 +384,13 @@ const PAID_TASKS_ON = ["test/payouts.spec.ts", "test/payments.spec.ts", "test/pa
 /** The spec files whose pool has `IDEA_REWARDS` and `PAID_TASKS` switched on (issue 919, slice R4). Every other file's has it unset. */
 const IDEA_REWARDS_ON = ["test/idea-ledger.spec.ts", "test/idea-rounds.spec.ts", "test/idea-reward-lines.spec.ts", "test/idea-reward-payouts.spec.ts"];
 // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
-const shared = { testTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] };
+//
+// A hook gets the bound a test gets. Every hook here does a handful of single requests (a fake's reset, a schema
+// statement, a room's alarm quieted), so its own work takes milliseconds; but a CI runner can go silent for about 21 s
+// across every worker (test-durations.mjs, 2026-12-06), and vitest's default hook bound is 10 s. Run 49197336290 failed
+// release-upload.spec.ts's `beforeEach` that way, in a 20.7 s stretch where no spec file in the shard logged anything,
+// while the tests around it, under 30 s, passed. A test survives such a stall, so the hook beside it must too.
+const shared = { testTimeout: 30000, hookTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] };
 
 /**
  * The room's migration steps from 117 on, one file each in src/migrations/room named `NNNN_slug.sql` (build.rs builds

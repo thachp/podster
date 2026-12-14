@@ -29,7 +29,9 @@
 //! payout Podster never made: it goes to the person who holds the account, as above, and then the rooms of that person's
 //! newest paid work are asked to mark due their records still `transferred` to that account (`workspace::payment_payout`),
 //! and the rooms of the idea rewards transferred to it, by their own index rows ([`REWARD_PAYOUT_KIND`]), their rewards
-//! (`workspace::idea_reward_paid_out`).
+//! (`workspace::idea_reward_paid_out`). A dispute's nudge that reaches no room, because the room was erased (Stripe allows
+//! disputes for months) or no index row ever named its charge, is told to operators as a finding
+//! ([`DISPUTE_UNROUTED`]), by the dispute's ID with the event's type, one row for each dispute however often it comes.
 //! Logs carry the event's ID, the room's ID and a fixed code.
 use crate::error::ApiError;
 use futures_util::future::{select, Either};
@@ -55,6 +57,10 @@ pub const ROUND_KIND: &str = "idea_round";
 /// The index kind of an idea reward's payout route ("Paid out", IDEAS.md section 11.11): keyed [`reward_payout_key`], the
 /// reward's room, and the reward's ID in the row's task column.
 pub const REWARD_PAYOUT_KIND: &str = "idea_reward_payout";
+/// The operators' finding (`takedown_finding`, read at `GET /v1/moderation/takedown-findings`) for a dispute whose nudge
+/// reaches no room: the subject is the dispute's ID, the detail the event's type. Its key is the code and the dispute, so a
+/// repeated or later event of the same dispute counts the one row again and never adds another.
+pub const DISPUTE_UNROUTED: &str = "stripe_dispute_unrouted";
 
 /// An idea reward's payout route's key: the account its transfer went to, then the reward. No Stripe object ID holds a
 /// `/`, so the key never answers a lookup of a real object.
@@ -668,6 +674,24 @@ async fn reward_payout_rooms(
     ask_rooms(env, account, nudge, by_room, "reward_ids").await
 }
 
+/// Keeps the operators' [`DISPUTE_UNROUTED`] finding for a dispute's nudge that reaches no room: IDs and the event's type
+/// only, never an amount, a name or anything of the room's. Whether the finding was kept.
+async fn tell_unrouted_dispute(env: &Env, nudge: &Nudge) -> bool {
+    let finding = json!({
+        "code": DISPUTE_UNROUTED,
+        "subject": nudge.object_id,
+        "detail": nudge.event_type,
+    });
+    crate::moderation::call(
+        env,
+        crate::reconcile::FINDING_PATH,
+        Method::Post,
+        Some(finding),
+    )
+    .await
+    .is_ok_and(|response| response.status_code() == 200)
+}
+
 pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
     let token = req
         .headers()
@@ -760,6 +784,15 @@ pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
                     }
                     _ => outcome,
                 }
+            }
+            None if nudge.event_type.starts_with("charge.dispute.") => {
+                // Podster can't say whose dispute this is any more, so no room acts on it: an operator has to. Stripe is
+                // asked again on a failure to keep the finding, which counts the same one row.
+                if !tell_unrouted_dispute(&env, &nudge).await {
+                    log(&nudge.event_id, None, "finding_not_kept");
+                    return Err(ApiError::api(502, "room_unavailable"));
+                }
+                "dispute_unrouted"
             }
             None => "no_record",
         };

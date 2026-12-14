@@ -6,7 +6,7 @@ import { explain, explained } from "../src/core/explain.js";
 
 const REFS: readonly string[] = ["list_task_references", "read_task_reference"];
 const RULES: readonly string[] = ["get_runner_rules", "confirm_runner_rules"];
-const SITE: readonly string[] = ["request_runner_site"];
+const SITE: readonly string[] = ["request_runner_site", "close_runner_site_request"];
 const without = (drop: readonly string[]) => RUNNER_CAPABILITIES.filter((c) => !drop.includes(c));
 /** What the fallback logged it left out, by code. */
 const fallbacks = (logged: string[]) => logged.map((l) => JSON.parse(l)).filter((l) => l.outcome === "without_switched").map((l) => l.code);

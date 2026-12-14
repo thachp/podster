@@ -26,7 +26,8 @@
  *                                                     asked at the end of `pair`. It grants nothing in any room.
  *   config  network                                   Answer the site requests Runner filed (issue 1046): allow a site for
  *                                                     one task, add it to a room's network in policy.json, or leave it
- *                                                     out. Only at a terminal; Podster has no Allow.
+ *                                                     out. Only at a terminal; Podster has no Allow. Each answer
+ *                                                     closes Podster's request first, and applies only once closed.
  *   stop                                              Stop the Runner running from this home, and any run, at once.
  *   status                                            Show what this Runner's record says, by IDs.
  *   forget                                            Delete this Runner's keys and record. The agent stays connected in Podster.
@@ -113,6 +114,8 @@ const USAGE = `Podster Runner (M7: pairing, the inbox loop, and tasks through th
                                                    list: allow one for that task only, add it to the room's
                                                    network in policy.json, or leave it out. Only at a terminal.
                                                    Only you add a site: a workroom's rules can only narrow.
+                                                   Each answer closes Podster's request first, and nothing
+                                                   is applied unless that close succeeds.
   stop                                             Stop the Runner running from this home at once, and any run.
                                                    It polls nothing until you start it again.
   status                                           Show this Runner's record, by IDs.
@@ -184,7 +187,8 @@ async function main(argv: string[]) {
 
   if (command === "config" && args[0] === "network") {
     // No lock, like `trust`: `run` never writes site-answers.json, and writes policy.json only for `setup` and an approved
-    // room change, each only while the file holds the text it read (`policyText`), as this does.
+    // room change, each only while the file holds the text it read (`policyText`), as this does. The close it makes first
+    // only reads Runner's record and key; it never saves the record.
     return runConfigNetwork({
       home,
       terminal: processTerminal(),
@@ -193,6 +197,14 @@ async function main(argv: string[]) {
       runs: () => new FileRunStore(home).load(),
       policy: policyText(home),
       answers: { read: trustFile(home, SITE_ANSWERS_FILE), write: (record) => writeTrustRecord(home, record, SITE_ANSWERS_FILE) },
+      // The agent's own pairing, as `run` uses it, opened only when an answer needs Podster's request closed first.
+      closer: async () => {
+        const record = await state.load();
+        if (!record.gateway) throw new Error("not paired");
+        const keys = await chooseKeyStore(home);
+        return Poller.open({ origin: record.gateway, fetch: globalThis.fetch, secrets: keys.store, state, clock: systemClock, log });
+      },
+      log,
     });
   }
 

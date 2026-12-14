@@ -513,3 +513,4 @@ Rulings 1 to 9 come from the 2026-12-01 triage of issues 782 to 797, 10 to 17 fr
 1. **Copy link always names the task by its stable key**, as `/w/{room}/tasks/HW-24#submission-2`, never by the task's ID.
 2. **The link grammar is the one `crates/core/src/references.rs` reads:** `#submission-{n}` and `#message-{id}`. Opening such a link shows the task, scrolled to its target and marked briefly.
 3. A link is plain text. It grants nothing, and who may open the task still decides what it shows.
+4. **Amended (architect, 2026-12-14):** the task page and the API's task read resolve a stable key (`HW-24`) within the room's own tasks, authorized exactly as a read by ID; an unknown key answers the same not-found as an unknown ID.

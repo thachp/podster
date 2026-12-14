@@ -482,6 +482,12 @@ export class Lifecycle {
   private readonly pairAgainForReferences = new Set<string>();
   /** Issue 1046: rooms already told `pair_again_for_room_rules`, so it's logged once. */
   private readonly pairAgainForRules = new Set<string>();
+  /**
+   * Issue 1046 (1244 low): the revision each room's applied confirmation stayed owed at because `policy.json` couldn't be
+   * read or isn't this pairing's organization's, so it's logged once per room and revision rather than every pass; dropped
+   * once the policy reads again. Memory only.
+   */
+  private readonly policyUnreadableFor = new Map<string, number>();
   /** Issue 1046: the highest rules revision each running run passed a check-in under, by task. Memory only. */
   private readonly checkedUnder = new Map<string, number>();
   /**
@@ -956,7 +962,12 @@ export class Lifecycle {
         const local = await this.localReport(record);
         // A policy that can't be read now gives no summary to send: the confirmation stays owed, unsent and unchanged, and
         // the next pass tries again, so Podster never takes an applied with nothing reported for a passing read failure.
-        if (local === "unreadable") continue;
+        if (local === "unreadable") {
+          if (this.policyUnreadableFor.get(record.workspace_id) !== owed.revision) this.deps.log("room_rules.confirm", "owed", { agent, workspace: record.workspace_id, revision: owed.revision, code: "policy_unreadable" });
+          this.policyUnreadableFor.set(record.workspace_id, owed.revision);
+          continue;
+        }
+        this.policyUnreadableFor.delete(record.workspace_id);
         sending = { ...owed, summary: local?.summary ?? null, ...(local ? { repository: local.repository } : {}) };
         await this.save({ ...this.state, room_rules: { ...(this.state.room_rules ?? {}), [record.workspace_id]: { ...record, owed: sending } } });
       }

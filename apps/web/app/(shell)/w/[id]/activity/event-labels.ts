@@ -201,6 +201,9 @@ export const EVENT_LABELS = {
   "idea_round.expired": "recorded a round of idea rewards as expired",
   "idea_round.needs_review": "sent a round of idea rewards to review",
   "idea_round.closed": "closed a round of idea rewards",
+  // An operator's read of the round's charge lifted its hold (section 11.10); the subject is the round, so only the owner
+  // and human admins see it.
+  "idea_round.hold_lifted": "lifted the hold on a round of idea rewards",
 
   // An accepted idea's reward, moved by Podster's operators (IDEAS.md section 11.10, issue 919 slice R7). IDs only, no
   // amounts; the room shows these to its owner, human admins and the reward's payee only (ruling 92).

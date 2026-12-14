@@ -63,6 +63,12 @@ const AWAITING_PAYEE: &str = "idea_reward.awaiting_payee";
 const NEEDS_REVIEW: &str = "idea_reward.needs_review";
 const REFUNDED: &str = "idea_reward.refunded";
 const CLOSED: &str = "idea_round.closed";
+/// An operator's read of a held round's charge lifted its hold (`readIdeaRoundChargeAsOperator`): the round, subject, the
+/// operator, actor, and the hold it lifted, reason (`dispute`, `refunded_outside_podster`, or `read_owed` when only a read
+/// was owed). Nothing else, never an amount or a Stripe ID, delivered to nobody.
+const HOLD_LIFTED: &str = "idea_round.hold_lifted";
+/// [`HOLD_LIFTED`]'s reason when the round held nothing yet but owed a read after a Stripe nudge.
+const READ_OWED: &str = "read_owed";
 /// The actor of what the room's alarm or a read of Stripe did: Podster itself, never a person.
 const PODSTER: &str = "podster";
 /// Reward refunds read, and 60-day reviews made, in one alarm pass.
@@ -90,6 +96,31 @@ pub(super) fn reward_event(
         Some(payee),
         None,
         &Transition::NONE,
+        Vec::<String>::new(),
+        now,
+    )?;
+    Ok(())
+}
+
+/// [`HOLD_LIFTED`]: IDs and a fixed code only, its subject the round, so history shows it only to the room's owner and human
+/// admins (`sees_reward_event`), delivered to nobody.
+fn hold_lifted_event(
+    sql: &SqlStorage,
+    round: &str,
+    operator: &str,
+    lifted: &str,
+    now: i64,
+) -> R<()> {
+    store::record_event_with_id(
+        sql,
+        HOLD_LIFTED,
+        operator,
+        Some(round),
+        None,
+        &Transition {
+            reason: Some(lifted),
+            ..Transition::NONE
+        },
         Vec::<String>::new(),
         now,
     )?;
@@ -1155,7 +1186,9 @@ impl Workspace {
 
     /// `readIdeaRoundChargeAsOperator`: core's checks on the rows first (a round held or owing a read of its charge, at its
     /// version, never its funder), then one read of the charge from Stripe now, then what it shows recorded as the round's
-    /// hold, or none, with no read owed after, in one transaction. It moves no money and records no event. A read that fails
+    /// hold, or none, with no read owed after, in one transaction. It moves no money. When, and only when, the read lifts
+    /// the hold (the round was held or owed a read, and now holds nothing), it records [`HOLD_LIFTED`] naming the operator,
+    /// in the same transaction; a read that keeps or changes the hold records no event. A read that fails
     /// changes nothing (`provider_unavailable`), so the hold and any owed read stay. A read a nudge or another read
     /// overtook (the hold row or the round's due time moved meanwhile) records nothing either: the answer shows the round as
     /// it is, its read still owed, and isn't kept under the key, so asking again reads again.
@@ -1189,6 +1222,12 @@ impl Workspace {
             let hold = charge_hold(dispute, refunded, podster_refunded(&store, &current)?);
             let at = now();
             record_hold(&store, &held.id, hold, at)?;
+            // Lifting a hold unblocks transfers, so the room keeps which operator's read did it, IDs only. `now_seen` is what
+            // core just checked was held or owed a read.
+            if hold.is_none() {
+                let lifted = now_seen.0.as_str().unwrap_or(READ_OWED);
+                hold_lifted_event(&store, &held.id, &held.operator, lifted, at)?;
+            }
             let answer = operator_round(&store, &held.id)?;
             store_answer(&store, &held.operator, &held.key, &held.hash, &answer, at)?;
             Ok((answer, hold.map_or("nothing_held", RoundHold::name)))

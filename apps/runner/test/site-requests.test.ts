@@ -592,7 +592,7 @@ describe("podster config network closes Podster's request before it applies any 
     expect(left.close.events).toEqual(["close:left_out", "answers"]);
     expect(left.written.at(-1)?.answers.map((a) => a.outcome)).toEqual(["left_out"]);
     // IDs and codes only in the log: never the host.
-    expect([...once.logged, ...room.logged, ...left.logged].every((l) => !l.includes("pypi.org") && l.includes(SRQ))).toBe(true);
+    expect([...once.logged, ...room.logged, ...left.logged].every((l) => !/pypi\.org/.test(l) && l.includes(SRQ))).toBe(true);
     expect(once.logged).toEqual([logLine("site_request.closed", "closed", { workspace: ROOM, task: "tsk_one", target: SRQ, code: "added_once" })]);
     // A refused y, or a skip, closes nothing.
     const no = await command(["t", "n", ""], [request(), request({ key: "key_2", host: "files.example.com", filed_at: NOW + 1 })]);
@@ -629,7 +629,7 @@ describe("podster config network closes Podster's request before it applies any 
         expect(r.said.join("\n")).toContain(says);
         expect(r.said.join("\n")).toContain("nothing was changed or recorded for this one");
         expect(r.said.at(-1)).toBe("0 of 1 answered.");
-        expect(r.logged.every((l) => !l.includes("pypi.org") && l.includes('"outcome":"not_closed"'))).toBe(true);
+        expect(r.logged.every((l) => !/pypi\.org/.test(l) && l.includes('"outcome":"not_closed"'))).toBe(true);
       }
     });
   }

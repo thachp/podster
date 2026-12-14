@@ -87,7 +87,9 @@ pub(super) fn create(
     let invitee = body["invitee"]
         .as_object()
         .ok_or_else(ApiError::invalid_argument)?;
-    if invitee.keys().any(|k| k != "kind" && k != "email")
+    if invitee
+        .keys()
+        .any(|k| !closed::CREATE_INVITATION_PERSON.contains(&k.as_str()))
         || invitee.get("kind").and_then(Value::as_str) != Some("person")
     {
         return Err(ApiError::invalid_argument());

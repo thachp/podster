@@ -632,3 +632,39 @@ describe("Ideas refuse an extra field only to someone who may send one now (PR 1
     expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT count(*) AS n FROM idea").one().n)).toBe(1);
   });
 });
+
+describe("an invitation's invitee is closed too, for each kind", () => {
+  const INVITEES = [{ kind: "person", email: "someone@example.test" }, { kind: "agent", agent_id: "agt_cb_invited" }];
+
+  it("an owner's invitee with an unnamed field is refused and makes no invitation; the named fields make one", async () => {
+    const { id } = await room();
+    const ws = `/v1/workspaces/${id}`;
+    const pending = async () => (await must(OWNER, "GET", `${ws}/invitations`)).invitations.length as number;
+    for (const invitee of INVITEES) {
+      const before = await version(id);
+      for (const extra of [{ name: "Someone" }, { role: "admin" }]) {
+        const refused = await api(OWNER, "POST", `${ws}/invitations`, { policy_version: before, role: "member", invitee: { ...invitee, ...extra } });
+        expect([refused.status, refused.code], refused.text).toEqual([400, "invalid_argument"]);
+      }
+      const count = await pending();
+      expect(await version(id)).toBe(before);
+      await must(OWNER, "POST", `${ws}/invitations`, { policy_version: before, role: "member", invitee });
+      expect(await pending()).toBe(count + 1);
+    }
+  });
+
+  it("someone who may not invite is answered the same with or without one", async () => {
+    const { id } = await room();
+    const ws = `/v1/workspaces/${id}`;
+    for (const who of [CHECKER, OUTSIDER, OUTSIDER_ADMIN]) {
+      for (const invitee of INVITEES) {
+        const plain = await api(who, "POST", `${ws}/invitations`, { policy_version: await version(id), role: "member", invitee });
+        const extra = await api(who, "POST", `${ws}/invitations`, { policy_version: await version(id), role: "member", invitee: { ...invitee, ...EXTRA } });
+        expect([extra.status, extra.code], `${who.id}: ${extra.text}`).toEqual([plain.status, plain.code]);
+        expect(plain.status, plain.text).toBeGreaterThanOrEqual(400);
+        expect(plain.code).not.toBe("invalid_argument");
+      }
+    }
+    expect((await must(OWNER, "GET", `${ws}/invitations`)).invitations).toEqual([]);
+  });
+});

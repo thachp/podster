@@ -12,6 +12,8 @@ const passthrough = (body) => `export function allowedPassthrough(path: string) 
 check("comments are blanked, strings kept", blank('a // "x"\nb /* c */ "d // e"'), 'a       \nb         "d // e"');
 check("a regular expression's quote or slashes start nothing", blank('const r = /[&<>"\']/g; x = /^\\/a\\//.test(y); // gone'), 'const r = /[&<>"\']/g; x = /^\\/a\\//.test(y);        ');
 check("division isn't a regular expression", blank("a = b / c; // gone"), "a = b / c;        ");
+check("a template's ${…} is code, its text a string's", blank("t = `a ${f(\"x\", { b: `c ${d}` })} e`; // gone", { strings: true }), "t = `  ${f(\" \", { b: `  ${d}` })}  `;        ");
+check("a template is kept whole without strings", blank("t = `a ${f(`b`)} // c`;"), "t = `a ${f(`b`)} // c`;");
 check("a real refusal passes", passthroughRefuses(passthrough('  return !path.startsWith("/v1/agents") && !path.startsWith("/v1/pairing");'), "/v1/pairing"), true);
 check("an array entry passes", passthroughRefuses(passthrough('  return !["/v1/agents", "/v1/pairing"].some((p) => path.startsWith(p));'), "/v1/pairing"), true);
 check("a refusal in a line comment doesn't count", passthroughRefuses(passthrough('  // !path.startsWith("/v1/pairing")\n  return true;'), "/v1/pairing"), false);

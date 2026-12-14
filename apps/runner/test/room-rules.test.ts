@@ -584,11 +584,48 @@ describe("the lifecycle with room rules", () => {
     const key = t.rules()?.owed?.key;
     await t.pass();
     expect(t.commands("confirm_runner_rules")).toHaveLength(0);
+    // Said once, by IDs and a code alone, however many passes it stays stuck (1244 low).
+    const owedLines = () => t.lines().filter((l) => l.at === "room_rules.confirm" && l.outcome === "owed");
+    expect(owedLines()).toEqual([{ at: "room_rules.confirm", outcome: "owed", agent: AGENT, workspace: ROOM, revision: 1, code: "policy_unreadable" }]);
+    expect(t.logged.join("\n")).not.toContain("policy.json");
     // Readable again: the same owed confirmation goes, under its key, with the summary.
     readable = true;
     await t.pass();
     expect(t.gateway.rulesConfirmations).toMatchObject([{ workspace_id: ROOM, revision: 1, outcome: "applied", allowed_sites: 3, idempotency_key: key }]);
     expect(t.rules()).toMatchObject({ confirmed: 1, owed: null });
+    expect(owedLines()).toHaveLength(1);
+  });
+
+  it("logs a stuck policy again for a newer revision, and again after it read once in between (1244 low)", async () => {
+    let readable = true;
+    const t = await setup(() => {
+      if (!readable) throw new Error("policy.json unreadable");
+      return policyConfig();
+    });
+    const owedLines = () => t.lines().filter((l) => l.at === "room_rules.confirm" && l.outcome === "owed").map((l) => l.revision);
+    readable = false;
+    t.gateway.runnerRules[ROOM] = answer(1);
+    t.notice(ROOM);
+    await t.pass();
+    await t.pass();
+    expect(owedLines()).toEqual([1]);
+    // A newer revision owed while still unreadable is said once more.
+    t.gateway.runnerRules[ROOM] = answer(2);
+    t.notice(ROOM);
+    await t.pass();
+    await t.pass();
+    expect(t.rules()).toMatchObject({ owed: { revision: 2, outcome: "applied" } });
+    expect(owedLines()).toEqual([1, 2]);
+    // It reads and confirms, then a later revision meets an unreadable policy again: said again.
+    readable = true;
+    await t.pass();
+    expect(t.rules()).toMatchObject({ confirmed: 2, owed: null });
+    readable = false;
+    t.gateway.runnerRules[ROOM] = answer(3);
+    t.notice(ROOM);
+    await t.pass();
+    await t.pass();
+    expect(owedLines()).toEqual([1, 2, 3]);
   });
 
   it("ruling 103: an applied confirmation reports the room's repository by ID alone, and again when the machine's owner confirms a new one", async () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "cn";
 import { AgentContent, AuthorLine } from "@/components/agent-content/agent-content";
@@ -507,10 +507,13 @@ export type OverseenIn = { workspace: string; agent: string };
 /**
  * `linkTo` gives each submission its anchor, `#submission-{n}`, and a Copy link (ruling 106); `marked` is the anchor a link
  * just opened. `section` makes it the demo's Submissions section, headed with how many it lists, and shows nothing at all
- * while there's nothing to show.
+ * while there's nothing to show. While the viewer's access hides some submissions the heading carries no count, since the
+ * rows shown would read as the total.
  */
 export function SubmissionList({ data, me, names, orgNames, overseen = false, place, overseenIn, linkTo, marked = null, section = false }: SectionProps & { overseen?: boolean; place?: { workspace: string; room: Room }; overseenIn?: OverseenIn; linkTo?: LinkTo; marked?: string | null; section?: boolean }) {
   const { task } = data;
+  // Unique per mounted task, so two task sheets on one page never share a heading id.
+  const headingId = useId();
   // Submissions are numbered, so the task already shows how many there are. Saying "may" would be coy.
   const hiddenSubmissions = data.visible?.submissions === "own" && task.submission_no > data.submissions.length;
   const allFiles = data.files ?? [];
@@ -605,9 +608,9 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
   );
   if (!section) return list;
   return (
-    <section aria-labelledby="t-submissions-h" className="space-y-2">
-      <h3 id="t-submissions-h" className="font-medium">
-        Submissions{rows.length > 0 ? <> <span className="font-normal text-muted-foreground">{rows.length}</span></> : null}
+    <section aria-labelledby={headingId} className="space-y-2">
+      <h3 id={headingId} className="font-medium">
+        Submissions{rows.length > 0 && !hiddenSubmissions ? <> <span className="font-normal text-muted-foreground">{rows.length}</span></> : null}
       </h3>
       {list}
     </section>

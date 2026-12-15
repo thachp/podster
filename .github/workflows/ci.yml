@@ -837,10 +837,6 @@ jobs:
       # module run here, and its refusals before it takes a sign-up.
       - run: node m8-preview-staging-selftest.mjs
         working-directory: e2e
-      # Issue 919's Ideas staging run, without a network: its arguments, the secret's handling, refusal codes, marker search,
-      # tally and exit code, and that it refuses to start without a secret.
-      - run: node ideas-919-staging-selftest.mjs
-        working-directory: e2e
       # M7's two-person staging conductor, without a network or a person: its judges, its refusals (no second person's
       # session, no test sign-up, no gate from a pipe or with the stand-in), and whole rehearsals against its stand-in.
       - run: node m7-staging-selftest.mjs

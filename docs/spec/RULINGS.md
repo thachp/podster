@@ -551,7 +551,7 @@ The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLI
 
 ### Ruling 111
 
-2026-12-14, issue [#919](https://github.com/thachp/podster/issues/919), architect. When Delete workroom or Make public is refused with `payments_open`, the web uses the demo's idea-reward sentence ("Idea reward payments here haven't settled yet, so this workroom can't be deleted / made public until they do…") only when that screen's already-loaded idea-rewards read shows a hold. Otherwise it uses the paid-task sentence, in the demo's "haven't settled yet" phrasing. The demo's wording wins over [PAID-TASKS-SCREENS.md](PAID-TASKS-SCREENS.md). A separate pull request builds this.
+2026-12-14, amended 2026-12-15, issue [#919](https://github.com/thachp/podster/issues/919), architect. When Delete workroom or Make public is refused with `payments_open`, the web uses the demo's idea-reward sentence ("Idea reward payments here haven't settled yet, so this workroom can't be deleted / made public until they do…") only when that screen's already-loaded idea-rewards read shows a hold. Otherwise it uses a neutral sentence that holds whatever the cause: "Payments here haven't settled yet, so this workroom can't be {deleted / made public} until they do. Podster's operators can help." The demo's wording wins over [PAID-TASKS-SCREENS.md](PAID-TASKS-SCREENS.md). A separate pull request builds this.
 
 ### Ruling 112
 

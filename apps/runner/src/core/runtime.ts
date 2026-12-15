@@ -66,6 +66,8 @@ export type LogFields = {
   bytes?: number;
   /** A room's Runner rules revision (issue 1046): a number, never a rule. */
   revision?: number;
+  /** Whole seconds Runner will wait before trying again, when a 429's Retry-After set it. */
+  wait_s?: number;
 };
 export type Logger = (at: string, outcome: string, fields?: LogFields) => void;
 
@@ -79,7 +81,7 @@ const HOST_VALUE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-
 const STAGE_VALUE = /^[a-z]{1,16}$/;
 const TYPE_VALUE = /^(null|array|object|string|number|boolean|undefined|bigint|symbol|function)$/;
 const SHA_VALUE = /^[0-9a-f]{64}$/;
-const NUMBER_FIELDS = new Set(["seq", "count", "status", "length", "home_files", "tmp_files", "version", "bytes", "revision"]);
+const NUMBER_FIELDS = new Set(["seq", "count", "status", "length", "home_files", "tmp_files", "version", "bytes", "revision", "wait_s"]);
 const ID_FIELDS = new Set(["agent", "plugin_agent", "workspace", "task", "attempt_id", "run", "target"]);
 const CODE_FIELDS = new Set(["code", "tool", "kind"]);
 

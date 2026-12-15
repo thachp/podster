@@ -27,6 +27,7 @@ pub mod outputs;
 pub mod pairing;
 pub mod payments;
 pub mod payouts;
+pub mod person_access;
 pub mod preview;
 pub mod provenance;
 pub mod public;

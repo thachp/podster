@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checksLine, explainWorkLog, isEdited, itemCount, itemProblem, logPath, lostControl, offers, overseenLogPath, summaryOf, withItem, withoutItem, type Reported } from "./work-log-model";
+import { checksLine, editBody, excerptsOf, explainWorkLog, hiddenCount, hiddenNote, isEdited, itemCount, itemProblem, logPath, lostControl, offers, overseenLogPath, plainExcerpt, summaryOf, withItem, withoutExcerpt, withoutItem, type Reported } from "./work-log-model";
 
 // A submission's Agent work log (issue 980): the demo's words and what the page offers. The room decides; these only word it.
 
@@ -64,5 +64,35 @@ describe("the work log model", () => {
 
   it("builds the log's path with each ID encoded", () => {
     expect(logPath("ws_1", "tsk/1", 2)).toBe("/api/v1/workspaces/ws_1/tasks/tsk%2F1/submissions/2/work-log");
+  });
+
+  it("reads excerpts defensively, and always sends them back with an edit (ruling 115)", () => {
+    expect(excerptsOf({ excerpts: null })).toEqual([]);
+    expect(excerptsOf({ excerpts: ["One.", 7 as unknown as string, "Two."] })).toEqual(["One.", "Two."]);
+    expect(withoutExcerpt(["One.", "Two.", "Three."], 1)).toEqual(["One.", "Three."]);
+    expect(editBody(4, LISTS, [])).toEqual({ version: 4, ...LISTS, excerpts: [] });
+    expect(editBody(4, LISTS, ["One."]).excerpts).toEqual(["One."]);
+  });
+
+  it("keeps an excerpt's line breaks and drops hidden characters", () => {
+    expect(plainExcerpt(" First line\r\nsecond\u202Eline\u0007 ")).toBe("First line\nsecondline");
+    expect(plainExcerpt("<b>x</b>")).toBe("<b>x</b>");
+  });
+
+  it("turns a tab into a space, so words don't fuse", () => {
+    expect(plainExcerpt("a\tb")).toBe("a b");
+    expect(hiddenCount("a\tb\r\nc")).toBe(0);
+  });
+
+  it("counts and marks the hidden characters the display leaves out", () => {
+    // A Unicode tag character (two UTF-16 units, one character), a bidi override, a zero-width space and a bell.
+    const text = "Keep\u{E0041} it\u202E short\u200B\u0007";
+    expect(plainExcerpt(text)).toBe("Keep it short");
+    expect(hiddenCount(text)).toBe(4);
+    expect(hiddenNote(text)).toBe("Contains 4 hidden characters");
+    expect(hiddenNote("x\u200By")).toBe("Contains 1 hidden character");
+    // Joiners some scripts need are kept, and not counted.
+    expect(hiddenCount("\u0645\u200C\u06CC")).toBe(0);
+    expect(hiddenNote("Plain.")).toBeNull();
   });
 });

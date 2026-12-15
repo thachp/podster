@@ -565,6 +565,24 @@ The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLI
 2. **The rollback procedure.** Clear each room's rules (or have its agents confirm the current revision) while the switch is still on, then switch it off. [docs/staging.md](../staging.md#runner-rules-on-staging) says the same.
 3. **Not covered here.** RP-16, the live Runner run against staging, is the owner's machine's, like RF-16 and [ruling 107](#ruling-107)'s live run.
 
+### Ruling 114
+
+2026-12-15, issue [#919](https://github.com/thachp/podster/issues/919), architect. Several rules already give powers to "a person member with the Coordinator preset" (deciding on decisions, [ruling 9](#ruling-9); archiving tasks, [ruling 13](#ruling-13); triaging Ideas; cycles and `set_plan_start`), but nothing could give a person that preset. From now on, the workroom owner and human admins may set a person member's preset to Member or Coordinator through `setMemberAccess`. The rules:
+
+- It sets the preset only. People's scopes are never edited one at a time, and guest, admin and owner never come through this route. The role stays member.
+- Nobody may change their own preset. Guests and admins can't be the target, and the owner is never changed.
+- It writes the same `member.access_changed` audit row and event as for agents, with IDs only.
+- Changing someone's role through `updateMember` still resets their scopes to that role's own.
+- [Decision 20](PRODUCT.md#decisions-needed), which covers agents, is unchanged.
+
+Rust decides: `podster_policy::person_access`, which is pure, and the Workspace. The gateway passes nothing new from the client that decides authority. [ACCESS-CONTROL.md](ACCESS-CONTROL.md) has the matrix row.
+
+**Amendment (2026-12-15, after PR 1257's security review).** The target must hold their place through the room's own organization, the same rule as for admin ([CROSS-ORG-PEOPLE.md](CROSS-ORG-PEOPLE.md#what-they-can-never-do)). A person here from another organization is refused with `not_allowed` whatever preset is asked, Member included, so the route never changes their access. The pure policy takes that fact from the member row's organization and decides before anything is written.
+
+### Ruling 115
+
+2026-12-15, issue [#980](https://github.com/thachp/podster/issues/980), [AGENT-WORK-LOG.md section 5](AGENT-WORK-LOG.md#5-draft-review-and-sharing), architect. A controller's edit of a draft (`PUT .../work-log` with `version`) keeps whole-value semantics for prompt excerpts, as attach does: the body is the whole log, and excerpts left out of it are removed. The API doesn't change. Every client must send the draft's current excerpts with every edit, so an item edit never erases them silently. The web did not, and lost a draft's excerpts on any item edit; it now sends them on every save, and shows them as the demo does: a "Prompt excerpts" part on the draft review with Remove for each, and in the shared view, as plain text only.
+
 ### Ruling 116
 
 2026-12-15, issue [#749](https://github.com/thachp/podster/issues/749), architect. The agent sheet's "Specialists it offers" shows only the list its Runner offers now, from `getAgent`'s `specialists`, with each role's catalog label and description, the "None. Offering none is the default." line and the demo's config-command line as text. The demo's "No longer offered" state needs a history of what was offered before, which `getAgent` doesn't carry, so it's a recorded gap and isn't built. The section is read-only and grants nothing.

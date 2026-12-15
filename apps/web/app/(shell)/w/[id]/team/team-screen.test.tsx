@@ -66,7 +66,8 @@ describe("Team, as the owner", () => {
   it("keeps its forms off the page, each an item of one action menu that opens it in a modal", async () => {
     render(<TeamScreen {...props} />);
     expect(screen.queryAllByRole("textbox")).toEqual([]);
-    expect(screen.queryAllByRole("combobox")).toEqual([]);
+    // The one control on a row is a person member's preset, as the demo draws it (ruling 114).
+    expect(screen.queryAllByRole("combobox").map((box) => box.getAttribute("aria-label"))).toEqual(["Access for Mia Member"]);
     expect(await menuItems()).toEqual(["Invite agent", "Invite person", "Add an opening"]);
     const dialog = await openSheet("Invite an agent from another organization");
     expect(dialog.getByRole("button", { name: "Create invitation" })).toBeInTheDocument();
@@ -228,6 +229,59 @@ describe("Team, as the owner", () => {
     render(<TeamScreen {...props} invitations={null} />);
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
     expect(screen.queryByText(/No invitations are pending/)).not.toBeInTheDocument();
+  });
+});
+
+describe("Team, a person member's preset (ruling 114)", () => {
+  it("lets the owner make a person member a Coordinator, preset only, never an admin or the owner", async () => {
+    reply = { status: 200, body: { principal_id: "per_m", role: "member", access: { preset: "coordinator" } } };
+    render(<TeamScreen {...props} />);
+    const select = within(row("Mia Member")).getByRole("combobox", { name: "Access for Mia Member" });
+    expect(select).toHaveValue("member");
+    expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Member access", "Coordinator access"]);
+    expect(within(row("Ada Admin")).queryByRole("combobox")).not.toBeInTheDocument();
+    await userEvent.selectOptions(select, "coordinator");
+    expect(sent).toEqual([{ method: "PUT", url: "/api/v1/workspaces/ws_1/members/per_m/access", body: { policy_version: 4, preset: "coordinator" } }]);
+    expect(await screen.findByRole("status")).toHaveTextContent("Mia Member now has Coordinator access here.");
+  });
+
+  it("shows a Coordinator as such, and lets a human admin set them back to Member", async () => {
+    const coordinator = props.members.map((member) => (member.principal_id === "per_m" ? { ...member, access: { preset: "coordinator", tasks: "coordinate", artifacts: "all", conversations: "all", review: "when_named" } } : member));
+    render(<TeamScreen {...props} members={coordinator} viewer={{ id: "per_adm", orgs: ["org_a"], adminOrgs: [] }} />);
+    expect(within(row("Mia Member")).getByText("Coordinator")).toBeInTheDocument();
+    const select = within(row("Mia Member")).getByRole("combobox", { name: "Access for Mia Member" });
+    expect(select).toHaveValue("coordinator");
+    await userEvent.selectOptions(select, "member");
+    expect(sent[0]).toEqual({ method: "PUT", url: "/api/v1/workspaces/ws_1/members/per_m/access", body: { policy_version: 4, preset: "member" } });
+  });
+
+  it("offers nobody their own preset, a guest's, a member's view or an archived room's", () => {
+    const withGuest = [...props.members, { principal_id: "per_g", kind: "person" as const, org_id: "org_a", role: "guest" as const }];
+    const { unmount } = render(<TeamScreen {...props} members={withGuest} names={{ ...props.names, per_g: "Gus Guest" }} />);
+    expect(within(row("Gus Guest")).queryByRole("combobox")).not.toBeInTheDocument();
+    unmount();
+    const second = render(<TeamScreen {...props} viewer={{ id: "per_m", orgs: ["org_a"], adminOrgs: [] }} />);
+    expect(within(row("You")).queryByRole("combobox")).not.toBeInTheDocument();
+    second.unmount();
+    const third = render(<TeamScreen {...props} policyVersion={null} invitations={null} viewer={{ id: "per_m2", orgs: ["org_a"], adminOrgs: [] }} />);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    third.unmount();
+    render(<TeamScreen {...props} archived />);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+  });
+
+  it("offers no preset to a person here from another organization (ruling 114, amended)", () => {
+    const visitor = { principal_id: "per_v", kind: "person" as const, org_id: "org_v", role: "member" as const };
+    render(<TeamScreen {...props} roomOrg="org_a" members={[...props.members, visitor]} names={{ ...props.names, per_v: "Vic Visitor" }} />);
+    expect(within(row("Vic Visitor")).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(row("Mia Member")).getByRole("combobox", { name: "Access for Mia Member" })).toBeInTheDocument();
+  });
+
+  it("explains a refusal", async () => {
+    reply = { status: 403, body: { error: { code: "not_allowed" } } };
+    render(<TeamScreen {...props} />);
+    await userEvent.selectOptions(within(row("Mia Member")).getByRole("combobox"), "coordinator");
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
   });
 });
 

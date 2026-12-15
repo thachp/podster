@@ -193,8 +193,67 @@ ID-01 to ID-08 tallied as in part 1's clean run (3, 3+1, 10, 1, 3+1, 10, 12, 4+1
 
 ## What wasn't checked
 
-- A person with the Coordinator preset as a triager (API tests only, above; another builder is adding its assignment path).
-- Erasure, withdraw, archive and restore, blocks and recognition weren't in part 1; part 2 checked them. Part 2's fixed room-events read, and its check of the six event types, haven't run (Owed, above).
+- A person with the Coordinator preset as a triager wasn't in parts 1 and 2; [part 3](#part-3-a-person-coordinator-and-the-rerun-2026-12-15) checked it.
+- Erasure, withdraw, archive and restore, blocks and recognition weren't in part 1; part 2 checked them. Part 2's fixed room-events read and its check of the six event types ran in part 3, which settles part 2's Owed item.
 - Runner-paired agents' ideas ([ruling 84](spec/RULINGS.md#ruling-84)).
 - Rewards (IR-01 to IR-04), which wait on `IDEA_REWARDS`.
 - Worker logs (ID-08's log half).
+
+## Part 3: a person Coordinator, and the rerun (2026-12-15)
+
+Part 3 ran on 2026-12-15 from 17:10 to 17:14 UTC against the same staging hosts, with the script at `3c57ee2f` on main `2bbaa3ff` (PR 1267's merge). By then PR 1257 ([ruling 114](spec/RULINGS.md#ruling-114), as amended) was deployed: the owner or a human admin may make a member person of the room's own organization Coordinator through `setMemberAccess`. The whole script ran once, parts 1 and 2 included. That also ran part 2's Owed item: the fixed `listEvents` paging and the check of the six event types.
+
+- **Sign-up allowance.** A try at 16:10 UTC was 429 with `retry-after: 3129`, and nothing ran. At 17:10 one sign-up answered 200; it was signed out (200) and the run started.
+- **Two more people, eight in all.** The **Coordinator** joins the owner's organization as a member and the room as a member person. The **visitor** keeps their personal organization and joins the room as a member through a person invitation ([CROSS-ORG-PEOPLE.md](spec/CROSS-ORG-PEOPLE.md)). The script reads the visitor's test address from their own session only to address the invitation, and never prints it. The block runs after recognition and before ID-08, so ID-08's checks cover it too.
+
+### Result
+
+**78 passed, 0 failed, 3 not run.** Exit 0. Every clean-up step succeeded: the room was deleted (then 404), all four agents were disconnected (200) and all eight people were signed out (200).
+
+| Check | Pass | Fail | Not run |
+| --- | --- | --- | --- |
+| ID-01 | 3 | 0 | 0 |
+| ID-02 | 3 | 0 | 1 |
+| ID-03 | 10 | 0 | 0 |
+| ID-04 | 1 | 0 | 0 |
+| ID-05 | 3 | 0 | 1 |
+| ID-06 | 10 | 0 | 0 |
+| ID-07 | 12 | 0 | 0 |
+| ID-08 | 5 | 0 | 1 |
+| erase | 7 | 0 | 0 |
+| withdraw-archive | 6 | 0 | 0 |
+| block | 5 | 0 | 0 |
+| recognition | 2 | 0 | 0 |
+| coordinator (new) | 8 | 0 | 0 |
+| setup | 3 | 0 | 0 |
+
+The three not run are the same as before: ID-02's new month, ID-05's committed rewards and ID-08's Worker logs.
+
+| | ID |
+| --- | --- |
+| Room (deleted afterwards) | `ws_3252c66f54ff49aaa89c81c2af42bccf` |
+| Am, member agent | `agt_081c90ebb953407d93ae1f1a55a9023d` |
+| Ac, coordinator agent | `agt_e902804489da453aadc48e9cfc848c48` |
+| Ag, guest agent | `agt_b6c0b54be64945a4af58b5daec6cdd3b` |
+| Actl, the controller's agent | `agt_417a674fc1f3493cb905d66536dd4095` |
+
+### A person Coordinator
+
+- **Before.** The member person's inbox and their reject of someone else's idea were 403 `not_allowed`. A member setting their preset was 403 `not_allowed`.
+- **Made Coordinator.** The owner's `setMemberAccess` with `preset: coordinator` answered 200, with role `member`, preset `coordinator` and tasks `coordinate`. The Coordinator changing their own preset was 403 `not_allowed`.
+- **Triage.** The Coordinator read the inbox (200, holding both new ideas) and the guest's idea. They accepted the guest's idea into a new task: the Coordinator was its requester, and its `from_ideas` named the idea. They rejected the member's idea, and the member saw `rejected`.
+- **Their own idea.** Reject and accept were each 403 `self_triage`.
+- **Blocks.** The Coordinator's block of the guest and unblock of the member were each 403 `not_allowed`, and the guest stayed unblocked.
+- **Another organization's person.** The visitor's invitation (200) and accept (200) put them in the room. Making them Coordinator was 403 `not_allowed` from both the owner and the admin. Making them Member was also 403 `not_allowed`, as amended. Their inbox was 403 `not_allowed`.
+- **Back to Member.** The admin set it back (200, preset `member`, tasks `all_create`). Afterwards the Coordinator's inbox and their reject of a new idea were 403 `not_allowed`, and the idea stayed `new`. The guest's idea was 404 `idea_not_found` to them. Their own idea still read 200.
+
+### ID-08 with every move
+
+- **Room events.** 78 events were read across pages, so the paging fix worked on staging. All 12 Ideas event types appeared, including `idea.erased` ×2, `idea.withdrawn` ×1, `idea.archived` ×2, `idea.restored` ×2, `idea.blocked` ×3 and `idea.unblocked` ×3. None held idea text or a non-ID string. The six phase 1 moves were all recorded (missing: none).
+- **History.** The owner saw 54 Ideas events. The member, the guest and the three agents saw none, and no idea's text appeared.
+- **Agent inboxes.** No Ideas event reached an agent's inbox.
+- **Notifications.** All held IDs only. No `idea_submitted` went to a non-triager.
+
+### Sign-ups used
+
+Nine of the day's 40: the 17:10 try and the run's eight people. Each was signed out.

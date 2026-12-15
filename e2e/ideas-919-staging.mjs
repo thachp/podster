@@ -6,8 +6,9 @@
 //
 // It signs up five test people on staging (owner, admin, member, guest, outsider), connects three MCP agents (member,
 // coordinator, guest) as the owner, then a sixth person (an organization admin, a plain member of the room) and their
-// agent, so a block on that person can be seen to reach their agent's ideas. It runs the checks and then deletes the
-// room, disconnects the agents and signs the people out.
+// agent, so a block on that person can be seen to reach their agent's ideas, and last a seventh (a member person of the
+// owner's organization, made Coordinator) and an eighth (a visitor from another organization, invited by email): eight
+// test sign-ups in all. It runs the checks and then deletes the room, disconnects the agents and signs the people out.
 // Output: IDs, statuses, codes, counts and booleans only. Every idea title, description, reject reason and file name
 // is a random marker that is never printed. Web checks use Playwright with child-env.mjs's environment.
 //
@@ -16,14 +17,15 @@
 // "new month" half can't run on staging (nothing moves a room's clock), so it's recorded as not run and covered by API
 // tests. IDEA_REWARDS and every other gateway switch are left alone: rewards are phase 2.
 //
-// Who may triage: the owner and human admins, and person Coordinators. Since ruling 114 the owner or an admin can make a
-// person a Coordinator through setMemberAccess, but this run doesn't yet, so person Coordinators are covered by the API tests.
+// Who may triage: the owner and human admins, and person Coordinators. Since ruling 114 (as amended) the owner or an admin
+// makes a member person of the room's own organization Coordinator through setMemberAccess; the "coordinator" block checks
+// that person's triage, and that a person from another organization is refused.
 //
 // Exit code: 0 when every check that ran passed; 1 when any check failed or errored, or a clean-up step failed (making
 // the room private, deleting it, disconnecting an agent or signing a person out); 2 for a bad argument or no secret.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { agentAnswerOk, codeOf, erasedOk, isIdeaEvent, Markers, oneWins, onlySubmitTool, ideaTools, parseArgs, recognitionOk, refusedOutright, STAGING, STAGING_APP, takeSecret, Tally, textFields, USAGE } from "./ideas-919-staging-lib.mjs";
+import { agentAnswerOk, codeOf, erasedOk, isIdeaEvent, Markers, oneWins, onlySubmitTool, ideaTools, parseArgs, personPresetOk, recognitionOk, refusedOutright, STAGING, STAGING_APP, takeSecret, Tally, textFields, USAGE } from "./ideas-919-staging-lib.mjs";
 
 const parsed = parseArgs(process.argv.slice(2));
 if (parsed.help) {
@@ -53,7 +55,7 @@ const rec = tally.rec.bind(tally);
 const step = tally.step.bind(tally);
 const people = [];
 /** Markers the run writes as a task's own title or instructions (a triager's words), not as an idea's text. */
-const TASK_TEXT = ["ta", "ti", "ex", "exi", "race1", "racei1", "race2", "racei2", "agt", "agi", "agtt", "agti"];
+const TASK_TEXT = ["ta", "ti", "ex", "exi", "race1", "racei1", "race2", "racei2", "agt", "agi", "agtt", "agti", "kt", "ki", "kct", "kci"];
 const agents = [];
 
 async function newPerson(label) {
@@ -411,7 +413,7 @@ try {
   // ---------------- Phase 1's other parts: erase, withdraw, archive and restore, blocks, recognition ----------------
   // ID-01 to ID-08 don't name these, but phase 1 has them (IDEAS.md sections 7.1, 8 and 10, and the contract's routes).
   // They run after ID-07's reads, since erasing idea A changes what it shows, and before ID-08, so its event, history and
-  // notification checks cover their events too. Rewards stay out (IDEA_REWARDS is off), and so does a person Coordinator.
+  // notification checks cover their events too. Rewards stay out (IDEA_REWARDS is off). A person Coordinator follows them.
   const roomy = await setSettings({ monthly_limit: 12 });
   rec("setup", "Raise the monthly limit for the remaining checks", roomy.ok && roomy.body?.monthly_limit === 12, `limit=${roomy.status} ${roomy.body?.monthly_limit}`);
 
@@ -563,6 +565,87 @@ try {
     const byOutsider = await recog(outsider, guest.id);
     const anon = await T.http(`/api${W}/ideas/recognition?person=${encodeURIComponent(guest.id)}`, { method: "GET", retry: false });
     rec("recognition", "An agent's ID is refused; an outsider and a signed-out visitor are refused", agentId.code === "invalid_argument" && byOutsider.status === 404 && refusedOutright(anon.status), `agent ID=${agentId.status} ${agentId.code} outsider=${byOutsider.status} ${byOutsider.code} signed out=${anon.status}`);
+  });
+
+  // ---------------- A person Coordinator (ruling 114, as amended) ----------------
+  // Two more people: the Coordinator, a plain member person of the owner's organization, and a visitor from another
+  // organization, invited into the room by email as a member (decision 239). The visitor's address is read from their own
+  // session, only to address the invitation, and never printed. Before ID-08, so its checks also cover these moves.
+  await step("coordinator", "A person Coordinator", async () => {
+    const coord = await newPerson("qa919-coordinator");
+    const { token } = await owner.must("POST", `/orgs/${team}/invitations`, { role: "member" });
+    await coord.must("POST", "/org-invitations/accept", { token });
+    coord.actingOrg = team;
+    await addPerson(coord, "member");
+    ids.coordinator = coord.id;
+    const access = async (who, target, preset) => who.dash("PUT", `${W}/members/${target.id}/access`, { preset, policy_version: await owner.policyVersion(room) }, { retry: false });
+
+    const k1 = await newIdea(guest, "k1");
+    const k2 = await newIdea(member, "k2");
+    Object.assign(ids, { ideaK1: k1.id, ideaK2: k2.id });
+    const inboxBefore = await list(coord, "inbox");
+    const rejectBefore = await act(coord, k2.id, "reject", { version: k2.version });
+    const byMember = await access(member, coord, "coordinator");
+    rec("coordinator", "Before: a plain member person has no inbox and can't triage; a member can't make anyone Coordinator", inboxBefore.code === "not_allowed" && rejectBefore.code === "not_allowed" && byMember.status === 403 && byMember.code === "not_allowed", `inbox=${inboxBefore.status} ${inboxBefore.code} reject=${rejectBefore.status} ${rejectBefore.code} member sets Coordinator=${byMember.status} ${byMember.code}`);
+
+    const set = await access(owner, coord, "coordinator");
+    const self = await access(coord, coord, "member");
+    rec("coordinator", "The owner makes a same-organization member person Coordinator (role stays member); they can't change their own", set.ok && personPresetOk(set.body, coord.id, "coordinator") && self.status === 403 && self.code === "not_allowed", `set=${set.status} ${set.code ?? ""} role=${set.body?.role} preset=${set.body?.access?.preset} tasks=${set.body?.access?.tasks} own change=${self.status} ${self.code}`);
+
+    const inbox = await list(coord, "inbox");
+    const rows = inbox.body?.ideas ?? [];
+    const readOther = await read(coord, k1.id);
+    rec("coordinator", "The Coordinator reads the Ideas inbox and others' ideas", inbox.ok && rows.some((i) => i.id === k1.id) && rows.some((i) => i.id === k2.id) && readOther.ok && readOther.body?.id === k1.id, `inbox=${inbox.status} rows=${rows.length} has both new ideas=${rows.some((i) => i.id === k1.id) && rows.some((i) => i.id === k2.id)} read guest's idea=${readOther.status}`);
+
+    const acc = await act(coord, k1.id, "accept", { version: k1.version, title: M.make("kt"), instructions: M.make("ki"), deliverable_types: ["note"] });
+    const taskK = acc.body?.task?.id;
+    ids.taskK = taskK;
+    const t = taskK ? await taskOf(owner, taskK) : null;
+    const rj = await act(coord, k2.id, "reject", { version: k2.version, reason: M.make("kr") });
+    const seenK2 = await read(member, k2.id);
+    rec("coordinator", "The Coordinator accepts someone else's idea into a new task and rejects another's", acc.ok && acc.body?.status === "accepted" && t?.requester === coord.id && JSON.stringify(t?.from_ideas) === JSON.stringify([k1.id]) && rj.ok && rj.body?.status === "rejected" && seenK2.ok && seenK2.body?.status === "rejected", `accept=${acc.status} ${acc.body?.status ?? acc.code} requester is Coordinator=${t?.requester === coord.id} from_ideas=${JSON.stringify(t?.from_ideas) === JSON.stringify([k1.id]) ? "[k1]" : JSON.stringify(t?.from_ideas)} reject=${rj.status} ${rj.body?.status ?? rj.code} sender sees=${seenK2.body?.status}`);
+
+    const own = await newIdea(coord, "kc");
+    ids.ideaKc = own.id;
+    const ownRj = await act(coord, own.id, "reject", { version: own.version });
+    const ownAcc = await act(coord, own.id, "accept", { version: own.version, title: M.make("kct"), instructions: M.make("kci"), deliverable_types: ["note"] });
+    rec("coordinator", "The Coordinator is refused self_triage on their own idea", ownRj.status === 403 && ownRj.code === "self_triage" && ownAcc.status === 403 && ownAcc.code === "self_triage", `reject own=${ownRj.status} ${ownRj.code} accept own=${ownAcc.status} ${ownAcc.code}`);
+
+    const block = await coord.dash("PUT", `${W}/ideas/blocks/${guest.id}`, {}, { retry: false });
+    const unblock = await coord.dash("DELETE", `${W}/ideas/blocks/${member.id}`, {}, { retry: false });
+    const guestSends = await settingsOf(guest);
+    rec("coordinator", "The Coordinator can't block or unblock (owner and human admins only)", block.status === 403 && block.code === "not_allowed" && unblock.status === 403 && unblock.code === "not_allowed" && guestSends.body?.blocked !== true, `block=${block.status} ${block.code} unblock=${unblock.status} ${unblock.code} guest blocked=${guestSends.body?.blocked}`);
+
+    // The visitor: another organization's person, a member here through a person invitation.
+    const visitor = await newPerson("qa919-visitor");
+    ids.visitor = visitor.id;
+    const session = await T.http("/api/auth/get-session", { headers: { cookie: visitor.cookie, origin: T.base } });
+    const email = (await session.json().catch(() => null))?.user?.email;
+    if (typeof email !== "string" || !email.includes("@")) throw new Error(`the visitor's session gave no address (${session.status})`);
+    const inv = await owner.dash("POST", `${W}/invitations`, { policy_version: await owner.policyVersion(room), role: "member", invitee: { kind: "person", email } });
+    if (!inv.ok || typeof inv.body?.token !== "string") throw new Error(`person invitation ${inv.status} ${inv.code}`);
+    const joined = await visitor.dash("POST", "/v1/invitations/accept", { token: inv.body.token, org_id: visitor.personalOrg });
+    let inRoom = await visitor.dash("GET", W);
+    for (let i = 0; i < 10 && !inRoom.ok; i++) {
+      await sleep(2000);
+      inRoom = await visitor.dash("GET", W);
+    }
+    const visitorCoord = await access(owner, visitor, "coordinator");
+    const visitorCoordByAdmin = await access(admin, visitor, "coordinator");
+    const visitorMember = await access(owner, visitor, "member");
+    const visitorInbox = await list(visitor, "inbox");
+    rec("coordinator", "A person from another organization can't be made Coordinator, or even Member, by this route (not_allowed)", joined.ok && inRoom.ok && visitor.personalOrg !== team && visitorCoord.status === 403 && visitorCoord.code === "not_allowed" && visitorCoordByAdmin.status === 403 && visitorCoordByAdmin.code === "not_allowed" && visitorMember.status === 403 && visitorMember.code === "not_allowed" && visitorInbox.code === "not_allowed", `invite=${inv.status} accept=${joined.status} ${joined.code ?? ""} in room=${inRoom.status} own org is another=${visitor.personalOrg !== team} owner Coordinator=${visitorCoord.status} ${visitorCoord.code} admin Coordinator=${visitorCoordByAdmin.status} ${visitorCoordByAdmin.code} owner Member=${visitorMember.status} ${visitorMember.code} visitor inbox=${visitorInbox.status} ${visitorInbox.code}`);
+
+    // Back to Member, by the admin: the inbox and triage go with it; their own idea stays theirs.
+    const back = await access(admin, coord, "member");
+    const k3 = await newIdea(guest, "k3");
+    ids.ideaK3 = k3.id;
+    const inboxAfter = await list(coord, "inbox");
+    const rejectAfter = await act(coord, k3.id, "reject", { version: k3.version });
+    const readAfter = await read(coord, k1.id);
+    const ownAfter = await read(coord, own.id);
+    const k3After = await read(owner, k3.id);
+    rec("coordinator", "Set back to Member: no inbox, no triage, others' ideas hidden; their own still readable", back.ok && personPresetOk(back.body, coord.id, "member") && inboxAfter.code === "not_allowed" && rejectAfter.code === "not_allowed" && k3After.body?.status === "new" && readAfter.status === 404 && readAfter.code === "idea_not_found" && ownAfter.ok && M.hits([inboxAfter.body, readAfter.body], ["k1t", "k1d", "k3t", "k3d"]).length === 0, `back=${back.status} ${back.code ?? ""} preset=${back.body?.access?.preset} tasks=${back.body?.access?.tasks} inbox=${inboxAfter.status} ${inboxAfter.code} reject=${rejectAfter.status} ${rejectAfter.code} idea still new=${k3After.body?.status === "new"} read guest's=${readAfter.status} ${readAfter.code} read own=${ownAfter.status}`);
   });
 
   // ---------------- ID-08: events, notifications, inboxes ----------------

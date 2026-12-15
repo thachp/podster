@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnv } from "./child-env.mjs";
-import { agentAnswerOk, CHECKS, codeOf, isIdeaEvent, Markers, oneWins, onlySubmitTool, parseArgs, refusedOutright, SECRET_ENV, takeSecret, Tally, textFields } from "./ideas-919-staging-lib.mjs";
+import { agentAnswerOk, CHECKS, codeOf, erasedOk, EXTRA_CHECKS, recognitionOk, isIdeaEvent, Markers, oneWins, onlySubmitTool, parseArgs, refusedOutright, SECRET_ENV, takeSecret, Tally, textFields } from "./ideas-919-staging-lib.mjs";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`Usage: node ideas-919-staging-selftest.mjs
@@ -73,6 +73,12 @@ const won = { ok: true, status: 200 };
 const lost = { ok: false, status: 409, code: "version_conflict" };
 check(oneWins(won, lost) && oneWins(lost, won), "one accept wins and the other is version_conflict");
 check(!oneWins(won, won) && !oneWins(lost, lost) && !oneWins(won, { ok: false, status: 409, code: "already_triaged" }), "two wins, two losses, or another code fail ID-04");
+const erased = { id: idea, erased: true, erased_at: 1, title: null, description: null, attachments: [], status: "withdrawn" };
+check(erasedOk(erased) && erasedOk({ ...erased, attachments: undefined }), "an erased idea with no title, description or files passes");
+check(!erasedOk({ ...erased, title: "kept" }) && !erasedOk({ ...erased, description: "kept" }) && !erasedOk({ ...erased, attachments: [{ id: "f" }] }) && !erasedOk({ ...erased, erased: false }) && !erasedOk({ ...erased, erased_at: null }) && !erasedOk(null), "a kept title, description or file, or no erase mark, fails");
+const person = "per_e2e_ab12";
+check(recognitionOk({ person_id: person, accepted: 2, accepted_at: [2, 1] }, person) && recognitionOk({ person_id: person, accepted: 0, accepted_at: [] }, person), "recognition with a count and times passes");
+check(!recognitionOk({ person_id: person, accepted: 1, accepted_at: [1], titles: ["x"] }, person) && !recognitionOk({ person_id: person, accepted: 1, accepted_at: ["An idea"] }, person) && !recognitionOk({ person_id: "per_other", accepted: 1, accepted_at: [1] }, person) && !recognitionOk(null, person), "recognition with a title, text for a time, or another person fails");
 check(refusedOutright(401) && refusedOutright(404) && !refusedOutright(200) && !refusedOutright(500) && !refusedOutright(undefined), "a refusal is a 4xx, never a 2xx or a server error");
 check(isIdeaEvent("idea.accepted") && isIdeaEvent("ideas.settings_changed") && isIdeaEvent("idea_round.funded") && !isIdeaEvent("task.created") && !isIdeaEvent(undefined), "Ideas event types are recognised");
 check(textFields({ type: "idea.accepted", subject_id: idea, actor_id: "per_e2e_ab12", key: "IDEA-0001", task_key: "QA-3", seq: 4, kind: "person" }).length === 0, "IDs, codes and keys aren't free text");
@@ -91,7 +97,7 @@ check(textFields({ type: "idea.accepted", note: "Please pay me" }).join() === "n
   });
   check(t.exitCode() === 1 && t.results.at(-1).pass === "fail" && lines.at(-1).startsWith("FAIL ID-03 c :: error: boom"), "an error in a step is that check's failure");
   const by = t.byCheck();
-  check(CHECKS.every((id) => id in by) && by["ID-01"].pass === 1 && by["ID-02"].not_run === 1 && by["ID-03"].fail === 1 && by["ID-08"].pass === 0, "the tally lists every acceptance check, run or not");
+  check([...CHECKS, ...EXTRA_CHECKS].every((id) => id in by) && by["ID-01"].pass === 1 && by["ID-02"].not_run === 1 && by["ID-03"].fail === 1 && by["ID-08"].pass === 0, "the tally lists every acceptance check, run or not");
   check(lines[1].startsWith("NOT RUN ID-02"), "a check that can't run says NOT RUN");
 }
 

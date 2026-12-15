@@ -28,7 +28,8 @@
 //      counted against its app's write budget (`counter.ts`, by the app's label) and then sent to the app with its
 //      body, and over the budget, or with a budget that can't be read, it is refused and the app never sees it. Before
 //      it is counted, a write is refused `507 app_storage_full` while its label's storage-cap key is there (issue 892, a
-//      managed database at 500 MB), and `503 app_storage_unknown` while that key can't be read; reads go on. Every
+//      managed database at 500 MB), and `503 app_storage_unknown` while that key can't be read; so is a read, before it
+//      is counted, since an app's code can write while it handles one (ruling 117). Every
 //      answer for a host with code is never kept and is readable by the origin `null` only. With the switch off, a
 //      host with code serves nothing, as before 2026-11-25. A read to a host with code is counted against its app's
 //      read-dispatch cap (`counter.ts`'s `readCounter`, by the app's label, F-1 option A) before it is sent on, and over
@@ -405,11 +406,11 @@ function budgetWait(refusal: { code: string; retryAfterMs?: bigint }, site: Site
   return { "retry-after": String(retryAfterSeconds(refusal.retryAfterMs)), ...expose };
 }
 
-/** The statuses of a write refused at the storage cap: full, `507`; a cap that can't be read, `503`. */
+/** The statuses of a request refused at the storage cap, a write or a code-running read: full, `507`; a cap that can't be read, `503`. */
 export const STORAGE_REFUSAL_STATUS = { full: 507, unknown: 503 } as const;
 
 /**
- * Whether a label's app may still write, by its storage-cap key (issue 892, `podster_core::app_storage`): `room` when the
+ * Whether a label's app may still run, by its storage-cap key (issue 892, `podster_core::app_storage`): `room` when the
  * key isn't there, `full` when it holds exactly `STORAGE_FULL_VALUE`, and `unknown` when it can't be read or holds
  * anything else. One read, cached as a serve entry's is.
  */
@@ -422,6 +423,17 @@ async function storageOf(deps: Deps, label: string): Promise<"room" | "full" | "
   } catch {
     return "unknown";
   }
+}
+
+/**
+ * The storage cap's refusal of a request that would run a label's code (issue 892, ruling 117): `507 app_storage_full`
+ * while its key is there, `503 app_storage_unknown` while it can't be read or holds anything else, and null while the
+ * app has room. A script with no label fails closed as unknown.
+ */
+async function storageRefusal(deps: Deps, label: string | null, asCode: (status: number, code: string) => Response): Promise<Response | null> {
+  const storage = label === null ? "unknown" : await storageOf(deps, label);
+  if (storage === "room") return null;
+  return asCode(STORAGE_REFUSAL_STATUS[storage], storage === "full" ? "app_storage_full" : "app_storage_unknown");
 }
 
 /**
@@ -441,6 +453,11 @@ async function storageOf(deps: Deps, label: string): Promise<"room" | "full" | "
  *   counts (the plan's S6). A write this Worker refuses itself, before the count, isn't counted. The count is the
  *   app's, by its label, the same across its releases and its hosts. Over the budget, `429` with when to come back; a
  *   budget that can't be read, `503`.
+ * - **The storage cap** (issue 892) comes before either is counted: while the label's key says a managed database is
+ *   full, a write and a read are both refused, `507 app_storage_full`, and a key that can't be read refuses both,
+ *   `503 app_storage_unknown`. A read is refused too because an app's code can write while it handles one (ruling 117,
+ *   F-1 of the managed services review); a code app's own static assets come through the same dispatch, so they are
+ *   refused with it. A static host never comes here, so its files still serve.
  * - **A read** is counted first too, against its app's read-dispatch cap (F-1, option A), since an app's code can write
  *   to its store while it handles one. Over the cap, `429` with when to come back; a cap that can't be read, `503`; and
  *   the app's code is never asked. A static host's reads are never counted, so its files are still served.
@@ -481,16 +498,16 @@ async function codeHost(request: Request, url: URL, site: Site, script: string, 
   // Everything from here reaches the app, so it runs only within the dispatch's limits.
   const limits = deps.limits;
   if (limits === null) return asCode(503, "app_limits_unknown");
+  // The label is the script's, which a confirmed entry always has.
+  const label = scriptLabel(script);
   if (checked.value === "write") {
     const body = await bodyWithin(request);
     if (body === null) return asCode(REFUSAL_STATUS.write_too_large, "write_too_large");
-    // The label is the script's, which a confirmed entry always has.
-    const label = scriptLabel(script);
     // The storage cap first (issue 892): while the label's key says its managed database is full, the write is refused
-    // before it is counted, and the app never sees it; its reads go on. A key that can't be read, or holds anything but
-    // the value the private API writes, refuses too: it fails closed.
-    const storage = label === null ? "unknown" : await storageOf(deps, label);
-    if (storage !== "room") return asCode(STORAGE_REFUSAL_STATUS[storage], storage === "full" ? "app_storage_full" : "app_storage_unknown");
+    // before it is counted, and the app never sees it. A key that can't be read, or holds anything but the value the
+    // private API writes, refuses too: it fails closed.
+    const storage = await storageRefusal(deps, label, asCode);
+    if (storage !== null) return storage;
     // Then counted.
     const budget = label === null ? null : await deps.writes.admit(label);
     if (budget === null || !budget.ok) {
@@ -513,8 +530,13 @@ async function codeHost(request: Request, url: URL, site: Site, script: string, 
     fixedHeaders(headers, site, true, CODE_ALLOW_ORIGIN);
     return bodiless ? new Response(null, { status: answer.status, headers }) : await sendHeld(deps, script, answer, headers, () => asCode(502, "app_error"));
   }
-  // A read: counted first against the app's read-dispatch cap (F-1), so a read over it never runs the app's code.
-  const label = scriptLabel(script);
+  // A read runs the app's code too, and that code can write to its databases while it handles one, so the storage cap
+  // refuses it the same way, before it is counted (ruling 117, F-1 of the managed services review). A code app's own
+  // static assets reach it through the same dispatch and can't be told apart, so they are refused with it; a static
+  // host's files never come here and still serve.
+  const storage = await storageRefusal(deps, label, asCode);
+  if (storage !== null) return storage;
+  // Then counted against the app's read-dispatch cap (F-1 of the M6 review), so a read over it never runs the app's code.
   const counted = label === null ? null : await deps.reads.admit(label);
   if (counted === null || !counted.ok) {
     const refusal: ReadRefusal = counted === null ? { code: "read_budget_unknown" } : counted.refusal;

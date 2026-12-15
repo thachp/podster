@@ -10,8 +10,8 @@ export const STOP_KEY = "_stop";
 
 /**
  * The storage cap of a managed database (issue 892, decision 279; `podster_core::app_storage`): while the key
- * `STORAGE_FULL_PREFIX` + a label holds `STORAGE_FULL_VALUE`, that label's app is at its cap, and its writes are refused
- * while its reads go on. Only the private API writes it. The prefix holds `_`, which no host can, so it is never a
+ * `STORAGE_FULL_PREFIX` + a label holds `STORAGE_FULL_VALUE`, that label's app is at its cap, and every request that
+ * would run its code, a write or a read, is refused (ruling 117). Only the private API writes it. The prefix holds `_`, which no host can, so it is never a
  * host's entry nor the stop key.
  */
 export const STORAGE_FULL_PREFIX = "_full:";

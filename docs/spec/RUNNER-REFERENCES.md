@@ -2,6 +2,8 @@
 
 Status: **Proposed.** A design for [issue #1029](https://github.com/thachp/podster/issues/1029), written on 2026-12-06 so the architect can rule before anything is built. **Nothing is built,** and this document changes no contract, migration, capability or cloud resource by itself. Each rule is marked as one of:
 
+**Built status, 2026-12-15 (verified against `origin/main`):** built, as [section 6](#6-rollout) records. The contract, `crates/core/src/references.rs` and `crates/policy/src/references.rs` ([PR 1056](https://github.com/thachp/podster/pull/1056)); the server reads `listTaskReferences` and `readTaskReference` ([PR 1058](https://github.com/thachp/podster/pull/1058)); Runner's read-only tools in `apps/runner/src/core/references.ts` ([PR 1059](https://github.com/thachp/podster/pull/1059)). Tests: `apps/api/test/references.spec.ts` and `apps/runner/test/references.test.ts`. The gateway's `RUNNER_REFERENCES` is `"true"` under `env.staging` alone ([ruling 86](RULINGS.md#ruling-86), [PR 1060](https://github.com/thachp/podster/pull/1060)), so production is off; Runner `0.0.1-test.29` ([PR 1061](https://github.com/thachp/podster/pull/1061)) was the first test pre-release with the tools. RF-16, the live run on the owner's machine, isn't recorded here as run. The original text is kept. Where it says "Nothing is built", read this note.
+
 - **Approved:** already true on `main` or already ruled. This design only relies on it.
 - **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
 

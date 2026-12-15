@@ -2,6 +2,8 @@
 
 Status: **Proposed** build plan for [issue #892](https://github.com/thachp/podster/issues/892), written 2026-12-04 under [decision 279](PRODUCT.md#decisions-needed). The design it builds is [MANAGED-SERVICES.md](MANAGED-SERVICES.md), which the owner accepted on 2026-12-03 ("#892 as recommended"): **D1 only, staging only behind `APP_SERVICES`, a spend ceiling of 25 USD a month first, no KV, R2 or queues.** Where this plan and the design differ, the design wins and the difference is a question below. Slice 1 is built in the PR that added this file (PR 981), slice 2 in PR 991 ([section 11](#11-slice-2-as-built)), slice 3 in PR 994 ([section 12](#12-slice-3-as-built)), slice 4's web screen, agent read and approval fix in the PR that adds [section 13](#13-slice-4-as-built), and the storage cap and the deletion and restore words in the PR that adds [section 14](#14-the-storage-cap-and-the-lifecycle-words-as-built). Nothing else is built, nothing has changed on any Cloudflare account, and `APP_SERVICES` is set in no environment.
 
+**Built status, 2026-12-15 (verified against `origin/main`):** the cleanup window ([section 15](#15-the-cleanup-window-as-built), [PR 1107](https://github.com/thachp/podster/pull/1107)) and its web control and notice ([PR 1131](https://github.com/thachp/podster/pull/1131)) are built too. `APP_SERVICES` is still set in no `wrangler.jsonc` on `main`, and slice 5 hasn't started. MANAGED-SERVICES.md's own status line, "Nothing is built", predates all of this and carries a note saying so. The original text is kept.
+
 ## 1. What decision 279 settles, and what this plan adds
 
 Settled, and followed here: who may change a service (the room's owner and human admins, never an agent); 3 databases per app with `STORE` counted; 500 MB a database; 200 databases across the deployment; at a cap, writes and creates refused, reads go on, nothing deleted; disconnect keeps data; delete is a separate typed confirmation; a deleted room owes its databases' deletion at once.
@@ -221,6 +223,8 @@ Built 2026-12-08 for issue 892, behind `APP_SERVICES` (still set nowhere), again
 
 **Owed.** The web's Ship · Infrastructure doesn't yet show storage or the notices (a demo screen first). The content Worker deploy is the owner's. `CONTENT_STORE_TOKEN` on staging must be the spike's D1-Edit-only scope ([ruling 88](RULINGS.md#ruling-88)), already a secret; no new secret.
 
+**Built status, 2026-12-15 (verified against `origin/main`):** the web part of this is done: Ship › Infrastructure, and the Ship-off page, show each environment's storage and full-database note in `apps/web/app/(shell)/w/[id]/ship/cleanup-notice.tsx` ([PR 1131](https://github.com/thachp/podster/pull/1131), after the demo's PR 1111), as "The web control, as built" in section 15 says. The rest of this item isn't checked here. The original text is kept.
+
 **What it verified, and what it didn't.** Verified locally: `cargo fmt`, `cargo clippy` and the core tests; the contracts suite; the API specs `app-store` (with the new size cases), `app-services`, `workroom-delete` and `room-erase`; the content Worker's typecheck and tests. Not verified: anything on a Cloudflare account, the full suites (CI runs them), and SVC-09 and SVC-10, which count only on staging.
 
 ## 15. The cleanup window, as built
@@ -246,6 +250,8 @@ Built 2026-12-10 for issue 892, after the architect's ruling 93 and the design i
 4. **A missing size read at the end keeps the last size**, so a window whose re-read fails ends with the key back (fail closed).
 
 **Owed.** The web control and notice wait for the demo screen, since apps/demo is the UI source of truth and its notice still sends the owner to operators. The independent security review slice 5 owes covers this too. Nothing ran on staging.
+
+**Built status, 2026-12-15 (verified against `origin/main`):** the web control and notice are built ([PR 1131](https://github.com/thachp/podster/pull/1131), `cleanup-notice.tsx`, described just below). The independent security review and any staging run are still owed. The original text is kept.
 
 **The web control, as built** (2026-12-12, after the demo's PR 1111). Ship › Infrastructure, and the Ship-off page for the owner and admins, show each environment's full-database note from the people's services read the page already makes (`store`, each database's `storage` and `cleanup`), so no read is added. The owner and human admins (those the release configuration answers) get "Open a 30-minute cleanup window", a confirm, then the open window with its end time; members see the note or the open window with no control; a refused read shows none of it, and with `APP_SERVICES` off the route answers as missing, so nothing shows. An open window stays shown until its end even once the database has shrunk. Too soon comes from the read's `next_start_at`, or, where the current label keeps no window (a new preview slot), from the refusal's `details.retry_after`. Archived, `app_suspended` and too soon replace the control in that order; other refusals say what they mean and that nothing changed. As the demo says, there is no countdown: the window shows its end time.
 

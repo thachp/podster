@@ -13,7 +13,10 @@ import { Timestamp } from "./task-bits";
 import { nameOf, type Names } from "./task-model";
 import {
   checksLine,
+  editBody,
+  excerptsOf,
   explainWorkLog,
+  hiddenNote,
   isEdited,
   itemCount,
   itemProblem,
@@ -25,9 +28,11 @@ import {
   offers,
   overseenLogPath,
   OPTIONAL_NOTE,
+  plainExcerpt,
   SOURCE_TEXT,
   summaryOf,
   withItem,
+  withoutExcerpt,
   withoutItem,
   type ListKey,
   type ObservedPart,
@@ -144,8 +149,9 @@ function useLogCommands(path: string, version: number, onMoved: () => Promise<vo
         void onMoved();
       },
     });
-  const save = (reported: Reported, success: string, done?: () => void) =>
-    commands.send(path, { version, ...reported }, success, {
+  // An edit replaces the whole log, excerpts included (ruling 115), so it always carries the excerpts that stay.
+  const save = (reported: Reported, excerpts: string[], success: string, done?: () => void) =>
+    commands.send(path, editBody(version, reported, excerpts), success, {
       ...after,
       method: "PUT",
       conflict: "This work log changed while you were looking. Your change isn't saved; it's shown again as it is now.",
@@ -237,7 +243,7 @@ function EndedLine({ log, me, names, reviewer }: { log: WorkLog; me: string; nam
 }
 
 /** The demo's `wlogView`: the source's fixed words and the three labelled parts, never merged. Read-only. */
-function LogParts({ log, reported, me, names, agent, edited = log.edited }: { log: WorkLog; reported: Reported | null; me: string; names: Names; agent: Agent; edited?: WorkLog["edited"] }) {
+function LogParts({ log, reported, me, names, agent, edited = log.edited, excerpts = excerptsOf(log) }: { log: WorkLog; reported: Reported | null; me: string; names: Names; agent: Agent; edited?: WorkLog["edited"]; excerpts?: string[] }) {
   const lists = reported ?? { instructions: [], choices: [], checked: [], unverified: [] };
   // Only the controller edits, and only the controller shares: a shared log's editor is who shared it, a draft's is the
   // viewer, its controller. Named as others will see it, as the demo's "· edited by Sam".
@@ -271,6 +277,21 @@ function LogParts({ log, reported, me, names, agent, edited = log.edited }: { lo
           </div>
         ))}
       </Part>
+      {excerpts.length > 0 ? (
+        // The editor named here is always the agent's controller: only the controller shares a log with excerpts, since
+        // share without review never applies to one, so an agent can't share it itself. A draft isn't shared yet, so it
+        // doesn't say it was reviewed.
+        <Part title="Prompt excerpts" sub={log.state === "draft" ? `What ${editor} told the agent.` : `What ${editor} told the agent. Each was reviewed before sharing.`}>
+          <ul className="list-disc space-y-1 pl-5">
+            {excerpts.map((excerpt, index) => (
+              // A person's words, quoted by the agent: plain text with its line breaks, never markup, never a link.
+              <li key={index} className="whitespace-pre-wrap break-words">
+                {plainExcerpt(excerpt)}
+              </li>
+            ))}
+          </ul>
+        </Part>
+      ) : null}
     </div>
   );
 }
@@ -509,6 +530,7 @@ function DraftReview({ log, me, names, archived, agent, reviewer, path, onMoved 
   const offered = offers(log, archived);
   const lost = lostControl(log);
   const reported = log.reported ?? { instructions: [], choices: [], checked: [], unverified: [] };
+  const excerpts = excerptsOf(log);
   return (
     <div className="space-y-4">
       {lost ? (
@@ -535,7 +557,7 @@ function DraftReview({ log, me, names, archived, agent, reviewer, path, onMoved 
                   {reported[list.key].map((item, index) =>
                     editing && editing.key === list.key && editing.index === index ? (
                       <li key={index}>
-                        <ItemEditor text={editing.text} onChange={(text) => setEditing({ ...editing, text })} onSave={() => void save(withItem(reported, list.key, index, editing.text.trim()), "Saved. Only you and the agent see the draft.", () => setEditing(null))} onCancel={() => setEditing(null)} />
+                        <ItemEditor text={editing.text} onChange={(text) => setEditing({ ...editing, text })} onSave={() => void save(withItem(reported, list.key, index, editing.text.trim()), excerpts, "Saved. Only you and the agent see the draft.", () => setEditing(null))} onCancel={() => setEditing(null)} />
                       </li>
                     ) : (
                       <li key={index} className="flex items-start gap-2">
@@ -549,7 +571,7 @@ function DraftReview({ log, me, names, archived, agent, reviewer, path, onMoved 
                             <Button kind="ghost" size="sm" onClick={() => setEditing({ key: list.key, index, text: item })}>
                               Edit
                             </Button>
-                            <Button kind="ghost" size="sm" aria-label="Remove this item" disabled={itemCount(reported) <= 1} onClick={() => void save(withoutItem(reported, list.key, index), "Removed. Only you and the agent see the draft.")}>
+                            <Button kind="ghost" size="sm" aria-label="Remove this item" disabled={itemCount(reported) <= 1} onClick={() => void save(withoutItem(reported, list.key, index), excerpts, "Removed. Only you and the agent see the draft.")}>
                               Remove
                             </Button>
                           </>
@@ -561,6 +583,29 @@ function DraftReview({ log, me, names, archived, agent, reviewer, path, onMoved 
               )}
             </div>
           ))}
+          {excerpts.length > 0 ? (
+            <section className="space-y-1" aria-label="Prompt excerpts">
+              <p className="text-xs font-medium text-muted-foreground">Prompt excerpts</p>
+              <p className="text-xs text-muted-foreground">What you told {agent.name}, quoted by it. Always reviewed by you, even with share without review on. Up to 3, 1 KB each.</p>
+              <ul className="space-y-1 text-sm">
+                {excerpts.map((excerpt, index) => (
+                  <li key={index} className="flex items-start gap-2">
+                    {/* Your words as the agent quoted them: plain text with its line breaks, never markup, never a link. */}
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                      {plainExcerpt(excerpt)}
+                      {/* Hidden characters are left out of the display, not the stored text: readers get them once it's shared. */}
+                      {hiddenNote(excerpt) ? <span className="block text-xs text-muted-foreground">{hiddenNote(excerpt)}. They aren&apos;t shown here, but stay in the excerpt if you share it.</span> : null}
+                    </span>
+                    {offered.review ? (
+                      <Button kind="ghost" size="sm" aria-label="Remove this excerpt" onClick={() => void save(reported, withoutExcerpt(excerpts, index), "Excerpt removed from the draft.")}>
+                        Remove
+                      </Button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
           <RecordedPart log={log} me={me} names={names} />
           {offered.review ? (
             asking ? (
@@ -581,7 +626,7 @@ function DraftReview({ log, me, names, archived, agent, reviewer, path, onMoved 
         <aside className="min-w-0 space-y-2">
           <h2 className="text-sm font-semibold">What {reviewer.isMe ? "you" : reviewer.name} will see</h2>
           <div className="rounded-md border p-3 text-sm">
-            <LogParts log={log} reported={reported} me={me} names={names} agent={agent} />
+            <LogParts log={log} reported={reported} excerpts={excerpts} me={me} names={names} agent={agent} />
           </div>
           <p className="text-xs text-muted-foreground">Shared logs can&apos;t be edited. Only people who can read the submission see it, never anyone outside the workroom, even if it&apos;s public.</p>
         </aside>

@@ -86,6 +86,7 @@ attach ──▶ draft ──share──▶ shared ──withdraw──▶ withd
 - **Architect: share without review** is a per-agent setting on its `Principal`, set by its controller or an admin of its organization, **off by default**, and never applies to a log with prompt excerpts: those are always reviewed.
 - **Architect: drafts are never visible to reviewers,** requesters, room admins or the owner, and are never counted on any view. A draft not shared within 7 days, or by the time the submission is reviewed, is erased and shows "Not provided". **Built:** the task's move erases its drafts in the same transaction, and the room's alarm wakes at the oldest draft's week's end and erases every draft that may no longer be shared, whole and with no event; a failed sweep backs off from 2 s to 5 min.
 - **Architect: shared logs are immutable.** No edit after sharing. A correction is withdraw and, while the submission is still unreviewed, a new draft.
+- **Architect, 2026-12-15 ([ruling 115](RULINGS.md#ruling-115)): an edit is the whole log.** The controller's edit replaces the draft's lists and its excerpts together, as attach does; excerpts missing from the body are removed. Clients send the current excerpts with every edit. The API is unchanged.
 
 ## 6. Who sees a log
 

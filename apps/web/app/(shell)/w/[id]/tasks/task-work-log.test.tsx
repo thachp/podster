@@ -177,7 +177,7 @@ describe("a submission's work log", () => {
     await userEvent.type(box, "Followed every step.");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findAllByText("Followed every step.")).toHaveLength(2);
-    expect(sent()[0]).toEqual({ url: PATH, method: "PUT", body: { version: 1, instructions: ["Read the brief first."], choices: ["**Five steps**, <b>one</b> page."], checked: ["Followed every step."], unverified: ["No phone check."] }, key: expect.any(String) });
+    expect(sent()[0]).toEqual({ url: PATH, method: "PUT", body: { version: 1, instructions: ["Read the brief first."], choices: ["**Five steps**, <b>one</b> page."], checked: ["Followed every step."], unverified: ["No phone check."], excerpts: [] }, key: expect.any(String) });
     const unverified = within(wrote()).getByText("No phone check.").closest("li")!;
     await userEvent.click(within(unverified).getByRole("button", { name: "Remove this item" }));
     await waitFor(() => expect(sent()).toHaveLength(2));
@@ -308,6 +308,73 @@ describe("the follow-ups of PR 1033", () => {
     reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1, edited })];
     page();
     expect(await screen.findByText(/· edited by you/)).toBeInTheDocument();
+  });
+
+  // Ruling 115: an edit replaces the whole log, excerpts included, so every save carries the excerpts that stay.
+  const EXCERPTS = ["Keep it to one page.", "Don't mention the admin screens."];
+
+  it("keeps the prompt excerpts when the controller edits an item", async () => {
+    reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1, excerpts: EXCERPTS })];
+    page();
+    const wrote = () => screen.getByRole("heading", { name: "What Notes Agent wrote" }).closest("section")!;
+    const excerpts = await screen.findByRole("region", { name: "Prompt excerpts" });
+    expect(within(excerpts).getByText(/What you told Notes Agent, quoted by it\. Always reviewed by you/)).toBeInTheDocument();
+    // Shown on the draft and in the preview of what the reviewer will see.
+    expect(screen.getAllByText("Keep it to one page.")).toHaveLength(2);
+    await userEvent.click(within(within(wrote()).getByText("Followed each step.").closest("li")!).getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText(/Edit this item/);
+    await userEvent.clear(box);
+    await userEvent.type(box, "Followed every step.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toMatchObject({ version: 1, checked: ["Followed every step."], excerpts: EXCERPTS });
+  });
+
+  it("keeps the prompt excerpts when the controller removes an item", async () => {
+    reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1, excerpts: EXCERPTS })];
+    page();
+    const wrote = () => screen.getByRole("heading", { name: "What Notes Agent wrote" }).closest("section")!;
+    await screen.findByRole("region", { name: "Prompt excerpts" });
+    await userEvent.click(within(within(wrote()).getByText("No phone check.").closest("li")!).getByRole("button", { name: "Remove this item" }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0].body).toMatchObject({ version: 1, unverified: [], excerpts: EXCERPTS });
+  });
+
+  it("removes exactly one excerpt, keeping the agent's lists as they are", async () => {
+    const draft = log({ state: "draft", shared_by: null, shared_at: null, version: 1, excerpts: EXCERPTS });
+    reads = [draft, { ...draft, version: 2, excerpts: [EXCERPTS[1]] }];
+    command = () => json(200, { task_id: "tsk_1", submission_no: 1, state: "draft", version: 2 });
+    page();
+    const excerpts = await screen.findByRole("region", { name: "Prompt excerpts" });
+    const first = within(excerpts).getByText("Keep it to one page.").closest("li")!;
+    await userEvent.click(within(first).getByRole("button", { name: "Remove this excerpt" }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0]).toEqual({ url: PATH, method: "PUT", body: { version: 1, ...draft.reported!, excerpts: [EXCERPTS[1]] }, key: expect.any(String) });
+    await waitFor(() => expect(screen.queryByText("Keep it to one page.")).toBeNull());
+    expect(screen.getAllByText("Don't mention the admin screens.")).toHaveLength(2);
+  });
+
+  it("shows excerpts as inert plain text, on the task and on the draft", async () => {
+    const hostile = "<b>Bold</b> **star** [link](https://example.com) <a href=\"https://example.com\">a</a>\nsecond line";
+    reads = [log({ excerpts: [hostile] })];
+    const shared = show({ state: "shared", source: "mcp" });
+    expect(await screen.findByText("Prompt excerpts")).toBeInTheDocument();
+    expect(screen.getByText("What Sam Rivera told the agent. Each was reviewed before sharing.")).toBeInTheDocument();
+    const item = screen.getByText(/\*\*star\*\*/);
+    expect(item.textContent).toBe(hostile);
+    expect(shared.container.querySelector("b, strong, a, em")).toBeNull();
+    shared.unmount();
+    reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1, excerpts: [hostile] })];
+    const draft = page();
+    await screen.findByRole("region", { name: "Prompt excerpts" });
+    expect(screen.getAllByText(/\*\*star\*\*/)).toHaveLength(2);
+    expect(draft.container.querySelector("b, strong, em, a[href*='example']")).toBeNull();
+  });
+
+  it("shows no excerpts part when the log has none", async () => {
+    show({ state: "shared", source: "mcp" });
+    await screen.findByText("The agent says");
+    expect(screen.queryByText("Prompt excerpts")).toBeNull();
   });
 
   it("reads an overseen log through the agent's route, and offers nothing", async () => {

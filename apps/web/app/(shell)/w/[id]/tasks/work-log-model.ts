@@ -42,7 +42,8 @@ export type ObservedPart = {
   commit_sha: string | null;
 };
 
-/** `getWorkLog`'s answer. `reported` is null once a log is ended; `observed` is Runner's part, null for an MCP log; `excerpts` are null until their slice. */
+/** `getWorkLog`'s answer. `reported` is null once a log is ended; `observed` is Runner's part, null for an MCP log; `excerpts`
+ * are the prompt excerpts the agent quoted, null when it has none or the log is ended. */
 export type WorkLog = {
   task_id: string;
   submission_no: number;
@@ -137,6 +138,33 @@ export function withoutItem(reported: Reported, key: ListKey, index: number): Re
 export function withItem(reported: Reported, key: ListKey, index: number, text: string): Reported {
   return { ...reported, [key]: reported[key].map((item, i) => (i === index ? text : item)) };
 }
+
+/**
+ * The log's prompt excerpts: what the agent's controller told it, quoted by the agent (AGENT-WORK-LOG.md, owner Q1). Anything
+ * that isn't a string is dropped, so a malformed read shows less, never something else. Always to be shown as plain text.
+ */
+export function excerptsOf(log: Pick<WorkLog, "excerpts">): string[] {
+  return Array.isArray(log.excerpts) ? log.excerpts.filter((excerpt): excerpt is string => typeof excerpt === "string") : [];
+}
+
+/** The excerpts without one, for the controller's Remove. The controller may leave an excerpt out, never write or change one. */
+export const withoutExcerpt = (excerpts: string[], index: number) => excerpts.filter((_, i) => i !== index);
+
+/**
+ * The body of a draft's edit. The edit replaces the whole log, excerpts included (ruling 115): a body without them would erase
+ * every excerpt, so every save sends the ones that stay.
+ */
+export const editBody = (version: number, reported: Reported, excerpts: string[]) => ({ version, ...reported, excerpts });
+
+/**
+ * An excerpt as plain text. Unlike an item it may hold line breaks, which stay (the view keeps them with pre-wrap); other
+ * control, invisible and bidirectional characters go, keeping the joiners some scripts need.
+ */
+export const plainExcerpt = (text: string) =>
+  text
+    .replace(/\r\n?/g, "\n")
+    .replace(/(?![\n\u200C\u200D])[\p{Cc}\p{Cf}]/gu, "")
+    .trim();
 
 /** How many items the lists hold: a log must keep at least one, or the server refuses it. */
 export const itemCount = (reported: Reported) => LISTS.reduce((n, list) => n + reported[list.key].length, 0);

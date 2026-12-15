@@ -544,3 +544,23 @@ The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLI
 ### Ruling 109
 
 2026-12-14, issue [#846](https://github.com/thachp/podster/issues/846), architect. No operator path is built for paid-task records stuck at `checkout_open`. [PR 1034](https://github.com/thachp/podster/pull/1034) fixed the cause: a definite Stripe refusal now moves the attempt to a new key, so one checkout unsticks a record. The few old test records left on staging can be cleared by their payer through checkout. An operator path is built only if a real payer gets stuck.
+
+### Ruling 110
+
+2026-12-14, issues [#976](https://github.com/thachp/podster/issues/976) ([TESTING.md §9.4](TESTING.md#94-events)) and [#919](https://github.com/thachp/podster/issues/919) ([IDEAS.md §11.3](IDEAS.md#113-events-and-notifications-id-only)), architect. The web shows the `test_report` and `idea_*` notices: Notifications lists them, and the Sidebar's Today count counts them, since it counts what Notifications shows ([ruling 18](#ruling-18)). A `test_report` also shows on Today as a neutral card under the cards that need the person, never orange and never counted in "N things need you"; its Done marks only the notice done. The idea outcomes (`idea_accepted`, `idea_rejected`, `idea_duplicate`, `idea_reopened`) show in Notifications only.
+
+### Ruling 111
+
+2026-12-14, amended 2026-12-15, issue [#919](https://github.com/thachp/podster/issues/919), architect. When Delete workroom or Make public is refused with `payments_open`, the web uses the demo's idea-reward sentence ("Idea reward payments here haven't settled yet, so this workroom can't be deleted / made public until they do…") only when that screen's already-loaded idea-rewards read shows a hold. Otherwise it uses a neutral sentence that holds whatever the cause: "Payments here haven't settled yet, so this workroom can't be {deleted / made public} until they do. Podster's operators can help." The demo's wording wins over [PAID-TASKS-SCREENS.md](PAID-TASKS-SCREENS.md). A separate pull request builds this.
+
+### Ruling 112
+
+2026-12-14, issue [#919](https://github.com/thachp/podster/issues/919), architect. Today's "Ideas · N new" card: undone `idea_submitted` notices only choose the rooms, at most 3. The count is the number of ideas with `status=new` in each of those rooms' `listIdeas?view=inbox` read. A 403 or a failed read hides that room's card. Only people who triage the room see it.
+
+### Ruling 113
+
+2026-12-15, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md](RUNNER-POLICY.md), architect. The whole feature's security review (room rules and site requests) came back clean with lows, so the gateway's `RUNNER_ROOM_RULES` and `RUNNER_SITE_REQUESTS` go on for staging only, each exactly `"true"` under `env.staging` in `apps/gateway/wrangler.jsonc`, as [ruling 86](#ruling-86) did for `RUNNER_REFERENCES`. The top level and every other environment stay unset, and production stays off until it gets its own yes. A test fails if any of them sets either switch, or staging sets anything but `"true"`.
+
+1. **The rollback trap.** While `RUNNER_ROOM_RULES` is off, nothing can be set or confirmed: people's four rules routes answer 404 and no agent can run `get_runner_rules` or `confirm_runner_rules`. Switching it off doesn't release a hold, though: an agent that already confirmed a room's rules is still held at accept with `runner_rules_pending` after a later change to those rules, and nobody can clear that while the switch is off.
+2. **The rollback procedure.** Clear each room's rules (or have its agents confirm the current revision) while the switch is still on, then switch it off. [docs/staging.md](../staging.md#runner-rules-on-staging) says the same.
+3. **Not covered here.** RP-16, the live Runner run against staging, is the owner's machine's, like RF-16 and [ruling 107](#ruling-107)'s live run.

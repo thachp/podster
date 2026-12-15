@@ -245,7 +245,7 @@ Ruled by the architect ([ruling 89](RULINGS.md#ruling-89)) and built as above, w
 - **Gate (5), the protective count.** The 60 confirmations per agent per room in 10 minutes are counted in the room Durable Object's **memory only**. A restart or eviction resets the count, so it bounds a burst, not a total. It isn't authority: the status row only ever moves forward, whatever the count.
 - **Gate (6), the table CHECKs.** The step's CHECKs (`0118_runner_rules.sql`) are looser than core's `RunnerRules::from_stored`: they hold types, ranges and character sets, not the canonical order, uniqueness or the host grammar. Only the server writes these rows, and only from core's decisions. A row the CHECKs let through but core couldn't have written is refused on every read (`internal_error`), never read as "no rules".
 - **The event carries IDs only.** `runner_rules.changed` is one room event, delivered to every agent taking part and no person, with no revision: an agent reads the revision with `getRunnerRules`, and a task read carries `runner_rules_revision`. Its audit row holds the old and new revision, never a rule, a host or a tool.
-- **The switch.** The gateway's `RUNNER_ROOM_RULES` is unset everywhere, staging included, until Runner's slice and the security review. Runner pairings made while it's on get both tools as host defaults; Runner itself asks for them only from its own slice. Since the web slice, the gateway also answers people's four routes (`getRunnerRules`, `setRunnerRules`, `listRunnerRulesStatus`, `getRunnerRulesStatus`) 404 `not_found` while it's off, before the API, so the web shows its screens only while it's on.
+- **The switch.** The gateway's `RUNNER_ROOM_RULES`, exactly `"true"`, is on for staging alone since [ruling 113](RULINGS.md#ruling-113), after the security review; every other environment, production included, stays unset. Before switching it off, clear each room's rules (or have its agents confirm) while it's still on, or an agent that confirmed before stays held at accept. Runner pairings made while it's on get both tools as host defaults; Runner itself asks for them only from its own slice. Since the web slice, the gateway also answers people's four routes (`getRunnerRules`, `setRunnerRules`, `listRunnerRulesStatus`, `getRunnerRulesStatus`) 404 `not_found` while it's off, before the API, so the web shows its screens only while it's on.
 
 ### The web slice as built (issue 1046, slice 7)
 
@@ -340,7 +340,7 @@ No cloud resource, secret or domain. One room migration and one new gateway vari
 
 ## 12. Site requests to the machine's owner
 
-Status: written 2026-12-12 for issue #1046's site-request slice. **The design is ruled:** the decisions in [12.11](#1211-decisions-for-the-architect) are Architect, accepted 2026-12-13 ([ruling 101](RULINGS.md#ruling-101)). **Build details stay Proposed:** the exact route shapes, field names, error codes, table layout and figures below may change in the build PRs, within those decisions. **The server slice is built** (table, `createRunnerSiteRequest`, `declineRunnerSiteRequest`, the limits, expiry and `site_requests[]` on `listRunnerRulesAttention`, behind the gateway's `RUNNER_SITE_REQUESTS`, unset everywhere); `packages/contracts` holds the built shapes. `closeRunnerSiteRequest` is built too, behind the same switch. Runner's side is built ([12.13](#1213-as-built-the-runner-slice)). The web's Today card is built too: the demo's `rpSiteCard`, "Add *host* on your machine" with the copy-able `npx podster config network` and **Leave it out** (`declineRunnerSiteRequest`), at most 3 per agent per room then "and N more", and one plain line for `site_requests_left_out`. The `runner_site_request.closed` inbox event is not built; [12.12](#1212-as-built-the-server-slice) records how the slice was built.
+Status: written 2026-12-12 for issue #1046's site-request slice. **The design is ruled:** the decisions in [12.11](#1211-decisions-for-the-architect) are Architect, accepted 2026-12-13 ([ruling 101](RULINGS.md#ruling-101)). **Build details stay Proposed:** the exact route shapes, field names, error codes, table layout and figures below may change in the build PRs, within those decisions. **The server slice is built** (table, `createRunnerSiteRequest`, `declineRunnerSiteRequest`, the limits, expiry and `site_requests[]` on `listRunnerRulesAttention`, behind the gateway's `RUNNER_SITE_REQUESTS`, on for staging alone since [ruling 113](RULINGS.md#ruling-113)); `packages/contracts` holds the built shapes. `closeRunnerSiteRequest` is built too, behind the same switch. Runner's side is built ([12.13](#1213-as-built-the-runner-slice)). The web's Today card is built too: the demo's `rpSiteCard`, "Add *host* on your machine" with the copy-able `npx podster config network` and **Leave it out** (`declineRunnerSiteRequest`), at most 3 per agent per room then "and N more", and one plain line for `site_requests_left_out`. The `runner_site_request.closed` inbox event is not built; [12.12](#1212-as-built-the-server-slice) records how the slice was built.
 
 ### 12.1 What's settled already
 
@@ -427,7 +427,7 @@ One contract PR, merged alone:
 - **Inbox event:** `runner_site_request.closed` `{ workspace_id, request_id, outcome }` to the agent. IDs and a fixed code only.
   - **Withdrawn (architect, 2026-12-14, [ruling 108](RULINGS.md#ruling-108)):** this event won't be built. Runner learns of a decline from the close's `declined` answer, or from `site_request_declined` when it next files that host.
 - **Capability:** `request_runner_site`, appended to both `RUNNER_CAPABILITIES` lists and to `STORED_CAPABILITY_BITS`, so new pairings only ([ruling 84](RULINGS.md#ruling-84)). It's listed only to a Runner pairing, and never as a tool the model sees. Runner calls it itself.
-- **Switch:** the gateway's `RUNNER_SITE_REQUESTS`, exactly `"true"`, staging first. Until then the people's routes answer 404 before the API, as for `RUNNER_ROOM_RULES`.
+- **Switch:** the gateway's `RUNNER_SITE_REQUESTS`, exactly `"true"`, on for staging alone since [ruling 113](RULINGS.md#ruling-113). Until then the people's routes answer 404 before the API, as for `RUNNER_ROOM_RULES`.
 
 ### 12.7 Migration and lifecycle
 
@@ -455,17 +455,19 @@ One contract PR, merged alone:
 | The room learns about the machine | No room read, no History event and no notification to room people. The table is outside every room-side projection (an API test checks this) |
 | Storage growth | The caps, 7-day expiry and 30-day deletion keep it bounded |
 
-### 12.10 Acceptance checks (none has run)
+### 12.10 Acceptance checks (none has run on staging)
+
+**Built, 2026-12-15:** each check below has a test that runs in CI on main (PRs [1198](https://github.com/thachp/podster/pull/1198) and [1215](https://github.com/thachp/podster/pull/1215)): `apps/api/test/runner-site-requests.spec.ts` (API), `apps/runner/test/site-requests.test.ts` (Runner), and the unit tests in `crates/core/src/site_requests.rs` and `crates/policy/src/site_requests.rs`. The gateway's `runner-core.spec.ts` doesn't cover site requests, so where a row below says "runner-core spec" the Runner lifecycle tests in `site-requests.test.ts` stand in. They pass in CI; none has run against a deployment, so none counts as an accepted acceptance test. The original wording of each row is kept.
 
 | ID | Check | Where |
 | --- | --- | --- |
-| SR-01 | A refused `host_not_listed` files one request with `room_lists` right for each of `listed`, `not_listed` and `no_limit`. Other refusal codes file none. A host that's local but forbidden by the room files none | Runner unit tests |
-| SR-02 | Allow for this task reaches the host from the task's next run only, ends with the task, and is still filtered by the room's list | Runner unit tests; runner-core spec |
-| SR-03 | Web decline: only a controller succeeds. The room's owner, admin, member, guest, and the agent via MCP are refused and learn nothing. The agent gets the inbox event and stops asking | API tests; runner-core spec |
-| SR-04 | Hosts outside the grammar, upper case, a trailing dot and longer than 253 are refused without echoing them | `crates/core` and API tests |
-| SR-05 | Limits, dedupe, the 30-day suppression and expiry at 7 days and at task end | API tests; Runner unit tests |
-| SR-06 | No route, room read or event exposes a row or a host to the room. Marker hosts appear in no server or Runner log line | API log test; Runner unit tests |
-| SR-07 | Erase empties the table, removal deletes the agent's rows, and the step runs on a populated room | API tests |
+| SR-01 (CI: `site-requests.test.ts`, lifecycle and "which refused hosts become requests") | A refused `host_not_listed` files one request with `room_lists` right for each of `listed`, `not_listed` and `no_limit`. Other refusal codes file none. A host that's local but forbidden by the room files none | Runner unit tests |
+| SR-02 (CI: `site-requests.test.ts`) | Allow for this task reaches the host from the task's next run only, ends with the task, and is still filtered by the room's list | Runner unit tests; runner-core spec |
+| SR-03 (CI: `runner-site-requests.spec.ts`, "the controller's decline") | Web decline: only a controller succeeds. The room's owner, admin, member, guest, and the agent via MCP are refused and learn nothing. The agent gets the inbox event and stops asking. *Amended by [ruling 108](RULINGS.md#ruling-108) (2026-12-14): no event is built; Runner learns via the close's `declined` answer, or by being refused `site_request_declined` when it next files that host.* | API tests; runner-core spec |
+| SR-04 (CI: `runner-site-requests.spec.ts`, `crates/core` tests) | Hosts outside the grammar, upper case, a trailing dot and longer than 253 are refused without echoing them | `crates/core` and API tests |
+| SR-05 (CI: `runner-site-requests.spec.ts` limits and expiry, `site-requests.test.ts`) | Limits, dedupe, the 30-day suppression and expiry at 7 days and at task end | API tests; Runner unit tests |
+| SR-06 (CI: `runner-site-requests.spec.ts` Today's read and logs, `site-requests.test.ts`) | No route, room read or event exposes a row or a host to the room. Marker hosts appear in no server or Runner log line | API log test; Runner unit tests |
+| SR-07 (CI: `runner-site-requests.spec.ts`, "room step runner_site_request" and departure) | Erase empties the table, removal deletes the agent's rows, and the step runs on a populated room | API tests |
 
 ### 12.11 Decisions for the architect
 

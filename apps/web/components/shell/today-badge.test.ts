@@ -19,12 +19,13 @@ describe("badgeOf (issue 888, ruling 18)", () => {
     expect(badgeOf(ok({ items: Array.from({ length: 50 }, (_, index) => item({ id: `ntf_${index}` })), incomplete: false, next_before: 9 }))).toEqual({ count: 50, more: true });
   });
 
-  // The read names only the kinds Notifications shows, so the API doesn't send idea_* or test_report notices; one that came
-  // anyway still isn't counted. Without a later page the count is exact.
-  const idea = (index: number) => item({ id: `ntf_idea_${index}`, kind: "idea_submitted" as NotificationItem["kind"], task_id: null });
+  // Since ruling 110 the read names every kind, Ideas notices and test reports included, and they count. An Ideas notice
+  // without its idea's ID has nowhere to lead, so Notifications leaves it out, and so does the count.
+  const idea = (index: number, over: Partial<NotificationItem> = {}) => item({ id: `ntf_idea_${index}`, kind: "idea_submitted", task_id: null, ...over });
 
-  it("is exact without a later page, and counts no kind Notifications doesn't show", () => {
+  it("is exact without a later page, and counts Ideas notices and test reports as Notifications shows them", () => {
     expect(badgeOf(ok({ items: [item(), item({ id: "ntf_2" }), item({ id: "ntf_3" })], incomplete: false }))).toEqual({ count: 3, more: false });
+    expect(badgeOf(ok({ items: [item(), idea(1, { idea_id: "idea_1" }), item({ id: "ntf_t", kind: "test_report" })], incomplete: false }))).toEqual({ count: 3, more: false });
     expect(badgeOf(ok({ items: [item(), idea(1)], incomplete: false }))).toEqual({ count: 1, more: false });
   });
 
@@ -43,7 +44,7 @@ describe("badgeOf (issue 888, ruling 18)", () => {
   });
 
   it("reads one page of at most 50 unread, of the kinds Notifications shows only", () => {
-    expect(BADGE_PATH).toBe("/api/v1/notifications?view=unread&limit=50&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed");
+    expect(BADGE_PATH).toBe("/api/v1/notifications?view=unread&limit=50&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed%2Cidea_submitted%2Cidea_accepted%2Cidea_rejected%2Cidea_duplicate%2Cidea_reopened%2Ctest_report");
   });
 });
 

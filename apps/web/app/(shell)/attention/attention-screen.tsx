@@ -26,6 +26,7 @@ import { RunnerRulesCards, RunnerRulesNotes } from "./runner-rules-cards";
 import { rulesCardsOf, siteGroupsOf } from "./runner-rules-today";
 import { SiteRequestCards, SiteRequestsLeftOut } from "./site-request-cards";
 import { scopeAttention } from "./scope-notes";
+import { TestReportCards } from "./test-report-cards";
 
 /** Today (DEMO-TO-WEB.md slice 4, following `apps/demo` at efda2c06). The route stays `/attention` (decision 261). */
 
@@ -281,6 +282,8 @@ export function AttentionScreen({ attention: everything, me, names, orgNames, ro
               <EmptyState>You&apos;re all caught up. Agents keep working; we&apos;ll put anything that needs you here.</EmptyState>
             )
           ) : null}
+          {/* Neutral and never counted (ruling 110), so under the cards that need the viewer, as the demo puts `tstNoticeCard`. */}
+          <TestReportCards cards={(attention.testReports ?? []).filter(({ item }) => shown(item.workspace_id))} me={me} names={names} />
         </section>
         <div className="flex min-w-0 flex-col gap-7">
           <Moving attention={attention} me={me} names={names} shown={shown} />

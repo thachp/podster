@@ -1,6 +1,6 @@
 import { parseTaskRelease } from "../w/[id]/tasks/release-stage";
 import type { TaskSummary } from "../w/[id]/tasks/task-model";
-import { isPaymentNotice, KINDS_PARAM, shownItems, WORK_LOG_REVIEW, type NotificationItem, type NotificationPage, type PaymentNoticeKind } from "../notifications/notifications-model";
+import { isIdeaNotice, isPaymentNotice, SHOWN_KINDS, shownItems, TEST_REPORT, WORK_LOG_REVIEW, type NotificationItem, type NotificationPage, type PaymentNoticeKind } from "../notifications/notifications-model";
 import { usd } from "../w/[id]/tasks/payment-model";
 import { asksForApprovals } from "./attention-model";
 
@@ -123,10 +123,17 @@ export const headingFor = (count: number) => (count < WORDS.length ? WORDS[count
 export const UPDATES_SHOWN = 5;
 
 /**
- * The unread notifications Today asks for: the same store, view, kinds and items as Notifications' Unread view, one more
- * than it shows so it can tell there's more. Reading marks nothing; only Notifications' own buttons do, one item at a time.
+ * The kinds Today reads: everything Notifications shows but the Ideas notices, which architect ruling 110 keeps to
+ * Notifications, so they never take a place in Today's short page.
  */
-export const UPDATES_PATH = `/api/v1/notifications?${new URLSearchParams({ limit: String(UPDATES_SHOWN + 1), view: "unread", kinds: KINDS_PARAM })}`;
+export const TODAY_KINDS = SHOWN_KINDS.filter((kind) => !isIdeaNotice(kind));
+
+/**
+ * The unread notifications Today asks for: the same store, view and items as Notifications' Unread view, of `TODAY_KINDS`,
+ * one more than it shows so it can tell there's more. Reading marks nothing; only Notifications' own buttons and a test
+ * report card's Done do, one item at a time.
+ */
+export const UPDATES_PATH = `/api/v1/notifications?${new URLSearchParams({ limit: String(UPDATES_SHOWN + 1), view: "unread", kinds: TODAY_KINDS.join(",") })}`;
 
 /**
  * `items` are the newest unread, at most `UPDATES_SHOWN`. `more` is true when Today knows there are others it doesn't show,
@@ -137,9 +144,9 @@ export type Updates = { items: NotificationItem[]; more: boolean; maybeMore: boo
 
 /** Only what Notifications itself would show as unread: kinds it knows, with their IDs, not read and not done. */
 export function updatesOf(page: NotificationPage): Updates {
-  // A paid task's notices and a work log to check are decisions, shown as Today's cards (`paymentNoticesOf`,
-  // `workLogNoticesOf`), so they aren't listed twice here.
-  const unread = shownItems(page).filter((item) => !item.read && !item.done && !isPaymentNotice(item.kind) && item.kind !== WORK_LOG_REVIEW);
+  // A paid task's notices, a work log to check and a test report are Today's cards (`paymentNoticesOf`, `workLogNoticesOf`,
+  // `testReportNoticesOf`), so they aren't listed twice here. Ideas notices stay in Notifications (ruling 110).
+  const unread = shownItems(page).filter((item) => !item.read && !item.done && !isPaymentNotice(item.kind) && item.kind !== WORK_LOG_REVIEW && item.kind !== TEST_REPORT && !isIdeaNotice(item.kind));
   const more = unread.length > UPDATES_SHOWN;
   return { items: unread.slice(0, UPDATES_SHOWN), more, maybeMore: !more && !!page.next_before, incomplete: page.incomplete };
 }
@@ -174,6 +181,16 @@ export function workLogNoticesOf(page: NotificationPage): NotificationItem[] {
     seen.add(key);
     return true;
   });
+}
+
+/**
+ * Someone else's test report on a task the person asked for (issue 976; the demo's `tstNoticeCard`): the unread, undone
+ * `test_report` notices on Today's own notifications read. The API sends one only to the task's requester, and only while
+ * they still are and may read its reports, so nothing here decides whether it's theirs. It asks for nothing, so its card is
+ * neutral and never counted (architect ruling 110). One card a notice, as the demo has: each names its reporter.
+ */
+export function testReportNoticesOf(page: NotificationPage): NotificationItem[] {
+  return shownItems(page).filter((item) => item.kind === TEST_REPORT && !item.read && !item.done);
 }
 
 /** Cards past this many show without their amount and names, so a long list can't spend the person's reads. */

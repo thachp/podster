@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Task } from "../w/[id]/tasks/task-model";
 import type { InboxEvent } from "./attention-model";
 import { loadAttention, MAX_APPROVAL_ROOMS, MAX_ROOMS, MAX_TITLE_READS } from "./load-attention";
-import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, paymentCardText, paymentNoticesOf, UPDATES_PATH, UPDATES_SHOWN, updatesOf } from "./today-model";
+import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, paymentCardText, paymentNoticesOf, testReportNoticesOf, TODAY_KINDS, UPDATES_PATH, UPDATES_SHOWN, updatesOf } from "./today-model";
 
 const task = (id: string, over: Partial<Task> = {}) => ({ id, title: `Title ${id}`, status: "submitted", reviewer: "per_me", submission_no: 1, ...over });
 const ok = (data: unknown) => ({ ok: true as const, data });
@@ -145,7 +145,7 @@ describe("Today's unread updates (issue 845)", () => {
   const item = (n: number, over: Record<string, unknown> = {}) => ({ id: `ntf_${n}`, kind: "review_request", workspace_id: "ws_1", task_id: "tsk_1", release_id: null, actor_id: "agt_a", created_at: n, read: false, done: false, ...over });
 
   it("asks the Notifications store for its Unread view, one more than it shows, and nothing that marks", async () => {
-    expect(UPDATES_PATH).toBe(`/api/v1/notifications?limit=${UPDATES_SHOWN + 1}&view=unread&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed`);
+    expect(UPDATES_PATH).toBe(`/api/v1/notifications?limit=${UPDATES_SHOWN + 1}&view=unread&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed%2Ctest_report`);
     const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/notifications": ok({ items: [item(1)], incomplete: false }), "/api/v1/workspaces": ok({ workspaces: [] }) });
     const result = await loadAttention(query, "per_me");
     expect(asked).toContain(UPDATES_PATH);
@@ -176,6 +176,36 @@ describe("Today's unread updates (issue 845)", () => {
   it("with an older page unread, says there may be more without claiming it", () => {
     expect(updatesOf({ items: [item(1)] as never, incomplete: true, next_before: 9 })).toMatchObject({ more: false, maybeMore: true, incomplete: true });
     expect(updatesOf({ items: [], incomplete: false })).toMatchObject({ items: [], more: false, maybeMore: false });
+  });
+});
+
+describe("test report and Ideas notices on Today (issues 976 and 919, ruling 110)", () => {
+  const item = (n: number, over: Record<string, unknown> = {}) => ({ id: `ntf_${n}`, kind: "test_report", workspace_id: "ws_1", task_id: `tsk_${n}`, release_id: null, actor_id: "per_marco", created_at: n, read: false, done: false, ...over });
+
+  it("never asks for Ideas notices, which stay in Notifications, so they take no place on Today's short page", () => {
+    expect(TODAY_KINDS).toContain("test_report");
+    expect(TODAY_KINDS.some((kind) => kind.startsWith("idea_"))).toBe(false);
+  });
+
+  it("makes a test report a card, not an unread line: one a notice, unread and not done only", () => {
+    const page = { items: [item(1), item(2), { ...item(1), id: "again", actor_id: "agt_q" }, item(3, { read: true }), item(4, { done: true }), item(5, { task_id: null }), item(6, { kind: "idea_accepted", task_id: null, idea_id: "idea_1" }), item(7, { kind: "mention" })] as never, incomplete: false };
+    expect(testReportNoticesOf(page).map((i) => i.id)).toEqual(["ntf_1", "ntf_2", "again"]);
+    expect(updatesOf(page).items.map((i) => i.id)).toEqual(["ntf_7"]);
+  });
+
+  it("names the card's task only from what Today already read, with no read of its own", async () => {
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/notifications": ok({ items: [item(1, { task_id: "tsk_a" }), item(2, { task_id: "tsk_z" })], incomplete: false }),
+      "/api/v1/workspaces/ws_1/tasks": page([task("tsk_a", { title: "Bigger status buttons" })]),
+      "/api/v1/workspaces": ok({ workspaces: [{ workspace_id: "ws_1", workspace_name: "Customer order tracker", role: "owner", status: "active" }] }),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.testReports?.map((card) => [card.item.id, card.workspaceName, card.title])).toEqual([
+      ["ntf_1", "Customer order tracker", "Bigger status buttons"],
+      ["ntf_2", "Customer order tracker", null],
+    ]);
+    expect(asked.some((path) => path.includes("/tasks/tsk_z") || path.includes("/reports") || path.includes("/mark"))).toBe(false);
   });
 });
 

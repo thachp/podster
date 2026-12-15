@@ -441,7 +441,7 @@ All gateway-to-API, through the existing assertion, **person-only**; no `/ideas`
 | **R8 web** | `apps/web` screens following R1 | R7, R1 |
 | **R9 staging acceptance** | IR-01 to IR-04 in Stripe test mode, after the owner sets `IDEA_REWARDS` on staging; report under `docs/` | R8 |
 
-**Acceptance checks** (from the issue, none run):
+**Acceptance checks** (from the issue). Phase 1's, ID-01 to ID-08, ran against staging on 2026-12-15 ([report](../ideas-919-staging-report.md)), ID-06 as amended by issue 952; IR-01 to IR-04 haven't run:
 
 | ID | Scenario | Required result |
 | --- | --- | --- |

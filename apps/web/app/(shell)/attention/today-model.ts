@@ -232,12 +232,12 @@ export const ideasInboxPath = (workspace: string) => `/api/v1/workspaces/${encod
 /**
  * The rooms whose undone `idea_submitted` notices name them, newest first, at most `MAX_IDEA_ROOMS`, leaving out archived
  * rooms, where nothing can be decided. The API shows the notice only to someone who still triages there, and the room's own
- * read decides again.
+ * read decides again. Scoped to a room (`only`), only that room's notices count, so other rooms never crowd it out.
  */
-export function ideaRoomsOf(page: NotificationPage, archived: Set<string>): string[] {
+export function ideaRoomsOf(page: NotificationPage, archived: Set<string>, only: string | null = null): string[] {
   const rooms: string[] = [];
   for (const item of shownItems(page)) {
-    if (item.kind !== "idea_submitted" || item.done || archived.has(item.workspace_id) || rooms.includes(item.workspace_id)) continue;
+    if (item.kind !== "idea_submitted" || item.done || (only !== null && item.workspace_id !== only) || archived.has(item.workspace_id) || rooms.includes(item.workspace_id)) continue;
     rooms.push(item.workspace_id);
     if (rooms.length === MAX_IDEA_ROOMS) break;
   }

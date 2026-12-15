@@ -251,6 +251,36 @@ describe("Today's \"Ideas · N new\" card (issue 919, ruling 112)", () => {
     expect(asked.filter((path) => path.includes("/ideas"))).toEqual([ideasInboxPath("ws_a"), ideasInboxPath("ws_b"), ideasInboxPath("ws_c")]);
   });
 
+  it("scoped to a room, picks only that room, so newer notices elsewhere never crowd it out", async () => {
+    const notices = { items: [notice(1, "ws_a"), notice(2, "ws_b"), notice(3, "ws_c"), notice(4, "ws_scoped")] as never, incomplete: false };
+    expect(ideaRoomsOf(notices, new Set(), "ws_scoped")).toEqual(["ws_scoped"]);
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/notifications?limit=50&kinds=idea_submitted": ok(notices),
+      "/api/v1/notifications": ok({ items: [], incomplete: false }),
+      [ideasInboxPath("ws_scoped")]: inbox([idea(1)]),
+      "/api/v1/workspaces/": page([]),
+      "/api/v1/workspaces": listing(["ws_a", "ws_b", "ws_c", "ws_scoped"]),
+    });
+    const result = await loadAttention(query, "per_me", { room: "ws_scoped" });
+    expect(result.ideas?.map((card) => card.workspace)).toEqual(["ws_scoped"]);
+    expect(asked.filter((path) => path.includes("/ideas"))).toEqual([ideasInboxPath("ws_scoped")]);
+  });
+
+  it("shows no Ideas card when the room listing fails, since which rooms are archived is unknown", async () => {
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/notifications?limit=50&kinds=idea_submitted": ok({ items: [notice(1, "ws_a")], incomplete: false }),
+      "/api/v1/notifications": ok({ items: [], incomplete: false }),
+      [ideasInboxPath("ws_a")]: inbox([idea(1)]),
+      "/api/v1/workspaces/": page([]),
+      "/api/v1/workspaces": fail(500),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.ideas).toEqual([]);
+    expect(asked.some((path) => path.includes("/ideas"))).toBe(false);
+  });
+
   it("reads no room's ideas without a notice, or when the notices read fails", async () => {
     for (const answer of [ok({ items: [], incomplete: false }), fail(500)]) {
       const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/notifications?limit=50&kinds=idea_submitted": answer, "/api/v1/notifications": ok({ items: [], incomplete: false }), "/api/v1/workspaces/": page([]), "/api/v1/workspaces": listing(["ws_a"]) });

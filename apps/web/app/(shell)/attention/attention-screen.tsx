@@ -235,7 +235,8 @@ export function AttentionScreen({ attention: everything, me, names, orgNames, ro
     if (!shown(card.workspace)) continue;
     const first = card.title === null ? "An idea" : plainLine(card.title) || "An idea";
     const others = card.count - 1;
-    const title = others > 0 ? `${first} and ${others}${card.more ? "+" : ""} more` : first;
+    // With another page unread, how many more isn't known, so it says only that there are more.
+    const title = card.more ? `${first} and more` : others > 0 ? `${first} and ${others} more` : first;
     const from = sendersText(card.senders.map((sender) => textNameOf(sender, me, names)));
     cards.push({
       key: `ideas:${card.workspace}`,

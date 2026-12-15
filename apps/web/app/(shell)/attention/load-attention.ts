@@ -230,7 +230,8 @@ export async function loadAttention(query: Query, me: string, { room = null, man
   const payments = updatesResult.ok ? await loadPayments(query, paymentNoticesOf(updatesResult.data), seen, roomNames, taskTitles) : [];
   const live = approvals.state === "read" ? await loadLive(query, { roles: roomRoles, archived, approvals, roomNames, taskTitles, first: room, shipOn, gaps }) : ({ state: "skipped" } as const);
   const shipOff = approvals.state === "read" ? await shipOffRooms(query, approvals, shipOn) : [];
-  const ideas = ideaNotices?.ok ? await loadIdeaCards(query, ideaRoomsOf(ideaNotices.data, archived), roomNames) : [];
+  // Without the listing, which rooms are archived is unknown, so no Ideas card shows: it fails toward hiding.
+  const ideas = ideaNotices?.ok && roomsResult.ok ? await loadIdeaCards(query, ideaRoomsOf(ideaNotices.data, archived, room ?? null), roomNames) : [];
 
   return {
     inbox,

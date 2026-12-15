@@ -111,7 +111,7 @@ describe("Today", () => {
     expect(button).toHaveAttribute("data-kind", "need");
     expect(container.innerHTML).not.toContain("<b>mode");
     // A lower bound when the room has another page; an erased title reads as "An idea".
-    const other = screen.getByRole("article", { name: "An idea" });
+    const other = screen.getByRole("article", { name: "An idea and more" });
     expect(other).toHaveAccessibleDescription("Ideas · 1+ new");
     expect(other).toHaveTextContent("From Ana Ruiz, Bo Chen and 1 more.");
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Two things need you");

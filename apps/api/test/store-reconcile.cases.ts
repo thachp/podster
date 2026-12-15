@@ -1,3 +1,4 @@
+import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import type { Helpers } from "./script-bindings.cases";
 
@@ -12,6 +13,9 @@ import type { Helpers } from "./script-bindings.cases";
 const GONE_SPAN_MS = 10 * 60 * 1000;
 
 export function storeReconcileCases(h: Helpers) {
+  /** Reads the ledger object named `name` directly. */
+  const runInLedger = <T>(name: string, fn: (sql: any) => T) =>
+    runInDurableObject(h.BINDINGS.PRINCIPAL.get(h.BINDINGS.PRINCIPAL.idFromName(name)), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
   describe("the store reconcile: rooms' records of their stores against D1's list", () => {
     const stores = (path: string, body?: unknown) =>
       fetch(`https://stores-fake.example.com${path}?account=reconcile`, { method: "POST", body: JSON.stringify(body ?? {}) }).then((res) => res.json() as Promise<any>);
@@ -25,8 +29,9 @@ export function storeReconcileCases(h: Helpers) {
       await h.fresh();
       await stores("/reset");
       await h.inModeration((sql) => {
-        for (const table of ["store_walk", "store_listed", "store_claim", "store_unanswered", "store_gone_read"]) sql.exec(`DELETE FROM ${table}`);
+        for (const table of ["store_walk", "store_listed", "store_claim", "store_unanswered", "store_gone_read", "store_note_walk"]) sql.exec(`DELETE FROM ${table}`);
         sql.exec("DROP TABLE IF EXISTS test_store_clock");
+        sql.exec("DROP TABLE IF EXISTS test_service_ledger");
       });
     }
     /** A room's record of its label's store, as `release_store.rs` leaves one: made with an ID, or a name only. */
@@ -110,6 +115,45 @@ export function storeReconcileCases(h: Helpers) {
       expect(await pass()).toMatchObject({ code: "ok", unanswered: 0, orphans: 1 });
       expect(await told()).toEqual([`store_orphan ${orphan}`]);
       expect((await walkRow()).unwhole).toBe(0);
+    });
+
+    // Ruling 117, F-2 of the managed services review: stores made before the ledger counted them are noted only as the
+    // walk reaches them, so the ledger reserves no service database until a whole walk has noted every room's store,
+    // whether or not APP_SERVICES is on. A walk this code first saw part-way, or one a room didn't answer, can't say so.
+    it("tells the ledger its stores are counted only at the end of a whole walk it saw begin, noting every store with APP_SERVICES off", async () => {
+      await fresh();
+      const [one, two] = await apps(2);
+      const [first, second] = [newName(), newName()];
+      const ids = await seed([first, second]);
+      await record(one.room, one.label, first, { id: ids[first] });
+      await record(two.room, two.label, second, { id: ids[second] });
+      const ledger = `svc_ledger_walk_${crypto.randomUUID()}`;
+      await h.inModeration((sql) => { sql.exec("CREATE TABLE test_service_ledger (name TEXT)"); sql.exec("INSERT INTO test_service_ledger (name) VALUES (?)", ledger); });
+      const ledgerRows = (query: string) => h.BINDINGS.PRINCIPAL.get(h.BINDINGS.PRINCIPAL.idFromName(ledger)).fetch("https://principal/internal/service-ledger-reserve", { method: "POST", body: JSON.stringify({ resource_name: `podster-svc-${"1".repeat(32)}`, workspace_id: query }) })
+        .then((res: Response) => res.json() as Promise<any>);
+      // A walk first seen part-way, as one begun before this code: it notes what it reaches, but can't say all are counted.
+      await h.inModeration((sql) => sql.exec("INSERT INTO store_walk (singleton, cursor, walk, whole, unwhole) VALUES (1, '0', 1, 1, 0)"));
+      expect(await pass()).toMatchObject({ code: "ok", unanswered: 0, errors: 0 });
+      expect(await walkRow()).toMatchObject({ walk: 2, cursor: null });
+      expect(await ledgerRows("ws_probe")).toEqual({ reserved: false, reason: "stores_uncounted" });
+      // A whole walk, with a room that doesn't answer: still not counted.
+      await h.inRoom(two.room, (sql) => sql.exec("CREATE TABLE test_store_question_fails (x INTEGER)"));
+      expect(await pass()).toMatchObject({ code: "ok", unanswered: 1 });
+      expect(await ledgerRows("ws_probe")).toEqual({ reserved: false, reason: "stores_uncounted" });
+      // A whole walk every room answered, with APP_SERVICES off throughout: both stores noted, and the ledger told.
+      await h.inRoom(two.room, (sql) => sql.exec("DROP TABLE test_store_question_fails"));
+      expect(await pass()).toMatchObject({ code: "ok", unanswered: 0, errors: 0 });
+      const noted = await runInLedger(ledger, (sql) => ({
+        stores: sql.exec("SELECT resource_name, workspace_id FROM store_ledger ORDER BY resource_name").toArray(),
+        counted: sql.exec("SELECT walk FROM stores_counted").toArray(),
+      }));
+      expect(noted).toEqual({
+        stores: [{ resource_name: first, workspace_id: one.room }, { resource_name: second, workspace_id: two.room }].sort((x, y) => (x.resource_name < y.resource_name ? -1 : 1)),
+        counted: [{ walk: 3 }],
+      });
+      expect(await ledgerRows("ws_probe")).toEqual({ reserved: true });
+      // Each walk's record goes with its end.
+      expect(await h.inModeration((sql) => sql.exec("SELECT walk FROM store_note_walk").toArray())).toEqual([]);
     });
 
     it("never sets a live store's claim back to an older walk when a pass that began in it answers after the walk ended", async () => {
@@ -275,7 +319,7 @@ export function storeReconcileCases(h: Helpers) {
       const sources = JSON.parse(h.BINDINGS.TEST_API_SOURCES) as Record<string, string>;
       const source = sources["store_reconcile.rs"];
       const logs = [...source.matchAll(/console_(?:log|error|warn|debug)!\(\s*"([^"]*)",?([\s\S]*?)\);/g)];
-      expect(logs.length).toBe(3);
+      expect(logs.length).toBe(4);
       for (const [, format, args] of logs) {
         expect(format).not.toMatch(/name|label|id=/);
         for (const arg of args.split(",").map((a) => a.trim()).filter(Boolean)) {

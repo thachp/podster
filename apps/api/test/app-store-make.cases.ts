@@ -873,6 +873,8 @@ async function ownLedger(r: Room) {
     sql.exec("CREATE TABLE test_service_ledger (name TEXT)");
     sql.exec("INSERT INTO test_service_ledger (name) VALUES (?)", ledger);
   });
+  // The deployment's stores counted, as a whole store walk says (ruling 117, F-2): reservations decide by the limits.
+  await principalNamed(ledger).fetch("https://principal/internal/service-ledger-stores-counted", { method: "POST", body: JSON.stringify({ walk: 1 }) });
   return ledger;
 }
 const fillLedger = (ledger: string, count: number) => runInDurableObject(principalNamed(ledger), (_: any, state: any) => {
@@ -908,7 +910,9 @@ export function appServicesUploadCases() {
     });
     afterEach(async () => { for (const room of made.splice(0)) await alarmQuiet(stub(room)); });
 
-    it("notes the app's store in the deployment's ledger when its create is sent, while APP_SERVICES is on, and never otherwise (slice 3)", async () => {
+    // Ruling 117, F-2 of the managed services review: whether or not APP_SERVICES is on, since a store made while it is
+    // off must still count once it goes on. The ledger is Podster's own object, not a provider.
+    it("notes the app's store in the deployment's ledger when its create is sent, whether or not APP_SERVICES is on (slice 3, ruling 117)", async () => {
       await github("/seed", repository(app(true)));
       const off = await uploading();
       const offLedger = await ownLedger(off);
@@ -918,7 +922,8 @@ export function appServicesUploadCases() {
         return sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'store_ledger'").toArray().length
           ? sql.exec("SELECT resource_name, workspace_id FROM store_ledger").toArray() : [];
       });
-      expect(await noted(offLedger)).toEqual([]);
+      const [offRow] = await record(off.room);
+      expect(await noted(offLedger)).toEqual([{ resource_name: offRow.store_name, workspace_id: off.room }]);
       await stores("/reset");
       const on = await uploading();
       const onLedger = await ownLedger(on);

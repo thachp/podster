@@ -87,9 +87,12 @@ async function room(): Promise<Room> {
   await manualAlarms(stub(id));
   const label = freshLabel("zp");
   const preview = freshLabel("zv");
+  const ledger = `svc_ledger_size_${n}_${crypto.randomUUID()}`;
+  // The deployment's stores counted, as a whole store walk says (ruling 117, F-2): reservations decide by the limits.
+  await BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(ledger)).fetch("https://principal/internal/service-ledger-stores-counted", { method: "POST", body: JSON.stringify({ walk: 1 }) });
   await inRoom(id, (sql) => {
     sql.exec("CREATE TABLE test_service_ledger (name TEXT)");
-    sql.exec("INSERT INTO test_service_ledger (name) VALUES (?)", `svc_ledger_size_${n}_${crypto.randomUUID()}`);
+    sql.exec("INSERT INTO test_service_ledger (name) VALUES (?)", ledger);
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
     sql.exec("CREATE TABLE test_service_size_on (x INTEGER)");

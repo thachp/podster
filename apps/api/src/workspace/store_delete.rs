@@ -32,8 +32,8 @@ use super::release_store::{delete_write, kept, owe_delete, DeleteWrite, Kept};
 use super::*;
 use crate::app_stores::StoreProvider;
 use podster_core::app_store::{
-    after_list, after_read, data_state, delete_step, delete_wait_ms, owe, DataState, DeleteCause,
-    DeleteOutcome, DeleteStep, Owe, DATA_DELETED_NOTICE,
+    after_list, after_read, data_state, delete_step, delete_wait_ms, owe, BeforeDelete, DataState,
+    DeleteCause, DeleteOutcome, DeleteStep, Owe, DATA_DELETED_NOTICE,
 };
 use podster_core::release::{is_label, script_owner, ScriptOwner};
 
@@ -323,9 +323,19 @@ async fn delete_one(sql: &SqlStorage, provider: &StoreProvider, label: &str) -> 
             return Ok(None);
         }
         DeleteStep::Delete(id) => {
+            // Ruling 117, F-5: sent only if D1 describes this ID under exactly the recorded name. An ID that names
+            // another database is never deleted: the step stops on it, records it and waits its turn again.
+            match provider.delete_named(id, &name).await {
+                BeforeDelete::NamesAnother => {
+                    let now = release_now(sql);
+                    delete_write(sql, label, record.id.as_deref(), &retry(now), now)?;
+                    log(sql, "store_delete_names_another");
+                    return Ok(None);
+                }
+                BeforeDelete::Send => log(sql, "store_delete_sent"),
+                BeforeDelete::Gone | BeforeDelete::Unknown => {}
+            }
             // Its answer isn't trusted: only the read says gone.
-            provider.delete(id).await;
-            log(sql, "store_delete_sent");
             let read = provider.read(id, &name).await;
             after_read(read, record.first_gone_at, release_now(sql))
         }

@@ -292,6 +292,10 @@ pub enum LedgerRefusal {
     DeploymentCap,
     /// One more would commit more than [`SPEND_CEILING_CENTS`] a month.
     SpendCeiling,
+    /// The ledger can't yet say how many stores the deployment holds: no whole walk of the store reconcile has noted
+    /// every room's store since it began counting them (ruling 117, F-2 of the managed services review). Nothing is
+    /// created; the reservation waits and is asked again.
+    StoresUncounted,
 }
 
 impl LedgerRefusal {
@@ -300,6 +304,7 @@ impl LedgerRefusal {
         match self {
             LedgerRefusal::DeploymentCap => "deployment_cap",
             LedgerRefusal::SpendCeiling => "spend_ceiling",
+            LedgerRefusal::StoresUncounted => "stores_uncounted",
         }
     }
 }
@@ -897,4 +902,19 @@ pub fn deletion_step(record: &DeletionRecord<'_>) -> DeletionStep {
 /// by the ledger, which only notes it, so stores past either limit leave no place for a service.
 pub fn ledger_allows_with_stores(services: u64, stores: u64) -> Result<(), LedgerRefusal> {
     ledger_allows(services.saturating_add(stores))
+}
+
+/// **Whether the ledger may reserve one more service database** (ruling 117, F-2 of the managed services review): only
+/// once `stores_counted`, when a whole walk of the store reconcile has noted every store the rooms record, so stores
+/// made before the ledger counted them can't leave room for services past the ceiling. Until then
+/// [`LedgerRefusal::StoresUncounted`], which fails closed: nothing is created. Then [`ledger_allows_with_stores`].
+pub fn reserve_allows(
+    services: u64,
+    stores: u64,
+    stores_counted: bool,
+) -> Result<(), LedgerRefusal> {
+    if !stores_counted {
+        return Err(LedgerRefusal::StoresUncounted);
+    }
+    ledger_allows_with_stores(services, stores)
 }

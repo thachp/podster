@@ -26,9 +26,12 @@
 //!     Read present, or listed again, the count is forgotten and the finding taken away.
 //!   - **Managed service databases** (`podster-svc-…`, issue 892's slice 3) are Podster-named too: each room's answer
 //!     lists the ones it holds, made, being made or owed a deletion, and each is claimed as its store is. One no room
-//!     records is an orphan the same way, and never deleted here. While `APP_SERVICES` is on, each store a room records
-//!     and D1 hasn't said is gone is noted in the deployment's ledger, and one gone dropped, so stores count toward the
-//!     200 databases.
+//!     records is an orphan the same way, and never deleted here. Each store a room records and D1 hasn't said is gone
+//!     is noted in the deployment's ledger, and one gone dropped, so stores count toward the 200 databases, whether or
+//!     not `APP_SERVICES` is on (ruling 117). **A walk that noted every store** (begun at the table's start, every room
+//!     answered, every note answered) tells the ledger so at its end, and only then does the ledger reserve a service
+//!     database (ruling 117, F-2 of the managed services review): stores made before they were counted can't leave room
+//!     for services past the ceiling.
 //!   - **A Podster-named store no room records** (`podster-store-…`) is an orphan, told as `store_orphan` and never
 //!     deleted here, only at the end of a walk over every label that every room answered, and only if it was first listed
 //!     in an earlier walk (`podster_core::store_reconcile::is_orphan`), counted by walks, not by the clock. A room that
@@ -61,7 +64,8 @@ type R<T> = std::result::Result<T, ApiError>;
 /// answered, and how many walks in a row before it weren't whole. `store_listed`: each Podster-named database on the
 /// whole lists, and the walk it was first listed in, without a break since. `store_claim`: each store's name a room
 /// recorded, and the latest walk it was seen in. `store_unanswered`: each label whose room didn't answer, and in which
-/// walk. `store_gone_read`: a label's made store read gone, since when.
+/// walk. `store_gone_read`: a label's made store read gone, since when. `store_note_walk`: each walk this code saw begin,
+/// and whether any of its stores went unnoted in the deployment's ledger (ruling 117, F-2).
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS store_walk (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), cursor TEXT,
   walk INTEGER NOT NULL CHECK (typeof(walk) = 'integer' AND walk >= 1), whole INTEGER NOT NULL CHECK (whole IN (0, 1)),
@@ -75,6 +79,8 @@ CREATE TABLE IF NOT EXISTS store_unanswered (label TEXT PRIMARY KEY CHECK (lengt
 CREATE TABLE IF NOT EXISTS store_gone_read (label TEXT PRIMARY KEY CHECK (length(label) BETWEEN 1 AND 253),
   store_id TEXT NOT NULL CHECK (length(store_id) = 36), first_gone_at INTEGER NOT NULL CHECK (typeof(first_gone_at) = 'integer'),
   last_at INTEGER NOT NULL CHECK (typeof(last_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS store_note_walk (walk INTEGER PRIMARY KEY CHECK (typeof(walk) = 'integer' AND walk >= 1),
+  missed INTEGER NOT NULL CHECK (missed IN (0, 1)));
 ";
 
 /// Labels asked about in one pass. Test builds may set it lower, as `stores_batch` in `test_reconcile_budget`.
@@ -283,26 +289,48 @@ fn ledger_name(sql: &SqlStorage) -> String {
 /// **A store in the deployment's ledger** (issue 892, slice 3; the build plan's question 4): a store's name the room
 /// records and D1 hasn't said is gone is noted, so service databases and stores together are held to the 200 databases
 /// and the owner's ceiling; one gone is dropped. Only for the room that records it, by its name. A ledger that doesn't
-/// answer is asked again on the next walk. The store's own path is never refused or held by this.
-async fn note_store(sql: &SqlStorage, env: &Env, room: &str, record: &StoreRecord<'_>) {
+/// answer is asked again on the next walk, and this walk can't count the stores (ruling 117). The store's own path is
+/// never refused or held by this. Answers whether the ledger has it as the record says: true with nothing to note.
+async fn note_store(sql: &SqlStorage, env: &Env, room: &str, record: &StoreRecord<'_>) -> bool {
     let Some(name) = record
         .name
         .filter(|name| podster_core::app_store::is_store_name(name))
     else {
-        return;
+        return true;
     };
     let path = if record.gone_at.is_some() {
         crate::principal::service_ledger::RELEASE
     } else {
         crate::principal::service_ledger::NOTE_STORE
     };
-    let _ = crate::principal::service_ledger::call(
+    crate::principal::service_ledger::call(
         env,
         &ledger_name(sql),
         path,
         &json!({ "resource_name": name, "workspace_id": room }),
     )
-    .await;
+    .await
+    .is_ok()
+}
+
+/// A store this walk couldn't note in the deployment's ledger: the walk can't tell the ledger its stores are counted.
+fn note_missed(sql: &SqlStorage, at: &Walk) -> R<()> {
+    exec(
+        sql,
+        "INSERT INTO store_note_walk (walk, missed) VALUES (?, 1) ON CONFLICT (walk) DO UPDATE SET missed = 1",
+        vec![at.walk.into()],
+    )
+}
+
+/// Whether walk `walk` noted every store it reached: this code saw it begin, and nothing went unnoted.
+fn noted_whole(sql: &SqlStorage, walk: i64) -> R<bool> {
+    Ok(rows(
+        sql,
+        "SELECT missed FROM store_note_walk WHERE walk = ?",
+        vec![walk.into()],
+    )?
+    .first()
+    .is_some_and(|row| int(&row["missed"]) == 0))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -314,7 +342,6 @@ async fn one_label(
     at: &Walk,
     label: &str,
     room: &str,
-    note_stores: bool,
     tally: &mut Tally,
 ) -> R<bool> {
     tally.asked += 1;
@@ -357,9 +384,10 @@ async fn one_label(
     {
         claim(sql, at, name)?;
     }
-    // The STORE counted in the deployment's ledger (issue 892, slice 3), while managed services are on.
-    if note_stores {
-        note_store(sql, env, room, &record).await;
+    // The STORE counted in the deployment's ledger (issue 892, slice 3), whether or not managed services are on (ruling
+    // 117): a walk that misses one can't say the stores are counted.
+    if !note_store(sql, env, room, &record).await {
+        note_missed(sql, at)?;
     }
     let check = check_record(&record, store["create_sent_at"].as_i64(), list);
     // A name told as reappeared is no longer so once its record is anything else: made, owed a deletion, or its create
@@ -423,8 +451,9 @@ async fn one_label(
 /// The walk has reached the end of the lookup table: if it is still the walk and the cursor this pass began with, and
 /// every room answered, each Podster-named store first listed in an earlier walk that no room recorded in this one is
 /// told as an orphan; if some room didn't answer, from the third such walk in a row each label that didn't is told.
-/// Then a new walk begins. Another pass that moved it first leaves nothing to do.
-fn end_walk(sql: &SqlStorage, at: &Walk, now: i64, tally: &mut Tally) -> R<()> {
+/// Then a new walk begins. Another pass that moved it first leaves nothing to do. Answers whether this pass ended a
+/// walk in which every room answered.
+fn end_walk(sql: &SqlStorage, at: &Walk, now: i64, tally: &mut Tally) -> R<bool> {
     let Some(stored) = rows(
         sql,
         "SELECT walk, cursor, whole, unwhole FROM store_walk",
@@ -432,10 +461,10 @@ fn end_walk(sql: &SqlStorage, at: &Walk, now: i64, tally: &mut Tally) -> R<()> {
     )?
     .into_iter()
     .next() else {
-        return Ok(());
+        return Ok(false);
     };
     if int(&stored["walk"]) != at.walk || text(&stored["cursor"]) != at.cursor {
-        return Ok(());
+        return Ok(false);
     }
     let whole = int(&stored["whole"]) == 1;
     for row in rows(
@@ -491,7 +520,8 @@ fn end_walk(sql: &SqlStorage, at: &Walk, now: i64, tally: &mut Tally) -> R<()> {
         sql,
         "DELETE FROM store_claim WHERE walk < ?",
         vec![at.walk.into()],
-    )
+    )?;
+    Ok(whole)
 }
 
 /// A label whose room gave no answer this walk: the walk isn't whole, and the label is kept to tell if walks keep
@@ -522,6 +552,13 @@ async fn run(sql: &SqlStorage, env: &Env, tally: &mut Tally) -> R<&'static str> 
         vec![(now_ms(sql) - GONE_KEPT_MS).into()],
     )?;
     let at = walk(sql)?;
+    // Ruling 117, F-2: a walk this code sees begin at the table's start may count the deployment's stores; one it first
+    // sees part-way may have passed labels whose stores weren't noted, so it can't.
+    exec(
+        sql,
+        "INSERT INTO store_note_walk (walk, missed) VALUES (?, ?) ON CONFLICT (walk) DO NOTHING",
+        vec![at.walk.into(), i64::from(at.cursor.is_some()).into()],
+    )?;
     let Some(list) = provider.list().await else {
         tell(sql, STORE_LIST_UNREAD, "d1", now_ms(sql))?;
         return Ok("list_unread");
@@ -538,7 +575,6 @@ async fn run(sql: &SqlStorage, env: &Env, tally: &mut Tally) -> R<&'static str> 
         .all()
         .await?
         .results::<Value>()?;
-    let note_stores = crate::app_services::switched_on(env).await;
     let mut reached_end = (labels.len() as i64) < batch;
     let mut cursor = at.cursor.clone();
     for row in &labels {
@@ -550,19 +586,7 @@ async fn run(sql: &SqlStorage, env: &Env, tally: &mut Tally) -> R<&'static str> 
         else {
             continue;
         };
-        let answered = match one_label(
-            sql,
-            env,
-            &provider,
-            &list,
-            &at,
-            label,
-            room,
-            note_stores,
-            tally,
-        )
-        .await
-        {
+        let answered = match one_label(sql, env, &provider, &list, &at, label, room, tally).await {
             Ok(answered) => answered,
             Err(error) => {
                 tally.errors += 1;
@@ -580,7 +604,28 @@ async fn run(sql: &SqlStorage, env: &Env, tally: &mut Tally) -> R<&'static str> 
         cursor = Some(label.to_owned());
     }
     if reached_end {
-        end_walk(sql, &at, now_ms(sql), tally)?;
+        let whole = end_walk(sql, &at, now_ms(sql), tally)?;
+        let counted = whole && noted_whole(sql, at.walk)?;
+        exec(
+            sql,
+            "DELETE FROM store_note_walk WHERE walk <= ?",
+            vec![at.walk.into()],
+        )?;
+        // Every store the rooms record is in the ledger: it may reserve service databases from now on. Not answered,
+        // a later whole walk says it again; until then nothing is reserved, which fails closed.
+        if counted
+            && crate::principal::service_ledger::call(
+                env,
+                &ledger_name(sql),
+                crate::principal::service_ledger::STORES_COUNTED,
+                &json!({ "walk": at.walk }),
+            )
+            .await
+            .is_err()
+        {
+            tally.errors += 1;
+            console_error!("reconcile: the ledger wasn't told its stores are counted");
+        }
     } else {
         // Only from where this pass found it: a pass that ran meanwhile and moved it on, or ended the walk, keeps that.
         exec(

@@ -393,6 +393,48 @@ pub fn read_service(
     StoreRead::Unknown
 }
 
+/// **What a read of a database's description says before its delete is sent** (ruling 117, F-5 of the managed services
+/// review). A delete goes by ID, so the deletion jobs first confirm the ID still names the database the room recorded,
+/// by that ID and that name, and send the delete only then: a fault that put another database's ID in a record never
+/// deletes that database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeforeDelete {
+    /// D1 described exactly this ID under exactly the recorded name: the delete may be sent.
+    Send,
+    /// D1's own not-found: nothing to delete. The read after decides gone.
+    Gone,
+    /// D1 described a database, but not this ID under this name: never deleted. The job stops and records it.
+    NamesAnother,
+    /// Anything else, a failed or unreadable answer among them: nothing is sent, and it is tried again.
+    Unknown,
+}
+
+/// What a description read by `id`, for a store's or a service database's recorded `name`, allows
+/// ([`BeforeDelete`]). An ID or a name of neither form is [`BeforeDelete::Unknown`] and is never sent.
+pub fn before_delete(
+    envelope: &Envelope,
+    result: &Described<'_>,
+    id: &str,
+    name: &str,
+) -> BeforeDelete {
+    if !d1_id_form(id) || !(is_store_name(name) || crate::app_services::is_resource_name(name)) {
+        return BeforeDelete::Unknown;
+    }
+    if envelope.succeeded() {
+        if result.id == Some(id) && result.name == Some(name) {
+            return BeforeDelete::Send;
+        }
+        if result.id.is_some() || result.name.is_some() {
+            return BeforeDelete::NamesAnother;
+        }
+        return BeforeDelete::Unknown;
+    }
+    if envelope.not_found() {
+        return BeforeDelete::Gone;
+    }
+    BeforeDelete::Unknown
+}
+
 /// What one page of the list adds, as the client read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListPage<'a> {

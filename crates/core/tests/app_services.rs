@@ -889,6 +889,30 @@ fn stores_count_toward_the_deployment_cap_and_the_ceiling() {
 }
 
 #[test]
+fn no_reservation_until_the_deployments_stores_are_counted() {
+    // Ruling 117, F-2: before a whole walk has noted every store, even an empty ledger reserves nothing.
+    for (services, stores) in [(0, 0), (1, 0), (0, 51), (51, 0), (200, 200)] {
+        assert_eq!(
+            reserve_allows(services, stores, false),
+            Err(LedgerRefusal::StoresUncounted),
+            "{services} {stores}"
+        );
+    }
+    assert_eq!(LedgerRefusal::StoresUncounted.code(), "stores_uncounted");
+    // Once counted, the deployment cap and the ceiling decide as before, stores included.
+    assert_eq!(reserve_allows(0, 0, true), Ok(()));
+    assert_eq!(reserve_allows(26, 25, true), Ok(()));
+    assert_eq!(
+        reserve_allows(26, 26, true),
+        Err(LedgerRefusal::SpendCeiling)
+    );
+    assert_eq!(
+        reserve_allows(0, 200, true),
+        Err(LedgerRefusal::DeploymentCap)
+    );
+}
+
+#[test]
 fn a_service_database_is_read_by_its_own_name_form() {
     use podster_core::app_store::{read_service, StoreRead};
     let ok = Envelope {

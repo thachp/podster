@@ -57,7 +57,7 @@ let rooms = 0;
 const made: string[] = [];
 
 /** A room with one service, `ORDERS`, and a ledger of its own. */
-async function room(): Promise<Room> {
+async function room({ counted = true } = {}): Promise<Room> {
   const n = ++rooms;
   const org = `org_svcmk_${n}`;
   const owner: Who = { id: `per_svcmk_owner_${n}`, org };
@@ -71,6 +71,8 @@ async function room(): Promise<Room> {
     sql.exec("CREATE TABLE test_service_ledger (name TEXT)");
     sql.exec("INSERT INTO test_service_ledger (name) VALUES (?)", ledger);
   });
+  // The deployment's stores counted, as a whole store walk says (ruling 117, F-2): reservations decide by the limits.
+  if (counted) await principal(ledger).fetch("https://principal/internal/service-ledger-stores-counted", { method: "POST", body: JSON.stringify({ walk: 1 }) });
   const added = await switchedOn(() => api(owner, "POST", `/v1/workspaces/${id}/app-services`, { binding: "ORDERS", kind: "d1", expected_version: 0 }));
   expect(added.status).toBe(200);
   return { id, owner, ledger };
@@ -157,6 +159,19 @@ export function appServicesMakeCases() {
       await fill(s, 51);
       expect(await make(s, "production")).toEqual({ code: "made" });
       expect(await held(s)).toHaveLength(52);
+    });
+
+    // Ruling 117, F-2 of the managed services review: before a whole store walk has counted the deployment's stores, the
+    // ledger reserves nothing, and the room's make waits, sending nothing and failing nothing, until it does.
+    it("waits, sending nothing and failing nothing, while the ledger hasn't counted the deployment's stores", async () => {
+      const r = await room({ counted: false });
+      for (let n = 0; n < 2; n++) expect(await make(r, "production")).toEqual({ code: "service_ledger_unready" });
+      expect((await resources(r)).map((row) => [row.state, row.failure, row.create_sent_at])).toEqual([["creating", null, null]]);
+      expect(await held(r)).toEqual([]);
+      expect((await storeState()).calls).toEqual([]);
+      await principal(r.ledger).fetch("https://principal/internal/service-ledger-stores-counted", { method: "POST", body: JSON.stringify({ walk: 1 }) });
+      expect(await make(r, "production")).toEqual({ code: "made" });
+      expect((await held(r)).map((row) => row.workspace_id)).toEqual([r.id]);
     });
 
     it("gives the ledger its place back when D1 says it made nothing", async () => {

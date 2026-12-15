@@ -201,6 +201,42 @@ export function scriptBindingsCases(h: Helpers) {
       expect(await lines("script_binding_")).toEqual([`script_binding_foreign ${a.served} services_record_unreadable`]);
     });
 
+    // Ruling 117, F-4 of the managed services review: rule 3(b) doesn't trust a script's name to pair it with a release.
+    // The release must be the room's, under the script's own label and in the namespace's environment; otherwise the
+    // script is judged against empty records, so the service databases it holds are foreign.
+    it("judges a script whose name pairs its label with another label's or environment's release against empty records", async () => {
+      const a = await bound([storeBinding(OWN_ID), serviceBinding("ORDERS", SVC_ID)]);
+      await recordServices(a, [{ binding: "ORDERS", resource_id: SVC_ID }]);
+      const production = a.served.split(".")[1];
+      const preview = `pv${a.label}`.slice(0, 26);
+      const otherRelease = `rel_${"9".repeat(32)}`;
+      const PREVIEW_STORE = "77777777-1111-2222-3333-444444444444";
+      await h.inRoom(a.room, (sql) => {
+        sql.exec("INSERT INTO app_label (label, kind, created_at) VALUES (?, 'preview', 1)", preview);
+        sql.exec("INSERT INTO app_store (label, kind, store_name, store_id, recorded_at, create_sent_at, made_at, updated_at) VALUES (?, 'd1', ?, ?, 1, 1, 2, 2)",
+          preview, `podster-store-${"7".repeat(32)}`, PREVIEW_STORE);
+        // A preview release under the preview label, with the same record of services as production's.
+        sql.exec("INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, updated_at) SELECT ?, commit_sha, 'served', ?, config_version, release_epoch, ?, ?, requested_by, requested_at, requested_by, requested_at, updated_at FROM release WHERE id = ?",
+          otherRelease, preview, `${preview}.${otherRelease}`, otherRelease, production);
+        sql.exec("INSERT INTO release_environment (release_id, environment) VALUES (?, 'preview')", otherRelease);
+        sql.exec("INSERT INTO release_services (release_id, services_version, bindings_json) SELECT ?, services_version, bindings_json FROM release_services WHERE release_id = ?", otherRelease, production);
+      });
+      const list = [storeBinding(OWN_ID), serviceBinding("ORDERS", SVC_ID)];
+      const previewList = [storeBinding(PREVIEW_STORE), serviceBinding("ORDERS", SVC_ID)];
+      // A control: production's own script, judged against its own release, is clean, and so is the preview's own.
+      expect((await ask(a.room, a.served, { bindings: list, may_suspend: false })).bindings).toMatchObject({ verdict: "clean" });
+      expect((await ask(a.room, `${preview}.${otherRelease}`, { namespace: "preview", bindings: previewList, may_suspend: false })).bindings).toMatchObject({ verdict: "clean" });
+      // A preview script named with production's release: production's record isn't the preview's to use.
+      expect((await ask(a.room, `${preview}.${production}`, { namespace: "preview", bindings: previewList, may_suspend: false })).bindings).toMatchObject({ verdict: "foreign", foreign: "store_foreign", held: true });
+      // A production script named with the preview's release: the release is under another label and environment.
+      expect((await ask(a.room, `${a.label}.${otherRelease}`, { bindings: list, may_suspend: false })).bindings).toMatchObject({ verdict: "foreign", foreign: "store_foreign", held: true });
+      // A release ID the room never had: empty records too.
+      expect((await ask(a.room, `${a.label}.rel_${"8".repeat(32)}`, { bindings: list, may_suspend: false })).bindings).toMatchObject({ verdict: "foreign", foreign: "store_foreign", held: true });
+      // Its own store alone is still clean under any of them: only what the records add is withheld.
+      expect((await ask(a.room, `${preview}.${production}`, { namespace: "preview", bindings: [storeBinding(PREVIEW_STORE)], may_suspend: false })).bindings).toMatchObject({ verdict: "clean" });
+      expect(await labelRow(a)).toMatchObject({ suspended: 0 });
+    });
+
     it("decides nothing on what it couldn't read, and tells operators once for the pass", async () => {
       const unread: [string, () => Promise<unknown>, unknown, number][] = [
         ["no answer", () => h.fault({ op: "script.bindings", times: 2, status: 500 }), [], 2],

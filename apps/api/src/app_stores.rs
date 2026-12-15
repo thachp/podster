@@ -37,8 +37,8 @@
 use crate::{secret, Setting};
 use futures_util::future::{select, Either};
 use podster_core::app_store::{
-    create_answer, d1_id_form, is_store_name, read, CreateAnswer, Described, Envelope, ListPage,
-    ListRead, ListStep, StoreRead, LIST_PAGE, MAX_LIST_PAGES,
+    before_delete, create_answer, d1_id_form, is_store_name, read, BeforeDelete, CreateAnswer,
+    Described, Envelope, ListPage, ListRead, ListStep, StoreRead, LIST_PAGE, MAX_LIST_PAGES,
 };
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -340,10 +340,40 @@ impl StoreProvider {
         )
     }
 
-    /// Deletes the database with this ID. Its answer isn't trusted: only a read says gone. The room's deletion job
-    /// (`workspace/store_delete.rs`, S4 of the store plan) and, for a managed service's database, the room's service deletion
-    /// job (`workspace/service_delete.rs`, issue 892's slice 3) are the only callers but the test-only route.
-    pub(crate) async fn delete(&self, id: &str) {
+    /// **Deletes the database with this ID only if D1 describes it under exactly the recorded name** (ruling 117, F-5 of
+    /// the managed services review): one read of its description first, and the delete only on
+    /// [`BeforeDelete::Send`]. Its answer isn't trusted: only a read after says gone. The room's deletion job
+    /// (`workspace/store_delete.rs`, S4 of the store plan) and, for a managed service's database, the room's service
+    /// deletion job (`workspace/service_delete.rs`, issue 892's slice 3) are the only callers. Answers what the read
+    /// before said, so a job can stop on [`BeforeDelete::NamesAnother`].
+    pub(crate) async fn delete_named(&self, id: &str, name: &str) -> BeforeDelete {
+        if !d1_id_form(id) {
+            return BeforeDelete::Unknown;
+        }
+        let Some((status, answer)) = call(
+            Method::Get,
+            format!("{}/{id}", self.base()),
+            &self.token,
+            None,
+        )
+        .await
+        else {
+            return BeforeDelete::Unknown;
+        };
+        let before = before_delete(
+            &envelope(status, &answer),
+            &described(&answer["result"]),
+            id,
+            name,
+        );
+        if before == BeforeDelete::Send {
+            self.delete(id).await;
+        }
+        before
+    }
+
+    /// Deletes the database with this ID, unread. Only [`StoreProvider::delete_named`] and the test-only route call it.
+    async fn delete(&self, id: &str) {
         if !d1_id_form(id) {
             return;
         }

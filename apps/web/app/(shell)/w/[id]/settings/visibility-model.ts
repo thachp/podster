@@ -1,4 +1,5 @@
 import { explainRefusal, PRESET_LABELS } from "../team/model";
+import { paymentsOpenText, type IdeaRewardsHold } from "./payments-open";
 
 /** One opening as the public page would show it. `id` is there only while it can be claimed publicly. */
 export type PreviewOpening = { capacity: number; filled: number; id: string | null; lead: boolean; preset: string; publicly_claimable: boolean; responsibilities: string; title: string };
@@ -109,8 +110,11 @@ export function publishBlock(state: RoomVisibility, { isOwner, archived }: { isO
   return null;
 }
 
-export function explainVisibilityRefusal(code: string, status = 400) {
+/** `ideaHold` is what the page's idea-rewards read shows holding the room, which words `payments_open` (Ruling 111). */
+export function explainVisibilityRefusal(code: string, status = 400, ideaHold: IdeaRewardsHold | null = null) {
   switch (code) {
+    case "payments_open":
+      return paymentsOpenText("made public", ideaHold);
     case "person_review_required":
       return "Public workrooms need a person to review. Turn on “Require a person to review” in Settings, under Rules, then try again. Nothing changed.";
     case "public_rooms_disabled":

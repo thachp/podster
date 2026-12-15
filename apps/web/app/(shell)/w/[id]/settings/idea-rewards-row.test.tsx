@@ -9,7 +9,7 @@ vi.mock("@/lib/gateway/server", () => ({ gatewayQuery: async (path: string) => r
 const { ideaRewardsRow } = await import("./idea-rewards-row");
 const BASE = "/api/v1/workspaces/ws_1/ideas";
 const show = async (owner: boolean) => {
-  const row = await ideaRewardsRow("ws_1", owner);
+  const { row } = await ideaRewardsRow("ws_1", owner);
   return row === null ? null : render(<>{row}</>);
 };
 
@@ -39,7 +39,7 @@ describe("Settings' Rewards for accepted ideas (slice R8)", () => {
 
   it("tells the owner of a public room it's for private workrooms only, with no Manage while nothing settles (the 1170 review, L3)", async () => {
     replies.set(`${BASE}/rewards`, { ok: true, data: { switched_on: true, round: null, ended_rounds: [], owed: [], can: { open: false, close: false } } });
-    const row = await ideaRewardsRow("ws_1", true, true);
+    const { row } = await ideaRewardsRow("ws_1", true, true);
     render(<>{row}</>);
     expect(screen.getByRole("region", { name: "Rewards for accepted ideas" })).toHaveTextContent("Private workrooms only: this workroom is public, so no round can be opened here.");
     expect(screen.queryByRole("link", { name: "Manage" })).toBeNull();

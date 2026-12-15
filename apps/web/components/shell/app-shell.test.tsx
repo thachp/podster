@@ -306,7 +306,7 @@ describe("the Sidebar", () => {
     const first = shell({ at: null });
     await waitFor(() => expect(within(screen.getByRole("link", { name: /^Today/ })).getByText(/^3 unread$/)).toBeInTheDocument());
     expect(within(screen.getByRole("link", { name: /^Today/ })).getByText(/^3$/)).toBeInTheDocument();
-    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/notifications?view=unread&limit=50&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed")).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/notifications?view=unread&limit=50&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed%2Cidea_submitted%2Cidea_accepted%2Cidea_rejected%2Cidea_duplicate%2Cidea_reopened%2Ctest_report")).toHaveLength(1);
     first.unmount();
 
     // A full page with more after it says so.
@@ -316,8 +316,8 @@ describe("the Sidebar", () => {
     expect(within(screen.getByRole("link", { name: /^Today/ })).getByText("50+")).toBeInTheDocument();
     full.unmount();
 
-    // Architect ruling 2026-12-12: a lower bound. 3 shown with idea_* notices (never shown here) filling the page and a later
-    // page after it reads "3+", not "3".
+    // Architect ruling 2026-12-12: a lower bound. 3 shown with Ideas notices Notifications leaves out (no idea ID to link to)
+    // filling the page and a later page after it reads "3+", not "3".
     const idea = (index: number) => unreadItem(`ntf_idea_${index}`, { kind: "idea_submitted", task_id: null });
     page = { items: [unreadItem("ntf_1"), unreadItem("ntf_2"), unreadItem("ntf_3"), ...Array.from({ length: 47 }, (_, index) => idea(index))], incomplete: false, next_before: 5 };
     const lower = shell({ at: null });
@@ -326,7 +326,7 @@ describe("the Sidebar", () => {
     expect(within(screen.getByRole("link", { name: /^Today/ })).queryByText(/^3 unread$/)).toBeNull();
     lower.unmount();
 
-    // Only idea_* notices on the page, with a later page: hidden, with no count and no mark.
+    // Only notices Notifications leaves out on the page, with a later page: hidden, with no count and no mark.
     page = { items: Array.from({ length: 50 }, (_, index) => idea(index)), incomplete: false, next_before: 5 };
     const hidden = shell({ at: null });
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/api/v1/notifications"))).toBe(true));

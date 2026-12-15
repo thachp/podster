@@ -83,16 +83,16 @@ export const reached = (full: string[], cap: number) => `${full.join(" and ")} $
 export const cleanupWords = {
   fullTitle: (environment: Environment) => `The ${WHOSE[environment]} storage is full`,
   fullBody: (what: string, where: string, suspended: boolean) =>
-    `${what}, so the app's writes on ${where} are refused, whichever database they'd change. ${suspended ? "Nothing is deleted." : "Reads go on, and nothing is deleted."} Writes stay refused while it's full, and the app's own deletes are writes too, so it can't make room itself.`,
+    `${what}, so the app on ${where} is paused until space is freed: every request that runs its code is refused, reads as well as writes, whichever database they'd use. ${suspended ? "Nothing is deleted." : "Static sites aren't affected, and nothing is deleted."} The app's own deletes need its code to run, so it can't make room itself.`,
   fullTail: (manages: boolean, blocked: boolean) => (!manages ? "The owner and admins can open a 30-minute cleanup window; members and agents can't." : blocked ? "" : "Open a 30-minute cleanup window so the app can delete data."),
   control: "Open a 30-minute cleanup window",
   askTitle: (environment: Environment) => `Open a 30-minute cleanup window on ${SITE[environment]}?`,
-  askBody: (where: string) => `The app's writes on ${where} are served again for 30 minutes, so it can delete data. Then Podster reads the site's size again, and if it's still full, writes are refused again. You can do this once a day for each site. Changes reach the site within about a minute.`,
+  askBody: (where: string) => `The app on ${where} runs again for 30 minutes, so it can delete data. Then Podster reads the site's size again, and if it's still full, the app is paused again. You can do this once a day for each site. Changes reach the site within about a minute.`,
   askGo: "Open cleanup window",
   openTitle: (environment: Environment, until: string) => `Cleanup window open on ${SITE[environment]} until ${until}`,
-  openBody: (what: string | null, where: string, until: string) => `${what ? `${what}. ` : ""}Until ${until} the app's writes on ${where} are served again, so it can delete data. Within about a minute of then, Podster reads its size again: if it's still full, writes are refused again.`,
+  openBody: (what: string | null, where: string, until: string) => `${what ? `${what}. ` : ""}Until ${until} the app on ${where} runs again, so it can delete data. Within about a minute of then, Podster reads its size again: if it's still full, the app is paused again.`,
   openMember: "Members and agents can't open one.",
-  started: (environment: Environment, until: string) => `Cleanup window open on ${SITE[environment]} until ${until}. The app's writes come back within about a minute.`,
+  started: (environment: Environment, until: string) => `Cleanup window open on ${SITE[environment]} until ${until}. The app runs again within about a minute.`,
   archived: "A cleanup window can't open while the workroom is archived.",
   archivedLink: "Unarchive in Settings",
   suspended: "A cleanup window can't open while Podster's operators have the app suspended. Ask them about the suspension.",
@@ -101,7 +101,7 @@ export const cleanupWords = {
     `The owner or an admin last opened a cleanup window on ${SITE[environment]} at ${last}, and they can open one once a day for each site; windows Podster's operators open don't count. You can open the next at ${next}. If it can't wait, Podster's operators can open one.`,
 };
 
-/** Where the site's writes go, in a sentence: the live site's own address where the page knows it. */
+/** Where the site's app runs, in a sentence: the live site's own address where the page knows it. */
 export const whereOf = (environment: Environment, liveHost: string | null) => (environment === "preview" ? "the preview host" : (liveHost ?? "the live site"));
 
 /** What a refusal the note doesn't show as its own state means, in words. Each changes nothing, and says so. */

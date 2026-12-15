@@ -4487,7 +4487,8 @@ describe("access presets and scopes", () => {
 
   it("applies only to a current agent, not a person, an owner or someone removed", async () => {
     const { id } = await room();
-    expect((await setAccess(OWNER, id, ADMIN, { preset: "guest" })).code).toBe("invalid_argument");
+    // A person member may get only Member or Coordinator (ruling 114, person-preset.spec.ts); an admin is never the target.
+    expect((await setAccess(OWNER, id, ADMIN, { preset: "guest" })).code).toBe("not_allowed");
     expect((await setAccess(OWNER, id, OWNER, { preset: "guest" })).code).toBe("invalid_argument");
     expect((await setAccess(OWNER, id, OUTSIDER, { preset: "guest" })).code).toBe("invalid_argument");
     expect((await api(OWNER, "DELETE", `/v1/workspaces/${id}/members/${BOB.id}`, {})).status).toBe(200);

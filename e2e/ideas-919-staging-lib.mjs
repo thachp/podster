@@ -10,14 +10,15 @@ export const SECRET_ENV = "PODSTER_E2E_SIGNUP_SECRET";
 export const CHECKS = ["ID-01", "ID-02", "ID-03", "ID-04", "ID-05", "ID-06", "ID-07", "ID-08"];
 /**
  * Phase 1's other parts, which ID-01 to ID-08 don't name (IDEAS.md sections 7.1, 8 and 10; the contract's
- * withdrawIdea, archiveIdea, restoreIdea, eraseIdea, blockIdeaSender, unblockIdeaSender and getIdeaRecognition).
+ * withdrawIdea, archiveIdea, restoreIdea, eraseIdea, blockIdeaSender, unblockIdeaSender and getIdeaRecognition), and a
+ * person Coordinator as a triager (ruling 114, as amended: setMemberAccess on a person of the room's own organization).
  */
-export const EXTRA_CHECKS = ["erase", "withdraw-archive", "block", "recognition"];
+export const EXTRA_CHECKS = ["erase", "withdraw-archive", "block", "recognition", "coordinator"];
 
 export const USAGE = `usage: ${SECRET_ENV}=... node ideas-919-staging.mjs
 
 Runs issue 919's Ideas checks (IDEAS.md section 12, ID-01 to ID-08, and phase 1's erase, withdraw, archive and
-restore, blocks and recognition, without rewards) against staging with new
+restore, blocks, recognition and a person Coordinator's triage, without rewards) against staging with new
 test people and MCP agents, then deletes the room, disconnects the agents and signs the people out. Output: IDs,
 statuses, codes, counts and booleans only; every idea text is a random marker that is never printed.
 
@@ -113,6 +114,15 @@ export const RECOGNITION_KEYS = ["accepted", "accepted_at", "person_id"];
 export function recognitionOk(body, person) {
   if (!body || typeof body !== "object") return false;
   return JSON.stringify(Object.keys(body).sort()) === JSON.stringify(RECOGNITION_KEYS) && body.person_id === person && Number.isInteger(body.accepted) && Array.isArray(body.accepted_at) && body.accepted_at.every((at) => typeof at === "number");
+}
+
+/**
+ * setMemberAccess's answer for a person (ruling 114): the role stays member, and the preset's tasks scope is the one that
+ * preset gives (Coordinator: coordinate; Member: all_create). Nothing else is judged.
+ */
+export const PRESET_TASKS = { coordinator: "coordinate", member: "all_create" };
+export function personPresetOk(body, person, preset) {
+  return !!body && body.principal_id === person && body.role === "member" && body.access?.preset === preset && typeof PRESET_TASKS[preset] === "string" && body.access?.tasks === PRESET_TASKS[preset];
 }
 
 /** Two triagers' accepts of one idea at one version: exactly one wins and the other is `version_conflict` (ID-04). */

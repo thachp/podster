@@ -593,6 +593,63 @@ describe("operators' idea-reward routes", () => {
     expect(lifted).toEqual([{ actor_id: OP.id, subject_id: r.round, reason: "refunded_outside_podster", task_id: null }]);
   });
 
+  it("records nothing from an operator's read the round's version moved during, and keeps nothing under its key (1224 review)", async () => {
+    const r = await room();
+    const hold = () => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT reason, read_owed, updated_at FROM idea_round_hold WHERE round_id = ?", r.round).one() })) as Promise<any>;
+    const lifts = () => inRoom(r.id, (sql) => sql.exec("SELECT actor_id, subject_id, reason FROM event WHERE type = 'idea_round.hold_lifted'").toArray().map((e) => ({ ...e })));
+    const readCharge = (version: number, idempotencyKey?: string) => api(OP, "POST", `/v1/operator/idea-rounds/${r.round}/read-charge`, { version }, idempotencyKey);
+    const chargeReads = async () => (await stripeCalls(`id=${r.charge}`)).filter((c) => c.path === `/v1/charges/${r.charge}`).length;
+    await nudge(r.charge, "charge.refund.updated");
+    const version = (await listed(r.round)).round.version as number;
+    const owed = await hold();
+    expect(owed).toMatchObject({ reason: null, read_owed: 1 });
+    // The operator's read is held at Stripe, which shows nothing held; meanwhile the round's version moves, and nothing
+    // else does: the hold row and the round's due time stay as they were, so only the version check can catch it.
+    const before = await chargeReads();
+    await script("fault", { id: r.charge, kind: "hold", times: 1 });
+    const key = `irp-key-${unique()}`;
+    const reading = readCharge(version, key);
+    await vi.waitFor(async () => expect(await chargeReads()).toBe(before + 1), { timeout: 15_000, interval: 25 });
+    await inRoom(r.id, (sql) => sql.exec("UPDATE idea_round SET version = version + 1 WHERE id = ?", r.round));
+    await fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id: r.charge, all: true }) });
+    const overtaken = await reading;
+    // The answer shows the round as it is now, its read still owed; the hold row is untouched and no lift is recorded.
+    expect([overtaken.status, overtaken.body.hold, overtaken.body.charge_read_owed], overtaken.text).toEqual([200, null, true]);
+    expect(overtaken.body.round).toMatchObject({ id: r.round, version: version + 1 });
+    expect(await hold()).toEqual(owed);
+    expect(await lifts()).toEqual([]);
+    // The old version is refused before Stripe is asked.
+    expect(refused(await readCharge(version))).toEqual([409, "version_conflict"]);
+    expect(await chargeReads()).toBe(before + 1);
+    // Nothing was kept under the key: asking again under it, at the new version, reads again and lifts the owed read.
+    const again = await readCharge(version + 1, key);
+    expect([again.status, again.body.hold, again.body.charge_read_owed], again.text).toEqual([200, null, false]);
+    expect(await chargeReads()).toBe(before + 2);
+    expect(await hold()).toMatchObject({ reason: null, read_owed: 0 });
+    expect(await lifts()).toEqual([{ actor_id: OP.id, subject_id: r.round, reason: "read_owed" }]);
+  });
+
+  it("records nothing from an operator's read that another operator's read overtook, and keeps the one lift it made", async () => {
+    const r = await room();
+    const lifts = () => inRoom(r.id, (sql) => sql.exec("SELECT actor_id, subject_id, reason FROM event WHERE type = 'idea_round.hold_lifted'").toArray().map((e) => ({ ...e })));
+    const readCharge = (who: Who, version: number) => api(who, "POST", `/v1/operator/idea-rounds/${r.round}/read-charge`, { version });
+    const chargeReads = async () => (await stripeCalls(`id=${r.charge}`)).filter((c) => c.path === `/v1/charges/${r.charge}`).length;
+    await nudge(r.charge, "charge.refund.updated");
+    const version = (await listed(r.round)).round.version as number;
+    // OP's read is held at Stripe; OP_TWO reads meanwhile, and its read lifts the owed read.
+    const before = await chargeReads();
+    await script("fault", { id: r.charge, kind: "hold", times: 1 });
+    const reading = readCharge(OP, version);
+    await vi.waitFor(async () => expect(await chargeReads()).toBe(before + 1), { timeout: 15_000, interval: 25 });
+    const second = await readCharge(OP_TWO, version);
+    expect([second.status, second.body.hold, second.body.charge_read_owed], second.text).toEqual([200, null, false]);
+    await fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id: r.charge, all: true }) });
+    // OP's read was overtaken: it answers the round as OP_TWO left it and records nothing, so the one lift names OP_TWO.
+    const first = await reading;
+    expect([first.status, first.body.hold, first.body.charge_read_owed], first.text).toEqual([200, null, false]);
+    expect(await lifts()).toEqual([{ actor_id: OP_TWO.id, subject_id: r.round, reason: "read_owed" }]);
+  });
+
   it("refuses an operator's read of a round they funded before Stripe is asked, and lets another operator read it", async () => {
     const r = await room();
     // The round's funder is also an operator.

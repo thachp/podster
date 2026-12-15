@@ -3,7 +3,7 @@ import { loadTasks } from "../w/[id]/tasks/load-tasks";
 import type { Task } from "../w/[id]/tasks/task-model";
 import type { NotificationItem, NotificationPage } from "../notifications/notifications-model";
 import { isRecord } from "../w/[id]/tasks/payment-model";
-import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, movingOf, paymentNoticesOf, updatesOf, UPDATES_PATH, workLogNoticesOf, type PaymentCard, type RoomTask, type Updates } from "./today-model";
+import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, movingOf, paymentNoticesOf, testReportNoticesOf, updatesOf, UPDATES_PATH, workLogNoticesOf, type PaymentCard, type RoomTask, type Updates } from "./today-model";
 import { RULES_ATTENTION_PATH, rulesAttentionOf, type RulesAttention } from "./runner-rules-today";
 import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
 
@@ -32,6 +32,8 @@ type Query = <T>(path: string) => Promise<GatewayResult<T>>;
  * A paid task's notices (issue 846, slice P9b) come on the notifications read Today already makes. Only when there are some,
  * each of at most `MAX_PAYMENT_READS` adds 1 read of its payment record, for the amount and who's paid, and 1 of its task
  * when no read above had it, for its title and assignee: at most 6, so at most 70 a render at these limits.
+ *
+ * A test report's notice (issue 976) adds nothing: its card names the task only where a read above had its title.
  *
  * Runner rules (issue 1046) add 1 read, `listRunnerRulesAttention`, which answers across rooms for the person's own agents
  * that rooms' rules hold: at most 71 a render.
@@ -88,6 +90,8 @@ export type Attention = {
   payments?: PaymentCard[];
   /** Work logs waiting for the person who controls their agent to check them (issue 980), from the same read. */
   workLogs?: { item: NotificationItem; workspaceName: string; title: string | null; reviewer: string | null }[];
+  /** Test reports someone else filed on tasks the person asked for (issue 976), from the same read, for neutral cards. */
+  testReports?: { item: NotificationItem; workspaceName: string; title: string | null }[];
   /** The person's own agents that rooms' Runner rules hold (issue 1046), for the demo's `rpCard` and `rpHoldCard`. */
   runnerRules?: RulesAttention;
   /** Which rooms each count of what's missing above is about, so a Today scoped to one room says only what concerns it. */
@@ -250,6 +254,10 @@ export async function loadAttention(query: Query, me: string, { room = null, man
           // The reviewer only where Today already read the task; the card says "anyone else" otherwise.
           reviewer: seen.find((held) => held.workspace === item.workspace_id && held.task.id === item.task_id)?.task.reviewer ?? null,
         }))
+      : [],
+    // The same: no read of its own, so a card without its title still opens the task.
+    testReports: updatesResult.ok
+      ? testReportNoticesOf(updatesResult.data).map((item) => ({ item, workspaceName: roomNames[item.workspace_id] ?? "A workroom", title: taskTitles[item.task_id ?? ""] ?? null }))
       : [],
   };
 }

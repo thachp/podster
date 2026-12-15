@@ -556,3 +556,11 @@ The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLI
 ### Ruling 112
 
 2026-12-14, issue [#919](https://github.com/thachp/podster/issues/919), architect. Today's "Ideas · N new" card: undone `idea_submitted` notices only choose the rooms, at most 3. The count is the number of ideas with `status=new` in each of those rooms' `listIdeas?view=inbox` read. A 403 or a failed read hides that room's card. Only people who triage the room see it.
+
+### Ruling 113
+
+2026-12-15, issue [#1046](https://github.com/thachp/podster/issues/1046), [RUNNER-POLICY.md](RUNNER-POLICY.md), architect. The whole feature's security review (room rules and site requests) came back clean with lows, so the gateway's `RUNNER_ROOM_RULES` and `RUNNER_SITE_REQUESTS` go on for staging only, each exactly `"true"` under `env.staging` in `apps/gateway/wrangler.jsonc`, as [ruling 86](#ruling-86) did for `RUNNER_REFERENCES`. The top level and every other environment stay unset, and production stays off until it gets its own yes. A test fails if any of them sets either switch, or staging sets anything but `"true"`.
+
+1. **The rollback trap.** While `RUNNER_ROOM_RULES` is off, nothing can be set or confirmed: people's four rules routes answer 404 and no agent can run `get_runner_rules` or `confirm_runner_rules`. Switching it off doesn't release a hold, though: an agent that already confirmed a room's rules is still held at accept with `runner_rules_pending` after a later change to those rules, and nobody can clear that while the switch is off.
+2. **The rollback procedure.** Clear each room's rules (or have its agents confirm the current revision) while the switch is still on, then switch it off. [docs/staging.md](../staging.md#runner-rules-on-staging) says the same.
+3. **Not covered here.** RP-16, the live Runner run against staging, is the owner's machine's, like RF-16 and [ruling 107](#ruling-107)'s live run.

@@ -169,12 +169,14 @@ describe("the Runner rules tools' listing", () => {
     }
   });
 
-  it("is unset at the top level and in every environment, staging included", () => {
+  it("is exactly \"true\" for staging, and unset at the top level and in every other environment", () => {
+    // Ruling 113 (issue 1046): on for staging once the whole feature's security review came back clean with lows.
+    // Production needs its own yes. This reads the file: a variable set by hand wouldn't show here.
     const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
     expect(config.vars?.RUNNER_ROOM_RULES).toBeUndefined();
     expect(Object.keys(config.env ?? {})).toContain("staging");
-    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.RUNNER_ROOM_RULES, name).toBeUndefined();
-    expect(e.TEST_WRANGLER).not.toMatch(/"RUNNER_ROOM_RULES"\s*:/);
+    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.RUNNER_ROOM_RULES, name).toBe(name === "staging" ? "true" : undefined);
+    expect(e.TEST_WRANGLER.match(/"RUNNER_ROOM_RULES"\s*:/g)).toHaveLength(1);
     expect(e.RUNNER_ROOM_RULES).toBeUndefined();
   });
 
@@ -411,7 +413,7 @@ describe("the site request tool's listing", () => {
     }
   });
 
-  it("sends exactly the request's four fields, and is unset at the top level and in every environment", () => {
+  it("sends exactly the request's four fields, and is exactly \"true\" for staging, unset at the top level and in every other environment", () => {
     const call = toApiCall(tool(SITE), { workspace_id: "ws_1", idempotency_key: "k1", task_id: "tsk_1", run_id: "r", host: HOST, room_lists: "listed", reason: "free text" });
     expect(call).toMatchObject({ method: "POST", path: "/v1/workspaces/ws_1/runner-site-requests", idempotencyKey: "k1" });
     expect(JSON.parse(call.body ?? "{}")).toEqual({ task_id: "tsk_1", run_id: "r", host: HOST, room_lists: "listed" });
@@ -419,9 +421,11 @@ describe("the site request tool's listing", () => {
     expect(close).toMatchObject({ method: "POST", path: "/v1/workspaces/ws_1/runner-site-requests/srq_1/close", idempotencyKey: "k2" });
     expect(JSON.parse(close.body ?? "{}")).toEqual({ outcome: "added_once" });
     const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
+    // Ruling 113 (issue 1046): on for staging alone; production needs its own yes.
     expect(config.vars?.RUNNER_SITE_REQUESTS).toBeUndefined();
-    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.RUNNER_SITE_REQUESTS, name).toBeUndefined();
-    expect(e.TEST_WRANGLER).not.toMatch(/"RUNNER_SITE_REQUESTS"\s*:/);
+    expect(Object.keys(config.env ?? {})).toContain("staging");
+    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.RUNNER_SITE_REQUESTS, name).toBe(name === "staging" ? "true" : undefined);
+    expect(e.TEST_WRANGLER.match(/"RUNNER_SITE_REQUESTS"\s*:/g)).toHaveLength(1);
     expect((e as Env).RUNNER_SITE_REQUESTS).toBeUndefined();
   });
 

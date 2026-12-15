@@ -298,3 +298,83 @@ fn a_deletion_is_told_to_operators_from_its_twelfth_try_that_decided_nothing() {
     let waited: i64 = (0..DELETE_TOLD_AFTER - 1).map(delete_wait_ms).sum();
     assert_eq!(waited, 1_815_000);
 }
+
+/// Ruling 117, F-5 of the managed services review: a delete is sent only when D1 describes the recorded ID under the
+/// recorded name, a store's or a service database's; a description of anything else never deletes.
+#[test]
+fn a_delete_is_sent_only_for_the_database_the_room_recorded() {
+    let ok = Envelope {
+        status: 200,
+        success: Some(true),
+        errors: Some(vec![]),
+    };
+    let not_found = Envelope {
+        status: 404,
+        success: Some(false),
+        errors: Some(vec![D1_NOT_FOUND]),
+    };
+    let store = name();
+    let service = format!("podster-svc-{}", "0".repeat(32));
+    assert!(podster_core::app_services::is_resource_name(&service));
+    const OTHER_ID: &str = "fedcba98-7654-3210-fedc-ba9876543210";
+    let other_store = store_name(1);
+    for recorded in [store.as_str(), service.as_str()] {
+        let described = |id, name| Described {
+            id: Some(id),
+            name: Some(name),
+        };
+        assert_eq!(
+            before_delete(&ok, &described(ID, recorded), ID, recorded),
+            BeforeDelete::Send,
+            "{recorded}"
+        );
+        // Another room's database under this ID, this name under another ID, or half a description: never sent.
+        for (id, named) in [(ID, other_store.as_str()), (OTHER_ID, recorded)] {
+            assert_eq!(
+                before_delete(&ok, &described(id, named), ID, recorded),
+                BeforeDelete::NamesAnother,
+                "{recorded} {id} {named}"
+            );
+        }
+        let half = Described {
+            id: Some(ID),
+            name: None,
+        };
+        assert_eq!(
+            before_delete(&ok, &half, ID, recorded),
+            BeforeDelete::NamesAnother
+        );
+        let empty = Described {
+            id: None,
+            name: None,
+        };
+        assert_eq!(
+            before_delete(&ok, &empty, ID, recorded),
+            BeforeDelete::Unknown
+        );
+        assert_eq!(
+            before_delete(&not_found, &empty, ID, recorded),
+            BeforeDelete::Gone
+        );
+        let failed = Envelope {
+            status: 500,
+            success: Some(false),
+            errors: Some(vec![]),
+        };
+        assert_eq!(
+            before_delete(&failed, &described(ID, recorded), ID, recorded),
+            BeforeDelete::Unknown
+        );
+    }
+    // A recorded name or ID of neither form is never sent, whatever D1 says.
+    for (id, recorded) in [(ID, "app-db"), ("not-an-id", store.as_str())] {
+        let described = Described {
+            id: Some(id),
+            name: Some(recorded),
+        };
+        assert_eq!(
+            before_delete(&ok, &described, id, recorded),
+            BeforeDelete::Unknown
+        );
+    }
+}

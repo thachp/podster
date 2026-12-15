@@ -257,3 +257,14 @@ Built 2026-12-10 for issue 892, after the architect's ruling 93 and the design i
 
 **The web control, as built** (2026-12-12, after the demo's PR 1111). Ship › Infrastructure, and the Ship-off page for the owner and admins, show each environment's full-database note from the people's services read the page already makes (`store`, each database's `storage` and `cleanup`), so no read is added. The owner and human admins (those the release configuration answers) get "Open a 30-minute cleanup window", a confirm, then the open window with its end time; members see the note or the open window with no control; a refused read shows none of it, and with `APP_SERVICES` off the route answers as missing, so nothing shows. An open window stays shown until its end even once the database has shrunk. Too soon comes from the read's `next_start_at`, or, where the current label keeps no window (a new preview slot), from the refusal's `details.retry_after`. Archived, `app_suspended` and too soon replace the control in that order; other refusals say what they mean and that nothing changed. As the demo says, there is no countdown: the window shows its end time.
 
+
+## 16. Slice 5: the security review's fixes (ruling 117)
+
+**2026-12-15, [ruling 117](RULINGS.md#ruling-117), on [the security review](../security/managed-services-review.md).** F-1 to F-5 are fixed. F-1 is in the content Worker (PR 1273, deployed only by the owner through `scripts/deploy-content`): while a label's storage key is there, its code-running reads are refused too. F-2, F-4 and F-5 are in the API, and F-3 is in the runbooks:
+
+- **F-2:** the ledger reserves nothing (`stores_uncounted`) until a whole store walk, which the reconcile saw begin and in which every room answered and every store was noted, marks it `stores_counted`. Meanwhile the room's make answers `service_ledger_unready` and waits. Stores are noted whether or not `APP_SERVICES` is on.
+- **F-4:** rule 3(b) judges a script against its release's records only when that release is the room's, under the script's label, in the namespace's environment. Otherwise it uses empty records.
+- **F-5:** each deletion job reads the ID's description first, and sends the delete only if D1 names it exactly as recorded. On any other description it stops, counts the try and logs it, and never deletes.
+- **F-3:** `APP_SERVICES` off isn't a stop on spend. The emergency path is an operator's suspension of each app ([MANAGED-SERVICES.md section 6](MANAGED-SERVICES.md#6-quotas-and-caps), [docs/staging.md](../staging.md#switching-release-off-for-the-deployment)).
+
+F-6 to F-10 are accepted or follow-ups, as ruling 117 lists. **Still owed before `APP_SERVICES` goes on:** the owner's deploy of the content Worker; the full-storage notice's "Reads go on", which changes in the demo and then the web; F-7; and the staging run, SVC-01 to SVC-10.

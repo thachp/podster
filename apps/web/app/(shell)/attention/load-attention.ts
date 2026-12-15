@@ -3,7 +3,7 @@ import { loadTasks } from "../w/[id]/tasks/load-tasks";
 import type { Task } from "../w/[id]/tasks/task-model";
 import type { NotificationItem, NotificationPage } from "../notifications/notifications-model";
 import { isRecord } from "../w/[id]/tasks/payment-model";
-import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, movingOf, paymentNoticesOf, testReportNoticesOf, updatesOf, UPDATES_PATH, workLogNoticesOf, type PaymentCard, type RoomTask, type Updates } from "./today-model";
+import { flaggedFor, IDEA_NOTICES_PATH, ideaCardOf, ideaRoomsOf, ideasInboxPath, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, movingOf, paymentNoticesOf, testReportNoticesOf, updatesOf, UPDATES_PATH, workLogNoticesOf, type IdeaCard, type PaymentCard, type RoomTask, type Updates } from "./today-model";
 import { RULES_ATTENTION_PATH, rulesAttentionOf, type RulesAttention } from "./runner-rules-today";
 import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
 
@@ -37,6 +37,9 @@ type Query = <T>(path: string) => Promise<GatewayResult<T>>;
  *
  * Runner rules (issue 1046) add 1 read, `listRunnerRulesAttention`, which answers across rooms for the person's own agents
  * that rooms' rules hold: at most 71 a render.
+ *
+ * New ideas (architect ruling 112) add 1 read of the person's undone `idea_submitted` notices and, for at most
+ * `MAX_IDEA_ROOMS` rooms they name, 1 `listIdeas` inbox page each: at most 4, so at most 75 a render.
  */
 export const MAX_ROOMS = 20;
 
@@ -92,6 +95,8 @@ export type Attention = {
   workLogs?: { item: NotificationItem; workspaceName: string; title: string | null; reviewer: string | null }[];
   /** Test reports someone else filed on tasks the person asked for (issue 976), from the same read, for neutral cards. */
   testReports?: { item: NotificationItem; workspaceName: string; title: string | null }[];
+  /** "Ideas · N new" for rooms the person triages (ruling 112), one a room whose own read answered with new ideas. */
+  ideas?: IdeaCard[];
   /** The person's own agents that rooms' Runner rules hold (issue 1046), for the demo's `rpCard` and `rpHoldCard`. */
   runnerRules?: RulesAttention;
   /** Which rooms each count of what's missing above is about, so a Today scoped to one room says only what concerns it. */
@@ -136,12 +141,13 @@ export type AttentionOptions = { room?: string | null; managed?: { id: string; c
 const isGone = (result: { status: number }) => result.status === 403 || result.status === 404;
 
 export async function loadAttention(query: Query, me: string, { room = null, managed = null }: AttentionOptions = {}): Promise<Attention> {
-  const [inboxResult, updatesResult, roomsResult, rulesResult] = await Promise.all([
+  const [inboxResult, updatesResult, roomsResult, rulesResult, ideaNotices] = await Promise.all([
     query<Inbox>("/api/v1/inbox?limit=50"),
     query<NotificationPage>(UPDATES_PATH),
     query<{ workspaces: RoomEntry[] }>("/api/v1/workspaces"),
     // One read across rooms; switched off (404), refused or failed, it adds no card.
     query<unknown>(RULES_ATTENTION_PATH).catch(() => null),
+    query<NotificationPage>(IDEA_NOTICES_PATH).catch(() => null),
   ]);
   const inbox = inboxResult.ok ? inboxResult.data : null;
   const updates = updatesResult.ok ? updatesOf(updatesResult.data) : null;
@@ -224,6 +230,7 @@ export async function loadAttention(query: Query, me: string, { room = null, man
   const payments = updatesResult.ok ? await loadPayments(query, paymentNoticesOf(updatesResult.data), seen, roomNames, taskTitles) : [];
   const live = approvals.state === "read" ? await loadLive(query, { roles: roomRoles, archived, approvals, roomNames, taskTitles, first: room, shipOn, gaps }) : ({ state: "skipped" } as const);
   const shipOff = approvals.state === "read" ? await shipOffRooms(query, approvals, shipOn) : [];
+  const ideas = ideaNotices?.ok ? await loadIdeaCards(query, ideaRoomsOf(ideaNotices.data, archived), roomNames) : [];
 
   return {
     inbox,
@@ -243,6 +250,7 @@ export async function loadAttention(query: Query, me: string, { room = null, man
     roomTasksRead,
     shipOff,
     payments,
+    ideas,
     runnerRules: rulesAttentionOf(rulesResult),
     gaps,
     // Names only from what Today already read: a card without its title still opens the review page.
@@ -260,6 +268,20 @@ export async function loadAttention(query: Query, me: string, { room = null, man
       ? testReportNoticesOf(updatesResult.data).map((item) => ({ item, workspaceName: roomNames[item.workspace_id] ?? "A workroom", title: taskTitles[item.task_id ?? ""] ?? null }))
       : [],
   };
+}
+
+/**
+ * Ruling 112: each room's own ideas inbox read gives its count. A refusal (403: the person no longer triages there) or a
+ * failed read hides that room's card and says nothing, since the card is only ever a shortcut to the room's Ideas page.
+ */
+async function loadIdeaCards(query: Query, rooms: string[], roomNames: Record<string, string>): Promise<IdeaCard[]> {
+  const cards = await Promise.all(
+    rooms.map(async (workspace) => {
+      const read = await query<unknown>(ideasInboxPath(workspace)).catch(() => null);
+      return read?.ok ? ideaCardOf(workspace, roomNames[workspace] ?? "A workroom", read.data) : null;
+    }),
+  );
+  return cards.filter((card): card is IdeaCard => card !== null);
 }
 
 /**

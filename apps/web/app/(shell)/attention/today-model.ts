@@ -216,3 +216,57 @@ export function paymentCardText(kind: PaymentNoticeKind, { amount, assignee, pay
       return "Nothing was paid. Fund it again or remove the budget.";
   }
 }
+
+/**
+ * The undone `idea_submitted` notices Today asks for (architect ruling 112): one page of the Notifications store's inbox view
+ * (not done, read or not), of that kind only. They only choose which rooms to ask; the count is each room's own read.
+ */
+export const IDEA_NOTICES_PATH = `/api/v1/notifications?${new URLSearchParams({ limit: "50", kinds: "idea_submitted" })}`;
+
+/** Rooms Today asks for new ideas (ruling 112). Each costs one `listIdeas` read. */
+export const MAX_IDEA_ROOMS = 3;
+
+/** One page of a room's ideas inbox, which is everything not archived, newest first: the Ideas page's own page size. */
+export const ideasInboxPath = (workspace: string) => `/api/v1/workspaces/${encodeURIComponent(workspace)}/ideas?view=inbox&limit=100`;
+
+/**
+ * The rooms whose undone `idea_submitted` notices name them, newest first, at most `MAX_IDEA_ROOMS`, leaving out archived
+ * rooms, where nothing can be decided. The API shows the notice only to someone who still triages there, and the room's own
+ * read decides again.
+ */
+export function ideaRoomsOf(page: NotificationPage, archived: Set<string>): string[] {
+  const rooms: string[] = [];
+  for (const item of shownItems(page)) {
+    if (item.kind !== "idea_submitted" || item.done || archived.has(item.workspace_id) || rooms.includes(item.workspace_id)) continue;
+    rooms.push(item.workspace_id);
+    if (rooms.length === MAX_IDEA_ROOMS) break;
+  }
+  return rooms;
+}
+
+/** What one room's "Ideas · N new" card shows. `title` is the newest new idea's, person- or agent-written, or null once erased. */
+export type IdeaCard = { workspace: string; workspaceName: string; count: number; more: boolean; title: string | null; senders: string[]; at: number | null };
+
+type IdeaRow = { title: string | null; status: string; submitter_id: string; created_at: number; archived_at: number | null };
+
+/**
+ * A room's card from its own `listIdeas?view=inbox` answer (ruling 112): the count is its ideas with `status=new`. No new
+ * idea, or an answer of another shape, is no card. `more` says the room has another page this didn't read, so the count is
+ * a lower bound.
+ */
+export function ideaCardOf(workspace: string, workspaceName: string, body: unknown): IdeaCard | null {
+  if (typeof body !== "object" || body === null || !Array.isArray((body as { ideas?: unknown }).ideas)) return null;
+  const rows = (body as { ideas: IdeaRow[] }).ideas.filter((idea) => typeof idea === "object" && idea !== null && idea.status === "new" && !idea.archived_at);
+  if (rows.length === 0) return null;
+  const senders: string[] = [];
+  for (const idea of rows) if (typeof idea.submitter_id === "string" && !senders.includes(idea.submitter_id)) senders.push(idea.submitter_id);
+  const newest = rows.reduce((a, b) => (b.created_at > a.created_at ? b : a));
+  const next = (body as { next_before?: unknown }).next_before;
+  return { workspace, workspaceName, count: rows.length, more: typeof next === "number", title: typeof newest.title === "string" ? newest.title : null, senders, at: typeof newest.created_at === "number" ? newest.created_at : null };
+}
+
+/** The demo's `ideaCard` sentence's names: two by name, then how many more. Names are display names already made plain. */
+export function sendersText(names: string[]) {
+  if (names.length <= 2) return names.join(" and ");
+  return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+}

@@ -98,6 +98,36 @@ describe("Today", () => {
     expect(orange(container)).toHaveLength(0);
   });
 
+  it("shows new ideas as the demo's orange \"Ideas · N new\" card, counted, opening the room's Ideas page (ruling 112)", () => {
+    const ideas = { workspace: "ws_1", workspaceName: "Billing", count: 3, more: false, title: "Dark <b>mode</b>", senders: ["per_ana", "per_bo"], at: 50 };
+    const erased = { workspace: "ws_2", workspaceName: "Docs", count: 1, more: true, title: null, senders: ["per_ana", "per_bo", "per_cy"], at: 10 };
+    const { container } = render(<AttentionScreen attention={attention({ ideas: [ideas, erased], roomNames: { ws_1: "Billing", ws_2: "Docs" } })} me="per_me" names={{ per_ana: "Ana Ruiz", per_bo: "Bo Chen", per_cy: "Cy Diaz" }} room={null} />);
+    const card = screen.getByRole("article", { name: "Dark <b>mode</b> and 2 more" });
+    expect(card).toHaveAccessibleDescription("Ideas · 3 new");
+    expect(card).toHaveAttribute("data-needs-you", "true");
+    expect(card).toHaveTextContent("Billing · From Ana Ruiz and Bo Chen. Accept one to put it on the Board.");
+    const button = within(card).getByRole("link", { name: "Review ideas in Billing" });
+    expect(button).toHaveAttribute("href", "/w/ws_1/ideas");
+    expect(button).toHaveAttribute("data-kind", "need");
+    expect(container.innerHTML).not.toContain("<b>mode");
+    // A lower bound when the room has another page; an erased title reads as "An idea".
+    const other = screen.getByRole("article", { name: "An idea" });
+    expect(other).toHaveAccessibleDescription("Ideas · 1+ new");
+    expect(other).toHaveTextContent("From Ana Ruiz, Bo Chen and 1 more.");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Two things need you");
+    expect(orange(container).length).toBeGreaterThan(0);
+  });
+
+  it("scoped to a room, shows only that room's ideas card", () => {
+    const ideas = [
+      { workspace: "ws_1", workspaceName: "Billing", count: 1, more: false, title: "Here", senders: [], at: 2 },
+      { workspace: "ws_2", workspaceName: "Docs", count: 2, more: false, title: "Elsewhere", senders: [], at: 1 },
+    ];
+    show({ ideas }, { id: "ws_1", name: "Billing", canManage: true });
+    expect(screen.getByRole("article", { name: "Here" })).toHaveTextContent("Billing · Accept one to put it on the Board.");
+    expect(screen.queryByRole("article", { name: "Elsewhere and 1 more" })).toBeNull();
+  });
+
   it("shows a paid task's decisions as orange cards for its payer, whose one button only opens the task (issue 846, P9b)", () => {
     const fund = { item: { ...note(1), kind: "payment_fund" as const, task_id: "tsk_p", actor_id: "podster" }, workspaceName: "Billing", title: "Show <b>totals</b>", amount: 12000, assignee: "agt_a", payee: "per_sam" };
     const release = { item: { ...note(2), kind: "payment_release" as const, task_id: "tsk_q", actor_id: "podster" }, workspaceName: "Billing", title: null, amount: 8000, assignee: "agt_a", payee: "per_sam" };

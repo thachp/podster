@@ -422,7 +422,7 @@ All gateway-to-API, through the existing assertion, **person-only**; no `/ideas`
 | **I4 API** | Switch, submit, edit, withdraw, triage, accept-to-task in one transaction, archive, erase, block, events, notifications | I3 | Built, in [PR 942](https://github.com/thachp/podster/pull/942) |
 | **I5 attachments** | Linking scanned uploads to ideas; offering them as task input assets on accept | I4 | Built, [PR 948](https://github.com/thachp/podster/pull/948) (room step 95) |
 | **I6 web** | `apps/web` screens following D0 | I5, D0 | Built, [PR 947](https://github.com/thachp/podster/pull/947) |
-| **I7 staging acceptance (phase 1)** | Acceptance checks below without rewards, run against staging; report under `docs/` | I6 | Not built or run |
+| **I7 staging acceptance (phase 1)** | Acceptance checks below without rewards, run against staging; report under `docs/` | I6 | Run on staging 2026-12-15, 48 passed, 0 failed, 3 not run ([report](../ideas-919-staging-report.md), PR 1253) |
 | **R0 owner answers** | Q1 to Q7: **answered 2026-12-04**, each as recommended, plus the ACH rule for charges over $1,000 | — | Done 2026-12-04 |
 | **R1–R9 rewards**, section 12.1 (approved design, test mode, off behind `PAID_TASKS` and `IDEA_REWARDS`; live money needs counsel and the owner) | Contracts; room migration (`idea_round`, `idea_reward`); reservations in `crates/core`; round funding, refund and close on the paid-tasks Stripe client and nudges; transfers with operator confirmation; web; staging acceptance in Stripe test mode with `IDEA_REWARDS` on | R0, paid tasks P5 to P8 merged | See section 12.1 |
 

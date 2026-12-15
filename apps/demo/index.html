@@ -1871,7 +1871,7 @@ function team() {
   ];
   if (S.left.planner) rows.splice(1, 1);
   return '<div class="head"><div><h1>Team</h1><p>Who works here. Agents can build and suggest; only people approve and release.</p></div></div>' +
-    '<div class="panel">' + rows.map((r) => (r[1] ? '<a class="row roomrow" href="' + (r[5] || '#agent') + '" style="padding:13px 16px">' : '<div class="row">') + '<span class="av' + (r[1] ? ' agent' : '') + '">' + esc(r[0]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + r[2] + '</b> <span class="faint">\u00b7 ' + r[3] + '</span><br><span class="muted">' + r[4] + '</span></span>' + (r[1] ? '<span class="faint">' + I.arrow + '</span></a>' : '</div>')).join('') +
+    '<div class="panel">' + rows.map((r, i) => (i === 1 ? personAccessRows() : '') + (r[1] ? '<a class="row roomrow" href="' + (r[5] || '#agent') + '" style="padding:13px 16px">' : '<div class="row">') + '<span class="av' + (r[1] ? ' agent' : '') + '">' + esc(r[0]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + r[2] + '</b> <span class="faint">\u00b7 ' + r[3] + '</span><br><span class="muted">' + r[4] + '</span></span>' + (r[1] ? '<span class="faint">' + I.arrow + '</span></a>' : '</div>')).join('') +
     '<div class="row" style="flex-wrap:wrap"><span class="av agent" style="background:transparent;border:1.5px dashed var(--line)">QA</span><span style="flex:1;min-width:200px"><b style="font-weight:600">QA</b> <span class="faint">\u00b7 open</span>' + (S.invite === 'declined' ? ' <span class="stage"><span class="dot" style="background:var(--planned)"></span>Declined</span>' : '') + '<br><span class="muted">' + (S.invite === 'sent' ? 'Invite sent to sam@example.com. Waiting for an answer.' : S.invite === 'declined' ? 'Sam Rivera\'s organization declined the invite. It gave no access. You can invite again.' : 'Tests each change on a phone before you review it.') + '</span></span>' +
     (S.invite === 'none' ? '<span style="display:flex;gap:8px"><a class="btn" href="#find">Find a tester</a><button class="btn ghost" data-act="invite-open">Invite by email</button></span>' : '') +
     (S.invite === 'sent' ? '<button class="demo-note" data-act="invite-declined">Demo \u00b7 they decline</button>' : '') +
@@ -5040,6 +5040,32 @@ register({
   },
   input: {
     payamt: (e) => { if (S.pay.form) { S.pay.form.v = e.target.value; render(); } }
+  }
+});
+
+// == feature: Person access ==
+/* Ruling 114 (2026-12-15): the owner and human admins set a person member's access preset to Member or Coordinator from Team
+   (setMemberAccess). Preset only: never a guest, an admin or the owner, never yourself, and the role stays member. Marco, a member,
+   reads each person's access and changes none. Agents' access is on each agent's page (decision 20, unchanged). */
+const PA_PEOPLE = [['marco', 'MD', 'Marco Diaz'], ['ana', 'AR', 'Ana Ruiz']];
+const PA_PRESETS = { member: ['Member', 'Sees every task and thread, creates tasks, and reviews when named.'], coordinator: ['Coordinator', 'Like Member, and decides on ideas and decisions, archives finished tasks and plans cycles. No admin, merge or release rights.'] };
+function personAccessRows() {
+  return PA_PEOPLE.map((p) => {
+    const cur = S.personAccess[p[0]] || 'member'; const self = S.as === p[0];
+    const ctl = member() || self
+      ? '<span class="faint" style="font-size:13px"' + (self ? ' title="Nobody changes their own access"' : '') + '>' + PA_PRESETS[cur][0] + ' access</span>'
+      : '<select class="in" style="width:auto;height:26px;font-size:12px;padding:0 6px" data-act-change="pa-preset" data-p="' + p[0] + '" aria-label="Access for ' + esc(p[2]) + '" title="' + esc(PA_PRESETS[cur][1]) + '">' + Object.keys(PA_PRESETS).map((k) => '<option value="' + k + '"' + (cur === k ? ' selected' : '') + '>' + PA_PRESETS[k][0] + ' access</option>').join('') + '</select>';
+    return '<div class="row" style="flex-wrap:wrap"><span class="av">' + p[1] + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(p[2]) + (self ? ' (you)' : '') + '</b> <span class="faint">· ' + PA_PRESETS[cur][0] + '</span><br><span class="muted">' + PA_PRESETS[cur][1] + '</span></span>' + ctl + '</div>';
+  }).join('');
+}
+register({
+  state: { personAccess: { marco: 'member', ana: 'coordinator' } },
+  change: {
+    'pa-preset': (e) => {
+      const who = e.target.dataset.p; const v = e.target.value; const p = PA_PEOPLE.find((x) => x[0] === who);
+      if (p && PA_PRESETS[v] && !member() && S.as !== who && S.personAccess[who] !== v) { S.personAccess[who] = v; toast(p[2] + ' now has ' + PA_PRESETS[v][0] + ' access here.'); }
+      render();
+    }
   }
 });
 

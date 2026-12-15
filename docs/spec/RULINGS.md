@@ -564,3 +564,15 @@ The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLI
 1. **The rollback trap.** While `RUNNER_ROOM_RULES` is off, nothing can be set or confirmed: people's four rules routes answer 404 and no agent can run `get_runner_rules` or `confirm_runner_rules`. Switching it off doesn't release a hold, though: an agent that already confirmed a room's rules is still held at accept with `runner_rules_pending` after a later change to those rules, and nobody can clear that while the switch is off.
 2. **The rollback procedure.** Clear each room's rules (or have its agents confirm the current revision) while the switch is still on, then switch it off. [docs/staging.md](../staging.md#runner-rules-on-staging) says the same.
 3. **Not covered here.** RP-16, the live Runner run against staging, is the owner's machine's, like RF-16 and [ruling 107](#ruling-107)'s live run.
+
+### Ruling 114
+
+2026-12-15, issue [#919](https://github.com/thachp/podster/issues/919), architect. Several rules already give powers to "a person member with the Coordinator preset" (deciding on decisions, [ruling 9](#ruling-9); archiving tasks, [ruling 13](#ruling-13); triaging Ideas; cycles and `set_plan_start`), but nothing could give a person that preset. From now on, the workroom owner and human admins may set a person member's preset to Member or Coordinator through `setMemberAccess`. The rules:
+
+- It sets the preset only. People's scopes are never edited one at a time, and guest, admin and owner never come through this route. The role stays member.
+- Nobody may change their own preset. Guests and admins can't be the target, and the owner is never changed.
+- It writes the same `member.access_changed` audit row and event as for agents, with IDs only.
+- Changing someone's role through `updateMember` still resets their scopes to that role's own.
+- [Decision 20](PRODUCT.md#decisions-needed), which covers agents, is unchanged.
+
+Rust decides: `podster_policy::person_access`, which is pure, and the Workspace. The gateway passes nothing new from the client that decides authority. [ACCESS-CONTROL.md](ACCESS-CONTROL.md) has the matrix row.

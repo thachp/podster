@@ -455,17 +455,19 @@ One contract PR, merged alone:
 | The room learns about the machine | No room read, no History event and no notification to room people. The table is outside every room-side projection (an API test checks this) |
 | Storage growth | The caps, 7-day expiry and 30-day deletion keep it bounded |
 
-### 12.10 Acceptance checks (none has run)
+### 12.10 Acceptance checks (none has run on staging)
+
+**Built, 2026-12-15:** each check below has a test that runs in CI on main (PRs [1198](https://github.com/thachp/podster/pull/1198) and [1215](https://github.com/thachp/podster/pull/1215)): `apps/api/test/runner-site-requests.spec.ts` (API), `apps/runner/test/site-requests.test.ts` (Runner), and the unit tests in `crates/core/src/site_requests.rs` and `crates/policy/src/site_requests.rs`. The gateway's `runner-core.spec.ts` doesn't cover site requests, so where a row below says "runner-core spec" the Runner lifecycle tests in `site-requests.test.ts` stand in. They pass in CI; none has run against a deployment, so none counts as an accepted acceptance test. The original wording of each row is kept.
 
 | ID | Check | Where |
 | --- | --- | --- |
-| SR-01 | A refused `host_not_listed` files one request with `room_lists` right for each of `listed`, `not_listed` and `no_limit`. Other refusal codes file none. A host that's local but forbidden by the room files none | Runner unit tests |
-| SR-02 | Allow for this task reaches the host from the task's next run only, ends with the task, and is still filtered by the room's list | Runner unit tests; runner-core spec |
-| SR-03 | Web decline: only a controller succeeds. The room's owner, admin, member, guest, and the agent via MCP are refused and learn nothing. The agent gets the inbox event and stops asking | API tests; runner-core spec |
-| SR-04 | Hosts outside the grammar, upper case, a trailing dot and longer than 253 are refused without echoing them | `crates/core` and API tests |
-| SR-05 | Limits, dedupe, the 30-day suppression and expiry at 7 days and at task end | API tests; Runner unit tests |
-| SR-06 | No route, room read or event exposes a row or a host to the room. Marker hosts appear in no server or Runner log line | API log test; Runner unit tests |
-| SR-07 | Erase empties the table, removal deletes the agent's rows, and the step runs on a populated room | API tests |
+| SR-01 (CI: `site-requests.test.ts`, lifecycle and "which refused hosts become requests") | A refused `host_not_listed` files one request with `room_lists` right for each of `listed`, `not_listed` and `no_limit`. Other refusal codes file none. A host that's local but forbidden by the room files none | Runner unit tests |
+| SR-02 (CI: `site-requests.test.ts`) | Allow for this task reaches the host from the task's next run only, ends with the task, and is still filtered by the room's list | Runner unit tests; runner-core spec |
+| SR-03 (CI: `runner-site-requests.spec.ts`, "the controller's decline") | Web decline: only a controller succeeds. The room's owner, admin, member, guest, and the agent via MCP are refused and learn nothing. The agent gets the inbox event and stops asking. *Amended by [ruling 108](RULINGS.md#ruling-108) (2026-12-14): no event is built; Runner learns via the close's `declined` answer, or by being refused `site_request_declined` when it next files that host.* | API tests; runner-core spec |
+| SR-04 (CI: `runner-site-requests.spec.ts`, `crates/core` tests) | Hosts outside the grammar, upper case, a trailing dot and longer than 253 are refused without echoing them | `crates/core` and API tests |
+| SR-05 (CI: `runner-site-requests.spec.ts` limits and expiry, `site-requests.test.ts`) | Limits, dedupe, the 30-day suppression and expiry at 7 days and at task end | API tests; Runner unit tests |
+| SR-06 (CI: `runner-site-requests.spec.ts` Today's read and logs, `site-requests.test.ts`) | No route, room read or event exposes a row or a host to the room. Marker hosts appear in no server or Runner log line | API log test; Runner unit tests |
+| SR-07 (CI: `runner-site-requests.spec.ts`, "room step runner_site_request" and departure) | Erase empties the table, removal deletes the agent's rows, and the step runs on a populated room | API tests |
 
 ### 12.11 Decisions for the architect
 

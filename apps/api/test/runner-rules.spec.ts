@@ -606,6 +606,59 @@ describe("the accept gate for every Runner pairing (RP-17; ruling 105)", () => {
       await seedPairing(RUNNER.id, PLUGIN);
     }
   });
+
+  /** Breaks RUNNER's Principal so its pairing read errors rather than answers: a stored status no pairing has. (A missing
+   * session table isn't a failure: the Principal answers it as no pairing, which the gate doesn't hold.) */
+  const breakPrincipal = () => seedPairing(RUNNER.id, PLUGIN, "not_a_status");
+
+  it("fails closed when the Principal's pairing read fails in a room with rules: no accept, no write, no marker", async () => {
+    const id = await room();
+    expect((await set(id, { require_attended: true })).status).toBe(200);
+    const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Work", instructions: "Do it.", assignee: RUNNER.id });
+    expect(made.status, made.text).toBe(200);
+    const snapshot = async () => ({
+      task: await all(id, "SELECT status, version, assignee_id FROM task WHERE id = ?", made.body.id),
+      events: await all(id, "SELECT count(*) AS n FROM event"),
+      outbox: await all(id, "SELECT count(*) AS n FROM outbox"),
+      idempotency: await all(id, "SELECT count(*) AS n FROM idempotency WHERE actor_id = ?", RUNNER.id),
+      status: await all(id, "SELECT agent_id FROM runner_rules_status"),
+      held: await all(id, "SELECT agent_id FROM runner_rules_held"),
+    });
+    const before = await snapshot();
+    const key = `rru-principal-fault-${crypto.randomUUID()}`;
+    const accept = () => api(READER, "POST", `/v1/workspaces/${id}/tasks/${made.body.id}/accept`, { version: made.body.version }, key);
+    await breakPrincipal();
+    try {
+      const failed = await accept();
+      expect(failed.status, failed.text).toBe(500);
+      // Nothing changed: the task is still offered, and no event, outbox row, idempotency record, status row or marker exists.
+      expect(await snapshot()).toEqual(before);
+      expect(before.task[0].status).toBe("offered");
+      expect(before.held).toEqual([]);
+    } finally {
+      await seedPairing(RUNNER.id, PLUGIN);
+    }
+    // With the Principal answering again the same request is decided afresh, not replayed: the gate holds it now.
+    const held = await accept();
+    expect([held.status, held.code]).toEqual([409, "runner_rules_pending"]);
+    expect((await all(id, "SELECT agent_id FROM runner_rules_held")).map((m: any) => m.agent_id)).toEqual([RUNNER.id]);
+  });
+
+  it("never asks the Principal in a room without rules: the accept goes through though its pairing read would fail", async () => {
+    const id = await room();
+    expect((await api(OWNER, "GET", rulesPath(id))).body.revision).toBe(0);
+    const made = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Work", instructions: "Do it.", assignee: RUNNER.id });
+    expect(made.status, made.text).toBe(200);
+    await breakPrincipal();
+    try {
+      const accepted = await api(READER, "POST", `/v1/workspaces/${id}/tasks/${made.body.id}/accept`, { version: made.body.version });
+      expect(accepted.status, accepted.text).toBe(200);
+      expect((await all(id, "SELECT status FROM task WHERE id = ?", made.body.id))[0].status).not.toBe("offered");
+      expect(await all(id, "SELECT agent_id FROM runner_rules_held")).toEqual([]);
+    } finally {
+      await seedPairing(RUNNER.id, PLUGIN);
+    }
+  });
 });
 
 describe("Today's Pending row for a pairing held before it ever confirmed (ruling 105's amendment)", () => {

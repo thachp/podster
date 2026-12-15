@@ -24,7 +24,7 @@ The owner connected four agents and added each one to the room as a member:
 
 ## Result
 
-Run 3 was clean: **42 passed, 0 failed**, exit 0. Its IDs were room `ws_42e20b045205452a8e59c0882d946559`, A `agt_aa4a3da4e69c4eba8b20b35378d04089`, F `agt_0484270a4cb257fb5879b7de2f37834c`, X `agt_0f84e8547d504b52bdf8b8cf02ce05d0` and X2 `agt_7664c39207084e20a6eaf6081b66f52b`.
+Run 4, of the committed script, was clean: **42 passed, 0 failed**, exit 0. Its IDs were room `ws_5e7eb6229b6b43e490be301656deacf0`, A `agt_4717b0ec32d3489a9f6317901309fd97`, F `agt_60f4b64737c4b3d5a29d1bb4bb317015`, X `agt_776bddebda094f34909553882c03e4e7` and X2 `agt_949501230db5462cb0f6f698a0dac38f`. Run 3 (room `ws_42e20b045205452a8e59c0882d946559`) gave the same 42/0, before two CI fixes: renaming the pairing helper's shadowing names, and comparing the shown site as a whole line rather than a substring.
 
 | Check | What | Passed |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Run 3 was clean: **42 passed, 0 failed**, exit 0. Its IDs were room `ws_42e20b04
 | RR-08 | `listRunnerRulesAttention` carries `site_requests` (empty at first) and `site_requests_left_out`. X files a request, which comes back open with an `srq_` ID and an expiry, and a repeat answers the same request. A bad host gets `invalid_argument`, and X2 can't file. Today lists the request to the controller (agent, task, host, `room_lists`) and not to the member. Declining an unknown ID gets the API's `not_allowed` (403), not the gateway's 404. The member gets `not_allowed` and the outsider `workspace_not_found`. The owner (the controller) declines it; a repeat answers `declined` unchanged, and a re-file gets `site_request_declined`. X files a second request and closes it as `added`; a later close answers `added` unchanged, and X2 can't close it. Today then shows nothing for the room. | 7/7 |
 | RR-09 | Clean-up clears the rules to the defaults (revision 3), and X confirms that revision. The room is deleted, after which the room and its rules read both answer 404. All four agents are disconnected (200) and all three people signed out (200). | 2/2 |
 
-**No room is left with rules set.** Every run's clean-up deleted its room, and run 3 also cleared the rules and had X confirm them first, as ruling 113's rollback note asks.
+**No room is left with rules set.** Every run's clean-up deleted its room, and runs 3 and 4 also cleared the rules and had X confirm them first, as ruling 113's rollback note asks.
 
 ## Earlier runs
 

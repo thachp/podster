@@ -115,9 +115,9 @@ async function newPerson(label) {
 }
 
 /** A Runner pairing made as Runner makes it, asking only for `capabilities` from the paired host's defaults. */
-async function runnerPairing(owner, label, capabilities, pending) {
-  const O = owner.org;
-  const started = await owner.dash("POST", "/pairing", { name: label }, { org: O });
+async function runnerPairing(person, label, capabilities, pending) {
+  const org = person.org;
+  const started = await person.dash("POST", "/pairing", { name: label }, { org });
   if (!started.ok) throw new Error(`pairing start: ${started.status} ${started.code}`);
   const agentId = started.body.agent_id;
   pending.add(agentId);
@@ -130,8 +130,8 @@ async function runnerPairing(owner, label, capabilities, pending) {
   const client = new AgentAuthClient({ storage, urls: [BASE], fetch: (input, init) => fetch(input, init), hostName: "runner", approvalTimeoutMs: 1 });
   await client.init();
   const connected = await client.connectAgent({ provider: BASE, capabilities, mode: "delegated", preferredMethod: "device_authorization", name: label });
-  const session = await owner.dash("GET", `/pairing/${agentId}`, undefined, { org: O });
-  const activated = await owner.dash("POST", `/pairing/${agentId}/activate`, { key_thumbprint: session.body?.key_thumbprint ?? hostKey.publicKey.kid }, { org: O });
+  const session = await person.dash("GET", `/pairing/${agentId}`, undefined, { org });
+  const activated = await person.dash("POST", `/pairing/${agentId}/activate`, { key_thumbprint: session.body?.key_thumbprint ?? hostKey.publicKey.kid }, { org });
   if (!activated.ok) throw new Error(`pairing activate: ${activated.status} ${activated.code}`);
   const stored = await storage.getAgentConnection(connected.agentId);
   const agent = new AuthAgent();
@@ -426,6 +426,8 @@ try {
   mkdirSync(shots, { recursive: true });
   // The Machines heading, a line of its own (CSS may upper-case it in innerText).
   const MACHINES = /^machines$/im;
+  /** Whether the site shows as a line of its own (each site is its own list item), compared whole, never as a substring. */
+  const siteShown = (text) => text.split("\n").some((line) => line.trim() === H1);
   const rulesPage = async (page, tag) => {
     await page.goto(`${APP}/w/${room}/settings?section=rules`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await page.getByText("Podster Runner").first().waitFor({ timeout: 30_000 });
@@ -440,9 +442,9 @@ try {
       const notAvailable = text.includes("Runner rules aren't available here yet");
       const limit = await page.locator('select[aria-label="Longest run you accept"]').first().inputValue().catch(() => null);
       const revision = /Revision\s*2 · saved/.test(text);
-      const ok = !notAvailable && limit === "20" && revision && text.includes("Websites agents can reach") && text.includes(H1) && MACHINES.test(text);
+      const ok = !notAvailable && limit === "20" && revision && text.includes("Websites agents can reach") && siteShown(text) && MACHINES.test(text);
       rec("RR-04", "Web: Settings > Rules shows the owner the rules (run limit, site, revision 2) and Machines, not \"aren't available here yet\"", ok,
-        `not-available=${notAvailable} run limit selected=${limit} revision 2 shown=${revision} sites row=${text.includes("Websites agents can reach")} site shown=${text.includes(H1)} machines=${MACHINES.test(text)}`);
+        `not-available=${notAvailable} run limit selected=${limit} revision 2 shown=${revision} sites row=${text.includes("Websites agents can reach")} site shown=${siteShown(text)} machines=${MACHINES.test(text)}`);
     });
   });
   await step("RR-04", "Web: member", async () => {
@@ -450,9 +452,9 @@ try {
     await browse(member, async (page) => {
       const text = await rulesPage(page, "member");
       const notAvailable = text.includes("Runner rules aren't available here yet");
-      const ok = !notAvailable && text.includes("Longest run you accept") && text.includes("20 minutes") && text.includes(H1) && text.includes("Only the workroom's owner and human admins can change these.") && !MACHINES.test(text);
+      const ok = !notAvailable && text.includes("Longest run you accept") && text.includes("20 minutes") && siteShown(text) && text.includes("Only the workroom's owner and human admins can change these.") && !MACHINES.test(text);
       rec("RR-04", "Web: a plain member sees the rules read only (20 minutes, the site), with no Machines list", ok,
-        `not-available=${notAvailable} run limit row=${text.includes("Longest run you accept")} 20 minutes=${text.includes("20 minutes")} site shown=${text.includes(H1)} read-only note=${text.includes("Only the workroom's owner and human admins can change these.")} machines=${MACHINES.test(text)}`);
+        `not-available=${notAvailable} run limit row=${text.includes("Longest run you accept")} 20 minutes=${text.includes("20 minutes")} site shown=${siteShown(text)} read-only note=${text.includes("Only the workroom's owner and human admins can change these.")} machines=${MACHINES.test(text)}`);
     });
   });
 

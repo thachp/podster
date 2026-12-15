@@ -1,6 +1,6 @@
 # Cycles: engineering spec
 
-Status: nothing here is built. This spec turns the cycles in the demo into an API and web design. On 2026-11-29 the architect accepted all ten recommendations in [section 13](#13-architect-rulings-2026-11-29), and each choice those cover is marked **Ruled by the architect on 2026-11-29**. Every other engineering choice stays **Proposed** until reviewed.
+Status: built, and checked on staging on 2026-12-15: off by default, switched on in the room's settings, cycles added, tasks moved, a cycle ended and the switch turned off and on again, 8 checks passed ([report](../task-planning-staging-report.md#cycles)). Where the build differs from a choice below, the contract (`packages/contracts/openapi.yaml`) is what was built. This spec turns the cycles in the demo into an API and web design. On 2026-11-29 the architect accepted all ten recommendations in [section 13](#13-architect-rulings-2026-11-29), and each choice those cover is marked **Ruled by the architect on 2026-11-29**. Every other engineering choice stays **Proposed** until reviewed.
 
 Companions: [Task planning](TASK-PLANNING.md#cycles-proposed) · [Design, Settings](DESIGN.md) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md) · the demo, `apps/demo/index.html` (merged in PR 710 at `c8602aad`)
 

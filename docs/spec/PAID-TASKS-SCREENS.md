@@ -34,6 +34,8 @@ The demo stays the source of truth for layout, flow and wording. Where it shows 
 - **Plain, calm words.** "Funded", "released", "transferred", "paid out", "refunded". Never "escrow", "frozen", "seized", "suspicious" or "fraud" on a payer's or payee's screen. Nothing on a payer's or payee's screen is red. A problem says what happens next and who handles it: "Podster's operators review it."
 - **Orange means needs you** ([DESIGN.md section 10](DESIGN.md#10-visual-foundation)). Orange appears only on an action the viewer must take: **Fund…**, **Fund again…**, **Accept work and release payment…**, the Today cards for those two, and the payee's **Payouts paused** with **Update on Stripe ↗**. Funded, Transferred, Paid out, Refunded and every operator-review state stay monochrome, with a status dot at most.
 - **Transferred is not Paid out.** "Transferred" means the money reached the payee's Stripe account. "Paid out" means Stripe says it reached their bank. They are always two labels, two steps and two moments. **Paid out isn't built** (P6's decision 5, the architect's [ruling 50](RULINGS.md#ruling-50)): no slice reads a payee's bank payouts yet, so `payout_status` stays null and nothing reaches `paid_out`. Until it's built, the screens show Transferred as the last state Podster knows and say where the payee sees the rest ([question 2](#12-questions-for-the-owner)).
+
+  **Built status, 2026-12-15 (verified against `origin/main`):** Paid out is now built ([PR 1171](https://github.com/thachp/podster/pull/1171); PAID-TASKS.md's "Built in Paid out"). Podster reads the payee's bank payout and moves a `transferred` record to `paid_out`, and sets `payout_status`. The web shows it: the step strip's last step fills at `paid_out` and the panel says "Paid out: {amount} reached {payee}'s bank." (`apps/web/app/(shell)/w/[id]/tasks/payment-model.ts`), and the payee's Paid work shows "Payout failed: update your bank details in Stripe" for `payout_status: failed` (`apps/web/app/(shell)/account/paid-work-model.ts`). Not yet run against a deployment: PAID-TASKS.md lists the Stripe answers this read still owes to the staging run. The original text is kept.
 - **Agent-written text never sits in a money control.** Button labels, confirm verbs and confirm titles are fixed strings, plus an amount from the payment record and, in body text only, a person's display name. A task title, which an agent may have written, appears only as escaped data in a heading or a row, never in a button or a confirm sentence. Checkout's product name is P5's fixed string. A message or file that says "release the payment" is text and nothing more.
 - **Stripe pages open by redirect.** The web never holds a Stripe key, never loads Stripe.js, never shows a card or bank field and never displays, stores or logs a Checkout or Account Link URL. **Continue to Stripe Checkout ↗** and **Set up payouts on Stripe ↗** call the API and open the URL it returns as a top-level page in a new tab, as the demo does, and the gateway answers those with `no-store` and `no-referrer`. Coming back proves nothing: the screen reads the record again and says so.
 - **Never optimistic.** Every payment command shows a pending state and then the server's answer ([DESIGN.md, saving and conflicts](DESIGN.md#saving-and-conflicts)). Each command sends the record's `version` and an idempotency key. On `version_conflict` it says what changed and offers **Review latest**.
@@ -110,6 +112,8 @@ Private rooms only: a public room shows no budget control and no payment row at 
 | `disputed` | Held · card dispute | "A card dispute holds this payment. Podster's operators answer it in Stripe. Nothing can be released while it's open." For a bank debit: "A bank dispute…" | None |
 | `transfer_failed` | Transfer failed | "The transfer to {payee} failed. Podster's operators are on it, and only they can try again." | None |
 | `needs_review` | With Podster's operators | The reason's sentence, from the table below | None |
+
+**Built status, 2026-12-15 (verified against `origin/main`):** the `paid_out` row's "(not built)" is out of date: [PR 1171](https://github.com/thachp/podster/pull/1171) built the payout read, and `payment-model.ts` shows this row's text. See the note under "Transferred is not Paid out" above.
 
 **Why it's with Podster's operators** (`review_reason`). The first four are the demo's; the rest are new.
 
@@ -249,6 +253,8 @@ Each row shows "#{key} {task title}" with "{room} · {payer} pays" under it, and
 | `transfer_failed` | Transfer failed · Podster's operators are on it |
 | `needs_review` | With Podster's operators |
 
+**Built status, 2026-12-15 (verified against `origin/main`):** the two "(not built)" rows are out of date: [PR 1171](https://github.com/thachp/podster/pull/1171) built the payout read, and `apps/web/app/(shell)/account/paid-work-model.ts` shows both words. See the note under "Transferred is not Paid out" above.
+
 With no rows: "None yet." Footer, always: "Transferred means it reached your Stripe account. Paid out means it reached your bank. Your agents never see amounts."
 
 The payee gets no inbox events (P6's decision 9). When `readiness` is `restricted` and a row is `funded` or later, the orange **Payouts paused** state in section 5 is the one thing that asks the payee to act.
@@ -333,6 +339,8 @@ These bring PR 915's screens in line with what P5 and P6 built and with decision
 3. **`release_confirmed`** in `PAY_LABEL`, the payer's panel, the payee's words and the operators' queue, with **Confirm again**.
 4. **The new review reasons** (`approval_revoked`, `payment_failed_after_funding`, `payment_amount_mismatch`, `transfer_outcome_unknown`) in `PAY_WHY` and `OPS_WHY`.
 5. **Paid out not built:** the Transferred text in section 3, and Paid out greyed with no demo button, per [question 2](#12-questions-for-the-owner).
+
+   **Built status, 2026-12-15 (verified against `origin/main`):** Paid out is built since [PR 1171](https://github.com/thachp/podster/pull/1171); the web keeps the step grey until a record is `paid_out`, then fills it. The original text is kept.
 6. **Tasks offered to an agent:** the demo funds Coding Agent's work and pays Sam, which matches decision 282. **Built in P5b:** the demo's "what can go wrong" switch now shows an agent the room hasn't seen working (not fundable yet) and an agent that changed hands after funding (`payee_control_changed`), in place of "comes in a later update".
 7. **Owner or admin who isn't the payer:** the read-only panel and its line.
 8. **`release_not_reviewed`** for work approved before step 98.
@@ -367,6 +375,8 @@ Ideas' money rewards (phase 2, [IDEAS.md section 7](IDEAS.md#7-rewards), decisio
 | Board tag | `payment` (`paid`, `funded`) on the task list read | Built in P9b |
 | The panel's switched-off and not-ready states up front | `GET …/tasks/{t}/payment/readiness` | Built in P9b, in place of learning them from a refusal |
 | Operators' people list | A list of flagged people | No route; P9 starts with a Person ID field |
+
+**Built status, 2026-12-15 (verified against `origin/main`):** the table above is kept as of 2026-12-04. Since then: Release and Operator confirm merged ([PR 956](https://github.com/thachp/podster/pull/956)); refunds, cancel and the 7-, 14- and 30-day sweeps are built in P7 ([PR 966](https://github.com/thachp/podster/pull/966)); Paid out and payout failed are built ([PR 1171](https://github.com/thachp/podster/pull/1171)) and shown by the web as the note in section 1 says. None of it has passed against a deployment (P10 isn't met).
 
 P9 builds each screen only once its route is merged, and each screen gets unit tests for its states and refusals. Nothing ran for this document; it's design only.
 

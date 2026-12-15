@@ -88,7 +88,7 @@ export function SpecialistsOffered({ agent, name }: { agent: Pick<AgentConnectio
         <p className="text-sm text-muted-foreground">None. Offering none is the default.</p>
       )}
       <p className="text-xs text-muted-foreground">
-        Change it on this Mac with <span className="font-mono">npx podster config specialists</span>, without pairing again. Podster keeps only the list, and it grants nothing: each workroom&apos;s owner decides which {name} may run there.
+        Change it on its machine with <span className="font-mono">npx podster config specialists</span>, without pairing again. Podster keeps only the list, and it grants nothing: each workroom&apos;s owner decides which {name} may run there.
       </p>
     </section>
   );

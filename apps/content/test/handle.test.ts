@@ -439,6 +439,43 @@ describe("a custom hostname (M6 step 8c)", () => {
     }
   });
 
+  // Issue 892's storage cap on a custom hostname (ruling 117, F-1 of the managed services review): the key is the
+  // label's, read from the script the entry names, so a custom hostname of a full app refuses everything that would run
+  // its code, reads too, exactly as its default host does, and a static custom hostname still serves.
+  it("refuses a code-running read and a write while the app's storage key is there, and still serves a static custom hostname", async () => {
+    const w = custom();
+    w.deps.codeApps = true;
+    w.kv.set(CUSTOM, `${CODE_MARK}${ENTRY}`);
+    const key = storageFullKey("k3v9q2")!;
+    w.kv.set(key, fixture.storage_full_value);
+    for (const method of ["GET", "HEAD"]) {
+      for (const path of ["/", "/api/items?x=1", "/assets/app.js"]) {
+        const answer = await get(w, path, { method }, CUSTOM);
+        expect([answer.status, await answer.text()], `${method} ${path}`).toEqual([507, method === "HEAD" ? "" : "app_storage_full\n"]);
+        expect(answer.headers.get("strict-transport-security"), `${method} ${path}`).toBe("max-age=31536000");
+      }
+    }
+    for (const method of WRITE_METHODS) {
+      const answer = await get(w, "/api/items", { method, body: "{}", headers: JSON_HEADERS }, CUSTOM);
+      expect([answer.status, await answer.text()], method).toEqual([507, "app_storage_full\n"]);
+    }
+    // Never counted against either cap, never sent, and the key read with its cache lifetime.
+    expect([w.readsCounted, w.counted, w.sent, w.asked]).toEqual([[], [], [], []]);
+    expect(w.reads.filter((read) => read.key === key).every((read) => read.cacheTtl === KV_CACHE_SECONDS)).toBe(true);
+    // Unreadable: refused as unknown.
+    w.failReads.keys.add(key);
+    expect(await (await get(w, "/", {}, CUSTOM)).text()).toBe("app_storage_unknown\n");
+    w.failReads.keys.clear();
+    // The same app's static custom hostname runs no code, so it still serves with the key there.
+    w.kv.set(CUSTOM, ENTRY);
+    expect([(await get(w, "/", {}, CUSTOM)).status, w.readsCounted]).toEqual([200, []]);
+    // Code again, with the key gone: counted and served.
+    w.kv.set(CUSTOM, `${CODE_MARK}${ENTRY}`);
+    w.kv.delete(key);
+    const page = await get(w, "/api/items", {}, CUSTOM);
+    expect([page.status, await page.text(), w.readsCounted]).toEqual([200, "<h1>app</h1>", ["k3v9q2"]]);
+  });
+
   it("refuses a custom hostname once its entry is gone, though Cloudflare's edge still sends it here (spike D, item 12)", async () => {
     // Spike D saw a request reach the Worker under a custom hostname 282 ms after its delete read gone at Cloudflare.
     // What refuses it then is this Worker's own check: no entry for the host, nothing served, the release's marker

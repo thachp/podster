@@ -83,12 +83,15 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
 
   const isPublic = visibility.ok ? visibility.data.visibility === "public" : false;
   // Idea rewards (issue 919 phase 2): under the Ideas rows while Ideas is on, and only while the API says rewards are on.
-  const rewardsRow = ideas?.enabled ? await ideaRewardsRow(id, isOwner, isPublic) : null;
+  const rewards = ideas?.enabled ? await ideaRewardsRow(id, isOwner, isPublic) : null;
+  const rewardsRow = rewards?.row ?? null;
+  // What that read shows holding the room, for a `payments_open` refusal's words (Ruling 111). No read of its own.
+  const ideaHold = rewards?.hold ?? null;
   const suspended = visibility.ok && "suspension" in visibility.data ? visibility.data.suspension : null;
   // The whole visibility read comes only to the owner and admins. A member's carries the value alone, and offers no change.
   const full = manages && visibility.ok && "preview" in visibility.data ? visibility.data : null;
   const seen = visibility.ok ? <span>{suspended ? "Public, suspended by Podster" : isPublic ? "Public" : "Private"}</span> : visibility.code === "not_allowed" ? quiet(ONLY_MEMBERS) : <ReadFailure />;
-  const changeSeen = full ? { label: visibilityAction(isOwner, isPublic), content: <VisibilityControls roomId={id} state={full} isOwner={isOwner} archived={archived} /> } : undefined;
+  const changeSeen = full ? { label: visibilityAction(isOwner, isPublic), content: <VisibilityControls roomId={id} state={full} isOwner={isOwner} archived={archived} ideaHold={ideaHold} /> } : undefined;
 
   const repository = availability(repositoryResult);
   const repositoryRefused = !repositoryResult.ok && repositoryResult.status === 403 && repositoryResult.code === "not_allowed";
@@ -248,7 +251,7 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
       </FeatureToasts>
 
       {/* Archive and unarchive go to the owner and admins, whom the server sends a policy version; delete is the owner's alone. */}
-      {manages ? <WhenDone base={`/api/v1/workspaces/${encodeURIComponent(id)}`} room={plainName(room.name)} name={room.name} archived={archived} policyVersion={room.policy_version as number} isOwner={isOwner} /> : null}
+      {manages ? <WhenDone base={`/api/v1/workspaces/${encodeURIComponent(id)}`} room={plainName(room.name)} name={room.name} archived={archived} policyVersion={room.policy_version as number} isOwner={isOwner} ideaHold={ideaHold} /> : null}
     </>
   );
 }

@@ -2,17 +2,17 @@
 
 This is the staging check for [TASK-PLANNING.md](spec/TASK-PLANNING.md#demo-fixture-and-acceptance-scenarios)'s acceptance checks TP-01 to TP-12, and for the room's cycles in [CYCLES.md](spec/CYCLES.md). Lists, the Board, the Timeline, the plan read (`getPlan`), `setTaskPlan`, `setPlanStart` and cycles are all merged; main was at `fadec0ed8be2087cdcad14e46bd23922d05aac5c` (PR 1270's merge) when this ran.
 
-- **Date:** 2026-12-15. Run 2, the one reported below, ended at about 20:51 UTC.
+- **Date:** 2026-12-15. It ran three times; run 3, the one reported below, ended at about 20:56 UTC.
 - **Staging:** `gateway-staging.podster.dev` for the API and MCP, and `app-staging.podster.dev` for the web app. This run didn't read the deployed version.
 - **People and agents:** four new test people per run from staging's test sign-up: an owner, a member and a guest (all three in the owner's new organization) and an outsider. Nobody's real session or token was used. The sign-up secret was read from its file by name into the environment and never printed. Three agents connected through hosted MCP, all consented by the owner: **Aw**, a member doing the work; **Al**, a member limited to its own tasks (`setMemberAccess` with `tasks: own`); and **Ac**, a member with the Coordinator preset.
-- **Sign-ups:** 8 of the architect's limit of 10 (4 in each of two runs). No sign-up was refused.
+- **Sign-ups:** 12 of the limit of 14 (4 in each of three runs; the coordinator raised the limit from 10 to 14 for run 3). No sign-up was refused.
 - **Script:** [`e2e/task-planning-staging.mjs`](../e2e/task-planning-staging.mjs), with its network-free parts in `e2e/task-planning-staging-lib.mjs`, checked by `e2e/task-planning-staging-selftest.mjs`. CI's selftests job doesn't run that self-test: adding it changes `.github/workflows/ci.yml`, which is the owner's to acknowledge. It's built on `e2e/lib.mjs` (`Person`, `Target`, `McpAgent`). A 429 on sign-up stops the run and prints only the status and `Retry-After`. Web checks used Playwright Chromium (headless; 1440×900, or 375×812 with reduced motion for TP-11) with `e2e/child-env.mjs`'s environment. Every task title, instruction, note and cycle name held a random marker; output carried only IDs, keys, statuses, codes, counts, dates and the names of markers found.
 - **Switches:** none touched on the deployment. The room's own Cycles switch was turned on and off by the test owner in the test room.
-- **No GitHub writes, deploys or cloud changes** were made. Both rooms were deleted (then 404), the agents disconnected (200) and the people signed out (200), in both runs.
+- **No GitHub writes, deploys or cloud changes** were made. Both rooms were deleted (then 404), the agents disconnected (200) and the people signed out (200), in every run.
 
 ## The architect's decisions for this run (2026-12-15)
 
-- Staging only, at most 10 new sign-ups.
+- Staging only, at most 10 new sign-ups (raised to 14 by the coordinator for a third run).
 - TP-07 uses the spec's BIL-101 to BIL-108 example: 10 working days, two tied critical paths, never summed to 15 days.
 - TP-06 and TP-10 need an outsider, a limited member and a guest.
 - Playwright checks count for TP-01, TP-02 and TP-11, and TP-11's screen-reader part is not run.
@@ -22,11 +22,11 @@ This is the staging check for [TASK-PLANNING.md](spec/TASK-PLANNING.md#demo-fixt
 
 - **Billing**, named so its key prefix is `BIL` ([ruling 7](spec/RULINGS.md#ruling-7)). The fixture's BIL-101 to BIL-108 are its BIL-1 to BIL-8, made by the owner in that order, so the owner is requester and reviewer. Assignees: Aw for BIL-1 to 4 and BIL-6, the guest person for BIL-5, Al for BIL-7, nobody for BIL-8. Estimates and predecessors are the spec's table, and the start is 2026-11-02 in `America/New_York`. After the lifecycle, BIL-1 to 3 were approved, BIL-4 submitted, BIL-5 and 6 accepted, BIL-7 offered and BIL-8 open, as the spec's fixture says. A ninth task, BIL-9, was made and canceled for TP-05 and TP-08. BIL-8's title is long, for TP-11.
 - **Overflow:** one task, canceled (TP-05's room with nothing active, and TP-09's predecessor from another room), then 51 more by the owner and one by the member, so the room holds 52 active tasks, more than the list's page of 50 (TP-06).
-- Room IDs (deleted): Billing `ws_5c7491a462574ff28cdd7f018f85154d`, Overflow `ws_381eda561b6c404e95bafaa5626ddd92`. Agents (disconnected): `agt_4cd16a36ec6b421ba4a17d4cf0b31e6e`, `agt_8a770018b0c64368aec77255de053851`, `agt_5acec0cfb59241349f394f89026edf34`. The test people's IDs and the task IDs are in the run's local `e2e/results/task-planning.json`, which isn't committed.
+- Run 3's room IDs (deleted): Billing `ws_5fd82e7e6ec04473af5349393853dd43`, Overflow `ws_aa8af7693bb44e85a40956a806ef063b`. Agents (disconnected): `agt_9b078c18537f4b2b9d978600d6468f25` (Aw), `agt_8fbaf730b0de4c7b9399da5567b37338` (Al), `agt_de7b9cabc128488a84b7907448637a70` (Ac). The test people's IDs and the task IDs are in the run's local `e2e/results/task-planning.json`, which isn't committed.
 
-## Result (run 2)
+## Result (run 3, the clean run)
 
-**61 passed, 1 failed, 5 not run.** Exit 1, for the one failure, which was the script's, not staging's (below). Every clean-up step succeeded.
+**62 passed, 0 failed, 5 not run.** Exit 0, and every clean-up step succeeded. Every check gave the same verdict as in run 2 except TP-06's "guest removed while looking", which failed in run 2 on the script's own precondition and passed once that was fixed (below).
 
 | Check | Pass | Fail | Not run | Notes |
 | --- | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ This is the staging check for [TASK-PLANNING.md](spec/TASK-PLANNING.md#demo-fixt
 | TP-03 | 3 | 0 | 1 | Dirty draft and pending save: covered by web unit tests |
 | TP-04 | 2 | 0 | 0 | |
 | TP-05 | 2 | 0 | 0 | |
-| TP-06 | 5 | 1 | 1 | The failure is the script's; read failure: covered by web unit tests |
+| TP-06 | 6 | 0 | 1 | Read failure: covered by web unit tests |
 | TP-07 | 7 | 0 | 0 | |
 | TP-08 | 5 | 0 | 2 | A loop can't reach the forecast; live forecast not built |
 | TP-09 | 8 | 0 | 0 | |
@@ -45,10 +45,10 @@ This is the staging check for [TASK-PLANNING.md](spec/TASK-PLANNING.md#demo-fixt
 | Cycles | 8 | 0 | 0 | |
 | Setup | 3 | 0 | 0 | |
 
-### Failures and their causes
+### Earlier runs' failures and their causes
 
 - **Run 1** stopped at the first task: `createTask` answered 400 `invalid_argument`, because staging sets `NEW_ROOMS_REQUIRE_DELIVERABLES` ([ruling 81](spec/RULINGS.md#ruling-81)'s addendum), so a new room requires a deliverable. That's the deployment working as configured. The script now sends `deliverable_types: ["note"]` on every task it makes. Run 1 had passed its setup and its empty-room TP-08 check, and cleaned up fully.
-- **Run 2, TP-06 "a guest removed while looking":** the part that matters passed. After the owner removed the guest, the guest's plan read and task list were 403 `access_revoked`, with no title in either, and the reloaded page showed no task title. It failed only its precondition: before the removal the guest's page showed no task either. By then the cycle checks had turned the room's cycles back on, and the Cycle filter defaults to Current, which held no tasks (TASK-PLANNING.md: "Current (the default)"), so the page was correctly empty. The script now opens that page with `cycle=all`. It wasn't run again: one more run would take 4 of the 2 sign-ups left.
+- **Run 2, TP-06 "a guest removed while looking":** the part that matters passed. After the owner removed the guest, the guest's plan read and task list were 403 `access_revoked`, with no title in either, and the reloaded page showed no task title. It failed only its precondition: before the removal the guest's page showed no task either. By then the cycle checks had turned the room's cycles back on, and the Cycle filter defaults to Current, which held no tasks (TASK-PLANNING.md: "Current (the default)"), so the page was correctly empty. The script now opens that page with `cycle=all`, and in run 3 the guest's page showed its task before the removal and none after: passed.
 
 ### Setup
 
@@ -89,7 +89,7 @@ This is the staging check for [TASK-PLANNING.md](spec/TASK-PLANNING.md#demo-fixt
 - A guest and the limited member agent each listed only their own task (BIL-5 and BIL-7), with no other title.
 - Overflow (52 active): the first page held 50 with a `next_cursor`, the plan read was `complete`, and the web said "50 tasks loaded so far. There are more in this workroom." with "0 of 52 completed · 0%", the room's whole count from the plan read.
 - Web: `review=mine` was labeled "Progress for filtered tasks", 0 of 1; the guest's page was labeled "Progress for tasks you can see", 0 of 1, with its own task and no other title.
-- Access revoked: see the failure above.
+- Access revoked mid-view: the guest's open Board showed its task; the owner removed the guest; the guest's plan read and task list were 403 `access_revoked` with no title, and the reloaded page showed no task title.
 - **Not run:** a read failure, which staging can't produce on demand. Covered by `apps/web` `tasks-read.test.tsx` and `task-load-more.test.tsx`.
 
 ### TP-07: the fixture's baseline
@@ -150,5 +150,4 @@ This is the staging check for [TASK-PLANNING.md](spec/TASK-PLANNING.md#demo-fixt
 
 - The deployed version wasn't read; the result is for whatever staging ran on 2026-12-15.
 - A dirty draft, pending save and read failure in the web (unit tests cover them), a loop reaching the forecast (core tests), the live forecast (not built) and a screen reader (not run).
-- The fixed TP-06 precondition hasn't been run on staging.
 - Worker logs weren't read (that needs Cloudflare access).

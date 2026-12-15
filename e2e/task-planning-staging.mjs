@@ -200,8 +200,8 @@ try {
     // Timezone midnight: the dates are a calendar's, so the zones either side of the date line give the same plan.
     const zones = [];
     for (const zone of ["Pacific/Kiritimati", "Pacific/Pago_Pago", "America/New_York"]) {
-      const rev = (await getPlan(owner, billing)).body.plan_revision;
-      const s = await setStart(owner, billing, { start_date: FIXTURE_START, timezone: zone, plan_revision: rev });
+      const zoneRev = (await getPlan(owner, billing)).body.plan_revision;
+      const s = await setStart(owner, billing, { start_date: FIXTURE_START, timezone: zone, plan_revision: zoneRev });
       const f = (await getPlan(owner, billing)).body.forecast;
       zones.push({ zone, ok: s.ok, tz: f?.timezone === zone, bad: forecastMismatches(f, idOf) });
     }

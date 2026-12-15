@@ -9,6 +9,7 @@ import { useAfterRoomDeleted } from "@/components/shell/after-delete";
 import { explainRefusal } from "./model";
 import type { Send } from "./commands";
 import { MOBILE_TARGET } from "./field";
+import { paymentsOpenText, type IdeaRewardsHold } from "../settings/payments-open";
 
 /**
  * The owner-approved words for a deleted room (2026-11-29, decision 276), exactly as
@@ -24,8 +25,10 @@ const GOES = [
   "Approved work stays on contributors' track records, as a line with no details",
 ];
 
-function explainDelete(code: string, status: number) {
+function explainDelete(code: string, status: number, ideaHold: IdeaRewardsHold | null) {
   switch (code) {
+    case "payments_open":
+      return paymentsOpenText("deleted", ideaHold);
     case "name_mismatch":
       return "That isn't the workroom's name exactly, so nothing was deleted. Type it as it's shown.";
     case "workspace_suspended":
@@ -43,7 +46,7 @@ function explainDelete(code: string, status: number) {
  * confirm, and its name as stored is sent as `confirm_name`. Nothing is optimistic: the dialog stays until the server answers, and only then does
  * the page go to Your workrooms, with the shell rendered again so the Sidebar and switcher no longer list it (issue 792). The demo's "Download everything first" has no export behind it, so it isn't offered.
  */
-export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = false }: { base: string; room: string; name: string; send: Send; focusAfter: RefObject<HTMLElement | null>; disabled?: boolean }) {
+export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = false, ideaHold = null }: { base: string; room: string; name: string; send: Send; focusAfter: RefObject<HTMLElement | null>; disabled?: boolean; ideaHold?: IdeaRewardsHold | null }) {
   const afterDeleted = useAfterRoomDeleted();
   // The room's ID, from the route this dialog sends to (`/api/v1/workspaces/<id>`).
   const roomId = decodeURIComponent(base.slice(base.lastIndexOf("/") + 1));
@@ -60,7 +63,7 @@ export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = 
     if (!matches || pending) return;
     setPending(true);
     try {
-      await send(`${base}/delete`, { confirm_name: name }, ROOM_DELETED_NOTICE, { explain: explainDelete, onOk: () => afterDeleted(roomId), refresh: false });
+      await send(`${base}/delete`, { confirm_name: name }, ROOM_DELETED_NOTICE, { explain: (code, status) => explainDelete(code, status, ideaHold), onOk: () => afterDeleted(roomId), refresh: false });
     } finally {
       setPending(false);
       setActed(true);

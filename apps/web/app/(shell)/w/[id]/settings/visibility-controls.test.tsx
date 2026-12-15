@@ -6,6 +6,8 @@ import { roomPage } from "@/lib/public/render";
 import { visibleText } from "@/lib/public/visible-text";
 import { PreviewFields, VisibilityControls } from "./visibility-controls";
 import { publishBlock, type RoomVisibility } from "./visibility-model";
+import { ideaRewardsHold } from "./payments-open";
+import type { IdeaReward, IdeaRewards, IdeaRound } from "../ideas/reward-model";
 
 const HASH = "a".repeat(64);
 const base = (): RoomVisibility => ({
@@ -108,6 +110,21 @@ describe("visibility in Settings", () => {
     show();
     await confirm("Make public");
     expect(await screen.findByRole("alert")).toHaveTextContent(/need a person to review/);
+  });
+
+  it("words payments_open in the neutral sentence when no idea-rewards hold is shown (Ruling 111)", async () => {
+    reply = { status: 409, body: { error: { code: "payments_open" } } };
+    show();
+    await confirm("Make public");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Payments here haven't settled yet, so this workroom can't be made public until they do. Podster's operators can help.");
+  });
+
+  it("words payments_open in the demo's idea-reward sentence when the page's read shows a hold, with no read of its own (Ruling 111)", async () => {
+    reply = { status: 409, body: { error: { code: "payments_open" } } };
+    render(<VisibilityControls roomId="ws_1" state={base()} isOwner archived={false} ideaHold={{ why: "a promised idea reward isn't paid out yet", ownerCanClose: false }} />);
+    await confirm("Make public");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Idea reward payments here haven't settled yet, so this workroom can't be made public until they do: a promised idea reward isn't paid out yet. Podster's operators can help.");
+    expect(sent.map((request) => request.method)).toEqual(["PUT"]);
   });
 
   it("offers going public only where it could work, and says why not", () => {
@@ -284,5 +301,28 @@ describe("visibility in Settings", () => {
     await userEvent.click(save);
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]?.body).toEqual({ topic: null });
+  });
+});
+
+describe("what the idea-rewards read shows holding the room (the demo's irwHold, Ruling 111)", () => {
+  const round = (status: IdeaRound["status"], refund_status: IdeaRound["refund_status"] = null) => ({ status, refund_status }) as IdeaRound;
+  const reward = (status: IdeaReward["status"], refund_status: IdeaReward["refund_status"] = null) => ({ status, refund_status }) as IdeaReward;
+  const read = (over: Partial<IdeaRewards>): IdeaRewards => ({ switched_on: true, round: null, ended_rounds: [], owed: [], can: { open: false, close: false }, ...over });
+
+  it("shows nothing without a read, or with nothing left to settle", () => {
+    expect(ideaRewardsHold(null)).toBeNull();
+    expect(ideaRewardsHold(read({ ended_rounds: [round("closed", "refunded"), round("expired"), round("needs_review", "refunded")], owed: [reward("paid_out"), reward("refunded")] }))).toBeNull();
+  });
+
+  it("names the round's hold in the demo's words, and an open funded round as the owner's to close", () => {
+    expect(ideaRewardsHold(read({ round: round("checkout_open") }))).toEqual({ why: "a round's payment is still open on Stripe", ownerCanClose: false });
+    expect(ideaRewardsHold(read({ round: round("funded") }))).toEqual({ why: "a round of idea rewards is open", ownerCanClose: true });
+    expect(ideaRewardsHold(read({ ended_rounds: [round("needs_review")] }))?.why).toBe("Podster's operators still hold a round's payment until they refund it");
+    expect(ideaRewardsHold(read({ ended_rounds: [round("closed", "failed")] }))?.why).toBe("a round's refund hasn't finished");
+  });
+
+  it("holds for a promised reward that isn't final, or whose refund hasn't finished", () => {
+    expect(ideaRewardsHold(read({ owed: [reward("committed")] }))).toEqual({ why: "a promised idea reward isn't paid out yet", ownerCanClose: false });
+    expect(ideaRewardsHold(read({ owed: [reward("refunded", "requested")] }))?.why).toBe("a promised idea reward isn't paid out yet");
   });
 });

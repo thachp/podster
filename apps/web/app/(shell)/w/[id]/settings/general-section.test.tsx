@@ -5,7 +5,7 @@ import { routerCalls, setUrl } from "@/test/next-navigation";
 import { boundaryProblems, clientComponents } from "@/test/client-boundary";
 
 const OFF = { ok: false, status: 404, code: "not_found" };
-const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: null as unknown, release: null as unknown, visibility: null as unknown, ideas: null as unknown, testing: null as unknown, deliverables: null as unknown, design: null as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: null as unknown, release: null as unknown, visibility: null as unknown, ideas: null as unknown, testing: null as unknown, deliverables: null as unknown, design: null as unknown, rewards: null as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -18,6 +18,7 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/v1/workspaces/ws_1/testing/settings" && state.testing) return state.testing;
     if (path === "/api/v1/workspaces/ws_1/deliverables/settings" && state.deliverables) return state.deliverables;
     if (path === "/api/v1/workspaces/ws_1/design/settings" && state.design) return state.design;
+    if (path === "/api/v1/workspaces/ws_1/ideas/rewards" && state.rewards) return state.rewards;
     if (path === "/api/orgs/org_a/members") return { ok: true, data: { members: [{ person_id: "per_admin", name: "Ada" }] } };
     return { ok: false, status: 404, code: "not_found" };
   },
@@ -47,6 +48,7 @@ beforeEach(() => {
   state.testing = null;
   state.deliverables = null;
   state.design = null;
+  state.rewards = null;
 });
 
 const preview = { archived: false, context: null, goal: "Ship it", name: "Launch room", openings: [], participant_count: 1, person_review: true, topic: null, workflow: "general" };
@@ -609,6 +611,42 @@ describe("General's Ideas rows (issue 919)", () => {
     document.body.innerHTML = "";
     await show();
     expect(row("Ideas")).toHaveTextContent("Couldn't refresh.");
+  });
+});
+
+describe("General's payments_open words (Ruling 111)", () => {
+  const ideasOn = { ok: true, data: { enabled: true, monthly_limit: 3, sent_this_month: 0, remaining: 3, resets_at: 0, blocked: false, policy_version: 3, blocks: [], can: { submit: false, triage: true, switch: true, block: true } } };
+  const round = { id: "irr_1", status: "funded", version: 1, funder_id: "per_owner", base_minor: 2000, budget_minor: 10000, currency: "usd", fee_minor: 0, payment_method: "card", funded_minor: 10000, committed_minor: 0, reserved_minor: 0, available_minor: 10000, opened_at: 1, funded_at: 1, closes_at: null, closed_at: null, close_reason: null, refund_minor: null, refund_status: null, failure_code: null };
+  const WORDS = (what: string) => `Idea reward payments here haven't settled yet, so this workroom can't be ${what} until they do: a round of idea rewards is open.`;
+
+  it("passes the rewards row's hold to delete and to make public, from the read it already made", async () => {
+    const user = (await import("@testing-library/user-event")).default.setup();
+    state.ideas = ideasOn;
+    state.rewards = { ok: true, data: { switched_on: true, round, ended_rounds: [], owed: [], can: { open: false, close: true } } };
+    const posted: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      posted.push(url);
+      return new Response(JSON.stringify({ error: { code: "payments_open" } }), { status: 409 });
+    });
+    try {
+      await show();
+      expect(state.asked.filter((path) => path.endsWith("/ideas/rewards"))).toHaveLength(1);
+      await user.click(screen.getByRole("button", { name: "Delete workroom…" }));
+      const dialog = await screen.findByRole("alertdialog");
+      await user.type(within(dialog).getByRole("textbox"), "Launch room");
+      await user.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(WORDS("deleted"));
+      const seen = row("Who can see it");
+      await user.click(within(seen).getByRole("button", { name: "Change" }));
+      await user.click(within(seen).getByRole("button", { name: "Make public" }));
+      const confirm = await screen.findByRole("alertdialog");
+      await user.click(within(confirm).getByRole("button", { name: "Make public" }));
+      expect(await within(seen).findByRole("alert")).toHaveTextContent(WORDS("made public"));
+      // Neither refusal made a read of its own: only the two commands went out.
+      expect(posted).toEqual(["/api/v1/workspaces/ws_1/delete", "/api/v1/workspaces/ws_1/visibility"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

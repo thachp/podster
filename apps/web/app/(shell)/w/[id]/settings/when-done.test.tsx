@@ -194,6 +194,29 @@ describe("deleting from Settings' General (decision 276)", () => {
     expect(currentUrl()).toBe("/w/ws_1/settings");
   });
 
+  it("words payments_open in the neutral sentence when the page's idea-rewards read shows no hold (Ruling 111)", async () => {
+    replies = [json(409, { error: { code: "payments_open" } })];
+    owned();
+    const dialog = await open();
+    await userEvent.type(within(dialog).getByRole("textbox"), "Launch room");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Payments here haven't settled yet, so this workroom can't be deleted until they do. Podster's operators can help.");
+    expect(routerCalls.push).toBe(0);
+  });
+
+  it("words payments_open in the demo's idea-reward sentence when that read shows a hold (Ruling 111)", async () => {
+    replies = [json(409, { error: { code: "payments_open" } })];
+    render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" name="Launch room" archived={false} policyVersion={7} isOwner ideaHold={{ why: "a round of idea rewards is open", ownerCanClose: true }} />);
+    const dialog = await open();
+    await userEvent.type(within(dialog).getByRole("textbox"), "Launch room");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Idea reward payments here haven't settled yet, so this workroom can't be deleted until they do: a round of idea rewards is open. The owner can close the round from Rewards; Podster's operators then confirm any promised rewards.",
+    );
+    // No read of its own: the only request is the delete.
+    expect(sent.map((request) => request.url)).toEqual(["/api/v1/workspaces/ws_1/delete"]);
+  });
+
   it("repeats the same attempt after a lost answer", async () => {
     replies = [lost, json(200, { status: "deleted" })];
     owned();

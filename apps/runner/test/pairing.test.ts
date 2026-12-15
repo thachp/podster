@@ -161,6 +161,19 @@ describe("pairing from the machine", () => {
     expect(clock.idles.slice(0, 3)).toEqual([2000, 4000, 2000]);
   });
 
+  it("holds a 429's Retry-After: 0 to the first wait, two seconds, and logs only the code and the wait", async () => {
+    const { gateway, deps, clock, logged } = setup();
+    let limited = 1;
+    const fetch: typeof deps.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (/\/pairing\/[^/]+\/redeem$/.test(url.pathname) && limited-- > 0) return Response.json({ error: { code: "rate_limited" } }, { status: 429, headers: { "retry-after": "0" } });
+      return gateway.fetch(input, init);
+    };
+    expect((await pair({ ...deps, fetch }, { agentId: AGENT, code: CODE })).outcome).toBe("connected");
+    expect(clock.idles[0]).toBe(2000);
+    expect(logged.filter((l) => l.includes('"retry_after"'))).toEqual([JSON.stringify({ at: "pairing.redeem", outcome: "retry_after", code: "rate_limited", wait_s: 2 })]);
+  });
+
   it("leaves an unreachable gateway to the owner with the key kept, and the same key redeems when run again", async () => {
     const { gateway, deps, state } = setup();
     gateway.redeemScript = ["network", "network", "network", "network", "network"];

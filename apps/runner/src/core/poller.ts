@@ -24,7 +24,7 @@ import { Connection } from "./connection.js";
 import type { NudgeBell } from "./nudge.js";
 import { GatewayError, meaningOf } from "./errors.js";
 import { retire } from "./pairing.js";
-import { backoffMs } from "./retry.js";
+import { backoffMs, LONGEST_BACKOFF_MS, retryWait } from "./retry.js";
 import { applyEvents, applyListing, markRoleCheck, readEvents, readTask, type ListedTask } from "./record.js";
 import type { Clock, Logger } from "./runtime.js";
 import { isId, type RunnerState, type StateStore } from "./state.js";
@@ -87,7 +87,8 @@ export class Poller {
   private needsReconcile = true;
   private lastDropped: number | null = null;
   private failures = 0;
-  private retryAfterMs: number | null = null;
+  /** The last poll's failure, for its Retry-After; read once, by the next `nextWaitMs`. */
+  private lastFailure: GatewayError | null = null;
 
   private constructor(deps: PollerDeps, state: RunnerState) {
     this.deps = deps;
@@ -267,7 +268,7 @@ export class Poller {
       const failure = error instanceof GatewayError ? error : new GatewayError(0, "unknown");
       // Tried again after the backoff, however long the gateway stays away (RUNNER.md, "Brief network failures").
       this.deps.log("runner.poll", "retry", { agent: this.state.agent_id ?? undefined, status: failure.status, code: failure.code, count: this.failures });
-      if (failure.retryAfter !== null) this.retryAfterMs = failure.retryAfter * 1000;
+      this.lastFailure = failure;
       return "unreachable";
     }
   }
@@ -276,10 +277,13 @@ export class Poller {
   nextWaitMs(result: PollResult): number {
     if (result === "ok") return this.intervalMs;
     // Capped exponential backoff with jitter, from the interval up (`retry.ts`).
+    // A 429's Retry-After replaces it, held between the interval and the backoff's own cap (`retryWait`).
     const backoff = backoffMs(this.failures, this.intervalMs, this.deps.random);
-    const asked = this.retryAfterMs;
-    this.retryAfterMs = null;
-    return Math.max(backoff, asked ?? 0);
+    const failure = this.lastFailure;
+    this.lastFailure = null;
+    const wait = retryWait(failure, backoff, { floorMs: this.intervalMs, ceilingMs: LONGEST_BACKOFF_MS });
+    if (wait.retryAfter && failure) this.deps.log("runner.poll", "retry_after", { agent: this.state.agent_id ?? undefined, code: failure.code, wait_s: Math.round(wait.ms / 1000) });
+    return wait.ms;
   }
 
   /** Polls until the owner stops it (`signal`) or the agent's authority ends. A nudge's `bell` may end a wait early. */

@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { AuthorityEnded } from "../src/core/poller.js";
 import { GatewayError } from "../src/core/errors.js";
-import { backoffMs, LONGEST_BACKOFF_MS, retryable, retryTransient, STOPPED } from "../src/core/retry.js";
+import { backoffMs, LONGEST_BACKOFF_MS, retryable, retryTransient, retryWait, SHORTEST_RETRY_AFTER_MS, STOPPED } from "../src/core/retry.js";
 import { TestClock } from "./fake-gateway.js";
 
 const options = (clock: TestClock, lines: string[], signal = new AbortController().signal) => ({
@@ -76,6 +76,20 @@ describe("trying again", () => {
     expect(clock.idles).toEqual([60_000]);
   });
 
+  it("on a 429 waits its Retry-After instead of a longer backoff, logs the code and the wait, and holds it to the cap", async () => {
+    const clock = new TestClock();
+    const lines: string[] = [];
+    let calls = 0;
+    const failures = [new GatewayError(0, "network"), new GatewayError(0, "network"), new GatewayError(0, "network"), new GatewayError(429, "rate_limited", 12), new GatewayError(429, "rate_limited", 3600), new GatewayError(429, "rate_limited", 0)];
+    await retryTransient(async () => {
+      const failure = failures[calls++];
+      if (failure) throw failure;
+      return null;
+    }, options(clock, lines));
+    expect(clock.idles).toEqual([10_000, 20_000, 40_000, 12_000, LONGEST_BACKOFF_MS, 10_000]);
+    expect(lines.filter((l) => l.includes("retry_after"))).toEqual([12, 300, 10].map((wait_s) => JSON.stringify({ at: "runner.start", outcome: "retry_after", agent: "agt_one", code: "rate_limited", wait_s })));
+  });
+
   it("throws a fatal failure at once, without a wait or a retry line", async () => {
     for (const fatal of [new AuthorityEnded(), new GatewayError(403, "not_allowed"), new Error("Runner's run policy can't be used")]) {
       const clock = new TestClock();
@@ -102,5 +116,31 @@ describe("trying again", () => {
     }, options(clock, [], stop.signal));
     expect(answer).toBe(STOPPED);
     expect(calls).toBe(1);
+  });
+});
+
+describe("the wait after a failure", () => {
+  const bounds = { floorMs: 2_000, ceilingMs: 60_000 };
+  it("on a 429 is its Retry-After, held between the floor (at least a second) and the ceiling, instead of the backoff", () => {
+    expect(retryWait(new GatewayError(429, "rate_limited", 7), 32_000, bounds)).toEqual({ ms: 7_000, retryAfter: true });
+    expect(retryWait(new GatewayError(429, "rate_limited", 0), 32_000, bounds)).toEqual({ ms: 2_000, retryAfter: true });
+    expect(retryWait(new GatewayError(429, "rate_limited", 3600), 4_000, bounds)).toEqual({ ms: 60_000, retryAfter: true });
+    expect(retryWait(new GatewayError(429, "rate_limited", 0), 0, { floorMs: 0, ceilingMs: 60_000 })).toEqual({ ms: SHORTEST_RETRY_AFTER_MS, retryAfter: true });
+    // A floor past the ceiling (a long poll interval) wins: the loop never asks more often than its own pace.
+    expect(retryWait(new GatewayError(429, "rate_limited", 5), 30 * 60_000, { floorMs: 30 * 60_000, ceilingMs: LONGEST_BACKOFF_MS })).toEqual({ ms: 30 * 60_000, retryAfter: true });
+  });
+
+  it("is the backoff for a 429 without a readable Retry-After, and for anything that isn't Podster's refusal", () => {
+    expect(retryWait(new GatewayError(429, "rate_limited"), 8_000, bounds)).toEqual({ ms: 8_000, retryAfter: false });
+    expect(retryWait(new GatewayError(0, "network"), 8_000, bounds)).toEqual({ ms: 8_000, retryAfter: false });
+    expect(retryWait(null, 8_000, bounds)).toEqual({ ms: 8_000, retryAfter: false });
+    expect(retryWait(new Error("anything"), 8_000, bounds)).toEqual({ ms: 8_000, retryAfter: false });
+  });
+
+  it("keeps the backoff for a 5xx, waiting at least its Retry-After up to the ceiling", () => {
+    expect(retryWait(new GatewayError(500, "internal"), 8_000, bounds)).toEqual({ ms: 8_000, retryAfter: false });
+    expect(retryWait(new GatewayError(503, "upstream_unavailable", 1), 8_000, bounds)).toEqual({ ms: 8_000, retryAfter: false });
+    expect(retryWait(new GatewayError(503, "upstream_unavailable", 30), 8_000, bounds)).toEqual({ ms: 30_000, retryAfter: false });
+    expect(retryWait(new GatewayError(503, "upstream_unavailable", 3600), 8_000, bounds)).toEqual({ ms: 60_000, retryAfter: false });
   });
 });

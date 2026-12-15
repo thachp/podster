@@ -26,6 +26,7 @@ import { ROOM_RULES_CAPABILITIES } from "./room-rules.js";
 import { SITE_CAPABILITIES } from "./site-requests.js";
 import { Connection } from "./connection.js";
 import { errorFrom, GatewayError, meaningOf, readBounded } from "./errors.js";
+import { retryWait } from "./retry.js";
 import { boundedBodies, gatewayFetch } from "./gateway.js";
 import type { Clock, Logger } from "./runtime.js";
 import { emptyState, isId, type RunnerState, type StateStore } from "./state.js";
@@ -38,9 +39,8 @@ const CODE = /^[A-Za-z0-9_-]{32,128}$/;
 const REDEEM_TRIES = 5;
 /** How long Runner waits for the person's confirmation in one run of `pair`. The session itself expires sooner. */
 export const CONFIRM_WITHIN_MS = 15 * 60 * 1000;
+/** The first wait between pairing tries. No wait is shorter, whatever a Retry-After says, so a refusal can never make Runner spin. */
 const FIRST_WAIT_MS = 2_000;
-/** No wait is shorter than this, whatever a retry-after says, so a refusal can never make Runner spin. */
-const MIN_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 30_000;
 /** Retired thumbprints kept, newest last. */
 const RETIRED_KEPT = 200;
@@ -242,7 +242,7 @@ async function redeem(deps: PairingDeps, keypair: Keypair, agentId: string, code
     const meaning = meaningOf(failure);
     deps.log("pairing.redeem", meaning === "transient" || meaning === "rate_limited" ? "retry" : "refused", { agent: agentId, status: failure.status, code: failure.code });
     if (meaning !== "transient" && meaning !== "rate_limited") return { kind: "ended" };
-    if (attempt < REDEEM_TRIES) await deps.clock.idle(failure.retryAfter !== null ? Math.max(failure.retryAfter * 1000, MIN_WAIT_MS) : wait);
+    if (attempt < REDEEM_TRIES) await deps.clock.idle(pairingWait(deps, "pairing.redeem", failure, wait));
     wait = Math.min(wait * 2, LONGEST_WAIT_MS);
   }
   return { kind: "unreachable" };
@@ -311,6 +311,13 @@ async function register(deps: PairingDeps, storage: RunnerStorage): Promise<Regi
   }
 }
 
+/** A pairing wait: the backoff, or a 429's Retry-After held between `FIRST_WAIT_MS` and `LONGEST_WAIT_MS` (`retryWait`). */
+function pairingWait(deps: PairingDeps, at: string, failure: GatewayError, backoff: number): number {
+  const wait = retryWait(failure, backoff, { floorMs: FIRST_WAIT_MS, ceilingMs: LONGEST_WAIT_MS });
+  if (wait.retryAfter) deps.log(at, "retry_after", { code: failure.code, wait_s: Math.round(wait.ms / 1000) });
+  return wait.ms;
+}
+
 /** Asks Podster who Runner is until the person confirms, with a backoff. */
 async function waitForConfirmation(deps: PairingDeps, storage: RunnerStorage, pluginAgentId: string, agentId: string): Promise<"connected" | "waiting" | "ended"> {
   const connection = new Connection({ origin: deps.origin, pluginAgentId, storage, fetch: deps.fetch });
@@ -331,7 +338,7 @@ async function waitForConfirmation(deps: PairingDeps, storage: RunnerStorage, pl
       }
       if (meaning !== "unclaimed") deps.log("pairing.confirm", "retry", { agent: agentId, status: failure.status, code: failure.code });
       if (deps.clock.now() >= until) return "waiting";
-      await deps.clock.idle(failure.retryAfter !== null ? Math.max(failure.retryAfter * 1000, MIN_WAIT_MS) : wait);
+      await deps.clock.idle(pairingWait(deps, "pairing.confirm", failure, wait));
       wait = Math.min(Math.round(wait * 1.5), LONGEST_WAIT_MS);
     }
   }

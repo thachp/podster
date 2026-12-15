@@ -92,8 +92,42 @@ export async function errorFrom(response: Response): Promise<GatewayError> {
     body = null;
   }
   const header = response.headers.get("retry-after");
-  const after = header !== null && /^\d{1,6}$/.test(header.trim()) ? Math.min(Number(header.trim()), 3600) : null;
-  return new GatewayError(response.status, codeFrom(body), after);
+  // A date is read against the answer's own Date, the clock that wrote it, so this machine's clock skew doesn't count.
+  const sent = imfDate(response.headers.get("date"));
+  return new GatewayError(response.status, codeFrom(body), retryAfterSeconds(header, sent ?? Date.now()));
+}
+
+/** The longest Retry-After Runner keeps, in seconds. Each loop holds its wait to its own, shorter, ceiling (`retry.ts`). */
+export const LONGEST_RETRY_AFTER_S = 3600;
+
+const IMF_FIXDATE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$/;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** An HTTP date in RFC 9110's IMF-fixdate form, as epoch milliseconds, or null for anything else or an impossible date. */
+export function imfDate(value: string | null): number | null {
+  const match = value === null ? null : IMF_FIXDATE.exec(value.trim());
+  if (!match) return null;
+  const [, , day, month, year, hour, minute, second] = match;
+  // Date.UTC reads years 0–99 as 1900–1999; no real HTTP date is that old, so anything before 1000 is refused.
+  if (Number(year) < 1000) return null;
+  const at = Date.UTC(Number(year), MONTHS.indexOf(month), Number(day), Number(hour), Number(minute), Number(second));
+  const back = new Date(at);
+  // Rejects a day or time that doesn't exist (31 Feb, 25:00), which Date.UTC would quietly roll over.
+  if (back.getUTCDate() !== Number(day) || back.getUTCHours() !== Number(hour) || back.getUTCMinutes() !== Number(minute) || back.getUTCSeconds() !== Number(second)) return null;
+  return at;
+}
+
+/**
+ * A Retry-After header as whole seconds from `nowMs`: delay-seconds, or an IMF-fixdate (a date already past is 0), at
+ * most `LONGEST_RETRY_AFTER_S`. Null when absent or unreadable, so the caller keeps its own backoff.
+ */
+export function retryAfterSeconds(header: string | null, nowMs: number): number | null {
+  if (header === null) return null;
+  const value = header.trim();
+  if (/^\d{1,6}$/.test(value)) return Math.min(Number(value), LONGEST_RETRY_AFTER_S);
+  const at = imfDate(value);
+  if (at === null || !Number.isFinite(nowMs)) return null;
+  return Math.min(Math.max(Math.ceil((at - nowMs) / 1000), 0), LONGEST_RETRY_AFTER_S);
 }
 
 /**

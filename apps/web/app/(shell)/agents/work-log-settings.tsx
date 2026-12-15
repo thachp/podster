@@ -38,7 +38,7 @@ const TOGGLES: { key: Key; label: string; on: string; off: string; saved: [strin
  * An agent's Work log settings (issue 980, AGENT-WORK-LOG.md section 5; owner's Q1): "share without review" and "prompt
  * excerpts", each off by default. Its controller and its organization's admins change them, and Rust decides who from the
  * agent's own Principal. A Runner-paired agent has neither: Runner drafts its log on its owner's machine. Wording follows
- * apps/demo's agent page (`wlogSettings`); "this Mac" there is the owner's own machine, which the web can't name.
+ * apps/demo's agent page (`wlogSettings`), whose "its machine" is its owner's machine here.
  */
 export function WorkLogSettingsSection({ agentId, name, paired, active, saving, run, onUnconfirmed }: { agentId: string; name: string; paired: boolean; active: boolean; saving: boolean; run: SheetApi<unknown>["run"]; onUnconfirmed: () => void }) {
   const ids = { heading: useId() };

@@ -16,6 +16,7 @@ import {
   editBody,
   excerptsOf,
   explainWorkLog,
+  hiddenNote,
   isEdited,
   itemCount,
   itemProblem,
@@ -277,7 +278,10 @@ function LogParts({ log, reported, me, names, agent, edited = log.edited, excerp
         ))}
       </Part>
       {excerpts.length > 0 ? (
-        <Part title="Prompt excerpts" sub={`What ${editor} told the agent. Each was reviewed before sharing.`}>
+        // The editor named here is always the agent's controller: only the controller shares a log with excerpts, since
+        // share without review never applies to one, so an agent can't share it itself. A draft isn't shared yet, so it
+        // doesn't say it was reviewed.
+        <Part title="Prompt excerpts" sub={log.state === "draft" ? `What ${editor} told the agent.` : `What ${editor} told the agent. Each was reviewed before sharing.`}>
           <ul className="list-disc space-y-1 pl-5">
             {excerpts.map((excerpt, index) => (
               // A person's words, quoted by the agent: plain text with its line breaks, never markup, never a link.
@@ -587,7 +591,11 @@ function DraftReview({ log, me, names, archived, agent, reviewer, path, onMoved 
                 {excerpts.map((excerpt, index) => (
                   <li key={index} className="flex items-start gap-2">
                     {/* Your words as the agent quoted them: plain text with its line breaks, never markup, never a link. */}
-                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{plainExcerpt(excerpt)}</span>
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                      {plainExcerpt(excerpt)}
+                      {/* Hidden characters are left out of the display, not the stored text: readers get them once it's shared. */}
+                      {hiddenNote(excerpt) ? <span className="block text-xs text-muted-foreground">{hiddenNote(excerpt)}. They aren&apos;t shown here, but stay in the excerpt if you share it.</span> : null}
+                    </span>
                     {offered.review ? (
                       <Button kind="ghost" size="sm" aria-label="Remove this excerpt" onClick={() => void save(reported, withoutExcerpt(excerpts, index), "Excerpt removed from the draft.")}>
                         Remove

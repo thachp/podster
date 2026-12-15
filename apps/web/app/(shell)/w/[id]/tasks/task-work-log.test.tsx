@@ -371,6 +371,23 @@ describe("the follow-ups of PR 1033", () => {
     expect(draft.container.querySelector("b, strong, em, a[href*='example']")).toBeNull();
   });
 
+  it("marks an excerpt with hidden characters on the draft, and still sends the stored text as it is", async () => {
+    const hidden = "Keep it short\u{E0041}\u202E";
+    reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1, excerpts: [hidden, EXCERPTS[1]] })];
+    page();
+    const excerpts = await screen.findByRole("region", { name: "Prompt excerpts" });
+    expect(within(excerpts).getByText(/Contains 2 hidden characters\. They aren't shown here, but stay in the excerpt if you share it\./)).toBeInTheDocument();
+    expect(within(excerpts).getAllByText(/hidden character/)).toHaveLength(1);
+    // A draft isn't shared yet, so its preview doesn't say it was reviewed.
+    expect(screen.getByText("What its owner told the agent.")).toBeInTheDocument();
+    expect(screen.queryByText(/Each was reviewed before sharing/)).toBeNull();
+    const second = within(excerpts).getByText(EXCERPTS[1]).closest("li")!;
+    await userEvent.click(within(second).getByRole("button", { name: "Remove this excerpt" }));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    // The raw stored string goes back, hidden characters and all: the server checks excerpts were only removed.
+    expect(sent()[0].body.excerpts).toEqual([hidden]);
+  });
+
   it("shows no excerpts part when the log has none", async () => {
     show({ state: "shared", source: "mcp" });
     await screen.findByText("The agent says");

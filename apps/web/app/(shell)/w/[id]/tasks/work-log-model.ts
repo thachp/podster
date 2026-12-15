@@ -156,15 +156,29 @@ export const withoutExcerpt = (excerpts: string[], index: number) => excerpts.fi
  */
 export const editBody = (version: number, reported: Reported, excerpts: string[]) => ({ version, ...reported, excerpts });
 
+/** Control, invisible and bidirectional characters (Unicode tag characters and zero-width ones among them), except a line
+ * break and the joiners some scripts need. Tabs and carriage returns are dealt with before this. */
+const HIDDEN = /(?![\n\u200C\u200D])[\p{Cc}\p{Cf}]/gu;
+const lineBreaksAndTabs = (text: string) => text.replace(/\r\n?/g, "\n").replace(/\t/g, " ");
+
 /**
- * An excerpt as plain text. Unlike an item it may hold line breaks, which stay (the view keeps them with pre-wrap); other
- * control, invisible and bidirectional characters go, keeping the joiners some scripts need.
+ * An excerpt as plain text. Unlike an item it may hold line breaks, which stay (the view keeps them with pre-wrap); a tab
+ * becomes a space, so words don't fuse; other control, invisible and bidirectional characters go from the display only.
+ * The stored text keeps them, so [hiddenCount] tells the controller before they share it.
  */
-export const plainExcerpt = (text: string) =>
-  text
-    .replace(/\r\n?/g, "\n")
-    .replace(/(?![\n\u200C\u200D])[\p{Cc}\p{Cf}]/gu, "")
-    .trim();
+export const plainExcerpt = (text: string) => lineBreaksAndTabs(text).replace(HIDDEN, "").trim();
+
+/**
+ * How many hidden characters an excerpt holds that [plainExcerpt] leaves out of the display. They stay in the stored text,
+ * which readers get once the log is shared, so the draft review marks them (AGENT-WORK-LOG.md: "redact and mark").
+ */
+export const hiddenCount = (text: string) => lineBreaksAndTabs(text).match(HIDDEN)?.length ?? 0;
+
+/** The draft review's mark for an excerpt with hidden characters, or null when it has none. */
+export function hiddenNote(text: string): string | null {
+  const n = hiddenCount(text);
+  return n === 0 ? null : `Contains ${n} hidden ${n === 1 ? "character" : "characters"}`;
+}
 
 /** How many items the lists hold: a log must keep at least one, or the server refuses it. */
 export const itemCount = (reported: Reported) => LISTS.reduce((n, list) => n + reported[list.key].length, 0);

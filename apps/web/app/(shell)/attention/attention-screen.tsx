@@ -18,7 +18,7 @@ import { hrefWithChanges } from "../w/[id]/tasks/task-views";
 import { headlineOf, hrefOf, linkOf, type NotificationItem } from "../notifications/notifications-model";
 import type { Attention } from "./load-attention";
 import { ApprovalCard, ApprovalNotes, approvalsComplete, APPROVALS_UNAVAILABLE } from "./release-approvals";
-import { flaggedNeedsYou, headingFor, paymentCardText, UPDATES_SHOWN } from "./today-model";
+import { flaggedNeedsYou, headingFor, paymentCardText, sendersText, UPDATES_SHOWN } from "./today-model";
 import { PAYMENT_HEADLINE } from "../notifications/notifications-model";
 import { TestModeTag } from "../w/[id]/tasks/task-payment";
 import { reviewHref } from "../w/[id]/tasks/task-work-log";
@@ -222,6 +222,41 @@ export function AttentionScreen({ attention: everything, me, names, orgNames, ro
             <Button kind="need" needsYou asChild>
               <Link href={reviewHref(item.workspace_id, item.task_id)} aria-label={`Review the work log on “${title}”`}>
                 Review work log
+              </Link>
+            </Button>
+          }
+        />
+      ),
+    });
+  }
+  // New ideas in rooms the person triages (ruling 112): the demo's `ideaCard`, one a room, counted. Its room's own read
+  // answered it, so it's theirs; Review ideas only opens the room's Ideas page, where every decision is asked again.
+  for (const card of attention.ideas ?? []) {
+    if (!shown(card.workspace)) continue;
+    const first = card.title === null ? "An idea" : plainLine(card.title) || "An idea";
+    const others = card.count - 1;
+    // With another page unread, how many more isn't known, so it says only that there are more.
+    const title = card.more ? `${first} and more` : others > 0 ? `${first} and ${others} more` : first;
+    const from = sendersText(card.senders.map((sender) => textNameOf(sender, me, names)));
+    cards.push({
+      key: `ideas:${card.workspace}`,
+      at: card.at,
+      needsYou: true,
+      node: (
+        <DecisionCard
+          small
+          needsYou
+          kind={`Ideas · ${card.count}${card.more ? "+" : ""} new`}
+          title={title}
+          detail={
+            <p className="break-words">
+              {plainName(card.workspaceName)} · {from ? `From ${from}. ` : ""}Accept one to put it on the Board.
+            </p>
+          }
+          actions={
+            <Button kind="need" needsYou asChild>
+              <Link href={`/w/${encodeURIComponent(card.workspace)}/ideas`} prefetch={false} aria-label={`Review ideas in ${plainName(card.workspaceName)}`}>
+                Review ideas
               </Link>
             </Button>
           }

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Task } from "../w/[id]/tasks/task-model";
 import type { InboxEvent } from "./attention-model";
 import { loadAttention, MAX_APPROVAL_ROOMS, MAX_ROOMS, MAX_TITLE_READS } from "./load-attention";
-import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, paymentCardText, paymentNoticesOf, testReportNoticesOf, TODAY_KINDS, UPDATES_PATH, UPDATES_SHOWN, updatesOf } from "./today-model";
+import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, paymentCardText, IDEA_NOTICES_PATH, ideaCardOf, ideaRoomsOf, ideasInboxPath, MAX_IDEA_ROOMS, paymentNoticesOf, sendersText, testReportNoticesOf, TODAY_KINDS, UPDATES_PATH, UPDATES_SHOWN, updatesOf } from "./today-model";
 
 const task = (id: string, over: Partial<Task> = {}) => ({ id, title: `Title ${id}`, status: "submitted", reviewer: "per_me", submission_no: 1, ...over });
 const ok = (data: unknown) => ({ ok: true as const, data });
@@ -127,8 +127,8 @@ describe("loadAttention", () => {
     const events = workspaces.map((room, i) => event({ seq: i + 1, event_id: `e${i}`, workspace_id: room.workspace_id }));
     const { query, asked } = stub({ "/api/v1/inbox": ok({ ...emptyInbox, events, unread: events.length }), "/api/v1/workspaces/": page([]), "/api/v1/workspaces": ok({ workspaces }) });
     await loadAttention(query, "per_me");
-    // Inbox, unread notifications, listing and Runner rules (issue 1046), then each room and title read.
-    expect(asked).toHaveLength(4 + MAX_ROOMS + MAX_TITLE_READS);
+    // Inbox, unread notifications, listing, Runner rules (issue 1046) and the idea notices (ruling 112), then each room and title read.
+    expect(asked).toHaveLength(5 + MAX_ROOMS + MAX_TITLE_READS);
   });
 
   it("stops at its limit and says how many it didn't ask", async () => {
@@ -206,6 +206,88 @@ describe("test report and Ideas notices on Today (issues 976 and 919, ruling 110
       ["ntf_2", "Customer order tracker", null],
     ]);
     expect(asked.some((path) => path.includes("/tasks/tsk_z") || path.includes("/reports") || path.includes("/mark"))).toBe(false);
+  });
+});
+
+describe("Today's \"Ideas · N new\" card (issue 919, ruling 112)", () => {
+  const notice = (n: number, workspace: string, over: Record<string, unknown> = {}) => ({ id: `ntf_${n}`, kind: "idea_submitted", workspace_id: workspace, task_id: null, release_id: null, idea_id: `idea_${n}`, actor_id: "per_ana", created_at: 100 - n, read: true, done: false, ...over });
+  const idea = (n: number, over: Record<string, unknown> = {}) => ({ id: `idea_${n}`, key: `IDEA-000${n}`, title: `Idea ${n}`, status: "new", submitter_id: "per_ana", version: 1, created_at: n, updated_at: n, archived_at: null, erased: false, ...over });
+  const inbox = (ideas: unknown[], next_before: number | null = null) => ok({ ideas, next_before, enabled: true, can: { submit: true, triage: true } });
+  const listing = (ids: string[], status = "active") => ok({ workspaces: ids.map((id) => ({ workspace_id: id, workspace_name: `Room ${id}`, role: "owner", status })) });
+
+  it("asks for undone idea_submitted notices only, read or not", () => {
+    expect(IDEA_NOTICES_PATH).toBe("/api/v1/notifications?limit=50&kinds=idea_submitted");
+  });
+
+  it("lets undone notices pick at most three rooms, newest first, never an archived one or a done notice", () => {
+    const page = { items: [notice(1, "ws_a"), notice(2, "ws_a"), notice(3, "ws_x", { done: true }), notice(4, "ws_arch"), notice(5, "ws_b"), notice(6, "ws_c"), notice(7, "ws_d"), notice(8, "ws_e", { idea_id: null })] as never, incomplete: false };
+    expect(ideaRoomsOf(page, new Set(["ws_arch"]))).toEqual(["ws_a", "ws_b", "ws_c"]);
+    expect(MAX_IDEA_ROOMS).toBe(3);
+  });
+
+  it("counts a room's status=new ideas from its own read, not the notices", () => {
+    const card = ideaCardOf("ws_a", "Room", { ideas: [idea(1, { submitter_id: "per_bo" }), idea(3), idea(2, { status: "accepted" }), idea(4, { status: "rejected" }), idea(5, { title: null })], next_before: null });
+    expect(card).toEqual({ workspace: "ws_a", workspaceName: "Room", count: 3, more: false, title: null, senders: ["per_bo", "per_ana"], at: 5 });
+    expect(ideaCardOf("ws_a", "Room", { ideas: [idea(1, { status: "duplicate" })], next_before: null })).toBeNull();
+    expect(ideaCardOf("ws_a", "Room", { nope: true })).toBeNull();
+    expect(ideaCardOf("ws_a", "Room", { ideas: [idea(1)], next_before: 7 })?.more).toBe(true);
+    expect(sendersText(["Ana", "Bo"])).toBe("Ana and Bo");
+    expect(sendersText(["Ana", "Bo", "Cy", "Di"])).toBe("Ana, Bo and 2 more");
+  });
+
+  it("reads each picked room's ideas inbox once, and a 403 or failed read hides that room's card", async () => {
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/notifications?limit=50&kinds=idea_submitted": ok({ items: [notice(1, "ws_a"), notice(2, "ws_b"), notice(3, "ws_c"), notice(4, "ws_d")], incomplete: false }),
+      "/api/v1/notifications": ok({ items: [], incomplete: false }),
+      [ideasInboxPath("ws_a")]: inbox([idea(1), idea(2)]),
+      [ideasInboxPath("ws_b")]: { ok: false, status: 403, code: "not_allowed" },
+      [ideasInboxPath("ws_c")]: fail(503),
+      "/api/v1/workspaces/": page([]),
+      "/api/v1/workspaces": listing(["ws_a", "ws_b", "ws_c", "ws_d"]),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.ideas?.map((card) => [card.workspace, card.workspaceName, card.count])).toEqual([["ws_a", "Room ws_a", 2]]);
+    expect(asked.filter((path) => path.includes("/ideas"))).toEqual([ideasInboxPath("ws_a"), ideasInboxPath("ws_b"), ideasInboxPath("ws_c")]);
+  });
+
+  it("scoped to a room, picks only that room, so newer notices elsewhere never crowd it out", async () => {
+    const notices = { items: [notice(1, "ws_a"), notice(2, "ws_b"), notice(3, "ws_c"), notice(4, "ws_scoped")] as never, incomplete: false };
+    expect(ideaRoomsOf(notices, new Set(), "ws_scoped")).toEqual(["ws_scoped"]);
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/notifications?limit=50&kinds=idea_submitted": ok(notices),
+      "/api/v1/notifications": ok({ items: [], incomplete: false }),
+      [ideasInboxPath("ws_scoped")]: inbox([idea(1)]),
+      "/api/v1/workspaces/": page([]),
+      "/api/v1/workspaces": listing(["ws_a", "ws_b", "ws_c", "ws_scoped"]),
+    });
+    const result = await loadAttention(query, "per_me", { room: "ws_scoped" });
+    expect(result.ideas?.map((card) => card.workspace)).toEqual(["ws_scoped"]);
+    expect(asked.filter((path) => path.includes("/ideas"))).toEqual([ideasInboxPath("ws_scoped")]);
+  });
+
+  it("shows no Ideas card when the room listing fails, since which rooms are archived is unknown", async () => {
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/notifications?limit=50&kinds=idea_submitted": ok({ items: [notice(1, "ws_a")], incomplete: false }),
+      "/api/v1/notifications": ok({ items: [], incomplete: false }),
+      [ideasInboxPath("ws_a")]: inbox([idea(1)]),
+      "/api/v1/workspaces/": page([]),
+      "/api/v1/workspaces": fail(500),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.ideas).toEqual([]);
+    expect(asked.some((path) => path.includes("/ideas"))).toBe(false);
+  });
+
+  it("reads no room's ideas without a notice, or when the notices read fails", async () => {
+    for (const answer of [ok({ items: [], incomplete: false }), fail(500)]) {
+      const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/notifications?limit=50&kinds=idea_submitted": answer, "/api/v1/notifications": ok({ items: [], incomplete: false }), "/api/v1/workspaces/": page([]), "/api/v1/workspaces": listing(["ws_a"]) });
+      const result = await loadAttention(query, "per_me");
+      expect(result.ideas).toEqual([]);
+      expect(asked.some((path) => path.includes("/ideas"))).toBe(false);
+    }
   });
 });
 
@@ -547,8 +629,8 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
     const unscoped = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
     expect((await loadAttention(unscoped.query, "per_me")).roomTasksRead).toBeNull();
     expect(unscoped.asked.some((path) => path.includes("order=newest"))).toBe(false);
-    // Inbox, unread notifications, listing, Runner rules, the room's submissions, its newest tasks, its release approvals and its release configuration.
-    expect(asked).toHaveLength(8);
+    // Inbox, unread notifications, listing, Runner rules, idea notices, the room's submissions, its newest tasks, its release approvals and its release configuration.
+    expect(asked).toHaveLength(9);
   });
 });
 

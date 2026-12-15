@@ -207,7 +207,10 @@ describe("gateway calls per page render", () => {
     expect(calls).toContain("/api/v1/notifications?limit=6&view=unread&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed%2Ctest_report");
     // Runner rules (issue 1046): one read across rooms, never one per room.
     expect(calls.filter((call) => call.includes("runner-rules"))).toEqual(["/api/v1/me/runner-rules/attention"]);
-    expect(spent()).toBe(13);
+    // The undone idea_submitted notices (ruling 112): one read; none here, so no room's ideas are read.
+    expect(calls).toContain("/api/v1/notifications?limit=50&kinds=idea_submitted");
+    expect(calls.some((call) => call.includes("/ideas"))).toBe(false);
+    expect(spent()).toBe(14);
   });
 
   const threeRooms = () => {
@@ -222,7 +225,7 @@ describe("gateway calls per page render", () => {
     await withShell(() => Attention({ searchParams: Promise.resolve({ room: "ws_1" }) }));
     expect(calls.filter((call) => call === "/api/v1/workspaces/ws_1")).toHaveLength(1);
     expect(calls).toContain("/api/v1/workspaces/ws_1/tasks?cursor=&order=newest");
-    expect(spent()).toBe(15);
+    expect(spent()).toBe(16);
   });
 
   it("Today with release on: every room's approvals and release configuration, one page of completed tasks where it's on, and one release status", async () => {
@@ -236,7 +239,7 @@ describe("gateway calls per page render", () => {
     await withShell(() => Attention());
     expect(calls.filter((call) => call.includes("release-"))).toHaveLength(7);
     expect(calls.filter((call) => call.includes("status=completed"))).toEqual(["/api/v1/workspaces/ws_1/tasks?cursor=&status=completed&order=newest"]);
-    expect(spent()).toBe(20);
+    expect(spent()).toBe(21);
   });
 
   it("Team, for someone who manages access: agents, invitations, roles and one organization's people, and no repository", async () => {

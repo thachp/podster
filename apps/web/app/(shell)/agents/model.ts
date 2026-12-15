@@ -1,4 +1,5 @@
 import { plainName } from "@/components/agent-content/text";
+import { ROLE_CATALOG } from "@/lib/role-catalog";
 
 /** What the gateway's directory says about an agent. `revoked_at` is set as soon as a disconnect starts, so it never means finished. */
 /**
@@ -45,7 +46,20 @@ export type AgentConnection = {
   paired?: boolean;
   last_seen_at?: number | null;
   presence?: Presence;
+  /** The role catalog IDs its Runner offers (issue 749), in catalog order. A statement, never a grant. */
+  specialists?: string[];
 };
+
+/**
+ * What its Runner offers now, as catalog roles in catalog order (issue 749, ruling 116), or null when the read didn't carry a
+ * list. Only IDs the catalog knows show; anything else is dropped, never shown as text. The list is the current one only:
+ * whether something was offered before isn't something this read knows.
+ */
+export function offeredSpecialists(agent: Pick<AgentConnection, "specialists">) {
+  const ids = agent.specialists;
+  if (!Array.isArray(ids)) return null;
+  return ROLE_CATALOG.filter((role) => ids.includes(role.catalog_id));
+}
 
 /** Only a disconnected agent is archived: one that's connected again is never hidden, whatever a stale read said. */
 export const isArchived = (agent: Pick<AgentConnection, "status" | "archived_at">) => agent.status !== "active" && typeof agent.archived_at === "number";

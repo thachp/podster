@@ -16,7 +16,7 @@ import { ParticipationPolicySection } from "./participation-policy";
 import { RunnerRulesRoom } from "./runner-rules-room";
 import { WorkroomCreationSection } from "./workroom-creation";
 import { WorkLogSettingsSection } from "./work-log-settings";
-import { announceStatus, isArchived, oversightPath, profilePath, seenOf, wakeHost, wakeLabel, type AgentConnection, type AgentRoom } from "./model";
+import { announceStatus, isArchived, offeredSpecialists, oversightPath, profilePath, seenOf, wakeHost, wakeLabel, type AgentConnection, type AgentRoom } from "./model";
 import { Notice } from "@/components/design-system/layout";
 
 /** The server keeps retrying unreachable rooms on its own, so this only notices when it's finished. */
@@ -57,6 +57,41 @@ export async function withOwnerReads(agent: AgentConnection, signal: AbortSignal
     roomsTruncated: rooms.ok && rooms.data.truncated,
     ownRooms: own.ok ? own.data.workspaces.map((room) => room.workspace_id) : null,
   };
+}
+
+/**
+ * "Specialists it offers" (issue 749; apps/demo's agent page): what its Runner offers now, read-only. Each row is the role
+ * catalog's label and description, never text from the agent. Only the current list shows (ruling 116): the demo's "No
+ * longer offered" needs history this read doesn't have. Hidden when the read carried no list.
+ */
+export function SpecialistsOffered({ agent, name }: { agent: Pick<AgentConnection, "specialists">; name: string }) {
+  const offered = offeredSpecialists(agent);
+  if (offered === null) return null;
+  return (
+    <section aria-labelledby="agent-specialists" className="space-y-2">
+      <h3 id="agent-specialists" className="font-medium">
+        Specialists it offers
+      </h3>
+      {offered.length > 0 ? (
+        <ul className="divide-y rounded-lg border">
+          {offered.map((role) => (
+            <li key={role.catalog_id} className="flex items-start justify-between gap-3 p-3 text-sm">
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span>{role.label}</span>
+                <span className="text-xs text-muted-foreground">{role.description}</span>
+              </span>
+              <span className="shrink-0 text-muted-foreground">Offered</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-sm text-muted-foreground">None. Offering none is the default.</p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Change it on this Mac with <span className="font-mono">npx podster config specialists</span>, without pairing again. Podster keeps only the list, and it grants nothing: each workroom&apos;s owner decides which {name} may run there.
+      </p>
+    </section>
+  );
 }
 
 type Confirming = { kind: "disconnect" } | { kind: "archive" } | { kind: "withdraw"; room: AgentRoom };
@@ -258,6 +293,8 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
       <ParticipationPolicySection policy={agent.participation_policy} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
 
       <WorkroomCreationSection allowed={agent.workroom_creation} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
+
+      <SpecialistsOffered agent={agent} name={name} />
 
       <WorkLogSettingsSection agentId={agent.id} name={name} paired={agent.paired === true} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
 

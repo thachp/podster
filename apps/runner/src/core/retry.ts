@@ -43,6 +43,40 @@ export function backoffMs(failures: number, firstMs: number, random: () => numbe
   return Math.max(1, firstMs, Math.round(full * (1 - JITTER * share)));
 }
 
+/** No wait a Retry-After sets is shorter than this, whatever it says, so a 429 can never make Runner spin. */
+export const SHORTEST_RETRY_AFTER_MS = 1_000;
+
+export type RetryBounds = {
+  /** The loop's own first wait: a Retry-After never makes it ask more often than this. */
+  floorMs: number;
+  /** The loop's own longest wait: a Retry-After never makes it wait longer than this (or than `floorMs`, if longer). */
+  ceilingMs: number;
+};
+
+export type RetryWait = {
+  ms: number;
+  /** Whether a 429's Retry-After set the wait, rather than the loop's backoff. */
+  retryAfter: boolean;
+};
+
+/**
+ * The wait after a failure, given the loop's own `backoff` for it (#1259's follow-up):
+ *
+ * - a 429 with a Retry-After waits what it asks, held between `floorMs` (and at least `SHORTEST_RETRY_AFTER_MS`) and
+ *   `ceilingMs`, instead of the backoff: Podster said when it will answer, so a long backoff after repeated 429s isn't
+ *   kept, and an hour's Retry-After can't stall the loop past its own ceiling;
+ * - a 429 without one, or with one Runner couldn't read, keeps the backoff;
+ * - any other failure keeps the backoff, waiting at least what a Retry-After asks (a 503's), up to the same ceiling.
+ */
+export function retryWait(error: unknown, backoff: number, bounds: RetryBounds): RetryWait {
+  const asked = error instanceof GatewayError && error.retryAfter !== null ? error.retryAfter * 1000 : null;
+  if (asked === null) return { ms: backoff, retryAfter: false };
+  const floor = Math.max(SHORTEST_RETRY_AFTER_MS, bounds.floorMs);
+  const top = Math.max(bounds.ceilingMs, floor);
+  if ((error as GatewayError).status === 429) return { ms: Math.min(Math.max(asked, floor), top), retryAfter: true };
+  return { ms: Math.max(backoff, Math.min(asked, top)), retryAfter: false };
+}
+
 export type RetryOptions = {
   /** The log line's place, such as `runner.start`. */
   at: string;
@@ -73,8 +107,9 @@ export async function retryTransient<T>(attempt: () => Promise<T>, options: Retr
       if (!retryable(error)) throw error;
       failures++;
       options.log(options.at, "retry", { agent: options.agent, status: error.status, code: error.code, count: failures });
-      const wait = Math.max(backoffMs(failures, options.firstMs, options.random), (error.retryAfter ?? 0) * 1000);
-      await options.clock.idle(wait, options.signal);
+      const wait = retryWait(error, backoffMs(failures, options.firstMs, options.random), { floorMs: options.firstMs, ceilingMs: LONGEST_BACKOFF_MS });
+      if (wait.retryAfter) options.log(options.at, "retry_after", { agent: options.agent, code: error.code, wait_s: Math.round(wait.ms / 1000) });
+      await options.clock.idle(wait.ms, options.signal);
     }
   }
 }

@@ -111,6 +111,7 @@
  */
 import type { GateCounts, RunAdapter, RunHandle, RunReport, ScratchCounts, StopResult } from "./adapter.js";
 import { GatewayError, meaningOf, roomAccessEnded } from "./errors.js";
+import { retryWait } from "./retry.js";
 import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
 import { consumeRunDecision, effectiveRoom, evaluate, factsFit, factsKey, rulesRevisionOf, type RoomRules, ideasOf, workLogOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, runShapeOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
@@ -137,6 +138,8 @@ export const MIN_CHECK_IN_MS = 5_000;
 /** Tries of one command within a tick before it waits for the next, always with the same key. */
 const COMMAND_TRIES = 4;
 const FIRST_BACKOFF_MS = 2_000;
+/** The longest wait between a command's tries, a 429's Retry-After included. */
+const LONGEST_COMMAND_WAIT_MS = 60_000;
 /** Evaluations of one task in one UTC day, past which it waits for the next (S-09: re-offers are rate-limited). */
 export const MAX_ATTEMPTS_PER_DAY = 20;
 /** How long an ask the owner put off waits before it's asked again. */
@@ -1177,8 +1180,9 @@ export class Lifecycle {
   }
 
   private async backoff(attempt: number, signal: AbortSignal, failure: GatewayError) {
-    const wait = Math.max(FIRST_BACKOFF_MS * 2 ** attempt, (failure.retryAfter ?? 0) * 1000);
-    await this.deps.clock.idle(Math.min(wait, 60_000), signal);
+    const wait = retryWait(failure, FIRST_BACKOFF_MS * 2 ** attempt, { floorMs: FIRST_BACKOFF_MS, ceilingMs: LONGEST_COMMAND_WAIT_MS });
+    if (wait.retryAfter) this.deps.log("lifecycle.command", "retry_after", { agent: this.deps.poller.agentId ?? undefined, code: failure.code, wait_s: Math.round(wait.ms / 1000) });
+    await this.deps.clock.idle(Math.min(wait.ms, LONGEST_COMMAND_WAIT_MS), signal);
   }
 
   /** Sends an owed decline or release, retried with its stored key. */

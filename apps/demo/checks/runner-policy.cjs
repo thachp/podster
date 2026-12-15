@@ -45,11 +45,11 @@ module.exports = ({ section, src }) => {
   S.as = 'elena';
   // 4. Sam's agent sheet: each workroom's rules, status, repository and his effective policy, sites as a count only; the new wording.
   S.agentSel = 'coder'; page('k-agent');
-  has(['Elena\'s Runner rules, revision 6', 'Approval before each run · runs up to 1 hour · 1 site', 'On this Mac: asks before each run · commands on', '30 min · 1 site',
+  has(['Elena\'s Runner rules, revision 6', 'Approval before each run · runs up to 1 hour · 1 site', 'On its machine: asks before each run · commands on', '30 min · 1 site',
     'Priya\'s Runner rules, revision 2', 'podsterdev/customer-order-tracker', 'podsterdev/newsletter-signup-page',
-    'Each workroom\'s rules can only take these sites away, never add one. A run that needs a new site asks you, because only you can add one on this Mac.'], 'agent sheet');
+    'Each workroom\'s rules can only take these sites away, never add one. A run that needs a new site asks you, because only you can add one on its machine.'], 'agent sheet');
   lacks(['allow more sites', 'Ask me when an agent needs a new site'], 'agent sheet');
-  { const eff = html.slice(html.indexOf('On this Mac:'), html.indexOf('</span>', html.indexOf('On this Mac:'))); if (/\./.test(eff.replace('On this Mac:', ''))) fail('effective policy names a site'); }
+  { const eff = html.slice(html.indexOf('On its machine:'), html.indexOf('</span>', html.indexOf('On its machine:'))); if (/\./.test(eff.replace('On its machine:', ''))) fail('effective policy names a site'); }
   // The site request is Sam's: Elena's Today has none, Sam's has the local step and no Allow that writes anything; Rules has no row asking the room.
   S.permReq.state = 'open'; page('home'); lacks(['tried to reach a new site', 'perm-allow'], 'Elena\'s Today'); page('k-home'); has(['Coding Agent tried to reach a new site', 'npx podster config network', 'data-act="rp-site-no"'], 'Sam\'s site card'); lacks(['perm-allow', '>Allow<'], 'Sam\'s site card');
   // Ruling 101 (4): the card's verb is fixed and no agent-written reason reaches it.
@@ -98,7 +98,7 @@ module.exports = ({ section, src }) => {
   if ((mach().match(/Couldn\'t apply · Runner needs an update/g) || []).length !== 2 || /var\(--need\)/.test(mach())) fail('Machines Couldn\'t apply');
   page('k-agents'); has(['Your agents can\'t run in Customer order tracker', 'Runner needs an update', 'npx podster@latest runner start', 'data-act="rp-updated"'], 'Sam\'s card');
   page('k-home'); has(['Your agents can\'t run in Customer order tracker'], 'Sam\'s Today');
-  S.agentSel = 'coder'; page('k-agent'); has(['Nothing runs here until you update Runner.'], 'agent sheet Couldn\'t apply'); if (html.split('On this Mac:').length !== 2) fail('effective policy shown for a revision Runner couldn\'t apply');
+  S.agentSel = 'coder'; page('k-agent'); has(['Nothing runs here until you update Runner.'], 'agent sheet Couldn\'t apply'); if (html.split('On its machine:').length !== 2) fail('effective policy shown for a revision Runner couldn\'t apply');
   click({ act: 'rp-updated' }); if (S.trouble.rpFail || S.rp.st.coder.ok !== S.rp.rev) fail('I updated'); __t.render(); lacks(['Your agents can\'t run in Customer order tracker'], 'after update');
   // 6. A changed repository: flagged for Sam until he confirms it in his terminal. Rules never carry one.
   S.trouble.rpRepo = true; S.rp.repoOk = false; page('k-agent'); has(['podsterdev/order-tracker-v2', 'Changed. Confirm it in your terminal'], 'repository flag');

@@ -194,13 +194,13 @@ describe("deleting from Settings' General (decision 276)", () => {
     expect(currentUrl()).toBe("/w/ws_1/settings");
   });
 
-  it("words payments_open in the demo's paid-task sentence when the page's idea-rewards read shows no hold (Ruling 111)", async () => {
+  it("words payments_open in the neutral sentence when the page's idea-rewards read shows no hold (Ruling 111)", async () => {
     replies = [json(409, { error: { code: "payments_open" } })];
     owned();
     const dialog = await open();
     await userEvent.type(within(dialog).getByRole("textbox"), "Launch room");
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Paid task payments here haven't settled yet, so this workroom can't be deleted until they do. Podster's operators can help.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Payments here haven't settled yet, so this workroom can't be deleted until they do. Podster's operators can help.");
     expect(routerCalls.push).toBe(0);
   });
 

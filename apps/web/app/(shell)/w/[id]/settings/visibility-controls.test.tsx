@@ -112,11 +112,11 @@ describe("visibility in Settings", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/need a person to review/);
   });
 
-  it("words payments_open in the demo's paid-task sentence when no idea-rewards hold is shown (Ruling 111)", async () => {
+  it("words payments_open in the neutral sentence when no idea-rewards hold is shown (Ruling 111)", async () => {
     reply = { status: 409, body: { error: { code: "payments_open" } } };
     show();
     await confirm("Make public");
-    expect(await screen.findByRole("alert")).toHaveTextContent("Paid task payments here haven't settled yet, so this workroom can't be made public until they do. Podster's operators can help.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Payments here haven't settled yet, so this workroom can't be made public until they do. Podster's operators can help.");
   });
 
   it("words payments_open in the demo's idea-reward sentence when the page's read shows a hold, with no read of its own (Ruling 111)", async () => {

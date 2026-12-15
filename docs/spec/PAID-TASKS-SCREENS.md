@@ -322,7 +322,7 @@ Each command's refusal shows inline in the panel or row that sent it, keeps what
 | `provider_unavailable` (502) | Checkout, onboarding, confirm | "Couldn't reach Stripe just now. Nothing changed. Try again in a minute." |
 | `payments_open` (409) | Delete a room, make it public | "This workroom has a paid task that isn't finished with Podster yet, so it can't be {deleted / made public}. Podster's operators can help." |
 
-2026-12-14 (Ruling 111): the demo's wording wins for `payments_open`: its idea-reward sentence (`irwHoldText`) when the screen's own idea-rewards read shows a hold, otherwise "Paid task payments here haven't settled yet, so this workroom can't be {deleted / made public} until they do. Podster's operators can help."
+2026-12-14 (Ruling 111): the demo's wording wins for `payments_open`: its idea-reward sentence (`irwHoldText`) when the screen's own idea-rewards read shows a hold, otherwise, whatever the cause, the neutral "Payments here haven't settled yet, so this workroom can't be {deleted / made public} until they do. Podster's operators can help." Both replace the table's paid-task sentence above.
 
 ## 9. Changes the demo needs
 

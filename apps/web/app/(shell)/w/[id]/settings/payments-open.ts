@@ -7,6 +7,7 @@ import type { IdeaRewards, IdeaRound } from "../ideas/reward-model";
  */
 export type IdeaRewardsHold = { why: string; ownerCanClose: boolean };
 
+/** A round's hold, exactly as core's `idea_rewards::holds_room` decides it. */
 function roundHold(round: IdeaRound): string | null {
   if (round.status === "checkout_open") return "a round's payment is still open on Stripe";
   if (round.status === "funded") return "a round of idea rewards is open";
@@ -23,16 +24,18 @@ export function ideaRewardsHold(rewards: IdeaRewards | null): IdeaRewardsHold | 
     const why = roundHold(round);
     if (why) return { why, ownerCanClose: round.status === "funded" && round === rewards.round };
   }
+  // As the API's `idea_rewards::require_none_open` asks of a promised reward: not final, or its refund not finished.
   const owed = rewards.owed.some((reward) => !["paid_out", "refunded"].includes(reward.status) || reward.refund_status === "requested" || reward.refund_status === "failed");
   return owed ? { why: "a promised idea reward isn't paid out yet", ownerCanClose: false } : null;
 }
 
 /**
  * The `payments_open` refusal (Ruling 111): the demo's `irwHoldText` sentence when the screen's own idea-rewards read shows
- * a hold, and otherwise the paid-task sentence in the same "haven't settled yet" words. Nothing was deleted or published.
+ * a hold, and otherwise a neutral sentence in the same "haven't settled yet" words, true whatever holds the room (a paid
+ * task, idea rewards this page couldn't see, or an open dispute). Nothing was deleted or published.
  */
 export function paymentsOpenText(what: "deleted" | "made public", hold: IdeaRewardsHold | null): string {
-  if (hold === null) return `Paid task payments here haven't settled yet, so this workroom can't be ${what} until they do. Podster's operators can help.`;
+  if (hold === null) return `Payments here haven't settled yet, so this workroom can't be ${what} until they do. Podster's operators can help.`;
   const next = hold.ownerCanClose ? "The owner can close the round from Rewards; Podster's operators then confirm any promised rewards." : "Podster's operators can help.";
   return `Idea reward payments here haven't settled yet, so this workroom can't be ${what} until they do: ${hold.why}. ${next}`;
 }

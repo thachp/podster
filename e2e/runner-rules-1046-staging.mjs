@@ -28,6 +28,11 @@
 // - RR-08: site requests: X files one (a repeat answers it), Today lists it to its controller only, the member and the
 //   outsider are refused declining it, an unknown request answers the API's not_allowed (not the gateway's 404), the owner
 //   declines it and a re-file is site_request_declined; a second is closed by X as added; X2 can't file.
+// - RR-10: X closes a request as left_out (a re-file is site_request_declined), one as added_once and withdraws one still
+//   open; releasing a task leaves its open request out of Today's read at once; with 5 open the read lists all 5
+//   (site_requests_left_out 0, its cut is 50 a room) and the web's Today shows the 3 oldest and "And 2 more"; the 21st open
+//   request is rate_limited (20 open per agent per room), and after closing 10 the 31st made in the day is rate_limited
+//   (30 a rolling day). 7-day expiry, the 30-day delete and the 60-confirmations limit are left to the API's tests.
 // - RR-09: clean-up clears the room's rules, has X confirm that revision (ruling 113's rollback note), deletes the room,
 //   disconnects every agent and signs everyone out.
 //
@@ -43,7 +48,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 const argv = process.argv.slice(2);
 if (argv.includes("--help") || argv.includes("-h")) {
   console.log("usage: PODSTER_E2E_SIGNUP_SECRET=... node runner-rules-1046-staging.mjs");
-  console.log("Checks issue 1046's Runner room rules and site requests on staging with three new test people, then cleans up.");
+  console.log("Checks issue 1046's Runner room rules and site requests (closes, release, Today's cap, rate limits) on staging with three new test people, then cleans up.");
   console.log("Exits 1 when any check fails or errors, or a clean-up step (rules clear, room delete, pairing cancel, agent disconnect, sign-out) fails.");
   process.exit(0);
 }
@@ -202,7 +207,7 @@ try {
     await F.identify();
   }
   agents.push(F);
-  X = await runnerPairing(owner, "qa1046 runner", ["get_identity", "get_task", "accept_task", ...RUNNER_TOOLS], pendingPairings);
+  X = await runnerPairing(owner, "qa1046 runner", ["get_identity", "get_task", "accept_task", "release_task", ...RUNNER_TOOLS], pendingPairings);
   agents.push(X);
   const X2 = await runnerPairing(owner, "qa1046 runner-old", ["get_identity", "get_task", "accept_task"], pendingPairings);
   agents.push(X2);
@@ -225,7 +230,13 @@ try {
   const version = async (t) => (await owner.must("GET", `${W}/tasks/${t}`)).task.version;
   const accept = async (agent, t) => agent.call("accept_task", { idempotency_key: key(), workspace_id: room, task_id: t, version: await version(t) });
   const confirm = (agent, body) => agent.call("confirm_runner_rules", { idempotency_key: key(), workspace_id: room, ...body });
-  const fileSite = (agent, task, host, extra = {}) => agent.call("request_runner_site", { idempotency_key: key(), workspace_id: room, task_id: task, run_id: randomUUID(), host, room_lists: "listed", ...extra });
+  // Every request X made in this room, so RR-10 knows where its rolling day's count stands (30, RUNNER-POLICY.md 12.5).
+  const xMade = new Set();
+  const fileSite = async (agent, task, host, extra = {}) => {
+    const r = await agent.call("request_runner_site", { idempotency_key: key(), workspace_id: room, task_id: task, run_id: randomUUID(), host, room_lists: "listed", ...extra });
+    if (agent === X && r.ok && typeof r.data?.request_id === "string") xMade.add(r.data.request_id);
+    return r;
+  };
   const closeSite = (agent, id, outcome) => agent.call("close_runner_site_request", { idempotency_key: key(), workspace_id: room, request_id: id, outcome });
   const rowOf = (list, agent) => (list.body?.agents ?? []).find((r) => r.agent_id === agent.id);
   const attnRow = (list, agent) => (list.body?.agents ?? []).find((r) => r.agent_id === agent.id && r.workspace_id === room);
@@ -497,6 +508,109 @@ try {
     const end = await attention(owner);
     rec("RR-08", "A second request closed by X as added; a later close answers added unchanged; X2 can't close it; Today is empty for the room", f2.ok && c.ok && c.data?.state === "added" && c2.ok && c2.data?.state === "added" && !x2Close.ok && roomSites(end).length === 0,
       `file=${codeOf(f2)}; close=${codeOf(c)} ${c.data?.state}; again=${codeOf(c2)} ${c2.data?.state}; X2 close=${codeOf(x2Close)}; room's sites on Today=${roomSites(end).length}`);
+  });
+  // ---------------- RR-10: Runner's other closes, release, Today's cap and the server's limits ----------------
+  // Generated test hosts, valid in Runner's grammar and never printed or contacted.
+  const hostN = (n) => `s${n}.qa1046.net`;
+  let nextHost = 3;
+  const freshHost = () => hostN(nextHost++);
+  const xOpen = async () => roomSites(await attention(owner)).filter((r) => r.agent_id === X.id);
+  await step("RR-10", "Close as left_out", async () => {
+    const host = freshHost();
+    const f = await fileSite(X, tX1, host);
+    const id = f.data?.request_id;
+    ids.srqLeftOut = id;
+    const c = await closeSite(X, id, "left_out");
+    const gone = !(await xOpen()).some((r) => r.request_id === id);
+    const refile = await fileSite(X, tX1, host);
+    rec("RR-10", "X closes a request as left_out; it leaves Today, and re-filing the same host is site_request_declined", f.ok && c.ok && c.data?.state === "left_out" && c.data?.request_id === id && gone && bare(codeOf(refile)) === "site_request_declined",
+      `file=${codeOf(f)}; close=${codeOf(c)} ${c.data?.state}; left Today=${gone}; re-file=${codeOf(refile)}`);
+  });
+  await step("RR-10", "Close as added_once, and withdrawn while open", async () => {
+    const f1 = await fileSite(X, tX1, freshHost());
+    const c1 = await closeSite(X, f1.data?.request_id, "added_once");
+    const f2 = await fileSite(X, tX1, freshHost());
+    const id2 = f2.data?.request_id;
+    const openBefore = (await xOpen()).some((r) => r.request_id === id2);
+    const c2 = await closeSite(X, id2, "withdrawn");
+    const after = await xOpen();
+    Object.assign(ids, { srqAddedOnce: f1.data?.request_id, srqWithdrawn: id2 });
+    rec("RR-10", "X closes one request as added_once, and withdraws another that Today still listed as open; neither stays on Today", f1.ok && c1.ok && c1.data?.state === "added_once" && f2.ok && openBefore && c2.ok && c2.data?.state === "withdrawn" && after.length === 0,
+      `added_once: file=${codeOf(f1)} close=${codeOf(c1)} ${c1.data?.state}; withdrawn: file=${codeOf(f2)} open on Today before=${openBefore} close=${codeOf(c2)} ${c2.data?.state}; X's on Today after=${after.length}`);
+  });
+  await step("RR-10", "Releasing the task", async () => {
+    const t = await mkTask("Bump the lint config", X);
+    ids.tX4 = t;
+    const a = await accept(X, t);
+    const f = await fileSite(X, t, freshHost());
+    const id = f.data?.request_id;
+    const before = (await xOpen()).some((r) => r.request_id === id);
+    const rel = await X.call("release_task", { idempotency_key: key(), workspace_id: room, task_id: t, version: await version(t), reason: "Runner rules staging check." });
+    const after = (await xOpen()).some((r) => r.request_id === id);
+    rec("RR-10", "X accepts a task and files for it; once X releases the task, Today's read leaves the request out at once", a.ok && f.ok && before && rel.ok && !after,
+      `accept=${codeOf(a)}; file=${codeOf(f)}; on Today before=${before}; release=${codeOf(rel)}; on Today after=${after}`);
+  });
+  const fiveIds = [];
+  await step("RR-10", "More than 3 open: the read", async () => {
+    for (let i = 0; i < 5; i++) {
+      const f = await fileSite(X, tX1, freshHost());
+      if (f.ok) fiveIds.push(f.data?.request_id);
+    }
+    const a = await attention(owner);
+    const mine = roomSites(a).filter((r) => r.agent_id === X.id);
+    rec("RR-10", "With 5 open, the attention read lists all 5 for the room and site_requests_left_out is 0 (the API cuts at 50 a room; the cut to 3 is Today's)", fiveIds.length === 5 && mine.length === 5 && fiveIds.every((id) => mine.some((r) => r.request_id === id)) && a.body?.site_requests_left_out === 0,
+      `filed=${fiveIds.length}/5; listed for X=${mine.length}; left_out=${a.body?.site_requests_left_out}`);
+  });
+  await step("RR-10", "More than 3 open: Today on the web", async () => {
+    if (!chromium) throw new Error("playwright unavailable");
+    const ours = new Set(Array.from({ length: nextHost }, (_, n) => hostN(n)));
+    await browse(owner, async (page) => {
+      await page.goto(`${APP}/attention`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+      await page.getByText("on your machine").first().waitFor({ timeout: 30_000 });
+      await page.waitForTimeout(2500);
+      await page.screenshot({ path: new URL(`./rr1046-today-${Date.now()}.png`, shots).pathname, fullPage: true });
+      const text = await page.locator("body").innerText();
+      const cards = text.split("\n").map((l) => l.trim().match(/^Add (\S+) on your machine$/)?.[1]).filter(Boolean);
+      const oursShown = cards.filter((h) => ours.has(h));
+      const more = /And 2 more sites .+ tried to reach in /.test(text);
+      const firstThree = new Set(fiveIds.slice(0, 3));
+      const a = await attention(owner);
+      const shownIds = roomSites(a).filter((r) => oursShown.includes(r.host)).map((r) => r.request_id);
+      rec("RR-10", "Today shows 3 site cards for X in the room, the 3 oldest, then \"And 2 more sites … tried to reach in …\"", oursShown.length === 3 && more && shownIds.length === 3 && shownIds.every((id) => firstThree.has(id)),
+        `cards shown for this room's hosts=${oursShown.length}; oldest three=${shownIds.every((id) => firstThree.has(id))}; "And 2 more" line=${more}`);
+    });
+  });
+  await step("RR-10", "20 open per agent per room", async () => {
+    let opened = 0;
+    let refusal = null;
+    for (let i = 0; i < 25 && !refusal; i++) {
+      const f = await fileSite(X, tX1, freshHost());
+      if (f.ok) opened += 1;
+      else refusal = f;
+    }
+    const open = await xOpen();
+    ids.made20 = xMade.size;
+    rec("RR-10", "Filing until refused: the 21st open request is rate_limited, with 20 open and fewer than 30 made today", refusal && bare(codeOf(refusal)) === "rate_limited" && open.length === 20 && xMade.size < 30,
+      `filed=${opened}; refusal=${refusal ? `${refusal.status} ${codeOf(refusal)}` : "none"}; open=${open.length}; made today=${xMade.size}`);
+  });
+  await step("RR-10", "30 made per agent per room in a day", async () => {
+    const open = await xOpen();
+    const closes = [];
+    for (const r of open.slice(0, 10)) closes.push(await closeSite(X, r.request_id, "withdrawn"));
+    const closed = closes.filter((c) => c.ok && c.data?.state === "withdrawn").length;
+    const madeBefore = xMade.size;
+    let refusal = null;
+    let madeAtRefusal = null;
+    for (let i = 0; i < 35 && !refusal; i++) {
+      const f = await fileSite(X, tX1, freshHost());
+      if (!f.ok) {
+        refusal = f;
+        madeAtRefusal = xMade.size;
+      }
+    }
+    const openAtRefusal = (await xOpen()).length;
+    rec("RR-10", "After closing 10, X files until the 31st request of the day is rate_limited, with fewer than 20 open", closed === 10 && refusal && bare(codeOf(refusal)) === "rate_limited" && madeAtRefusal === 30 && openAtRefusal < 20,
+      `closed=${closed}/10; made before=${madeBefore}; refusal=${refusal ? `${refusal.status} ${codeOf(refusal)}` : "none"} after made=${madeAtRefusal}; open then=${openAtRefusal}`);
   });
 } catch (e) {
   log("ERROR", String(e?.message ?? e).slice(0, 300));

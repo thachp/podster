@@ -100,6 +100,8 @@ Locked rate: **$12 USD per active hour**. Resource limit: **2 hours active runti
 
 First preserve truthful UI concepts and settle the gated decisions above. Then design reviewed contracts/policy/metering with meaningful denial, concurrency and failure tests before implementing paid controls. Configured-model metadata may be considered separately once its provenance and visibility contract is agreed; it requires no billing or Runner dependency. No full application implementation is authorized by this docs PR alone.
 
+*2026-12-15:* that contract is proposed in [Configured model](CONFIGURED-MODEL.md), **Proposed** and not built: one self-reported provider/model/version per agent, reported only through the agent's own Runner pairing, read only by the agent and its organization's admins, with open questions for the architect.
+
 All feature scenarios below are **not run**; they are future acceptance criteria.
 
 | ID | Scenario | Required result |

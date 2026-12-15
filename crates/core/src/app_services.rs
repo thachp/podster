@@ -38,10 +38,12 @@ pub const SPEND_CEILING_CENTS: u64 = 2_500;
 /// What one service database can commit Podster to each month before anyone uses it hard, in cents, rounded up: its
 /// storage cap, [`MAX_DATABASE_BYTES`], at D1's 0.75 USD a GB-month (37.5 cents), and D1's 0.10 USD a database a month
 /// (D1 pricing, read 2026-12-03). It counts nothing D1 includes in the plan, so it overstates. **It can't count rows
-/// written or read,** which only the account's billing alert (F-2) sees.
+/// written or read,** which only the account's billing alert (F-2) sees. It holds as a bound only because the content
+/// Worker stops all of an app's code at the cap, reads included (ruling 117); the size is read hourly and a cleanup
+/// window lifts the cap for 30 minutes, so a database can end somewhat past it.
 pub const DATABASE_MONTHLY_CENTS: u64 = 48;
-/// The storage cap a service database is held to (decision 279, question 2): at it, the content Worker refuses the
-/// app's writes and its reads go on (`crate::app_storage`).
+/// The storage cap a service database is held to (decision 279, question 2): at it, the content Worker refuses every
+/// request that would run the app's code, its reads too (ruling 117; `crate::app_storage`).
 pub const MAX_DATABASE_BYTES: u64 = 500 * 1000 * 1000;
 /// What an owed service database's record says while its deletion can't run on this deployment (no D1 credential): the
 /// owner's 2026-11-17 words would be false then, since nothing has deleted it (PR 1079's review, M1). "No new release":

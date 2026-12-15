@@ -56,14 +56,17 @@
       // security review passed. Exactly "true" is on; anything else, or unset, is off. The API decides each read's scope
       // on every call. Production needs its own yes: a test fails if the top level or any other environment sets it, or
       // staging sets anything but "true".
-      // RUNNER_ROOM_RULES (issue 1046, docs/spec/RUNNER-POLICY.md) would list Runner's two rules tools, get_runner_rules and
-      // confirm_runner_rules, to a Runner pairing that holds them. It's set nowhere, staging included, until Runner's own
-      // slice and the security review: a test fails if any environment sets it.
-      // RUNNER_SITE_REQUESTS (issue 1046, RUNNER-POLICY.md section 12) would list Runner's site request tool,
-      // request_runner_site, to a Runner pairing that holds it, and answer people's site request routes and Today's cards.
-      // It's set nowhere, staging included, until Runner's and the web's slices and the security review: a test fails if
-      // any environment sets it.
-      "vars": { "BASE_URL": "https://gateway-staging.podster.dev", "APP_URL": "https://app-staging.podster.dev", "ENABLE_E2E_SIGNUP": "true", "ENABLE_EMAIL_SIGNIN": "true", "EMAIL_FROM": "sign-in@podster.dev", "MANAGED_REPOSITORIES": "true", "EXISTING_REPOSITORIES": "true", "PAID_TASKS": "true", "RUNNER_REFERENCES": "true" },
+      // RUNNER_ROOM_RULES (issue 1046, docs/spec/RUNNER-POLICY.md) lists Runner's two rules tools, get_runner_rules and
+      // confirm_runner_rules, to a Runner pairing that holds them, and lets the gateway answer people's four rules routes.
+      // On for staging alone by the architect's ruling 113, once the whole feature's security review came back clean with
+      // lows. Exactly "true" is on; anything else, or unset, is off. Production needs its own yes: a test fails if the top
+      // level or any other environment sets it, or staging sets anything but "true". Before switching it off, clear each
+      // room's rules (or have its agents confirm) while it's still on: an agent that confirmed before stays held at accept.
+      // RUNNER_SITE_REQUESTS (issue 1046, RUNNER-POLICY.md section 12) lists Runner's two site request tools,
+      // request_runner_site and close_runner_site_request, to a Runner pairing that holds them, and answers people's site
+      // request routes and Today's cards. On for staging alone by ruling 113, under the same rule: exactly "true", and a
+      // test fails if the top level or any other environment sets it, or staging sets anything but "true".
+      "vars": { "BASE_URL": "https://gateway-staging.podster.dev", "APP_URL": "https://app-staging.podster.dev", "ENABLE_E2E_SIGNUP": "true", "ENABLE_EMAIL_SIGNIN": "true", "EMAIL_FROM": "sign-in@podster.dev", "MANAGED_REPOSITORIES": "true", "EXISTING_REPOSITORIES": "true", "PAID_TASKS": "true", "RUNNER_REFERENCES": "true", "RUNNER_ROOM_RULES": "true", "RUNNER_SITE_REQUESTS": "true" },
       // Sign-in links. This binding can only send from that one address.
       "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["sign-in@podster.dev"] }],
       "durable_objects": { "bindings": [{ "name": "STRICT_COUNTER", "class_name": "StrictCounter" }] },

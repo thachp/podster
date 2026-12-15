@@ -108,6 +108,8 @@ export function imfDate(value: string | null): number | null {
   const match = value === null ? null : IMF_FIXDATE.exec(value.trim());
   if (!match) return null;
   const [, , day, month, year, hour, minute, second] = match;
+  // Date.UTC reads years 0–99 as 1900–1999; no real HTTP date is that old, so anything before 1000 is refused.
+  if (Number(year) < 1000) return null;
   const at = Date.UTC(Number(year), MONTHS.indexOf(month), Number(day), Number(hour), Number(minute), Number(second));
   const back = new Date(at);
   // Rejects a day or time that doesn't exist (31 Feb, 25:00), which Date.UTC would quietly roll over.

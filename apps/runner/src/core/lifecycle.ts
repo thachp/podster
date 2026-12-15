@@ -1182,7 +1182,7 @@ export class Lifecycle {
   private async backoff(attempt: number, signal: AbortSignal, failure: GatewayError) {
     const wait = retryWait(failure, FIRST_BACKOFF_MS * 2 ** attempt, { floorMs: FIRST_BACKOFF_MS, ceilingMs: LONGEST_COMMAND_WAIT_MS });
     if (wait.retryAfter) this.deps.log("lifecycle.command", "retry_after", { agent: this.deps.poller.agentId ?? undefined, code: failure.code, wait_s: Math.round(wait.ms / 1000) });
-    await this.deps.clock.idle(Math.min(wait.ms, LONGEST_COMMAND_WAIT_MS), signal);
+    await this.deps.clock.idle(wait.ms, signal);
   }
 
   /** Sends an owed decline or release, retried with its stored key. */

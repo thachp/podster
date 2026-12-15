@@ -39,9 +39,8 @@ const CODE = /^[A-Za-z0-9_-]{32,128}$/;
 const REDEEM_TRIES = 5;
 /** How long Runner waits for the person's confirmation in one run of `pair`. The session itself expires sooner. */
 export const CONFIRM_WITHIN_MS = 15 * 60 * 1000;
+/** The first wait between pairing tries. No wait is shorter, whatever a Retry-After says, so a refusal can never make Runner spin. */
 const FIRST_WAIT_MS = 2_000;
-/** No wait is shorter than this, whatever a retry-after says, so a refusal can never make Runner spin. */
-const MIN_WAIT_MS = 1_000;
 const LONGEST_WAIT_MS = 30_000;
 /** Retired thumbprints kept, newest last. */
 const RETIRED_KEPT = 200;
@@ -312,9 +311,9 @@ async function register(deps: PairingDeps, storage: RunnerStorage): Promise<Regi
   }
 }
 
-/** A pairing wait: the backoff, or a 429's Retry-After held between `MIN_WAIT_MS` and `LONGEST_WAIT_MS` (`retryWait`). */
+/** A pairing wait: the backoff, or a 429's Retry-After held between `FIRST_WAIT_MS` and `LONGEST_WAIT_MS` (`retryWait`). */
 function pairingWait(deps: PairingDeps, at: string, failure: GatewayError, backoff: number): number {
-  const wait = retryWait(failure, backoff, { floorMs: MIN_WAIT_MS, ceilingMs: LONGEST_WAIT_MS });
+  const wait = retryWait(failure, backoff, { floorMs: FIRST_WAIT_MS, ceilingMs: LONGEST_WAIT_MS });
   if (wait.retryAfter) deps.log(at, "retry_after", { code: failure.code, wait_s: Math.round(wait.ms / 1000) });
   return wait.ms;
 }

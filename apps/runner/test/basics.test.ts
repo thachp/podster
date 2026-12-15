@@ -48,8 +48,10 @@ describe("the gateway's refusals, read by Runner", () => {
     expect(retryAfterSeconds("Sun, 06 Nov 1994 08:49:37 GMT", now - 500)).toBe(1);
     expect(retryAfterSeconds("Sun, 06 Nov 1994 08:00:00 GMT", now)).toBe(0);
     expect(retryAfterSeconds("Mon, 07 Nov 1994 08:49:37 GMT", now)).toBe(LONGEST_RETRY_AFTER_S);
-    for (const bad of [null, "", "-1", "1.5", "1e3", "1234567", "soon", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994", "Sun, 31 Feb 1994 08:49:37 GMT", "Sun, 06 Nov 1994 25:00:00 GMT", "Sun, 06 Nov 1994 08:49:37 UTC"]) expect([bad, retryAfterSeconds(bad, now)]).toEqual([bad, null]);
+    for (const bad of [null, "", "-1", "1.5", "1e3", "1234567", "soon", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994", "Sun, 31 Feb 1994 08:49:37 GMT", "Sun, 06 Nov 1994 25:00:00 GMT", "Sun, 06 Nov 1994 08:49:37 UTC", "Sun, 06 Nov 0094 08:49:37 GMT", "Sun, 06 Nov 0999 08:49:37 GMT"]) expect([bad, retryAfterSeconds(bad, now)]).toEqual([bad, null]);
     expect(imfDate("Sun, 06 Nov 1994 08:49:37 GMT")).toBe(now);
+    expect(imfDate("Sun, 06 Nov 0094 08:49:37 GMT")).toBeNull();
+    expect(imfDate("Wed, 06 Nov 1000 08:49:37 GMT")).toBe(Date.UTC(1000, 10, 6, 8, 49, 37));
     // Against the answer's own Date, not this machine's clock.
     const dated = await errorFrom(Response.json({ error: { code: "rate_limited" } }, { status: 429, headers: { "retry-after": "Sun, 06 Nov 1994 08:51:37 GMT", date: "Sun, 06 Nov 1994 08:49:37 GMT" } }));
     expect(dated.retryAfter).toBe(120);

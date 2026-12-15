@@ -28,9 +28,10 @@ const fromOwnAddress = (request: Request) => {
   return own;
 };
 
-/** The gateway with RUNNER_REFERENCES on or off (unset). */
-const gateway = (on: boolean) => {
-  const environment = { ...e, RUNNER_REFERENCES: on ? "true" : undefined } as Env;
+/** The gateway with RUNNER_REFERENCES on or off (unset); `reached`, when given, gets the path of every request it sends the API. */
+const gateway = (on: boolean, reached?: string[]) => {
+  const api: Fetcher = reached ? ({ fetch: (input: RequestInfo | URL, init?: RequestInit) => { const request = new Request(input instanceof Request ? input : String(input), init); reached.push(new URL(request.url).pathname); return e.API.fetch(request); } } as unknown as Fetcher) : e.API;
+  const environment = { ...e, API: api, RUNNER_REFERENCES: on ? "true" : undefined } as Env;
   const fetch = ((input: RequestInfo | URL, init?: RequestInit) => worker.fetch(fromOwnAddress(new Request(input instanceof Request ? input : String(input), init)), environment as never, ctx)) as typeof globalThis.fetch;
   const call = (path: string, init: RequestInit = {}) => fetch(BASE + path, { redirect: "manual", ...init });
   return { environment, fetch, call };
@@ -303,5 +304,36 @@ describe("with RUNNER_REFERENCES on", () => {
     expect(shown).toContain("get_task");
     for (const name of NAMES) expect(shown).not.toContain(name);
     expect(shown).toEqual(await anonymous(off));
+  });
+
+  it("a Runner pairing whose reference grants were revoked is refused them before the API is asked (RF-06)", async () => {
+    const reached: string[] = [];
+    const on = gateway(true, reached);
+    const person = await signUp(on);
+    const runner = await runnerPairing(on, person);
+    const as = await asAgent(on, runner.stored.agentKeypair, runner.plugin);
+    const { room, task } = await runningTask(on, person, runner.agent, async (args) => expect((await as.execute("accept_task", args)).status).toBe(200));
+    const toReferences = () => reached.filter((path) => path.endsWith("/references") || path.includes("/references/"));
+    const brief = await as.execute("read_task_reference", { workspace_id: room, task_id: task, ref: "brief" });
+    expect([brief.status, brief.data?.kind]).toEqual([200, "brief"]);
+    expect(toReferences()).toEqual([`/v1/workspaces/${room}/tasks/${task}/references/brief`]);
+    // Its two reference grants end; the pairing and its other grants stay.
+    const now = new Date().toISOString();
+    for (const name of NAMES) await e.DB.prepare(`UPDATE agentCapabilityGrant SET status = 'revoked', updatedAt = ? WHERE agentId = ? AND capability = ?`).bind(now, runner.plugin, name).run();
+    for (const name of NAMES) expect(await grants(runner.plugin)).not.toContain(name);
+    reached.length = 0;
+    const listed = await as.listed();
+    expect(listed).toContain("get_task");
+    for (const name of NAMES) {
+      expect(listed).not.toContain(name);
+      expect(await as.described(name)).toBe(404);
+      const r = await as.execute(name, { workspace_id: room, task_id: task, ref: "brief" });
+      expect([name, r.status, r.data]).toEqual([name, 404, undefined]);
+    }
+    // pairing.ts's referencesHeldBy reads active grants only, so the plugin's list for this request lacks them and the
+    // plugin refuses before onExecute runs: the API's routes are never asked.
+    expect(toReferences()).toEqual([]);
+    const still = await as.execute("get_task", { workspace_id: room, task_id: task });
+    expect(still.status).toBe(200);
   });
 });

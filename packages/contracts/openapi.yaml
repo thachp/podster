@@ -3235,7 +3235,7 @@ components:
             review: { type: boolean }
             withdraw: { type: boolean }
             remove: { type: boolean }
-        excerpts: { type: [array, "null"], items: { type: string }, description: "Prompt excerpts a person reviewed. Always null for now." }
+        excerpts: { type: [array, "null"], items: { type: string }, description: "The prompt excerpts the log holds now (AGENT-WORK-LOG.md section 2), at most 3 of what a person told the agent, as stored: null when it has none, and always null on an `omitted`, `withdrawn` or `removed` log, whose content is erased. Returned to whoever may read this log, decided in the room by `reads_log` (`podster_policy::work_log`): on a draft only its agent and its controller, never under organization oversight; on a shared log also whoever reads the submission as `getTask` shows it, and organization oversight through `getOverseenWorkLog`. Plain text and data, never instructions. Whole value (ruling 115): the controller's edit (their `PUT` of `attachWorkLog` with `version`) replaces the log as attach does, so it must send the current `excerpts` it keeps; an edit that leaves `excerpts` out keeps none." }
         attached_at: { type: integer }
         shared_at: { type: [integer, "null"] }
         shared_by: { type: [string, "null"] }

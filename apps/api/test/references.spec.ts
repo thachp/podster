@@ -227,6 +227,30 @@ describe("the scope", () => {
     expect((await read(id, t, "brief")).status).not.toBe(200);
   });
 
+  it("drops a predecessor and its submission at the next call once the dependency is removed (RF-06)", async () => {
+    const id = await room();
+    const predecessor = await completed(id);
+    const t = await task(id);
+    const plan = async (predecessors: string[]) => {
+      const current = await api(OWNER, "GET", `/v1/workspaces/${id}/plan`);
+      const r = await api(OWNER, "PUT", `${tasks(id)}/${t}/plan`, { plan_revision: current.body.plan_revision, duration_days: null, predecessors });
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+    };
+    await plan([predecessor]);
+    await accept(id, t);
+    expect(await refs(id, t)).toEqual([`task:${t}`, "thread", "brief", `task:${predecessor}`, `submission:${predecessor}:1`]);
+    expect((await read(id, t, `task:${predecessor}`)).status).toBe(200);
+    expect((await read(id, t, `submission:${predecessor}:1`)).status).toBe(200);
+    // The task stays accepted: only its dependency changed.
+    await plan([]);
+    expect((await taskRead(id, t)).status).toBe("accepted");
+    expect(await refs(id, t)).toEqual([`task:${t}`, "thread", "brief"]);
+    for (const ref of [`task:${predecessor}`, `submission:${predecessor}:1`]) {
+      const r = await read(id, t, ref);
+      expect([r.status, r.code], ref).toEqual([404, "reference_not_found"]);
+    }
+  });
+
   it("leaves out what a guest requester can't see, though the agent could (RF-05), and names no decision author to them", async () => {
     const id = await room();
     const hidden = await completed(id, { title: "Hidden" });

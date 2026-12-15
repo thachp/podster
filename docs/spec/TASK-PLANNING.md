@@ -152,7 +152,7 @@ A precise baseline example (all intervals inclusive; declared durations include 
 
 Both `101 → 103 → 104 → 106 → 107` and `102 → 105 → 106 → 107` tie at ten working days. Sum of all durations is 15d, not project duration. The PNG shows BIL-108 on Nov 13: that is one day of scheduled slack, not its earliest start; reproducing that date requires an explicit not-before date or scheduling choice outside the bounded earliest-start model. The image's single emphasized chain is not a unique-critical-path algorithm. Do not regenerate the approved images to correct those conceptual pixels.
 
-All feature checks below are **not run**; they are implementation acceptance criteria.
+**Staging, 2026-12-15:** the checks below ran on staging with this fixture as BIL-1 to BIL-8, 61 passed, 1 failed and 5 not run ([report](../task-planning-staging-report.md)). The one failure was the script's own precondition (the room's Cycle filter was on Current, so a guest's page was empty before its access was taken away), and the access check itself passed. Not run: a dirty draft, pending save and read failure in the web (covered by unit tests), a loop reaching the forecast (refused at write), the live forecast (not built) and TP-11's screen reader (the architect's decision).
 
 | ID | Scenario | Required result |
 | --- | --- | --- |

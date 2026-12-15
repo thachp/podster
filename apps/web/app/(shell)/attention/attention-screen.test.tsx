@@ -67,6 +67,37 @@ describe("Today", () => {
     expect(orange(container).length).toBeGreaterThan(0);
   });
 
+  it("shows a test report as a neutral card under the ones that need you, never counted, whose Done marks only the notice (issue 976, ruling 110)", async () => {
+    const report = { item: { ...note(5), kind: "test_report" as const, task_id: "tsk_t", actor_id: "per_marco" }, workspaceName: "Billing", title: "Bigger <b>buttons</b>" };
+    const untitled = { item: { ...note(6), kind: "test_report" as const, task_id: "tsk_u", actor_id: "agt_a" }, workspaceName: "Billing", title: null };
+    reply = () => new Response(JSON.stringify({ items: [{ id: "ntf_5", read: true, done: true }] }));
+    const { container } = render(<AttentionScreen attention={attention({ reviews: [review], testReports: [report, untitled] })} me="per_me" names={{ agt_a: "Coding Agent", per_marco: "Marco Diaz" }} room={null} />);
+    const card = screen.getByRole("article", { name: "Bigger <b>buttons</b>" });
+    expect(card).toHaveAccessibleDescription("Marco Diaz filed a test report");
+    expect(card).toHaveAttribute("data-needs-you", "false");
+    expect(card).toHaveTextContent("Billing · You asked for this task. A test report doesn't approve it or move it.");
+    expect(within(card).queryAllByRole("button").concat(within(card).queryAllByRole("link")).every((control) => control.getAttribute("data-kind") !== "need")).toBe(true);
+    expect(container.innerHTML).not.toContain("<b>buttons");
+    expect(screen.getByRole("article", { name: "A task you asked for" })).toHaveAccessibleDescription("Coding Agent filed a test report");
+    // Only the review counts, and the report sits below it.
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("One thing needs you");
+    const articles = screen.getAllByRole("article").map((article) => article.getAttribute("aria-labelledby") && within(article).getByRole("heading").textContent);
+    expect(articles).toEqual(["Design the API", "Bigger <b>buttons</b>", "A task you asked for"]);
+    expect(within(card).getByRole("link", { name: "Open task “Bigger <b>buttons</b>”" })).toHaveAttribute("href", "/attention?task=ws_1.tsk_t");
+    await userEvent.click(within(card).getByRole("button", { name: "Done: Marco Diaz's test report on “Bigger <b>buttons</b>”" }));
+    expect(posts).toEqual([{ url: "/api/v1/notifications/mark", body: { ids: ["ntf_5"], done: true } }]);
+    expect(routerCalls.refresh).toBeGreaterThan(0);
+  });
+
+  it("leaves a test report alone when nothing else waits, and still says you're all caught up", () => {
+    const report = { item: { ...note(5), kind: "test_report" as const, task_id: "tsk_t", actor_id: "per_marco" }, workspaceName: "Billing", title: "Bigger buttons" };
+    const { container } = render(<AttentionScreen attention={attention({ testReports: [report] })} me="per_me" names={{ per_marco: "Marco Diaz" }} room={null} />);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Nothing needs you");
+    expect(screen.getByText(CAUGHT_UP)).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "Bigger buttons" })).toBeInTheDocument();
+    expect(orange(container)).toHaveLength(0);
+  });
+
   it("shows a paid task's decisions as orange cards for its payer, whose one button only opens the task (issue 846, P9b)", () => {
     const fund = { item: { ...note(1), kind: "payment_fund" as const, task_id: "tsk_p", actor_id: "podster" }, workspaceName: "Billing", title: "Show <b>totals</b>", amount: 12000, assignee: "agt_a", payee: "per_sam" };
     const release = { item: { ...note(2), kind: "payment_release" as const, task_id: "tsk_q", actor_id: "podster" }, workspaceName: "Billing", title: null, amount: 8000, assignee: "agt_a", payee: "per_sam" };

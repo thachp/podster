@@ -204,7 +204,7 @@ describe("gateway calls per page render", () => {
     });
     path.current = "/attention";
     await withShell(() => Attention());
-    expect(calls).toContain("/api/v1/notifications?limit=6&view=unread&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed");
+    expect(calls).toContain("/api/v1/notifications?limit=6&view=unread&kinds=mention%2Creview_request%2Capproval%2Cwork_log_review%2Cpayment_fund%2Cpayment_release%2Cpayment_failed%2Ctest_report");
     // Runner rules (issue 1046): one read across rooms, never one per room.
     expect(calls.filter((call) => call.includes("runner-rules"))).toEqual(["/api/v1/me/runner-rules/attention"]);
     expect(spent()).toBe(13);

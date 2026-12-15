@@ -4,7 +4,9 @@
  * whether this person may still see each one, so this only words and links what came back.
  */
 
-export type NotificationKind = "mention" | "review_request" | "approval" | PaymentNoticeKind | typeof WORK_LOG_REVIEW;
+import { pageHref } from "../w/[id]/ideas/model";
+
+export type NotificationKind = "mention" | "review_request" | "approval" | PaymentNoticeKind | typeof WORK_LOG_REVIEW | IdeaNoticeKind | typeof TEST_REPORT;
 
 /**
  * An agent's work-log draft waits for the person who controls it to check it before anyone else sees it (issue 980). The API
@@ -30,11 +32,38 @@ export const PAYMENT_HEADLINE: Record<PaymentNoticeKind, string> = {
 };
 
 /**
- * Every kind this page shows, and so the only kinds it asks the API for (`kinds`), so a page, Today's updates and the
- * Sidebar's count hold only these, and a later page means more of them. Kinds the web doesn't show yet (the `idea_*` and
- * `test_report` notices) are never read here. It narrows the person's own items and widens nothing.
+ * Ideas (issue 919, IDEAS.md sections 11.3 and 11.5): a new idea for those who triage the room, and what became of one for
+ * its sender. Each names its idea (`idea_id`), never a task, and the API shows `idea_submitted` only to someone who still
+ * triages there and an outcome only to the sender while they may read it. Architect ruling 110: these show in Notifications
+ * and the Sidebar's count, and the outcomes nowhere else; each link opens the idea on the room's Ideas page, which asks the
+ * room again.
  */
-export const SHOWN_KINDS: readonly NotificationKind[] = ["mention", "review_request", "approval", WORK_LOG_REVIEW, ...PAYMENT_NOTICE_KINDS];
+export const IDEA_NOTICE_KINDS = ["idea_submitted", "idea_accepted", "idea_rejected", "idea_duplicate", "idea_reopened"] as const;
+export type IdeaNoticeKind = (typeof IDEA_NOTICE_KINDS)[number];
+export const isIdeaNotice = (kind: string): kind is IdeaNoticeKind => (IDEA_NOTICE_KINDS as readonly string[]).includes(kind);
+
+/** What each Ideas notice says. An outcome is the sender's own idea; a new one names who sent it. */
+const IDEA_HEADLINE: Record<Exclude<IdeaNoticeKind, "idea_submitted">, string> = {
+  idea_accepted: "Your idea was accepted",
+  idea_rejected: "Your idea was rejected",
+  idea_duplicate: "Your idea was marked a duplicate",
+  idea_reopened: "Your idea was reopened",
+};
+
+/**
+ * Someone else filed a test report on a task the person asked for (issue 976, TESTING.md section 9.4). It names the task,
+ * with the reporter as the actor, and no result: IDs only. The API shows it only while the person is still the task's
+ * requester and may read its reports. Architect ruling 110: Notifications and the count show it, and Today as a neutral card
+ * that isn't counted, since it asks for nothing.
+ */
+export const TEST_REPORT = "test_report";
+
+/**
+ * Every kind this page shows, and so the only kinds it asks the API for (`kinds`), so a page, Today's updates and the
+ * Sidebar's count hold only these, and a later page means more of them. Since ruling 110 that's every kind the API has.
+ * It narrows the person's own items and widens nothing.
+ */
+export const SHOWN_KINDS: readonly NotificationKind[] = ["mention", "review_request", "approval", WORK_LOG_REVIEW, ...PAYMENT_NOTICE_KINDS, ...IDEA_NOTICE_KINDS, TEST_REPORT];
 /** The `kinds` query value every notifications read here sends. */
 export const KINDS_PARAM = SHOWN_KINDS.join(",");
 
@@ -44,6 +73,8 @@ export type NotificationItem = {
   workspace_id: string;
   task_id: string | null;
   release_id: string | null;
+  /** An Ideas notice's idea; null, or absent from an older answer, for every other kind. */
+  idea_id?: string | null;
   actor_id: string;
   created_at: number;
   read: boolean;
@@ -91,7 +122,7 @@ export function hrefOf(view: NotificationView, before: number | null = null) {
 
 /** Only kinds this page knows, with the IDs a link needs, are shown; anything else is left out rather than guessed at. */
 export function shownItems(page: NotificationPage): NotificationItem[] {
-  return page.items.filter((item) => SHOWN_KINDS.includes(item.kind) && (item.kind === "approval" ? !!item.release_id : !!item.task_id));
+  return page.items.filter((item) => SHOWN_KINDS.includes(item.kind) && (item.kind === "approval" ? !!item.release_id : isIdeaNotice(item.kind) ? !!item.idea_id : !!item.task_id));
 }
 
 /** The headline, in the demo's words where it has them ("Ready for you to check"). */
@@ -105,6 +136,15 @@ export function headlineOf(item: NotificationItem, actor: string) {
       return "A release waits for your approval";
     case WORK_LOG_REVIEW:
       return "A work log to check before it's shared";
+    case TEST_REPORT:
+      return `${actor} filed a test report`;
+    case "idea_submitted":
+      return `A new idea from ${actor}`;
+    case "idea_accepted":
+    case "idea_rejected":
+    case "idea_duplicate":
+    case "idea_reopened":
+      return IDEA_HEADLINE[item.kind];
     default:
       return PAYMENT_HEADLINE[item.kind];
   }
@@ -114,9 +154,13 @@ export function headlineOf(item: NotificationItem, actor: string) {
 export function linkOf(item: NotificationItem): { href: string; label: string } {
   const room = `/w/${encodeURIComponent(item.workspace_id)}`;
   if (item.kind === "approval") return { href: `${room}/ship`, label: "Open Ship" };
+  // An idea opens in the Ideas page's Sheet: a new one from the inbox, the sender's own under Your ideas.
+  if (item.kind === "idea_submitted") return { href: pageHref(item.workspace_id, { idea: item.idea_id ?? null }), label: "Review idea" };
+  if (isIdeaNotice(item.kind)) return { href: pageHref(item.workspace_id, { tab: "mine", idea: item.idea_id ?? null }), label: "Open your idea" };
   const task = `${room}/tasks/${encodeURIComponent(item.task_id ?? "")}`;
   if (isPaymentNotice(item.kind)) return { href: task, label: "Open" };
   if (item.kind === WORK_LOG_REVIEW) return { href: `${task}/work-log`, label: "Review work log" };
+  if (item.kind === TEST_REPORT) return { href: task, label: "Open task" };
   return item.kind === "review_request" ? { href: task, label: "Review it" } : { href: task, label: "Open the task" };
 }
 
@@ -128,7 +172,7 @@ export function emptyOf(view: NotificationView) {
     case "done":
       return "Nothing marked done in the last 90 days.";
     default:
-      return "Nothing for you right now. Mentions, review requests and approvals show here.";
+      return "Nothing for you right now. Mentions, review requests, approvals, test reports and ideas show here.";
   }
 }
 

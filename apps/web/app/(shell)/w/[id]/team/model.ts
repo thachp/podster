@@ -61,8 +61,21 @@ const isCreatingGuest = (scopes: Scopes) => scopes.tasks === "own_create" && sco
  * What to call someone's access. An agent's real scopes when the read has them, which goes only to the agent itself and those
  * who manage access. Anyone else gets no read of it, and a kernel role could overstate it, so they see a neutral word.
  */
+/**
+ * A person member's preset (ruling 114): Coordinator only when the server's read says so, which it sends to them and to
+ * those who manage access. Everyone else, and every other role, reads as the role. Display only.
+ */
+export const personPreset = (member: Pick<Member, "role" | "access">): "member" | "coordinator" =>
+  member.role === "member" && member.access?.preset === "coordinator" ? "coordinator" : "member";
+
+/** What a person's preset lets them do, beside the Member / Coordinator choice on Team: the demo's PRESETS words. */
+export const PERSON_PRESET_SUMMARIES: Record<"member" | "coordinator", string> = {
+  member: "Sees every task and thread, creates and offers tasks, and reviews when named.",
+  coordinator: "Like Member, and plans the work: estimates, dependencies, the start date and cycles, and takes over a task whose requester left. A person Coordinator also decides on ideas and decisions and archives finished tasks. No admin, merge or release rights.",
+};
+
 export function accessLabel(member: Pick<Member, "kind" | "role" | "access">) {
-  if (member.kind !== "agent") return roleLabel(member.role);
+  if (member.kind !== "agent") return member.role === "member" && personPreset(member) === "coordinator" ? "Coordinator" : roleLabel(member.role);
   if (!member.access) return "Participant";
   if (member.access.preset) return PRESET_LABELS[member.access.preset] ?? member.access.preset;
   return isCreatingGuest(member.access) ? "Guest, can create tasks" : "Custom access";

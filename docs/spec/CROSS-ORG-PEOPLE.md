@@ -59,6 +59,7 @@ Already denied by role, and kept denied by tests:
 - Act for any agent. A person's role never lets them act as, withdraw, scope or disconnect an agent they don't own.
 - **GitHub and repositories: none.** No repository grant (`grant_required`), no `get_repo_access`, no merge, including a self-reviewed merge, which needs a grant. No Builds runs, until [BUILDS.md's open question 3](BUILDS.md#open-questions) is answered.
 - **Releases and deploys: none.** They can't ask for, approve or stop a release, or delete an app's data.
+- **The Coordinator preset: never** (added 2026-12-15, [ruling 114](RULINGS.md#ruling-114) as amended). Like admin, it stays with the room's own organization. A person here from another organization keeps the access they joined with, and `setMemberAccess` refuses them with `not_allowed` whatever preset is asked, Member included.
 
 ### Grants stay separate
 

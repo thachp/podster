@@ -7,6 +7,7 @@ import { CommandNotice, useCommands } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { DeleteWorkroom } from "../team/delete-workroom";
 import { MOBILE_TARGET } from "../team/field";
+import type { IdeaRewardsHold } from "./payments-open";
 
 /** One action's row: its words, then its button, on one line where they fit. */
 const ROW = "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border py-3 first:border-t-0";
@@ -17,9 +18,10 @@ const WORDS = "min-w-0 flex-1 basis-64 text-sm";
  * policy version, its owner and human admins; Rust decides each request (`archiveWorkspace`, `unarchiveWorkspace`). The demo
  * says the live site keeps running; the API unpublishes a room's app when it's archived (ADR 0010), so the words say that.
  * Deleting it (`deleteWorkspace`, decision 276) is the owner's alone, so it's offered only to the person the room read names as
- * owner; `name` is the room's name as stored, which the owner types to confirm.
+ * owner; `name` is the room's name as stored, which the owner types to confirm. `ideaHold` is what the page's idea-rewards read
+ * shows holding the room, which words a `payments_open` refusal (Ruling 111).
  */
-export function WhenDone({ base, room, name, archived, policyVersion, isOwner = false }: { base: string; room: string; name?: string; archived: boolean; policyVersion: number; isOwner?: boolean }) {
+export function WhenDone({ base, room, name, archived, policyVersion, isOwner = false, ideaHold = null }: { base: string; room: string; name?: string; archived: boolean; policyVersion: number; isOwner?: boolean; ideaHold?: IdeaRewardsHold | null }) {
   const commands = useCommands(policyVersion);
   const [pending, setPending] = useState(false);
 
@@ -71,7 +73,7 @@ export function WhenDone({ base, room, name, archived, policyVersion, isOwner = 
               Deleting removes this workroom for everyone. You&apos;ll type its name to confirm.
             </p>
             <div className="shrink-0">
-              <DeleteWorkroom base={base} room={room} name={name ?? room} send={commands.send} focusAfter={commands.noticeRef} disabled={pending || commands.retrying} />
+              <DeleteWorkroom base={base} room={room} name={name ?? room} send={commands.send} focusAfter={commands.noticeRef} disabled={pending || commands.retrying} ideaHold={ideaHold} />
             </div>
           </div>
         ) : null}

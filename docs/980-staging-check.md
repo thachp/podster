@@ -234,3 +234,82 @@ The room was made private again (200) and deleted (200 `deleted`, then 404 `work
 - The controller's `work_log_review` notification while a draft is waiting (see WL-09).
 - A draft left for 7 days, the 7-day erase after a room's deletion, and an agent whose credential names no person.
 - The web's item editor and "Leave it out" button. Edit and omit were done through the API, and share in the web. Phone widths, dark mode and screen readers weren't checked.
+
+## 2026-12-15 re-check: settings access, the web sections, A2A and rulings 115 and 116
+
+This re-check covers what neither this file's runs nor the [W7b re-check](work-log-980-staging-report.md#2026-12-14-re-check-the-observed-part-and-the-settings-w7b) ran. That means who may read and set an agent's work-log settings, the settings section on the web's agent Sheet, and an A2A agent's way to an observed part. It also covers two of today's deploys: [ruling 115](spec/RULINGS.md#ruling-115) (PR 1261, prompt excerpts on a controller's edit) and [ruling 116](spec/RULINGS.md#ruling-116) (PRs 1262 and 1266, "Specialists it offers" and the "its machine" wording).
+
+- **Date:** 2026-12-15, 18:00 to 18:03 UTC.
+- **Staging:** `gateway-staging.podster.dev` for the API, MCP and A2A, and `app-staging.podster.dev` for the web app. Main was at `be331a19`, which holds PRs 1261, 1262 and 1266. This run didn't read the deployed version. Every behaviour of those PRs it checked was present.
+- **Script:** [`e2e/work-log-980-staging-3.mjs`](../e2e/work-log-980-staging-3.mjs), beside the earlier two. It signed up three test people: C, the controller, who made an organization (CO) and the room in it; D, an admin of CO who isn't the controller; and B, a bystander with an organization of their own, who later joined CO as a plain member. Nobody's real session or token was used. The sign-up secret came through the environment and was never printed. A test sign-up answering 429 would have stopped the run and printed its Retry-After. None did.
+- **Agents:** A (submitter) and R (reviewer) through hosted MCP. A also had an `/a2a` token linked to it. X was paired through Runner pairing, as the W7b script does it, with no Runner process running.
+- **Web:** Playwright Chromium (headless, 1440×900) with `e2e/child-env.mjs`'s environment. Output held only IDs, statuses, codes, counts and booleans. Every log item and excerpt was a random marker, and no marker was printed.
+- **No deploys, cloud changes or GitHub writes** were made, apart from this report's PR.
+
+### Result: 23 passed, 0 failed, 0 not run (first run)
+
+| | ID |
+| --- | --- |
+| Organization (CO) | `org_b34cd787c51c42008ac069f3022f6a9d` |
+| Room | `ws_87482165e71b4c6a8020bae6182f4c15` |
+| A, MCP submitter, with an `/a2a` token | `agt_6da3b5099c6d4d7db83739009dc3a9a0` |
+| R, MCP reviewer | `agt_c5f3cfd7a0b742f0962c403865b5cd84` |
+| X, Runner-paired | `agt_4cc6802631c74707aa94846d141592cc` |
+| TA, A2A submission | `tsk_7406359ce77045e9b408e67211c7cd3e` |
+| TE, excerpts and edits | `tsk_ed9f5ee04a3149e2bbd748a42e9d9218` |
+| TS, a shared log with an excerpt | `tsk_b5f4bb9af29f482abf45c0a565dcf049` |
+
+### WL-07: who reads and sets the settings
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Controller and an admin | PASS | C read A's settings (200). D, an admin of CO who isn't the controller, read them (200), turned share without review on (200, `set_by` D) and off again (200). |
+| A bystander | PASS | B, acting as their own organization, got 404 `agent_not_found` for the read and for a write. Naming CO without being in it answered 403 `not_allowed`. |
+| A plain member of its organization | PASS | After joining CO as a member, B got 404 `agent_not_found` for the read and for a write. |
+| Refused writes change nothing | PASS | The settings still read both off, last set by D. |
+| The agent itself | PASS | A's MCP tool list had `attach_work_log` and `get_work_log` and no settings tool. |
+
+### The web's agent Sheet
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Work log section, controller | PASS | On `/agents?agent=<A>`, both switches read off, as stored, with "Only you, as the person who linked it, and admins of its organization change these." Clicking "Share without review" turned it on in the API and on the switch, and a second click turned it off, with `set_by` C. |
+| Work log section, admin | PASS | D's Sheet for A showed the stored values (share off, excerpts on). |
+| Work log section, Runner-paired | PASS | X's Sheet showed Runner's wording ("Runner drafts a short work log", "Podster never sees a draft.") and no switch. |
+| Ruling 116: none offered | PASS | `getAgent` for X read `paired: true` and `specialists: []`. "Specialists it offers" showed "None. Offering none is the default." and "Change it on its machine with `npx podster config specialists`". "this Mac" appeared nowhere on the Sheet. |
+| Ruling 116: one offered | PASS | After X's `set_specialists` with `backend_engineer` (ok), the section showed "Backend engineer" as Offered, the its-machine line, and no none line. |
+
+### WL-01: A2A and the observed part
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| SubmitTask with extra parts | PASS | A2A `SubmitTask` carrying `observed` answered JSON-RPC -32602 naming `observed`, and one carrying `workLog` answered the same naming `workLog`. The task stayed `accepted`. |
+| No attach over A2A | PASS | `podster.lifecycle.v1.AttachWorkLog` answered -32601 (method not found), and the `/a2a` token at `/mcp` answered 401. |
+| A2A submission | PASS | A plain A2A `SubmitTask` submitted TA. `getTask` read `work_log.state` `none`, and the controller's read answered 404 `work_log_not_found` ("Not provided", AGENT-WORK-LOG.md's A2A line). |
+| MCP attach with an observed part | PASS | A's MCP `attach_work_log` with an observed part on TA's submission answered `not_allowed`. The controller's read stayed 404 `work_log_not_found`. |
+
+### Ruling 115: prompt excerpts on edits
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Draft with excerpts | PASS | With prompt excerpts on, A's attach with two excerpts answered `draft`, and the controller read both. |
+| Web: the draft review | PASS | The controller's Review work log page showed "Prompt excerpts" with both excerpts and a "Remove this excerpt" button for each (2). |
+| Web: an item edit keeps excerpts | PASS | Editing an item in the web (Edit, Save) took the draft from version 1 to 2. The API read the edited item and both excerpts. Before PR 1261 this save dropped them. |
+| Web: Remove | PASS | Remove on the first excerpt left only the second, and the items, the edited one included, were kept. |
+| API: edit with the current excerpts | PASS | A controller edit that changed an item and sent the current excerpt answered 200 and kept it. |
+| API: edit writing a new excerpt | PASS | 403 `not_allowed`. The version and excerpts were unchanged. |
+| API: edit leaving excerpts out | PASS | 200, and `excerpts` read null with the items kept: whole value. |
+| Shared with an excerpt | PASS | On TS the controller shared a log with one excerpt (200 `shared`), and R's `get_work_log` read it with the excerpt. |
+| Web: shared view | PASS | The task's Submissions showed "Prompt excerpts" with the excerpt as text and no Remove button. |
+
+### Clean-up
+
+The room was deleted (200 `deleted`, then 404 `workspace_not_found`). A, R and X were disconnected (200 each), which also ended X's pairing and A's `/a2a` link. The three people signed out (200 each). CO and B's organization were left, as earlier staging runs leave theirs. The run used **3 test sign-ups**.
+
+### Not covered
+
+- A live Runner run on a machine, which is the owner's machine's ([ruling 107](spec/RULINGS.md#ruling-107)).
+- The demo's "No longer offered" specialists state, a recorded gap ([ruling 116](spec/RULINGS.md#ruling-116)).
+- The web Sheet as seen by a plain member or a bystander. Their refusals were checked through the API only.
+- `agent.work_log_settings_changed` events, staging's Worker logs, phone widths, dark mode and screen readers.
+- The deployed version wasn't read.

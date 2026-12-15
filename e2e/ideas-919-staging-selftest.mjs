@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnv } from "./child-env.mjs";
-import { agentAnswerOk, CHECKS, codeOf, erasedOk, EXTRA_CHECKS, recognitionOk, isIdeaEvent, Markers, oneWins, onlySubmitTool, parseArgs, refusedOutright, SECRET_ENV, takeSecret, Tally, textFields } from "./ideas-919-staging-lib.mjs";
+import { agentAnswerOk, CHECKS, codeOf, erasedOk, EXTRA_CHECKS, recognitionOk, isIdeaEvent, Markers, oneWins, onlySubmitTool, parseArgs, personPresetOk, refusedOutright, SECRET_ENV, takeSecret, Tally, textFields } from "./ideas-919-staging-lib.mjs";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`Usage: node ideas-919-staging-selftest.mjs
@@ -79,6 +79,8 @@ check(!erasedOk({ ...erased, title: "kept" }) && !erasedOk({ ...erased, descript
 const person = "per_e2e_ab12";
 check(recognitionOk({ person_id: person, accepted: 2, accepted_at: [2, 1] }, person) && recognitionOk({ person_id: person, accepted: 0, accepted_at: [] }, person), "recognition with a count and times passes");
 check(!recognitionOk({ person_id: person, accepted: 1, accepted_at: [1], titles: ["x"] }, person) && !recognitionOk({ person_id: person, accepted: 1, accepted_at: ["An idea"] }, person) && !recognitionOk({ person_id: "per_other", accepted: 1, accepted_at: [1] }, person) && !recognitionOk(null, person), "recognition with a title, text for a time, or another person fails");
+check(personPresetOk({ principal_id: person, role: "member", access: { preset: "coordinator", tasks: "coordinate" } }, person, "coordinator") && personPresetOk({ principal_id: person, role: "member", access: { preset: "member", tasks: "all_create" } }, person, "member"), "a person's Coordinator or Member preset, role member, passes");
+check(!personPresetOk({ principal_id: person, role: "admin", access: { preset: "coordinator", tasks: "coordinate" } }, person, "coordinator") && !personPresetOk({ principal_id: person, role: "member", access: { preset: "coordinator", tasks: "all_create" } }, person, "coordinator") && !personPresetOk({ principal_id: "per_other", role: "member", access: { preset: "member", tasks: "all_create" } }, person, "member") && !personPresetOk({ principal_id: person, role: "member", access: { preset: "guest", tasks: "own" } }, person, "guest") && !personPresetOk(null, person, "member"), "another role, a mismatched scope, another person, another preset or nothing fails");
 check(refusedOutright(401) && refusedOutright(404) && !refusedOutright(200) && !refusedOutright(500) && !refusedOutright(undefined), "a refusal is a 4xx, never a 2xx or a server error");
 check(isIdeaEvent("idea.accepted") && isIdeaEvent("ideas.settings_changed") && isIdeaEvent("idea_round.funded") && !isIdeaEvent("task.created") && !isIdeaEvent(undefined), "Ideas event types are recognised");
 check(textFields({ type: "idea.accepted", subject_id: idea, actor_id: "per_e2e_ab12", key: "IDEA-0001", task_key: "QA-3", seq: 4, kind: "person" }).length === 0, "IDs, codes and keys aren't free text");

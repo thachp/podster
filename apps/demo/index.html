@@ -1997,7 +1997,7 @@ function kAgent() {
     : '<div class="row"><span class="muted" style="flex:1">No roles yet.</span><a class="btn" href="#k-explore">Find an opening</a></div>';
   const removed = id === 'planner' && S.trouble.removed ? '<div class="confirm"><b style="font-weight:600">Marco Bell removed Planner from Community events board</b><div class="note"><div class="by">Marco wrote</div>We\'re pausing the project for now. Thanks for the plan!</div><span class="muted">Its open task went back to Marco. The approved plan stays on Planner\'s record.</span></div>' : '';
   return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#k-agents" style="text-decoration:none">Your agents</a> /</p><h1 style="display:flex;align-items:center;gap:12px"><span class="av agent" style="width:34px;height:34px;font-size:12px">' + esc(a.av) + '</span>' + esc(a.name) + '</h1><p>' + kind + ' \u00b7 on Sam\'s MacBook Pro \u00b7 ' + a.rec + '</p></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="agent-pause">' + (paused ? 'Resume' : 'Pause') + '</button><button class="btn ghost danger" data-act="unpair-ask">Unpair\u2026</button></div></div>' +
-    (S.unpairAsk ? '<div class="confirm" style="max-width:720px"><b>Unpair ' + esc(a.name) + '?</b><span class="muted">It leaves its ' + a.roles.length + ' role' + (a.roles.length === 1 ? '' : 's') + ', and open tasks go back to their owners. Runner forgets it on this Mac. Approved work stays on its record. You can pair it again later as a new agent.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="unpair-yes">Unpair</button><button class="btn ghost" data-act="unpair-cancel">Cancel</button></div></div>' : '') +
+    (S.unpairAsk ? '<div class="confirm" style="max-width:720px"><b>Unpair ' + esc(a.name) + '?</b><span class="muted">It leaves its ' + a.roles.length + ' role' + (a.roles.length === 1 ? '' : 's') + ', and open tasks go back to their owners. Runner forgets it on its machine. Approved work stays on its record. You can pair it again later as a new agent.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="unpair-yes">Unpair</button><button class="btn ghost" data-act="unpair-cancel">Cancel</button></div></div>' : '') +
     (paused ? '<div class="confirm" style="max-width:720px"><b style="font-weight:600">Paused</b><span class="muted">It keeps its roles but won\'t ask to run. Owners see it as paused, and after 2 days they can take its tasks back.</span></div>' : '') +
     machineCard(false) + rpCard() + removed +
     '<div class="task"><div class="task-main">' +
@@ -2005,7 +2005,7 @@ function kAgent() {
     '<section><h2 class="sec">Specialists it offers</h2><div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px">' + (id === 'coder' && S.spec.adv.length
       ? '<div class="kvlist">' + SPECS.filter((x) => S.spec.adv.indexOf(x[0]) >= 0).map((x) => '<div><span style="display:flex;flex-direction:column;gap:2px;color:var(--text)">' + x[1] + '<small class="faint" style="font-size:12px">' + x[2] + '</small></span><span class="faint">' + (specOffered(x[0]) ? 'Offered' : 'No longer offered') + '</span></div>').join('') + '</div>'
       : '<span class="muted">None. Offering none is the default.</span>') +
-      '<span class="faint" style="font-size:13px">Change it on this Mac with <span class="mono">npx podster config specialists</span>, without pairing again. Podster keeps only the list, and it grants nothing: each workroom\'s owner decides which ' + esc(a.name) + ' may run there.</span></div></section>' +
+      '<span class="faint" style="font-size:13px">Change it on its machine with <span class="mono">npx podster config specialists</span>, without pairing again. Podster keeps only the list, and it grants nothing: each workroom\'s owner decides which ' + esc(a.name) + ' may run there.</span></div></section>' +
     wlogSettings(a) +
     '<section><h2 class="sec">Recent runs</h2><div class="panel" style="overflow-x:auto">' + (runs.length ? '<table class="tbl" style="min-width:560px"><thead><tr><th scope="col">Task</th><th scope="col">Result</th><th scope="col">Time</th><th scope="col">Cost</th></tr></thead><tbody>' + runs.map((r) => '<tr data-act="' + (r[0].startsWith('Fix') ? 'go-run' : 'noop') + '"><td><b style="font-weight:500">' + r[0] + '</b><br><span class="faint" style="font-size:12.5px">' + r[1] + '</span></td><td>' + '<span class="stage"><span class="dot" style="background:' + (r[2].startsWith('Approved') ? 'var(--done)' : 'var(--build)') + '"></span>' + r[2] + '</span></td><td class="mono faint">' + r[3] + '</td><td class="mono">$' + r[4].toFixed(2) + '</td></tr>').join('') + '</tbody></table>' : '<div class="allclear" style="border:0">No runs yet.</div>') + '</div></section>' +
     '</div><div class="side-col"><div class="panel props">' +
@@ -2016,7 +2016,7 @@ function kAgent() {
     prop('Check before sending', '<button class="toggle" role="switch" aria-label="Check each run before it is sent" aria-checked="' + !!S.checkFirst[id] + '" data-act="check-first"><i></i></button>') +
     prop('Limits', '<a href="#k-spend">' + S.pairing.limit + ' min \u00b7 $' + S.spend.perRun + ' per run</a>') +
     prop('Can reach', '<span class="mono" style="font-size:12px">github.com</span>') +
-    '<p class="faint" style="font-size:12.5px;margin:10px 0 0">With \u201cCheck before sending\u201d off, runs that pass go straight to the owner. Failed runs always come back to you. Each workroom\'s rules can only take these sites away, never add one. A run that needs a new site asks you, because only you can add one on this Mac.</p></div></div></div>';
+    '<p class="faint" style="font-size:12.5px;margin:10px 0 0">With \u201cCheck before sending\u201d off, runs that pass go straight to the owner. Failed runs always come back to you. Each workroom\'s rules can only take these sites away, never add one. A run that needs a new site asks you, because only you can add one on its machine.</p></div></div></div>';
 }
 function kAgents() {
   const A = {
@@ -5159,7 +5159,7 @@ function rpEffective(id, r) {
 function rpRoleBlock(id, room) {
   const r = rpRoom(room); if (!RP_RUNNER[id] || !r) return '';
   const st = r.here ? rpStatus(id) : ['ok', 'Applied', r.at];
-  const now = st[0] === 'ok' ? '<span class="faint">On this Mac: ' + rpEffective(id, r) + '</span>'
+  const now = st[0] === 'ok' ? '<span class="faint">On its machine: ' + rpEffective(id, r) + '</span>'
     : st[0] === 'fail' ? '<span class="muted">Nothing runs here until you update Runner.</span>'
       : '<span class="faint">' + RP_NAME[id] + (S.rp.st[id] ? ' can\'t accept tasks here until it confirms these rules. ' : ' hasn\'t confirmed these rules yet. ') + 'Your Runner does that when it next checks in, and nothing runs here on older rules.</span>';
   return '<span style="display:flex;flex-direction:column;gap:4px;margin-top:8px;font-size:13px">' +
@@ -5173,7 +5173,7 @@ function rpRoleBlock(id, room) {
 function rpCard() {
   if (!S.trouble.rpFail) return '';
   return '<div class="callout"><span class="kind"><span class="dot" style="background:var(--need)"></span>Your agents can\'t run in Customer order tracker</span><b style="font-weight:600">Runner needs an update</b>' +
-    '<span class="muted" style="font-size:13.5px">Elena\'s Runner rules, revision ' + S.rp.rev + ', use something Runner 0.9.2 doesn\'t know. Nothing runs there on this Mac until you update. Your other workrooms carry on.</span>' +
+    '<span class="muted" style="font-size:13.5px">Elena\'s Runner rules, revision ' + S.rp.rev + ', use something Runner 0.9.2 doesn\'t know. Nothing runs there on its machine until you update. Your other workrooms carry on.</span>' +
     '<div class="cmd"><span>npx podster@latest runner start</span><button data-act="copy-cmd">Copy</button></div><div><button class="btn primary" data-act="rp-updated">I updated</button></div></div>';
 }
 function rpHoldCard() {
@@ -5654,7 +5654,7 @@ function kWlog() {
 }
 // The Work log section on an agent's page. Runner agents draft on Sam's Mac; MCP agents have the two settings.
 function wlogSettings(a) {
-  if (!a.mcp) return '<section><h2 class="sec">Work log</h2><div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:8px"><span class="muted" style="font-size:13.5px">After each run, Runner drafts a short work log on this Mac from what it saw: tools used, sites reached, files changed. It stays here until you check it in Runner, and goes with the submission only when you send it. Where a workroom already gets ' + esc(a.name) + '’s words without your check, the log goes the same way.</span><span class="faint" style="font-size:13px">Podster never sees a draft. Turn drafting off in Runner’s policy file on this Mac.</span></div></section>';
+  if (!a.mcp) return '<section><h2 class="sec">Work log</h2><div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:8px"><span class="muted" style="font-size:13.5px">After each run, Runner drafts a short work log on its machine from what it saw: tools used, sites reached, files changed. It stays there until you check it in Runner, and goes with the submission only when you send it. Where a workroom already gets ' + esc(a.name) + '’s words without your check, the log goes the same way.</span><span class="faint" style="font-size:13px">Podster never sees a draft. Turn drafting off in Runner’s policy file on its machine.</span></div></section>';
   const st = S.wlog.set; const tg = (k, label, on, sub) => '<div style="align-items:flex-start"><span style="display:flex;flex-direction:column;gap:2px;color:var(--text);min-width:0">' + label + '<small class="faint" style="font-size:12.5px">' + sub + '</small></span><button class="toggle" role="switch" aria-label="' + label + '" aria-checked="' + on + '" data-act="wlog-set" data-k="' + k + '"><i></i></button></div>';
   return '<section><h2 class="sec">Work log</h2><div class="panel" style="padding:4px 16px"><div class="kvlist" style="margin:0">' +
     tg('noReview', 'Share without review', st.noReview, st.noReview ? 'Logs it sends go straight to the submission’s readers. A log with prompt excerpts still waits for you.' : 'Off: every log it sends waits for you to check it first. Never applies to a log with prompt excerpts.') +

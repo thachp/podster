@@ -666,13 +666,13 @@ impl Workspace {
     }
 
     /// **A store in the deployment's ledger, from the room** (PR 994's review, item 2): noted when its create is about to
-    /// be sent, as a service database is reserved before its create, and dropped once its deletion counted it gone, while
-    /// `APP_SERVICES` is on. Best effort: the store's own path is never refused or held by it, and the store reconcile's
-    /// hourly walk notes and drops the same names again, so an answer lost here is made right within a walk.
+    /// be sent, as a service database is reserved before its create, and dropped once its deletion counted it gone.
+    /// **Whether or not `APP_SERVICES` is on** (ruling 117, F-2 of the managed services review): the ledger is Podster's
+    /// own object, not a provider, and a store made while the switch is off must still count once it goes on. Best
+    /// effort: the store's own path is never refused or held by it, and the store reconcile's hourly walk notes and drops
+    /// the same names again, so an answer lost here is made right within a walk.
     pub(super) async fn store_in_ledger(&self, name: &str, gone: bool) {
-        if !podster_core::app_store::is_store_name(name)
-            || !crate::app_services::switched_on(&self.env).await
-        {
+        if !podster_core::app_store::is_store_name(name) {
             return;
         }
         let sql = self.state.storage().sql();
@@ -796,10 +796,17 @@ impl Workspace {
                     write(sql, &owed, &Write::Retry, now)?;
                     "service_delete_held"
                 } else {
-                    if matches!(step, DeletionStep::Delete(_)) {
-                        // Its answer isn't trusted: only the read says gone.
-                        provider.delete(id).await;
+                    // Ruling 117, F-5: sent only if D1 describes this ID under exactly the recorded name. An ID that
+                    // names another database is never deleted: the job stops on it, records it and tries again later.
+                    let names_another = matches!(step, DeletionStep::Delete(_))
+                        && provider.delete_named(id, &owed.name).await
+                            == podster_core::app_store::BeforeDelete::NamesAnother;
+                    if names_another {
+                        write(sql, &owed, &Write::Retry, release_now(sql))?;
+                        log(sql, "service_delete_names_another");
+                        return Ok(());
                     }
+                    // Its answer isn't trusted: only the read says gone.
                     let read = provider.read_service(id, &owed.name).await;
                     let now = release_now(sql);
                     match after_read(read, owed.first_gone_at, now) {

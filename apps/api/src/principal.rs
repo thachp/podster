@@ -2281,6 +2281,9 @@ impl Principal {
             return self.in_transaction(move || match path.as_str() {
                 service_ledger::RESERVE => service_ledger::reserve(&store, &body, now),
                 service_ledger::NOTE_STORE => service_ledger::note_store(&store, &body, now),
+                service_ledger::STORES_COUNTED => {
+                    service_ledger::stores_counted(&store, &body, now)
+                }
                 _ => service_ledger::release(&store, &body),
             });
         }

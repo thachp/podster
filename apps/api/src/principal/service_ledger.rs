@@ -9,9 +9,15 @@
 //!   made nothing. A create whose answer was lost keeps its place
 //!   until a later slice settles it; a release that never arrives leaves it counting, which fails closed.
 //! - **Since slice 3, app stores count too** (the build plan's question 4): `store_ledger` notes each `podster-store-` name
-//!   a room records, from the store reconcile's hourly walk while `APP_SERVICES` is on, and drops it once the room's
-//!   record says it is gone. A store is never refused here, only counted: a reservation counts service databases and
-//!   stores together against the deployment cap and the owner's ceiling (`ledger_allows_with_stores`).
+//!   a room records, from the store reconcile's hourly walk and from the room as its create is sent, whether or not
+//!   `APP_SERVICES` is on (ruling 117), and drops it once the room's record says it is gone. A store is never refused
+//!   here, only counted: a reservation counts service databases and stores together against the deployment cap and the
+//!   owner's ceiling (`ledger_allows_with_stores`).
+//! - **No reservation until the stores are counted** (ruling 117, F-2 of the managed services review): stores made
+//!   before the ledger counted them are noted only as the walk reaches them, so until one whole walk has noted every
+//!   room's store, `stores_counted` holds no row and every reservation answers `stores_uncounted`, sending nothing
+//!   (`podster_core::app_services::reserve_allows`). The store reconcile writes the row at the end of such a walk
+//!   ([`STORES_COUNTED`]). It is never taken away: stores are noted from then on as they are made.
 //! - **A confirmed delete gives a place back** (slice 3): the room's deletion job releases a service database's name
 //!   once D1 said gone twice, ten minutes apart, or at once for a name no create was ever sent under.
 //! - **Database names and room IDs only,** never a binding name or a D1 ID.
@@ -22,6 +28,7 @@ pub(crate) const LEDGER: &str = "app_services_ledger";
 pub(crate) const RESERVE: &str = "/internal/service-ledger-reserve";
 pub(crate) const RELEASE: &str = "/internal/service-ledger-release";
 pub(crate) const NOTE_STORE: &str = "/internal/service-ledger-note-store";
+pub(crate) const STORES_COUNTED: &str = "/internal/service-ledger-stores-counted";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS service_ledger (resource_name TEXT PRIMARY KEY CHECK (length(resource_name) BETWEEN 1 AND 64),
@@ -30,10 +37,12 @@ CREATE TABLE IF NOT EXISTS service_ledger (resource_name TEXT PRIMARY KEY CHECK 
 CREATE TABLE IF NOT EXISTS store_ledger (resource_name TEXT PRIMARY KEY CHECK (length(resource_name) BETWEEN 1 AND 64),
   workspace_id TEXT NOT NULL CHECK (length(workspace_id) BETWEEN 1 AND 128),
   noted_at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS stores_counted (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  walk INTEGER NOT NULL CHECK (typeof(walk) = 'integer' AND walk >= 1), counted_at INTEGER NOT NULL);
 ";
 
 pub(super) fn handles(path: &str) -> bool {
-    matches!(path, RESERVE | RELEASE | NOTE_STORE)
+    matches!(path, RESERVE | RELEASE | NOTE_STORE | STORES_COUNTED)
 }
 
 fn field<'a>(body: &'a Value, name: &str) -> R<&'a str> {
@@ -67,9 +76,11 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
                 .map_or(0, |row| int(&row["n"]).max(0) as u64),
         )
     };
-    if let Err(refusal) = podster_core::app_services::ledger_allows_with_stores(
+    let stores_counted = !rows(sql, "SELECT 1 AS c FROM stores_counted", vec![])?.is_empty();
+    if let Err(refusal) = podster_core::app_services::reserve_allows(
         count("service_ledger")?,
         count("store_ledger")?,
+        stores_counted,
     ) {
         return Ok(json!({ "reserved": false, "reason": refusal.code() }));
     }
@@ -130,6 +141,23 @@ pub(super) fn note_store(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     )?
     .is_empty();
     Ok(json!({ "noted": noted }))
+}
+
+/// Records that a whole walk of the store reconcile, `walk`, noted every store the rooms record (ruling 117, F-2), so
+/// reservations may be counted from now on. The first walk to say so is kept; saying it again changes nothing. Answers
+/// `{ "counted": true }`.
+pub(super) fn stores_counted(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
+    exec(sql, SCHEMA, vec![])?;
+    let walk = body["walk"]
+        .as_i64()
+        .filter(|walk| *walk >= 1)
+        .ok_or_else(ApiError::invalid_argument)?;
+    exec(
+        sql,
+        "INSERT INTO stores_counted (singleton, walk, counted_at) VALUES (1, ?, ?) ON CONFLICT (singleton) DO NOTHING",
+        vec![walk.into(), now.into()],
+    )?;
+    Ok(json!({ "counted": true }))
 }
 
 /// Calls the ledger named `name`: [`LEDGER`], or in test builds a room's own.

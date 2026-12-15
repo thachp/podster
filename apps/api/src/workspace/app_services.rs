@@ -933,6 +933,15 @@ impl Workspace {
         )
         .await;
         let reserved = match answer {
+            // Ruling 117, F-2: the ledger can't count the deployment's stores yet, so nothing is reserved or sent, and the
+            // record isn't failed: it waits, and is asked again, as an unanswered ledger is.
+            Ok(answer)
+                if answer["reason"].as_str()
+                    == Some(podster_core::app_services::LedgerRefusal::StoresUncounted.code()) =>
+            {
+                log(&sql, service_id, environment, "service_ledger_unready");
+                return Ok("service_ledger_unready");
+            }
             Ok(answer) => answer["reserved"].as_bool() == Some(true),
             Err(_) => {
                 log(&sql, service_id, environment, "service_ledger_unanswered");

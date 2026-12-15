@@ -7,13 +7,15 @@
 //!   never reaches an app, the content Worker or a Runner, and only this read and the delete job use it. [`size_read`]
 //!   reads an answer strictly: a size only from a `200` that describes exactly the database the room recorded, by its
 //!   ID and its name, with a whole number of bytes.
-//! - **At the cap, writes are refused and reads go on.** An environment is full when any of its databases the room
-//!   last read is at or past [`crate::app_services::MAX_DATABASE_BYTES`] ([`environment_full`]). A database never read
-//!   counts as not full: the cap waits for a size rather than refusing an app that never had one. Nothing is deleted.
+//! - **At the cap, the app's code stops running** (ruling 117, F-1 of the managed services review): its writes and its
+//!   code-running reads are refused, since its code can write while it handles a read; a static host's files still
+//!   serve. An environment is full when any of its databases the room last read is at or past
+//!   [`crate::app_services::MAX_DATABASE_BYTES`] ([`environment_full`]). A database never read counts as not full: the
+//!   cap waits for a size rather than refusing an app that never had one. Nothing is deleted.
 //! - **The content Worker learns it from one key per label** in the serve entries' namespace, which only the private
-//!   API writes: [`storage_full_key`], holding [`STORAGE_FULL_VALUE`]. Present, the content Worker refuses a write to
-//!   any host of that label, production's or a preview's, with [`APP_STORAGE_FULL`]; absent, it counts the write as
-//!   before. The key's prefix holds `_`, which no host can, so no serve entry and no stop key is ever one.
+//!   API writes: [`storage_full_key`], holding [`STORAGE_FULL_VALUE`]. Present, the content Worker refuses a write or a
+//!   read to any host with code of that label, production's or a preview's, with [`APP_STORAGE_FULL`], before it is
+//!   counted; absent, it counts the request as before. The key's prefix holds `_`, which no host can, so no serve entry and no stop key is ever one.
 //!   `packages/contracts/serve-entry.fixture.json` holds the form both sides are tested against.
 //! - **Read again hourly** ([`READ_INTERVAL_MS`]), and a read that decides nothing keeps the last size.
 use crate::app_services::{is_resource_name, MAX_DATABASE_BYTES};
@@ -25,9 +27,10 @@ use crate::release::is_label;
 pub const STORAGE_FULL_PREFIX: &str = "_full:";
 /// What the key holds. Its presence is what counts; the content Worker reads the value exactly.
 pub const STORAGE_FULL_VALUE: &str = "full";
-/// The content Worker's refusal of a write while the key is there: `507`, and this code.
+/// The content Worker's refusal of a write or a code-running read while the key is there: `507`, and this code.
 pub const APP_STORAGE_FULL: &str = "app_storage_full";
-/// The content Worker's refusal of a write while the key can't be read: `503`, and this code. It fails closed.
+/// The content Worker's refusal of a write or a code-running read while the key can't be read: `503`, and this code.
+/// It fails closed.
 pub const APP_STORAGE_UNKNOWN: &str = "app_storage_unknown";
 /// How often the room reads each made database's size again: hourly, the store reconcile's pace.
 pub const READ_INTERVAL_MS: i64 = 60 * 60 * 1000;

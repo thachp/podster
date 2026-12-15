@@ -92,6 +92,8 @@ async function room(): Promise<Room> {
     sql.exec("CREATE TABLE test_content_provider_off (x INTEGER)");
     sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", label);
   });
+  // The deployment's stores counted, as a whole store walk says (ruling 117, F-2): reservations decide by the limits.
+  await principal(ledger).fetch("https://principal/internal/service-ledger-stores-counted", { method: "POST", body: JSON.stringify({ walk: 1 }) });
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
   const added = await switchedOn(() => api(owner, "POST", `/v1/workspaces/${id}/app-services`, { binding: "ORDERS", kind: "d1", expected_version: 0 }));
   expect(added.status).toBe(200);
@@ -189,14 +191,15 @@ export function appServicesDeleteCases() {
         // Off: the job asks nothing, and the work stays owed.
         await pass(r, T, { services: false });
         expect(await calls()).toEqual([]);
-        // On: each is deleted by its ID and read; the first not-found is noted, and the ledger still holds both places.
+        // On: each is read first, so a delete goes only to the database the room recorded under its name (ruling 117,
+        // F-5), deleted by its ID and read; the first not-found is noted, and the ledger still holds both places.
         await pass(r, T);
-        expect((await calls()).sort()).toEqual(dbs.flatMap((row) => [["delete", row.resource_id], ["read", row.resource_id]]).sort());
+        expect((await calls()).sort()).toEqual(dbs.flatMap((row) => [["read", row.resource_id], ["delete", row.resource_id], ["read", row.resource_id]]).sort());
         expect((await owed(r)).map((row) => [row.first_gone_at, row.gone_at, row.next_at])).toEqual([[T, null, T + SPAN], [T, null, T + SPAN]]);
         expect(await held(r)).toHaveLength(2);
         // A millisecond inside the ten minutes: nothing is due.
         await pass(r, T + SPAN - 1);
-        expect(await calls()).toHaveLength(4);
+        expect(await calls()).toHaveLength(6);
         // Ten minutes on: read gone again, gone, and only then is each place given back.
         await pass(r, T + SPAN);
         expect((await owed(r)).map((row) => [row.gone_at, row.place_released_at, row.next_at])).toEqual([[T + SPAN, T + SPAN, null], [T + SPAN, T + SPAN, null]]);
@@ -205,12 +208,33 @@ export function appServicesDeleteCases() {
         // Only what the room recorded was ever touched; nothing more is sent.
         expect((await storeState()).databases).toEqual([other]);
         await pass(r, T + 5 * SPAN);
-        expect(await calls()).toHaveLength(6);
+        expect(await calls()).toHaveLength(8);
         // The name is free again, and a new service makes new databases.
         expect((await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-services`, { binding: "ORDERS", kind: "d1", expected_version: v + 1 }))).status).toBe(200);
         expect(await make(r, "production")).toEqual({ code: "made" });
         const [fresh] = await resources(r);
         expect(dbs.map((row) => row.resource_name)).not.toContain(fresh.resource_name);
+      });
+
+      // Ruling 117, F-5 of the managed services review: the delete goes by ID, so the job first reads the ID's
+      // description and sends the delete only when D1 names it exactly as the room recorded it.
+      it("never deletes an ID D1 describes under another name: it stops, records the try and asks again later", async () => {
+        const r = await room();
+        expect(await make(r, "production")).toEqual({ code: "made" });
+        const [db] = await resources(r);
+        expect((await del(r)).status).toBe(200);
+        await stores("/fault", { op: "read", kind: "otherName", times: 1 });
+        await pass(r, T);
+        // Read, never deleted; the database is still there, nothing is noted gone, and the try is counted.
+        expect(await calls()).toEqual([["read", db.resource_id]]);
+        expect((await storeState()).databases).toEqual([{ uuid: db.resource_id, name: db.resource_name }]);
+        expect((await owed(r)).map((row) => [row.first_gone_at, row.gone_at, row.attempts, row.next_at > T])).toEqual([[null, null, 1, true]]);
+        expect(await held(r)).toHaveLength(1);
+        // Described as recorded once more: deleted, and read.
+        const [{ next_at: next }] = await owed(r);
+        await pass(r, next);
+        expect(await calls()).toEqual([["read", db.resource_id], ["read", db.resource_id], ["delete", db.resource_id], ["read", db.resource_id]]);
+        expect((await storeState()).databases).toEqual([]);
       });
 
       it("is allowed in an archived room, since it only takes away", async () => {
@@ -264,7 +288,7 @@ export function appServicesDeleteCases() {
         expect((await held(r)).sort()).toEqual([production.resource_name, lost.find((db) => db !== ordersDb)!.name].sort());
         // Pass two: now it is deleted by the ID found, and read.
         await pass(r, T);
-        expect((await calls()).slice(1)).toEqual([["delete", ordersDb.uuid], ["read", ordersDb.uuid]]);
+        expect((await calls()).slice(1)).toEqual([["read", ordersDb.uuid], ["delete", ordersDb.uuid], ["read", ordersDb.uuid]]);
         await pass(r, T + SPAN);
         expect((await owed(r))[1]).toMatchObject({ gone_at: T + SPAN, place_released_at: T + SPAN });
         // The live database was never deleted.
@@ -301,7 +325,7 @@ export function appServicesDeleteCases() {
         // The host serves nothing now: deleted.
         await inRoom(r.id, (sql) => sql.exec("UPDATE serve_state SET label = NULL, label_current = NULL, release_id = NULL, script_name = NULL"));
         await pass(r, T + 5_000);
-        expect((await calls()).map(([op]) => op)).toEqual(["delete", "read"]);
+        expect((await calls()).map(([op]) => op)).toEqual(["read", "delete", "read"]);
       });
     });
 
@@ -320,7 +344,7 @@ export function appServicesDeleteCases() {
         await boundRelease(r, "served");
         await retire(r, "preview");
         await pass(r, T);
-        expect(await calls()).toEqual([["delete", preview.resource_id], ["read", preview.resource_id]]);
+        expect(await calls()).toEqual([["read", preview.resource_id], ["delete", preview.resource_id], ["read", preview.resource_id]]);
         await pass(r, T + SPAN);
         expect((await owed(r))[0]).toMatchObject({ gone_at: T + SPAN, place_released_at: T + SPAN });
         // Production's, still served, is untouched.
@@ -344,7 +368,7 @@ export function appServicesDeleteCases() {
         const [fresh] = await resources(r);
         await boundRelease(r, "served", 2, label);
         await pass(r, T);
-        expect(await calls()).toEqual([["delete", old.resource_id], ["read", old.resource_id]]);
+        expect(await calls()).toEqual([["read", old.resource_id], ["delete", old.resource_id], ["read", old.resource_id]]);
         await pass(r, T + SPAN);
         expect((await owed(r))[0]).toMatchObject({ resource_id: old.resource_id, gone_at: T + SPAN });
         expect((await storeState()).databases.map((db) => db.uuid)).toEqual([fresh.resource_id]);
@@ -449,9 +473,9 @@ export function appServicesDeleteCases() {
         expect(woken.next_wake_at).toBeGreaterThan(before[0].next_wake_at);
         // Its deletion job runs: the database deleted by its ID and read gone twice, ten minutes apart, its place given back.
         await pass(r, T);
-        expect(await calls()).toEqual([["delete", db.resource_id], ["read", db.resource_id]]);
+        expect(await calls()).toEqual([["read", db.resource_id], ["delete", db.resource_id], ["read", db.resource_id]]);
         await pass(r, T + SPAN);
-        expect(await calls()).toEqual([["delete", db.resource_id], ["read", db.resource_id], ["read", db.resource_id]]);
+        expect(await calls()).toEqual([["read", db.resource_id], ["delete", db.resource_id], ["read", db.resource_id], ["read", db.resource_id]]);
         expect((await owed(r))[0]).toMatchObject({ gone_at: T + SPAN, place_released_at: T + SPAN });
         expect(await held(r)).toEqual([]);
         // The store is still owed: the room stays listed, its count noted down.
@@ -459,7 +483,7 @@ export function appServicesDeleteCases() {
         // The store's job runs too; its confirmed delete is the last, and the room leaves the list.
         await inRoom(r.id, (sql) => void sql.exec("DROP TABLE test_app_store_provider_off"));
         await pass(r, T + SPAN);
-        expect((await calls()).filter(([, key]) => key === store.uuid)).toEqual([["delete", store.uuid], ["read", store.uuid]]);
+        expect((await calls()).filter(([, key]) => key === store.uuid)).toEqual([["read", store.uuid], ["delete", store.uuid], ["read", store.uuid]]);
         expect(await owingRow(r.id)).toHaveLength(1);
         await pass(r, T + 2 * SPAN);
         expect(await all(r.id, "SELECT gone_at FROM app_store WHERE label = ?", retired)).toEqual([{ gone_at: T + 2 * SPAN }]);
@@ -503,7 +527,7 @@ export function appServicesDeleteCases() {
         expect(await inRoom(r.id, schemaVersionOf)).toBe(newest);
         // Then the store's deletion runs, and its confirmed delete takes the room off the owing list.
         await pass(r, T, { services: false });
-        expect((await calls()).filter(([, key]) => key === store.uuid)).toEqual([["delete", store.uuid], ["read", store.uuid]]);
+        expect((await calls()).filter(([, key]) => key === store.uuid)).toEqual([["read", store.uuid], ["delete", store.uuid], ["read", store.uuid]]);
         await pass(r, T + SPAN, { services: false });
         expect(await all(r.id, "SELECT gone_at FROM app_store WHERE label = ?", retired)).toEqual([{ gone_at: T + SPAN }]);
         expect(await owingRow(r.id)).toEqual([]);
@@ -544,6 +568,16 @@ export function appServicesDeleteCases() {
           .then(async (res: Response) => ({ status: res.status, body: (await res.json().catch(() => null)) as any }));
         const store = (n: number) => `podster-store-${n.toString(16).padStart(32, "0")}`;
         const svc = (n: number) => `podster-svc-${n.toString(16).padStart(32, "0")}`;
+        // Ruling 117, F-2: until a whole store walk has said the stores are counted, nothing is reserved, however
+        // empty the ledger looks, and nothing is held for it.
+        expect((await call("reserve", { resource_name: svc(0), workspace_id: "ws_a" })).body).toEqual({ reserved: false, reason: "stores_uncounted" });
+        expect((await call("stores-counted", { walk: 0 })).status).toBe(400);
+        expect((await call("stores-counted", {})).status).toBe(400);
+        expect((await call("reserve", { resource_name: svc(0), workspace_id: "ws_a" })).body).toEqual({ reserved: false, reason: "stores_uncounted" });
+        expect((await call("stores-counted", { walk: 3 })).body).toEqual({ counted: true });
+        // Said again, it changes nothing.
+        expect((await call("stores-counted", { walk: 4 })).body).toEqual({ counted: true });
+        expect(await runInDurableObject(principal(ledger), (_: any, state: any) => state.storage.sql.exec("SELECT walk FROM stores_counted").toArray())).toEqual([{ walk: 3 }]);
         for (let n = 0; n < 50; n++) expect((await call("reserve", { resource_name: svc(n), workspace_id: "ws_a" })).body).toEqual({ reserved: true });
         // Two stores, noted: 52 databases, 24.96 USD a month. Noting is never refused, and once per name.
         expect((await call("note-store", { resource_name: store(1), workspace_id: "ws_a" })).body).toEqual({ noted: true });

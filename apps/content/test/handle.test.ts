@@ -1285,8 +1285,10 @@ describe("a host whose release carries code", () => {
   });
 
   // Issue 892's storage cap (decision 279, question 2; `podster_core::app_storage`): a managed database at 500 MB has its
-  // label's key written by the private API, and while it is there the app's writes are refused and its reads go on.
-  it("refuses a write while the label's storage-cap key is there, 507 app_storage_full, before it is counted, and reads go on", async () => {
+  // label's key written by the private API, and while it is there every request that would run the app's code is
+  // refused, its reads too, since its code can write while it handles one (ruling 117, F-1 of the managed services
+  // review). A static host's files never run code and still serve.
+  it("refuses a write while the label's storage-cap key is there, 507 app_storage_full, before it is counted", async () => {
     const w = codeWorld();
     const key = storageFullKey("k3v9q2");
     expect(key).toBe(`${fixture.storage_full_prefix}k3v9q2`);
@@ -1297,29 +1299,51 @@ describe("a host whose release carries code", () => {
     // Never counted, never sent, and the key read as a serve entry is, with its cache lifetime.
     expect([w.counted, w.sent]).toEqual([[], []]);
     expect(w.reads.filter((read) => read.key === key)).toEqual(WRITE_METHODS.map(() => ({ key, cacheTtl: KV_CACHE_SECONDS })));
-    // Reads go on: counted against the read cap and served by the app.
-    const page = await get(w, "/api/items");
-    expect([page.status, await page.text(), w.readsCounted]).toEqual([200, "<h1>app</h1>", ["k3v9q2"]]);
     // Another label's key changes nothing for this one.
     w.kv.delete(key!);
     w.kv.set(storageFullKey("other")!, fixture.storage_full_value);
     expect((await get(w, "/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS })).status).toBe(200);
-    expect([w.counted, w.order.filter((step) => step !== "read")]).toEqual([["k3v9q2"], ["dispatch", "count", "dispatch"]]);
+    expect([w.counted, w.order.filter((step) => step !== "read")]).toEqual([["k3v9q2"], ["count", "dispatch"]]);
   });
 
-  it("refuses a write as unknown, 503 app_storage_unknown, when the key can't be read or holds anything else", async () => {
+  it("refuses a code-running read while the key is there, 507 app_storage_full, before it is counted, and never runs the app", async () => {
+    const w = codeWorld();
+    const key = storageFullKey("k3v9q2")!;
+    w.kv.set(key, fixture.storage_full_value);
+    for (const method of ["GET", "HEAD"]) {
+      for (const path of ["/", "/api/items?x=1", "/assets/app.js"]) {
+        expect(await answerOf(await get(w, path, { method })), `${method} ${path}`).toEqual([507, CODE_OWN, method === "HEAD" ? "" : "app_storage_full\n"]);
+      }
+    }
+    // Never counted against the read cap, never sent, and the key read with its cache lifetime.
+    expect([w.readsCounted, w.sent, w.asked, w.counted, w.order]).toEqual([[], [], [], [], []]);
+    expect(w.reads.filter((read) => read.key === key)).toEqual(Array.from({ length: 6 }, () => ({ key, cacheTtl: KV_CACHE_SECONDS })));
+    // An allowed preflight runs nothing of the app, so it is still answered here.
+    const preflight = await get(w, "/api/items", { method: "OPTIONS", headers: { "access-control-request-method": "POST", "access-control-request-headers": "content-type" } });
+    expect([preflight.status, w.sent]).toEqual([204, []]);
+    // A static host of the same label runs no code, so its files still serve with the key there.
+    w.kv.set(HOST, SCRIPT);
+    expect([(await get(w)).status, w.readsCounted]).toEqual([200, []]);
+    // With the key gone, the same read is counted and served by the app again.
+    w.kv.set(HOST, `${CODE_MARK}${SCRIPT}`);
+    w.kv.delete(key);
+    const page = await get(w, "/api/items");
+    expect([page.status, await page.text(), w.readsCounted]).toEqual([200, "<h1>app</h1>", ["k3v9q2"]]);
+  });
+
+  it("refuses a write or a code-running read as unknown, 503 app_storage_unknown, when the key can't be read or holds anything else", async () => {
     const w = codeWorld();
     const key = storageFullKey("k3v9q2")!;
     w.failReads.keys.add(key);
     expect(await answerOf(await get(w, "/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS }))).toEqual([503, CODE_OWN, "app_storage_unknown\n"]);
+    expect(await answerOf(await get(w, "/api/items"))).toEqual([503, CODE_OWN, "app_storage_unknown\n"]);
     w.failReads.keys.clear();
     for (const value of ["", "FULL", "full ", "stopped", "1"]) {
       w.kv.set(key, value);
       expect(await answerOf(await get(w, "/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS })), JSON.stringify(value)).toEqual([503, CODE_OWN, "app_storage_unknown\n"]);
+      expect(await answerOf(await get(w, "/api/items")), `read ${JSON.stringify(value)}`).toEqual([503, CODE_OWN, "app_storage_unknown\n"]);
     }
-    expect([w.counted, w.sent]).toEqual([[], []]);
-    // A read still goes on.
-    expect((await get(w, "/api/items")).status).toBe(200);
+    expect([w.counted, w.readsCounted, w.sent]).toEqual([[], [], []]);
   });
 
   it("reads the key in the fixture's form for every label, and never as a host's entry or the stop key", () => {

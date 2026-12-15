@@ -118,7 +118,7 @@ export function appStoreDeleteCases() {
         expect((await storeState()).databases).toEqual([db, other]);
         // Not due before its wait: nothing is asked.
         await pass(r, T + 4_999);
-        expect(await calls()).toEqual([["delete", db.uuid], ["read", db.uuid]]);
+        expect(await calls()).toEqual([["read", db.uuid], ["delete", db.uuid], ["read", db.uuid]]);
         // Due: deleted, and the first read of D1's not-found is noted, gone not yet.
         await pass(r, T + 5_000);
         const first = T + 5_000;
@@ -138,8 +138,23 @@ export function appStoreDeleteCases() {
         expect(await row(r)).toMatchObject({ first_gone_at: first, gone_at: first + SPAN, delete_next_at: null, delete_owed_at: T, delete_cause: "owner_deleted", store_id: db.uuid });
         // Once deleted, nothing more is sent; the other store was never touched.
         await pass(r, first + 5 * SPAN);
-        expect(await calls()).toEqual([["delete", db.uuid], ["read", db.uuid], ["delete", db.uuid], ["read", db.uuid], ["read", db.uuid], ["read", db.uuid], ["read", db.uuid]]);
+        expect(await calls()).toEqual([["read", db.uuid], ["delete", db.uuid], ["read", db.uuid], ["read", db.uuid], ["delete", db.uuid], ["read", db.uuid], ["read", db.uuid], ["read", db.uuid], ["read", db.uuid]]);
         expect((await storeState()).databases).toEqual([other]);
+      });
+
+      // Ruling 117, F-5 of the managed services review: a record that holds another database's ID (a fault, a bad
+      // migration, a hand edit) never deletes that database. The job reads the ID first and sends the delete only when
+      // D1 names it exactly as the room recorded it.
+      it("never deletes a database whose ID the record holds under another name: it stops, counts the try and asks again later", async () => {
+        const r = await room();
+        const theirs = await database();
+        await recordStore(r, { uuid: theirs.uuid, name: newName() }, { owed: T });
+        for (const [now, reads] of [[T, 1], [T + 5_000, 2]] as const) {
+          await pass(r, now);
+          expect(await calls(), String(now)).toEqual(Array.from({ length: reads }, () => ["read", theirs.uuid]));
+          expect((await storeState()).databases).toEqual([theirs]);
+          expect(await row(r)).toMatchObject({ first_gone_at: null, gone_at: null, delete_attempts: reads });
+        }
       });
 
       it("forgets a note of gone when D1 describes the store again, and deletes it again", async () => {
@@ -169,7 +184,7 @@ export function appStoreDeleteCases() {
         expect(await row(r)).toMatchObject({ store_id: db.uuid, made_at: T + 5_000, delete_next_at: T + 5_000, first_gone_at: null });
         await pass(r, T + 5_000);
         expect(await row(r)).toMatchObject({ first_gone_at: T + 5_000, gone_at: null });
-        expect(await calls()).toEqual([["list", ""], ["list", ""], ["delete", db.uuid], ["read", db.uuid]]);
+        expect(await calls()).toEqual([["list", ""], ["list", ""], ["read", db.uuid], ["delete", db.uuid], ["read", db.uuid]]);
         expect((await storeState()).databases).toEqual([]);
       });
 
@@ -238,7 +253,7 @@ export function appStoreDeleteCases() {
         // Once that release has ended, nothing can reach the store: deleted.
         await inRoom(r.id, (sql) => sql.exec("UPDATE release SET state = 'failed', failure_code = 'x', finished_at = 1 WHERE id = ?", release));
         await pass(r, T + 15_000);
-        expect(await calls()).toEqual([["delete", db.uuid], ["read", db.uuid]]);
+        expect(await calls()).toEqual([["read", db.uuid], ["delete", db.uuid], ["read", db.uuid]]);
         expect(await row(r)).toMatchObject({ first_gone_at: T + 15_000 });
       });
 
@@ -276,9 +291,11 @@ export function appStoreDeleteCases() {
         const logs = [...source.matchAll(/console_(?:log|error|warn|debug)!\(\s*"([^"]*)",?([\s\S]*?)\);/g)];
         expect(logs.map(([, format]) => format)).toEqual(["store delete: room={} code={}"]);
         expect(logs[0][2].split(",").map((arg) => arg.trim()).filter(Boolean)).toEqual(["release_driver::room_id(sql)", "code"]);
-        // The job sends a delete in one place, by an ID from the room's own record.
-        expect(source.match(/provider\.delete\(/g)?.length).toBe(1);
-        expect(source).toMatch(/DeleteStep::Delete\(id\) => \{\n\s+\/\/ [^\n]*\n\s+provider\.delete\(id\)\.await;/);
+        // The job sends a delete in one place, by an ID and name from the room's own record, and only through the read
+        // that confirms D1 names that ID so (ruling 117, F-5): never the unread delete.
+        expect(source.match(/provider\.delete\(/g)).toBeNull();
+        expect(source.match(/provider\.delete_named\(/g)?.length).toBe(1);
+        expect(source).toMatch(/DeleteStep::Delete\(id\) => \{\n(?:\s+\/\/ [^\n]*\n)+\s+match provider\.delete_named\(id, &name\)\.await \{/);
       });
     });
 

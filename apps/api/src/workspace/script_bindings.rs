@@ -32,6 +32,12 @@
 //! **It runs first,** in a transaction of its own, before the room reads its organization's switch or does its
 //! release bookkeeping (review standard 4), so nothing slower can hold a takedown up or roll it back.
 //!
+//! **The release a script's name names must be its own** (ruling 117, F-4 of the managed services review): the room's
+//! release of that ID, under the script's label, in the namespace's environment. Rule 3(b) exists for whatever wrote
+//! a script, a fault or a misuse of the scripts credential, so it doesn't trust the name's pairing: a preview script
+//! named with a production release's ID would otherwise be judged against production's databases. Otherwise the
+//! script is judged against empty records, so any service database or variable it holds is foreign.
+//!
 //! **Unknown decides nothing:** a list that wasn't sent, a record that can't be read, or a binding that can't be told
 //! is answered `unknown`, and nothing is written. A script whose name isn't this room's, under a label it never had,
 //! is no question for it.
@@ -67,6 +73,26 @@ fn read_binding(entry: &Value) -> ReadBinding<'_> {
         class_name: entry["class_name"].as_str(),
         text: entry["text"].as_str(),
     }
+}
+
+/// Whether `release_id` is this room's release under `label`, in `environment` (`"preview"` or `"production"`), as
+/// `environment_of` reads it. A release whose environment can't be read isn't.
+fn owns_release(sql: &SqlStorage, label: &str, release_id: &str, environment: &str) -> R<bool> {
+    if rows(
+        sql,
+        "SELECT 1 AS o FROM release WHERE id = ? AND label = ?",
+        vec![release_id.into(), label.into()],
+    )?
+    .is_empty()
+    {
+        return Ok(false);
+    }
+    let wanted = if environment == "preview" {
+        podster_core::preview::Environment::Preview
+    } else {
+        podster_core::preview::Environment::Production
+    };
+    Ok(super::preview::environment_of(sql, release_id).is_ok_and(|found| found == wanted))
 }
 
 /// `{ script, bindings, bindings_oversized, serve_entries, may_suspend }` from the reconcile, inside the caller's
@@ -109,6 +135,8 @@ pub(super) fn check_script(sql: &SqlStorage, body: &Value, now: i64) -> R<Option
     {
         return Ok(None);
     }
+    // F-4 (ruling 117): only the release's own record judges the script, and only if the release is this script's.
+    let own_release = owns_release(sql, label, release_id, wanted)?;
     let record = store_record(sql, label)?;
     let record = record.as_ref().map(|row| StoreRecord {
         kind: row["kind"].as_str(),
@@ -127,7 +155,11 @@ pub(super) fn check_script(sql: &SqlStorage, body: &Value, now: i64) -> R<Option
         (false, None) => Read::Unread,
     };
     // The plain variables the script's own release recorded it was given (decision 277): names and hashes, no value.
-    let recorded = super::app_env::recorded(sql, release_id)?;
+    let recorded = if own_release {
+        super::app_env::recorded(sql, release_id)?
+    } else {
+        Some(Vec::new())
+    };
     let variables: Vec<RecordedEnv<'_>> = recorded
         .iter()
         .flatten()
@@ -141,7 +173,11 @@ pub(super) fn check_script(sql: &SqlStorage, body: &Value, now: i64) -> R<Option
         None => OwnEnv::Unreadable,
     };
     // The service databases the script's own release recorded it was bound to (decision 279): names and IDs.
-    let services_recorded = super::app_services::recorded(sql, release_id)?;
+    let services_recorded = if own_release {
+        super::app_services::recorded(sql, release_id)?
+    } else {
+        Some(Vec::new())
+    };
     let services: Vec<ServiceBinding<'_>> = services_recorded
         .iter()
         .flatten()

@@ -10,6 +10,7 @@ import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import { demoConflictText, explainDemoRoomOnlyRefusal, explainVisibilityRefusal, openingSummary, publishBlock, STALE_PREVIEW, suspensionReason, topicLabel, TOPICS, workflowLabel, type PublicPreview, type RoomVisibility } from "./visibility-model";
 import { Notice } from "@/components/design-system/layout";
+import type { IdeaRewardsHold } from "./payments-open";
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 
@@ -67,7 +68,7 @@ export function PreviewFields({ preview }: { preview: PublicPreview }) {
  * DEMO-TO-WEB slice 8, and since issue 739 it's behind Settings → General's "Who can see it" row; Brief shows the value alone.
  * Going public names the hash of exactly the preview shown, so a change since refuses it. Rust decides every request.
  */
-export function VisibilityControls({ roomId, state, isOwner, archived }: { roomId: string; state: RoomVisibility; isOwner: boolean; archived: boolean }) {
+export function VisibilityControls({ roomId, state, isOwner, archived, ideaHold = null }: { roomId: string; state: RoomVisibility; isOwner: boolean; archived: boolean; ideaHold?: IdeaRewardsHold | null }) {
   const early = useEarlyInput<HTMLDivElement>();
   // Neither command takes a policy version: publishing names the view instead.
   const commands = useCommands(null);
@@ -103,7 +104,7 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
   const publish = () =>
     send<RoomVisibility>(`${base}/visibility`, { visibility: "public", view_hash: state.view_hash }, "This workroom is public now, under a new link.", {
       method: "PUT",
-      explain: explainVisibilityRefusal,
+      explain: (code, status) => explainVisibilityRefusal(code, status, ideaHold),
       conflict: STALE_PREVIEW,
     });
 

@@ -1797,7 +1797,8 @@ fn review_after_change(
 }
 
 /// Applies a preset to an agent, adjusts its scopes, or both. Only the server's values are stored, and a preset's role is
-/// never an administrator's. People's access follows their role here, because decision 20 is about agents.
+/// never an administrator's. A person member gets only the Member or Coordinator preset, and only from the owner or a human
+/// admin (ruling 114); otherwise people's access follows their role, because decision 20 is about agents.
 fn handle_change_access(
     sql: &SqlStorage,
     caller: &Caller,
@@ -1810,9 +1811,11 @@ fn handle_change_access(
     require_policy_version(sql, body)?;
     let found = rows(sql, "SELECT kind, org_id, role, guest_can_create FROM member WHERE principal_id = ? AND revoked_at IS NULL", vec![principal.into()])?;
     let member = found.first().ok_or_else(ApiError::invalid_argument)?;
-    if member["kind"].as_str() != Some("agent") {
-        return Err(ApiError::invalid_argument());
-    }
+    let target_kind = match member["kind"].as_str() {
+        Some("agent") => PrincipalKind::Agent,
+        Some("person") => PrincipalKind::Person,
+        _ => return Err(ApiError::invalid_argument()),
+    };
     let preset = match body.get("preset") {
         None => None,
         Some(name) => Some(
@@ -1832,6 +1835,32 @@ fn handle_change_access(
     if preset.is_none() && adjustments.is_none() {
         return Err(ApiError::invalid_argument());
     }
+    // A person member's preset, Member or Coordinator only, by the owner or a human admin (ruling 114): never their own,
+    // never the owner's, a guest's or an admin's, and never scope by scope. The role stays member.
+    if target_kind == PrincipalKind::Person {
+        let owner = rows(sql, "SELECT owner_person_id FROM workspace", vec![])?
+            .first()
+            .and_then(|room| text(&room["owner_person_id"]));
+        let target_role = text(&member["role"]).map_or(Role::None, |role| parse_role(&role));
+        podster_policy::person_access::person_preset_change(
+            caller,
+            caller.id.as_str() == principal,
+            owner.as_deref() == Some(principal),
+            // Coordinator stays with the room's own organization, as admin does (ruling 114, amended).
+            member["org_id"].as_str() == Some(room_owner_org(sql)?.as_str()),
+            target_role,
+            preset,
+            adjustments.is_some(),
+        )
+        .map_err(|refusal| match refusal {
+            podster_policy::person_access::PersonPresetRefusal::NotAllowed => {
+                ApiError::not_allowed()
+            }
+            podster_policy::person_access::PersonPresetRefusal::InvalidArgument => {
+                ApiError::invalid_argument()
+            }
+        })?;
+    }
     let prior = store::granted_scopes(sql, principal)?;
     let mut next = preset.map_or(prior, Preset::scopes);
     for (name, value) in adjustments.into_iter().flatten() {
@@ -1842,7 +1871,7 @@ fn handle_change_access(
     }
     let prior_role = text(&member["role"]).unwrap_or_default();
     let role = preset.map_or(prior_role.clone(), |p| p.role_name().to_string());
-    let answer = |scopes| json!({ "principal_id": principal, "role": role, "access": access_json(PrincipalKind::Agent, parse_role(&role), scopes) });
+    let answer = |scopes| json!({ "principal_id": principal, "role": role, "access": access_json(target_kind, parse_role(&role), scopes) });
     // On someone holding an opening, an explicit call counts even with the same values: it's the room choosing to keep
     // them there, and releasing the opening mustn't undo that.
     let holds_opening = !rows(
@@ -1879,8 +1908,8 @@ fn handle_change_access(
         caller,
         "member.access_changed",
         principal,
-        Some(json!({ "role": prior_role, "access": access_json(PrincipalKind::Agent, parse_role(&prior_role), prior) }).to_string()),
-        Some(json!({ "role": role, "access": access_json(PrincipalKind::Agent, parse_role(&role), next) }).to_string()),
+        Some(json!({ "role": prior_role, "access": access_json(target_kind, parse_role(&prior_role), prior) }).to_string()),
+        Some(json!({ "role": role, "access": access_json(target_kind, parse_role(&role), next) }).to_string()),
         now,
     )?;
     record_event(

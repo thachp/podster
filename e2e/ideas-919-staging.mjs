@@ -1,10 +1,13 @@
-// Staging check for issue 919's Ideas, phase 1 (slice I7): ID-01 to ID-08 in docs/spec/IDEAS.md section 12, without
-// rewards. The report is docs/ideas-919-staging-report.md.
+// Staging check for issue 919's Ideas, phase 1 (slice I7): ID-01 to ID-08 in docs/spec/IDEAS.md section 12, and
+// phase 1's erase, withdraw, archive and restore, blocks and recognition (sections 7.1, 8 and 10), without rewards.
+// The report is docs/ideas-919-staging-report.md.
 //
 //   cd e2e && PODSTER_E2E_SIGNUP_SECRET="<staging's test sign-up secret>" node ideas-919-staging.mjs
 //
 // It signs up five test people on staging (owner, admin, member, guest, outsider), connects three MCP agents (member,
-// coordinator, guest), runs the checks and then deletes the room, disconnects the agents and signs the people out.
+// coordinator, guest) as the owner, then a sixth person (an organization admin, a plain member of the room) and their
+// agent, so a block on that person can be seen to reach their agent's ideas. It runs the checks and then deletes the
+// room, disconnects the agents and signs the people out.
 // Output: IDs, statuses, codes, counts and booleans only. Every idea title, description, reject reason and file name
 // is a random marker that is never printed. Web checks use Playwright with child-env.mjs's environment.
 //
@@ -20,7 +23,7 @@
 // the room private, deleting it, disconnecting an agent or signing a person out); 2 for a bad argument or no secret.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { agentAnswerOk, codeOf, isIdeaEvent, Markers, oneWins, onlySubmitTool, ideaTools, parseArgs, refusedOutright, STAGING, STAGING_APP, takeSecret, Tally, textFields, USAGE } from "./ideas-919-staging-lib.mjs";
+import { agentAnswerOk, codeOf, erasedOk, isIdeaEvent, Markers, oneWins, onlySubmitTool, ideaTools, parseArgs, recognitionOk, refusedOutright, STAGING, STAGING_APP, takeSecret, Tally, textFields, USAGE } from "./ideas-919-staging-lib.mjs";
 
 const parsed = parseArgs(process.argv.slice(2));
 if (parsed.help) {
@@ -111,8 +114,11 @@ try {
   const act = (who, idea, verb, body) => who.dash("POST", `${W}/ideas/${idea}/${verb}`, body, { retry: false });
   const list = (who, view) => who.dash("GET", `${W}/ideas${view ? `?view=${view}` : ""}`);
   const agentSubmit = (a, title, description) => a.call("submit_idea", { idempotency_key: key(), workspace_id: room, title, description });
+  /** Each idea's submit key, by marker name, so a replay after an erase can be checked. */
+  const submitKeys = {};
   const newIdea = async (who, name) => {
-    const s = await submit(who, M.make(`${name}t`), `What I tried: ${M.make(`${name}d`)}`);
+    submitKeys[name] = key();
+    const s = await who.dash("POST", `${W}/ideas`, { title: M.make(`${name}t`), description: `What I tried: ${M.make(`${name}d`)}` }, { retry: false, idempotencyKey: submitKeys[name] });
     if (!s.ok) throw new Error(`submit ${name}: ${s.status} ${s.code}`);
     return s.body;
   };
@@ -402,6 +408,163 @@ try {
     rec("ID-07", "Web checks", null, "Playwright isn't installed in e2e/node_modules");
   }
 
+  // ---------------- Phase 1's other parts: erase, withdraw, archive and restore, blocks, recognition ----------------
+  // ID-01 to ID-08 don't name these, but phase 1 has them (IDEAS.md sections 7.1, 8 and 10, and the contract's routes).
+  // They run after ID-07's reads, since erasing idea A changes what it shows, and before ID-08, so its event, history and
+  // notification checks cover their events too. Rewards stay out (IDEA_REWARDS is off), and so does a person Coordinator.
+  const roomy = await setSettings({ monthly_limit: 12 });
+  rec("setup", "Raise the monthly limit for the remaining checks", roomy.ok && roomy.body?.monthly_limit === 12, `limit=${roomy.status} ${roomy.body?.monthly_limit}`);
+
+  await step("erase", "Erase a new idea", async () => {
+    const e = await newIdea(guest, "e");
+    ids.ideaErase = e.id;
+    const sentBefore = (await settingsOf(guest)).body?.sent_this_month;
+    const triager = await act(owner, e.id, "erase", { version: e.version });
+    const er = await act(guest, e.id, "erase", { version: e.version });
+    const own = await read(guest, e.id);
+    const tri = await read(owner, e.id);
+    // The same submit, with the same key and body: the room answers its first answer, with the text scrubbed.
+    const replay = await guest.dash("POST", `${W}/ideas`, { title: M.get("et"), description: `What I tried: ${M.get("ed")}` }, { retry: false, idempotencyKey: submitKeys.e });
+    const again = await act(guest, e.id, "erase", { version: er.body?.version });
+    const sentAfter = (await settingsOf(guest)).body?.sent_this_month;
+    const hits = M.hits([er.body, own.body, tri.body, replay.body], ["et", "ed"]);
+    rec("erase", "A triager can't erase another's idea", triager.status === 403 && triager.code === "not_allowed", `owner on guest's=${triager.status} ${triager.code}`);
+    rec("erase", "Erasing a new idea withdraws it and empties its text, for its sender and the triagers", er.ok && er.body?.status === "withdrawn" && erasedOk(er.body) && own.ok && erasedOk(own.body) && tri.ok && erasedOk(tri.body) && tri.body.status === "withdrawn" && hits.length === 0, `erase=${er.status} ${er.body?.status} erased=${erasedOk(er.body)} sender read=${own.status} erased=${erasedOk(own.body)} triager read=${tri.status} ${tri.body?.status} erased=${erasedOk(tri.body)} text-hits=${hits.join(",") || "none"}`);
+    rec("erase", "A replayed submit answers the idea without its text", replay.ok && replay.body?.id === e.id && replay.body?.title === null && replay.body?.description === null && M.hits(replay.body, ["et", "ed"]).length === 0, `replay=${replay.status} same idea=${replay.body?.id === e.id} title null=${replay.body?.title === null} description null=${replay.body?.description === null} text-hits=${M.hits(replay.body, ["et", "ed"]).length}`);
+    rec("erase", "Once only, and the month's count stays", again.status === 409 && again.code === "invalid_transition" && sentAfter === sentBefore, `erase again=${again.status} ${again.code} sent_this_month ${sentBefore}->${sentAfter}`);
+  });
+
+  await step("erase", "Erase an accepted idea", async () => {
+    const a0 = await read(guest, ideaA.id);
+    const er = await act(guest, ideaA.id, "erase", { version: a0.body?.version });
+    const tri = await read(admin, ideaA.id);
+    const replay = await guest.dash("POST", `${W}/ideas`, { title: M.get("at"), description: `What I tried: ${M.get("ad")}` }, { retry: false, idempotencyKey: submitKeys.a });
+    const t = await taskOf(owner, taskA);
+    const inbox = (await list(owner, "inbox")).body?.ideas ?? [];
+    const row = inbox.find((i) => i.id === ideaA.id);
+    const hits = M.hits([er.body, tri.body, replay.body, row], ["at", "ad", "file"]);
+    rec("erase", "Erasing past new leaves an ID-only row: status, history and task kept, text and files gone", er.ok && er.body?.status === "accepted" && erasedOk(er.body) && tri.ok && erasedOk(tri.body) && tri.body.status === "accepted" && (tri.body.history ?? []).length >= 1 && tri.body.task?.id === taskA && hits.length === 0, `erase=${er.status} ${er.body?.status} erased=${erasedOk(er.body)} triager read=${tri.status} ${tri.body?.status} history moves=${tri.body?.history?.length} task kept=${tri.body?.task?.id === taskA} attachments=${tri.body?.attachments?.length} in inbox=${!!row} text-hits=${hits.join(",") || "none"}`);
+    rec("erase", "The replayed submit of the accepted idea carries no text", replay.ok && replay.body?.id === ideaA.id && M.hits(replay.body, ["at", "ad", "file"]).length === 0, `replay=${replay.status} same idea=${replay.body?.id === ideaA.id} title null=${replay.body?.title === null} text-hits=${M.hits(replay.body, ["at", "ad", "file"]).length}`);
+    rec("erase", "The task made from it keeps the triager's words and its link", t && (t.title ?? "").includes(M.get("ta")) && JSON.stringify(t.from_ideas) === JSON.stringify([ideaA.id]), `task title kept=${(t?.title ?? "").includes(M.get("ta"))} from_ideas=${JSON.stringify(t?.from_ideas) === JSON.stringify([ideaA.id]) ? "[idea A]" : JSON.stringify(t?.from_ideas)}`);
+    const file = await owner.dash("GET", `${W}/files/${fileA}`);
+    log("erase: idea A's file afterwards", file.status, file.body?.state ?? file.code, "name marker", M.hits(file.body, ["file"]).length);
+  });
+
+  await step("withdraw-archive", "Withdraw", async () => {
+    const w = await newIdea(guest, "w");
+    ids.ideaWithdraw = w.id;
+    const triager = await act(owner, w.id, "withdraw", { version: w.version });
+    const other = await act(member, w.id, "withdraw", { version: w.version });
+    const wd = await act(guest, w.id, "withdraw", { version: w.version });
+    const again = await act(guest, w.id, "withdraw", { version: wd.body?.version });
+    const c0 = await read(guest, ideaC.id);
+    const notNew = await act(guest, ideaC.id, "withdraw", { version: c0.body?.version });
+    const seen = await read(guest, w.id);
+    rec("withdraw-archive", "Its sender withdraws a new idea; a triager can't, and a member who can't read it gets 404", wd.ok && wd.body?.status === "withdrawn" && seen.ok && seen.body.status === "withdrawn" && seen.body.erased === false && triager.status === 403 && triager.code === "not_allowed" && other.status === 404 && other.code === "idea_not_found", `withdraw=${wd.status} ${wd.body?.status} text kept=${seen.body?.erased === false} owner=${triager.status} ${triager.code} member=${other.status} ${other.code}`);
+    rec("withdraw-archive", "Withdrawn is final; a triaged idea can't be withdrawn", again.status === 409 && again.code === "invalid_transition" && notNew.status === 409 && notNew.code === "already_triaged", `withdraw again=${again.status} ${again.code} withdraw a rejected idea=${notNew.status} ${notNew.code}`);
+  });
+
+  await step("withdraw-archive", "Archive and restore", async () => {
+    const n = await newIdea(guest, "n");
+    const archNew = await act(admin, n.id, "archive", { version: n.version });
+    rec("withdraw-archive", "A new idea can't be archived", archNew.status === 409 && archNew.code === "invalid_transition", `archive a new idea=${archNew.status} ${archNew.code}`);
+    const c0 = await read(admin, ideaC.id);
+    const ar = await act(admin, ideaC.id, "archive", { version: c0.body?.version });
+    const archived = (await list(owner, "archived")).body?.ideas ?? [];
+    const inboxA = (await list(owner, "inbox")).body?.ideas ?? [];
+    const byId = await read(guest, ideaC.id);
+    const arAgain = await act(admin, ideaC.id, "archive", { version: ar.body?.version });
+    rec("withdraw-archive", "Archive: leaves the inbox for the archived view, readable by ID, status unchanged", ar.ok && typeof ar.body?.archived_at === "number" && ar.body.status === "rejected" && archived.some((i) => i.id === ideaC.id) && !inboxA.some((i) => i.id === ideaC.id) && byId.ok && byId.body.status === "rejected" && arAgain.status === 409 && arAgain.code === "invalid_transition", `archive=${ar.status} status=${ar.body?.status} archived_at set=${typeof ar.body?.archived_at === "number"} in archived view=${archived.some((i) => i.id === ideaC.id)} in inbox=${inboxA.some((i) => i.id === ideaC.id)} sender read=${byId.status} ${byId.body?.status} archive again=${arAgain.status} ${arAgain.code}`);
+    const rs = await act(admin, ideaC.id, "restore", { version: ar.body?.version });
+    const inboxR = (await list(owner, "inbox")).body?.ideas ?? [];
+    const rsAgain = await act(admin, ideaC.id, "restore", { version: rs.body?.version });
+    rec("withdraw-archive", "Restore: back in the inbox as it was; restoring again is invalid_transition", rs.ok && rs.body?.archived_at === null && rs.body.status === "rejected" && inboxR.some((i) => i.id === ideaC.id) && rsAgain.status === 409 && rsAgain.code === "invalid_transition", `restore=${rs.status} status=${rs.body?.status} archived_at cleared=${rs.body?.archived_at === null} in inbox=${inboxR.some((i) => i.id === ideaC.id)} restore again=${rsAgain.status} ${rsAgain.code}`);
+    // The admin's own idea (rejected by the owner in ID-03): the admin can neither archive nor restore it.
+    const self = ((await list(admin, "mine")).body?.ideas ?? []).find((i) => i.submitter_id === admin.id);
+    if (!self) throw new Error("the admin's own idea isn't in their list");
+    const s0 = await read(owner, self.id);
+    const selfAr = await act(admin, self.id, "archive", { version: s0.body?.version });
+    const ownerAr = await act(owner, self.id, "archive", { version: s0.body?.version });
+    const selfRs = await act(admin, self.id, "restore", { version: ownerAr.body?.version });
+    const ownerRs = await act(owner, self.id, "restore", { version: ownerAr.body?.version });
+    rec("withdraw-archive", "A triager can't archive or restore their own idea (self_triage); another triager can", selfAr.status === 403 && selfAr.code === "self_triage" && ownerAr.ok && selfRs.status === 403 && selfRs.code === "self_triage" && ownerRs.ok && ownerRs.body?.archived_at === null, `admin archive own=${selfAr.status} ${selfAr.code} owner archive=${ownerAr.status} admin restore own=${selfRs.status} ${selfRs.code} owner restore=${ownerRs.status}`);
+  });
+
+  await step("block", "Blocks", async () => {
+    // A sixth person, a plain member of the room who administers the owner's organization (staging lets only an
+    // organization's admins consent an agent into it), connects an agent, so a block on that person can be seen to reach
+    // their agent's ideas (submitAgentIdea). Blocks follow the room role, so their organization role changes nothing here.
+    let ctl = null;
+    let Actl = null;
+    try {
+      ctl = await newPerson("qa919-controller");
+      const { token } = await owner.must("POST", `/orgs/${team}/invitations`, { role: "admin" });
+      await ctl.must("POST", "/org-invitations/accept", { token });
+      ctl.actingOrg = team;
+      await addPerson(ctl, "member");
+      Actl = await McpAgent.connect(T, ctl, "qa919 controller's agent", { org: team });
+      agents.push(Actl);
+      await owner.addAgent(room, Actl, "member");
+      Object.assign(ids, { controller: ctl.id, Actl: Actl.id });
+      log("controller and agent", ctl.id, Actl.id);
+    } catch (e) {
+      log("controller's agent not connected", String(e?.message ?? e).slice(0, 120));
+    }
+    const byMember = await member.dash("PUT", `${W}/ideas/blocks/${guest.id}`, {});
+    const ownerBlocked = await admin.dash("PUT", `${W}/ideas/blocks/${owner.id}`, {});
+    const adminBlocked = await owner.dash("PUT", `${W}/ideas/blocks/${admin.id}`, {});
+    const agentBlocked = await owner.dash("PUT", `${W}/ideas/blocks/${Am.id}`, {});
+    rec("block", "Only the owner or a human admin blocks; nobody blocks the owner or a human admin; an agent's ID is invalid", byMember.status === 403 && byMember.code === "not_allowed" && ownerBlocked.status === 403 && ownerBlocked.code === "not_allowed" && adminBlocked.status === 403 && adminBlocked.code === "not_allowed" && agentBlocked.code === "invalid_argument", `member blocks guest=${byMember.status} ${byMember.code} admin blocks owner=${ownerBlocked.status} ${ownerBlocked.code} owner blocks admin=${adminBlocked.status} ${adminBlocked.code} owner blocks an agent=${agentBlocked.status} ${agentBlocked.code}`);
+
+    // The owner blocks the member; the admin lifts it.
+    const b = await owner.dash("PUT", `${W}/ideas/blocks/${member.id}`, {});
+    const ms = await submit(member, M.make("bm1t"), M.make("bm1d"));
+    const mSettings = await settingsOf(member);
+    const oSettings = await settingsOf(owner);
+    const mine = (await list(member, "mine")).body?.ideas ?? [];
+    const ownStill = await read(member, ids.ideaM0);
+    rec("block", "Owner blocks the member: their next idea is idea_blocked; no idea hidden, no place removed", b.ok && b.body?.person_id === member.id && b.body?.blocked === true && ms.status === 403 && ms.code === "idea_blocked" && mSettings.body?.blocked === true && JSON.stringify(oSettings.body ?? {}).includes(member.id) && mine.some((i) => i.id === ids.ideaM0) && ownStill.ok, `block=${b.status} blocked=${b.body?.blocked} member submit=${ms.status} ${ms.code} member settings blocked=${mSettings.body?.blocked} owner's settings name the block=${JSON.stringify(oSettings.body ?? {}).includes(member.id)} member's list kept=${mine.some((i) => i.id === ids.ideaM0)} member reads own=${ownStill.status}`);
+    const ub = await admin.dash("DELETE", `${W}/ideas/blocks/${member.id}`, {});
+    const ms2 = await submit(member, M.make("bm2t"), M.make("bm2d"));
+    rec("block", "The admin unblocks the member: they send again", ub.ok && ub.body?.person_id === member.id && ub.body?.blocked === false && ms2.ok, `unblock=${ub.status} blocked=${ub.body?.blocked} member submit=${ms2.status} ${ms2.code ?? ""}`);
+
+    // The agent's controller: blocked by the owner, their agent is refused too; unblocked by the admin, it sends again.
+    if (Actl) {
+      const before = await agentSubmit(Actl, M.make("cb0t"), M.make("cb0d"));
+      const bc = await owner.dash("PUT", `${W}/ideas/blocks/${ctl.id}`, {});
+      const own = await submit(ctl, M.make("cb1t"), M.make("cb1d"));
+      const during = await agentSubmit(Actl, M.make("cb2t"), M.make("cb2d"));
+      const uc = await admin.dash("DELETE", `${W}/ideas/blocks/${ctl.id}`, {});
+      const after = await agentSubmit(Actl, M.make("cb3t"), M.make("cb3d"));
+      rec("block", "A blocked person's own agent is refused idea_blocked too (submitAgentIdea), and sends again once unblocked", codeOf(before) === "ok" && bc.ok && bc.body?.blocked === true && own.code === "idea_blocked" && codeOf(during) === "idea_blocked" && uc.ok && uc.body?.blocked === false && codeOf(after) === "ok" && M.hits([before, during, after]).length === 0, `agent before=${codeOf(before)} block=${bc.status} controller submit=${own.status} ${own.code} agent while blocked=${codeOf(during)} unblock=${uc.status} agent after=${codeOf(after)} text-hits=${M.hits([before, during, after]).length}`);
+    } else {
+      rec("block", "A blocked person's own agent is refused idea_blocked too (submitAgentIdea), and sends again once unblocked", null, "the controller's agent couldn't be connected");
+    }
+
+    // The admin blocks the guest; the owner lifts it.
+    const bg = await admin.dash("PUT", `${W}/ideas/blocks/${guest.id}`, {});
+    const gs = await submit(guest, M.make("bg1t"), M.make("bg1d"));
+    const ug = await owner.dash("DELETE", `${W}/ideas/blocks/${guest.id}`, {});
+    const gs2 = await submit(guest, M.make("bg2t"), M.make("bg2d"));
+    rec("block", "The admin blocks the guest (idea_blocked) and the owner unblocks them", bg.ok && bg.body?.blocked === true && gs.status === 403 && gs.code === "idea_blocked" && ug.ok && ug.body?.blocked === false && gs2.ok, `admin block=${bg.status} guest submit=${gs.status} ${gs.code} owner unblock=${ug.status} blocked=${ug.body?.blocked} guest submit=${gs2.status}`);
+  });
+
+  await step("recognition", "Recognition", async () => {
+    const recog = (who, person) => who.dash("GET", `${W}/ideas/recognition?person=${encodeURIComponent(person)}`);
+    // The guest's ideas A (erased since, still accepted) and B were accepted; the member's race idea was.
+    const guestByMember = await recog(member, guest.id);
+    const guestByOwner = await recog(owner, guest.id);
+    const memberByGuest = await recog(guest, member.id);
+    const outsiderNone = await recog(owner, outsider.id);
+    const bodies = [guestByMember.body, guestByOwner.body, memberByGuest.body, outsiderNone.body];
+    const freeText = bodies.flatMap((b) => textFields(b ?? {}));
+    rec("recognition", "Counts and times only, never a title, for anyone in the room", guestByMember.ok && recognitionOk(guestByMember.body, guest.id) && guestByMember.body.accepted === 2 && guestByMember.body.accepted_at.length === 2 && recognitionOk(guestByOwner.body, guest.id) && memberByGuest.ok && recognitionOk(memberByGuest.body, member.id) && memberByGuest.body.accepted === 1 && recognitionOk(outsiderNone.body, outsider.id) && outsiderNone.body.accepted === 0 && M.hits(bodies).length === 0 && freeText.length === 0, `guest by member=${guestByMember.status} accepted=${guestByMember.body?.accepted} times=${guestByMember.body?.accepted_at?.length} keys=${Object.keys(guestByMember.body ?? {}).sort().join(",")} by owner=${guestByOwner.status} member by guest=${memberByGuest.status} accepted=${memberByGuest.body?.accepted} no-ideas person=${outsiderNone.status} accepted=${outsiderNone.body?.accepted} text-hits=${M.hits(bodies).length} non-ID fields=${freeText.join(",") || "none"}`);
+    const agentId = await recog(owner, Am.id);
+    const byOutsider = await recog(outsider, guest.id);
+    const anon = await T.http(`/api${W}/ideas/recognition?person=${encodeURIComponent(guest.id)}`, { method: "GET", retry: false });
+    rec("recognition", "An agent's ID is refused; an outsider and a signed-out visitor are refused", agentId.code === "invalid_argument" && byOutsider.status === 404 && refusedOutright(anon.status), `agent ID=${agentId.status} ${agentId.code} outsider=${byOutsider.status} ${byOutsider.code} signed out=${anon.status}`);
+  });
+
   // ---------------- ID-08: events, notifications, inboxes ----------------
   await step("ID-08", "Events, notifications and inboxes", async () => {
     await sleep(30_000); // notices go out from the room's outbox alarm
@@ -413,17 +576,20 @@ try {
         if (!r.ok) return { ok: false, status: r.status, items: out };
         const items = r.body?.[listKey] ?? [];
         out.push(...items);
-        after = r.body?.[nextKey] ?? null;
+        // listEvents has no cursor field: its next page starts after the last event's seq.
+        after = nextKey === "seq" ? (items.at(-1)?.seq ?? null) : (r.body?.[nextKey] ?? null);
         if (!after || items.length === 0) break;
       }
       return { ok: true, items: out };
     };
-    const evs = await pages(owner, `${W}/events`, "events", "next_cursor");
+    const evs = await pages(owner, `${W}/events`, "events", "seq");
     const ideaEvs = evs.items.filter((e) => isIdeaEvent(e.type));
     const types = {};
     for (const e of ideaEvs) types[e.type] = (types[e.type] ?? 0) + 1;
     const freeText = [...new Set(ideaEvs.flatMap((e) => textFields(e)))];
     rec("ID-08", "Room events: Ideas events carry IDs and codes, no idea text or file name", evs.ok && ideaEvs.length > 0 && M.hits(evs.items).length === 0, `events=${evs.items.length} idea events=${JSON.stringify(types)} text-hits=${M.hits(evs.items).length} non-ID string fields=${freeText.join(",") || "none"}`);
+    const PHASE1_MOVES = ["idea.erased", "idea.withdrawn", "idea.archived", "idea.restored", "idea.blocked", "idea.unblocked"];
+    rec("ID-08", "Room events record the erase, withdraw, archive, restore, block and unblock moves", PHASE1_MOVES.every((t) => (types[t] ?? 0) > 0), `missing=${PHASE1_MOVES.filter((t) => !types[t]).join(",") || "none"}`);
     const actOwner = await pages(owner, `${W}/activity`, "events", "next_after");
     const actMember = await pages(member, `${W}/activity`, "events", "next_after");
     const actGuest = await pages(guest, `${W}/activity`, "events", "next_after");

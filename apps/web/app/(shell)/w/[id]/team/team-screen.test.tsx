@@ -270,6 +270,13 @@ describe("Team, a person member's preset (ruling 114)", () => {
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   });
 
+  it("offers no preset to a person here from another organization (ruling 114, amended)", () => {
+    const visitor = { principal_id: "per_v", kind: "person" as const, org_id: "org_v", role: "member" as const };
+    render(<TeamScreen {...props} roomOrg="org_a" members={[...props.members, visitor]} names={{ ...props.names, per_v: "Vic Visitor" }} />);
+    expect(within(row("Vic Visitor")).queryByRole("combobox")).not.toBeInTheDocument();
+    expect(within(row("Mia Member")).getByRole("combobox", { name: "Access for Mia Member" })).toBeInTheDocument();
+  });
+
   it("explains a refusal", async () => {
     reply = { status: 403, body: { error: { code: "not_allowed" } } };
     render(<TeamScreen {...props} />);

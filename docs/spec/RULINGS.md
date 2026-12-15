@@ -576,3 +576,5 @@ The live Runner run is deferred to the owner's machine, like RP-16 ([RUNNER-POLI
 - [Decision 20](PRODUCT.md#decisions-needed), which covers agents, is unchanged.
 
 Rust decides: `podster_policy::person_access`, which is pure, and the Workspace. The gateway passes nothing new from the client that decides authority. [ACCESS-CONTROL.md](ACCESS-CONTROL.md) has the matrix row.
+
+**Amendment (2026-12-15, after PR 1257's security review).** The target must hold their place through the room's own organization, the same rule as for admin ([CROSS-ORG-PEOPLE.md](CROSS-ORG-PEOPLE.md#what-they-can-never-do)). A person here from another organization is refused with `not_allowed` whatever preset is asked, Member included, so the route never changes their access. The pure policy takes that fact from the member row's organization and decides before anything is written.

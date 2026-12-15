@@ -24,7 +24,7 @@ fn plain(kind: PrincipalKind, role: Role) -> Caller {
 }
 
 fn change(who: &Caller, preset: Preset) -> Result<Preset, PersonPresetRefusal> {
-    person_preset_change(who, false, false, Role::Member, Some(preset), false)
+    person_preset_change(who, false, false, true, Role::Member, Some(preset), false)
 }
 
 #[test]
@@ -64,6 +64,7 @@ fn never_on_oneself_the_owner_a_guest_or_an_admin() {
             &owner,
             true,
             false,
+            true,
             Role::Member,
             Some(Preset::Coordinator),
             false
@@ -75,6 +76,7 @@ fn never_on_oneself_the_owner_a_guest_or_an_admin() {
             &owner,
             false,
             true,
+            true,
             Role::Member,
             Some(Preset::Coordinator),
             false
@@ -83,7 +85,15 @@ fn never_on_oneself_the_owner_a_guest_or_an_admin() {
     );
     for role in [Role::Guest, Role::Admin, Role::Owner, Role::None] {
         assert_eq!(
-            person_preset_change(&owner, false, false, role, Some(Preset::Coordinator), false),
+            person_preset_change(
+                &owner,
+                false,
+                false,
+                true,
+                role,
+                Some(Preset::Coordinator),
+                false
+            ),
             refused,
             "{role:?}"
         );
@@ -98,7 +108,7 @@ fn preset_only_and_only_member_or_coordinator() {
         assert_eq!(change(&admin, preset), invalid, "{preset:?}");
     }
     assert_eq!(
-        person_preset_change(&admin, false, false, Role::Member, None, true),
+        person_preset_change(&admin, false, false, true, Role::Member, None, true),
         invalid
     );
     assert_eq!(
@@ -106,6 +116,7 @@ fn preset_only_and_only_member_or_coordinator() {
             &admin,
             false,
             false,
+            true,
             Role::Member,
             Some(Preset::Coordinator),
             true
@@ -113,7 +124,27 @@ fn preset_only_and_only_member_or_coordinator() {
         invalid
     );
     assert_eq!(
-        person_preset_change(&admin, false, false, Role::Member, None, false),
+        person_preset_change(&admin, false, false, true, Role::Member, None, false),
         invalid
     );
+}
+
+#[test]
+fn never_a_person_here_from_another_organization_whatever_preset() {
+    let owner = plain(Person, Role::Owner);
+    for preset in [Preset::Coordinator, Preset::Member] {
+        assert_eq!(
+            person_preset_change(
+                &owner,
+                false,
+                false,
+                false,
+                Role::Member,
+                Some(preset),
+                false
+            ),
+            Err(PersonPresetRefusal::NotAllowed),
+            "{preset:?}"
+        );
+    }
 }

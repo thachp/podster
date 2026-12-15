@@ -175,7 +175,7 @@ export function TeamScreen(props: TeamProps) {
                     {isOutsidePerson(member, roomOrg) && !isExternal(member.org_id, viewer) ? <p className="text-sm text-muted-foreground">Here from another organization than this workroom's</p> : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {member.kind === "person" && member.role === "member" && canManage && !archived && !self ? (
+                    {member.kind === "person" && member.role === "member" && canManage && !archived && !self && !isOutsidePerson(member, roomOrg) ? (
                       <PersonPresetSelect name={name} current={personPreset(member)} describedBy={nameId} onChange={(preset) => send(`${base}/members/${encodeURIComponent(member.principal_id)}/access`, { preset }, `${name} now has ${PRESET_LABELS[preset]} access here.`, { method: "PUT" })} />
                     ) : null}
                     {member.kind === "agent" && (canManage || viewer.adminOrgs.includes(member.org_id)) ? (

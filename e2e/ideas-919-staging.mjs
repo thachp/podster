@@ -13,8 +13,8 @@
 // "new month" half can't run on staging (nothing moves a room's clock), so it's recorded as not run and covered by API
 // tests. IDEA_REWARDS and every other gateway switch are left alone: rewards are phase 2.
 //
-// Who may triage: the owner and human admins. A person Coordinator needs a grant that only setMemberAccess's agent path
-// writes (people's access follows their role), so person Coordinators are covered by the API tests, not here.
+// Who may triage: the owner and human admins, and person Coordinators. Since ruling 114 the owner or an admin can make a
+// person a Coordinator through setMemberAccess, but this run doesn't yet, so person Coordinators are covered by the API tests.
 //
 // Exit code: 0 when every check that ran passed; 1 when any check failed or errored, or a clean-up step failed (making
 // the room private, deleting it, disconnecting an agent or signing a person out); 2 for a bad argument or no secret.

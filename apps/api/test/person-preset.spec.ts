@@ -1,12 +1,14 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 
 // A person member's preset through setMemberAccess (the architect's ruling 114 of 2026-12-15): the owner and human admins set
 // Member or Coordinator, preset only; members, guests, Coordinators and agents can't; nobody changes their own; guests, admins
 // and the owner are never the target; updateMember still resets to the role's own scopes. A person made Coordinator this way
-// then triages an idea and archives a completed task through the existing routes. Nothing here has run against staging.
+// then triages an idea and archives a completed task through the existing routes. Amended after security review: a person here
+// from another organization is refused whatever preset is asked; a Coordinator whose organization membership lapsed or began
+// again is refused at the door; and one removed and added again comes back as a plain Member. Nothing here has run on staging.
 
 const BINDINGS = env as any;
 let key: any;
@@ -70,6 +72,7 @@ async function room(): Promise<Room> {
 
 const setPreset = async (r: Room, target: Who, preset: string, who: Who = r.owner, extra: object = {}) =>
   api(who, "PUT", path(r, `/members/${target.id}/access`), { policy_version: await policyVersion(r), preset, ...extra });
+const read = (r: Room, id: string) => api(r.owner, "GET", path(r, `/ideas/${id}`));
 const granted = async (r: Room, who: Who) => (await all(r.id, "SELECT tasks FROM access_grant WHERE principal_id = ?", who.id))[0]?.tasks;
 
 afterEach(async () => {
@@ -162,5 +165,52 @@ describe("a person member's preset (ruling 114)", () => {
     const archived = await api(r.member, "POST", at("/archive"), { version: done.version });
     expect(archived.status, archived.text).toBe(200);
     expect(typeof archived.body.archived_at).toBe("number");
+  });
+  it("refuses a person here from another organization, Coordinator or Member (ruling 114, amended)", async () => {
+    const r = await room();
+    const visitorOrg = `org_pp_visitors_${rooms}`;
+    const visitor: Who = { id: `per_pp_vis_${rooms}`, org: visitorOrg };
+    const email = `visitor${rooms}@example.com`;
+    const invited = await api(r.owner, "POST", path(r, "/invitations"), { policy_version: await policyVersion(r), role: "member", invitee: { kind: "person", email } });
+    expect(invited.status, invited.text).toBe(200);
+    const joined = await api(visitor, "POST", "/v1/invitations/accept", { token: invited.body.token, org_id: visitorOrg }, { verified_email: email });
+    expect(joined.status, joined.text).toBe(200);
+    await alarmPass(stub(r.id));
+    expect(await all(r.id, "SELECT role, org_id FROM member WHERE principal_id = ? AND revoked_at IS NULL", visitor.id)).toEqual([{ role: "member", org_id: visitorOrg }]);
+    const before = await granted(r, visitor);
+    for (const preset of ["coordinator", "member"]) {
+      for (const who of [r.owner, r.admin]) expect(refused(await setPreset(r, visitor, preset, who)), `${preset} by ${who.id}`).toEqual([403, "not_allowed"]);
+    }
+    expect(await granted(r, visitor)).toBe(before);
+    expect(await all(r.id, "SELECT count(*) AS n FROM audit_event WHERE action = 'member.access_changed'")).toEqual([{ n: 0 }]);
+  });
+
+  it("refuses a Coordinator at the door once their organization membership lapsed or began again after their row", async () => {
+    const r = await room();
+    const on = await api(r.owner, "PUT", path(r, "/ideas/settings"), { policy_version: await policyVersion(r), enabled: true, monthly_limit: 3 });
+    expect(on.status, on.text).toBe(200);
+    const idea = await must(r.other, "POST", path(r, "/ideas"), { title: "Search orders by name", description: "A search box at the top." });
+    expect((await setPreset(r, r.member, "coordinator")).status).toBe(200);
+    const reject = (claims?: object) => api(r.member, "POST", path(r, `/ideas/${idea.id}/reject`), { version: idea.version }, claims);
+    // Left the organization: no longer in it at all.
+    expect(refused(await reject({ org: "org_pp_elsewhere", orgs: ["org_pp_elsewhere"], org_since: { org_pp_elsewhere: 1 } }))).toEqual([404, "workspace_not_found"]);
+    // Rejoined: the membership began after the row, so the row's role, and its preset, ended when they left.
+    expect(refused(await reject({ org_since: { [r.member.org]: 4102444800000 } }))).toEqual([404, "workspace_not_found"]);
+    expect((await read(r, idea.id)).body.status).toBe("new");
+    // The same person on their current membership still may.
+    const rejected = await reject();
+    expect(rejected.status, rejected.text).toBe(200);
+  });
+
+  it("brings a removed Coordinator back as a plain Member", async () => {
+    const r = await room();
+    expect((await setPreset(r, r.member, "coordinator")).status).toBe(200);
+    expect(await granted(r, r.member)).toBe("coordinate");
+    const removed = await api(r.owner, "DELETE", path(r, `/members/${r.member.id}`), { policy_version: await policyVersion(r) });
+    expect(removed.status, removed.text).toBe(200);
+    await must(r.owner, "POST", path(r, "/members"), { principal_id: r.member.id, kind: "person", org_id: r.member.org, role: "member", policy_version: await policyVersion(r) }, { target_member: { person: r.member.id, orgs: { [r.member.org]: 1 } } });
+    expect(await granted(r, r.member)).toBe("all_create");
+    const me = await api(r.member, "GET", path(r));
+    expect(me.status, me.text).toBe(200);
   });
 });

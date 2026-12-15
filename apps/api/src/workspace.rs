@@ -1846,6 +1846,8 @@ fn handle_change_access(
             caller,
             caller.id.as_str() == principal,
             owner.as_deref() == Some(principal),
+            // Coordinator stays with the room's own organization, as admin does (ruling 114, amended).
+            member["org_id"].as_str() == Some(room_owner_org(sql)?.as_str()),
             target_role,
             preset,
             adjustments.is_some(),

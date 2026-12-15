@@ -567,7 +567,7 @@ async function harness(behaviour: Behaviour = obeys, config: unknown = policyCon
     // Words as whole tokens, the key as any substring (leaks.ts): a random ID can hold `curl` by chance.
     expect(leaksIn({ lines: lines.map((l) => JSON.parse(l) as unknown), progress, specs: sandbox.specs, record: lifecycle.record, offers: poller.record }, LEAKS)).toEqual([]);
     for (const f of transport.sent) expect(new TextDecoder().decode(f.body)).not.toContain(KEY);
-    for (const line of lines) expect(Object.keys(JSON.parse(line)).every((k) => ["at", "outcome", "agent", "plugin_agent", "workspace", "task", "seq", "count", "status", "code"].includes(k))).toBe(true);
+    for (const line of lines) expect(Object.keys(JSON.parse(line)).every((k) => ["at", "outcome", "agent", "plugin_agent", "workspace", "task", "seq", "count", "status", "code", "wait_s"].includes(k))).toBe(true);
   };
   const made_ = {
     clock, gateway, secrets, state, lines, settle, network, poller, pollerDeps, sandbox, transport, driver, progress, supervised, starts, terminal, prompter, runs, policyCalls, lifecycle, lifecycleDeps, stop, offer, pass, entry, commands, refusals, noLeaks,
@@ -834,6 +834,23 @@ describe("a task edited between the approval and the start", () => {
     expect(await t.pass()).toBe("idle");
     expect(t.policyCalls.filter((c) => c.fn === "consume").map((c) => c.code)).toEqual(["expired"]);
     expect(t.starts).toHaveLength(0);
+  });
+
+  it("an accept refused 429 waits its Retry-After, held to the command's 60 s ceiling, and logs only the code and the wait", async () => {
+    const t = await harness();
+    t.offer(task("tsk_one"));
+    const asks = ["7", "Fri, 15 Jan 2027 08:00:00 GMT", "garbage"];
+    let accepts = 0;
+    t.hostile = (request) => {
+      if (request.capability === "accept_task") accepts++;
+      if (request.capability !== "accept_task" || asks.length === 0) return undefined;
+      return Response.json({ error: { code: "rate_limited" } }, { status: 429, headers: { "retry-after": asks.shift() as string, date: "Fri, 15 Jan 2027 07:00:00 GMT" } });
+    };
+    await t.pass();
+    expect(accepts).toBe(4);
+    expect(t.commands("accept_task")).toHaveLength(1);
+    // 7 s as asked; an hour's date held to 60 s; an unreadable one keeps the third try's backoff, which logs nothing.
+    expect(t.lines.filter((l) => l.includes('"retry_after"')).map((l) => JSON.parse(l) as unknown)).toEqual([7, 60].map((wait_s) => ({ at: "lifecycle.command", outcome: "retry_after", agent: AGENT, code: "rate_limited", wait_s })));
   });
 });
 

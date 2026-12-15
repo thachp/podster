@@ -22,7 +22,7 @@ import { FIELD, MOBILE_TARGET } from "./field";
 import { TeamActions, type TeamAction } from "./team-actions";
 import { LeaveWorkroom } from "./leave-workroom";
 import { AgentInvitation } from "./agent-invitation";
-import { accessLabel, isExternal, isOutsidePerson, nameOf, orgNameOf, otherOrganizations, PRESET_LABELS, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
+import { accessLabel, isExternal, isOutsidePerson, nameOf, orgNameOf, otherOrganizations, PERSON_PRESET_SUMMARIES, personPreset, PRESET_LABELS, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
 import { AddOpening, RoleOpenings, RoleSheet } from "./role-openings";
 
@@ -174,7 +174,10 @@ export function TeamScreen(props: TeamProps) {
                     <p className="text-sm text-muted-foreground">{accessLabel(member)}</p>
                     {isOutsidePerson(member, roomOrg) && !isExternal(member.org_id, viewer) ? <p className="text-sm text-muted-foreground">Here from another organization than this workroom's</p> : null}
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {member.kind === "person" && member.role === "member" && canManage && !archived && !self && !isOutsidePerson(member, roomOrg) ? (
+                      <PersonPresetSelect name={name} current={personPreset(member)} describedBy={nameId} onChange={(preset) => send(`${base}/members/${encodeURIComponent(member.principal_id)}/access`, { preset }, `${name} now has ${PRESET_LABELS[preset]} access here.`, { method: "PUT" })} />
+                    ) : null}
                     {member.kind === "agent" && (canManage || viewer.adminOrgs.includes(member.org_id)) ? (
                       <DsButton kind="plain" size="sm" asChild className={MOBILE_TARGET}>
                         <SheetLink param="agent" target={member.principal_id} aria-describedby={nameId}>
@@ -236,6 +239,34 @@ export function TeamScreen(props: TeamProps) {
       <AccessSheet roomId={roomId} roomName={roomName} viewer={viewer} names={names} orgNames={orgNames} />
       <RoleSheet roomId={roomId} roomName={roomName} label={label} />
     </section>
+  );
+}
+
+/**
+ * A person member's preset, Member or Coordinator (ruling 114), for the owner and human admins, as the demo's Team row draws
+ * it. Never optimistic: it shows the server's value until the refresh after a change. Rust decides who may and to what.
+ */
+function PersonPresetSelect({ name, current, describedBy, onChange }: { name: string; current: "member" | "coordinator"; describedBy: string; onChange: (preset: "member" | "coordinator") => Promise<unknown> }) {
+  const [pending, setPending] = useState(false);
+  return (
+    <select
+      className="h-[26px] w-auto rounded-md border border-input bg-background px-1.5 text-xs"
+      aria-label={`Access for ${name}`}
+      aria-describedby={describedBy}
+      title={PERSON_PRESET_SUMMARIES[current]}
+      value={current}
+      disabled={pending}
+      onChange={async (event) => {
+        const next = event.target.value === "coordinator" ? "coordinator" : "member";
+        if (next === current) return;
+        setPending(true);
+        await onChange(next);
+        setPending(false);
+      }}
+    >
+      <option value="member">Member access</option>
+      <option value="coordinator">Coordinator access</option>
+    </select>
   );
 }
 

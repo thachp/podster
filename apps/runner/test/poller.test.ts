@@ -186,7 +186,7 @@ describe("the inbox loop", () => {
     expect(poller.nextWaitMs(second)).toBe(10_010);
   });
 
-  it("waits as long as a 429 asks, and never less than its backoff", async () => {
+  it("waits as long as a 429 asks, and never less than its interval", async () => {
     const { gateway, deps } = await paired();
     const poller = await Poller.open(deps);
     expect(await poller.pollOnce()).toBe("ok");
@@ -194,6 +194,39 @@ describe("the inbox loop", () => {
     const result = await poller.pollOnce();
     expect(result).toBe("unreachable");
     expect(poller.nextWaitMs(result)).toBe(10_000);
+  });
+
+  it("on a 429 waits its Retry-After, in seconds or as a date, instead of the backoff, up to the backoff's cap", async () => {
+    const { gateway, deps, logged } = await paired();
+    // Answers each capability call from `answers` while it has any, else the stand-in gateway answers.
+    const answers: Response[] = [];
+    const fetch: typeof deps.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.endsWith("/capability/execute") && answers.length > 0) return answers.shift() as Response;
+      return gateway.fetch(input, init);
+    };
+    const poller = await Poller.open({ ...deps, fetch });
+    expect(await poller.pollOnce()).toBe("ok");
+    const limited = (headers: Record<string, string>) => Response.json({ error: { code: "rate_limited" } }, { status: 429, headers });
+    // Five network failures first, so the backoff alone would be 160 s.
+    gateway.executeScript = ["network", "network", "network", "network", "network"];
+    for (let i = 0; i < 5; i++) poller.nextWaitMs(await poller.pollOnce());
+    answers.push(limited({ "retry-after": "45" }));
+    expect(poller.nextWaitMs(await poller.pollOnce())).toBe(45_000);
+    // An hour is held to the backoff's own cap.
+    answers.push(limited({ "retry-after": "3600" }));
+    expect(poller.nextWaitMs(await poller.pollOnce())).toBe(300_000);
+    // An IMF-fixdate, read against the answer's own Date.
+    answers.push(limited({ "retry-after": "Sun, 06 Nov 1994 08:50:37 GMT", date: "Sun, 06 Nov 1994 08:49:37 GMT" }));
+    expect(poller.nextWaitMs(await poller.pollOnce())).toBe(60_000);
+    // Unreadable: the backoff, now at its cap after nine failures.
+    answers.push(limited({ "retry-after": "soon" }));
+    expect(poller.nextWaitMs(await poller.pollOnce())).toBe(300_000);
+    // A 500 keeps its backoff as before.
+    gateway.executeScript = [500];
+    expect(poller.nextWaitMs(await poller.pollOnce())).toBe(300_000);
+    const lines = logged.filter((l) => l.includes('"outcome":"retry_after"'));
+    expect(lines).toEqual([45, 300, 60].map((wait_s) => JSON.stringify({ at: "runner.poll", outcome: "retry_after", agent: AGENT, code: "rate_limited", wait_s })));
   });
 
   it("stops at once on agent_revoked, retires the key, and never resumes by itself", async () => {

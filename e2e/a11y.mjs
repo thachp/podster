@@ -3421,11 +3421,12 @@ async function keyboardPaths(s) {
     } finally {
       await done();
     }
-    // People's access follows their role, so a narrowed member on these screens can't exist. If that changes, this path needs a person.
+    // A person's only presets are Member and Coordinator, given to members only (ruling 114), so a narrowed member on these screens
+    // can't exist. If that changes, this path needs a person. This viewer is a guest, which the route refuses as a target.
     const room = `/v1/workspaces/${s.limitedRoom}`;
     const version = (await s.owner.must("GET", room, undefined, { org: s.teamOrgId })).policy_version;
     const refused = await s.owner.dash("PUT", `${room}/members/${s.viewer.id}/access`, { preset: "member", policy_version: version }, { org: s.teamOrgId });
-    ok(refused.status === 400, `narrowing a person answered ${refused.status} ${refused.code}`);
+    ok(refused.status === 403 && refused.code === "not_allowed", `narrowing a person answered ${refused.status} ${refused.code}`);
   });
 
   await keyboardPath("a completed task's Sheet shows the Approved mark on the approved submission, in view", async () => {

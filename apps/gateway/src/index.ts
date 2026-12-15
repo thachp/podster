@@ -308,8 +308,8 @@ export function sensitiveRoute(method: string, path: string) {
 /** Dashboard commands that create something, or that invite others, and previews, because a preview checks a token. */
 const sensitiveCommand = (method: string, path: string) => method === "POST" && /^\/v1\/(workspaces|workspaces\/[^/]+\/invitations|invitations\/accept|invitations\/preview|invitations\/decline)$/.test(path);
 
-const ERROR_NAMES: Record<number, "BAD_REQUEST" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "UNPROCESSABLE_ENTITY" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "INTERNAL_SERVER_ERROR" | "NOT_IMPLEMENTED" | "GATEWAY_TIMEOUT"> = {
-  400: "BAD_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CONFLICT", 413: "PAYLOAD_TOO_LARGE", 415: "UNSUPPORTED_MEDIA_TYPE", 422: "UNPROCESSABLE_ENTITY", 500: "INTERNAL_SERVER_ERROR", 501: "NOT_IMPLEMENTED", 504: "GATEWAY_TIMEOUT",
+const ERROR_NAMES: Record<number, "BAD_REQUEST" | "UNAUTHORIZED" | "FORBIDDEN" | "NOT_FOUND" | "CONFLICT" | "UNPROCESSABLE_ENTITY" | "PAYLOAD_TOO_LARGE" | "UNSUPPORTED_MEDIA_TYPE" | "TOO_MANY_REQUESTS" | "INTERNAL_SERVER_ERROR" | "NOT_IMPLEMENTED" | "GATEWAY_TIMEOUT"> = {
+  400: "BAD_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CONFLICT", 413: "PAYLOAD_TOO_LARGE", 415: "UNSUPPORTED_MEDIA_TYPE", 422: "UNPROCESSABLE_ENTITY", 429: "TOO_MANY_REQUESTS", 500: "INTERNAL_SERVER_ERROR", 501: "NOT_IMPLEMENTED", 504: "GATEWAY_TIMEOUT",
 };
 
 class AgentRefused extends Error {}
@@ -342,7 +342,7 @@ export async function callApi(env: Pick<Env, "API" | "ASSERTION_SIGNING_JWK" | "
   }
 }
 
-async function runCapability(env: Env, identity: Identity, capability: Capability, args: Record<string, unknown>) {
+async function runCapability(env: Env, identity: Identity, capability: Capability, args: Record<string, unknown>): Promise<{ status: number; body: any; retryAfter?: string }> {
   const response = await callApi(env, identity, toApiCall(capability, args));
   // The public read's views carry only the contract's fields (ADR 0008). Agents aren't served from the page's cache
   // (decision 172): each call reaches the API, so its token is spent and its connection checked.
@@ -358,7 +358,16 @@ async function runCapability(env: Env, identity: Identity, capability: Capabilit
   if (response.status === 200 && capability.name === "create_workroom" && typeof body?.workspace_id === "string") {
     return { status: 200, body: { ...body, link: workroomLink(env, body.workspace_id) } };
   }
-  return { status: response.status, body };
+  return { status: response.status, body, retryAfter: capabilityRetryAfter(response) };
+}
+
+/**
+ * The API's `Retry-After` on a 429, for an Agent Auth client (PR 1256's staging run): the value only, and only when it is
+ * whole seconds or an HTTP date (RFC 9110's IMF-fixdate); anything else is dropped.
+ */
+export function capabilityRetryAfter(response: Response): string | undefined {
+  const value = response.status === 429 ? response.headers.get("retry-after") : null;
+  return value && (/^\d{1,5}$/.test(value) || /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(value)) ? value : undefined;
 }
 
 /** A workroom's address in the app: the application host when there is one, otherwise this Worker's own. */
@@ -528,8 +537,8 @@ export function createAuth(env: Env, { testPeople = false, releases = false, app
             throw error;
           }
           try {
-            const { status, body } = await runCapability(env, identity, definition, args ?? {});
-            if (status >= 400) throw new APIError(ERROR_NAMES[status] ?? "INTERNAL_SERVER_ERROR", { message: body?.error?.code ?? "error", code: body?.error?.code });
+            const { status, body, retryAfter } = await runCapability(env, identity, definition, args ?? {});
+            if (status >= 400) throw new APIError(ERROR_NAMES[status] ?? "INTERNAL_SERVER_ERROR", { message: body?.error?.code ?? "error", code: body?.error?.code }, retryAfter ? { "retry-after": retryAfter } : undefined);
             return body;
           } catch (error) {
             if (error instanceof InvalidArguments) throw new APIError("BAD_REQUEST", { message: "invalid_argument" });

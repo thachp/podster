@@ -2284,6 +2284,7 @@ impl Principal {
                 service_ledger::STORES_COUNTED => {
                     service_ledger::stores_counted(&store, &body, now)
                 }
+                service_ledger::LISTED_STORES => service_ledger::listed_stores(&store, &body, now),
                 _ => service_ledger::release(&store, &body),
             });
         }

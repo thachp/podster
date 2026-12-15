@@ -73,6 +73,7 @@ async function room({ counted = true } = {}): Promise<Room> {
   });
   // The deployment's stores counted, as a whole store walk says (ruling 117, F-2): reservations decide by the limits.
   if (counted) await principal(ledger).fetch("https://principal/internal/service-ledger-stores-counted", { method: "POST", body: JSON.stringify({ walk: 1 }) });
+  if (counted) await principal(ledger).fetch("https://principal/internal/service-ledger-listed-stores", { method: "POST", body: JSON.stringify({ names: [] }) });
   const added = await switchedOn(() => api(owner, "POST", `/v1/workspaces/${id}/app-services`, { binding: "ORDERS", kind: "d1", expected_version: 0 }));
   expect(added.status).toBe(200);
   return { id, owner, ledger };
@@ -170,6 +171,7 @@ export function appServicesMakeCases() {
       expect(await held(r)).toEqual([]);
       expect((await storeState()).calls).toEqual([]);
       await principal(r.ledger).fetch("https://principal/internal/service-ledger-stores-counted", { method: "POST", body: JSON.stringify({ walk: 1 }) });
+      await principal(r.ledger).fetch("https://principal/internal/service-ledger-listed-stores", { method: "POST", body: JSON.stringify({ names: [] }) });
       expect(await make(r, "production")).toEqual({ code: "made" });
       expect((await held(r)).map((row) => row.workspace_id)).toEqual([r.id]);
     });

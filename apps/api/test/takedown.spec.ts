@@ -488,10 +488,10 @@ describe("an operator's suspension of an app", () => {
     // checked when the Worker is compiled, and read here from the same constants.
     const sources = JSON.parse(BINDINGS.TEST_API_SOURCES) as Record<string, string>;
     const constant = (file: string, name: string) => Number(sources[file].match(new RegExp(`const ${name}: (?:i64|usize) = (\\d+);`))?.[1]);
-    const [hosts, failing, stores, queued, taken] = [constant("workspace/takedown.rs", "HOST_FINDINGS"), constant("workspace/takedown.rs", "FINDINGS"), constant("workspace/takedown.rs", "STORE_FINDINGS"), constant("workspace/takedown.rs", "QUEUED_FINDINGS"), constant("reconcile.rs", "ROOM_FINDINGS_TAKEN")];
-    expect([hosts, failing, stores, queued, taken]).toEqual([7, 8, 4, 32, 52]);
-    expect(1 + hosts + failing + stores + queued).toBeLessThanOrEqual(taken);
-    expect(sources["workspace/takedown.rs"].replace(/\s+/g, " ")).toContain("1 + HOST_FINDINGS + FINDINGS + STORE_FINDINGS + QUEUED_FINDINGS <= crate::reconcile::ROOM_FINDINGS_TAKEN as i64");
+    const [hosts, failing, stores, services, queued, taken] = [constant("workspace/takedown.rs", "HOST_FINDINGS"), constant("workspace/takedown.rs", "FINDINGS"), constant("workspace/takedown.rs", "STORE_FINDINGS"), constant("workspace/takedown.rs", "SERVICE_FINDINGS"), constant("workspace/takedown.rs", "QUEUED_FINDINGS"), constant("reconcile.rs", "ROOM_FINDINGS_TAKEN")];
+    expect([hosts, failing, stores, services, queued, taken]).toEqual([7, 8, 4, 4, 32, 56]);
+    expect(1 + hosts + failing + stores + services + queued).toBeLessThanOrEqual(taken);
+    expect(sources["workspace/takedown.rs"].replace(/\s+/g, " ")).toContain("1 + HOST_FINDINGS + FINDINGS + STORE_FINDINGS + SERVICE_FINDINGS + QUEUED_FINDINGS <= crate::reconcile::ROOM_FINDINGS_TAKEN as i64");
     expect(sources["reconcile.rs"]).toContain(".take(ROOM_FINDINGS_TAKEN)");
     // A room has two live hosts at most, so the hosts' share is never short: one default host, by the room's own schema,
     // and one custom hostname, since a room has one open request for one. Each is refused by the room's own schema.

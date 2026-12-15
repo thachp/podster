@@ -103,7 +103,7 @@ const uses = source.match(/taken\.secret/g) ?? [];
 check(uses.length === 1 && /testSessionCookie\(T, label, taken\.secret\)/.test(source), "the script uses the secret only for the test sign-up");
 check(!/console\.(log|error)\([^)]*secret/i.test(source) && !/log\([^)]*taken/.test(source), "the script never logs the secret");
 check(!/process\.env\.PODSTER_E2E_SIGNUP_SECRET/.test(source), "the script reads the secret only through takeSecret");
-check(/chromium\.launch\(\{ env: childEnv\(\) \}\)/.test(source), "its browser starts with child-env.mjs's environment");
+// Its browser's environment is child-env-selftest.mjs's to check: that self-test reads every script here for launches.
 const run = (args, env) => spawnSync(process.execPath, [script, ...args], { cwd: here, env: childEnv({}, env), encoding: "utf8", timeout: 15_000 });
 const help = run(["--help"], process.env);
 check(help.status === 0 && /usage/i.test(help.stdout), "--help prints the usage and exits 0");

@@ -90,6 +90,9 @@ describe("the agent Sheet", () => {
       expect(within(section()).queryByRole("button")).toBeNull();
       expect(within(section()).queryByRole("checkbox")).toBeNull();
       expect(within(section()).getByText("npx podster config specialists")).toBeInTheDocument();
+      // The viewer may not be at the Runner's machine, so the sheet says "its machine" (Ruling 116 wording).
+      expect(section().textContent).toContain("Change it on its machine with npx podster config specialists, without pairing again.");
+      expect(section().textContent).not.toContain("this Mac");
       expect(section().textContent).toContain("each workroom's owner decides which Code Agent may run there.");
     });
 

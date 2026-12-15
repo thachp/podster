@@ -21,7 +21,7 @@ const ROOMS = [
 ];
 
 const calls: { url: string; method: string }[] = [];
-let agent: typeof AGENT & { archived_at?: number | null; paired?: boolean; last_seen_at?: number | null; presence?: string } = { ...AGENT };
+let agent: typeof AGENT & { archived_at?: number | null; paired?: boolean; last_seen_at?: number | null; presence?: string; specialists?: unknown } = { ...AGENT };
 let special: Handler = () => undefined;
 
 function server(url: string, init: RequestInit = {}) {
@@ -72,6 +72,41 @@ describe("the agent Sheet", () => {
     expect(await opened()).toHaveFocus();
     expect(screen.getByText("Organization: Acme")).toBeInTheDocument();
     expect(screen.getByText("Access enabled")).toBeInTheDocument();
+  });
+
+  describe("Specialists it offers (issue 749, ruling 116)", () => {
+    const section = () => screen.getByRole("region", { name: "Specialists it offers" });
+
+    it("lists what its Runner offers, with the catalog's words in catalog order, read-only", async () => {
+      agent = { ...AGENT, specialists: ["full_stack_engineer", "product_manager"] };
+      render(<Screen />);
+      await opened();
+      const rows = within(section()).getAllByRole("listitem");
+      expect(rows.map((row) => row.textContent)).toEqual([
+        "Product managerPlans the work, splits it into tasks and follows each through review.Offered",
+        "Full-stack engineerBuilds a change end to end, from the data to the pages people see.Offered",
+      ]);
+      expect(within(section()).queryByText("No longer offered")).toBeNull();
+      expect(within(section()).queryByRole("button")).toBeNull();
+      expect(within(section()).queryByRole("checkbox")).toBeNull();
+      expect(within(section()).getByText("npx podster config specialists")).toBeInTheDocument();
+      expect(section().textContent).toContain("each workroom's owner decides which Code Agent may run there.");
+    });
+
+    it("says none is the default for an empty list, and drops IDs the catalog doesn't know", async () => {
+      agent = { ...AGENT, specialists: ["<b>evil</b>", 7] };
+      render(<Screen />);
+      await opened();
+      expect(within(section()).getByText("None. Offering none is the default.")).toBeInTheDocument();
+      expect(within(section()).queryByRole("listitem")).toBeNull();
+      expect(section().textContent).not.toContain("evil");
+    });
+
+    it("is hidden when the read carried no list", async () => {
+      render(<Screen />);
+      await opened();
+      expect(screen.queryByRole("region", { name: "Specialists it offers" })).toBeNull();
+    });
   });
 
   describe("last seen, apart from access (issue 841)", () => {

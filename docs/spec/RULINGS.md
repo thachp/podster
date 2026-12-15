@@ -582,3 +582,7 @@ Rust decides: `podster_policy::person_access`, which is pure, and the Workspace.
 ### Ruling 115
 
 2026-12-15, issue [#980](https://github.com/thachp/podster/issues/980), [AGENT-WORK-LOG.md section 5](AGENT-WORK-LOG.md#5-draft-review-and-sharing), architect. A controller's edit of a draft (`PUT .../work-log` with `version`) keeps whole-value semantics for prompt excerpts, as attach does: the body is the whole log, and excerpts left out of it are removed. The API doesn't change. Every client must send the draft's current excerpts with every edit, so an item edit never erases them silently. The web did not, and lost a draft's excerpts on any item edit; it now sends them on every save, and shows them as the demo does: a "Prompt excerpts" part on the draft review with Remove for each, and in the shared view, as plain text only.
+
+### Ruling 116
+
+2026-12-15, issue [#749](https://github.com/thachp/podster/issues/749), architect. The agent sheet's "Specialists it offers" shows only the list its Runner offers now, from `getAgent`'s `specialists`, with each role's catalog label and description, the "None. Offering none is the default." line and the demo's config-command line as text. The demo's "No longer offered" state needs a history of what was offered before, which `getAgent` doesn't carry, so it's a recorded gap and isn't built. The section is read-only and grants nothing.

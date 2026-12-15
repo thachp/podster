@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accessLabel, lastSeenText, relativeTime, seenOf } from "./model";
+import { accessLabel, lastSeenText, offeredSpecialists, relativeTime, seenOf } from "./model";
 
 const NOW = 1_800_000_000_000;
 
@@ -29,5 +29,14 @@ describe("access and last seen (issue 841)", () => {
     expect(relativeTime(NOW - 5 * 3_600_000, NOW)).toBe("5 hours ago");
     expect(relativeTime(NOW - 86_400_000, NOW)).toBe("yesterday");
     expect(relativeTime(NOW - 3 * 86_400_000, NOW)).toBe("3 days ago");
+  });
+});
+
+describe("specialists it offers (issue 749, ruling 116)", () => {
+  it("keeps catalog roles in catalog order, and tolerates a read without a list", () => {
+    expect(offeredSpecialists({})).toBeNull();
+    expect(offeredSpecialists({ specialists: "product_manager" as never })).toBeNull();
+    expect(offeredSpecialists({ specialists: [] })).toEqual([]);
+    expect(offeredSpecialists({ specialists: ["full_stack_engineer", "nope", "product_manager", "product_manager"] })?.map((role) => role.catalog_id)).toEqual(["product_manager", "full_stack_engineer"]);
   });
 });

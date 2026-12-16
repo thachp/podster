@@ -588,6 +588,19 @@ Site requests (issue 1046, [RUNNER-POLICY.md section 12](spec/RUNNER-POLICY.md#1
 
 Not yet run: RP-16, the live Runner run, is the owner's machine's.
 
+## Configured model on staging
+
+[CONFIGURED-MODEL.md](spec/CONFIGURED-MODEL.md). The gateway's `RUNNER_CONFIGURED_MODEL` is `"true"` under `env.staging` in `apps/gateway/wrangler.jsonc`, by the architect's [ruling 119](spec/RULINGS.md#ruling-119), once the whole feature's [security review](security/configured-model-review.md) came back with lows only. It's on once that's deployed with `scripts/deploy-staging`. The top level and every other environment stay unset, production included: a test fails if any of them sets it, or staging sets anything but `"true"`. While it's on, `set_configured_model` is listed and runs only for a Runner pairing that holds it, so an agent's Runner reports its adapter's provider and model, which only the agent and its organization's admins read on `getAgent`.
+
+**A pairing made before the switch was deployed doesn't hold the capability.** Its grants were fixed when it paired, so it reports nothing and its Runner logs `pair_again_for_configured_model`; the Sheet shows Not reported. Pairing again makes a new agent. A Runner older than the configured-model slice never reports. None of CM-01 to CM-08 has run yet: they need a Runner test pre-release that carries the slice and a new pairing on staging.
+
+**Rollback.**
+
+1. Remove `RUNNER_CONFIGURED_MODEL` from `env.staging.vars` in `apps/gateway/wrangler.jsonc`, and put back the test that it's unset everywhere in `apps/gateway/test/configured-model.spec.ts`, in one PR merged through `scripts/merge-gate`.
+2. Deploy with `scripts/deploy-staging`, which ends with `scripts/staging-probes`.
+3. What stops at once: no agent is listed or can run `set_configured_model`, holders of the grant included, and a new pairing isn't made with it. Runners log the refusal and carry on; no run is held.
+4. What stays (review L-1, accepted by ruling 119): records already stored stay readable by the same readers, the agent and its organization's admins, with their time, until the agent disconnects; after 30 days they say "may be out of date". Nothing widens, and there is no bulk clear.
+
 ## Design and the Demo site on staging
 
 Issue 979, [DESIGN-DEMO.md](spec/DESIGN-DEMO.md). `DESIGN_DEMOS` is `"true"` and `CONTENT_DEMO_NAMESPACE` is `"podster-demos"` in the API's staging variables in `apps/api/wrangler.jsonc`, set once the owner deployed the content Worker with the Demo namespace's binding `DEMO_APPS` on 2026-12-07 (`scripts/deploy-content`, probes passed); on once that's deployed with `scripts/deploy-staging`. The namespace's name is a plain setting and grants nothing; it must be neither production's nor the previews' namespace, or no Demo job runs. Each room still starts with Design off, and its owner or a human admin turns it on in Settings. The gateway lists `get_demo`, `publish_demo_revision` and `set_task_design_refs` to agents only while the API answers Design's routes, and Runner's list never holds `publish_demo_revision`. The top level stays unset, and a test fails if any environment but staging sets either. Switching it off again is the same change, deployed the same way: every Demo route then answers `not_found`, the current Demo keeps serving until it's retired, and takedowns, the hourly reconcile and an operator's suspension keep working while the namespace stays set. Not yet run on staging: DD-01 to DD-09 and the peak-memory reading on a 25 MB mockup.

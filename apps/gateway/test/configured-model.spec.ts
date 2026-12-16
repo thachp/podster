@@ -165,11 +165,12 @@ describe("set_configured_model's listing", () => {
     }
   });
 
-  it("is unset at the top level and in every environment, until the security review", () => {
+  it("is on for staging only, exactly \"true\", and unset at the top level and in every other environment (ruling 119)", () => {
     const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
     expect(config.vars?.RUNNER_CONFIGURED_MODEL).toBeUndefined();
-    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.RUNNER_CONFIGURED_MODEL, name).toBeUndefined();
-    expect(e.TEST_WRANGLER).not.toMatch(/"RUNNER_CONFIGURED_MODEL"\s*:/);
+    expect(Object.keys(config.env ?? {})).toContain("staging");
+    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.RUNNER_CONFIGURED_MODEL, name).toBe(name === "staging" ? "true" : undefined);
+    expect(e.TEST_WRANGLER.match(/"RUNNER_CONFIGURED_MODEL"\s*:/g)).toHaveLength(1);
     expect(e.RUNNER_CONFIGURED_MODEL).toBeUndefined();
   });
 

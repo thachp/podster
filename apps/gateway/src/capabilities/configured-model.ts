@@ -6,8 +6,8 @@ import type { Capability } from "./base";
  * `capabilitiesFor` leaves it out of every listing, so MCP, A2A and every Agent Auth client that isn't a Runner pairing
  * never sees or calls it. It's listed and run only for a Runner pairing that holds it, and only while this Worker's
  * `RUNNER_CONFIGURED_MODEL` is exactly "true" ({@link configuredModelSwitchedOn}; `pairing.ts`'s `agentAuthCapabilities`,
- * `referencesHeldBy` and `executableFor`), unset everywhere until Runner's and the web's slices and the security review
- * (section 10). On its call this Worker names the plugin agent and the capability (`runner_pairing`), and the agent's own
+ * `referencesHeldBy` and `executableFor`), which is on for staging alone by ruling 119, after the security review
+ * (section 10), and unset everywhere else. On its call this Worker names the plugin agent and the capability (`runner_pairing`), and the agent's own
  * Principal takes the report only if its pairing, read in Rust now, links that plugin agent. The gateway decides nothing.
  * It's read back only through `getAgent`, by the agent and its organization's admins, never through the agent directory.
  */

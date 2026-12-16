@@ -157,6 +157,32 @@ pub(super) fn event(sql: &SqlStorage, kind: &str, actor: &str, reason: &str, now
     )
 }
 
+/// An agent's own change event, under `podster_core::change_events`' cap: at most so many of `kind` in the window, after
+/// which the change is still written and only its event is left out (the security review of PR 1283, low). Counted from
+/// this Principal's own events in the same transaction.
+pub(super) fn capped_event(
+    sql: &SqlStorage,
+    kind: &str,
+    actor: &str,
+    reason: &str,
+    now: i64,
+) -> R<()> {
+    use podster_core::change_events::{records_change_event, window_start};
+    exec(sql, EVENT_SCHEMA, vec![])?;
+    let recent = rows(
+        sql,
+        "SELECT COUNT(*) AS n FROM agent_event WHERE type = ? AND created_at > ?",
+        vec![kind.into(), window_start(now).into()],
+    )?
+    .first()
+    .and_then(|r| r["n"].as_u64())
+    .unwrap_or(0);
+    if records_change_event(recent) {
+        event(sql, kind, actor, reason, now)?;
+    }
+    Ok(())
+}
+
 fn restore(sql: &SqlStorage, actor: &str, reason: &str, now: i64) -> R<()> {
     exec(
         sql,

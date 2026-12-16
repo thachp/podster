@@ -21,6 +21,7 @@ pub mod app_storage;
 pub mod app_store;
 pub mod asset_links;
 pub mod baseline;
+pub mod change_events;
 pub mod configured_model;
 pub mod custom_marker;
 pub mod cycles;

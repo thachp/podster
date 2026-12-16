@@ -142,6 +142,21 @@ describe("reporting through the agent's own Runner pairing", () => {
     expect(rows).toEqual([]);
     expect(events.map((e) => e.reason)).toEqual(["agent.reported", "agent.cleared"]);
   });
+
+  it("records at most 6 change events an hour; past that the record still changes, with no event (review low of PR 1283)", async () => {
+    const { runner } = await newAgent();
+    const OTHER = { provider: "openai", model: "gpt-6-luna" };
+    for (let i = 0; i < 9; i++) expect((await report(runner, i % 2 === 0 ? REPORT : OTHER)).status).toBe(200);
+    // The ninth report (REPORT) still took: the record is what was last reported.
+    expect((await getAgent(ADMIN, runner.id)).body.configured_model).toMatchObject({ ...REPORT, version: null });
+    expect((await stored(runner.id)).events).toHaveLength(6);
+    // Events older than the hour no longer count.
+    await runInDurableObject(principal(runner.id), (_: any, state: any) => {
+      state.storage.sql.exec("UPDATE agent_event SET created_at = created_at - 3600001 WHERE type = 'agent.configured_model_set'");
+    });
+    expect((await report(runner, OTHER)).status).toBe(200);
+    expect((await stored(runner.id)).events).toHaveLength(7);
+  });
 });
 
 describe("who may report", () => {

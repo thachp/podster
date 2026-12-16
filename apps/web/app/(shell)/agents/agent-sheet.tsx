@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { A2aEndpointSection } from "./a2a-endpoint";
+import { ConfiguredModelSection } from "./configured-model";
 import { ConnectionBadge, LastSeen } from "./connection-badge";
 import { ParticipationPolicySection } from "./participation-policy";
 import { RunnerRulesRoom } from "./runner-rules-room";
@@ -295,6 +296,8 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
       <WorkroomCreationSection allowed={agent.workroom_creation} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
 
       <SpecialistsOffered agent={agent} name={name} />
+
+      <ConfiguredModelSection agent={agent} name={name} organization={organization} />
 
       <WorkLogSettingsSection agentId={agent.id} name={name} paired={agent.paired === true} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
 

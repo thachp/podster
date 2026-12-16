@@ -8,10 +8,12 @@
 //!   transaction that writes. MCP, A2A and every other credential are `not_allowed`; a person never reaches this route.
 //! - **What.** `podster_core::configured_model::check` takes the body whole, or refuses it; `decide_write` says what changes.
 //!   A report replaces the whole record, so a retry is safe and keeps no idempotency record. The same values again move only
-//!   `reported_at`, at most once a minute, with no event. A change records an ID-only `agent.configured_model_set` event.
+//!   `reported_at`, at most once a minute, with no event. A change records an ID-only `agent.configured_model_set` event,
+//!   at most `podster_core::change_events::CHANGE_EVENTS_PER_WINDOW` an hour; past that the record still changes.
 //! - **Who reads.** `getAgent`'s own readers only (`may_read`): the agent and its organization's admins.
-//! - **Ends.** A disconnect clears it. The record also keeps the connection generation it was reported at, and a read shows
-//!   it only while this Principal's Runner pairing is activated at that same generation, so it never outlives its source.
+//! - **Ends.** A disconnect clears it, and so does the next report. Until then the record keeps the connection generation it
+//!   was reported at, and a read shows it only while this Principal's Runner pairing is activated at that same generation:
+//!   once the pairing ends or isn't activated at it, the record is hidden, never shown as its source's.
 //!
 //! The values are never logged and never put in an event.
 use super::*;
@@ -212,7 +214,8 @@ pub(super) fn set(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> 
         } else {
             "agent.reported"
         };
-        archive::event(sql, "agent.configured_model_set", &caller.id, reason, now)?;
+        // At most so many an hour; past that the record still changes, with no event (review low of PR 1283).
+        archive::capped_event(sql, "agent.configured_model_set", &caller.id, reason, now)?;
     }
     Ok(json!({ "configured_model": json(sql)? }))
 }

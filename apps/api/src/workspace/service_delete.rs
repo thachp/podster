@@ -347,8 +347,10 @@ fn parse(body: &Value) -> R<(String, u64)> {
 }
 
 /// `POST app-services/{binding}/delete`, the room's owner's or an admin's, as a person, in the room's transaction. Who
-/// first, then Ship, then the caller's own record, then the body, then core: the name's form, the name typed again, the
-/// version, the service, and whether anything can still reach its databases (`service_still_bound`). Then the service is
+/// first, then the caller's own record, then the body, then core: the name's form, the name typed again, the version,
+/// the service, and whether anything can still reach its databases (`service_still_bound`). **Not refused while Ship is
+/// off** (ruling 117's addendum on F-10): deleting only takes away, a removal as ruling 36 allows the others, so an
+/// existing-repository room, where Ship is locked off, can still delete a service added before the lock. Then the service is
 /// gone, both its environments' databases are owed `owner_deleted`, the version rises, the change is counted, the audit
 /// keeps its binding name and kind, and `app_service.deleted` goes to the room's owner and admins who are people, IDs only.
 pub(super) fn handle_delete(
@@ -362,7 +364,6 @@ pub(super) fn handle_delete(
 ) -> R<Value> {
     let caller = &who.caller;
     super::app_services::may_change(who)?;
-    super::ship::require_on(sql)?;
     podster_policy::app_services::authorize_app_service_change(caller, holds).map_err(
         |denial| {
             // error-codes: not_a_participant, not_allowed

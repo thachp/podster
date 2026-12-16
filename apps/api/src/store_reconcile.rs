@@ -31,7 +31,9 @@
 //!     not `APP_SERVICES` is on (ruling 117). **A walk that noted every store** (begun at the table's start, every room
 //!     answered, every note answered) tells the ledger so at its end, and only then does the ledger reserve a service
 //!     database (ruling 117, F-2 of the managed services review): stores made before they were counted can't leave room
-//!     for services past the ceiling.
+//!     for services past the ceiling. **Each pass also sends the ledger the `podster-store-` names on its whole list**
+//!     (ruling 117's addendum), so an orphan store no room records counts against the ceiling too; a pass whose list the
+//!     ledger didn't take keeps its walk from saying the stores are counted.
 //!   - **A Podster-named store no room records** (`podster-store-…`) is an orphan, told as `store_orphan` and never
 //!     deleted here, only at the end of a walk over every label that every room answered, and only if it was first listed
 //!     in an earlier walk (`podster_core::store_reconcile::is_orphan`), counted by walks, not by the clock. A room that
@@ -322,6 +324,26 @@ fn note_missed(sql: &SqlStorage, at: &Walk) -> R<()> {
     )
 }
 
+/// **The `podster-store-` names on this pass's whole list, sent to the deployment's ledger** (ruling 117's addendum on
+/// F-2), so "counted" means what D1 lists, not only what the rooms record: an orphan store no room records takes its
+/// place under the deployment cap and the owner's ceiling until it is gone from the list. Answers whether the ledger
+/// kept them.
+async fn send_listed(sql: &SqlStorage, env: &Env, list: &[(String, String)]) -> bool {
+    let names: std::collections::BTreeSet<&str> = list
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .filter(|name| podster_core::app_store::is_store_name(name))
+        .collect();
+    crate::principal::service_ledger::call(
+        env,
+        &ledger_name(sql),
+        crate::principal::service_ledger::LISTED_STORES,
+        &json!({ "names": names }),
+    )
+    .await
+    .is_ok()
+}
+
 /// Whether walk `walk` noted every store it reached: this code saw it begin, and nothing went unnoted.
 fn noted_whole(sql: &SqlStorage, walk: i64) -> R<bool> {
     Ok(rows(
@@ -565,6 +587,12 @@ async fn run(sql: &SqlStorage, env: &Env, tally: &mut Tally) -> R<&'static str> 
     };
     untell(sql, STORE_LIST_UNREAD, "d1")?;
     tally.listed = note_listed(sql, &list)?;
+    // Ruling 117's addendum on F-2: every store D1 lists counts in the ledger, orphans no room records among them. Not
+    // answered, this walk can't say the stores are counted, as for a store it couldn't note.
+    if !send_listed(sql, env, &list).await {
+        tally.errors += 1;
+        note_missed(sql, &at)?;
+    }
     let labels = env
         .d1("DB")?
         .prepare("SELECT label, workspace_id FROM app_label_index WHERE label > ? ORDER BY label LIMIT ?")

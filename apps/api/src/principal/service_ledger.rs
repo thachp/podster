@@ -18,6 +18,11 @@
 //!   room's store, `stores_counted` holds no row and every reservation answers `stores_uncounted`, sending nothing
 //!   (`podster_core::app_services::reserve_allows`). The store reconcile writes the row at the end of such a walk
 //!   ([`STORES_COUNTED`]). It is never taken away: stores are noted from then on as they are made.
+//! - **What D1 lists counts too** (ruling 117's addendum on F-2): each pass of the store reconcile sends the
+//!   `podster-store-` names on its whole list of D1's databases ([`LISTED_STORES`]), and the ledger keeps the latest
+//!   such list. A reservation counts the stores the rooms record and the stores D1 lists together, each name once, so
+//!   an orphan store no room records still takes its place under the deployment cap and the owner's ceiling. Until a
+//!   list has arrived, nothing is reserved (`stores_uncounted`), as before a whole walk.
 //! - **A confirmed delete gives a place back** (slice 3): the room's deletion job releases a service database's name
 //!   once D1 said gone twice, ten minutes apart, or at once for a name no create was ever sent under.
 //! - **Database names and room IDs only,** never a binding name or a D1 ID.
@@ -29,6 +34,10 @@ pub(crate) const RESERVE: &str = "/internal/service-ledger-reserve";
 pub(crate) const RELEASE: &str = "/internal/service-ledger-release";
 pub(crate) const NOTE_STORE: &str = "/internal/service-ledger-note-store";
 pub(crate) const STORES_COUNTED: &str = "/internal/service-ledger-stores-counted";
+pub(crate) const LISTED_STORES: &str = "/internal/service-ledger-listed-stores";
+/// The most names one list may send: the longest whole list the reconcile reads.
+const LISTED_MAX: usize =
+    podster_core::app_store::LIST_PAGE * podster_core::app_store::MAX_LIST_PAGES;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS service_ledger (resource_name TEXT PRIMARY KEY CHECK (length(resource_name) BETWEEN 1 AND 64),
@@ -39,10 +48,17 @@ CREATE TABLE IF NOT EXISTS store_ledger (resource_name TEXT PRIMARY KEY CHECK (l
   noted_at INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS stores_counted (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   walk INTEGER NOT NULL CHECK (typeof(walk) = 'integer' AND walk >= 1), counted_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS listed_store (resource_name TEXT PRIMARY KEY CHECK (length(resource_name) BETWEEN 1 AND 64))
+  WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS stores_listed (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  listed_at INTEGER NOT NULL);
 ";
 
 pub(super) fn handles(path: &str) -> bool {
-    matches!(path, RESERVE | RELEASE | NOTE_STORE | STORES_COUNTED)
+    matches!(
+        path,
+        RESERVE | RELEASE | NOTE_STORE | STORES_COUNTED | LISTED_STORES
+    )
 }
 
 fn field<'a>(body: &'a Value, name: &str) -> R<&'a str> {
@@ -76,12 +92,17 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
                 .map_or(0, |row| int(&row["n"]).max(0) as u64),
         )
     };
-    let stores_counted = !rows(sql, "SELECT 1 AS c FROM stores_counted", vec![])?.is_empty();
-    if let Err(refusal) = podster_core::app_services::reserve_allows(
-        count("service_ledger")?,
-        count("store_ledger")?,
-        stores_counted,
-    ) {
+    // Counted only once a whole walk noted every room's store and a whole list of D1's has arrived (ruling 117 and its
+    // addendum on F-2).
+    let stores_counted = !rows(sql, "SELECT 1 AS c FROM stores_counted", vec![])?.is_empty()
+        && !rows(sql, "SELECT 1 AS c FROM stores_listed", vec![])?.is_empty();
+    // The stores the rooms record and the ones D1 lists, each name once: an orphan no room records counts too.
+    let stores = count(
+        "(SELECT resource_name FROM store_ledger UNION SELECT resource_name FROM listed_store)",
+    )?;
+    if let Err(refusal) =
+        podster_core::app_services::reserve_allows(count("service_ledger")?, stores, stores_counted)
+    {
         return Ok(json!({ "reserved": false, "reason": refusal.code() }));
     }
     exec(
@@ -158,6 +179,43 @@ pub(super) fn stores_counted(sql: &SqlStorage, body: &Value, now: i64) -> R<Valu
         vec![walk.into(), now.into()],
     )?;
     Ok(json!({ "counted": true }))
+}
+
+/// **The `podster-store-` names on a whole list of D1's databases** (ruling 117's addendum on F-2), `{ names }`, from
+/// the store reconcile's pass: kept in place of the list before, so a reservation counts every store D1 lists, orphans
+/// no room records among them, as well as those the rooms record. A name not of a store's form, or a list longer than
+/// the reconcile reads, is refused whole and the list before is kept. Answers `{ listed }`, how many are kept.
+pub(super) fn listed_stores(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
+    exec(sql, SCHEMA, vec![])?;
+    let names = body["names"]
+        .as_array()
+        .filter(|names| names.len() <= LISTED_MAX)
+        .ok_or_else(ApiError::invalid_argument)?;
+    let names: Vec<&str> = names
+        .iter()
+        .map(|name| {
+            name.as_str()
+                .filter(|name| podster_core::app_store::is_store_name(name))
+                .ok_or_else(ApiError::invalid_argument)
+        })
+        .collect::<R<_>>()?;
+    exec(sql, "DELETE FROM listed_store", vec![])?;
+    for name in &names {
+        exec(
+            sql,
+            "INSERT INTO listed_store (resource_name) VALUES (?) ON CONFLICT (resource_name) DO NOTHING",
+            vec![(*name).into()],
+        )?;
+    }
+    exec(
+        sql,
+        "INSERT INTO stores_listed (singleton, listed_at) VALUES (1, ?) ON CONFLICT (singleton) DO UPDATE SET listed_at = excluded.listed_at",
+        vec![now.into()],
+    )?;
+    let listed = rows(sql, "SELECT COUNT(*) AS n FROM listed_store", vec![])?
+        .first()
+        .map_or(0, |row| int(&row["n"]));
+    Ok(json!({ "listed": listed }))
 }
 
 /// Calls the ledger named `name`: [`LEDGER`], or in test builds a room's own.

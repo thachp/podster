@@ -157,6 +157,28 @@ export function appStoreDeleteCases() {
         }
       });
 
+      // Ruling 117's addendum on F-5 (the review of PRs 1273 and 1277): the store's path already reaches operators. A
+      // delete stopped on another name counts as a try that decided nothing, so the twelfth in a row is told as the
+      // existing `store_delete_failing`, by the store's name, and nothing is deleted.
+      it("tells operators, as store_delete_failing, of a store whose delete keeps stopping on another name", async () => {
+        const r = await room();
+        const theirs = await database();
+        const name = newName();
+        await recordStore(r, { uuid: theirs.uuid, name }, { owed: T });
+        await inRoom(r.id, (sql) => sql.exec("UPDATE app_store SET delete_attempts = 10 WHERE label = ?", r.label));
+        const told = async () => ((await stub(r.id).fetch("https://do/internal/takedown-check", { method: "POST", body: JSON.stringify({ kind: "wake" }) }).then((res: Response) => res.json() as Promise<any>)).findings as any[])
+          .filter((f) => f.code === "store_delete_failing");
+        await pass(r, T);
+        expect(await row(r)).toMatchObject({ delete_attempts: 11, gone_at: null });
+        expect(await told()).toEqual([]);
+        await pass(r, (await row(r)).delete_next_at);
+        expect(await row(r)).toMatchObject({ delete_attempts: 12, gone_at: null, first_gone_at: null });
+        expect(await told()).toEqual([{ code: "store_delete_failing", subject: name, detail: "unconfirmed" }]);
+        // Only read, never deleted: the other database is still there.
+        expect(await calls()).toEqual([["read", theirs.uuid], ["read", theirs.uuid]]);
+        expect((await storeState()).databases).toEqual([theirs]);
+      });
+
       it("forgets a note of gone when D1 describes the store again, and deletes it again", async () => {
         const r = await room();
         const db = await database();

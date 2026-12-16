@@ -1170,8 +1170,8 @@ describe("Runner's run interface source", () => {
       const allowed = file === "node/claude-driver.ts" || file === "node/claude-engine.ts";
       expect([file, /@anthropic-ai|claude-agent-sdk/.test(text) && !allowed]).toEqual([file, false]);
       // OpenAI only in the experimental adapter's own files (2026-11-22), and named by the policy, broker, transport, CLI and
-      // explanations that wire it in.
-      const openaiFiles = ["core/openai-profile.ts", "node/openai-driver.ts", "node/openai-engine.ts", "core/policy.ts", "core/broker.ts", "core/explain.ts", "core/run-interface.ts", "node/provider-transport.ts", "node/cli.ts"];
+      // explanations that wire it in, and by the configured-model report, which names the adapter's profile (ruling 118).
+      const openaiFiles = ["core/openai-profile.ts", "node/openai-driver.ts", "node/openai-engine.ts", "core/policy.ts", "core/broker.ts", "core/explain.ts", "core/run-interface.ts", "node/provider-transport.ts", "node/cli.ts", "core/configured-model.ts"];
       expect([file, /openai/i.test(text) && !openaiFiles.includes(file)]).toEqual([file, false]);
       expect([file, /from "(?:@openai\/[^"]*|openai)"|import\(\s*"(?:@openai\/[^"]*|openai)"/.test(text) && file !== "node/openai-driver.ts"]).toEqual([file, false]);
     }

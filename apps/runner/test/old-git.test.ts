@@ -24,8 +24,10 @@ const ON = process.env.RUNNER_OLD_GIT_DOCKER === "1" || (process.platform === "l
 const docker = findDocker();
 const hostGit = findGit();
 // Ubuntu 20.04 with its own Git 2.25.1 already installed, pinned by digest, so setup never waits on an apt mirror
-// (main's CI hung 10 minutes in apt-get on 2026-11-23).
-const IMAGE = "buildpack-deps:focal-scm@sha256:fa56fe73b4475655b2f39d6376b6a6664d24b5c43227f709d4a923609f3286a1";
+// (main's CI hung 10 minutes in apt-get on 2026-11-23). Pulled from Google's Docker Hub mirror, not Docker Hub, which
+// refused CI's anonymous pull with 429 Too Many Requests (run 49902569106). The digest is the same image's, `focal-scm`'s
+// index, so the mirror can't serve anything else.
+const IMAGE = "mirror.gcr.io/library/buildpack-deps@sha256:fa56fe73b4475655b2f39d6376b6a6664d24b5c43227f709d4a923609f3286a1";
 const NAME = `podster-old-git-${process.pid}`;
 const NOW = 1_800_000_000_000;
 const SCOPE = { full_name: "podsterdev/todo-app", provider_repo_id: 9001 };

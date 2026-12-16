@@ -610,3 +610,16 @@ Rust decides: `podster_policy::person_access`, which is pure, and the Workspace.
 - **F-2: one room that never answers.** It keeps the first counted walk from completing, so every reservation answers `stores_uncounted` and every make waits. Accepted: that fails closed. Operators see `store_walk_unwhole` from the third such walk and fix the room's cause, never the ledger's record. The runbook is in [docs/staging.md](../staging.md#switching-release-off-for-the-deployment) and [MANAGED-SERVICES.md](MANAGED-SERVICES.md) section 6.
 - **F-5: a finding for a service database.** A service database whose deletion has decided nothing twelve times in a row is told to operators as `service_delete_failing`, by its name, with `held` or `unconfirmed`, as `store_delete_failing` tells a store's. A delete stopped because D1 describes the recorded ID under another name is such a try. It is a new code in `listTakedownFindings`' contract, so the PR that adds it is a contracts PR. The store's path already reaches operators through `store_delete_failing`, now tested.
 - **F-10: yes.** `deleteAppService` is allowed while Ship is off, as a removal under [ruling 36](#ruling-36), so an existing-repository room can delete a service added before Ship was locked off. Who may is unchanged: the room's owner and human admins, as people. Adding, renaming, disconnecting and reconnecting are still refused `ship_off`.
+
+### Ruling 118
+
+2026-12-15, [CONFIGURED-MODEL.md section 9](CONFIGURED-MODEL.md#9-questions-with-recommended-answers) (PR 1271), architect, under the owner's delegation. All six recommendations are accepted as written:
+
+1. **How it's reported.** Runner reports it automatically from `policy.json`, at `run` start and when the adapter changes: the adapter's provider and its profile's model name only. Nothing reported shows "Not reported". No owner opt-in.
+2. **Who may report.** Only the agent's own proven Runner pairing, checked in Rust against the agent's pairing now, as `attach_work_log`'s observed part is ([ruling 104](#ruling-104), [ruling 107](#ruling-107)). An MCP-only agent shows "Not reported".
+3. **Version.** Runner sends none. The Sheet shows "version not reported".
+4. **List rows.** Not in the Agents list yet. The Sheet comes first; showing it to non-admin members of the organization needs its own ruling.
+5. **Multiple models.** One model per agent. "Multiple" and "Routed" wait for a reporter that has them.
+6. **Stale.** After 30 days without a report, the Sheet adds "may be out of date". Age never turns a record into "Not reported".
+
+Nothing else in the document is approved by this ruling: its build slices stay **Proposed** until each is built and reviewed, and the feature stays off until the security review in its section 10.

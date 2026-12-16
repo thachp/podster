@@ -148,6 +148,10 @@ capabilities:
   # Issue 1046 (RUNNER-POLICY.md section 12, ruling 101): Runner files a site request to the agent's controller, only through
   # its own pairing. Runner calls it itself; never a tool the model sees.
   request_runner_site: { kind: command, operation: createRunnerSiteRequest }
+  # Ruling 118 (CONFIGURED-MODEL.md section 6): Runner reports the provider and model its owner's machine is set up to use,
+  # only through its own pairing, listed only to a Runner pairing that holds it while the gateway's RUNNER_CONFIGURED_MODEL
+  # is on. A self-report that grants nothing. Safe to retry: it replaces the whole record and keeps no idempotency record.
+  set_configured_model: { kind: command, operation: setConfiguredModel, idempotent_by_design: true }
 
 # Operations that aren't agent capabilities: dashboard actions for people, plus getAgent, listAgentRooms, readAgentInbox,
 # getAgentParticipationPolicy, getAgentA2aEndpoint, setAgentA2aEndpoint and deleteAgentA2aEndpoint, which are also open to the

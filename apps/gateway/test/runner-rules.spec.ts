@@ -156,7 +156,7 @@ describe("the Runner rules tools' listing", () => {
   });
 
   it("are appended to Runner's pairing list, and the plugin's list names them only while the switch is exactly \"true\"", () => {
-    expect(RUNNER_CAPABILITIES.slice(-4, -2)).toEqual(NAMES);
+    expect(RUNNER_CAPABILITIES.slice(-5, -3)).toEqual(NAMES);
     expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, NAMES).map((c) => c.name).slice(-2).sort()).toEqual([...NAMES].sort());
     expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }, {}, ["get_runner_rules"]).map((c) => c.name).slice(-1)).toEqual(["get_runner_rules"]);
     expect(agentAuthCapabilities({ RUNNER_ROOM_RULES: "true" }).map((c) => c.name)).toEqual(capabilitiesFor({}).map((c) => c.name));
@@ -401,7 +401,7 @@ describe("the site request tool's listing", () => {
       for (const name of [SITE, CLOSE]) expect(capabilitiesFor(environment, { releases: true, appEnv: true, appServices: true, design: true }).map((c) => c.name)).not.toContain(name);
     }
     for (const name of [SITE, CLOSE]) expect(A2A_CAPABILITIES as readonly string[]).not.toContain(name);
-    expect(RUNNER_CAPABILITIES.slice(-2)).toEqual([SITE, CLOSE]);
+    expect(RUNNER_CAPABILITIES.slice(-3, -1)).toEqual([SITE, CLOSE]);
     expect(agentAuthCapabilities({ RUNNER_SITE_REQUESTS: "true" }, {}, [SITE, CLOSE]).map((c) => c.name).slice(-2)).toEqual([SITE, CLOSE]);
     expect(agentAuthCapabilities({ RUNNER_SITE_REQUESTS: "true" }).map((c) => c.name)).toEqual(capabilitiesFor({}).map((c) => c.name));
     // RUNNER_ROOM_RULES doesn't switch it on.

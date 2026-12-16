@@ -39,6 +39,7 @@
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, importJWK, jwtVerify } from "jose";
 import { mintPairingRedeem, mintPairingSweep, type Identity } from "./assertion";
 import { capabilitiesFor, type Capability, type ListingOptions } from "./capabilities";
+import { CONFIGURED_MODEL_CAPABILITIES, CONFIGURED_MODEL_TOOLS, configuredModelSwitchedOn } from "./capabilities/configured-model";
 import { REFERENCES_CAPABILITIES, REFERENCES_TOOLS, referencesSwitchedOn } from "./capabilities/references";
 import { RUNNER_RULES_CAPABILITIES, RUNNER_RULES_TOOLS, RUNNER_SITE_CAPABILITIES, RUNNER_SITE_TOOLS, runnerRulesSwitchedOn, siteRequestsSwitchedOn } from "./capabilities/runner-rules";
 import { deletingNow } from "./organizations";
@@ -81,6 +82,10 @@ import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, pe
  * is listed and run only for a Runner pairing that holds it, under the same pairing check. Pairings made before then don't
  * hold it. `close_runner_site_request` (the same section, step 5) lets Runner close its own request with the machine owner's
  * answer, under the same switch and check; pairings made before it was added don't hold it.
+ * `set_configured_model` (CONFIGURED-MODEL.md, ruling 118) lets Runner report the provider and model its adapter is set up
+ * to use, a self-report that grants nothing, read back only by the agent and its organization's admins. It reaches a
+ * pairing's defaults only while RUNNER_CONFIGURED_MODEL is on, and is listed and run only for a Runner pairing that holds it,
+ * under the same pairing check, which the agent's own Principal makes. Pairings made before then don't hold it.
  */
 export const RUNNER_CAPABILITIES = [
   "get_identity", "list_workspaces", "get_workspace", "get_workroom_brief", "list_activity", "read_inbox", "ack_inbox", "list_tasks", "get_task",
@@ -90,6 +95,7 @@ export const RUNNER_CAPABILITIES = [
   "list_task_references", "read_task_reference",
   "get_runner_rules", "confirm_runner_rules",
   "request_runner_site", "close_runner_site_request",
+  "set_configured_model",
 ] as const;
 
 /** Redemptions one network may make, per minute and per day, counted exactly. */
@@ -233,12 +239,13 @@ export async function endPairingsOf(env: Env, agent: string) {
  * search, descriptions and pages are unchanged for them (review L2 of PR 1059). MCP and A2A read `capabilitiesFor`, which
  * never has them.
  */
-export function agentAuthCapabilities(env: { MANAGED_REPOSITORIES?: string; RUNNER_REFERENCES?: string; RUNNER_ROOM_RULES?: string; RUNNER_SITE_REQUESTS?: string }, options: ListingOptions = {}, references: readonly string[] = []): Capability[] {
+export function agentAuthCapabilities(env: { MANAGED_REPOSITORIES?: string; RUNNER_REFERENCES?: string; RUNNER_ROOM_RULES?: string; RUNNER_SITE_REQUESTS?: string; RUNNER_CONFIGURED_MODEL?: string }, options: ListingOptions = {}, references: readonly string[] = []): Capability[] {
   const listed = capabilitiesFor(env, options);
   const reads = referencesSwitchedOn(env) ? REFERENCES_TOOLS.filter((c) => references.includes(c.name)) : [];
   const rules = runnerRulesSwitchedOn(env) ? RUNNER_RULES_TOOLS.filter((c) => references.includes(c.name)) : [];
   const sites = siteRequestsSwitchedOn(env) ? RUNNER_SITE_TOOLS.filter((c) => references.includes(c.name)) : [];
-  return [...listed, ...reads, ...rules, ...sites];
+  const model = configuredModelSwitchedOn(env) ? CONFIGURED_MODEL_TOOLS.filter((c) => references.includes(c.name)) : [];
+  return [...listed, ...reads, ...rules, ...sites, ...model];
 }
 
 /** Both reference reads, for a pairing's own start, whose host is made with them as defaults while the switch is on. */
@@ -247,8 +254,11 @@ export const ALL_REFERENCES: readonly string[] = [...REFERENCES_CAPABILITIES];
 export const ALL_RUNNER_RULES: readonly string[] = [...RUNNER_RULES_CAPABILITIES];
 /** Runner's site request tool (issue 1046, RUNNER-POLICY.md section 12), likewise while RUNNER_SITE_REQUESTS is on. */
 export const ALL_RUNNER_SITES: readonly string[] = [...RUNNER_SITE_CAPABILITIES];
-/** Every tool listed only to a Runner pairing that holds it: the reference reads, the rules tools, then the site request. */
-export const ALL_PAIRING_TOOLS: readonly string[] = [...ALL_REFERENCES, ...ALL_RUNNER_RULES, ...ALL_RUNNER_SITES];
+/** Runner's configured-model report (ruling 118), likewise while RUNNER_CONFIGURED_MODEL is on. */
+export const ALL_CONFIGURED_MODEL: readonly string[] = [...CONFIGURED_MODEL_CAPABILITIES];
+/** Every tool listed only to a Runner pairing that holds it: the reference reads, the rules tools, the site request, then the
+ * configured-model report. */
+export const ALL_PAIRING_TOOLS: readonly string[] = [...ALL_REFERENCES, ...ALL_RUNNER_RULES, ...ALL_RUNNER_SITES, ...ALL_CONFIGURED_MODEL];
 
 /**
  * Which of Runner's pairing-only tools this Agent Auth request's caller holds as a Runner pairing (issues 1029 and 1046):
@@ -260,8 +270,8 @@ export const ALL_PAIRING_TOOLS: readonly string[] = [...ALL_REFERENCES, ...ALL_R
  * Runner: the control is the room's decision and the agent owner's opt-in in Runner's policy.json. For any other
  * client, the room's scope alone is the control.
  */
-export async function referencesHeldBy(env: Pick<Env, "DB" | "RUNNER_REFERENCES" | "RUNNER_ROOM_RULES" | "RUNNER_SITE_REQUESTS">, request: Request): Promise<string[]> {
-  const offered = [...(referencesSwitchedOn(env) ? ALL_REFERENCES : []), ...(runnerRulesSwitchedOn(env) ? ALL_RUNNER_RULES : []), ...(siteRequestsSwitchedOn(env) ? ALL_RUNNER_SITES : [])];
+export async function referencesHeldBy(env: Pick<Env, "DB" | "RUNNER_REFERENCES" | "RUNNER_ROOM_RULES" | "RUNNER_SITE_REQUESTS" | "RUNNER_CONFIGURED_MODEL">, request: Request): Promise<string[]> {
+  const offered = [...(referencesSwitchedOn(env) ? ALL_REFERENCES : []), ...(runnerRulesSwitchedOn(env) ? ALL_RUNNER_RULES : []), ...(siteRequestsSwitchedOn(env) ? ALL_RUNNER_SITES : []), ...(configuredModelSwitchedOn(env) ? ALL_CONFIGURED_MODEL : [])];
   if (!offered.length) return [];
   const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!bearer) return [];
@@ -290,7 +300,7 @@ export async function referencesHeldBy(env: Pick<Env, "DB" | "RUNNER_REFERENCES"
  */
 export async function executableFor(env: Env, pluginAgent: string, name: string, options: ListingOptions, references: readonly string[] = []): Promise<Capability | undefined> {
   const definition = agentAuthCapabilities(env, options, references).find((c) => c.name === name);
-  if (!definition || !(REFERENCES_CAPABILITIES.has(name) || RUNNER_RULES_CAPABILITIES.has(name) || RUNNER_SITE_CAPABILITIES.has(name))) return definition;
+  if (!definition || !(REFERENCES_CAPABILITIES.has(name) || RUNNER_RULES_CAPABILITIES.has(name) || RUNNER_SITE_CAPABILITIES.has(name) || CONFIGURED_MODEL_CAPABILITIES.has(name))) return definition;
   return (await onPairingHost(env, pluginAgent)) ? definition : undefined;
 }
 

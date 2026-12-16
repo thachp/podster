@@ -20,6 +20,7 @@ import { handleUpload } from "./uploads";
 import { handleGithubWebhook } from "./github-webhook";
 import { handleStripeWebhook } from "./stripe-webhook";
 import { WORK_LOG_ATTACH } from "./capabilities/work-log";
+import { CONFIGURED_MODEL_CAPABILITIES } from "./capabilities/configured-model";
 import { isRunnerRulesAttentionPath, isRunnerRulesPath, isSiteRequestPath, RUNNER_RULES_CAPABILITIES, RUNNER_SITE_CAPABILITIES, runnerRulesSwitchedOn, siteRequestsSwitchedOn } from "./capabilities/runner-rules";
 import { agentAuthCapabilities, executableFor, handlePairing, handlePairingRedeem, onPairingHost, referencesHeldBy, rulesReaderClaim, sweepPairings } from "./pairing";
 import { handleUpstreamApi, handleUpstreamCallback, UPSTREAM_CALLBACK_PATH } from "./upstream";
@@ -90,6 +91,12 @@ export interface Env {
    * security review.
    */
   RUNNER_SITE_REQUESTS?: string;
+  /**
+   * Lists Runner's configured-model report, set_configured_model, to Runner pairings that hold it when exactly "true"
+   * (CONFIGURED-MODEL.md, ruling 118); never to MCP, A2A or other Agent Auth clients. Unset everywhere until Runner's and
+   * the web's slices and the security review.
+   */
+  RUNNER_CONFIGURED_MODEL?: string;
   E2E_SIGNUP_SECRET?: string;
   /** GitHub's webhook secret, on the gateway only (M5 step 5). Unset, the webhook route refuses everything. See github-webhook.ts. */
   GITHUB_WEBHOOK_SECRET?: string;
@@ -525,7 +532,8 @@ export function createAuth(env: Env, { testPeople = false, releases = false, app
             // can decide whether a Runner-observed part comes from the agent's own pairing; the gateway decides nothing,
             // and an Agent Auth client that isn't that pairing names a plugin agent the Principal never linked. No other
             // call carries it but `accept_task` (below), and MCP and A2A never do.
-            if ((RUNNER_RULES_CAPABILITIES.has(capability) || RUNNER_SITE_CAPABILITIES.has(capability) || capability === WORK_LOG_ATTACH) && identity.kind === "agent") identity = { ...identity, runnerPairing: { plugin_agent: agentSession.agent.id, capability } };
+            // `set_configured_model` (ruling 118) carries it too, and the agent's own Principal decides from it.
+            if ((RUNNER_RULES_CAPABILITIES.has(capability) || RUNNER_SITE_CAPABILITIES.has(capability) || CONFIGURED_MODEL_CAPABILITIES.has(capability) || capability === WORK_LOG_ATTACH) && identity.kind === "agent") identity = { ...identity, runnerPairing: { plugin_agent: agentSession.agent.id, capability } };
             // `accept_task` from a pairing holding `get_runner_rules` names that capability, so the API holds the accept until
             // the agent applies the room's current rules (ruling 105).
             if (capability === "accept_task" && identity.kind === "agent") {

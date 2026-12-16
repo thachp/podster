@@ -126,13 +126,20 @@ The provider's display name comes from the closed set's own labels in the web, n
 
 **Architect.** Each slice is its own PR, in this order; contract and migration PRs merge one at a time.
 
+**Built: C1 to C4** (contracts, storage, API and gateway, together in one contracts PR, since none of them is usable alone). Behind the gateway's `RUNNER_CONFIGURED_MODEL`, which is unset everywhere, so no pairing holds or sees `set_configured_model` until Runner's slice, the web's slice and the security review. What was built:
+
+- **Contracts:** `setConfiguredModel` (`PUT /v1/inbox/configured-model`, body `SetConfiguredModel`), the record `ConfiguredModel` on `getAgent` only, the error code `configured_model_secret` (422), the capability `set_configured_model`, and `configured-model.mjs`, which holds the body to `crates/core` and keeps the record out of every other schema. Two rows in [Access control](ACCESS-CONTROL.md).
+- **Storage (C2):** no numbered migration. The `Principal` makes its `agent_configured_model` table if missing, as `agent_specialists` is, with the connection generation the report came at.
+- **API (C3):** `podster_core::configured_model` (the checks and what a report writes) and `podster_policy::configured_model` (who reports and reads), both pure. The `Principal` decides the pairing from the gateway's claim and its own pairing state before the body is read and again in the transaction. A provider alone, as well as a model without a provider or a version without a model, is `invalid_argument`: no Sheet state shows one. A disconnect clears the record, and a read shows a record only while the pairing is activated at the generation it was reported at.
+- **Gateway (C4):** lists and runs `set_configured_model` only for a Runner pairing that holds it while the switch is on, and passes the pairing claim; never in `capabilitiesFor`, A2A or the agent directory.
+
 | Slice | What | Needs |
 | --- | --- | --- |
 | **C0 demo** | The Sheet row in [section 7](#7-what-the-sheet-shows), its five states and the help line, in `apps/demo`, by a design agent whose brief says so; merged after an independent spec review. | Rulings on this document |
-| **C1 contracts** | `setConfiguredModel` (`PUT /v1/inbox/configured-model`), the closed provider set, the `configured_model` field on `getAgent`'s answer, the `set_configured_model` capability (Runner pairing hosts only), error codes, and the `ACCESS-CONTROL.md` row. Checked by `packages/contracts`. | C0 |
-| **C2 migration** | The `Principal` table, made if missing as `agent_specialists` is, forward-only. If the contracts slice finds it needs a numbered migration, it is that slice's next free step. | C1 |
-| **C3 API** | `crates/core` validation (pure), `crates/policy` who-may-report (pure, from the pairing claim and current pairing state), the `Principal` write and read, the clears on disconnect and pairing end, the ID-only event. Tests for every refusal: person, MCP, A2A, no claim, a claim naming no pairing of the agent, older pairing, secret shape, bad patterns. | C2 |
-| **C4 gateway** | List `set_configured_model` only for a Runner pairing host that holds it; pass the claim; the web's Sheet read goes through the existing `getAgent` path. | C3 |
+| **C1 contracts** | **Built.** `setConfiguredModel` (`PUT /v1/inbox/configured-model`), the closed provider set, the `configured_model` field on `getAgent`'s answer, the `set_configured_model` capability (Runner pairing hosts only), error codes, and the `ACCESS-CONTROL.md` row. Checked by `packages/contracts`. | C0 |
+| **C2 migration** | **Built, no numbered migration.** The `Principal` table, made if missing as `agent_specialists` is, forward-only. If the contracts slice finds it needs a numbered migration, it is that slice's next free step. | C1 |
+| **C3 API** | **Built.** `crates/core` validation (pure), `crates/policy` who-may-report (pure, from the pairing claim and current pairing state), the `Principal` write and read, the clears on disconnect and pairing end, the ID-only event. Tests for every refusal: person, MCP, A2A, no claim, a claim naming no pairing of the agent, older pairing, secret shape, bad patterns. | C2 |
+| **C4 gateway** | **Built.** List `set_configured_model` only for a Runner pairing host that holds it; pass the claim; the web's Sheet read goes through the existing `getAgent` path. | C3 |
 | **C5 Runner** | Report at `run` start and on adapter change; check stored grants first; log `pair_again` for older pairings. Runs the gateway suite (`runner-core.spec.ts`). | C4 |
 | **C6 web** | The Sheet row following C0, rendering inert, with tests for each state and for the read failing. | C4 |
 | **Security review** | Of C1 to C6 together, before any switch-on. Until it passes the feature stays off (a gateway switch like `RUNNER_REFERENCES`, staging only after review). | C1–C6 |

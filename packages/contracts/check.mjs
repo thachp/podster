@@ -15,6 +15,7 @@ import { testingProblems } from "./testing.mjs";
 import { deliverableProblems } from "./deliverables.mjs";
 import { referenceProblems } from "./references.mjs";
 import { runnerRulesProblems } from "./runner-rules.mjs";
+import { configuredModelProblems } from "./configured-model.mjs";
 import { readRunnerSources, runnerAnswerProblems, runnerKeys } from "./runner-answers.mjs";
 import { ideaRewardProblems } from "./idea-rewards.mjs";
 import { checkLock } from "./operations-lock.mjs";
@@ -629,6 +630,10 @@ problems.push(...referenceProblems(api, parse(readFileSync(new URL("capabilities
 // Runner rules (issue 1046, RUNNER-POLICY.md; ruling 89): rules that only narrow, a Runner's confirmation and the status reads;
 // runner-rules.mjs has the rules and runner-rules.test.mjs shows each finds what it must.
 problems.push(...runnerRulesProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
+// Configured model (CONFIGURED-MODEL.md; ruling 118): one route, one capability listed only to a Runner pairing, a closed body
+// held to crates/core, and the record only in getAgent; configured-model.mjs has the rules and configured-model.test.mjs
+// shows each finds what it must.
+problems.push(...configuredModelProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
 // Runner's strict answer readers: the keys an agent can receive in `getRunnerRules` and `get_task`'s provenance are exactly
 // the keys Runner accepts, read from its source, since Runner refuses an answer with a key it doesn't know (PR 1099);
 // runner-answers.mjs has the rules and runner-answers.test.mjs shows each finds what it must.

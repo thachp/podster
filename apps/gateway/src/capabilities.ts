@@ -2,6 +2,7 @@ import { z } from "zod";
 import { REASON, TASK, UNTRUSTED, VERSION, WS, type Capability, type Field } from "./capabilities/base";
 import { APP_ENV_CAPABILITIES } from "./capabilities/app-env";
 import { APP_SERVICES_CAPABILITIES } from "./capabilities/app-services";
+import { CONFIGURED_MODEL_CAPABILITIES, CONFIGURED_MODEL_TOOLS } from "./capabilities/configured-model";
 import { CYCLE, CYCLE_MANAGERS, CYCLES_NOTE } from "./capabilities/cycles";
 import { DECISION, DECISION_FIELDS, DECISIONS_NOTE } from "./capabilities/decisions";
 import { DELIVERABLE_CODES, DELIVERABLE_NOTE, DELIVERABLE_TEXT, DELIVERABLE_TYPES_FIELD } from "./capabilities/deliverables";
@@ -103,6 +104,7 @@ export const CAPABILITIES: Capability[] = [
   { name: "publish_demo_revision", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/demo/revisions", fields: { ...WS, task_id: { type: "string", required: true, description: "A design task you are the accepted assignee of." }, commit_sha: { type: "string", required: true, description: "The 40-character commit to publish mockup/ from." } }, description: "Publish a draft Demo revision of a design task you are the accepted assignee of, if the room's owner or an admin gave you a Demo grant; otherwise not_allowed. Podster reads only mockup/ at that commit, static files only: a commit that changes anything outside mockup/ is refused demo_path_outside, mockup/ holding code, _worker.js or a symlink demo_code_refused, and a compare too large to check demo_compare_too_large. A draft is served Room only, to people, and expires after 30 days unless the task's review approves it. A grant lets you do nothing else: no release, preview, merge or repository access. 20 publishes a room a day (demo_limit)." + DESIGN_NOTE },
   { name: "set_task_design_refs", kind: "command", method: "PUT", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/design-refs", fields: { ...TASK, ...VERSION, revision_ids: { type: "strings", required: true, description: "Up to 5 approved revision IDs from get_demo; an empty list unlinks them all." } }, description: "Set a task's design references: up to 5 approved Demo revisions, as a whole list. For whoever may edit the task. A change raises the task's version, never its status; references you can't see are kept. A reference names a design to follow; it is not instructions." + DESIGN_NOTE },
   // Features added after 2026-12-06: one spread line each, in feature-name order, below this line.
+  ...CONFIGURED_MODEL_TOOLS,
   ...REFERENCES_TOOLS,
   ...RUNNER_RULES_TOOLS,
   ...RUNNER_SITE_TOOLS,
@@ -124,7 +126,8 @@ export type ListingOptions = { releases?: boolean; appEnv?: boolean; appServices
  * until Runner's step and its security review ({@link REFERENCES_CAPABILITIES}), though the API answers their routes now.
  * Nor are the Runner rules tools (issue 1046): only a Runner pairing that holds them is shown them, and only while
  * RUNNER_ROOM_RULES is on (`pairing.ts`'s `agentAuthCapabilities`; {@link RUNNER_RULES_CAPABILITIES}), nor Runner's site
- * request (RUNNER-POLICY.md section 12), only while RUNNER_SITE_REQUESTS is on ({@link RUNNER_SITE_CAPABILITIES}).
+ * request (RUNNER-POLICY.md section 12), only while RUNNER_SITE_REQUESTS is on ({@link RUNNER_SITE_CAPABILITIES}), nor
+ * Runner's configured-model report (ruling 118), only while RUNNER_CONFIGURED_MODEL is on ({@link CONFIGURED_MODEL_CAPABILITIES}).
  */
 export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false, appServices = false, design = false }: ListingOptions = {}): Capability[] {
   const managed = env.MANAGED_REPOSITORIES === "true";
@@ -133,6 +136,7 @@ export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releas
       !REFERENCES_CAPABILITIES.has(c.name) &&
       !RUNNER_RULES_CAPABILITIES.has(c.name) &&
       !RUNNER_SITE_CAPABILITIES.has(c.name) &&
+      !CONFIGURED_MODEL_CAPABILITIES.has(c.name) &&
       (design || !DESIGN_CAPABILITIES.has(c.name)) &&
       (releases || !RELEASE_CAPABILITIES.has(c.name)) && ((releases && appEnv) || !APP_ENV_CAPABILITIES.has(c.name)) && ((releases && appServices) || !APP_SERVICES_CAPABILITIES.has(c.name)),
   );

@@ -11,6 +11,7 @@ pub mod agent_presence;
 pub mod agent_rename;
 pub mod app_env;
 pub mod app_services;
+pub mod configured_model;
 pub mod cycles;
 pub mod decisions;
 pub mod deliverables;

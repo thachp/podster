@@ -28,10 +28,10 @@ module.exports = ({ section }) => {
   // 4. An MCP-only agent and a new pairing: Not reported.
   S.agentSel = 'notes'; __t.render(); t = part(); has(t, ['Not reported', 'Only an agent paired through Podster Runner reports one. Notes Agent is connected over MCP.'], 'Notes Agent'); lacks(t, ['Reported by its Runner', 'version not reported', 'Anthropic'], 'Notes Agent'); inert(t, 'Notes Agent');
   const done = S.pairing.done; S.pairing.done = true; S.agentSel = 'fresh'; __t.render(); t = part(); has(t, ['Not reported', 'Its Runner reports one when its first run starts.'], 'new pairing'); lacks(t, ['Reported by its Runner,'], 'new pairing'); S.pairing.done = done;
-  // 5. The model is agent content: escaped, never markup. An unknown provider is never shown as one.
+  // 5. The model is agent content: escaped, never markup. An unknown provider is never shown as one: Couldn't load, never Not reported.
   S.agentSel = 'coder'; const keep = S.cm.coder; S.cm.coder = Object.assign({}, keep, { model: '<img src=x onerror=alert(1)>' }); __t.render();
   if (part().indexOf('<img') >= 0 || part().indexOf('&lt;img src=x') < 0) fail('the model is not escaped');
-  S.cm.coder = Object.assign({}, keep, { provider: 'other' }); __t.render(); has(part(), ['Not reported'], 'unknown provider'); lacks(part(), ['other'], 'unknown provider');
+  S.cm.coder = Object.assign({}, keep, { provider: 'other' }); __t.render(); has(part(), ['Couldn\'t load'], 'unknown provider'); lacks(part(), ['other', 'Not reported'], 'unknown provider');
   S.cm.coder = keep;
   // 6. Sam linked it but isn't an admin of its organization: getAgent isn't his to read, so no row.
   S.trouble.ownerOnly = true; S.route = 'k-agent'; __t.render(); if (html.indexOf('Configured model') >= 0) fail('shown to a non-admin who linked it'); S.trouble.ownerOnly = false;

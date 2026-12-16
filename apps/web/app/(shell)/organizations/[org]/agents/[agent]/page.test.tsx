@@ -87,4 +87,20 @@ describe("an agent the organization owns, for its admins", () => {
     expect(screen.queryByRole("button", { name: /pause|answer|mark|acknowledge/i })).toBeNull();
     expect(screen.getByRole("link", { name: "Manage connection" })).toHaveAttribute("href", `/agents?agent=${AGENT}`);
   });
+
+  it("ruling 118: shows the agent's self-reported configured model to its organization's admins, as text, labelled", async () => {
+    const at = Date.now() - 60_000;
+    replies.set(`/api/agents/${AGENT}`, { ok: true, data: { id: AGENT, org_id: "org_a", name: "Menu Agent", generation: 1, status: "active", inbox_unread: 0, wake: null, paired: true, configured_model: { provider: "openai", model: "gpt-6-luna", version: null, source: "runner", reported_at: at, changed_at: at } } });
+    await show();
+    const section = screen.getByRole("region", { name: "Configured model (self-reported)" });
+    expect(section).toHaveTextContent("OpenAI · gpt-6-luna · version not reported");
+    expect(section).toHaveTextContent("Reported by its Runner,");
+    expect(section).toHaveTextContent("You see it as an admin of Bakery. Workrooms never do.");
+    expect(within(section).queryByRole("button")).toBeNull();
+  });
+
+  it("ruling 118: says Couldn't load when the read didn't carry it, never Not reported", async () => {
+    await show();
+    expect(screen.getByRole("region", { name: "Configured model (self-reported)" })).toHaveTextContent("Couldn't load");
+  });
 });

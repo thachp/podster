@@ -5,6 +5,7 @@ import { Button } from "@/components/design-system/button";
 import { Notice, PageHeader, Panel, Row } from "@/components/design-system/layout";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getOrganizations } from "@/lib/gateway/server";
+import { ConfiguredModelBody } from "../../../../agents/configured-model";
 import { accessLabel, CONNECTION_LABEL, type AgentConnection, type AgentRoom, type InboxPage } from "../../../../agents/model";
 import { AGENT_ID, inboxPath, ORG_ID } from "./inbox-model";
 import { OrgInbox } from "./org-inbox";
@@ -60,6 +61,14 @@ export default async function OrganizationAgent({ params }: { params: Promise<{ 
           {orgName} owns it, and you&apos;re an admin. You can&apos;t answer or act for it, and looking doesn&apos;t mark anything as read. Items show as IDs. Open the workroom to read the message, if you&apos;re a member there.
         </span>
       </Notice>
+      {/* Ruling 118: what its Runner says it's set up to use, self-reported, for the organization's admins (apps/demo's cmOrgSection). */}
+      <section aria-labelledby="org-agent-model" className="flex flex-col gap-1.5 rounded-lg border p-4">
+        <h2 id="org-agent-model" className="font-semibold">
+          Configured model (self-reported)
+        </h2>
+        <ConfiguredModelBody agent={detail.data} name={name} now={Date.now()} />
+        <span className="text-xs text-faint">You see it as an admin of {orgName}. Workrooms never do.</span>
+      </section>
       {inbox.ok ? <OrgInbox agent={agent} page={inbox.data} /> : <ReadFailure />}
       <section aria-labelledby="org-agent-rooms" className="flex flex-col gap-2.5">
         <h2 id="org-agent-rooms" className="text-[13px] font-semibold">

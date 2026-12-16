@@ -10,7 +10,12 @@
 //!   A report replaces the whole record, so a retry is safe and keeps no idempotency record. The same values again move only
 //!   `reported_at`, at most once a minute, with no event. A change records an ID-only `agent.configured_model_set` event,
 //!   at most `podster_core::change_events::CHANGE_EVENTS_PER_WINDOW` an hour; past that the record still changes.
-//! - **Who reads.** `getAgent`'s own readers only (`may_read`): the agent and its organization's admins.
+//! - **Who reads.** `getAgent`'s own readers only (`may_read`): the agent and its organization's admins. The agent's own
+//!   `get_identity` (`GET /v1/me`) is that same read.
+//! - **A read fails soft** (review L-2, the architect's ruling 119, as ruling 98 did for `runner_rules`): a stored row this
+//!   can't read never fails `getAgent`, and so never fails `get_identity`, which Runner needs to start. The field is left
+//!   out, which the web shows as "Couldn't load", never "Not reported", and only the agent's ID and a code are logged. A
+//!   report treats such a row as no prior and replaces it, so the agent's own Runner repairs it.
 //! - **Ends.** A disconnect clears it, and so does the next report. Until then the record keeps the connection generation it
 //!   was reported at, and a read shows it only while this Principal's Runner pairing is activated at that same generation:
 //!   once the pairing ends or isn't activated at it, the record is hidden, never shown as its source's.
@@ -116,8 +121,28 @@ fn stored(sql: &SqlStorage) -> R<Option<(Stored, Option<u64>)>> {
     )))
 }
 
+/// Logs that the stored record couldn't be read: the agent's ID and where, never anything of the row.
+fn log_unreadable(agent: &str, read: &str) {
+    console_log!(
+        "{}",
+        json!({ "at": "configured_model.unreadable", "agent": agent, "read": read })
+    );
+}
+
+/// `getAgent`'s field, failing soft: the record or null as [`json`] answers, or `None` when it can't be read, so the
+/// caller leaves the field out rather than fail the whole read (review L-2, ruling 119). Logs the agent's ID only.
+pub(super) fn for_read(sql: &SqlStorage, agent: &str) -> Option<Value> {
+    match json(sql) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            log_unreadable(agent, "get_agent");
+            None
+        }
+    }
+}
+
 /// The record as its readers see it, or null for "Not reported": shown only while this Principal's Runner pairing is
-/// activated at the generation it was reported at.
+/// activated at the generation it was reported at. An unreadable row is an error here; [`for_read`] fails soft on it.
 pub(super) fn json(sql: &SqlStorage) -> R<Value> {
     let Some((record, generation)) = stored(sql)? else {
         return Ok(Value::Null);
@@ -163,8 +188,13 @@ pub(super) fn set(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> 
     let generation = conn["generation"]
         .as_i64()
         .ok_or_else(|| ApiError::internal("no generation"))?;
-    // A record from an earlier generation is no prior: it isn't shown, so the same values again are a change.
-    let prior = stored(sql)?
+    // A record from an earlier generation is no prior: it isn't shown, so the same values again are a change. Nor is a row
+    // that can't be read (review L-2): this report replaces it, or an empty one clears it.
+    let prior = stored(sql)
+        .unwrap_or_else(|_| {
+            log_unreadable(&caller.id, "set");
+            None
+        })
         .filter(|(_, g)| g.and_then(|g| i64::try_from(g).ok()) == Some(generation))
         .map(|(s, _)| s);
     let empty = next.is_none();

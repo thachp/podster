@@ -3280,9 +3280,12 @@ impl Principal {
                     identity["last_seen_at"] = last_seen_at;
                     identity["presence"] = presence;
                 }
-                // What its Runner says it's set up to use (ruling 118): a self-report, for getAgent's own readers only.
+                // What its Runner says it's set up to use (ruling 118): a self-report, for getAgent's own readers only. An
+                // unreadable row leaves the field out and never fails this read, which Runner's start needs (ruling 119).
                 if podster_policy::configured_model::may_read(kind, is_self, is_org_admin) {
-                    identity["configured_model"] = configured_model::json(&sql)?;
+                    if let Some(model) = configured_model::for_read(&sql, &agent_id) {
+                        identity["configured_model"] = model;
+                    }
                 }
                 Ok(identity)
             }

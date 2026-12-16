@@ -23,6 +23,8 @@ pub(crate) fn only_keys(body: &Value, allowed: &[&str]) -> Result<(), ApiError> 
     }
 }
 
+/// `setConfiguredModel`
+pub(crate) const SET_CONFIGURED_MODEL: &[&str] = &["provider", "model", "version"];
 /// `createWorkspace`
 pub(crate) const CREATE_WORKSPACE: &[&str] = &["name", "goal", "context"];
 /// `createTask`

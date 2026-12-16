@@ -437,7 +437,7 @@ fn session_row(sql: &SqlStorage) -> R<Option<Value>> {
 
 /// The agent's Runner pairing now (issue 1046): `activated` only while its session is activated and its connection active,
 /// with the plugin agent that activation linked. An agent made any other way, or a session never confirmed, isn't one.
-fn runner_held(sql: &SqlStorage) -> R<Value> {
+pub(super) fn runner_held(sql: &SqlStorage) -> R<Value> {
     let Some(row) = session_row(sql)? else {
         return Ok(json!({ "activated": false, "plugin_agent_id": null, "generation": null }));
     };

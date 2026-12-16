@@ -266,6 +266,7 @@ setAgentParticipationPolicy PUT /v1/agents/{agent}/participation-policy
 setAgentWorkLogSettings PUT /v1/agents/{agent}/work-log-settings
 setAgentWorkroomCreation PUT /v1/agents/{agent}/workroom-creation
 setAppEnvVar PUT /v1/workspaces/{ws}/app-env/{name}
+setConfiguredModel PUT /v1/inbox/configured-model
 setCycles PUT /v1/workspaces/{ws}/planning
 setDecisionStatus POST /v1/workspaces/{ws}/decisions/{decision}/status
 setDecisions PUT /v1/workspaces/{ws}/decision-log

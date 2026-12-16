@@ -16,6 +16,7 @@ type R<T> = std::result::Result<T, ApiError>;
 
 mod a2a_endpoint;
 mod archive;
+mod configured_model;
 pub(crate) mod deleted_rooms;
 pub mod host_tokens;
 pub(crate) mod idea_ledger;
@@ -1575,6 +1576,8 @@ fn begin_disconnect(sql: &SqlStorage) -> R<()> {
     participation::reset(sql, now_ms())?;
     // And the specialists its Runner advertised (issue 749): a reconnect advertises nothing until it says so again.
     specialists::clear(sql)?;
+    // And its configured model (ruling 118): a reconnect shows "Not reported" until its Runner reports again.
+    configured_model::clear(sql)?;
     // And its workroom-creation grant (issue 972), which was given for this connection.
     workroom_creation::reset(sql, now_ms())?;
     // And its work-log settings (issue 980, architect 2026-12-14): set for this connection, so both are off after a
@@ -3136,6 +3139,17 @@ impl Principal {
                     )
                 });
             }
+            // What this agent's Runner says it's set up to use (ruling 118). A self-report, never a grant; only through
+            // its own Runner pairing, decided here from the gateway's claim and this Principal's pairing before the body is
+            // read, and again in the transaction that writes.
+            (["v1", "inbox", "configured-model"], Method::Put) if caller.kind == "agent" => {
+                configured_model::authorize(&sql, &caller)?;
+                let body: Value = serde_json::from_str(&req.text().await?)
+                    .map_err(|_| ApiError::invalid_argument())?;
+                let (store, who, now) = (sql.clone(), caller.clone(), now_ms());
+                return self
+                    .in_transaction(move || configured_model::set(&store, &who, &body, now));
+            }
             (["v1", "inbox", ..], _) => return Err(ApiError::not_found()),
             // A person's own notifications (issue 790). The Worker addresses this object by the verified caller.
             (["v1", "notifications"], Method::Get) if caller.kind == "person" => {
@@ -3265,6 +3279,10 @@ impl Principal {
                     let (last_seen_at, presence) = presence::json(&sql, now_ms())?;
                     identity["last_seen_at"] = last_seen_at;
                     identity["presence"] = presence;
+                }
+                // What its Runner says it's set up to use (ruling 118): a self-report, for getAgent's own readers only.
+                if podster_policy::configured_model::may_read(kind, is_self, is_org_admin) {
+                    identity["configured_model"] = configured_model::json(&sql)?;
                 }
                 Ok(identity)
             }

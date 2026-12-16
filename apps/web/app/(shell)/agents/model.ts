@@ -1,5 +1,6 @@
 import { plainName } from "@/components/agent-content/text";
 import { ROLE_CATALOG } from "@/lib/role-catalog";
+import type { ConfiguredModelRecord } from "./configured-model";
 
 /** What the gateway's directory says about an agent. `revoked_at` is set as soon as a disconnect starts, so it never means finished. */
 /**
@@ -48,6 +49,11 @@ export type AgentConnection = {
   presence?: Presence;
   /** The role catalog IDs its Runner offers (issue 749), in catalog order. A statement, never a grant. */
   specialists?: string[];
+  /**
+   * What its Runner says its machine is set up to use (ruling 118, `configured-model.tsx`), self-reported, or null for Not
+   * reported. Absent when the read didn't carry it, which is never read as Not reported.
+   */
+  configured_model?: ConfiguredModelRecord | null;
 };
 
 /**

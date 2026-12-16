@@ -254,15 +254,19 @@ mod tests {
 
     #[test]
     fn refuses_a_secret_shape_inside_the_pattern() {
-        for secret in [
+        // A failure names the sample by its place, never its text, so no secret-shaped value is ever printed.
+        for (at, secret) in [
             "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv",
             "ghp_0123456789abcdefghijABCDEFGHIJ",
             "AKIAIOSFODNN7EXAMPLE",
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             assert_eq!(
                 check(Some("anthropic"), Some(secret), None),
                 Err(ConfiguredModelRefusal::Secret),
-                "{secret}"
+                "sample {at}"
             );
         }
         assert_eq!(

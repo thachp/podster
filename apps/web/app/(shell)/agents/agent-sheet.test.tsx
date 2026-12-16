@@ -21,7 +21,7 @@ const ROOMS = [
 ];
 
 const calls: { url: string; method: string }[] = [];
-let agent: typeof AGENT & { archived_at?: number | null; paired?: boolean; last_seen_at?: number | null; presence?: string; specialists?: unknown } = { ...AGENT };
+let agent: typeof AGENT & { archived_at?: number | null; paired?: boolean; last_seen_at?: number | null; presence?: string; specialists?: unknown; configured_model?: unknown } = { ...AGENT };
 let special: Handler = () => undefined;
 
 function server(url: string, init: RequestInit = {}) {
@@ -109,6 +109,41 @@ describe("the agent Sheet", () => {
       render(<Screen />);
       await opened();
       expect(screen.queryByRole("region", { name: "Specialists it offers" })).toBeNull();
+    });
+  });
+
+  describe("Configured model (self-reported) (ruling 118)", () => {
+    const section = () => screen.getByRole("region", { name: "Configured model (self-reported)" });
+    const AT = Date.UTC(2026, 11, 14, 9, 2);
+    const REPORT = { provider: "anthropic", model: "claude-haiku-5-5", version: null, source: "runner", reported_at: AT, changed_at: AT };
+
+    it("shows provider and model, version not reported, who reported it and when, beside who sees it, with no controls", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true, now: AT + 60_000 });
+      agent = { ...AGENT, paired: true, configured_model: REPORT };
+      render(<Screen />);
+      await opened();
+      const text = section().textContent;
+      expect(text).toContain("Anthropic · claude-haiku-5-5 · version not reported");
+      expect(text).toContain("Reported by its Runner, Dec 14, 9:02 AM UTC");
+      expect(text).not.toContain("may be out of date");
+      expect(text).toContain("What this agent's Runner says it's set up to use. It isn't proof of what any task ran on.");
+      expect(text).toContain("Only Code Agent and admins of Acme see this. Workrooms never do.");
+      expect(within(section()).queryByRole("button")).toBeNull();
+      expect(within(section()).queryByRole("link")).toBeNull();
+    });
+
+    it("says Not reported only when the read says null, and Couldn't load when the field is missing", async () => {
+      agent = { ...AGENT, paired: true, configured_model: null };
+      const { unmount } = render(<Screen />);
+      await opened();
+      expect(section().textContent).toContain("Not reported");
+      expect(section().textContent).toContain("Its Runner reports one when its first run starts.");
+      unmount();
+      agent = { ...AGENT };
+      render(<Screen />);
+      await opened();
+      expect(section().textContent).toContain("Couldn't load");
+      expect(section().textContent).not.toContain("Not reported");
     });
   });
 

@@ -3133,9 +3133,10 @@ const CM_PROVIDER = { anthropic: 'Anthropic', openai: 'OpenAI' };
 const CM_STALE_AT = 'Oct 29';
 function cmBody(id, name, mcp) {
   const help = '<span class="faint" style="font-size:12.5px">What this agent\'s Runner says it\'s set up to use. It isn\'t proof of what any task ran on.</span>';
-  if (S.trouble.cmFail) return '<span><b style="font-weight:500">Couldn\'t load</b></span><span class="muted" style="font-size:13px">Podster couldn\'t read it just now. That doesn\'t mean nothing was reported.</span>' + help;
   const r = mcp ? null : S.cm[id];
-  if (!r || !CM_PROVIDER[r.provider]) return '<span><b style="font-weight:500">Not reported</b></span><span class="muted" style="font-size:13px">' +
+  // A provider outside the closed set is a read this page can't show: Couldn't load, never Not reported (C0 review low).
+  if (S.trouble.cmFail || (r && !Object.prototype.hasOwnProperty.call(CM_PROVIDER, r.provider))) return '<span><b style="font-weight:500">Couldn\'t load</b></span><span class="muted" style="font-size:13px">Podster couldn\'t read it just now. That doesn\'t mean nothing was reported.</span>' + help;
+  if (!r) return '<span><b style="font-weight:500">Not reported</b></span><span class="muted" style="font-size:13px">' +
     (mcp ? 'Only an agent paired through Podster Runner reports one. ' + esc(name) + ' is connected over MCP.' : 'Its Runner reports one when its first run starts.') + '</span>' + help;
   const stale = !!S.trouble.cmStale;
   return '<span><b style="font-weight:500">' + CM_PROVIDER[r.provider] + ' · <span class="mono" style="font-size:13px">' + esc(r.model) + '</span></b> <span class="faint">· version not reported</span></span>' +

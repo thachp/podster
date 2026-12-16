@@ -1,6 +1,6 @@
 # Configured model: what an agent says it runs
 
-Status: **Proposed**, except the six questions in [section 9](#9-questions-with-recommended-answers), which [ruling 118](RULINGS.md#ruling-118) settled on 2026-12-15. A design written on 2026-12-15 so the architect can rule on the provenance and visibility contract that [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md#configured-model-visibility) asks for before configured-model metadata is built. The demo screen (C0, PR 1282) and the contracts, storage, API and gateway (C1 to C4, PR 1283) are built; Runner (C5) and the web (C6) follow, and everything stays behind the gateway's `RUNNER_CONFIGURED_MODEL`. The security review ([section 10](#10-build-slices); [docs/security/configured-model-review.md](../security/configured-model-review.md)) found lows only, and by [ruling 119](RULINGS.md#ruling-119) the switch is `"true"` for staging only, under `env.staging` in `apps/gateway/wrangler.jsonc`, once that's deployed; production stays unset. None of CM-01 to CM-08 has run on staging yet. This document by itself changes no contract, migration, capability, Runner code, demo screen or cloud resource. Each rule is marked as one of:
+Status: **Proposed**, except the six questions in [section 9](#9-questions-with-recommended-answers), which [ruling 118](RULINGS.md#ruling-118) settled on 2026-12-15. A design written on 2026-12-15 so the architect can rule on the provenance and visibility contract that [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md#configured-model-visibility) asks for before configured-model metadata is built. The demo screen (C0, PR 1282) and the contracts, storage, API and gateway (C1 to C4, PR 1283) are built; Runner (C5) and the web (C6) follow, and everything stays behind the gateway's `RUNNER_CONFIGURED_MODEL`. The security review ([section 10](#10-build-slices); [docs/security/configured-model-review.md](../security/configured-model-review.md)) found lows only, and by [ruling 119](RULINGS.md#ruling-119) the switch is `"true"` for staging only, under `env.staging` in `apps/gateway/wrangler.jsonc`, once that's deployed; production stays unset. On 2026-12-16, at `970504f0` (PR 1290's merge, deployed), [the staging check](../configured-model-staging-report.md) ran CM-01 to CM-08 as far as staging allows: 40 passed, 0 failed, 4 not run (CM-06's 30-day record, CM-05's pairing ending without a disconnect, a pairing truly made before the switch for CM-08, and log lines for CM-03), with Runner 0.0.1-test.37's own reporter sending the reports. This document by itself changes no contract, migration, capability, Runner code, demo screen or cloud resource. Each rule is marked as one of:
 
 - **Approved:** already true on `main` or already ruled. This design only relies on it.
 - **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
@@ -149,9 +149,9 @@ The provider's display name comes from the closed set's own labels in the web, n
 | **C6 web** | The Sheet row following C0, rendering inert, with tests for each state and for the read failing. | C4 |
 | **Security review** | Of C1 to C6 together, before any switch-on. Until it passes the feature stays off (a gateway switch like `RUNNER_REFERENCES`, staging only after review). | C1–C6 |
 
-## 11. Acceptance scenarios (not run)
+## 11. Acceptance scenarios
 
-All are future criteria; none has run.
+Run on staging on 2026-12-16: every scenario that staging can reach passed; CM-06 and parts of CM-03, CM-05 and CM-08 weren't run. The [staging report](../configured-model-staging-report.md) has each check.
 
 | ID | Scenario | Required result |
 | --- | --- | --- |

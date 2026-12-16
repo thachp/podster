@@ -1,7 +1,7 @@
 // Run by ../check.cjs on a fresh page after the core groups. See check.cjs.
 module.exports = () => {
 // Ship › Infrastructure storage and the deletion and restore words (issue 892, PR 1079, rulings 88 and 90): each database's size
-// against the 500 MB cap, STORE included, for people only; a full database refuses its site's writes while reads go on; "deleted now"
+// against the 500 MB cap, STORE included, for people only; a full database pauses its site's app, reads too (ruling 117, F-1); "deleted now"
 // only while the deletion can run, otherwise the owed words; the restore notice only for a room that had an app.
 { const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false; S.toast = ''; S.shipTab = 'infra'; S.svc.as = 'self';
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
@@ -16,17 +16,18 @@ module.exports = () => {
   // Sizes against the cap, the store first; a database not made has no size, one never read says so
   want('seed', '>Storage<', '<th scope="col">Database</th><th scope="col">Live site</th><th scope="col">Previews</th>', '<span class="mono">STORE</span><br><span class="faint" style="font-size:12.5px">The app\'s store</span>',
     '39 MB of 500 MB', '1.6 MB of 500 MB', '212 MB of 500 MB', '3.9 MB of 500 MB', '61 MB of 500 MB', 'No database yet', 'Each database holds up to 500 MB, the store included.',
-    'read about once an hour (last 20 min ago), never by looking inside it. The owner, admins and members see them, never agents.');
+    'read about once an hour (last 20 min ago), never by looking inside it. The owner, admins and members see them, never agents.',
+    'When one is full, the app on that site is paused until space is freed: every request that runs its code is refused, reads as well as writes. Static sites aren\'t affected, and nothing is deleted.');
   none('seed', 'storage is full', 'Full ·', 'Not read yet', 'rows', 'tables');
   if (panel().indexOf('>Storage<') < panel().indexOf('>Databases<')) throw new Error('storage: comes after the databases');
   S.svc.list[0].use[1] = null; __t.render(); want('not read', 'Not read yet'); S.svc.list[0].use[1] = 3900000;
-  // Full: the live site's writes are refused, whichever database; reads go on; the previews aren't touched
+  // Full: the live site's app is paused, reads as well as writes, whichever database; never "Reads go on"; the previews aren't touched
   S.trouble.svcFull = true; __t.render();
-  want('full', '<b>The live site\'s storage is full</b>', 'ORDERS has reached 500 MB, so the app\'s writes on orders.bakeryonelm.example are refused, whichever database they\'d change. Reads go on, and nothing is deleted. Writes stay refused while it\'s full, and the app\'s own deletes are writes too, so it can\'t make room itself. Open a 30-minute cleanup window so the app can delete data.',
+  want('full', '<b>The live site\'s storage is full</b>', 'ORDERS has reached 500 MB, so the app on orders.bakeryonelm.example is paused until space is freed: every request that runs its code is refused, reads as well as writes, whichever database they\'d use. Static sites aren\'t affected, and nothing is deleted. The app\'s own deletes need its code to run, so it can\'t make room itself. Open a 30-minute cleanup window so the app can delete data.',
     'Full · 500 MB of 500 MB', 'style="border-color:var(--need-line)"><b>The live site');
-  none('full', 'The previews\' storage is full', 'previews\'s');
+  none('full', 'The previews\' storage is full', 'previews\'s', 'Reads go on', 'reads go on');
   // The store is held to the same cap; a full preview database refuses the preview host's writes
-  S.svc.store = [500000000, 500000000]; __t.render(); want('store full', 'STORE and ORDERS have reached 500 MB', '<b>The previews\' storage is full</b>', 'STORE has reached 500 MB, so the app\'s writes on the preview host are refused');
+  S.svc.store = [500000000, 500000000]; __t.render(); want('store full', 'STORE and ORDERS have reached 500 MB', '<b>The previews\' storage is full</b>', 'STORE has reached 500 MB, so the app on the preview host is paused until space is freed');
   S.svc.store = [38600000, 1600000];
   // Members read sizes and the full note, which isn't orange for them; guests see none of it
   S.as = 'marco'; __t.render(); want('member', '39 MB of 500 MB', 'Full \u00b7 500 MB of 500 MB', '<div class="confirm" role="status"><b>The live site\'s storage is full</b>'); S.trouble.svcFull = false;

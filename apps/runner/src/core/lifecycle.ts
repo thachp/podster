@@ -624,7 +624,8 @@ export class Lifecycle {
       await this.deps.roles?.pass(signal);
       await this.deps.rooms?.pass(signal);
       await this.rulesPass(signal);
-      await this.configuredModelPass();
+      // Never awaited here: a slow or hung gateway on the report never delays task work (review low of PR 1284).
+      this.startConfiguredModelReport();
       return await this.work(signal);
     } catch (error) {
       if (error instanceof AuthorityEnded) {
@@ -644,6 +645,21 @@ export class Lifecycle {
   private busy = false;
   /** Ruling 118: the configured-model report, kept for this process, so each adapter is reported once. */
   private configuredModel: ConfiguredModelReporter | undefined;
+  /** The report under way, if any: at most one at a time, whatever the passes do meanwhile. */
+  private configuredModelInFlight: Promise<void> | null = null;
+
+  /** Starts the configured-model report unless one is already under way. It runs beside task work and never holds it. */
+  private startConfiguredModelReport(): void {
+    if (this.configuredModelInFlight !== null) return;
+    this.configuredModelInFlight = this.configuredModelPass().finally(() => {
+      this.configuredModelInFlight = null;
+    });
+  }
+
+  /** The configured-model report under way, settled when it ends (at once if none is), for tests. It never rejects. */
+  configuredModelReport(): Promise<void> {
+    return this.configuredModelInFlight ?? Promise.resolve();
+  }
 
   /**
    * Ruling 118 (CONFIGURED-MODEL.md, slice C5): tells Podster the adapter `policy.json` names now, with its profile's

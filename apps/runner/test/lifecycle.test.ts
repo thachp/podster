@@ -876,9 +876,8 @@ describe("the rulings on #458's review", () => {
     const calls = before();
     expect(await t.lifecycle.tick(t.stop.signal)).toBe("stopped");
     expect(signalSeen).toBe(t.stop.signal);
-    // Only the read the ask was built from, after the first pass's configured-model report (ruling 118), which comes before
-    // any task work.
-    expect(t.gateway.calls.slice(calls).map((c) => c.capability)).toEqual(["set_configured_model", "get_task"]);
+    // Only the read the ask was built from. The configured-model report (ruling 118) runs beside the pass, never in it.
+    expect(t.gateway.calls.slice(calls).map((c) => c.capability).filter((c) => c !== "set_configured_model")).toEqual(["get_task"]);
     expect(t.policyCalls.filter((c) => c.fn === "issue")).toHaveLength(0);
   });
 
@@ -3707,19 +3706,22 @@ describe("a run's reference reads (issue 1029)", () => {
 
 describe("the configured-model report (ruling 118, CONFIGURED-MODEL.md slice C5)", () => {
   const reports = (t: Awaited<ReturnType<typeof setup>>) => t.commands("set_configured_model").map((c) => c.arguments);
+  /** A pass, then the report it started, which runs beside the pass and never in it. */
+  const passed = async (t: Awaited<ReturnType<typeof setup>>) => {
+    const outcome = await t.pass();
+    await t.lifecycle.configuredModelReport();
+    return outcome;
+  };
 
-  it("reports the adapter's provider and profile model at the first pass, before any task work, and not again while it holds", async () => {
+  it("reports the adapter's provider and profile model at the first pass, and not again while it holds", async () => {
     const t = await setup();
     t.offer(detail("tsk_one"));
-    await t.pass();
+    await passed(t);
     expect(reports(t)).toEqual([{ provider: "anthropic", model: "claude-haiku-5-5" }]);
-    // Before the task was read.
-    const order = t.gateway.calls.map((c) => c.capability);
-    expect(order.indexOf("set_configured_model")).toBeLessThan(order.indexOf("get_task"));
     expect(t.gateway.configuredModel).toMatchObject({ provider: "anthropic", model: "claude-haiku-5-5", version: null });
     expect(t.entry("tsk_one")).toMatchObject({ phase: "finished", outcome: "succeeded" });
-    await t.pass();
-    await t.pass();
+    await passed(t);
+    await passed(t);
     expect(reports(t)).toHaveLength(1);
     // IDs and codes only: never the provider or the model in a log line.
     expect(t.logged.join("\n")).not.toMatch(/claude-haiku|anthropic/);
@@ -3729,13 +3731,13 @@ describe("the configured-model report (ruling 118, CONFIGURED-MODEL.md slice C5)
   it("reports again when the adapter in policy.json changes, and only then", async () => {
     let config: Record<string, unknown> = policyConfig();
     const t = await setup(() => config);
-    await t.pass();
-    await t.pass();
+    await passed(t);
+    await passed(t);
     config = policyConfig("unattended", { adapter: "openai_agents", experimental_openai: true });
-    await t.pass();
-    await t.pass();
+    await passed(t);
+    await passed(t);
     config = policyConfig();
-    await t.pass();
+    await passed(t);
     expect(reports(t)).toEqual([
       { provider: "anthropic", model: "claude-haiku-5-5" },
       { provider: "openai", model: "gpt-6-luna" },
@@ -3747,10 +3749,10 @@ describe("the configured-model report (ruling 118, CONFIGURED-MODEL.md slice C5)
     let config: unknown = policyConfig();
     const t = await setup(() => config);
     config = null;
-    await t.pass();
+    await passed(t);
     expect(reports(t)).toEqual([]);
     config = policyConfig();
-    await t.pass();
+    await passed(t);
     expect(reports(t)).toHaveLength(1);
   });
 
@@ -3759,9 +3761,9 @@ describe("the configured-model report (ruling 118, CONFIGURED-MODEL.md slice C5)
       const t = await setup();
       t.gateway.configuredModelRefusal = refusal;
       t.offer(detail("tsk_one"));
-      expect(await t.pass()).toBe("idle");
+      expect(await passed(t)).toBe("idle");
       expect(t.entry("tsk_one")).toMatchObject({ phase: "finished", outcome: "succeeded" });
-      await t.pass();
+      await passed(t);
       expect(reports(t)).toHaveLength(1);
       expect(t.logged.map((l) => JSON.parse(l)).filter((l) => l.at === "runner.configured_model")).toEqual([{ at: "runner.configured_model", outcome: "refused", agent: AGENT, code: refusal.code, status: refusal.status }]);
     }
@@ -3773,8 +3775,8 @@ describe("the configured-model report (ruling 118, CONFIGURED-MODEL.md slice C5)
     const granted = t.poller.granted.bind(t.poller);
     t.poller.granted = async () => new Set([...(await granted())].filter((c) => c !== "set_configured_model"));
     t.offer(detail("tsk_one"));
-    await t.pass();
-    await t.pass();
+    await passed(t);
+    await passed(t);
     expect(reports(t)).toEqual([]);
     expect(t.entry("tsk_one")).toMatchObject({ phase: "finished", outcome: "succeeded" });
     expect(t.logged.map((l) => JSON.parse(l)).filter((l) => l.at === "runner.configured_model")).toEqual([{ at: "runner.configured_model", outcome: "skipped", agent: AGENT, code: "pair_again_for_configured_model" }]);
@@ -3785,15 +3787,44 @@ describe("the configured-model report (ruling 118, CONFIGURED-MODEL.md slice C5)
     const t = await setup();
     t.gateway.loseAnswers.push("set_configured_model");
     t.offer(detail("tsk_one"));
-    await t.pass();
+    await passed(t);
     expect(t.entry("tsk_one")).toMatchObject({ phase: "finished", outcome: "succeeded" });
     expect(reports(t)).toHaveLength(1);
-    await t.pass();
+    await passed(t);
     expect(reports(t)).toHaveLength(1);
     t.clock.at += 5 * 60 * 1000;
-    await t.pass();
+    await passed(t);
     expect(reports(t)).toHaveLength(2);
-    await t.pass();
+    await passed(t);
     expect(reports(t)).toHaveLength(2);
+  });
+
+  it("never delays task work: a report that hangs leaves the run to start and finish, and no second report starts meanwhile", async () => {
+    const t = await setup();
+    let release: () => void = () => undefined;
+    const hung = new Promise<void>((resolve) => (release = resolve));
+    const timeline = t.gateway.onCall;
+    t.gateway.onCall = async (capability) => {
+      await timeline?.(capability);
+      if (capability === "set_configured_model") await hung;
+    };
+    t.offer(detail("tsk_one"));
+    // The pass finishes the run while the report is still waiting on the gateway.
+    expect(await t.pass()).toBe("idle");
+    expect(t.entry("tsk_one")).toMatchObject({ phase: "finished", outcome: "succeeded" });
+    expect(t.adapter.starts).toHaveLength(1);
+    let settled = false;
+    void t.lifecycle.configuredModelReport().then(() => (settled = true));
+    await t.pass();
+    await t.pass();
+    // At most one report in flight, whatever the passes do meanwhile.
+    expect(reports(t)).toHaveLength(1);
+    expect(settled).toBe(false);
+    release();
+    await t.lifecycle.configuredModelReport();
+    expect(settled).toBe(true);
+    expect(t.gateway.configuredModel).toMatchObject({ provider: "anthropic", model: "claude-haiku-5-5" });
+    await passed(t);
+    expect(reports(t)).toHaveLength(1);
   });
 });

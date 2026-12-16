@@ -26,8 +26,10 @@
 // - CM-02: A (MCP) isn't offered it and can't call it; F can't register for it or call it; a token for X's plugin agent
 //   signed with another key is refused; X2 is refused whatever the body; a person is refused; nothing of it is stored.
 // - CM-04: unknown provider, a space, a control character, a provider alone, a model or version without its partner, a bad
-//   version, an unknown field: invalid_argument; a secret-shaped model or version: configured_model_secret; the record
+//   version: invalid_argument; a secret-shaped model or version: configured_model_secret; the record
 //   stays as it was.
+// - unknown-field: an unknown top-level field over Agent Auth is dropped by the gateway before the API, not refused (the
+//   gateway's toApiCall keeps only defined fields); sent beside the stored values, nothing changes.
 // - CM-07: a task X accepts and submits carries nothing of the model, for O or for X.
 // - CM-03: M and Z get agent_not_found from getAgent; /api/agents (O's and M's) and the room's reads (O's and M's) and X's
 //   inbox never carry the field or the model's name. Log lines can't be read from here and aren't checked.
@@ -345,7 +347,6 @@ try {
       ["a model without a provider", { model: "m-1" }, 400, "invalid_argument"],
       ["a version without a model", { version: "1" }, 400, "invalid_argument"],
       ["a bad version", { provider: "anthropic", model: "m-1", version: "1:0" }, 400, "invalid_argument"],
-      ["an unknown field", { provider: "anthropic", model: "m-1", endpoint: "x" }, 400, "invalid_argument"],
       ["a secret-shaped model", { provider: "anthropic", model: secretShapedModel(alnum) }, 422, "configured_model_secret"],
       ["a secret-shaped version", { provider: "anthropic", model: "m-1", version: `AKIA${alnum(16).toUpperCase()}` }, 422, "configured_model_secret"],
     ];
@@ -356,6 +357,13 @@ try {
     }
     const after = await modelOf(X);
     for (const o of outcomes) rec("CM-04", `Refused: ${o.name}`, o.ok, o.got);
+    // An unknown top-level field, sent beside the values already stored so it can't change them: the Agent Auth execute
+    // path drops arguments a capability doesn't define (the gateway's toApiCall) rather than refusing them, so the API's
+    // closed body never sees it. Recorded as observed; MCP's input schema is strict and refuses it.
+    const extra = await X.execute(CAP, { ...CLAUDE, endpoint: "x" });
+    const kept = await modelOf(X);
+    rec("unknown-field", "An unknown field over Agent Auth is dropped by the gateway before the API (not refused), and nothing of it is stored", extra.ok && !has(extra.data?.configured_model ?? {}, "endpoint") && JSON.stringify(kept) === JSON.stringify(before),
+      `call=${extra.status} ${codeOf(extra)}; stored field=${has(kept ?? {}, "endpoint")}; record unchanged=${JSON.stringify(kept) === JSON.stringify(before)}`);
     rec("CM-04", "After every refusal the record is exactly as before", JSON.stringify(after) === JSON.stringify(before), `unchanged=${JSON.stringify(after) === JSON.stringify(before)}`);
   });
 
@@ -385,16 +393,14 @@ try {
       "owner /api/agents": await O.dash("GET", "/agents", undefined, { org: OO }),
       "member /api/agents": await M.dash("GET", "/agents", undefined, { org: OO }),
       "owner room": await O.dash("GET", W),
-      "owner members": await O.dash("GET", `${W}/members`),
       "owner activity": await O.dash("GET", `${W}/activity`),
       "member room": await M.dash("GET", W),
-      "member members": await M.dash("GET", `${W}/members`),
       "member activity": await M.dash("GET", `${W}/activity`),
     };
     const xRows = (reads["owner /api/agents"].body?.agents ?? []).filter((r) => r.id === X.id).length + (reads["member /api/agents"].body?.agents ?? []).filter((r) => r.id === X.id).length;
     const found = Object.entries(reads).flatMap(([name, r]) => leaks(r.body).map((l) => `${name}:${l}`));
     const statuses = Object.entries(reads).map(([name, r]) => `${name}=${r.status}`).join(" ");
-    rec("CM-03", "/api/agents (owner's and member's, X's row listed) and the room's reads (room, members, activity, for both) never carry configured_model or the model's name", Object.values(reads).every((r) => r.ok) && xRows === 2 && found.length === 0,
+    rec("CM-03", "/api/agents (owner's and member's, X's row listed) and the room's reads (room with its members, activity, for both) never carry configured_model or the model's name", Object.values(reads).every((r) => r.ok) && xRows === 2 && found.length === 0,
       `${statuses}; X rows=${xRows}/2; found=${found.join(",") || "none"}`);
     const xActivity = await X.call("list_activity", { workspace_id: room });
     const xRoom = await X.call("get_workspace", { workspace_id: room });

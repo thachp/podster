@@ -20,8 +20,8 @@ export const RUNNER_BUILD_ENV = "PODSTER_RUNNER_BUILD";
 export const MAX_SIGNUPS = 8;
 /** The acceptance checks, in CONFIGURED-MODEL.md section 11's order. */
 export const CHECKS = ["CM-01", "CM-02", "CM-03", "CM-04", "CM-05", "CM-06", "CM-07", "CM-08"];
-/** Checks the spec states outside section 11's table: an identical report (section 6) and an empty one (section 2). */
-export const EXTRA_CHECKS = ["same-again", "clear", "web", "cleanup"];
+/** Checks outside section 11's table: an identical report (section 6), an empty one (section 2), an unknown field, the web. */
+export const EXTRA_CHECKS = ["same-again", "clear", "unknown-field", "web", "cleanup"];
 /** What Runner's profiles name (claude-profile.ts, openai-profile.ts); the run checks the build it loads says the same. */
 export const PROFILES = { claude_agent_sdk: { provider: "anthropic", model: "claude-haiku-5-5" }, openai_agents: { provider: "openai", model: "gpt-6-luna" } };
 /** The API's touch interval: an identical report moves `reported_at` only this long after the last (core's TOUCH_INTERVAL_MS). */

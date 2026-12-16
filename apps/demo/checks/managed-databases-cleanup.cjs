@@ -1,7 +1,7 @@
 // Run by ../check.cjs on a fresh page after the core groups. See check.cjs.
 module.exports = ({ src }) => {
 // Ship › Infrastructure's cleanup window on a full database (issue 892, PR 1107, rulings 93 and 99): the owner and human admins open
-// a 30-minute window that serves the app's writes again, once a day per site; it shows its end time; "too soon" says when the next
+// a 30-minute window in which the app runs again, once a day per site; it shows its end time; "too soon" says when the next
 // can open; it's refused while the app is suspended or the room archived; members see an open window with no control; guests none.
 { const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false; S.toast = ''; S.shipTab = 'infra'; S.svc.as = 'self';
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
@@ -18,17 +18,17 @@ module.exports = ({ src }) => {
   none('full', 'data-env="1"', 'svc-clean-go');
   // The confirm says what happens, then the window runs with its end time; the note stops being orange
   click({ act: 'svc-clean', env: '0' });
-  want('confirm', '<b>Open a 30-minute cleanup window on the live site?</b>', 'The app\'s writes on orders.bakeryonelm.example are served again for 30 minutes, so it can delete data. Then Podster reads the site\'s size again, and if it\'s still full, writes are refused again. You can do this once a day for each site. Changes reach the site within about a minute.', 'data-act="svc-clean-go" data-env="0">Open cleanup window</button>');
+  want('confirm', '<b>Open a 30-minute cleanup window on the live site?</b>', 'The app on orders.bakeryonelm.example runs again for 30 minutes, so it can delete data. Then Podster reads the site\'s size again, and if it\'s still full, the app is paused again. You can do this once a day for each site. Changes reach the site within about a minute.', 'data-act="svc-clean-go" data-env="0">Open cleanup window</button>');
   none('confirm', BTN);
   click({ act: 'svc-clean-cancel' }); want('cancel', BTN); if (S.svc.clean[0]) throw new Error('cleanup: cancel opened a window');
   click({ act: 'svc-clean', env: '0' }); click({ act: 'svc-clean-go', env: '0' });
   const w0 = S.svc.clean[0];
-  if (!w0 || !w0.open || w0.start !== 14 * 60 + 17 || w0.ends !== 14 * 60 + 47 || w0.next !== 14 * 60 + 17 + 24 * 60 || S.toast !== 'Cleanup window open on the live site until 2:47 PM. The app\'s writes come back within about a minute.') throw new Error('cleanup: open ' + S.toast);
-  want('open', '<div class="confirm" role="status"><b>Cleanup window open on the live site until 2:47 PM</b>', 'ORDERS has reached 500 MB. Until 2:47 PM the app\'s writes on orders.bakeryonelm.example are served again, so it can delete data. Within about a minute of then, Podster reads its size again: if it\'s still full, writes are refused again.', 'Full · 500 MB of 500 MB');
+  if (!w0 || !w0.open || w0.start !== 14 * 60 + 17 || w0.ends !== 14 * 60 + 47 || w0.next !== 14 * 60 + 17 + 24 * 60 || S.toast !== 'Cleanup window open on the live site until 2:47 PM. The app runs again within about a minute.') throw new Error('cleanup: open ' + S.toast);
+  want('open', '<div class="confirm" role="status"><b>Cleanup window open on the live site until 2:47 PM</b>', 'ORDERS has reached 500 MB. Until 2:47 PM the app on orders.bakeryonelm.example runs again, so it can delete data. Within about a minute of then, Podster reads its size again: if it\'s still full, the app is paused again.', 'Full · 500 MB of 500 MB');
   none('open', 'svc-clean"', 'storage is full', 'Members and agents can\'t open one.', 'Opened by');
   // The app makes room inside the window: the window stays shown until it ends, without "has reached", and nothing says full
   want('open, still full', 'data-act="svc-shrink"'); click({ act: 'svc-shrink' }); if (!S.svc.shrunk) throw new Error('cleanup: shrink');
-  want('open, shrunk', '<b>Cleanup window open on the live site until 2:47 PM</b><span class="muted">Until 2:47 PM the app\'s writes on orders.bakeryonelm.example are served again', '431 MB of 500 MB');
+  want('open, shrunk', '<b>Cleanup window open on the live site until 2:47 PM</b><span class="muted">Until 2:47 PM the app on orders.bakeryonelm.example runs again', '431 MB of 500 MB');
   none('open, shrunk', 'has reached', 'storage is full', 'Full ·', 'svc-clean"', 'svc-shrink');
   S.as = 'marco'; __t.render(); want('member open, shrunk', 'Cleanup window open on the live site until 2:47 PM', 'Members and agents can\'t open one.'); none('member open, shrunk', 'has reached', 'svc-clean');
   S.as = 'elena'; S.svc.shrunk = false; __t.render();
@@ -48,7 +48,7 @@ module.exports = ({ src }) => {
   S.trouble.svcCleanSoon = false;
   // Suspended: refused, whatever else
   S.trouble.svcSuspended = true; __t.render();
-  want('suspended', 'A cleanup window can\'t open while Podster\'s operators have the app suspended. Ask them about the suspension.', 'refused, whichever database they\'d change. Nothing is deleted.'); none('suspended', BTN, 'Reads go on');
+  want('suspended', 'A cleanup window can\'t open while Podster\'s operators have the app suspended. Ask them about the suspension.', 'refused, reads as well as writes, whichever database they\'d use. Nothing is deleted.'); none('suspended', BTN, 'Reads go on', 'Static sites aren\'t affected, and nothing is deleted. The app');
   // Archived comes first, as the server's guard does: archived and suspended together say archived
   const ARCH = 'A cleanup window can\'t open while the workroom is archived. <a href="#settings" data-act="set-tab" data-v="general">Unarchive in Settings</a> first.';
   S.archived = true; __t.render(); want('archived and suspended', ARCH); none('archived and suspended', 'have the app suspended', BTN);
@@ -69,7 +69,7 @@ module.exports = ({ src }) => {
   // The previews have their own window and their own day
   S.svc.store = [38600000, 500000000]; S.trouble.svcCleanSoon = true; __t.render();
   want('previews', 'data-act="svc-clean" data-env="1">Open a 30-minute cleanup window</button>', '<b>The previews\' storage is full</b>');
-  click({ act: 'svc-clean', env: '1' }); want('previews confirm', '<b>Open a 30-minute cleanup window on the previews?</b>', 'writes on the preview host are served again for 30 minutes');
+  click({ act: 'svc-clean', env: '1' }); want('previews confirm', '<b>Open a 30-minute cleanup window on the previews?</b>', 'The app on the preview host runs again for 30 minutes');
   click({ act: 'svc-clean-go', env: '1' }); want('previews open', 'Cleanup window open on the previews until 2:47 PM'); if (S.svc.clean[0]) throw new Error('cleanup: previews opened the live site');
   S.svc.store = [38600000, 1600000]; S.svc.clean = [null, null]; S.svc.cleanAsk = null; S.trouble.svcCleanSoon = false; S.trouble.svcFull = false;
   // A new preview slot keeps no window, so the control shows; the room refuses it too soon with retry_after, and the note says when
@@ -85,7 +85,7 @@ module.exports = ({ src }) => {
   S.as = 'elena'; S.svc.retry = [null, null]; S.trouble.svcCleanSlot = false;
   // An open window whose database has shrunk below the cap (svcCleanOpen): shown until it ends, to the owner and to members, no control
   S.trouble.svcCleanOpen = true; __t.render();
-  want('open scenario', '<b>Cleanup window open on the live site until 2:20 PM</b><span class="muted">Until 2:20 PM the app\'s writes', '431 MB of 500 MB');
+  want('open scenario', '<b>Cleanup window open on the live site until 2:20 PM</b><span class="muted">Until 2:20 PM the app on orders.bakeryonelm.example runs again', '431 MB of 500 MB');
   none('open scenario', 'has reached', 'storage is full', 'svc-clean"', 'svc-shrink');
   S.as = 'marco'; __t.render(); want('member open scenario', 'Cleanup window open on the live site until 2:20 PM', 'Members and agents can\'t open one.'); none('member open scenario', 'svc-clean');
   // Deletions owed while a window is open: both notices, the owed one in core's words exactly, to the owner and to members

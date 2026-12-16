@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import { type Deps, handle, sandboxPolicy } from "../src/handle";
+import { STORAGE_FULL_VALUE, storageFullKey } from "../src/names";
 import { base64url, ENTER_PAGE, ENTER_POLICY, ENTER_SCRIPT, ENTER_SCRIPT_HASH, MARKER_HEADER, PREVIEW_ROBOTS, PREVIEW_SANDBOX, publicKeysFromSetting, SESSION_COOKIE, STATE_COOKIE, STOPPED_PAGE, webCryptoKeys } from "../src/preview";
 
 // The gate on preview hosts (M8 step 8; docs/m8-preview-plan.md, 5.3 to 5.8; spike P1's results and step 7's
@@ -491,6 +492,43 @@ describe("headers, writes and service workers on a preview host", () => {
     w.deps.reads = { admit: async () => ({ ok: false, refusal: { code: "read_budget_unknown" } }) };
     const unknown = await req(w, "/data", fetchy(session));
     expect([unknown.status, await unknown.text(), w.sent.length]).toEqual([503, "read_budget_unknown\n", 1]);
+  });
+
+  // Issue 892's storage cap on a preview host (ruling 117, F-1 of the managed services review): a preview's label has its
+  // own key, and while it is there every request past the gate that would run the preview's code is refused, reads
+  // too, before it is counted. The gate still comes first, and a static preview still serves.
+  it("refuses a code-running read and a write past the gate while the preview label's storage key is there, and still serves a static preview", async () => {
+    const session = cookie(await token({ typ: "session" }));
+    const w = world();
+    const counted: string[] = [];
+    w.deps.reads = { admit: async (label) => (counted.push(`read ${label}`), { ok: true }) };
+    w.deps.writes = { admit: async (label) => (counted.push(`write ${label}`), { ok: true }) };
+    w.kv.set(storageFullKey(LABEL)!, STORAGE_FULL_VALUE);
+    // The gate first: without a session, the gate's own answer, and nothing is read of the app.
+    expect((await req(w, "/data", fetchy())).status).toBe(401);
+    for (const method of ["GET", "HEAD"]) {
+      const answer = await req(w, "/data", { ...fetchy(session), method });
+      expect([answer.status, await answer.text()], method).toEqual([507, method === "HEAD" ? "" : "app_storage_full\n"]);
+      expect(answer.headers.has("access-control-allow-origin"), method).toBe(false);
+    }
+    const page = await req(w, "/", nav(session));
+    expect([page.status, await page.text()]).toEqual([507, "app_storage_full\n"]);
+    const write = await req(w, "/api/items", { method: "POST", body: "{}", headers: { ...fetchy(session).headers, "content-type": "application/json" } });
+    expect([write.status, await write.text()]).toEqual([507, "app_storage_full\n"]);
+    // Never counted, never sent through either namespace.
+    expect([counted, w.sent]).toEqual([[], []]);
+    // A production app's key is its own: the production host beside it is served.
+    expect((await req(w, "/", {}, PROD_HOST)).status).toBe(200);
+    expect(w.sent.map((sent) => sent.via)).toEqual(["APPS"]);
+    // A static preview of the same label runs no code, so it still serves with the key there.
+    w.kv.set(HOST, `preview:${SLOT}:${EPOCH}:${SCRIPT}`);
+    const still = await req(w, "/", nav(session));
+    expect([still.status, await still.text()]).toEqual([200, `APP BODY ${SCRIPT}`]);
+    // Code again, with the key gone: counted and served.
+    w.kv.set(HOST, `preview:${SLOT}:${EPOCH}:code:${SCRIPT}`);
+    w.kv.delete(storageFullKey(LABEL)!);
+    const served = await req(w, "/data", fetchy(session));
+    expect([served.status, counted]).toEqual([200, [`read ${PROD_LABEL}`, `read ${LABEL}`]]);
   });
 
   it("answers robots.txt itself, before the gate, with Disallow: /", async () => {

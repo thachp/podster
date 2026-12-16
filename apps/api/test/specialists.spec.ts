@@ -78,6 +78,14 @@ describe("advertising specialists", () => {
     expect(JSON.stringify(recorded)).not.toContain("product_manager");
   });
 
+  it("records at most 6 change events an hour; past that the list still changes, with no event (review low of PR 1283)", async () => {
+    const agent = await newAgent();
+    const lists = [["product_manager"], ["full_stack_engineer"]];
+    for (let i = 0; i < 9; i++) expect((await advertise(agent, { specialists: lists[i % 2] })).status).toBe(200);
+    expect((await identity(ADMIN, agent)).specialists).toEqual(["product_manager"]);
+    expect(await events(agent)).toHaveLength(6);
+  });
+
   it("replaces the whole list, is safe to retry, and an empty list advertises nothing", async () => {
     const agent = await newAgent();
     await advertise(agent, { specialists: ["product_manager", "full_stack_engineer"] });

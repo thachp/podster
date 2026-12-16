@@ -78,7 +78,8 @@ pub(super) fn set(
         )?;
         // IDs only: the event names who set it, never the list.
         let agent = text(&conn["id"]).unwrap_or_default();
-        archive::event(
+        // At most so many an hour; past that the list still changes, with no event (review low of PR 1283).
+        archive::capped_event(
             sql,
             "agent.specialists_set",
             &agent,

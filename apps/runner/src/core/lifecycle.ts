@@ -127,6 +127,7 @@ import { MAX_PROMPT_BYTES } from "./run-interface.js";
 import { REFERENCE_CAPABILITIES } from "./references.js";
 import { applyAnswer, boundedRules, confirmedAt, emptyRoomRules, forPairing, knownRevision, mayReportRepository, narrowedBy, owedFor, owedForRepository, readRulesAnswer, summaryOf, unusable, type ConfirmedRepository, type RoomRulesRecord } from "./room-rules.js";
 import { grantedHosts, isRunId, parseSiteAnswers, planSiteRequests, pruneSiteRequests, SITE_LIMITS, SITE_REQUEST_CAPABILITY, type SiteAnswer, type SiteRequest } from "./site-requests.js";
+import { ConfiguredModelReporter } from "./configured-model.js";
 import { advertisedOf, AUTO, autoFacts, chooseSpecialist, delegatesOfFactsKey, modeOfFactsKey, specialistFacts, specialistRunsOf, type SpecialistRun } from "./specialists.js";
 import type { Offer } from "./state.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
@@ -623,6 +624,7 @@ export class Lifecycle {
       await this.deps.roles?.pass(signal);
       await this.deps.rooms?.pass(signal);
       await this.rulesPass(signal);
+      await this.configuredModelPass();
       return await this.work(signal);
     } catch (error) {
       if (error instanceof AuthorityEnded) {
@@ -640,6 +642,23 @@ export class Lifecycle {
     }
   }
   private busy = false;
+  /** Ruling 118: the configured-model report, kept for this process, so each adapter is reported once. */
+  private configuredModel: ConfiguredModelReporter | undefined;
+
+  /**
+   * Ruling 118 (CONFIGURED-MODEL.md, slice C5): tells Podster the adapter `policy.json` names now, with its profile's
+   * model, at the first pass and whenever the adapter changes (`configured-model.ts`). Quiet: whatever Podster answers, and
+   * whatever goes wrong, nothing here holds a task or ends the pass.
+   */
+  private async configuredModelPass(): Promise<void> {
+    try {
+      this.configuredModel ??= new ConfiguredModelReporter({ poller: this.deps.poller, clock: this.deps.clock, log: this.deps.log });
+      const parsed = parsePolicyConfig(await readConfig(this.deps.config), homeOf(this.deps));
+      await this.configuredModel.pass(parsed.ok ? parsed.value.adapter : null);
+    } catch {
+      // Never in a run's way.
+    }
+  }
   /** The local stop of the pass under way, so a publication after a confirmed stop never runs past it. */
   private tickSignal: AbortSignal | undefined;
 

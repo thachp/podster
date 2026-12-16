@@ -7,7 +7,9 @@
 import { generateKeypair, signAgentJWT, signHostJWT } from "@auth/agent";
 import { env } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
+import { ConfiguredModelReporter, reportConfiguredModel } from "../../runner/src/core/configured-model";
 import { pair, type PairingDeps } from "../../runner/src/core/pairing";
+import { Poller } from "../../runner/src/core/poller";
 import { MemoryStateStore } from "../../runner/src/core/state";
 import { MemorySecretStore, RunnerStorage } from "../../runner/src/core/storage";
 import { A2A_CAPABILITIES } from "../src/a2a/lifecycle";
@@ -92,10 +94,10 @@ async function runnerPairing(g: ReturnType<typeof gateway>, person: Person) {
   expect((await pair(deps, { agentId: agent, code: started.body.code })).outcome).toBe("connected");
   const record = await state.load();
   const stored = (await new RunnerStorage(secrets).getAgentConnection(record.plugin_agent_id as string))!;
-  return { agent, plugin: record.plugin_agent_id as string, host: record.plugin_host_id as string, stored };
+  return { agent, plugin: record.plugin_agent_id as string, host: record.plugin_host_id as string, stored, deps };
 }
 
-/** A grant written here, active, as a Runner that asks for the tool will hold it; Runner's own slice (C5) asks for it. */
+/** A grant written here, active, for a client that never asked for the tool: Runner's own registration (C5) asks for it. */
 async function grant(plugin: string, names: string[]) {
   const now = new Date().toISOString();
   for (const name of names) await e.DB.prepare(`INSERT INTO agentCapabilityGrant (id, agentId, capability, createdAt, updatedAt, status) VALUES (?, ?, ?, ?, ?, 'active')`).bind(crypto.randomUUID(), plugin, name, now, now).run();
@@ -209,7 +211,8 @@ describe("with RUNNER_CONFIGURED_MODEL on", () => {
     // The pairing's host has it as a default while the switch is on.
     const host = await e.DB.prepare(`SELECT defaultCapabilities FROM agentHost WHERE id = ?`).bind(runner.host).first<{ defaultCapabilities: string }>();
     expect(JSON.parse(host!.defaultCapabilities)).toContain(NAME);
-    await grant(runner.plugin, [NAME]);
+    // Runner's own registration asked for it, and the pairing holds it (C5).
+    expect(runner.stored.capabilityGrants.filter((g) => g.capability === NAME).map((g) => g.status)).toEqual(["active"]);
     const as = await asAgent(on, runner.stored.agentKeypair, runner.plugin);
     expect(await as.listed()).toContain(NAME);
     expect(await as.described(NAME)).toBe(200);
@@ -237,6 +240,35 @@ describe("with RUNNER_CONFIGURED_MODEL on", () => {
     const cleared = await as.execute(NAME, {});
     expect([cleared.status, cleared.data?.configured_model]).toEqual([200, null]);
     expect((await sheet(on, person, runner.agent)).body.configured_model).toBeNull();
+  });
+
+  it("C5: Runner's own report, through its own pairing, shows on getAgent once per adapter; an older pairing sends nothing", async () => {
+    const on = gateway(true);
+    const person = await signUp(on);
+    const runner = await runnerPairing(on, person);
+    const poller = await Poller.open({ ...runner.deps, intervalMs: 5_000, graceMs: 600_000 });
+    expect(await poller.pollOnce()).toBe("ok");
+    expect(await poller.granted()).toContain(NAME);
+    const lines: string[] = [];
+    let now = Date.now();
+    const reporter = new ConfiguredModelReporter({ poller, clock: { now: () => now, idle: async () => undefined }, log: (at, outcome, fields) => void lines.push(JSON.stringify({ at, outcome, ...fields })) });
+    expect(await reporter.pass("claude_agent_sdk")).toBe("reported");
+    const first = (await sheet(on, person, runner.agent)).body.configured_model;
+    expect(first).toMatchObject({ provider: "anthropic", model: "claude-haiku-5-5", version: null, source: "runner" });
+    expect(await reporter.pass("claude_agent_sdk")).toBe("unchanged");
+    now += 1;
+    expect(await reporter.pass("openai_agents")).toBe("reported");
+    expect((await sheet(on, person, runner.agent)).body.configured_model).toMatchObject({ provider: "openai", model: "gpt-6-luna", version: null, source: "runner" });
+    expect(lines.map((l) => JSON.parse(l).outcome)).toEqual(["reported", "reported"]);
+    expect(lines.join("\n")).not.toMatch(/haiku|luna|anthropic|openai/);
+
+    // A pairing made while the switch was off registered without it, so Runner sends nothing and the Sheet says Not reported.
+    const off = gateway(false);
+    const older = await runnerPairing(off, person);
+    expect(older.stored.capabilityGrants.map((g) => g.capability)).not.toContain(NAME);
+    const olderPoller = await Poller.open({ ...older.deps, fetch: on.fetch, intervalMs: 5_000, graceMs: 600_000 });
+    expect(await reportConfiguredModel(olderPoller, { provider: "anthropic", model: "claude-haiku-5-5" })).toEqual({ outcome: "pair_again" });
+    expect((await sheet(on, person, older.agent)).body.configured_model).toBeNull();
   });
 
   it("a pairing made before the switch, which doesn't hold it, can't run it", async () => {

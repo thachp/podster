@@ -104,6 +104,9 @@ export class FakeGateway {
   /** Issue 1046: the site requests the API took, and a refusal every new one gets, as `createRunnerSiteRequest` would. */
   siteRequests: Record<string, unknown>[] = [];
   siteRefusal: { status: number; code: string } | null = null;
+  /** Ruling 118: the configured model the API holds for this agent, and a refusal every report gets. */
+  configuredModel: Record<string, unknown> | null = null;
+  configuredModelRefusal: { status: number; code: string } | null = null;
   /** Capabilities whose next answer is applied, then lost on the way back, as a dropped connection would. */
   loseAnswers: string[] = [];
   /** Every call fails at the network, as Podster unreachable would. */
@@ -420,6 +423,18 @@ export class FakeGateway {
       const answer = { agent_id: this.identity, revision: args.revision, status: args.outcome, code: args.code ?? null, confirmed_revision: args.outcome === "applied" ? args.revision : 0, updated_at: this.clock.now() };
       this.stored.set(key, answer);
       return answer;
+    }
+    if (capability === "set_configured_model") {
+      // Ruling 118: replaces the whole record; `{}` clears it. The server's own fields are its own.
+      if (this.configuredModelRefusal) throw new Refusal(this.configuredModelRefusal.status, this.configuredModelRefusal.code);
+      const provider = args.provider;
+      if (provider === undefined) {
+        this.configuredModel = null;
+        return { configured_model: null };
+      }
+      const at = this.clock.now();
+      this.configuredModel = { provider, model: args.model, version: args.version ?? null, source: "runner", reported_at: at, changed_at: at };
+      return { configured_model: structuredClone(this.configuredModel) };
     }
     if (capability === "request_runner_site") {
       // Issue 1046: keyed; only the task's assignee while it's accepted; one open request per host, answered again.

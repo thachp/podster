@@ -24,6 +24,7 @@ import { RUNNER_CAPABILITIES, SWITCHED } from "./capabilities.js";
 import { REFERENCE_CAPABILITIES } from "./references.js";
 import { ROOM_RULES_CAPABILITIES } from "./room-rules.js";
 import { SITE_CAPABILITIES } from "./site-requests.js";
+import { CONFIGURED_MODEL_CAPABILITIES } from "./configured-model.js";
 import { Connection } from "./connection.js";
 import { errorFrom, GatewayError, meaningOf, readBounded } from "./errors.js";
 import { retryWait } from "./retry.js";
@@ -275,17 +276,25 @@ async function register(deps: PairingDeps, storage: RunnerStorage): Promise<Regi
     // Each later list says what it leaves out, and the log names it once Podster takes one (review L4 of PR 1059).
     // Issue 1046: one with Runner's room rules off doesn't list those either, so each list is tried with them, then without;
     // and one with site requests off (RUNNER_SITE_REQUESTS) lists neither site request capability, dropped first.
+    // Ruling 118: one with the configured-model report off (RUNNER_CONFIGURED_MODEL) doesn't list `set_configured_model`.
+    // It's its own dimension, not nested in the others: each list is tried with it, then without it, so a deployment with
+    // it on keeps it whichever older switches are off.
     const without = (drop: readonly string[]) => RUNNER_CAPABILITIES.filter((c) => !drop.includes(c));
+    const MODEL: readonly string[] = CONFIGURED_MODEL_CAPABILITIES;
     const bases: [readonly string[], string | null][] = [
       [[], null],
       [REFERENCE_CAPABILITIES, "reference_reads_not_offered"],
       [SWITCHED, "managed_repositories_not_offered"],
       [[...SWITCHED, ...REFERENCE_CAPABILITIES], "reference_reads_and_managed_repositories_not_offered"],
     ];
-    const lists: [string[], string[]][] = bases.flatMap(([drop, code]): [string[], string[]][] => [
-      [without(drop), code === null ? [] : [code]],
-      [without([...drop, ...SITE_CAPABILITIES]), [...(code === null ? [] : [code]), "site_requests_not_offered"]],
-      [without([...drop, ...SITE_CAPABILITIES, ...ROOM_RULES_CAPABILITIES]), [...(code === null ? [] : [code]), "site_requests_not_offered", "room_rules_not_offered"]],
+    const nested: [readonly string[], string[]][] = bases.flatMap(([drop, code]): [readonly string[], string[]][] => [
+      [drop, code === null ? [] : [code]],
+      [[...drop, ...SITE_CAPABILITIES], [...(code === null ? [] : [code]), "site_requests_not_offered"]],
+      [[...drop, ...SITE_CAPABILITIES, ...ROOM_RULES_CAPABILITIES], [...(code === null ? [] : [code]), "site_requests_not_offered", "room_rules_not_offered"]],
+    ]);
+    const lists: [string[], string[]][] = nested.flatMap(([drop, codes]): [string[], string[]][] => [
+      [without(drop), codes],
+      [without([...drop, ...MODEL]), [...codes, "configured_model_not_offered"]],
     ]);
     let connected;
     for (let i = 0; ; i++) {

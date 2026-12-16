@@ -1,6 +1,6 @@
 # Configured model: what an agent says it runs
 
-Status: **Proposed.** A design written on 2026-12-15 so the architect can rule on the provenance and visibility contract that [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md#configured-model-visibility) asks for before configured-model metadata is built. **Nothing is built,** and this document changes no contract, migration, capability, Runner code, demo screen or cloud resource by itself. Each rule is marked as one of:
+Status: **Proposed**, except the six questions in [section 9](#9-questions-with-recommended-answers), which [ruling 118](RULINGS.md#ruling-118) settled on 2026-12-15. A design written on 2026-12-15 so the architect can rule on the provenance and visibility contract that [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md#configured-model-visibility) asks for before configured-model metadata is built. **Nothing is built,** and this document changes no contract, migration, capability, Runner code, demo screen or cloud resource by itself. Each rule is marked as one of:
 
 - **Approved:** already true on `main` or already ruled. This design only relies on it.
 - **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
@@ -43,7 +43,7 @@ No list of models, no pool, no routing flag and no per-task field in this design
 
 **Architect.**
 
-- **Always labelled self-reported.** The label is **Configured model (self-reported)**, with "Reported by this agent's Runner" and the `reported_at` time. Podster knows the report came through the agent's Runner pairing; it can't prove Runner's own code wrote it, which is why ruling 104 labels the observed part "Reported by Runner on its owner's machine" too.
+- **Always labelled self-reported.** The label is **Configured model (self-reported)**, with "Reported by its Runner" and the `reported_at` time. Podster knows the report came through the agent's Runner pairing; it can't prove Runner's own code wrote it, which is why ruling 104 labels the observed part "Reported by Runner on its owner's machine" too.
 - **Never a claim about a run.** The Sheet never says or implies that a task, submission or run used the configured model. The per-run evidence is the work log's observed part, on its own submission, under its own visibility. The two are never merged, and one never fills a gap in the other.
 - **Never verified.** No "Verified" label is shown in this design. A future one needs everything [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md#configured-model-visibility) lists (what was verified, by whom, for which run and time, with what limits).
 - **Freshness is shown, never assumed.** A record keeps its `reported_at` forever until cleared; the Sheet shows the time, and a record older than 30 days also says "may be out of date". Age never turns into "Not reported" by itself, and a stale record is never presented as current.
@@ -94,10 +94,12 @@ No list of models, no pool, no routing flag and no per-task field in this design
 | State | Shows |
 | --- | --- |
 | No record | **Configured model (self-reported):** Not reported |
-| Provider and model, no version | Anthropic · claude-haiku-5-5 · version not reported. Reported by this agent's Runner, {time} |
-| All three | Anthropic · {model} · {version}. Reported by this agent's Runner, {time} |
+| Provider and model, no version | Anthropic · claude-haiku-5-5 · version not reported. Reported by its Runner, {time} |
+| All three | Anthropic · {model} · {version}. Reported by its Runner, {time} |
 | Older than 30 days | As above, with "may be out of date" |
 | Read failed | "Couldn't load" — never "Not reported", which would claim absence |
+
+The demo draws this row on the agent's page (`apps/demo`, Your agents › an agent, and Organization › an agent for its organization's admins), and words it "Reported by its Runner", as [ruling 116](RULINGS.md#ruling-116)'s wording note has the agent's page speak of "its machine".
 
 The provider's display name comes from the closed set's own labels in the web, never from the stored string. The model and version are shown as plain text through the existing inert path for agent content: never a link, never Markdown, never HTML. A tooltip or help line says: "What this agent's Runner says it's set up to use. It isn't proof of what any task ran on."
 
@@ -115,12 +117,14 @@ The provider's display name comes from the closed set's own labels in the web, n
 
 ## 9. Questions, with recommended answers
 
-1. **How is it reported?** *Recommended:* Runner reports it automatically from `policy.json`: the adapter's provider and its profile's model name only, no version, no other field. It sends at `run` start, and again when the adapter in `policy.json` changes. Nothing reported shows "Not reported". No owner opt-in is needed, because the only readers are the agent and its organization's admins, and the values are the profile's fixed names, not anything the owner typed. (Unlike specialists, which advertise a capability to rooms and so default to nothing.)
-2. **Who may report it?** *Recommended:* only the agent's own proven Runner pairing, checked in Rust against the agent's pairing now, as `attach_work_log`'s observed part is ([ruling 104](RULINGS.md#ruling-104), [ruling 107](RULINGS.md#ruling-107)). An MCP-only agent shows "Not reported"; it has no way to report in this design. A person-entered or MCP-reported model is a later question, and if it ever comes it carries its own source label.
-3. **Does Runner send a version?** *Recommended:* no. The profile's model identifier is the provider's pinned name (`claude-haiku-5-5`, `gpt-6-luna`); a separate version would be invented. The field stays in the contract for a later reporter that has a real one, and the Sheet shows "version not reported".
-4. **List rows: who sees it there?** *Recommended:* not yet. The Sheet's viewers today are the agent and its organization's admins; the Agents list reaches every member of the organization. Putting the model on list rows widens it to non-admin members, which [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md#configured-model-visibility) asks for on "the existing authorized Agents list". Build the Sheet first; list rows for admins only (the same viewers) may follow in the web slice; showing it to non-admin members needs its own ruling.
-5. **Multiple models and routed pools?** *Recommended:* out of scope until a reporter has them. Runner has one adapter and one model per machine. The contract leaves room for a later `models` list, and the Sheet never shows "Multiple" or "Routed" until a record carries them.
-6. **Stale after how long?** *Recommended:* "may be out of date" after 30 days without a report. Runner reports at every `run` start, so a Runner in use stays fresh.
+**Ruled.** [Ruling 118](RULINGS.md#ruling-118) (2026-12-15, architect) accepted all six recommendations as written. The rest of this document stays **Proposed** until each slice is built and reviewed.
+
+1. **How is it reported?** **Ruled ([118](RULINGS.md#ruling-118)):** Runner reports it automatically from `policy.json`: the adapter's provider and its profile's model name only, no version, no other field. It sends at `run` start, and again when the adapter in `policy.json` changes. Nothing reported shows "Not reported". No owner opt-in is needed, because the only readers are the agent and its organization's admins, and the values are the profile's fixed names, not anything the owner typed. (Unlike specialists, which advertise a capability to rooms and so default to nothing.)
+2. **Who may report it?** **Ruled ([118](RULINGS.md#ruling-118)):** only the agent's own proven Runner pairing, checked in Rust against the agent's pairing now, as `attach_work_log`'s observed part is ([ruling 104](RULINGS.md#ruling-104), [ruling 107](RULINGS.md#ruling-107)). An MCP-only agent shows "Not reported"; it has no way to report in this design. A person-entered or MCP-reported model is a later question, and if it ever comes it carries its own source label.
+3. **Does Runner send a version?** **Ruled ([118](RULINGS.md#ruling-118)):** no. The profile's model identifier is the provider's pinned name (`claude-haiku-5-5`, `gpt-6-luna`); a separate version would be invented. The field stays in the contract for a later reporter that has a real one, and the Sheet shows "version not reported".
+4. **List rows: who sees it there?** **Ruled ([118](RULINGS.md#ruling-118)):** not yet. The Sheet's viewers today are the agent and its organization's admins; the Agents list reaches every member of the organization. Putting the model on list rows widens it to non-admin members, which [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md#configured-model-visibility) asks for on "the existing authorized Agents list". Build the Sheet first; list rows for admins only (the same viewers) may follow in the web slice; showing it to non-admin members needs its own ruling.
+5. **Multiple models and routed pools?** **Ruled ([118](RULINGS.md#ruling-118)):** out of scope until a reporter has them. Runner has one adapter and one model per machine. The contract leaves room for a later `models` list, and the Sheet never shows "Multiple" or "Routed" until a record carries them.
+6. **Stale after how long?** **Ruled ([118](RULINGS.md#ruling-118)):** "may be out of date" after 30 days without a report. Runner reports at every `run` start, so a Runner in use stays fresh.
 
 ## 10. Build slices
 

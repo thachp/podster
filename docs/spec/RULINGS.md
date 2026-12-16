@@ -603,3 +603,16 @@ Rust decides: `podster_policy::person_access`, which is pure, and the Workspace.
 - **F-8 (Info), accepted.** The ceiling is first come across the deployment. That's the ceiling working. Watch the ledger's count during the staging run; a per-room or per-organization share is the owner's call if pilots grow.
 - **F-9 (Info), follow-up.** The whole list stops at 2,000 databases and fails closed past it. Raise the bound, or settle D1's `name` filter in a spike, before the account nears it.
 - **F-10 (Info), follow-up for the architect.** In an existing-repository room Ship is locked off, so an owner can't delete a service added before the lock. Allow `deleteAppService` with Ship off as a removal, as [ruling 36](#ruling-36) allows other removals. Until then, an operator deletes it, or the room is deleted.
+
+### Ruling 118
+
+2026-12-15, [CONFIGURED-MODEL.md section 9](CONFIGURED-MODEL.md#9-questions-with-recommended-answers) (PR 1271), architect, under the owner's delegation. All six recommendations are accepted as written:
+
+1. **How it's reported.** Runner reports it automatically from `policy.json`, at `run` start and when the adapter changes: the adapter's provider and its profile's model name only. Nothing reported shows "Not reported". No owner opt-in.
+2. **Who may report.** Only the agent's own proven Runner pairing, checked in Rust against the agent's pairing now, as `attach_work_log`'s observed part is ([ruling 104](#ruling-104), [ruling 107](#ruling-107)). An MCP-only agent shows "Not reported".
+3. **Version.** Runner sends none. The Sheet shows "version not reported".
+4. **List rows.** Not in the Agents list yet. The Sheet comes first; showing it to non-admin members of the organization needs its own ruling.
+5. **Multiple models.** One model per agent. "Multiple" and "Routed" wait for a reporter that has them.
+6. **Stale.** After 30 days without a report, the Sheet adds "may be out of date". Age never turns a record into "Not reported".
+
+Nothing else in the document is approved by this ruling: its build slices stay **Proposed** until each is built and reviewed, and the feature stays off until the security review in its section 10.

@@ -783,7 +783,7 @@ describe("a full database's cleanup window (issue 892, rulings 93 and 99)", () =
     state.replies.set("/api/v1/workspaces/ws_1/app-services", services(true));
     await show("infrastructure");
     const note = screen.getByRole("status", { name: "The live site's storage is full" });
-    expect(note).toHaveTextContent("ORDERS has reached 500 MB, so the app's writes on k3v9q2.apps.example are refused");
+    expect(note).toHaveTextContent("ORDERS has reached 500 MB, so the app on k3v9q2.apps.example is paused until space is freed");
     expect(within(note).getByRole("button", { name: "Open a 30-minute cleanup window" })).toBeInTheDocument();
     expect(state.asked).toEqual(without);
     expect(state.asked.filter((path) => path.includes("app-storage"))).toEqual([]);

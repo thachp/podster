@@ -62,8 +62,10 @@ describe("who sees it", () => {
     show(services());
     const note = screen.getByRole("status", { name: "The live site's storage is full" });
     expect(note).toHaveTextContent(
-      "ORDERS has reached 500 MB, so the app's writes on k3v9q2.apps.example are refused, whichever database they'd change. Reads go on, and nothing is deleted. Writes stay refused while it's full, and the app's own deletes are writes too, so it can't make room itself. Open a 30-minute cleanup window so the app can delete data.",
+      "ORDERS has reached 500 MB, so the app on k3v9q2.apps.example is paused until space is freed: every request that runs its code is refused, reads as well as writes, whichever database they'd use. Static sites aren't affected, and nothing is deleted. The app's own deletes need its code to run, so it can't make room itself. Open a 30-minute cleanup window so the app can delete data.",
     );
+    // Ruling 117, F-1: a full app's reads are refused too, so the note never says they go on.
+    expect(note).not.toHaveTextContent(/reads go on/i);
     expect(within(note).getByRole("button", CONTROL)).toBeEnabled();
     expect(screen.queryByRole("status", { name: /previews/ })).toBeNull();
   });
@@ -90,7 +92,7 @@ describe("starting a window", () => {
     show(services());
     await user.click(screen.getByRole("button", CONTROL));
     const ask = screen.getByRole("region", { name: "Open a 30-minute cleanup window on the live site?" });
-    expect(ask).toHaveTextContent("The app's writes on k3v9q2.apps.example are served again for 30 minutes, so it can delete data. Then Podster reads the site's size again, and if it's still full, writes are refused again. You can do this once a day for each site. Changes reach the site within about a minute.");
+    expect(ask).toHaveTextContent("The app on k3v9q2.apps.example runs again for 30 minutes, so it can delete data. Then Podster reads the site's size again, and if it's still full, the app is paused again. You can do this once a day for each site. Changes reach the site within about a minute.");
     expect(sent).toEqual([]);
     await user.click(within(ask).getByRole("button", { name: "Cancel" }));
     expect(sent).toEqual([]);
@@ -98,9 +100,9 @@ describe("starting a window", () => {
     await user.click(screen.getByRole("button", { name: "Open cleanup window" }));
     expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/app-storage/production/cleanup", body: {} }]);
     const until = at(NOW + 30 * MIN);
-    expect(await screen.findByText(`Cleanup window open on the live site until ${until}. The app's writes come back within about a minute.`)).toBeInTheDocument();
+    expect(await screen.findByText(`Cleanup window open on the live site until ${until}. The app runs again within about a minute.`)).toBeInTheDocument();
     const note = screen.getByRole("status", { name: `Cleanup window open on the live site until ${until}` });
-    expect(note).toHaveTextContent(`ORDERS has reached 500 MB. Until ${until} the app's writes on k3v9q2.apps.example are served again, so it can delete data.`);
+    expect(note).toHaveTextContent(`ORDERS has reached 500 MB. Until ${until} the app on k3v9q2.apps.example runs again, so it can delete data.`);
     expect(screen.queryByRole("button", CONTROL)).toBeNull();
     expect(screen.queryByText("Members and agents can't open one.")).toBeNull();
   });
@@ -108,7 +110,7 @@ describe("starting a window", () => {
   it("keeps an open window shown after the database shrinks, until it ends", () => {
     const { unmount } = show(services({ live: false, cleanup: { production: opened(NOW - 10 * MIN), preview: null } }));
     const note = screen.getByRole("status", { name: `Cleanup window open on the live site until ${at(NOW + 20 * MIN)}` });
-    expect(note).toHaveTextContent(`Until ${at(NOW + 20 * MIN)} the app's writes on k3v9q2.apps.example are served again`);
+    expect(note).toHaveTextContent(`Until ${at(NOW + 20 * MIN)} the app on k3v9q2.apps.example runs again`);
     expect(note).not.toHaveTextContent("reached");
     unmount();
     const { container } = show(services({ live: false, cleanup: { production: opened(NOW - 40 * MIN, false), preview: null } }));
@@ -122,7 +124,7 @@ describe("starting a window", () => {
     // The live site's day isn't over, and the previews' is their own.
     expect(screen.getByRole("status", { name: "The live site's storage is full" })).toHaveTextContent("You can open the next at");
     const previews = screen.getByRole("status", { name: "The previews' storage is full" });
-    expect(previews).toHaveTextContent("STORE has reached 500 MB, so the app's writes on the preview host are refused");
+    expect(previews).toHaveTextContent("STORE has reached 500 MB, so the app on the preview host is paused until space is freed");
     await user.click(within(previews).getByRole("button", CONTROL));
     await user.click(screen.getByRole("button", { name: "Open cleanup window" }));
     expect(sent.map((s) => s.url)).toEqual(["/api/v1/workspaces/ws_1/app-storage/preview/cleanup"]);
@@ -182,7 +184,8 @@ describe("refusals, in the server's order", () => {
     await user.click(screen.getByRole("button", { name: "Open cleanup window" }));
     const note = screen.getByRole("status", { name: "The live site's storage is full" });
     expect(await within(note).findByText("A cleanup window can't open while Podster's operators have the app suspended. Ask them about the suspension.")).toBeInTheDocument();
-    expect(note).not.toHaveTextContent("Reads go on");
+    expect(note).not.toHaveTextContent(/reads go on/i);
+    expect(note).not.toHaveTextContent("Static sites aren't affected");
     expect(note).toHaveTextContent("Nothing is deleted.");
     // Suspension is the app's, so the previews can't open one either.
     expect(screen.getByRole("status", { name: "The previews' storage is full" })).toHaveTextContent("have the app suspended");

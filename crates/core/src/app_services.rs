@@ -896,6 +896,13 @@ pub fn deletion_step(record: &DeletionRecord<'_>) -> DeletionStep {
     }
 }
 
+/// **The operators' finding for a service database whose deletion keeps failing** (ruling 117's addendum on F-5), by the
+/// database's name, as [`crate::app_store::STORE_DELETE_FAILING`] tells a store's: once its tries have decided nothing
+/// [`crate::app_store::DELETE_TOLD_AFTER`] times in a row ([`crate::app_store::delete_told`]). A delete the job stopped
+/// because D1 describes the recorded ID under another name counts as such a try, so a record holding another
+/// database's ID reaches operators, never a delete.
+pub const SERVICE_DELETE_FAILING: &str = "service_delete_failing";
+
 // --- STORE databases in the deployment's ledger (slice 3) -----------------------------------------------------------
 
 /// **Whether the ledger may take one more service database,** with `services` service databases and `stores` app stores

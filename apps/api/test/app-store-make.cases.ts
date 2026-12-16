@@ -875,6 +875,7 @@ async function ownLedger(r: Room) {
   });
   // The deployment's stores counted, as a whole store walk says (ruling 117, F-2): reservations decide by the limits.
   await principalNamed(ledger).fetch("https://principal/internal/service-ledger-stores-counted", { method: "POST", body: JSON.stringify({ walk: 1 }) });
+  await principalNamed(ledger).fetch("https://principal/internal/service-ledger-listed-stores", { method: "POST", body: JSON.stringify({ names: [] }) });
   return ledger;
 }
 const fillLedger = (ledger: string, count: number) => runInDurableObject(principalNamed(ledger), (_: any, state: any) => {

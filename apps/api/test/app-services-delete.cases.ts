@@ -94,6 +94,7 @@ async function room(): Promise<Room> {
   });
   // The deployment's stores counted, as a whole store walk says (ruling 117, F-2): reservations decide by the limits.
   await principal(ledger).fetch("https://principal/internal/service-ledger-stores-counted", { method: "POST", body: JSON.stringify({ walk: 1 }) });
+  await principal(ledger).fetch("https://principal/internal/service-ledger-listed-stores", { method: "POST", body: JSON.stringify({ names: [] }) });
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
   const added = await switchedOn(() => api(owner, "POST", `/v1/workspaces/${id}/app-services`, { binding: "ORDERS", kind: "d1", expected_version: 0 }));
   expect(added.status).toBe(200);
@@ -235,6 +236,67 @@ export function appServicesDeleteCases() {
         await pass(r, next);
         expect(await calls()).toEqual([["read", db.resource_id], ["read", db.resource_id], ["delete", db.resource_id], ["read", db.resource_id]]);
         expect((await storeState()).databases).toEqual([]);
+      });
+
+      // Ruling 117's addendum on F-5 (the review of PRs 1273 and 1277): a delete stopped because D1 describes the recorded
+      // ID under another name is a try that decided nothing, so twelve in a row reach operators as
+      // `service_delete_failing`, by the database's name, and nothing is deleted.
+      it("tells operators of a service database whose deletion keeps failing, a delete stopped on another name among them", async () => {
+        const r = await room();
+        expect(await make(r, "production")).toEqual({ code: "made" });
+        const [db] = await resources(r);
+        expect((await del(r)).status).toBe(200);
+        const told = async () => ((await stub(r.id).fetch("https://do/internal/takedown-check", { method: "POST", body: JSON.stringify({ kind: "wake" }) }).then((res: Response) => res.json() as Promise<any>)).findings as any[])
+          .filter((f) => f.code === "service_delete_failing");
+        await inRoom(r.id, (sql) => sql.exec("UPDATE app_service_deletion SET attempts = 10"));
+        await stores("/fault", { op: "read", kind: "otherName", times: 2 });
+        // The eleventh try: not yet told.
+        await pass(r, T);
+        expect((await owed(r)).map((row) => row.attempts)).toEqual([11]);
+        expect(await told()).toEqual([]);
+        // The twelfth: told, `unconfirmed` since nothing can reach it, and still nothing deleted.
+        const [{ next_at: next }] = await owed(r);
+        await pass(r, next);
+        expect((await owed(r)).map((row) => row.attempts)).toEqual([12]);
+        expect(await told()).toEqual([{ code: "service_delete_failing", subject: db.resource_name, detail: "unconfirmed" }]);
+        expect(await calls()).toEqual([["read", db.resource_id], ["read", db.resource_id]]);
+        expect((await storeState()).databases).toEqual([{ uuid: db.resource_id, name: db.resource_name }]);
+        // A served release whose record binds it: `held`. (The service is gone, so the record is written here.)
+        const release = RELEASE(7);
+        await inRoom(r.id, (sql) => {
+          sql.exec("INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, updated_at) VALUES (?, ?, 'served', ?, 1, 0, ?, ?, 'per_x', 1, 'per_x', 1, 1)",
+            release, "ab".repeat(20), r.label, `${r.label}.${release}`, release);
+          sql.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, ?)", release,
+            JSON.stringify([{ binding: "ORDERS", kind: "d1", service_id: `svc_${"0".repeat(32)}`, resource_id: db.resource_id }]));
+        });
+        expect(await told()).toEqual([{ code: "service_delete_failing", subject: db.resource_name, detail: "held" }]);
+        // Described as recorded and nothing reaching it: deleted, read gone once, its count set back, and no longer told.
+        await inRoom(r.id, (sql) => { sql.exec("DELETE FROM release_services"); sql.exec("DELETE FROM release"); });
+        const [{ next_at: again }] = await owed(r);
+        await pass(r, again);
+        expect((await owed(r)).map((row) => [row.attempts, row.first_gone_at !== null])).toEqual([[0, true]]);
+        expect(await told()).toEqual([]);
+      });
+
+      // Ruling 117's addendum on F-10 (the architect, 2026-12-15): Ship off refuses what publishes or changes what's
+      // live, but deleting a service only takes away, as ruling 36 allows the other removals. So a room where Ship is
+      // off, or locked off in an existing-repository room, can still delete a service added before. Who may is
+      // unchanged.
+      it("is allowed with Ship off, a removal, and still only to the room's owner and admins as people", async () => {
+        const r = await room();
+        await inRoom(r.id, (sql) => void sql.exec("INSERT INTO ship_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", r.owner.id));
+        const v = await version(r);
+        // Adding is still refused: it changes what a release carries.
+        expect((await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.id}/app-services`, { binding: "AUDIT", kind: "d1", expected_version: v }))).code).toBe("ship_off");
+        // An agent, and a person outside the room, still may not.
+        for (const who of [{ id: "agt_svcdel_ship", org: r.owner.org, kind: "agent" as const }, { id: "per_svcdel_stranger", org: "org_svcdel_elsewhere" }]) {
+          expect((await del(r, { confirm: "ORDERS", expected_version: v }, who)).status, who.id).not.toBe(200);
+        }
+        expect(await all(r.id, "SELECT binding FROM app_service")).toEqual([{ binding: "ORDERS" }]);
+        const answer = await del(r, { confirm: "ORDERS", expected_version: v });
+        expect([answer.status, answer.code]).toEqual([200, undefined]);
+        expect(answer.body.services).toEqual([]);
+        expect(await all(r.id, "SELECT count(*) AS n FROM app_service")).toEqual([{ n: 0 }]);
       });
 
       it("is allowed in an archived room, since it only takes away", async () => {
@@ -578,6 +640,9 @@ export function appServicesDeleteCases() {
         // Said again, it changes nothing.
         expect((await call("stores-counted", { walk: 4 })).body).toEqual({ counted: true });
         expect(await runInDurableObject(principal(ledger), (_: any, state: any) => state.storage.sql.exec("SELECT walk FROM stores_counted").toArray())).toEqual([{ walk: 3 }]);
+        // Ruling 117's addendum on F-2: nor until a whole list of D1's databases has arrived, since stores D1 lists count.
+        expect((await call("reserve", { resource_name: svc(0), workspace_id: "ws_a" })).body).toEqual({ reserved: false, reason: "stores_uncounted" });
+        expect((await call("listed-stores", { names: [] })).body).toEqual({ listed: 0 });
         for (let n = 0; n < 50; n++) expect((await call("reserve", { resource_name: svc(n), workspace_id: "ws_a" })).body).toEqual({ reserved: true });
         // Two stores, noted: 52 databases, 24.96 USD a month. Noting is never refused, and once per name.
         expect((await call("note-store", { resource_name: store(1), workspace_id: "ws_a" })).body).toEqual({ noted: true });
@@ -590,6 +655,34 @@ export function appServicesDeleteCases() {
         expect((await call("release", { resource_name: store(2), workspace_id: "ws_a" })).body).toEqual({ released: false });
         expect((await call("release", { resource_name: store(2), workspace_id: "ws_b" })).body).toEqual({ released: true });
         expect((await call("reserve", { resource_name: svc(50), workspace_id: "ws_a" })).body).toEqual({ reserved: true });
+      });
+
+      // Ruling 117's addendum on F-2 (the architect, 2026-12-15): orphans count against the ceiling. The store reconcile
+      // sends each whole list's `podster-store-` names, and a reservation counts the stores the rooms record and the ones
+      // D1 lists together, each name once.
+      it("counts every store D1 lists, orphans no room records among them, each name once, and keeps the latest list", async () => {
+        const ledger = `svc_ledger_listed_${crypto.randomUUID()}`;
+        const call = (path: string, body: unknown) => principal(ledger).fetch(`https://principal/internal/service-ledger-${path}`, { method: "POST", body: JSON.stringify(body) })
+          .then(async (res: Response) => ({ status: res.status, body: (await res.json().catch(() => null)) as any }));
+        const store = (n: number) => `podster-store-${n.toString(16).padStart(32, "0")}`;
+        const svc = (n: number) => `podster-svc-${n.toString(16).padStart(32, "0")}`;
+        expect((await call("stores-counted", { walk: 1 })).body).toEqual({ counted: true });
+        expect((await call("listed-stores", { names: [] })).body).toEqual({ listed: 0 });
+        for (let n = 0; n < 49; n++) expect((await call("reserve", { resource_name: svc(n), workspace_id: "ws_a" })).body).toEqual({ reserved: true });
+        // One store a room records, which D1 lists too, and two orphans no room records: 52 databases, each name once.
+        expect((await call("note-store", { resource_name: store(1), workspace_id: "ws_a" })).body).toEqual({ noted: true });
+        expect((await call("listed-stores", { names: [store(1), store(2), store(3)] })).body).toEqual({ listed: 3 });
+        expect((await call("reserve", { resource_name: svc(49), workspace_id: "ws_a" })).body).toEqual({ reserved: false, reason: "spend_ceiling" });
+        // A list that isn't of stores' names only, or is longer than the reconcile reads, is refused whole, and the list
+        // before is kept.
+        expect((await call("listed-stores", { names: [store(1), svc(5)] })).status).toBe(400);
+        expect((await call("listed-stores", { names: [store(1), "app-db"] })).status).toBe(400);
+        expect((await call("listed-stores", { names: Array.from({ length: 2001 }, (_, n) => store(n)) })).status).toBe(400);
+        expect((await call("listed-stores", {})).status).toBe(400);
+        expect((await call("reserve", { resource_name: svc(49), workspace_id: "ws_a" })).body).toEqual({ reserved: false, reason: "spend_ceiling" });
+        // One orphan gone from the list: 51 databases, and the 52nd fits.
+        expect((await call("listed-stores", { names: [store(1), store(2)] })).body).toEqual({ listed: 2 });
+        expect((await call("reserve", { resource_name: svc(49), workspace_id: "ws_a" })).body).toEqual({ reserved: true });
       });
     });
   });

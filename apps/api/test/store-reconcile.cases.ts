@@ -156,6 +156,71 @@ export function storeReconcileCases(h: Helpers) {
       expect(await h.inModeration((sql) => sql.exec("SELECT walk FROM store_note_walk").toArray())).toEqual([]);
     });
 
+    /** Points the walk at a ledger of this test's own, and answers its reserve and its rows. */
+    async function ownLedger() {
+      const ledger = `svc_ledger_walk_${crypto.randomUUID()}`;
+      await h.inModeration((sql) => { sql.exec("CREATE TABLE test_service_ledger (name TEXT)"); sql.exec("INSERT INTO test_service_ledger (name) VALUES (?)", ledger); });
+      const reserve = () => h.BINDINGS.PRINCIPAL.get(h.BINDINGS.PRINCIPAL.idFromName(ledger)).fetch("https://principal/internal/service-ledger-reserve", { method: "POST", body: JSON.stringify({ resource_name: `podster-svc-${"1".repeat(32)}`, workspace_id: "ws_probe" }) })
+        .then((res: Response) => res.json() as Promise<any>);
+      return { ledger, reserve };
+    }
+
+    // Ruling 117, F-2 (the review of PRs 1273 and 1277, a low item): a store the walk reached but couldn't note in the
+    // ledger leaves that walk uncounted, though every room answered; the next walk whose notes all land counts.
+    it("leaves a walk uncounted when a store's note in the ledger fails, though every room answered", async () => {
+      await fresh();
+      const a = await h.app({ plain: true });
+      const own = newName();
+      const ids = await seed([own]);
+      await record(a.room, a.label, own, { id: ids[own] });
+      const { ledger, reserve } = await ownLedger();
+      // The ledger's store table refuses every name, so the note fails as a ledger that can't write would.
+      await runInLedger(ledger, (sql) => sql.exec("CREATE TABLE store_ledger (resource_name TEXT PRIMARY KEY CHECK (resource_name = 'never'), workspace_id TEXT NOT NULL, noted_at INTEGER NOT NULL) WITHOUT ROWID"));
+      expect(await pass()).toMatchObject({ code: "ok", unanswered: 0 });
+      expect(await walkRow()).toMatchObject({ walk: 2, cursor: null, unwhole: 0 });
+      expect(await reserve()).toEqual({ reserved: false, reason: "stores_uncounted" });
+      expect(await runInLedger(ledger, (sql) => sql.exec("SELECT walk FROM stores_counted").toArray())).toEqual([]);
+      // The control: the ledger writes again, and the next whole walk counts.
+      await runInLedger(ledger, (sql) => sql.exec("DROP TABLE store_ledger"));
+      expect(await pass()).toMatchObject({ code: "ok", unanswered: 0, errors: 0 });
+      expect(await runInLedger(ledger, (sql) => ({
+        stores: sql.exec("SELECT resource_name FROM store_ledger").toArray(),
+        counted: sql.exec("SELECT walk FROM stores_counted").toArray(),
+      }))).toEqual({ stores: [{ resource_name: own }], counted: [{ walk: 2 }] });
+      expect(await reserve()).toEqual({ reserved: true });
+    });
+
+    // Ruling 117's addendum on F-2 (the architect, 2026-12-15): orphans count against the ceiling, so "counted" means
+    // what D1 lists, not only what the rooms record. Each pass sends its whole list's `podster-store-` names.
+    it("sends the ledger every store D1 lists, orphans among them, and a walk whose list the ledger didn't take isn't counted", async () => {
+      await fresh();
+      await h.app({ plain: true });
+      const [first, second] = [newName(), newName()].sort();
+      await seed([first, second, "app-db", "podster-store-xyz", `podster-svc-${"2".repeat(32)}`]);
+      const { ledger, reserve } = await ownLedger();
+      const listed = () => runInLedger(ledger, (sql) => sql.exec("SELECT resource_name FROM listed_store ORDER BY resource_name").toArray().map((row: any) => row.resource_name));
+      // The ledger refuses the list, so the walk can't say its stores are counted, though every room answered.
+      await runInLedger(ledger, (sql) => sql.exec("CREATE TABLE listed_store (resource_name TEXT PRIMARY KEY CHECK (resource_name = 'never')) WITHOUT ROWID"));
+      expect(await pass()).toMatchObject({ code: "ok", unanswered: 0, errors: 1 });
+      expect(await reserve()).toEqual({ reserved: false, reason: "stores_uncounted" });
+      // Taken: only the stores' names, never another database's, and the walk is counted.
+      await runInLedger(ledger, (sql) => sql.exec("DROP TABLE listed_store"));
+      expect(await pass()).toMatchObject({ code: "ok", unanswered: 0, errors: 0 });
+      expect(await listed()).toEqual([first, second]);
+      expect(await runInLedger(ledger, (sql) => sql.exec("SELECT walk FROM stores_counted").toArray())).toEqual([{ walk: 2 }]);
+      // Fifty services held: the two orphans no room records make 52 databases, so the 53rd is refused.
+      await runInLedger(ledger, (sql) => {
+        for (let n = 0; n < 50; n++) sql.exec("INSERT INTO service_ledger (resource_name, workspace_id, reserved_at) VALUES (?, 'ws_held', 1)", `podster-svc-${n.toString(16).padStart(32, "0")}`);
+      });
+      expect(await reserve()).toEqual({ reserved: false, reason: "spend_ceiling" });
+      // One orphan gone from D1's list: the next pass's list drops it, and the place is free.
+      await stores("/reset");
+      await seed([first]);
+      await pass();
+      expect(await listed()).toEqual([first]);
+      expect(await reserve()).toEqual({ reserved: true });
+    });
+
     it("never sets a live store's claim back to an older walk when a pass that began in it answers after the walk ended", async () => {
       await fresh();
       const [one, two] = await apps(2);

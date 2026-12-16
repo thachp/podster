@@ -11,7 +11,8 @@
 //! `approveRelease`, `rollbackRelease`, `requestPreview`, `setReleaseConfig` switching release on, `setAppEnvVar` and
 //! `removeAppEnvVar`, and the custom and preview hostnames' requests and checks. A stored answer of a command committed
 //! while Ship was on is still replayed. **Takedowns stay allowed** (ruling 36): `declineRelease`, `deletePreview`,
-//! `removeAppHostname`, `removePreviewHostname`, `deleteAppData` and `setReleaseConfig` switching release off.
+//! `removeAppHostname`, `removePreviewHostname`, `deleteAppData`, `setReleaseConfig` switching release off, and
+//! `deleteAppService` (ruling 117's addendum on F-10).
 //!
 //! **Off is never a takedown** (ruling 32). Turning it off calls nothing of `takedown` or `release_off`, ends no release
 //! and deletes nothing: the release job takes no Ship check, so a release already approved finishes going live, a preview

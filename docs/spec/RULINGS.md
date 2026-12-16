@@ -623,3 +623,13 @@ Rust decides: `podster_policy::person_access`, which is pure, and the Workspace.
 6. **Stale.** After 30 days without a report, the Sheet adds "may be out of date". Age never turns a record into "Not reported".
 
 Nothing else in the document is approved by this ruling: its build slices stay **Proposed** until each is built and reviewed, and the feature stays off until the security review in its section 10.
+
+### Ruling 119
+
+2026-12-16, [CONFIGURED-MODEL.md](CONFIGURED-MODEL.md), architect, on [the configured model security review](../security/configured-model-review.md) (PR 1288), which found no High or Medium. Each low is fixed, accepted or reworded as below, then the gateway's `RUNNER_CONFIGURED_MODEL` goes on for staging only, exactly `"true"` under `env.staging` in `apps/gateway/wrangler.jsonc`, as [ruling 86](#ruling-86) and [ruling 113](#ruling-113) did for Runner's other switches. The top level and every other environment stay unset, and production stays off until it gets its own yes.
+
+- **L-2, fixed before the switch.** An unreadable stored configured-model row never fails `getAgent` or the agent's own `get_identity` (`GET /v1/me`), which Runner reads to start. The field is left out, which the web shows as "Couldn't load", never "Not reported", and the `Principal` logs the agent's ID and the code `configured_model.unreadable` only: fail-soft, as [ruling 98](#ruling-98) chose for a corrupt `runner_rules` row on `getTask`. A report treats such a row as no prior and replaces it, so the agent's own Runner repairs it, and an empty report clears it.
+- **L-1, accepted.** A record stored while the switch was on stays readable by the same readers, the agent and its organization's admins, after the switch goes off, until a disconnect or the next report. Nothing widens. The rollback in [docs/staging.md](../staging.md) says so.
+- **L-3, reworded.** "A shown record never outlives its source" covers only the API's pairing state, as the agent's `Principal` holds it. A gateway key revoke or `forget` leaves the last report shown with its time until a disconnect or the next report. [CONFIGURED-MODEL.md](CONFIGURED-MODEL.md) sections 6 and 8 say so.
+- **I-2.** The spec names `get_identity` (`GET /v1/me`) as the read that carries the record to the agent itself.
+- **I-3.** The Sheet's "Not reported" line for a paired agent says its Runner reports one when its first run starts after pairing with this feature on. The demo changes first, in the same PR as the web.

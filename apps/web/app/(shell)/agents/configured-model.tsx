@@ -64,7 +64,7 @@ export function ConfiguredModelBody({ agent, name, now }: { agent: Pick<AgentCon
     body = (
       <>
         <span className="font-medium">Not reported</span>
-        <span className="text-sm text-muted-foreground">{agent.paired === false ? `Only an agent paired through Podster Runner reports one. ${name} isn't paired through Runner.` : "Its Runner reports one when its first run starts."}</span>
+        <span className="text-sm text-muted-foreground">{agent.paired === false ? `Only an agent paired through Podster Runner reports one. ${name} isn't paired through Runner.` : "Its Runner reports one when its first run starts after pairing with this feature on."}</span>
       </>
     );
   } else {

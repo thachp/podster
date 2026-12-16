@@ -41,7 +41,7 @@ describe("the configured-model row's states (CONFIGURED-MODEL.md section 7)", ()
   it("null: Not reported, saying a Runner reports one, or that an agent not paired through Runner can't", () => {
     const { unmount } = body(null);
     expect(text()).toContain("Not reported");
-    expect(text()).toContain("Its Runner reports one when its first run starts.");
+    expect(text()).toContain("Its Runner reports one when its first run starts after pairing with this feature on.");
     unmount();
     body(null, { paired: false });
     expect(text()).toContain("Only an agent paired through Podster Runner reports one. Menu Agent isn't paired through Runner.");

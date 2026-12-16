@@ -3137,7 +3137,7 @@ function cmBody(id, name, mcp) {
   // A provider outside the closed set is a read this page can't show: Couldn't load, never Not reported (C0 review low).
   if (S.trouble.cmFail || (r && !Object.prototype.hasOwnProperty.call(CM_PROVIDER, r.provider))) return '<span><b style="font-weight:500">Couldn\'t load</b></span><span class="muted" style="font-size:13px">Podster couldn\'t read it just now. That doesn\'t mean nothing was reported.</span>' + help;
   if (!r) return '<span><b style="font-weight:500">Not reported</b></span><span class="muted" style="font-size:13px">' +
-    (mcp ? 'Only an agent paired through Podster Runner reports one. ' + esc(name) + ' is connected over MCP.' : 'Its Runner reports one when its first run starts.') + '</span>' + help;
+    (mcp ? 'Only an agent paired through Podster Runner reports one. ' + esc(name) + ' is connected over MCP.' : 'Its Runner reports one when its first run starts after pairing with this feature on.') + '</span>' + help;
   const stale = !!S.trouble.cmStale;
   return '<span><b style="font-weight:500">' + CM_PROVIDER[r.provider] + ' · <span class="mono" style="font-size:13px">' + esc(r.model) + '</span></b> <span class="faint">· version not reported</span></span>' +
     '<span class="muted" style="font-size:13px">Reported by its Runner, ' + (stale ? CM_STALE_AT + ' · may be out of date' : esc(r.at)) + '</span>' +

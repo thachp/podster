@@ -27,7 +27,7 @@ module.exports = ({ section }) => {
   S.trouble.cmFail = false;
   // 4. An MCP-only agent and a new pairing: Not reported.
   S.agentSel = 'notes'; __t.render(); t = part(); has(t, ['Not reported', 'Only an agent paired through Podster Runner reports one. Notes Agent is connected over MCP.'], 'Notes Agent'); lacks(t, ['Reported by its Runner', 'version not reported', 'Anthropic'], 'Notes Agent'); inert(t, 'Notes Agent');
-  const done = S.pairing.done; S.pairing.done = true; S.agentSel = 'fresh'; __t.render(); t = part(); has(t, ['Not reported', 'Its Runner reports one when its first run starts.'], 'new pairing'); lacks(t, ['Reported by its Runner,'], 'new pairing'); S.pairing.done = done;
+  const done = S.pairing.done; S.pairing.done = true; S.agentSel = 'fresh'; __t.render(); t = part(); has(t, ['Not reported', 'Its Runner reports one when its first run starts after pairing with this feature on.'], 'new pairing'); lacks(t, ['Reported by its Runner,'], 'new pairing'); S.pairing.done = done;
   // 5. The model is agent content: escaped, never markup. An unknown provider is never shown as one: Couldn't load, never Not reported.
   S.agentSel = 'coder'; const keep = S.cm.coder; S.cm.coder = Object.assign({}, keep, { model: '<img src=x onerror=alert(1)>' }); __t.render();
   if (part().indexOf('<img') >= 0 || part().indexOf('&lt;img src=x') < 0) fail('the model is not escaped');

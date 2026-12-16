@@ -294,3 +294,49 @@ describe("disconnecting", () => {
     expect((await stored(runner.id)).events).toHaveLength(2);
   });
 });
+
+describe("an unreadable stored row (review L-2, ruling 119)", () => {
+  /** Leaves a row only a broken write could: the table remade without its CHECKs, holding a provider outside the set. */
+  const corrupt = (agent: string) =>
+    runInDurableObject(principal(agent), (_: any, state: any) => {
+      const sql = state.storage.sql;
+      sql.exec("DROP TABLE IF EXISTS agent_configured_model");
+      sql.exec(`CREATE TABLE agent_configured_model (id INTEGER PRIMARY KEY, provider TEXT, model TEXT, version TEXT, source TEXT,
+        generation INTEGER, reported_at INTEGER, changed_at INTEGER)`);
+      sql.exec("INSERT INTO agent_configured_model VALUES (1, 'other', 'm', NULL, 'runner', 1, 1, 1)");
+    });
+
+  it("never fails getAgent or the agent's own get_identity: the field is left out, never null, and the rest answers", async () => {
+    const { runner } = await newAgent();
+    await report(runner, REPORT);
+    const before = (await getAgent(ADMIN, runner.id)).body;
+    await corrupt(runner.id);
+    const read = await getAgent(ADMIN, runner.id);
+    expect(read.status, read.text).toBe(200);
+    // Left out, which the web shows as Couldn't load; null would claim Not reported.
+    expect(Object.hasOwn(read.body, "configured_model")).toBe(false);
+    const { configured_model, last_seen_at, presence, ...rest } = before;
+    const { last_seen_at: _l, presence: _p, ...after } = read.body;
+    expect(after).toEqual(rest);
+    // Runner's start reads get_identity (GET /v1/me) and needs its id and org_id: it still opens.
+    const me = await api(runner, "GET", "/v1/me");
+    expect([me.status, me.body?.id, me.body?.org_id, me.body?.paired], me.text).toEqual([200, runner.id, ORG, true]);
+    expect(Object.hasOwn(me.body, "configured_model")).toBe(false);
+    expect((await getAgent(runner, runner.id)).status).toBe(200);
+  });
+
+  it("is no prior to a report: the agent's Runner replaces it, or clears it with an empty report", async () => {
+    const { runner } = await newAgent();
+    await corrupt(runner.id);
+    const set = await report(runner, REPORT);
+    expect(set.status, set.text).toBe(200);
+    expect(set.body.configured_model).toMatchObject({ ...REPORT, version: null, source: "runner" });
+    expect((await getAgent(ADMIN, runner.id)).body.configured_model).toMatchObject(REPORT);
+    expect((await stored(runner.id)).events.map((e) => e.reason)).toEqual(["agent.reported"]);
+    await corrupt(runner.id);
+    const cleared = await report(runner, {});
+    expect([cleared.status, cleared.body?.configured_model], cleared.text).toEqual([200, null]);
+    expect((await stored(runner.id)).rows).toEqual([]);
+    expect((await getAgent(ADMIN, runner.id)).body.configured_model).toBeNull();
+  });
+});

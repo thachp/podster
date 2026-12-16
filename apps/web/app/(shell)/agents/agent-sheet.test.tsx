@@ -137,7 +137,7 @@ describe("the agent Sheet", () => {
       const { unmount } = render(<Screen />);
       await opened();
       expect(section().textContent).toContain("Not reported");
-      expect(section().textContent).toContain("Its Runner reports one when its first run starts.");
+      expect(section().textContent).toContain("Its Runner reports one when its first run starts after pairing with this feature on.");
       unmount();
       agent = { ...AGENT };
       render(<Screen />);

@@ -66,7 +66,12 @@
       // request_runner_site and close_runner_site_request, to a Runner pairing that holds them, and answers people's site
       // request routes and Today's cards. On for staging alone by ruling 113, under the same rule: exactly "true", and a
       // test fails if the top level or any other environment sets it, or staging sets anything but "true".
-      "vars": { "BASE_URL": "https://gateway-staging.podster.dev", "APP_URL": "https://app-staging.podster.dev", "ENABLE_E2E_SIGNUP": "true", "ENABLE_EMAIL_SIGNIN": "true", "EMAIL_FROM": "sign-in@podster.dev", "MANAGED_REPOSITORIES": "true", "EXISTING_REPOSITORIES": "true", "PAID_TASKS": "true", "RUNNER_REFERENCES": "true", "RUNNER_ROOM_RULES": "true", "RUNNER_SITE_REQUESTS": "true" },
+      // RUNNER_CONFIGURED_MODEL (docs/spec/CONFIGURED-MODEL.md, ruling 118) lists set_configured_model, a Runner's report of
+      // the provider and model it's set up to use, to a Runner pairing that holds it, and to nothing else. On for staging
+      // alone by the architect's ruling 119, once the whole feature's security review came back with lows only. Exactly
+      // "true" is on; a test fails if the top level or any other environment sets it, or staging sets anything but "true".
+      // Switching it off leaves records already stored readable by the same readers until a disconnect (review L-1).
+      "vars": { "BASE_URL": "https://gateway-staging.podster.dev", "APP_URL": "https://app-staging.podster.dev", "ENABLE_E2E_SIGNUP": "true", "ENABLE_EMAIL_SIGNIN": "true", "EMAIL_FROM": "sign-in@podster.dev", "MANAGED_REPOSITORIES": "true", "EXISTING_REPOSITORIES": "true", "PAID_TASKS": "true", "RUNNER_REFERENCES": "true", "RUNNER_ROOM_RULES": "true", "RUNNER_SITE_REQUESTS": "true", "RUNNER_CONFIGURED_MODEL": "true" },
       // Sign-in links. This binding can only send from that one address.
       "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["sign-in@podster.dev"] }],
       "durable_objects": { "bindings": [{ "name": "STRICT_COUNTER", "class_name": "StrictCounter" }] },

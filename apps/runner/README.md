@@ -94,6 +94,16 @@ Runner's three container images, one for each task, one for Claude Code and one 
 
 The task image is Debian bookworm-slim with the tools Runner's own task tools use (`cat`, `tee`, `mkdir`, `ls`, `kill` and ripgrep's `rg`), `/bin/sh` for a run policy that allows the shell, and Node.js 22.23.5 LTS with its npm and npx, so a task's shell commands can run `node`, `npm test` or `npx` on what's already in the task's folder. Each is pinned: the base by digest, Debian's packages at exact versions from one snapshot, and Node's official tarball by a SHA-256 written in the Dockerfile. npm keeps its cache and logs in `.cache/home/.npm` in the task's folder, under the task's `HOME` (Runner's fixed `npm_config_cache`, which overrides the image's npmrc), and its global prefix in `.npm-global` there; neither is ever committed; the rest of the container is read-only. A task's container has no network unless its room lists hosts in `rooms[].network`, so without that, `npm install`, and `npx` of a package that isn't already in the task's `node_modules`, fail. With `"network": ["registry.npmjs.org"]`, npm reaches the registry through Runner's egress proxy.
 
+## Who else on this machine can reach Runner's keys
+
+Runner keeps its pairing keys, and a nudge's signing secret, in a key store: the login keychain on macOS, and the Secret Service or its own file store on Linux and WSL2 ([Linux](#linux)). The provider key stays in the file you pass. Runner protects them from the task's containers and from Podster, not from other programs you run yourself:
+
+- **macOS.** Runner's keychain items are made without a list of trusted programs. Any program running as you can read them through `/usr/bin/security`, the tool Runner itself uses, without a prompt.
+- **Linux.** An unlocked Secret Service gives Runner's items to any program running as you, and the file store is readable by anything running as you. Beyond that, anyone who can reach Docker can read any file on the machine, these included, because the `docker` group is equivalent to root. Runner needs your user to reach Docker without `sudo`, so any program running as you can too.
+- **WSL2.** Runner's file store is in the distro's file system, and Windows programs running as you can read it through `\\wsl$`.
+
+Run Runner under an account that runs nothing you don't trust, and use a provider key with a spending limit.
+
 ## Your run policy (`policy.json`)
 
 Runner runs a task only if your run policy says so. The policy is a file, `policy.json`, in Runner's home: by default `~/.podster-runner/policy.json`, or the folder you give with `--home`. You write it; nothing Podster sends can change it. Runner reads it again on every evaluation, so an edit counts at the next task with no restart. A file that's missing, unreadable or invalid in any way means no policy, and Runner runs nothing.

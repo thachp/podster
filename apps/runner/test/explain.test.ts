@@ -186,6 +186,15 @@ describe("the terminal's line", () => {
     expect(explainLine("task_not_linked", "/h/logs/errors.jsonl")).toMatch(/^  why: Podster said this task isn't linked .*\(code task_not_linked; details: \/h\/logs\/errors\.jsonl\)$/);
   });
 
+  it("F-7 of the M7 review: after a publication, says the repository token stays valid until the room revokes it or it expires", () => {
+    expect(explained("published", 12)).toBe(true);
+    const lines: string[] = [];
+    const log = explainingLogger((l) => void lines.push(l), "/h/logs/errors.jsonl");
+    log("lifecycle.publish", "published", { task: "tsk_one", code: "token_still_valid", count: 12 });
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatch(/^  why: Runner pushed the run's work and opened its pull request, then dropped its own copy of the repository token\. Runner doesn't revoke that token itself: it stays valid until the room revokes it, .* or until it expires, at most an hour after Podster issued it\. .*\(code token_still_valid; details: \/h\/logs\/errors\.jsonl\)$/);
+  });
+
   it("says plainly that a no-code task ran without the repository and can't be switched back (2026-12-03, issue 974)", () => {
     const e = explain("no_code_task");
     expect(e.what).toMatch(/marked no code.*ran it without the room's repository/);

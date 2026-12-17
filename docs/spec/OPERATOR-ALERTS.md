@@ -6,7 +6,7 @@ Companions: [Worker version check](WORKER-VERSION-RECONCILE.md) (its question 4 
 
 ## 1. What exists today
 
-**One record, pulled only.** Every finding is a row in `takedown_finding` in the one `Moderation` Durable Object (`apps/api/src/reconcile.rs:71-73`), keyed by `(code, subject)`, with `detail`, `first_seen_at`, `last_seen_at` and `seen`. Every write goes through one function, `reconcile::record` (`reconcile.rs:194`), either directly or through `keep` (`:256`), which rooms and other objects reach at `POST /takedown-finding` (`moderation.rs:836`). Rows go away in five places: the 7-day prune of rows not seen again (`reconcile.rs:1305`), `release_setting_undecided`'s clear (`:1274`), the store reconcile's `untell` (`store_reconcile.rs:194`, `:513`) and the repository ceiling (`repo_ceiling.rs:105`, `:181`).
+**One record, pulled only.** Every finding is a row in `takedown_finding` in the one `Moderation` Durable Object (`apps/api/src/reconcile.rs:71-73`), keyed by `(code, subject)`, with `detail`, `first_seen_at`, `last_seen_at` and `seen`. Every write goes through one function, `reconcile::record` (`reconcile.rs:194`), either directly or through `keep` (`:255`), which rooms and other objects reach at `POST /takedown-finding` (`moderation.rs:836`). Rows go away in five places: the 7-day prune of rows not seen again (`reconcile.rs:1305`), `release_setting_undecided`'s clear (`:1274`), the store reconcile's `untell` (`store_reconcile.rs:194`, `:513`) and the repository ceiling (`repo_ceiling.rs:105`, `:181`).
 
 **What surfaces it:** only `GET /v1/moderation/takedown-findings` (`listTakedownFindings`, `releases.rs:592`, contract `openapi.yaml:1980`). It's operators only, at most 200 rows, and it answers 404 while `RELEASES` is off. Staging has `RELEASES` on. No web screen, no `apps/demo` screen, no email and no notification shows any finding. The codes below have no other operator surface. The only partial exception is `release_branch_unexpected`, which a room's own promotion also refuses with (`workspace/release_promotion.rs:324`).
 
@@ -92,7 +92,7 @@ Four built codes are missing from `listTakedownFindings`'s prose: `release_branc
 
 - The email subject line is "Podster: N operator findings", with no code or name in it.
 - Each item in the body gives the kind, the code, the tier, `first_seen_at`, `last_seen_at`, `seen` and `flaps`.
-- The `subject` is shown only when core classes it as an ID or a fixed name. That covers a room, organization or dispute ID, `namespace`, `RELEASES`, `d1`, `provisioning_installation`, `CONTENT_STORE_TOKEN` and the Workers' fixed names. Hostnames, labels, keys and script names are shown as `ref:` plus the first 12 hex characters of their SHA-256 (question 3). An operator matches that against `listTakedownFindings`.
+- The `subject` is shown only when core classes it as an ID or a fixed name. That covers a room, organization or dispute ID, `namespace`, `serve-entries`, `RELEASES`, `d1`, `provisioning_installation`, `CONTENT_STORE_TOKEN` and the Workers' fixed names. Hostnames, labels, keys and script names are shown as `ref:` plus the first 12 hex characters of their SHA-256 (question 3). An operator matches that against `listTakedownFindings`.
 - `detail` is shown only if it matches `[A-Za-z0-9_-]{1,64}`.
 - There are no links, URIs, tokens, message bodies or amounts. The email ends with a fixed line saying to read `listTakedownFindings` for the full record.
 

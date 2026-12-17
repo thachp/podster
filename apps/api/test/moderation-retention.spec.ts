@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // and at most 10,000 rows in each table, removing the oldest closed rows first and never an open one. It prunes where
 // the release-read budget prunes its old reservations, a bounded batch a pass. Every window is tried with the object's
 // test clock, never by waiting; rows are written straight into the object's tables, as its routes would leave them.
+// A pass runs at most once an hour (the ruling's addendum); every test but the throttle's own turns that off with the
+// object's test-only `test_prune_unthrottled` table, so it can run many passes at one time.
 
 const BINDINGS = env as any;
 const DAY = 24 * 60 * 60 * 1000;
@@ -12,6 +14,7 @@ const KEEP = 400 * DAY;
 const CAP = 10_000;
 const BATCH = 100;
 const T = 1_950_000_000_000;
+const HOUR = 60 * 60 * 1000;
 
 const moderation = () => BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation"));
 const inModeration = <T>(fn: (sql: any) => T) => runInDurableObject(moderation(), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
@@ -66,13 +69,13 @@ const action = (kind: string, subject: string, at: number, outcome: string, ende
     );
     return sql.exec("SELECT last_insert_rowid() AS seq").one().seq as number;
   });
-/** Many closed operator actions on rooms at once, the `n`th ended at `from + n`. */
-const manyActions = (count: number, from: number) =>
+/** Many closed operator actions at once, on rooms unless `kind` and `subject` say otherwise, the `n`th ended at `from + n`. */
+const manyActions = (count: number, from: number, kind = "room", subject = "mr-room") =>
   inModeration((sql) => {
     for (let n = 0; n < count; n++) {
       sql.exec(
-        "INSERT INTO operator_action (operator, subject_kind, subject, action, reason, at, outcome, ended_at) VALUES ('per_mr_operator', 'room', 'mr-room', 'suspend', 'other', ?, 'done', ?)",
-        from + n, from + n,
+        "INSERT INTO operator_action (operator, subject_kind, subject, action, reason, at, outcome, ended_at) VALUES ('per_mr_operator', ?, ?, 'suspend', 'other', ?, 'done', ?)",
+        kind, subject, from + n, from + n,
       );
     }
   });
@@ -85,10 +88,14 @@ beforeEach(async () => {
   await internal("/report-lookup", { reporter: "per_mr_nobody", request_key: "none", request_hash: "none" });
   await inModeration((sql) => {
     for (const table of ["report", "app_report", "operator_action", "release_reads", "release_read_owner"]) sql.exec(`DELETE FROM ${table}`);
+    sql.exec("CREATE TABLE IF NOT EXISTS test_prune_unthrottled (x INTEGER)");
   });
 });
 afterEach(async () => {
-  await inModeration((sql) => sql.exec("DROP TABLE IF EXISTS test_clock"));
+  await inModeration((sql) => {
+    sql.exec("DROP TABLE IF EXISTS test_clock");
+    sql.exec("DROP TABLE IF EXISTS test_prune_unthrottled");
+  });
 });
 
 describe("Moderation retention (ruling 120)", () => {
@@ -196,6 +203,64 @@ describe("Moderation retention (ruling 120)", () => {
     const again = await reserve();
     expect(again.body).toEqual(first.body);
     expect({ reports: await reportIds(), actions: await actionSeqs() }).toEqual(afterFirst);
+  });
+
+  it("measures the cap only over actions that may go: many on a report still kept never push recent actions out", async () => {
+    await setClock(T);
+    // A report closed yesterday, so kept, with more actions on it than the cap; none of them may go while it is kept.
+    const kept = await report(T - 2 * DAY);
+    await manyActions(CAP + 50, T - 2 * DAY, "report", kept);
+    // Two room actions past their 400 days, and three recent ones.
+    const old = [await action("room", "mr-room", T - 2 * KEEP, "done", T - 2 * KEEP), await action("room", "mr-room", T - 2 * KEEP + 1, "done", T - 2 * KEEP + 1)];
+    const recent = [];
+    for (let n = 0; n < 3; n++) recent.push(await action("room", "mr-room", T - DAY + n, "done", T - DAY + n));
+
+    await pass();
+    // Only the two old ones go: the table counts 5 that may go, far under the cap.
+    const left = await actionSeqs();
+    for (const seq of old) expect(left).not.toContain(seq);
+    for (const seq of recent) expect(left).toContain(seq);
+    expect(await count("operator_action")).toBe(CAP + 50 + 3);
+    expect(await reportIds()).toEqual([kept]);
+  });
+
+  it("never removes an operator action on a person, by age or by the cap, nor counts it toward the cap", async () => {
+    await setClock(T);
+    // Payout records on people, older than everything, then exactly two room actions over the cap.
+    const people = [];
+    for (let n = 0; n < 3; n++) people.push(await action("person", "per_mr_payee", T - 5 * KEEP + n, "done", T - 5 * KEEP + n));
+    await manyActions(CAP + 2, T - 2 * DAY);
+
+    await pass();
+    const left = await actionSeqs();
+    for (const seq of people) expect(left).toContain(seq);
+    // Two over the cap among the actions that may go: the two oldest room actions went, and no more.
+    expect(await count("operator_action")).toBe(CAP + 3);
+    expect(await inModeration((sql) => sql.exec("SELECT min(ended_at) AS t FROM operator_action WHERE subject_kind = 'room'").one().t)).toBe(T - 2 * DAY + 2);
+
+    // Far later, the people's records still stand.
+    await setClock(T + 10 * KEEP);
+    await pass();
+    await pass();
+    for (const seq of people) expect(await actionSeqs()).toContain(seq);
+  });
+
+  it("skips a pass until an hour has passed since the last one", async () => {
+    await inModeration((sql) => sql.exec("DROP TABLE IF EXISTS test_prune_unthrottled"));
+    // A time no other test reaches, so this object's last pass is long before it.
+    const at = T + 20 * KEEP;
+    await setClock(at);
+    await pass();
+
+    const old = await action("room", "mr-room", at - 2 * KEEP, "done", at - 2 * KEEP);
+    await setClock(at + HOUR - 1);
+    // The reservation answers, and no pass runs.
+    expect(await pass()).toEqual({ fits: true, reads: 1, reserved_at: at + HOUR - 1 });
+    expect(await actionSeqs()).toEqual([old]);
+
+    await setClock(at + HOUR);
+    await pass();
+    expect(await actionSeqs()).toEqual([]);
   });
 
   it("only prunes on the budget's own trigger: a refused reservation removes nothing", async () => {

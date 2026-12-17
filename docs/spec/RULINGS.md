@@ -644,3 +644,13 @@ As built:
 - **An app's report** is never named by an operator action, so it stays open and is never pruned. Until reports get a way to close (such as an operator's "close report", which would be a contract change), app reports and unacted room reports are kept with no limit beyond each person's 10 reports a day, as before.
 - **Closed, for an operator action:** it has ended, whatever its outcome. A `pending` action, whose outcome was lost, is open. An action that names a report is kept as long as that report is, so a report's closing is never pruned before the report.
 - One pass removes at most 100 rows from each table, reports first, and a pass that fails is logged by its code and never fails the reservation that ran it. A release reservation is the only trigger, so nothing is pruned while no release reserves reads.
+
+Addendum, 2026-12-16, architect, after the review of PR 1296:
+
+- **Cap order.** For operator actions, how far over the cap the table is counts only the actions a pass may ever remove. Actions tied to a report still kept are never candidates, so they are left out of the count, and the oldest closed candidates go first without pushing recent actions out early.
+- **Payout and person records are never pruned.** Operator actions with `subject_kind = 'person'`, the payout-flag records the payouts code keeps "never lost", are excluded from pruning by age and by the cap, and from the count the cap is measured against.
+- **Cap pressure is logged.** The success log adds, for each table, a count of the rows pruned while still inside their 400 days. Counts only.
+- **Throttle.** A pass runs only when at least an hour has passed since the last one, tracked in memory on the object, so a restart just runs one pass sooner. A pass still runs only after a successful reservation.
+- **Seq reuse.** `operator_action` has no `AUTOINCREMENT`, so the seq of a pruned newest row may be reused. Not changed, since that would need a migration.
+- **Closed means the latest done action.** A room's report is closed at its latest by-report action that ended `done`, whatever non-done actions came after it.
+- **A report pruned mid-action.** A report pruned between `/report-room` and `/action-begin` leaves a report-kind action naming no report. That is harmless, and the action is prunable once it has ended.

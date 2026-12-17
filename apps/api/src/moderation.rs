@@ -12,6 +12,9 @@ use crate::error::ApiError;
 use crate::store::{exec, int, rows, transaction_sync};
 use crate::{content_stop, forward, principal, reconcile, valid_id, Caller};
 use podster_core::hostnames::reported_host;
+use podster_core::moderation_retention::{
+    pass_due, to_prune, Candidate, Closure, Prune, PRUNE_BATCH,
+};
 use podster_core::release::{
     is_release_id, window_start, MAX_RELEASE_READS_PER_HOUR, READ_WINDOW_MS,
 };
@@ -22,7 +25,7 @@ use podster_policy::moderation::{
 use podster_policy::public::is_public_handle;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use worker::*;
 
@@ -741,6 +744,8 @@ pub async fn set_agent_suspension(
 pub struct Moderation {
     state: State,
     env: Env,
+    /// When the last retention pass ran (ruling 120's addendum), in memory only: a restart runs one pass sooner.
+    last_prune: Cell<Option<i64>>,
     /// Test builds only: a test's direct call of the alarm waits out a run the runtime started, as the room's does.
     #[cfg(feature = "failpoints")]
     test_alarm_turn: futures_util::lock::Mutex<()>,
@@ -905,7 +910,32 @@ impl Moderation {
             (Method::Post, RELEASE_READS_PATH) => {
                 let body: Value = req.json().await?;
                 let now = clock(&sql);
-                self.in_transaction(move || reserve_reads(&sql, &body, now))
+                let store = sql.clone();
+                let answer = self.in_transaction(move || reserve_reads(&store, &body, now))?;
+                // Where the budget's old reservations are pruned, reports and operator actions are too (ruling 120), in
+                // their own transaction, at most once an hour: a pass that fails is logged by its code and leaves the
+                // reservation standing, and the next is due an hour later all the same.
+                if !(pass_due(self.last_prune.get(), now) || prune_unthrottled(&sql)) {
+                    return Ok(answer);
+                }
+                self.last_prune.set(Some(now));
+                match self.in_transaction(move || prune_kept(&sql, now)) {
+                    Ok(pruned) if pruned["reports"] != 0 || pruned["operator_actions"] != 0 => {
+                        console_log!(
+                            "moderation: pruned reports={} operator_actions={} early_reports={} early_operator_actions={}",
+                            pruned["reports"],
+                            pruned["operator_actions"],
+                            pruned["early_reports"],
+                            pruned["early_operator_actions"]
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => console_error!(
+                        "moderation: prune failed: code={}",
+                        error.code().unwrap_or("internal_error")
+                    ),
+                }
+                Ok(answer)
             }
             // The read share's question (M6, `docs/m6-release-read-share.md`): read-only, and only an optimisation.
             (Method::Post, RELEASE_READS_SHARE_PATH) => {
@@ -1205,6 +1235,115 @@ fn reserve_reads(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
     }
 }
 
+/// One pass of the retention for reports and operator actions (the architect's ruling 120): what `podster_core` decides
+/// to remove from each table, at most a batch from each, reports first. Answers how many rows went from each.
+///
+/// **What closed means here.** A room's report has no state of its own: it is closed once an operator's action on it
+/// (`suspend-room` or `lift-room` by report, `subject_kind = 'report'`) has ended `done`, and closed at the latest such
+/// action's end. Every other report is open, and so is every app's report, which no operator action names: neither is
+/// ever removed, by age or by the cap. An operator action is closed once it has ended (`ended_at`), whatever its outcome;
+/// one still `pending`, whose outcome was lost, is open. An action that names a report is kept as long as that report is,
+/// so a report's closing can't be pruned from under it: it goes in a later pass than its report, or the same one. An
+/// action on a person (`subject_kind = 'person'`, the payout flags payouts.rs keeps "never lost") is never removed.
+///
+/// Rows never offered, actions on a report still kept and actions on a person, are left out of the count the cap is
+/// measured against too, so however many there are, they never push younger actions out early.
+fn prune_kept(sql: &SqlStorage, now: i64) -> R<Value> {
+    let batch = i64::try_from(PRUNE_BATCH).unwrap_or(i64::MAX);
+    let reports = prune_table(
+        sql,
+        "report",
+        "SELECT COUNT(*) AS n FROM report",
+        "SELECT r.seq AS seq, c.closed_at AS closed_at
+           FROM (SELECT subject, max(ended_at) AS closed_at FROM operator_action
+                  WHERE subject_kind = 'report' AND outcome = 'done' AND ended_at IS NOT NULL GROUP BY subject) c
+           JOIN report r ON r.id = c.subject
+          ORDER BY c.closed_at, r.seq LIMIT ?",
+        batch,
+        now,
+    )?;
+    let actions = prune_table(
+        sql,
+        "operator_action",
+        &format!("SELECT COUNT(*) AS n FROM operator_action a WHERE {ACTION_MAY_GO}"),
+        &format!(
+            "SELECT a.seq AS seq, a.ended_at AS closed_at FROM operator_action a
+              WHERE a.ended_at IS NOT NULL AND {ACTION_MAY_GO}
+              ORDER BY a.ended_at, a.seq LIMIT ?"
+        ),
+        batch,
+        now,
+    )?;
+    Ok(json!({
+        "reports": reports.seqs.len(),
+        "operator_actions": actions.seqs.len(),
+        "early_reports": reports.early,
+        "early_operator_actions": actions.early,
+    }))
+}
+
+/// The operator actions a pass may ever remove, once ended: not one on a person, nor one on a report still kept.
+const ACTION_MAY_GO: &str = "a.subject_kind <> 'person'
+    AND NOT (a.subject_kind = 'report' AND EXISTS (SELECT 1 FROM report r WHERE r.id = a.subject))";
+
+/// Test builds only: a `test_prune_unthrottled` table lets every reservation run a pass, so a test can try many passes
+/// without an hour's clock between them. Other builds always throttle.
+fn prune_unthrottled(sql: &SqlStorage) -> bool {
+    #[cfg(feature = "failpoints")]
+    {
+        !rows(
+            sql,
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_prune_unthrottled'",
+            vec![],
+        )
+        .unwrap_or_default()
+        .is_empty()
+    }
+    #[cfg(not(feature = "failpoints"))]
+    {
+        let _ = sql;
+        false
+    }
+}
+
+/// Removes what core decides from one table, given the count of its rows that may ever go and the query for its oldest
+/// closed rows, and answers what went.
+fn prune_table(
+    sql: &SqlStorage,
+    table: &str,
+    count: &str,
+    closed: &str,
+    batch: i64,
+    now: i64,
+) -> R<Prune> {
+    let total = rows(sql, count, vec![])?
+        .first()
+        .map_or(0, |row| int(&row["n"]));
+    let candidates: Vec<Candidate> = rows(sql, closed, vec![batch.into()])?
+        .iter()
+        .map(|row| Candidate {
+            seq: int(&row["seq"]),
+            closure: Closure::Closed {
+                at: int(&row["closed_at"]),
+            },
+        })
+        .collect();
+    let chosen = to_prune(
+        u64::try_from(total).unwrap_or(0),
+        &candidates,
+        now,
+        PRUNE_BATCH,
+    );
+    for seq in &chosen.seqs {
+        exec(
+            sql,
+            &format!("DELETE FROM {table} WHERE seq = ?"),
+            vec![(*seq).into()],
+        )?;
+    }
+    Ok(chosen)
+}
+
 /// `reads` asked of the budget: a whole number from 1.
 fn asked_reads(body: &Value) -> R<u32> {
     body["reads"]
@@ -1269,6 +1408,7 @@ impl DurableObject for Moderation {
         Self {
             state,
             env,
+            last_prune: Cell::new(None),
             #[cfg(feature = "failpoints")]
             test_alarm_turn: futures_util::lock::Mutex::new(()),
         }

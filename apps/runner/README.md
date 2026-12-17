@@ -98,9 +98,10 @@ The task image is Debian bookworm-slim with the tools Runner's own task tools us
 
 Runner keeps its pairing keys, and a nudge's signing secret, in a key store: the login keychain on macOS, and the Secret Service or its own file store on Linux and WSL2 ([Linux](#linux)). The provider key stays in the file you pass. Runner protects them from the task's containers and from Podster, not from other programs you run yourself:
 
-- **macOS.** Runner's keychain items are made without a list of trusted programs. Any program running as you can read them through `/usr/bin/security`, the tool Runner itself uses, without a prompt.
+- **macOS.** Runner's keychain items are made without a list of trusted programs of their own, so the default list holds only the program that made them, `/usr/bin/security` itself. Any program running as you can read them through that tool, as Runner does, without a prompt.
 - **Linux.** An unlocked Secret Service gives Runner's items to any program running as you, and the file store is readable by anything running as you. Beyond that, anyone who can reach Docker can read any file on the machine, these included, because the `docker` group is equivalent to root. Runner needs your user to reach Docker without `sudo`, so any program running as you can too.
 - **WSL2.** Runner's file store is in the distro's file system, and Windows programs running as you can read it through `\\wsl$`.
+- **Everywhere.** The provider key file you pass with `--provider-key-file` is mode 600 and yours, so any program running as you can read it too, as it can read the file store.
 
 Run Runner under an account that runs nothing you don't trust, and use a provider key with a spending limit.
 

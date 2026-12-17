@@ -557,7 +557,7 @@ describe("the loopback broker listener (scoped exception 1's runtime test)", () 
 
 const RESULT = { status: "completed", summary: "Done.", files: [] };
 type ToolDef = { name: string; handler: (args: Record<string, unknown>, extra: unknown) => Promise<{ content: { text: string }[]; isError?: boolean }> };
-type Step = { kind: "tool"; id: string; name: string; input: Record<string, unknown>; meta?: boolean } | { kind: "model" } | { kind: "message"; message: Record<string, unknown> } | { kind: "handler_only"; name: string; input: Record<string, unknown> } | { kind: "client_exits"; code: number } | { kind: "throws" } | { kind: "gives_up"; how: "throws" | "error_result" };
+type Step = { kind: "tool"; id: string; name: string; input: Record<string, unknown>; meta?: boolean } | { kind: "model"; model?: string } | { kind: "message"; message: Record<string, unknown> } | { kind: "handler_only"; name: string; input: Record<string, unknown> } | { kind: "client_exits"; code: number } | { kind: "throws" } | { kind: "gives_up"; how: "throws" | "error_result" };
 
 /**
  * Claude Code's request as the relay delivers it: to the listener's loopback port, with the relay's Host. In tests the
@@ -621,7 +621,7 @@ function fakeSdk(steps: Step[], init: Record<string, unknown> | null = {}, opts:
           if (step.kind === "message") yield step.message;
           else if (step.kind === "model") {
             const e = options.env as Record<string, string>;
-            seen.model.push({ status: await viaRelay(e, "/v1/messages?beta=true", JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 128000, messages: [{ role: "user", content: "x" }] })) });
+            seen.model.push({ status: await viaRelay(e, "/v1/messages?beta=true", JSON.stringify({ model: step.model ?? CLAUDE_MODEL, max_tokens: 128000, messages: [{ role: "user", content: "x" }] })) });
           } else {
             const tool = servers.runner.tools.find((t) => t.name === step.name.replace("mcp__runner__", ""));
             if (step.kind === "tool") {
@@ -2124,6 +2124,13 @@ describe("F-16 of the M7 review (R-10): a provider's 429 or 529 through the brok
 
   it("only the last answer counts: a 429 the SDK got past, then a 200, leaves a later failure generic", async () => {
     const { report } = await runWith([429, 200], [{ kind: "model" }, { kind: "model" }, { kind: "gives_up", how: "throws" }]);
+    expect(report).toMatchObject({ status: "failed", stop_reason: "driver_failed", stop_detail: "sdk_error" });
+  });
+
+  it("a refusal of Runner's own after a 429 clears it: 429, a refused model, then the SDK's error ends as sdk_error", async () => {
+    const { report, seen, lines } = await runWith([429], [{ kind: "model" }, { kind: "model", model: "claude-unpriced-model" }, { kind: "gives_up", how: "throws" }]);
+    expect(seen.model.map((m) => m.status)[0]).toBe(429);
+    expect(lines.some((l) => l.at === "adapter.broker" && l.outcome === "refused" && l.code === "model_unpriced")).toBe(true);
     expect(report).toMatchObject({ status: "failed", stop_reason: "driver_failed", stop_detail: "sdk_error" });
   });
 

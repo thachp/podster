@@ -624,7 +624,11 @@ export class SupervisedAdapter implements RunAdapter {
 class LiveRun {
   private reason: StopReason | null = null;
   private detail: string | null = null;
-  /** The provider's refusal code when the model's last answer was a 429, 529 or 503 (`PROVIDER_REFUSALS`), else null. */
+  /**
+   * The provider's refusal code when the model's last answer was a 429, 529 or 503 (`PROVIDER_REFUSALS`), else null.
+   * One slot for the whole run: under Auto the lead and its specialists share it, since they share the run's one broker
+   * and one outcome, and the run's last request is what its failure follows.
+   */
   private providerRefusal: string | null = null;
   private ended = false;
   private stopping: Promise<StopResult> | null = null;
@@ -1069,7 +1073,12 @@ class LiveRun {
   }
 
   private async model(request: BrokerRequest, scope: Scope = this.scope): Promise<ModelAnswer> {
-    if (!this.live(scope)) return { ok: false, refused: "run_stopped" };
+    // F-16: any request that gets no provider answer clears the last one, so a later generic failure isn't named for a
+    // provider refusal that came before a refusal of Runner's own.
+    if (!this.live(scope)) {
+      this.providerRefusal = null;
+      return { ok: false, refused: "run_stopped" };
+    }
     // The lead's next turn (security review of PR 957, L3): a delegate call the hook allowed that never reached the tool
     // was dropped, so its reservation ends here and later delegations aren't refused as busy. If it does reach the tool
     // later, it is no longer the reserved call, so it never runs and the run stops.
@@ -1078,11 +1087,13 @@ class LiveRun {
       this.log("adapter.delegation", "reservation_dropped", "delegation_dropped");
     }
     if (this.overTime()) {
+      this.providerRefusal = null;
       void this.halt("run_time");
       return { ok: false, refused: "run_stopped" };
     }
     const admitted = this.broker.admit(request);
     if (!admitted.ok) {
+      this.providerRefusal = null;
       this.log("adapter.broker", "refused", admitted.reason);
       this.emit("model_refused", admitted.reason, admitted.detail ?? null);
       if (admitted.hard_stop) void this.halt(admitted.reason as HardStop);

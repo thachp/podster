@@ -654,3 +654,15 @@ Addendum, 2026-12-16, architect, after the review of PR 1296:
 - **Seq reuse.** `operator_action` has no `AUTOINCREMENT`, so the seq of a pruned newest row may be reused. Not changed, since that would need a migration.
 - **Closed means the latest done action.** A room's report is closed at its latest by-report action that ended `done`, whatever non-done actions came after it.
 - **A report pruned mid-action.** A report pruned between `/report-room` and `/action-begin` leaves a report-kind action naming no report. That is harmless, and the action is prunable once it has ended.
+
+### Ruling 123
+
+2026-12-17, [OPERATOR-ALERTS.md](OPERATOR-ALERTS.md), architect, on its four questions (PR 1301). All four as recommended, with Q2 narrowed:
+
+- **Q1, yes.** The API decides, in pure core (`podster_core::operator_alert`), and keeps an outbox in the same transaction as `reconcile::record`. The gateway pulls through `claimOperatorAlerts` and `ackOperatorAlerts` under its own `operator_alerts` service assertion, and sends. The operators are read from `OPERATORS` in Rust at claim time; the gateway never decides who is one.
+- **Q2, yes to a separate sender, from configuration.** The address is the gateway's `OPERATOR_ALERTS_FROM`, unset by default. Creating and allowing `alerts@podster.dev` in Cloudflare Email Service, and adding it to the `EMAIL` binding's allowed senders, is the owner's cloud change. With no sender configured the gateway sends nothing, and the API records `operator_alerts_failing` with `no_sender`.
+- **Q3, yes.** Name-like subjects (hostnames, labels, keys, script names) appear in an email as `ref:` and the first 12 hex characters of their SHA-256. IDs and fixed names appear as they are.
+- **Q4, yes.** The findings open when the switch first goes on, or after a sweep gap of over an hour, are recorded silently, and one summary is sent with counts by code.
+
+`OPERATOR_ALERTS` stays unset everywhere, on the API and the gateway. Switching it on anywhere is the owner's, after a security review.
+

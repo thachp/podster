@@ -26,7 +26,7 @@ import { contractTailProblems } from "./sorted-tails.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
 
 const api = parse(readFileSync(new URL("openapi.yaml", import.meta.url), "utf8"));
-const { capabilities, person_only: personOnly = [], transfer_only: transferOnly = [], provider_only: providerOnly = [], pairing_only: pairingOnly = [], service_only: serviceOnly = [], host_token_only: hostTokenOnly = [], a2a = {} } = parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"));
+const { capabilities, person_only: personOnly = [], transfer_only: transferOnly = [], provider_only: providerOnly = [], pairing_only: pairingOnly = [], service_only: serviceOnly = [], host_token_only: hostTokenOnly = [], operator_alerts_only: operatorAlertsOnly = [], a2a = {} } = parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"));
 
 const operations = new Map();
 for (const [path, item] of Object.entries(api.paths)) {
@@ -88,6 +88,23 @@ for (const id of hostTokenOnly) {
   if (!operations.has(id)) problems.push(`${id}: host_token_only operation doesn't exist`);
   if (covered.has(id) || personOnly.includes(id) || transferOnly.includes(id) || providerOnly.includes(id) || pairingOnly.includes(id) || serviceOnly.includes(id)) problems.push(`${id}: host_token_only but also listed elsewhere`);
 }
+for (const id of operatorAlertsOnly) {
+  if (!operations.has(id)) problems.push(`${id}: operator_alerts_only operation doesn't exist`);
+  if (covered.has(id) || personOnly.includes(id) || transferOnly.includes(id) || providerOnly.includes(id) || pairingOnly.includes(id) || serviceOnly.includes(id) || hostTokenOnly.includes(id)) problems.push(`${id}: operator_alerts_only but also listed elsewhere`);
+}
+// Operator alert emails (OPERATOR-ALERTS.md, ruling 123) are the gateway's cron, a service, never a person or an agent.
+for (const id of ["claimOperatorAlerts", "ackOperatorAlerts"]) if (!operatorAlertsOnly.includes(id)) problems.push(`${id}: must be operator_alerts_only`);
+// Every finding code core tiers for operator alert emails, or keeps pulled only, is one listTakedownFindings names, so the
+// operators' read and the emails speak of the same codes. The worker version codes are Proposed and not built yet.
+{
+  const coreAlerts = readFileSync(new URL("../../crates/core/src/operator_alert.rs", import.meta.url), "utf8");
+  const listed = operations.get("listTakedownFindings")?.op.summary ?? "";
+  const notBuilt = ["worker_version_differs", "worker_version_unread"];
+  const codes = [...coreAlerts.matchAll(/^\s*\("([a-z0-9_]+)", (?:Some|None)/gm)].map((m) => m[1]);
+  if (codes.length < 40) problems.push("operator_alert.rs: its CODES table wasn't read");
+  for (const code of codes) if (!notBuilt.includes(code) && !listed.includes(`\`${code}\``)) problems.push(`listTakedownFindings: doesn't name the finding code ${code} that operator alerts tier`);
+  if (!listed.includes("`operator_alerts_failing`")) problems.push("listTakedownFindings: doesn't name operator_alerts_failing");
+}
 if (!hostTokenOnly.includes("spendHostToken")) problems.push("spendHostToken: must be host_token_only");
 // The pairing sweep (M7 step 5(c), ruling L1 on #453) is the gateway's cron, a service, never a person or an agent.
 for (const id of ["sweepPairings", "settlePairingSweep"]) if (!serviceOnly.includes(id)) problems.push(`${id}: must be service_only`);
@@ -99,8 +116,9 @@ problems.push(...exclusiveSchemeProblems(operations, [
   { name: "pairing_only", ids: pairingOnly, scheme: "pairingRedeem" },
   { name: "service_only", ids: serviceOnly, scheme: "pairingSweep" },
   { name: "host_token_only", ids: hostTokenOnly, scheme: "hostTokenSpend" },
+  { name: "operator_alerts_only", ids: operatorAlertsOnly, scheme: "operatorAlerts" },
 ], api.security));
-for (const id of operations.keys()) if (!covered.has(id) && !personOnly.includes(id) && !transferOnly.includes(id) && !providerOnly.includes(id) && !pairingOnly.includes(id) && !serviceOnly.includes(id) && !hostTokenOnly.includes(id)) problems.push(`${id}: operation with no capability`);
+for (const id of operations.keys()) if (!covered.has(id) && !personOnly.includes(id) && !transferOnly.includes(id) && !providerOnly.includes(id) && !pairingOnly.includes(id) && !serviceOnly.includes(id) && !hostTokenOnly.includes(id) && !operatorAlertsOnly.includes(id)) problems.push(`${id}: operation with no capability`);
 // A person's pairing operations are person_only.
 for (const id of ["startPairing", "getPairing", "activatePairing", "cancelPairing"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 

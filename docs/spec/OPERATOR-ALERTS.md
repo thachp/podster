@@ -1,6 +1,6 @@
 # Emailing operators when a finding appears
 
-Status: **Proposed.** A short design, written on 2026-12-16 so the architect can rule before anything is built. **Nothing is built.** Line references are to `origin/main` at `82c0c4be`. Switching it on anywhere, the sender address on the email binding and any deploy are the owner's.
+Status: **Accepted** for the answers in [ruling 123](RULINGS.md#ruling-123) (2026-12-17), and **built, switched off**: `OPERATOR_ALERTS` is unset on the API and the gateway in every environment. Switching it on anywhere, the sender address (`OPERATOR_ALERTS_FROM`) and allowing it on the email binding, and any deploy are the owner's. Written on 2026-12-16; line references are to `origin/main` at `82c0c4be`. Section 6 records where the build settled details this design left open.
 
 Companions: [Worker version check](WORKER-VERSION-RECONCILE.md) (its question 4 owes this) · [ADR 0004](../adr/0004-email-sign-in.md) (the only email Podster sends today) · [Managed services](MANAGED-SERVICES.md) · [Staging settings](../staging.md).
 
@@ -143,3 +143,19 @@ Logs carry `seq`, code and person ID only.
 2. **A separate sender, `alerts@podster.dev`?** *Recommend yes.* It keeps sign-in's reputation and counters apart. The domain is already onboarded, so it's one address added to the binding, in config the owner deploys. Reusing `sign-in@` needs no binding change, but it mixes the two.
 3. **Hash name-like subjects in email?** *Recommend yes,* as `ref:` plus 12 hex characters. Custom hostnames and labels are owner-chosen names that point at app content, and an inbox is a weaker store than the operator-only read. The cost is a lookup in `listTakedownFindings` before acting.
 4. **What happens to open findings when the switch first goes on?** *Recommend: seed `operator_alert` from the current rows without sending, then send one summary email with counts by code.* Otherwise up to 1,000 existing rows would each queue an `Appeared`.
+
+## 6. As built
+
+Where the build settled what the design above left open. The ruling's answers are in [ruling 123](RULINGS.md#ruling-123).
+
+- **Where it lives.** Core: `crates/core/src/operator_alert.rs` (tiers, `on_seen`, `on_sweep`, `seed`, `forget`, what an email may show, when a failure is told). API: `apps/api/src/operator_alerts.rs` and its tables in the `Moderation` object. Gateway: `apps/gateway/src/operator-alerts.ts`. Assertion: `podster_assertion::verify_operator_alerts`, with a `route` claim (`claim` or `ack`) beside the body's SHA-256.
+- **One transaction.** While the switch is on, `reconcile::record` writes the finding, the key's state and any outbox row inside one `transactionSync`, or inside the transaction it is already in. A failed outbox write rolls the finding back.
+- **The sweep runs at each claim too,** not only at the end of each 5-minute entries pass, since that pass runs only while a content provider is configured, and Stripe disputes, release switch notices and other findings arrive without one.
+- **Seeding.** The record is seeded (Q4) on the first sweep with the switch on, and again whenever the last sweep is over an hour old, which covers the switch going off and on. Only keys the alert state doesn't know are seeded; each code's count is one `summary` row. While the record isn't seeded or swept recently, a new finding's write queues nothing and the next sweep counts it in the summary.
+- **Keys.** A key's state also keeps when its row was first found gone, when it closed, when its last `Cleared` went, and its last seen time. A closed key is forgotten a day after it closed, its `Appeared` and its `Cleared`.
+- **Delivery to each operator.** An outbox row goes once every current operator has it: the ack names, for each operator, the rows they got, or no longer need because they have no verified address. So one operator over a limit still gets the row on a later run, and a row isn't sent twice to the one who got it. If no operator has a verified address, nothing is acked and the rows wait.
+- **Failures.** The gateway reports each failed run; the API counts them and records `operator_alerts_failing` from the twelfth `refused` or `unavailable` run in a row, and at once for `no_recipients` and `no_sender`. A clean run that sent something resets the count and takes the finding away. A send that threw with a provider code is `refused`; anything else is `unavailable`.
+- **Limits.** One email per operator per run, and at most one a minute; 30 a day per operator and 100 a day for the deployment, on `STRICT_COUNTER` objects named `operator-alert:person:<id>` and `operator-alert:all`. A counter that fails refuses.
+- **The two crons.** The gateway's `*/5 * * * *` runs tier A alone. Its existing hourly `17 * * * *` also runs the digest, tier A and B.
+- **Content.** The API renders each row (subject, detail) before it leaves the object, and the gateway checks every field again against the same shapes and leaves out a row that fails. A `summary` or `overflow` row has no subject. The email has no link.
+

@@ -31,6 +31,7 @@ import { buildOAuth, resourceKind, routeOAuth } from "./oauth";
 import { filterPublicRead, publicPassthrough, PUBLIC_READ_CAPABILITIES } from "./public/reads";
 import { roomReadWithNames } from "./member-names";
 import { logged } from "./request-log";
+import { OPERATOR_ALERTS_CRON, sendOperatorAlerts } from "./operator-alerts";
 
 // The public read for `apps/web`, by service binding only (M4 step 7).
 export { PublicReads } from "./public/reads";
@@ -97,6 +98,14 @@ export interface Env {
    * the web's slices and the security review.
    */
   RUNNER_CONFIGURED_MODEL?: string;
+  /**
+   * Operator alert emails (OPERATOR-ALERTS.md, ruling 123): on only when exactly "true", and unset everywhere. The API's own
+   * OPERATOR_ALERTS decides and queues; this one runs the cron's claim, send and ack. OPERATOR_ALERTS_FROM is the sender, an
+   * address the EMAIL binding must allow (the owner's cloud change); unset, nothing is sent and the API records
+   * `operator_alerts_failing` with `no_sender`. See operator-alerts.ts.
+   */
+  OPERATOR_ALERTS?: string;
+  OPERATOR_ALERTS_FROM?: string;
   E2E_SIGNUP_SECRET?: string;
   /** GitHub's webhook secret, on the gateway only (M5 step 5). Unset, the webhook route refuses everything. See github-webhook.ts. */
   GITHUB_WEBHOOK_SECRET?: string;
@@ -2016,8 +2025,10 @@ function insecureRequest(request: Request, env: Env): Response | null {
 
 const entry = {
   // The resource URL comes from the environment, so the provider is built per deployment rather than at import.
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(Promise.all([cleanUp(env), retryDepartures(env), sweepPairings(env), sweepOrgDeletions(env)]));
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext) {
+    // Every 5 minutes, operator alert emails' tier A run alone; the hourly run also sends tier B, as the digest.
+    if (event?.cron === OPERATOR_ALERTS_CRON) return ctx.waitUntil(sendOperatorAlerts(env, false));
+    ctx.waitUntil(Promise.all([cleanUp(env), retryDepartures(env), sweepPairings(env), sweepOrgDeletions(env), sendOperatorAlerts(env, true)]));
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     // Before anything else, so `/a2a/` gets exactly `/a2a`'s limits, checks and answers (decision 190).

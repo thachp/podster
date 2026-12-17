@@ -751,7 +751,43 @@ pub struct Moderation {
     test_alarm_turn: futures_util::lock::Mutex<()>,
 }
 
+/// The operators alert emails go to: `OPERATORS` as configured now. Test builds read a table the test makes in this object,
+/// `test_operators` (`value`), instead while it exists, so a test can change who they are between a queue and a claim.
+fn alert_operators(sql: &SqlStorage, env: &Env) -> String {
+    #[cfg(feature = "failpoints")]
+    if let Some(row) = rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_operators'",
+        vec![],
+    )
+    .ok()
+    .filter(|found| !found.is_empty())
+    .and_then(|_| rows(sql, "SELECT value FROM test_operators LIMIT 1", vec![]).ok())
+    .and_then(|found| found.into_iter().next())
+    {
+        return row["value"].as_str().unwrap_or_default().to_owned();
+    }
+    let _ = sql;
+    configured_operators(env)
+}
+
 impl Moderation {
+    /// The operator alerts' sweep (OPERATOR-ALERTS.md), at the end of each 5-minute entries pass, in its own transaction.
+    /// A failure is logged by its code and leaves the pass's answer alone: the next pass or claim sweeps again.
+    fn sweep_alerts(&self, sql: &SqlStorage) {
+        let store = sql.clone();
+        let swept = self.in_transaction(move || {
+            let now = clock(&store);
+            crate::operator_alerts::sweep(&store, now).map(|()| Value::Null)
+        });
+        if let Err(error) = swept {
+            console_error!(
+                "operator alerts: the sweep failed: code={}",
+                error.code().unwrap_or("internal_error")
+            );
+        }
+    }
+
     fn in_transaction(&self, f: impl FnOnce() -> R<Value> + 'static) -> R<Value> {
         let outcome = Rc::new(RefCell::new(None));
         let slot = outcome.clone();
@@ -786,6 +822,7 @@ impl Moderation {
         exec(&sql, reconcile::SCHEMA, vec![])?;
         exec(&sql, crate::repo_ceiling::SCHEMA, vec![])?;
         exec(&sql, crate::store_reconcile::SCHEMA, vec![])?;
+        exec(&sql, crate::operator_alerts::SCHEMA, vec![])?;
         match (req.method(), req.path().as_str()) {
             // A room asks before it unpublishes for its repository's link (M6 step 6, the architect's ruling of
             // 2026-11-14): the ceiling decides in one transaction here. Rooms with apps are counted first, outside it.
@@ -822,8 +859,44 @@ impl Moderation {
                 #[cfg(feature = "failpoints")]
                 test_count_reconcile_call(&sql)?;
                 let done = reconcile::entries(&sql, &self.env).await?;
+                self.sweep_alerts(&sql);
                 self.arm(&sql).await?;
                 Ok(done)
+            }
+            // Operator alert emails (OPERATOR-ALERTS.md): the gateway's claim and ack, under its service assertion, which
+            // the Worker checked. Answered as a path nobody defined while the switch is off.
+            (
+                Method::Post,
+                crate::operator_alerts::CLAIM_PATH | crate::operator_alerts::ACK_PATH,
+            ) => {
+                if !crate::operator_alerts::switched_on(&sql) {
+                    return Err(ApiError::not_found());
+                }
+                let claiming = req.path() == crate::operator_alerts::CLAIM_PATH;
+                let body: Value = req.json().await?;
+                let operators =
+                    crate::operator_alerts::operators_now(&alert_operators(&sql, &self.env));
+                let store = sql.clone();
+                self.in_transaction(move || {
+                    let now = clock(&store);
+                    if claiming {
+                        crate::operator_alerts::claim(
+                            &store,
+                            &body,
+                            &operators,
+                            now,
+                            reconcile::write_finding,
+                        )
+                    } else {
+                        crate::operator_alerts::ack(
+                            &store,
+                            &body,
+                            &operators,
+                            now,
+                            reconcile::write_finding,
+                        )
+                    }
+                })
             }
             (Method::Post, reconcile::SCRIPTS_PATH) => {
                 #[cfg(feature = "failpoints")]
@@ -1418,6 +1491,7 @@ impl DurableObject for Moderation {
     async fn alarm(&self) -> Result<Response> {
         #[cfg(feature = "failpoints")]
         let _turn = self.test_alarm_turn.lock().await;
+        crate::operator_alerts::enter(&self.state, &self.env);
         let sql = self.state.storage().sql();
         let applied = match exec(&sql, content_stop::SCHEMA, vec![]) {
             Ok(()) => content_stop::apply(&sql, &self.env).await,
@@ -1439,6 +1513,7 @@ impl DurableObject for Moderation {
     }
 
     async fn fetch(&self, req: Request) -> Result<Response> {
+        crate::operator_alerts::enter(&self.state, &self.env);
         match self.dispatch(req).await {
             Ok(value) => Response::from_json(&value),
             Err(error) => error.into_response(),

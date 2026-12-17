@@ -190,15 +190,29 @@ fn now_ms() -> i64 {
     Date::now().as_millis() as i64
 }
 
-/// Keeps one finding, or counts it again. A subject is cut to what a hostname may be, and an empty one is dropped.
+/// Keeps one finding, or counts it again. A subject is cut to what a hostname may be, and an empty one is dropped. While
+/// operator alerts are switched on, the finding, its alert state and any email it queues commit in one transaction
+/// (`crate::operator_alerts`, OPERATOR-ALERTS.md).
 fn record(sql: &SqlStorage, code: &str, subject: &str, detail: Option<&str>, now: i64) -> R<()> {
+    crate::operator_alerts::recorded(sql, code, subject, detail, now, write_finding)
+}
+
+/// [`record`]'s write of the finding alone: the code and subject it kept, `findings_full` when the record is full, or
+/// nothing when it dropped the finding.
+pub(crate) fn write_finding(
+    sql: &SqlStorage,
+    code: &str,
+    subject: &str,
+    detail: Option<&str>,
+    now: i64,
+) -> R<Option<(String, String)>> {
     let subject: String = subject.chars().take(SUBJECT_MAX).collect();
     let code_ok = (1..=64).contains(&code.len())
         && code
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
     if subject.is_empty() || !code_ok {
-        return Ok(());
+        return Ok(None);
     }
     let detail = detail
         .filter(|detail| (1..=64).contains(&detail.len()))
@@ -242,12 +256,13 @@ fn record(sql: &SqlStorage, code: &str, subject: &str, detail: Option<&str>, now
            ON CONFLICT (code, subject) DO UPDATE SET detail = excluded.detail, last_seen_at = excluded.last_seen_at, seen = seen + 1",
         vec![
             code.into(),
-            subject.into(),
+            subject.as_str().into(),
             detail.into(),
             now.into(),
             now.into(),
         ],
-    )
+    )?;
+    Ok(Some((code.to_owned(), subject)))
 }
 
 /// `{ code, subject, detail? }` from another object of the Worker's: kept as [`record`] keeps one. Whether it was kept as

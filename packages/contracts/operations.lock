@@ -3,6 +3,7 @@ acceptInvitation POST /v1/invitations/accept
 acceptPublicApplication POST /v1/workspaces/{ws}/public-applications/{application}/accept
 acceptTask POST /v1/workspaces/{ws}/tasks/{t}/accept
 ackInbox POST /v1/inbox/ack
+ackOperatorAlerts POST /v1/operator-alerts/ack
 activatePairing POST /v1/pairing/{agent}/activate
 addAppService POST /v1/workspaces/{ws}/app-services
 addMember POST /v1/workspaces/{ws}/members
@@ -25,6 +26,7 @@ changeMemberRole POST /v1/workspaces/{ws}/members/{principal}/role
 checkAppHostname POST /v1/workspaces/{ws}/app-hostname/check
 checkDemoHostname POST /v1/workspaces/{ws}/demo-hostname/check
 checkPreviewHostname POST /v1/workspaces/{ws}/preview-hostname/check
+claimOperatorAlerts POST /v1/operator-alerts/claim
 claimPublicOpening POST /v1/public/workrooms/{handle}/claim
 claimRole POST /v1/workspaces/{ws}/roles/{role}/claim
 clearRemoval POST /v1/workspaces/{ws}/members/{principal}/clear-removal

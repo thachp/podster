@@ -617,6 +617,16 @@ cd apps/api && npx wrangler secret put OPERATORS --env staging
 
 **A repository recheck of a room the ceiling holds unpublishes its app at once** (M6 step 6, the architect's rulings of 2026-11-14, confirmed by the owner on 2026-11-14: [the owner's words](m6-plan.md#confirmed-by-the-owner-2026-11-14)). When more rooms' links go off ready in an hour than the ceiling lets come down, the rest are held, each listed in the takedown findings as `repo_unpublish_held` with the room's ID. `POST /v1/moderation/repositories/{room}/recheck` on such a room is the operator's confirmation: if the link still reads not ready, the room's app comes down for good, its label retired, whatever the ceiling says. If the link reads ready again, the room leaves the hold and its app stays up. Read the room's repository first; recheck only a room whose app should come down or whose repository is fixed. A `repo_unpublish_stalled` finding names a room whose ask got no answer, was undecided, or whose unpublish failed; it asks again by itself within the hour.
 
+### Operator alert emails (off)
+
+Operators can be emailed when a takedown finding appears ([OPERATOR-ALERTS.md](spec/OPERATOR-ALERTS.md), [ruling 123](spec/RULINGS.md#ruling-123)). **It's built and off everywhere.** Switching it on is the owner's, after its security review, and takes all of these:
+
+1. The owner creates and allows the sender address (for example `alerts@podster.dev`) in Cloudflare Email Service, and adds it to the gateway's `send_email` binding under `env.staging`, beside `sign-in@podster.dev`.
+2. The gateway's `OPERATOR_ALERTS_FROM` names that address, and its `OPERATOR_ALERTS` is exactly `"true"`, both under `env.staging` in `apps/gateway/wrangler.jsonc`.
+3. The API's `OPERATOR_ALERTS` is exactly `"true"` under `env.staging` in `apps/api/wrangler.jsonc`.
+
+Only operators named in `OPERATORS` whose sign-in email is verified are emailed, each at most once a run and 30 times a day, and the deployment at most 100 times a day. The gateway's 5-minute cron sends tier A findings; its hourly cron also sends tier B as a digest. The first run after switching on sends one summary of what was already open, by code. An email lists codes and IDs only, with name-like subjects as `ref:` and 12 hex characters: match them against `GET /v1/moderation/takedown-findings`. If email stops getting through, that record shows `operator_alerts_failing` with the reason. **To switch it off,** unset either `OPERATOR_ALERTS` and deploy: the API's stops queuing and answers the routes as unknown paths; the gateway's stops sending.
+
 ## M4's staging run
 
 `e2e/m4-staging.mjs` runs M4's acceptance tests, M4-01 to M4-17. It needs public rooms on, which is **the owner's call at the gate**, and stops at once with exit code 3 while they're off, before making anything public. The owner made that call for staging on 2026-11-10: `PUBLIC_ROOMS` is `true` under `env.staging` in `apps/api/wrangler.jsonc` and nowhere else.

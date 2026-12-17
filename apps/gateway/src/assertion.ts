@@ -132,6 +132,25 @@ export async function mintPairingSweep(personId: string, bodySha256: string, jwk
 }
 
 /**
+ * Operator alert emails' service assertion (OPERATOR-ALERTS.md, ruling 123): `kind: "operator_alerts"`, the one route it is
+ * for (`claim` or `ack`), and the SHA-256 of the exact body sent. It names no one: the API reads the operators from its own
+ * `OPERATORS`. Only the alerts cron mints it, and the API takes it on those two routes alone
+ * (`podster_assertion::verify_operator_alerts`).
+ */
+export async function mintOperatorAlerts(route: "claim" | "ack", bodySha256: string, jwkJson: string): Promise<string> {
+  const { key, kid } = await signingKey(jwkJson);
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({ kind: "operator_alerts", route, body_sha256: bodySha256 })
+    .setProtectedHeader({ alg: "EdDSA", kid })
+    .setIssuer("podster-gateway")
+    .setAudience("podster-api")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 60)
+    .setJti(crypto.randomUUID())
+    .sign(key);
+}
+
+/**
  * A host token's spend (issue 724): `kind: "host_token_spend"`, the SHA-256 key of the Agent Auth host token's issuer and
  * ID, and when the plugin stops accepting that token. It names no one. Only agent registration mints it, before the plugin
  * reads the token, and the API takes it on its one route (`podster_assertion::verify_host_token_spend`), where it can only

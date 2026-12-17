@@ -495,6 +495,24 @@ cd apps/api && npx wrangler secret put GITHUB_RELEASE_INSTALLATION_ID --env stag
 cd apps/api && npx wrangler secret put GITHUB_RELEASE_APP_KEY --env staging
 ```
 
+**The content and outbound Workers' version check** (ruling 121, [WORKER-VERSION-RECONCILE.md](spec/WORKER-VERSION-RECONCILE.md)) has three settings of its own. It is off, and none of them is set anywhere. Make the token and set the record only once the check's security review has passed, and switch it on last.
+
+| Setting | What it is | Where the owner gets it |
+| --- | --- | --- |
+| `CONTENT_VERSION_CHECK` | The switch, a plain variable in `apps/api/wrangler.jsonc`, never a secret: on only when it is exactly `true`. While it is off, the API makes no call for the check and records nothing | The owner's yes, under `env.staging` |
+| `CONTENT_VERSIONS_TOKEN` | A secret: reads `podster-content`'s and `podster-outbound`'s deployments, every 5 minutes | A token on the second account with **Account → Workers Scripts → Read** alone. It must differ from the scripts, routing, store and custom hostname tokens, or the check reads nothing and tells `worker_version_unread` with `missing` |
+| `CONTENT_WORKER_VERSIONS` | A secret: the versions the owner deployed, `<podster-content's version> <podster-outbound's version>` | The line `scripts/deploy-content --deploy` prints after a deploy, under `RECORD`, with the command below. Set it again after every content deploy, or the check tells `worker_version_differs` |
+
+```bash
+cd apps/api && npx wrangler secret put CONTENT_VERSIONS_TOKEN --env staging
+```
+
+```bash
+cd apps/api && npx wrangler secret put CONTENT_WORKER_VERSIONS --env staging
+```
+
+It also uses `CONTENT_ACCOUNT_ID`, above. Its findings, `worker_version_differs` and `worker_version_unread`, are read through `listTakedownFindings`. A finding is all it does: it never deploys, rolls back, suspends an app or stops the domain.
+
 To see which are set, by name only:
 
 ```bash

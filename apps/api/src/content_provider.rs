@@ -5,8 +5,9 @@
 //! writes, deletes and reads a serve entry. It decides nothing. What a host should serve is the room's state, and
 //! whether an answer means a script is gone is `podster_core::release::script_gone`.
 //!
-//! **Nothing is configured anywhere.** [`Provider::from_env`] answers `None` unless all six settings are bound and
-//! well-formed, and no environment binds any of them: the two tokens are the owner's to make, on an account that is
+//! **Staging alone is configured.** [`Provider::from_env`] answers `None` unless all six settings are bound and
+//! well-formed. The owner set all six as staging's secrets (`docs/staging.md`, "Setting up release (M6)"), and
+//! `wrangler.jsonc` binds none of them in any environment: the two tokens are the owner's to make, on an account that is
 //! the owner's to choose. With no provider, the room's applier and its delete job do nothing, and say so.
 //!
 //! - **Scripts,** with the scripts token: `GET` and `DELETE` on the namespace's script. Spike A recorded what they
@@ -254,7 +255,7 @@ impl Entry {
     }
 }
 
-fn hex32(value: &str) -> bool {
+pub(crate) fn hex32(value: &str) -> bool {
     value.len() == 32
         && value
             .bytes()
@@ -268,7 +269,7 @@ fn namespace_name(value: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-fn token(value: &str) -> bool {
+pub(crate) fn token(value: &str) -> bool {
     (20..=256).contains(&value.len())
         && value
             .bytes()
@@ -1120,6 +1121,62 @@ impl Provider {
             Raw::Unknown => Entry::Unknown,
         }
     }
+}
+
+/// **One read of a Worker's deployments on the content account** (ruling 121; `docs/spec/WORKER-VERSION-RECONCILE.md`):
+/// `GET /accounts/<account>/workers/scripts/<worker>/deployments`, the call spike G read and `scripts/deploy-content`
+/// makes, with the version check's own read token. `worker` is one of `podster_core::worker_version::WORKERS`, fixed in
+/// Rust, and `account` and `token` are the configuration's, each checked against its form here: anything else is
+/// [`Answer::Nothing`](podster_core::worker_version::Answer::Nothing) and nothing is sent. What the answer means is
+/// `podster_core::worker_version::live`'s; this keeps its status and, only when the body is exactly the shape expected,
+/// its deployments. Nothing is logged: no version ID, no account and no token.
+pub(crate) async fn read_worker_deployments(
+    account: &str,
+    token_text: &str,
+    worker: &str,
+) -> podster_core::worker_version::Answer {
+    use podster_core::worker_version::{Answer, WORKERS};
+    if !WORKERS.contains(&worker) || !hex32(account) || !token(token_text) {
+        return Answer::Nothing;
+    }
+    let url = format!("{API}/accounts/{account}/workers/scripts/{worker}/deployments");
+    let Some(answer) = call(Method::Get, url, token_text, None).await else {
+        return Answer::Nothing;
+    };
+    Answer::Status {
+        status: answer.status,
+        deployments: deployments_of(&answer.json()),
+    }
+}
+
+/// The deployments in a deployments read's body, as `scripts/deploy-content`'s `DEPLOYMENTS_SHAPE` reads them, with
+/// Cloudflare's `success: true` besides: `result.deployments` a list of objects, each with `versions` a list of objects,
+/// each with a string `version_id` and a number `percentage`. `None` for any other body. An empty list is a list.
+fn deployments_of(body: &Value) -> Option<Vec<Vec<podster_core::worker_version::Share>>> {
+    if body["success"] != true {
+        return None;
+    }
+    body["result"]
+        .as_object()?
+        .get("deployments")?
+        .as_array()?
+        .iter()
+        .map(|deployment| {
+            deployment
+                .as_object()?
+                .get("versions")?
+                .as_array()?
+                .iter()
+                .map(|version| {
+                    let version = version.as_object()?;
+                    Some(podster_core::worker_version::Share {
+                        version_id: version.get("version_id")?.as_str()?.to_owned(),
+                        percentage: version.get("percentage")?.as_f64()?,
+                    })
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Test builds only: one write or read of a serve entry by the provider, against the stand-in, of either kind, so the

@@ -1,6 +1,6 @@
 # Checking the content and outbound Workers' deployed versions
 
-Status: **Proposed.** A short design for the M6 security review's F-3 (threat T22), written on 2026-12-16 so the architect can rule before anything is built. **Nothing is built.** Line references are to `origin/main` at `2227fc73`. Switching the check on, the read token and the recorded versions on any deployment are the owner's.
+Status: **Accepted** for the four answers in section 5, by [ruling 121](RULINGS.md#ruling-121) (2026-12-16), and **built, off:** `apps/api/src/worker_versions.rs`, `crates/core/src/worker_version.rs` and the printed record in `scripts/deploy-content`. A short design for the M6 security review's F-3 (threat T22), written on 2026-12-16 so the architect could rule before anything was built. Line references are to `origin/main` at `2227fc73`. Switching the check on, the read token and the recorded versions on any deployment are the owner's, after the security review in section 4. The pushed operator email of question 4 is still owed before production.
 
 Companions: [ADR 0010](../adr/0010-release-and-the-content-domain.md) · [M6 security review](../security/m6-review.md) · [Staging settings](../staging.md) · [Architecture](ARCHITECTURE.md).
 

@@ -22,6 +22,13 @@
 // rest of an entry (a D1 binding's `id`, a KV binding's `namespace_id`, a Durable Object's `class_name`) is the
 // upload metadata's shape, assumed. A test seeds a script's list as it wants it read, malformed included.
 //
+// **A Worker's deployments on the account** (ruling 121, the content and outbound Workers' version check) answer at
+// `/accounts/<account>/workers/scripts/<name>/deployments`, with the versions token only, as spike G read them and
+// `scripts/deploy-content` reads them: `result.deployments` a list, newest first, each with `versions` of `version_id`
+// and `percentage`. A Worker nothing was seeded for answers `404` with code 10007. A test seeds each Worker's list as it
+// wants it read, and a fault can answer a status, a body of its own or no answer at all (`throws`, a network failure).
+// They are held to the caller's partition, since the path names no namespace.
+//
 // A test scripts how it misbehaves through `content-fake.example.com`, and reads back what it holds and every call it
 // saw. Calls are recorded by kind and name, never with a token.
 
@@ -33,6 +40,8 @@ export const FAKE_CONTENT = {
   domain: "apps-test.example",
   scriptsToken: "test-scripts-token-0000000000",
   routingToken: "test-routing-token-0000000000",
+  /** The version check's read token (ruling 121): neither of the two above, as the API requires. */
+  versionsToken: "test-versions-token-000000000",
 };
 
 /**
@@ -60,16 +69,19 @@ export const CONTENT_PARTITIONS = {
   // in the default partition it read the calls other spec files' rooms made at the same time (a full run once counted
   // another file's `entry.get` as its own second pass's), and its resets wiped their state.
   takedown: { namespace: "podster-test-apps-takedown", previewNamespace: "podster-test-previews-takedown", demoNamespace: "podster-test-demos-takedown", kvNamespace: "d7".repeat(16), control: "takedown.content-fake.example.com" },
+  // Ruling 121: the content and outbound Workers' version check. It counts every deployments read the stand-in holds and
+  // resets it before each test, so no other file's calls may land beside its own.
+  "worker-versions": { namespace: "podster-test-apps-worker-versions", previewNamespace: "podster-test-previews-worker-versions", demoNamespace: "podster-test-demos-worker-versions", kvNamespace: "d9".repeat(16), control: "worker-versions.content-fake.example.com" },
 } as const;
 export type ContentPartition = keyof typeof CONTENT_PARTITIONS;
 
-type Op = "script.get" | "script.delete" | "script.list" | "script.bindings" | "entry.put" | "entry.get" | "entry.delete" | "entry.list";
+type Op = "script.get" | "script.delete" | "script.list" | "script.bindings" | "entry.put" | "entry.get" | "entry.delete" | "entry.list" | "worker.deployments";
 /**
  * How one kind of call misbehaves, for its next `times` calls. `lost` does the work and then answers nothing useful;
  * `stale` answers a read with the opposite of what is held. **There is no scripted delay:** a test that wants a call
  * held while it changes the room sets a gate and lets it go, so nothing here waits on the clock.
  */
-type Fault = { op: Op; times: number; status?: number; lost?: boolean; stale?: boolean; flip?: boolean };
+type Fault = { op: Op; times: number; status?: number; lost?: boolean; stale?: boolean; flip?: boolean; body?: string; throws?: boolean };
 
 /**
  * A gate holds the next call of one kind until the test lets it go, and tells the test when that call has arrived. So
@@ -85,6 +97,8 @@ type State = {
   demoScripts: Set<string>;
   /** What a script's bindings read answers as its `result`, by script; anything a test seeds, as it is. */
   bindings: Map<string, unknown>;
+  /** What a Worker's deployments read answers as `result.deployments`, by the Worker's name (ruling 121), as seeded. */
+  deployments: Map<string, unknown>;
   entries: Map<string, string>;
   /** Every call, with the dispatch namespace it named for a script's: `production` or `preview` (M8 step 6). */
   calls: { op: Op; name: string; status: number; namespace?: "production" | "preview" | "demo" }[];
@@ -95,7 +109,7 @@ type State = {
   keysNoInfo: boolean;
   gates: Gate[];
 };
-const empty = (): State => ({ scripts: new Set(), previewScripts: new Set(), demoScripts: new Set(), bindings: new Map(), entries: new Map(), calls: [], faults: [], scriptsUnlisted: 0, keysNoInfo: false, gates: [] });
+const empty = (): State => ({ scripts: new Set(), previewScripts: new Set(), demoScripts: new Set(), bindings: new Map(), deployments: new Map(), entries: new Map(), calls: [], faults: [], scriptsUnlisted: 0, keysNoInfo: false, gates: [] });
 const states = new Map<string, State>(Object.keys(CONTENT_PARTITIONS).map((name) => [name, empty()]));
 const stateOf = (name: string) => states.get(name)!;
 const partitionNamed = (field: "namespace" | "previewNamespace" | "demoNamespace" | "kvNamespace" | "control", value: string) =>
@@ -132,7 +146,7 @@ function takeFault(faults: Fault[], op: Op) {
   if (!fault) return undefined;
   fault.times -= 1;
   // A fault that says none of these isn't one: the call is answered as it would have been.
-  return fault.lost || fault.stale || fault.flip || fault.status ? fault : undefined;
+  return fault.lost || fault.stale || fault.flip || fault.status || fault.body !== undefined || fault.throws ? fault : undefined;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -444,7 +458,8 @@ export async function fakeContent(request: Request, from: ContentPartition = "de
       return json({ ok: true });
     }
     if (url.pathname === "/seed") {
-      const body = (await request.json()) as { scripts?: string[]; previewScripts?: string[]; demoScripts?: string[]; entries?: Record<string, string>; scriptsUnlisted?: number; keysNoInfo?: boolean; bindings?: Record<string, unknown> };
+      const body = (await request.json()) as { scripts?: string[]; previewScripts?: string[]; demoScripts?: string[]; entries?: Record<string, string>; scriptsUnlisted?: number; keysNoInfo?: boolean; bindings?: Record<string, unknown>; deployments?: Record<string, unknown> };
+      for (const [name, list] of Object.entries(body.deployments ?? {})) state.deployments.set(name, list);
       for (const name of body.previewScripts ?? []) state.previewScripts.add(name);
       for (const name of body.demoScripts ?? []) state.demoScripts.add(name);
       for (const [name, list] of Object.entries(body.bindings ?? {})) state.bindings.set(name, list);
@@ -494,6 +509,8 @@ export async function fakeContent(request: Request, from: ContentPartition = "de
   const script = partition && scriptsPath?.[2] !== undefined && !scriptsPath[3] ? scriptsPath : null;
   const entry = partition && keysPath?.[2] !== undefined ? keysPath : null;
   const bound = partition && scriptsPath?.[3] ? scriptsPath : null;
+  // A Worker's deployments (ruling 121): on the account itself, so held to the caller's partition.
+  const deploymentsPath = url.pathname.match(new RegExp(`^${account}/workers/scripts/([^/]+)/deployments$`));
   const answer = (op: Op, name: string, response: Response) => {
     calls.push({ op, name, status: response.status });
     return response;
@@ -522,6 +539,21 @@ export async function fakeContent(request: Request, from: ContentPartition = "de
     const page = rest.slice(0, limit);
     if (stateOf(partition).keysNoInfo) return answer("entry.list", cursor ?? "", json(envelope(page.map((name) => ({ name })))));
     return answer("entry.list", cursor ?? "", json({ ...envelope(page.map((name) => ({ name }))), result_info: { count: page.length, cursor: rest.length > page.length ? `after:${page[page.length - 1]}` : "" } }));
+  }
+
+  if (deploymentsPath && request.method === "GET") {
+    const name = decodeURIComponent(deploymentsPath[1]);
+    const record = (response: Response) => { allCalls.push({ op: "worker.deployments", name, status: response.status }); return response; };
+    // The versions token only: the scripts token, which could replace the Worker, is never the one that reads it.
+    if (bearer !== `Bearer ${FAKE_CONTENT.versionsToken}`) return record(failure(403, 10000, "Authentication error"));
+    await passGate("worker.deployments", gates);
+    const fault = takeFault(faults, "worker.deployments");
+    if (fault?.throws) { allCalls.push({ op: "worker.deployments", name, status: 0 }); throw new Error("the network failed"); }
+    if (fault?.body !== undefined) return record(new Response(fault.body, { status: fault.status ?? 200, headers: { "content-type": "application/json" } }));
+    if (fault) return record(failure(fault.status ?? 500, 10001, "fault"));
+    const seeded = stateOf(from).deployments;
+    if (!seeded.has(name)) return record(failure(404, 10007, "This Worker does not exist on your account."));
+    return record(json(envelope({ deployments: seeded.get(name) })));
   }
 
   if (bound && request.method === "GET") {

@@ -50,7 +50,9 @@
 //! **The organization's provisioning delegation is read as `organization_may_provision`,** which only refuses
 //! (decision 218, part 1): an operator who takes it back stops that organization's new releases and commits, answered
 //! `release_not_delegated`, and unpublishes nothing. **`organization_may_release` is decision 218's release switch,**
-//! the unpublish trigger. It isn't read yet, so it holds, as it does for an organization with no record of it.
+//! the unpublish trigger. It is read too (`org_may_release` below), from what the room last applied and the newest read
+//! for the room's owning organization; one that can't be read decides nothing, and an organization with no record of it
+//! holds it.
 //!
 //! Logs carry the room's and the release's IDs and codes.
 use super::*;

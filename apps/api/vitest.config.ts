@@ -306,6 +306,10 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
           CONTENT_DOMAIN: FAKE_CONTENT.domain,
           CONTENT_SCRIPTS_TOKEN: FAKE_CONTENT.scriptsToken,
           CONTENT_ROUTING_TOKEN: FAKE_CONTENT.routingToken,
+          // The version check's own read token (ruling 121), pointing at the stand-in. A test value: no environment binds
+          // this name, the real token is the owner's to make, and the check is off unless a test switches it on.
+          // `CONTENT_WORKER_VERSIONS`, the owner's record, is bound in no project: `worker-versions.spec.ts` gives it.
+          CONTENT_VERSIONS_TOKEN: FAKE_CONTENT.versionsToken,
           // The app stores' own credential (M6 stage 1), on the content provider's account, pointing at D1's stand-in.
           // A test value: no environment binds this name, and the real token is the owner's to make.
           CONTENT_STORE_TOKEN: FAKE_STORES.token,
@@ -374,6 +378,7 @@ const OWN_PARTITION: Record<Exclude<ContentPartition, "default">, string> = {
   "preview-hostname": "test/preview-hostname.spec.ts",
   "demo-hostname": "test/demo-hostname.spec.ts",
   takedown: "test/takedown.spec.ts",
+  "worker-versions": "test/worker-versions.spec.ts",
 };
 /** The spec file that owns a GitHub fake of its own (`GITHUB_FAKES` above). */
 const OWN_GITHUB = "test/provisioning.spec.ts";

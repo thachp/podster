@@ -827,6 +827,11 @@ impl Moderation {
                 self.arm(&sql).await?;
                 Ok(done)
             }
+            // The content and outbound Workers' version check (ruling 121), called by the scheduled handler. It reads the
+            // two Workers' deployments and keeps findings, and arms nothing.
+            (Method::Post, reconcile::VERSIONS_PATH) => {
+                crate::worker_versions::check(&sql, &self.env).await
+            }
             // Something an operator should know, from an object the reconciles don't walk: a hostname's claim object.
             (Method::Post, reconcile::FINDING_PATH) => {
                 let body: Value = req.json().await?;

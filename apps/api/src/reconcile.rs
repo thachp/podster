@@ -55,6 +55,8 @@ pub(crate) const SCRIPTS_PATH: &str = "/reconcile/scripts";
 pub(crate) const FINDING_PATH: &str = "/takedown-finding";
 pub(crate) const FINDINGS_PATH: &str = "/takedown-findings";
 pub(crate) const FINDING_OPEN_PATH: &str = "/takedown-finding-open";
+/// The content and outbound Workers' version check (ruling 121), on the entries schedule: `crate::worker_versions`.
+pub(crate) const VERSIONS_PATH: &str = crate::worker_versions::PATH;
 
 /// Since S5 of the store plan (rule 3(b)), forward-only and safe to run again like the rest: `binding_suspension`,
 /// when each of the bindings check's suspensions was made, or a slot for one was reserved, for its ceiling's rolling
@@ -95,7 +97,7 @@ const MAX_FAILING: i64 = 1000;
 /// The kinds of finding with room of their own, 1,000 rows each: a deletion a reconcile started, a host a room
 /// refused, and the stop key not as the stop says. Whatever fills the rest of the record, three passes of an outage
 /// that writes a thousand keys that keep failing among it, can't keep one of these out.
-const OWN_ROOM: [&str; 16] = [
+const OWN_ROOM: [&str; 18] = [
     "script_delete_queued",
     // The store reconcile (S5's second PR): a Podster-named store no room records, a room's made store read gone, and a
     // name the list settled. One row for each store at most.
@@ -120,6 +122,10 @@ const OWN_ROOM: [&str; 16] = [
     "repo_unpublish_stalled",
     // A Stripe dispute no room took: one row for each dispute. Its caller is told when one isn't kept (`keep`).
     crate::stripe::DISPUTE_UNROUTED,
+    // The content and outbound Workers' version check (ruling 121): one row for each Worker at most, and one for the
+    // check's settings, so nothing else can crowd a swapped Worker out of the record.
+    podster_core::worker_version::WORKER_VERSION_DIFFERS,
+    podster_core::worker_version::WORKER_VERSION_UNREAD,
 ];
 /// How many findings are taken from one room's answer. A room's answer is built never to hold more
 /// (`workspace::takedown`), and that is checked when the Worker is compiled.
@@ -191,7 +197,13 @@ fn now_ms() -> i64 {
 }
 
 /// Keeps one finding, or counts it again. A subject is cut to what a hostname may be, and an empty one is dropped.
-fn record(sql: &SqlStorage, code: &str, subject: &str, detail: Option<&str>, now: i64) -> R<()> {
+pub(crate) fn record(
+    sql: &SqlStorage,
+    code: &str,
+    subject: &str,
+    detail: Option<&str>,
+    now: i64,
+) -> R<()> {
     let subject: String = subject.chars().take(SUBJECT_MAX).collect();
     let code_ok = (1..=64).contains(&code.len())
         && code
@@ -1677,11 +1689,26 @@ fn with_stores(mut done: Value, stores: Value) -> Value {
 /// provider configured, which is every deployment today, it returns before it calls any Durable Object:** the cron's
 /// own invocation is all it costs. It does nothing for a schedule it doesn't know.
 ///
+/// **The 5-minute schedule also runs the content and outbound Workers' version check** (ruling 121), whatever the
+/// content provider, only while `CONTENT_VERSION_CHECK` is exactly `true`, which no environment sets, and otherwise
+/// without calling any object (`crate::worker_versions`).
+///
 /// **The hourly schedule also wakes erased rooms still owing their app's deletions** (issue 892, the architect's ruling of
 /// 2026-12-12), from the deleted-rooms index, whatever the content provider: only while `APP_SERVICES` is on and a D1
 /// credential is configured, and otherwise without calling any object (`principal::deleted_rooms::wake_owing`).
 #[event(scheduled)]
 pub async fn scheduled(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    // The content and outbound Workers' version check (ruling 121), before the no-provider return, since a swapped
+    // content Worker serves the domain whether or not rooms have apps. Its own call, so a failure of it changes nothing
+    // the passes below do. While it is off, which it is everywhere, nothing is called for it.
+    if event.cron() == ENTRIES_CRON && crate::worker_versions::switched_on(&env).await {
+        let ran = crate::moderation::call(&env, VERSIONS_PATH, Method::Post, None)
+            .await
+            .is_ok_and(|response| response.status_code() == 200);
+        if !ran {
+            console_error!("reconcile: the version check didn't run: code=versions_failed");
+        }
+    }
     if event.cron() == SCRIPTS_CRON {
         crate::principal::deleted_rooms::wake_owing(&env).await;
     }

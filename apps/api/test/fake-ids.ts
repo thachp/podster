@@ -46,6 +46,7 @@ export const FAKE_ID_BLOCKS = {
   "repo-access": { block: 6, tag: "ra" },
   "repo-readiness": { block: 7, tag: "ry" },
   "task-change": { block: 8, tag: "tc" },
+  "worker-versions": { block: 30, tag: "wv" },
 } as const;
 
 export function fakeIds(spec: keyof typeof FAKE_ID_BLOCKS) {

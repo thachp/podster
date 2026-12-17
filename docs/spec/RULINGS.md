@@ -633,3 +633,14 @@ Nothing else in the document is approved by this ruling: its build slices stay *
 - **L-3, reworded.** "A shown record never outlives its source" covers only the API's pairing state, as the agent's `Principal` holds it. A gateway key revoke or `forget` leaves the last report shown with its time until a disconnect or the next report. [CONFIGURED-MODEL.md](CONFIGURED-MODEL.md) sections 6 and 8 say so.
 - **I-2.** The spec names `get_identity` (`GET /v1/me`) as the read that carries the record to the agent itself.
 - **I-3.** The Sheet's "Not reported" line for a paired agent says its Runner reports one when its first run starts after pairing with this feature on. The demo changes first, in the same PR as the web.
+
+### Ruling 121
+
+2026-12-16, [WORKER-VERSION-RECONCILE.md](WORKER-VERSION-RECONCILE.md) (PR 1297), architect, under the owner's delegation, on the M6 security review's F-3 (threat T22). The four recommended answers in its section 5 are accepted as written:
+
+1. **Where the expected versions live.** In `CONTENT_WORKER_VERSIONS`, a secret on the API Worker that the owner sets from the line `scripts/deploy-content --deploy` prints. No table, route or screen writes it.
+2. **Which token reads.** A new read-only `CONTENT_VERSIONS_TOKEN` on the second account, with Workers Scripts Read alone, distinct from the other second-account tokens. One equal to any of them is no token, and the check says `missing`.
+3. **When it runs and tells.** Every 5 minutes, whether or not a content provider is configured. `worker_version_differs` is told on the first pass that reads a difference, and `worker_version_unread` on each failing pass, cleared by the next good read. No counter.
+4. **Is a finding enough.** Yes, for now. A pushed operator email when `worker_version_differs` first appears is owed before production, as its own slice.
+
+The check is off unless `CONTENT_VERSION_CHECK` is exactly `true`, which no environment sets. Switching it on, making the token and setting the record are the owner's, after the security review the design names.

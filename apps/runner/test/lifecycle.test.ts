@@ -1073,6 +1073,8 @@ describe("step 10: the repository path in the lifecycle", () => {
     expect(t.adapter.starts[0].facts.repository).toEqual({ ...SCOPE, branch: "podster/tsk_repo" });
     expect(t.entry("tsk_repo")).toMatchObject({ phase: "finished", outcome: "published", published: { repository_id: "9001", branch: "podster/tsk_repo", commit: t.repo.commit, pr_number: 12 } });
     expect(t.repo.forgotten).toBeGreaterThan(0);
+    // F-7 of the M7 review: the publication's line carries the code whose explanation says the token stays valid.
+    expect(t.logged.map((l) => JSON.parse(l)).find((l) => l.at === "lifecycle.publish" && l.outcome === "published")).toEqual({ at: "lifecycle.publish", outcome: "published", agent: AGENT, workspace: ROOM, task: "tsk_repo", code: "token_still_valid", count: 12 });
   });
 
   it("starts a rerun from what Runner pushed", async () => {

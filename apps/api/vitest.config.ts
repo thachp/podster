@@ -172,6 +172,16 @@ async function fakeHook(request: Request, partition: ContentPartition, github: G
   if (url.hostname === "fasta2a.example.com") return independent(process.env.PODSTER_FASTA2A_URL, request, url, body);
   // The A2A project's own SDK server, in this process on 127.0.0.1, so this one runs in every `npm test` (M7 step 15).
   if (url.hostname === A2A_SDK_HOST) return independent(await a2aSdkBase(), request, url, body);
+  // An endpoint that accepts one bearer token only (ruling 122): `/only/<token>/<rest>` answers 401 to any other, or 403
+  // under `/only403/`, and otherwise answers as `/<rest>` would. A nudge challenge carries no token, so it isn't checked.
+  const only = url.pathname.match(/^\/only(403)?\/([^/]+)(\/.*)$/);
+  if (only) {
+    const method = (() => { try { return JSON.parse(body).method; } catch { return undefined; } })();
+    if (method !== "podster.dev/verifyEndpoint" && request.headers.get("authorization") !== `Bearer ${only[2]}`) return new Response("no", { status: only[1] ? 403 : 401 });
+    if (only[3].startsWith("/a2a")) return a2aAnswer(only[3], body);
+    if (only[3].startsWith("/nudge")) return nudgeAnswer(only[3], body);
+    return new Response("ok");
+  }
   if (url.pathname.startsWith("/hang")) await new Promise((resolve) => setTimeout(resolve, 5000));
   if (url.pathname.startsWith("/fail")) return new Response("no", { status: 500 });
   if (url.pathname.startsWith("/redirect")) return new Response(null, { status: 302, headers: { location: "https://elsewhere.example.com/" } });

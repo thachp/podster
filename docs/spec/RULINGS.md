@@ -654,3 +654,14 @@ Addendum, 2026-12-16, architect, after the review of PR 1296:
 - **Seq reuse.** `operator_action` has no `AUTOINCREMENT`, so the seq of a pruned newest row may be reused. Not changed, since that would need a migration.
 - **Closed means the latest done action.** A room's report is closed at its latest by-report action that ended `done`, whatever non-done actions came after it.
 - **A report pruned mid-action.** A report pruned between `/report-room` and `/action-begin` leaves a report-kind action naming no report. That is harmless, and the action is prunable once it has ended.
+
+### Ruling 122
+
+2026-12-17, [A2A-TOKEN-ROTATION.md](A2A-TOKEN-ROTATION.md) (PR 1299), architect, under the owner's delegation, on [ADR 0007](../adr/0007-a2a.md)'s owed "rotation path that keeps sends working while both are valid". The four recommended answers in its section 5 are accepted as written:
+
+1. **Overlap length.** A fixed 7 days, a Rust constant (`NEXT_TOKEN_OVERLAP_MS` in `crates/egress`). No per-endpoint figure.
+2. **Expiry.** A staged next token not promoted within the window is dropped, and the current one stays. It never takes over by expiry.
+3. **Who may rotate.** The same people who may set the endpoint today: the agent through its recorded linker, and the admins of its organization, decided by the Principal from current state in the transaction that writes.
+4. **The signing secret.** Its overlap is a later slice, not this one.
+
+Neither token is ever returned. The rotation's audit is ID-only, in the Principal's `a2a_token_audit`, and no room event is added.

@@ -52,10 +52,16 @@ const internal = async (agent: Who, path: string, body: unknown = {}) => {
   return res.json() as Promise<any>;
 };
 const claim = (agent: Who) => internal(agent, "/internal/a2a-endpoint-claim");
-const report = (agent: Who, version: number, ok: boolean) => internal(agent, "/internal/a2a-endpoint-report", { version, ok });
+const report = (agent: Who, version: number, ok: boolean, used: Record<string, unknown> = {}) =>
+  internal(agent, "/internal/a2a-endpoint-report", { version, ok, ...used });
 const storedRow = (agent: Who) => runInDurableObject(stub(agent), (_: any, state: any) => state.storage.sql.exec("SELECT * FROM a2a_endpoint").toArray()[0]);
 const set = (agent: Who, body: unknown) => api(agent, "PUT", "/v1/inbox/a2a-endpoint", body);
 const status = async (agent: Who) => (await api(agent, "GET", "/v1/inbox/a2a-endpoint")).body;
+const principalSql = (agent: Who, query: string, ...args: unknown[]) =>
+  runInDurableObject(stub(agent), (_: any, state: any) => state.storage.sql.exec(query, ...args).toArray()) as Promise<any[]>;
+const tokenAudit = (agent: Who) => principalSql(agent, "SELECT type, actor_id, version, reason FROM a2a_token_audit ORDER BY seq");
+const NEXT = "tok_next_ghi.JKL-456";
+const DAY = 24 * 60 * 60 * 1000;
 
 beforeAll(async () => {
   key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
@@ -146,7 +152,7 @@ describe("the bearer token", () => {
     }
     expect(await claim(agent)).toEqual({
       send: true, agent_id: agent.id, org_id: ORG, generation: 1, url: URL_A, version: 1, signing_secret: made.body.signing_secret, token: TOKEN,
-      setter: { person: ADMIN.id, org: ORG, since: 1 },
+      token_seq: 1, setter: { person: ADMIN.id, org: ORG, since: 1 },
     });
   });
 
@@ -295,5 +301,226 @@ describe("a disconnect while a set's body is still arriving", () => {
     expect(res.body.error?.code).toBe("agent_disconnected");
     expect(await api(ADMIN, "POST", `/v1/agents/${agent.id}/reconnect`)).toMatchObject({ status: 200 });
     expect((await api(ADMIN, "GET", `/v1/agents/${agent.id}`)).body.wake).toBeNull();
+  });
+});
+
+describe("rotating the token with an overlap (ruling 122)", () => {
+  it("stages a next token beside the current one, sealed under its own binding and never shown", async () => {
+    const agent = await newAgent();
+    await set(agent, { url: URL_A, token: TOKEN });
+    const before = Date.now();
+    const staged = await set(agent, { url: URL_A, next_token: NEXT });
+    expect(staged.status, staged.text).toBe(200);
+    expect(staged.body).toMatchObject({ version: 1, has_token: true, token_state: "stored", next_token_state: "stored" });
+    expect(staged.body).not.toHaveProperty("signing_secret");
+    expect(staged.body.next_expires_at).toBeGreaterThanOrEqual(before + 7 * DAY);
+    expect(staged.body.next_expires_at).toBeLessThanOrEqual(Date.now() + 7 * DAY);
+    const row = await storedRow(agent);
+    expect(row.next_token_sealed).toMatch(/^v1:[0-9a-f]+$/);
+    expect(row.next_seq).toBe(1);
+    for (const read of [staged, await api(agent, "GET", "/v1/inbox/a2a-endpoint"), await api(agent, "GET", `/v1/agents/${agent.id}`), await api(ADMIN, "GET", `/v1/agents/${agent.id}/a2a-endpoint`)]) {
+      expect(read.text).not.toContain(NEXT);
+      expect(read.text).not.toContain(TOKEN);
+      expect(read.text).not.toContain(row.next_token_sealed);
+    }
+    // Only the consumer's claim opens it, beside the current one.
+    expect(await claim(agent)).toMatchObject({ send: true, token: TOKEN, token_seq: 1, next_token: NEXT, next_seq: 1 });
+    // A staged value moved into the current slot doesn't open: its binding is the next token's.
+    await principalSql(agent, "UPDATE a2a_endpoint SET token_sealed = next_token_sealed");
+    expect(await claim(agent)).toEqual({ send: false, reason: "token_unavailable" });
+    expect(await tokenAudit(agent)).toEqual([{ type: "next_set", actor_id: ADMIN.id, version: 1, reason: "explicit" }]);
+  });
+
+  it("restages, withdraws, promotes and clears, never holding more than two tokens", async () => {
+    const agent = await newAgent();
+    await set(agent, { url: URL_A, token: TOKEN });
+    await set(agent, { url: URL_A, next_token: "tok_first_next" });
+    // Staging again replaces the staged one and moves its number.
+    await set(agent, { url: URL_A, next_token: NEXT });
+    expect(await claim(agent)).toMatchObject({ token: TOKEN, next_token: NEXT, next_seq: 2 });
+    // Withdrawn: the current one alone is left.
+    expect((await set(agent, { url: URL_A, next_token: null })).body).toMatchObject({ has_token: true, next_token_state: "none", next_expires_at: null });
+    expect(await claim(agent)).not.toHaveProperty("next_token");
+    // Promoted outright: the staged one is current, sealed again under the current binding, and nothing is staged.
+    await set(agent, { url: URL_A, next_token: NEXT });
+    const promoted = await set(agent, { url: URL_A, promote_next: true });
+    expect(promoted.body).toMatchObject({ has_token: true, token_state: "stored", next_token_state: "none" });
+    const after = await claim(agent);
+    expect(after).toMatchObject({ token: NEXT, token_seq: 2 });
+    expect(after).not.toHaveProperty("next_token");
+    expect((await storedRow(agent)).next_token_sealed).toBeNull();
+    // token: null clears both.
+    await set(agent, { url: URL_A, next_token: "tok_third" });
+    expect((await set(agent, { url: URL_A, token: null })).body).toMatchObject({ has_token: false, next_token_state: "none" });
+    const cleared = await claim(agent);
+    expect(cleared.token).toBeNull();
+    expect(cleared).not.toHaveProperty("next_token");
+    expect((await tokenAudit(agent)).map((r: any) => `${r.type}:${r.reason}`)).toEqual([
+      "next_set:explicit", "next_dropped:replaced", "next_set:explicit", "next_dropped:explicit", "next_set:explicit", "promoted:explicit",
+      "next_set:explicit", "next_dropped:cleared",
+    ]);
+  });
+
+  it("refuses a next token with the current one, with a new registration, and a promotion with nothing staged", async () => {
+    const agent = await newAgent();
+    await set(agent, { url: URL_A, token: TOKEN });
+    for (const body of [
+      { url: URL_A, token: "tok_new", next_token: NEXT }, { url: URL_A, token: null, next_token: NEXT }, { url: URL_A, token: "tok_new", promote_next: true },
+      { url: URL_B, next_token: NEXT }, { url: URL_A, delivery: "nudge", next_token: NEXT }, { url: URL_B, next_token: null },
+      { url: URL_A, promote_next: true }, { url: URL_A, next_token: NEXT, promote_next: true }, { url: URL_A, promote_next: "yes" },
+      { url: URL_A, next_token: "has space" }, { url: URL_A, next_token: 5 }, { url: URL_A, next_token: "x".repeat(4097) },
+    ]) {
+      expect((await set(agent, body)).code, JSON.stringify(body)).toBe("invalid_argument");
+    }
+    // Nothing changed.
+    expect(await claim(agent)).toMatchObject({ url: URL_A, version: 1, token: TOKEN });
+    expect(await claim(agent)).not.toHaveProperty("next_token");
+    // A first registration has nothing to overlap either.
+    expect((await set(await newAgent(), { url: URL_A, next_token: NEXT })).code).toBe("invalid_argument");
+  });
+
+  it("drops a staged token with a new URL, a direct replace, a delete or a disconnect", async () => {
+    const agent = await newAgent();
+    await set(agent, { url: URL_A, token: TOKEN });
+    await set(agent, { url: URL_A, next_token: NEXT });
+    expect((await set(agent, { url: URL_B, token: TOKEN })).body).toMatchObject({ version: 2, next_token_state: "none" });
+    await set(agent, { url: URL_B, next_token: NEXT });
+    expect((await set(agent, { url: URL_B, token: "tok_direct" })).body).toMatchObject({ next_token_state: "none" });
+    expect((await claim(agent)).token).toBe("tok_direct");
+    await set(agent, { url: URL_B, next_token: NEXT });
+    await api(agent, "DELETE", "/v1/inbox/a2a-endpoint");
+    expect((await storedRow(agent)).next_token_sealed).toBeNull();
+    const again = await set(agent, { url: URL_B, token: TOKEN });
+    expect(again.body).toMatchObject({ version: 3, next_token_state: "none" });
+    await set(agent, { url: URL_B, next_token: NEXT });
+    expect((await api(ADMIN, "POST", `/v1/agents/${agent.id}/disconnect`)).status).toBe(200);
+    const row = await storedRow(agent);
+    expect([row.token_sealed, row.next_token_sealed, row.next_expires_at]).toEqual([null, null, null]);
+    expect((await tokenAudit(agent)).filter((r: any) => r.type === "next_dropped").map((r: any) => [r.reason, r.actor_id, r.version])).toEqual([
+      ["url_changed", ADMIN.id, 1], ["replaced", ADMIN.id, 2], ["deleted", null, 2], ["deleted", null, 3],
+    ]);
+  });
+
+  it("drops a staged token not promoted within 7 days, on the next claim, read or set, and keeps the current one", async () => {
+    for (const step of ["claim", "read", "set"] as const) {
+      const agent = await newAgent();
+      await set(agent, { url: URL_A, token: TOKEN });
+      await set(agent, { url: URL_A, next_token: NEXT });
+      await principalSql(agent, "UPDATE a2a_endpoint SET next_expires_at = ?", Date.now() - 1);
+      // An expired one is never shown or sent, even before anything drops it.
+      expect((await api(agent, "GET", `/v1/agents/${agent.id}`)).body.a2a_endpoint).toMatchObject({ next_token_state: "none", next_expires_at: null });
+      if (step === "claim") expect(await claim(agent)).not.toHaveProperty("next_token");
+      if (step === "read") expect(await status(agent)).toMatchObject({ next_token_state: "none" });
+      if (step === "set") expect((await set(agent, { url: URL_A })).body).toMatchObject({ next_token_state: "none" });
+      expect((await storedRow(agent)).next_token_sealed, step).toBeNull();
+      expect((await claim(agent)).token).toBe(TOKEN);
+      expect((await tokenAudit(agent)).at(-1), step).toEqual({ type: "next_dropped", actor_id: null, version: 1, reason: "expired" });
+    }
+  });
+
+  it("leaves out a next token that can't be opened, as after a key change, and sends with the current one", async () => {
+    const agent = await newAgent();
+    await set(agent, { url: URL_A, token: TOKEN });
+    await set(agent, { url: URL_A, next_token: NEXT });
+    // Bound to its number: one that no longer matches is as unreadable as one sealed under another key.
+    await principalSql(agent, "UPDATE a2a_endpoint SET next_seq = next_seq + 1");
+    expect(await status(agent)).toMatchObject({ token_state: "stored", next_token_state: "unreadable" });
+    const claimed = await claim(agent);
+    expect(claimed).toMatchObject({ send: true, token: TOKEN });
+    expect(claimed).not.toHaveProperty("next_token");
+    expect((await set(agent, { url: URL_A, promote_next: true })).code).toBe("token_storage_unavailable");
+    expect((await claim(agent)).token).toBe(TOKEN);
+  });
+});
+
+describe("reports during a rotation (ruling 122)", () => {
+  async function rotating() {
+    const agent = await newAgent();
+    await set(agent, { url: URL_A, token: TOKEN });
+    await set(agent, { url: URL_A, next_token: NEXT });
+    return agent;
+  }
+  const usedOf = (c: any, accepted?: string) => ({ token_seq: c.token_seq, next_seq: c.next_seq, ...(accepted ? { accepted } : {}) });
+
+  it("promotes the staged token when a send was accepted with it, in the transaction that counts the report", async () => {
+    const agent = await rotating();
+    const held = await claim(agent);
+    expect(await report(agent, 1, true, usedOf(held, "next"))).toEqual({ outcome: "reset", promoted: true });
+    const after = await claim(agent);
+    expect(after).toMatchObject({ token: NEXT, token_seq: held.token_seq + 1 });
+    expect(after).not.toHaveProperty("next_token");
+    expect(await status(agent)).toMatchObject({ token_state: "stored", next_token_state: "none" });
+    expect((await tokenAudit(agent)).at(-1)).toEqual({ type: "promoted", actor_id: null, version: 1, reason: "accepted" });
+    // A second report of the same accepted send promotes nothing more and counts for nothing.
+    expect(await report(agent, 1, false, usedOf(held, "next"))).toEqual({ outcome: "ignored" });
+    // Accepted with the current one: nothing is promoted.
+    await set(agent, { url: URL_A, next_token: "tok_later" });
+    const again = await claim(agent);
+    expect(await report(agent, 1, true, usedOf(again, "current"))).toEqual({ outcome: "reset" });
+    expect((await claim(agent)).next_token).toBe("tok_later");
+  });
+
+  it("doesn't promote a token restaged or withdrawn while the send was in flight", async () => {
+    const agent = await rotating();
+    const held = await claim(agent);
+    await set(agent, { url: URL_A, next_token: "tok_restaged" });
+    expect(await report(agent, 1, true, usedOf(held, "next"))).toEqual({ outcome: "ignored" });
+    expect(await claim(agent)).toMatchObject({ token: TOKEN, next_token: "tok_restaged" });
+    const second = await claim(agent);
+    await set(agent, { url: URL_A, next_token: null });
+    expect(await report(agent, 1, true, usedOf(second, "next"))).toEqual({ outcome: "ignored" });
+    expect((await claim(agent)).token).toBe(TOKEN);
+  });
+
+  it("doesn't count an in-flight send with a token replaced since, nor one after a delete or a new URL", async () => {
+    const agent = await rotating();
+    const held = await claim(agent);
+    await set(agent, { url: URL_A, token: "tok_direct" });
+    for (let n = 0; n < 3; n++) expect(await report(agent, 1, false, usedOf(held))).toEqual({ outcome: "ignored" });
+    expect(await status(agent)).toMatchObject({ enabled: true, consecutive_failures: 0 });
+    // Both tries refused is one report, so one failure, for the token in force.
+    const now = await claim(agent);
+    expect(await report(agent, 1, false, usedOf(now))).toEqual({ outcome: "counted" });
+    expect((await status(agent)).consecutive_failures).toBe(1);
+    // Deleted, then set again at a new version: a report for the old one finds nothing to promote or count.
+    await set(agent, { url: URL_A, next_token: NEXT });
+    const before = await claim(agent);
+    await api(agent, "DELETE", "/v1/inbox/a2a-endpoint");
+    await set(agent, { url: URL_A, token: TOKEN });
+    expect(await report(agent, 1, true, usedOf(before, "next"))).toEqual({ outcome: "ignored" });
+    expect((await claim(agent)).token).toBe(TOKEN);
+  });
+
+  it("refuses a malformed rotation report", async () => {
+    const agent = await rotating();
+    for (const extra of [{ accepted: "both" }, { token_seq: "1" }, { next_seq: -1 }]) {
+      const res = await stub(agent).fetch("https://principal.internal/internal/a2a-endpoint-report", { method: "POST", body: JSON.stringify({ version: 1, ok: true, ...extra }) });
+      expect(res.status, JSON.stringify(extra)).toBe(400);
+      await res.text();
+    }
+  });
+});
+
+describe("a Principal made before rotation", () => {
+  it("adds the rotation columns to an existing row, keeping its token", async () => {
+    const agent = await newAgent();
+    await set(agent, { url: URL_A, token: TOKEN });
+    const old = await storedRow(agent);
+    await principalSql(agent, "DROP TABLE a2a_endpoint");
+    await principalSql(agent, "DROP TABLE IF EXISTS a2a_token_audit");
+    await principalSql(agent, `CREATE TABLE a2a_endpoint (id INTEGER PRIMARY KEY CHECK (id = 1), url TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 0,
+      signing_secret TEXT NOT NULL DEFAULT '', token_sealed TEXT, enabled INTEGER NOT NULL DEFAULT 0, consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      set_at INTEGER, last_report_at INTEGER, set_by TEXT, set_by_org TEXT, set_by_since INTEGER, delivery TEXT NOT NULL DEFAULT 'offers',
+      verified_at INTEGER, challenge TEXT, verify_attempts INTEGER NOT NULL DEFAULT 0, nudge_version INTEGER, nudge_by TEXT,
+      nudge_by_org TEXT, nudge_by_since INTEGER, nudge_set_at INTEGER)`);
+    await principalSql(agent, `INSERT INTO a2a_endpoint (id, url, version, signing_secret, token_sealed, enabled, set_at, set_by, set_by_org, set_by_since)
+      VALUES (1, ?, 1, ?, ?, 1, 1, ?, ?, 1)`, URL_A, old.signing_secret, old.token_sealed, ADMIN.id, ORG);
+    // Before any write: read and claim as before.
+    expect(await status(agent)).toMatchObject({ token_state: "stored", next_token_state: "none" });
+    expect(await claim(agent)).toMatchObject({ send: true, token: TOKEN, token_seq: 0 });
+    expect(await report(agent, 1, false, { token_seq: 0 })).toEqual({ outcome: "counted" });
+    // The first set adds the columns, and the token stays.
+    expect((await set(agent, { url: URL_A, next_token: NEXT })).status).toBe(200);
+    expect(await claim(agent)).toMatchObject({ token: TOKEN, token_seq: 0, next_token: NEXT, next_seq: 1 });
   });
 });

@@ -13,10 +13,17 @@
 //! sends nothing until it has proved control, by answering a signed challenge with an HMAC under its own signing secret, and
 //! a person who administers the agent's organization has switched it on for that exact registration version. Any new
 //! signing secret clears both. That person leaving the organization switches it off again, as a claim finds.
+//!
+//! Ruling 122 ([A2A-TOKEN-ROTATION.md](../../../../docs/spec/A2A-TOKEN-ROTATION.md)) adds a staged `next` token beside the
+//! current one, sealed under its own binding, so at most two are held. A claim hands both to the consumer, which resends a
+//! 401 or 403 once with the next one; a report that it was accepted promotes it here, in the transaction that counts the
+//! report. The setter may also promote or withdraw it. One not promoted within 7 days is dropped by the next claim, read or
+//! set. Each change is in `a2a_token_audit`, IDs and reason codes only. Neither token is ever shown.
 use super::*;
 use podster_egress::endpoint::{
-    check_endpoint_url, decide_report, open, parse_key, seal, valid_bearer_token, ReportOutcome,
-    TokenChange, NONCE_BYTES,
+    check_endpoint_url, decide_next, decide_token_report, next_expired, next_expires_at, open,
+    open_next, parse_key, seal, seal_next, valid_bearer_token, NextChange, NextEffect, NextReason,
+    ReportOutcome, Slot, TokenChange, TokenReport, TokensNow, NONCE_BYTES,
 };
 use podster_egress::nudge::{
     decide_nudge, decide_opt_in, decide_set_for, decide_verify, decide_verify_result,
@@ -61,6 +68,21 @@ const NUDGE_COLUMNS: [(&str, &str); 9] = [
     ("nudge_set_at", "INTEGER"),
 ];
 
+/// Ruling 122's columns: the current token's sequence number, which moves whenever it changes, and the staged next token
+/// with its own sequence number, which only goes up, and its window. Forward-only: never dropped or changed.
+const ROTATION_COLUMNS: [(&str, &str); 5] = [
+    ("token_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_token_sealed", "TEXT"),
+    ("next_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_set_at", "INTEGER"),
+    ("next_expires_at", "INTEGER"),
+];
+
+/// The token rotation's own audit (ruling 122): `next_set`, `promoted` or `next_dropped`, who did it when a person or the
+/// agent did, the version and a reason code. Never anything of a token.
+const TOKEN_AUDIT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS a2a_token_audit (seq INTEGER PRIMARY KEY, type TEXT NOT NULL, actor_id TEXT,
+  version INTEGER NOT NULL, reason TEXT, created_at INTEGER NOT NULL);";
+
 /// Each challenge sent for this agent, by time, for the hourly cap (M7 step 13). It belongs to the agent, not to an
 /// endpoint, so no set, rotation or delete clears it; rows past the window are dropped as challenges are counted.
 const WINDOW_SCHEMA: &str =
@@ -70,7 +92,8 @@ const WINDOW_SCHEMA: &str =
 fn ensure_schema(sql: &SqlStorage) -> R<()> {
     exec(sql, SCHEMA, vec![])?;
     exec(sql, AUDIT_SCHEMA, vec![])?;
-    // M7 step 13's columns, each added if it's missing, so a change that stopped partway is finished rather than skipped.
+    exec(sql, TOKEN_AUDIT_SCHEMA, vec![])?;
+    // M7 step 13's and ruling 122's columns, each added if it's missing, so a change that stopped partway is finished rather than skipped.
     let present: Vec<String> = rows(
         sql,
         "SELECT name FROM pragma_table_info('a2a_endpoint')",
@@ -79,7 +102,7 @@ fn ensure_schema(sql: &SqlStorage) -> R<()> {
     .iter()
     .filter_map(|r| text(&r["name"]))
     .collect();
-    for (name, definition) in NUDGE_COLUMNS {
+    for (name, definition) in NUDGE_COLUMNS.into_iter().chain(ROTATION_COLUMNS) {
         if !present.iter().any(|p| p == name) {
             exec(
                 sql,
@@ -149,6 +172,34 @@ fn token_state(row: &Value, key: Option<&[u8]>, agent: &str) -> &'static str {
     }
 }
 
+/// The staged next token's sealed value and sequence number, if one is staged and not past its window at `now`.
+fn staged_next(row: &Value, now: i64) -> Option<(&str, u64)> {
+    let sealed = row["next_token_sealed"].as_str()?;
+    if next_expired(row["next_expires_at"].as_i64(), now) {
+        return None;
+    }
+    Some((sealed, int(&row["next_seq"]).max(0) as u64))
+}
+
+/// Opens the staged next token, if one is staged, not past its window and openable.
+fn open_staged(row: &Value, key: Option<&[u8]>, agent: &str, now: i64) -> Option<String> {
+    let (sealed, seq) = staged_next(row, now)?;
+    let version = int(&row["version"]).max(0) as u64;
+    key.and_then(|key| open_next(key, agent, version, seq, sealed).ok())
+}
+
+/// As `token_state`, for the staged next token: `unreadable` when it can't be opened, as after a key change, so sends go
+/// with the current token alone.
+fn next_token_state(row: &Value, key: Option<&[u8]>, agent: &str, now: i64) -> &'static str {
+    if staged_next(row, now).is_none() {
+        return "none";
+    }
+    match open_staged(row, key, agent, now) {
+        Some(_) => "stored",
+        None => "unreadable",
+    }
+}
+
 /// What a read shows: never the signing secret or the token, only whether a token is stored and can be used.
 pub(super) fn status_json(sql: &SqlStorage, key: Option<&[u8]>) -> R<Value> {
     let agent = connection(sql)?
@@ -158,10 +209,19 @@ pub(super) fn status_json(sql: &SqlStorage, key: Option<&[u8]>) -> R<Value> {
         Some(row) => {
             let token_state = token_state(&row, key, &agent);
             let delivery = delivery_of(&row);
+            // An expired next token shows as none, whether or not a claim or set has dropped it yet.
+            let now = now_ms();
+            let next_state = next_token_state(&row, key, &agent, now);
+            let next_expires = if next_state == "none" {
+                Value::Null
+            } else {
+                row["next_expires_at"].clone()
+            };
             let mut out = json!({
                 "url": row["url"], "version": row["version"], "enabled": int(&row["enabled"]) == 1,
                 "consecutive_failures": row["consecutive_failures"], "has_token": token_state != "none",
                 "token_state": token_state, "set_at": row["set_at"], "delivery": delivery.name(),
+                "next_token_state": next_state, "next_expires_at": next_expires,
             });
             // A nudge endpoint also says whether it proved control, and whether the owner switched it on for this version.
             if delivery == Delivery::Nudge {
@@ -251,6 +311,80 @@ pub(super) fn audit_json(sql: &SqlStorage) -> R<Value> {
     )?))
 }
 
+/// One row of the token rotation's audit, and its ID-only log line for a promotion or a drop. `actor` is `None` when
+/// Podster did it: an accepted send, an expiry or a delete.
+fn token_audit(
+    sql: &SqlStorage,
+    kind: &str,
+    actor: Option<&str>,
+    version: i64,
+    reason: NextReason,
+    now: i64,
+) -> R<()> {
+    exec(sql, TOKEN_AUDIT_SCHEMA, vec![])?;
+    exec(
+        sql,
+        "INSERT INTO a2a_token_audit (type, actor_id, version, reason, created_at) VALUES (?, ?, ?, ?, ?)",
+        vec![
+            kind.into(),
+            actor.map_or(SqlStorageValue::Null, SqlStorageValue::from),
+            version.into(),
+            reason.name().into(),
+            now.into(),
+        ],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM a2a_token_audit WHERE seq <= (SELECT max(seq) FROM a2a_token_audit) - ?",
+        vec![AUDIT_KEPT.into()],
+    )?;
+    let event = match kind {
+        "promoted" => "a2a.token_promoted",
+        "next_dropped" => "a2a.token_next_dropped",
+        _ => return Ok(()),
+    };
+    let agent = connection(sql)?
+        .and_then(|c| text(&c["id"]))
+        .unwrap_or_default();
+    console_log!(
+        "{}",
+        json!({ "event": event, "agent": agent, "version": version, "reason": reason.name() })
+    );
+    Ok(())
+}
+
+/// Blanks the staged next token. Its sequence number stays, so the next one staged moves past it.
+fn clear_next(sql: &SqlStorage) -> R<()> {
+    exec(
+        sql,
+        "UPDATE a2a_endpoint SET next_token_sealed = NULL, next_set_at = NULL, next_expires_at = NULL",
+        vec![],
+    )
+}
+
+/// Drops a staged next token past its window (ruling 122), lazily: every claim, read and set calls this first, so no alarm
+/// is needed. The current token stays.
+pub(super) fn expire_next(sql: &SqlStorage, now: i64) -> R<()> {
+    let Some(row) = stored(sql)? else {
+        return Ok(());
+    };
+    if row["next_token_sealed"].as_str().is_none()
+        || !next_expired(row["next_expires_at"].as_i64(), now)
+    {
+        return Ok(());
+    }
+    ensure_schema(sql)?;
+    clear_next(sql)?;
+    token_audit(
+        sql,
+        "next_dropped",
+        None,
+        int(&row["version"]),
+        NextReason::Expired,
+        now,
+    )
+}
+
 /// A fresh 96-bit nonce from the Worker's own `crypto.getRandomValues`. If that isn't there, nothing is sealed.
 fn fresh_nonce() -> R<[u8; NONCE_BYTES]> {
     random_bytes::<NONCE_BYTES>().map_err(|_| no_token_storage())
@@ -282,11 +416,15 @@ fn new_secret() -> String {
     )
 }
 
-/// `PUT`: `{ "url": "https://…", "token"?: "…" | null, "rotate_secret"?: true }`. `rotate_secret` makes a new signing secret for
+/// `PUT`: `{ "url": "https://…", "token"?: "…" | null, "rotate_secret"?: true, "next_token"?: "…" | null, "promote_next"?: true }`. `rotate_secret` makes a new signing secret for
 /// the same URL, returned once, so a lost secret needs no delete. A new URL, or one set after a delete, makes a new registration
 /// version and signing secret, returned here once, and clears any token not given in the same request. The same URL keeps
 /// its version and secret, keeps the token unless it's replaced or cleared, and turns a switched-off endpoint back on.
 /// `key` is the sealing key, if the owner has set it: without it a token can't be stored, and the endpoint can still be set.
+///
+/// Ruling 122: `next_token` stages a second token beside the current one for the same registration, `null` withdraws it, and
+/// `promote_next` makes the staged one current now. Neither goes with `token` or with a new registration, and promoting needs
+/// one staged: each is `invalid_argument`. Replacing or clearing the current token, or a new registration, drops a staged one.
 pub(super) fn set(
     sql: &SqlStorage,
     key: Option<&[u8]>,
@@ -296,10 +434,12 @@ pub(super) fn set(
     now: i64,
 ) -> R<Value> {
     let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
-    if object
-        .keys()
-        .any(|k| !matches!(k.as_str(), "url" | "token" | "rotate_secret" | "delivery"))
-    {
+    if object.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "url" | "token" | "rotate_secret" | "delivery" | "next_token" | "promote_next"
+        )
+    }) {
         return Err(ApiError::invalid_argument());
     }
     let rotate_secret = match body.get("rotate_secret") {
@@ -328,10 +468,30 @@ pub(super) fn set(
         }
         Some(_) => return Err(ApiError::invalid_argument()),
     };
-    if token.is_some() && key.is_none() {
+    let promote = match body.get("promote_next") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return Err(ApiError::invalid_argument()),
+    };
+    let (next_change, next_token) = match body.get("next_token") {
+        None => (NextChange::Unchanged, None),
+        Some(Value::Null) => (NextChange::Withdraw, None),
+        Some(Value::String(token)) if valid_bearer_token(token) => {
+            (NextChange::Stage, Some(token.as_str()))
+        }
+        Some(_) => return Err(ApiError::invalid_argument()),
+    };
+    let next_change = match (next_change, promote) {
+        (NextChange::Unchanged, true) => NextChange::Promote,
+        (_, true) => return Err(ApiError::invalid_argument()),
+        (change, false) => change,
+    };
+    if (token.is_some() || next_token.is_some()) && key.is_none() {
         return Err(no_token_storage());
     }
     ensure_schema(sql)?;
+    // A next token past its window is dropped before anything is decided, as if it had never been staged.
+    expire_next(sql, now)?;
     let row = stored(sql)?;
     let current_url = row
         .as_ref()
@@ -356,14 +516,31 @@ pub(super) fn set(
             .and_then(|r| text(&r["signing_secret"]))
             .unwrap_or_default()
     };
-    let sealed = match (token, key) {
-        (Some(token), Some(key)) => Some(
+    let staged = row.as_ref().and_then(|r| staged_next(r, now)).is_some();
+    let effect = decide_next(outcome.version != highest, change, next_change, staged)
+        .map_err(|_| ApiError::invalid_argument())?;
+    let sealed = match (token, key, effect) {
+        (Some(token), Some(key), _) => Some(
             seal(key, &fresh_nonce()?, agent, outcome.version, token)
                 .map_err(|_| no_token_storage())?,
         ),
+        // Promoted: opened from its own binding and sealed again under the current one, with a fresh nonce. One that can't
+        // be opened, as after a key change, can't be promoted.
+        (_, _, NextEffect::Promote(_)) => {
+            let next = row
+                .as_ref()
+                .and_then(|r| open_staged(r, key, agent, now))
+                .ok_or_else(no_token_storage)?;
+            let key = key.ok_or_else(no_token_storage)?;
+            Some(
+                seal(key, &fresh_nonce()?, agent, outcome.version, &next)
+                    .map_err(|_| no_token_storage())?,
+            )
+        }
         _ if outcome.keep_token => row.as_ref().and_then(|r| text(&r["token_sealed"])),
         _ => None,
     };
+    let next_seq = row.as_ref().map_or(0, |r| int(&r["next_seq"]).max(0));
     exec(
         sql,
         "INSERT INTO a2a_endpoint (id, url, version, signing_secret, token_sealed, enabled, consecutive_failures, set_at, set_by, set_by_org, set_by_since)
@@ -387,6 +564,82 @@ pub(super) fn set(
         "UPDATE a2a_endpoint SET delivery = ?",
         vec![delivery.name().into()],
     )?;
+    // The current token's number moves with every change to it, so a send still holding the old one counts for nothing.
+    if !outcome.keep_token || matches!(effect, NextEffect::Promote(_)) {
+        exec(
+            sql,
+            "UPDATE a2a_endpoint SET token_seq = token_seq + 1",
+            vec![],
+        )?;
+    }
+    let version = outcome.version as i64;
+    match effect {
+        NextEffect::Keep => {}
+        NextEffect::Stage { replacing } => {
+            let (Some(token), Some(key)) = (next_token, key) else {
+                return Err(no_token_storage());
+            };
+            let seq = next_seq + 1;
+            let sealed = seal_next(
+                key,
+                &fresh_nonce()?,
+                agent,
+                outcome.version,
+                seq as u64,
+                token,
+            )
+            .map_err(|_| no_token_storage())?;
+            exec(
+                sql,
+                "UPDATE a2a_endpoint SET next_token_sealed = ?, next_seq = ?, next_set_at = ?, next_expires_at = ?",
+                vec![
+                    sealed.as_str().into(),
+                    seq.into(),
+                    now.into(),
+                    next_expires_at(now).into(),
+                ],
+            )?;
+            if replacing {
+                token_audit(
+                    sql,
+                    "next_dropped",
+                    Some(setter.person),
+                    version,
+                    NextReason::Replaced,
+                    now,
+                )?;
+            }
+            token_audit(
+                sql,
+                "next_set",
+                Some(setter.person),
+                version,
+                NextReason::Explicit,
+                now,
+            )?;
+        }
+        NextEffect::Drop(reason) => {
+            clear_next(sql)?;
+            // A new registration's drop is recorded against the version the token was staged for.
+            let staged_for = if reason == NextReason::UrlChanged {
+                highest as i64
+            } else {
+                version
+            };
+            token_audit(
+                sql,
+                "next_dropped",
+                Some(setter.person),
+                staged_for,
+                reason,
+                now,
+            )?;
+        }
+        NextEffect::Promote(reason) => {
+            clear_next(sql)?;
+            token_audit(sql, "promoted", Some(setter.person), version, reason, now)?;
+        }
+    }
     // A new signing secret is a new proof to make, and a new opt-in to give: neither carries over (M7 step 13).
     if outcome.new_secret {
         clear_nudge(sql)?;
@@ -401,14 +654,27 @@ pub(super) fn set(
 /// `DELETE`, and what a disconnect does: blanks the URL, signing secret and token, keeping the version so the next set moves
 /// past it. Deleting nothing is fine.
 pub(super) fn delete(sql: &SqlStorage) -> R<Value> {
-    if stored(sql)?.is_some() {
+    if let Some(row) = stored(sql)? {
         ensure_schema(sql)?;
         exec(
             sql,
-            "UPDATE a2a_endpoint SET url = '', signing_secret = '', token_sealed = NULL, enabled = 0, consecutive_failures = 0, set_by = NULL",
+            "UPDATE a2a_endpoint SET url = '', signing_secret = '', token_sealed = NULL, enabled = 0, consecutive_failures = 0, set_by = NULL,
+               token_seq = token_seq + 1",
             vec![],
         )?;
         clear_nudge(sql)?;
+        // A staged next token goes with it (ruling 122): disconnect, revoke and the setter leaving all come through here.
+        if row["next_token_sealed"].as_str().is_some() {
+            clear_next(sql)?;
+            token_audit(
+                sql,
+                "next_dropped",
+                None,
+                int(&row["version"]),
+                NextReason::Deleted,
+                now_ms(),
+            )?;
+        }
     }
     Ok(json!({ "deleted": true }))
 }
@@ -425,7 +691,11 @@ pub(super) fn delete_version(sql: &SqlStorage, version: i64) -> R<Value> {
 /// `/internal/a2a-endpoint-claim`, for the outbound consumer: what it needs to send, if it may. Only for an active agent with
 /// an endpoint that's on and still passes the egress rules, which are checked again here as before each send. A token that
 /// can't be opened, because the key changed or is missing, sends nothing and says so, without the token.
-pub(super) fn claim(sql: &SqlStorage, key: Option<&[u8]>) -> R<Value> {
+///
+/// Ruling 122: it names the current token's sequence number, and, when a next token is staged, still in its window and
+/// openable, that token and its sequence number too, which the consumer's report hands back. A staged one past its window
+/// is dropped here first, and one that can't be opened is left out, so the current one alone is sent.
+pub(super) fn claim(sql: &SqlStorage, key: Option<&[u8]>, now: i64) -> R<Value> {
     let skip = |reason: &str| json!({ "send": false, "reason": reason });
     let Some(conn) = connection(sql)? else {
         return Ok(skip("no_agent"));
@@ -433,6 +703,7 @@ pub(super) fn claim(sql: &SqlStorage, key: Option<&[u8]>) -> R<Value> {
     if conn["status"].as_str() != Some(ACTIVE) {
         return Ok(skip("disconnected"));
     }
+    expire_next(sql, now)?;
     let Some(row) = current(sql)? else {
         return Ok(skip("no_endpoint"));
     };
@@ -472,9 +743,16 @@ pub(super) fn claim(sql: &SqlStorage, key: Option<&[u8]>) -> R<Value> {
     };
     let mut out = json!({
         "send": true, "agent_id": conn["id"], "org_id": conn["org_id"], "generation": conn["generation"], "url": url, "version": version,
-        "signing_secret": row["signing_secret"], "token": token,
+        "signing_secret": row["signing_secret"], "token": token, "token_seq": int(&row["token_seq"]).max(0),
         "setter": { "person": set_by, "org": set_by_org, "since": set_by_since },
     });
+    let agent = conn["id"].as_str().unwrap_or_default();
+    if let (Some(next), Some((_, seq))) =
+        (open_staged(&row, key, agent, now), staged_next(&row, now))
+    {
+        out["next_token"] = json!(next);
+        out["next_seq"] = json!(seq);
+    }
     if delivery == Delivery::Nudge {
         // Who switched it on, so the route can check they're still in the agent's organization, as for the setter.
         out["delivery"] = json!(delivery.name());
@@ -710,23 +988,88 @@ pub(super) fn pin(sql: &SqlStorage) -> R<Value> {
     }))
 }
 
-/// `/internal/a2a-endpoint-report` with `{ "version": n, "ok": bool }`: counts one request's result toward switching the
-/// endpoint off. A report for an older version, or a deleted or switched-off endpoint, changes nothing.
-pub(super) fn report(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
+/// `/internal/a2a-endpoint-report` with `{ "version": n, "ok": bool, "token_seq"?: n, "accepted"?: "current" | "next",
+/// "next_seq"?: n }`: counts one request's result toward switching the endpoint off. A report for an older version, or a
+/// deleted or switched-off endpoint, changes nothing. Ruling 122: a send the endpoint accepted with the staged next token
+/// promotes it, if that same one is still staged, in this transaction. A result counts only for the token in force now.
+pub(super) fn report(sql: &SqlStorage, key: Option<&[u8]>, body: &Value, now: i64) -> R<Value> {
     let version = body["version"]
         .as_u64()
         .ok_or_else(ApiError::invalid_argument)?;
     let ok = body["ok"]
         .as_bool()
         .ok_or_else(ApiError::invalid_argument)?;
+    let seq = |name: &str| match body.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .map(Some)
+            .ok_or_else(ApiError::invalid_argument),
+    };
+    let (token_seq, next_seq) = (seq("token_seq")?, seq("next_seq")?);
+    let accepted = match body.get("accepted") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(slot)) if slot == "current" => Some(Slot::Current),
+        Some(Value::String(slot)) if slot == "next" => Some(Slot::Next),
+        Some(_) => return Err(ApiError::invalid_argument()),
+    };
+    expire_next(sql, now)?;
     let row = current(sql)?;
-    let outcome = decide_report(
-        row.as_ref().map(|r| int(&r["version"]).max(0) as u64),
-        row.as_ref().is_some_and(|r| int(&r["enabled"]) == 1),
-        row.as_ref().map_or(0, |r| int(&r["consecutive_failures"])),
-        version,
-        ok,
+    let tokens_now = TokensNow {
+        version: row.as_ref().map(|r| int(&r["version"]).max(0) as u64),
+        enabled: row.as_ref().is_some_and(|r| int(&r["enabled"]) == 1),
+        failures: row.as_ref().map_or(0, |r| int(&r["consecutive_failures"])),
+        token_seq: row
+            .as_ref()
+            .map_or(0, |r| int(&r["token_seq"]).max(0) as u64),
+        next_seq: row
+            .as_ref()
+            .and_then(|r| staged_next(r, now))
+            .map(|(_, seq)| seq),
+    };
+    let decision = decide_token_report(
+        tokens_now,
+        TokenReport {
+            version,
+            ok,
+            token_seq,
+            accepted,
+            next_seq,
+        },
     );
+    let mut outcome = decision.outcome;
+    let mut promoted = false;
+    if decision.promote {
+        // Opened from its own binding and sealed again under the current one with a fresh nonce. If it can't be opened, as
+        // after a key change, nothing is promoted and the result counts for nothing.
+        let agent = connection(sql)?
+            .and_then(|c| text(&c["id"]))
+            .unwrap_or_default();
+        let next = row.as_ref().and_then(|r| open_staged(r, key, &agent, now));
+        match (next, key) {
+            (Some(next), Some(key)) => {
+                let sealed = seal(key, &fresh_nonce()?, &agent, version, &next)
+                    .map_err(|_| no_token_storage())?;
+                ensure_schema(sql)?;
+                exec(
+                    sql,
+                    "UPDATE a2a_endpoint SET token_sealed = ?, token_seq = token_seq + 1",
+                    vec![sealed.as_str().into()],
+                )?;
+                clear_next(sql)?;
+                token_audit(
+                    sql,
+                    "promoted",
+                    None,
+                    version as i64,
+                    NextReason::Accepted,
+                    now,
+                )?;
+                promoted = true;
+            }
+            _ => outcome = ReportOutcome::Ignored,
+        }
+    }
     let name =
         match outcome {
             ReportOutcome::Ignored => "ignored",
@@ -755,7 +1098,11 @@ pub(super) fn report(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
                 "switched_off"
             }
         };
-    Ok(json!({ "outcome": name }))
+    let mut out = json!({ "outcome": name });
+    if promoted {
+        out["promoted"] = json!(true);
+    }
+    Ok(out)
 }
 
 /// The sealing key from the Worker's environment, if the owner has set a valid one. A value that's set but isn't 64 hex

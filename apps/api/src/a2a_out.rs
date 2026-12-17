@@ -11,6 +11,10 @@
 //! 5. a server may ignore `returnImmediately` and answer with a task that's already finished. That answer is then applied as
 //!    read 0, exactly as a `GetTask` answer would be (decision 174).
 //!
+//! Ruling 122: when the claim also holds a staged next token, a 401 or 403 to any request is resent once, the same signed
+//! body, with the next token. The report says which token was accepted, with the sequence numbers the claim held, and the
+//! Principal promotes the next one when it was. Any other answer is handled as before, with no second try.
+//!
 //! The text is the one thing that leaves Podster with content in it. It, the URL, the token, the secret and the remote's
 //! answer are never logged: logs carry IDs and outcomes only.
 
@@ -158,13 +162,22 @@ fn answered(body: &Value) -> Sent {
     }
 }
 
-/// One signed JSON-RPC request to the endpoint, with the token if there is one, a timeout and no redirects. Answers the parsed
-/// body of a 2xx response read to at most `MAX_ANSWER_BYTES`, or `None` for anything else.
-async fn rpc(url: &str, secret: &str, token: Option<&str>, body: &str) -> Option<Value> {
-    rpc_bounded(url, secret, token, body, MAX_ANSWER_BYTES).await
+/// How one request to the endpoint went.
+enum Reply {
+    /// A 2xx: its body parsed, if it was JSON read to at most the limit.
+    Answered(Option<Value>),
+    /// A 401 or 403: the token was refused, so a staged next token may be tried (ruling 122).
+    TokenRefused,
+    /// Anything else: another status, a redirect, a timeout or a network failure.
+    Failed,
 }
 
-/// `rpc`, reading at most `max` bytes of the answer.
+/// Which token a send was accepted with, as the report names it (ruling 122).
+const CURRENT: &str = "current";
+const NEXT: &str = "next";
+
+/// One signed JSON-RPC request to the endpoint, with the token if there is one, a timeout and no redirects. Answers the parsed
+/// body of a 2xx response read to at most `max` bytes, or `None` for anything else.
 async fn rpc_bounded(
     url: &str,
     secret: &str,
@@ -173,6 +186,38 @@ async fn rpc_bounded(
     max: usize,
 ) -> Option<Value> {
     let signature = podster_egress::sign(secret, (Date::now().as_millis() / 1000) as i64, body);
+    match once(url, &signature, token, body, max).await {
+        Reply::Answered(answer) => answer,
+        Reply::TokenRefused | Reply::Failed => None,
+    }
+}
+
+/// A request with the claim's tokens (ruling 122): the current one, and, if that's refused with a 401 or 403 and the claim
+/// holds a staged next token, the same signed body once more with the next one. Answers the parsed 2xx body, if any, and
+/// which token was accepted: `current`, `next`, or `None` when neither was.
+async fn rpc_claimed(
+    url: &str,
+    claim: &Value,
+    body: &str,
+) -> (Option<Value>, Option<&'static str>) {
+    let secret = claim["signing_secret"].as_str().unwrap_or_default();
+    let signature = podster_egress::sign(secret, (Date::now().as_millis() / 1000) as i64, body);
+    let max = MAX_ANSWER_BYTES;
+    match once(url, &signature, claim["token"].as_str(), body, max).await {
+        Reply::Answered(answer) => (answer, Some(CURRENT)),
+        Reply::Failed => (None, None),
+        Reply::TokenRefused => match claim["next_token"].as_str() {
+            Some(next) => match once(url, &signature, Some(next), body, max).await {
+                Reply::Answered(answer) => (answer, Some(NEXT)),
+                Reply::TokenRefused | Reply::Failed => (None, None),
+            },
+            None => (None, None),
+        },
+    }
+}
+
+/// One request, already signed.
+async fn once(url: &str, signature: &str, token: Option<&str>, body: &str, max: usize) -> Reply {
     let controller = AbortController::default();
     let signal = controller.signal();
     let attempt = async move {
@@ -180,7 +225,7 @@ async fn rpc_bounded(
         headers.set("content-type", "application/json")?;
         headers.set("a2a-version", "1.0")?;
         headers.set("user-agent", USER_AGENT)?;
-        headers.set("x-podster-signature", &signature)?;
+        headers.set("x-podster-signature", signature)?;
         if let Some(token) = token {
             headers.set("authorization", &format!("Bearer {token}"))?;
         }
@@ -192,12 +237,16 @@ async fn rpc_bounded(
         let mut response = Fetch::Request(Request::new_with_init(url, &init)?)
             .send_with_signal(&signal)
             .await?;
-        if !(200..300).contains(&response.status_code()) {
-            return Ok::<_, Error>(None);
+        let status = response.status_code();
+        if status == 401 || status == 403 {
+            return Ok::<_, Error>(Reply::TokenRefused);
         }
-        Ok(bounded(&mut response, max)
-            .await
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()))
+        if !(200..300).contains(&status) {
+            return Ok(Reply::Failed);
+        }
+        Ok(Reply::Answered(bounded(&mut response, max).await.and_then(
+            |bytes| serde_json::from_slice::<Value>(&bytes).ok(),
+        )))
     };
     // In test builds only the endpoint that never answers gets a short wait.
     let wait = if cfg!(feature = "failpoints") && url.contains("/hang") {
@@ -206,18 +255,25 @@ async fn rpc_bounded(
         SEND_TIMEOUT_MS
     };
     let timeout = Delay::from(Duration::from_millis(wait));
-    let answer = match select(Box::pin(attempt), timeout).await {
-        Either::Left((Ok(answer), _)) => answer,
-        Either::Left((Err(_), _)) | Either::Right(_) => None,
+    let reply = match select(Box::pin(attempt), timeout).await {
+        Either::Left((Ok(reply), _)) => reply,
+        Either::Left((Err(_), _)) | Either::Right(_) => Reply::Failed,
     };
     controller.abort();
-    answer
+    reply
 }
 
-async fn send(url: &str, secret: &str, token: Option<&str>, body: &str) -> Sent {
-    rpc(url, secret, token, body)
-        .await
-        .map_or(Sent::Failed, |body| answered(&body))
+/// What a report hands back of the claim (ruling 122): the token numbers it held and which token, if any, was accepted.
+fn used(claim: &Value, accepted: Option<&str>) -> Value {
+    json!({ "token_seq": claim["token_seq"], "next_seq": claim["next_seq"], "accepted": accepted })
+}
+
+async fn send(url: &str, claim: &Value, body: &str) -> (Sent, Option<&'static str>) {
+    let (answer, accepted) = rpc_claimed(url, claim, body).await;
+    (
+        answer.map_or(Sent::Failed, |body| answered(&body)),
+        accepted,
+    )
 }
 
 /// The exact JSON-RPC body: one text part, and the A2A task ID and attempt as metadata.
@@ -416,22 +472,16 @@ async fn send_nudge(
         begun["task_id"].as_str().unwrap_or_default(),
         kind,
     );
-    let answer = rpc(
-        url,
-        claim["signing_secret"].as_str().unwrap_or_default(),
-        claim["token"].as_str(),
-        &body,
-    )
-    .await;
+    let (answer, accepted) = rpc_claimed(url, claim, &body).await;
     let mut finish = json!({ "attempt": attempt, "url": url, "version": version });
     if nudge_taken(answer.as_ref()) {
         finish["outcome"] = json!("sent");
         room(env, ws, crate::INTERNAL_A2A_FINISH, agent, claim, &finish).await?;
-        report_a2a_for(env, agent, version, true).await?;
+        report_a2a_for(env, agent, version, true, &used(claim, accepted)).await?;
         log("a2a.nudge", ws, attempt, agent, "sent");
         return Ok(Outcome::Ack);
     }
-    report_a2a_for(env, agent, version, false).await?;
+    report_a2a_for(env, agent, version, false, &used(claim, accepted)).await?;
     finish["outcome"] = json!("retry");
     room(env, ws, crate::INTERNAL_A2A_FINISH, agent, claim, &finish).await?;
     log("a2a.nudge", ws, attempt, agent, "failed");
@@ -493,7 +543,7 @@ pub async fn process(env: &Env, job: &Value) -> R<Outcome> {
     if begun["sent"] == Value::Bool(true) {
         // Already recorded as sent by an earlier delivery whose later steps failed: only the report is left.
         if let Some(version) = begun["version"].as_u64() {
-            report_a2a_for(env, agent, version, true).await?;
+            report_a2a_for(env, agent, version, true, &used(&claim, None)).await?;
         }
         log("a2a.send", ws, attempt, agent, "already_sent");
         return Ok(Outcome::Ack);
@@ -519,13 +569,7 @@ pub async fn process(env: &Env, job: &Value) -> R<Outcome> {
         link(env, ws).as_deref(),
         gateway_url(env).as_deref(),
     );
-    let sent = send(
-        url,
-        claim["signing_secret"].as_str().unwrap_or_default(),
-        claim["token"].as_str(),
-        &body,
-    )
-    .await;
+    let (sent, accepted) = send(url, &claim, &body).await;
     let pinned = json!({ "attempt": attempt, "url": url, "version": version });
     match sent {
         Sent::Answered(remote, context, terminal) => {
@@ -536,7 +580,7 @@ pub async fn process(env: &Env, job: &Value) -> R<Outcome> {
             finish["remote_task_id"] = json!(remote);
             finish["remote_context_id"] = json!(context);
             room(env, ws, crate::INTERNAL_A2A_FINISH, agent, &claim, &finish).await?;
-            report_a2a_for(env, agent, version, true).await?;
+            report_a2a_for(env, agent, version, true, &used(&claim, accepted)).await?;
             log("a2a.send", ws, attempt, agent, "sent");
             // Already finished: applied now as read 0. If this fails, nothing is lost: the reads that follow see the same
             // task, so it's logged and the job still ends.
@@ -550,17 +594,8 @@ pub async fn process(env: &Env, job: &Value) -> R<Outcome> {
                             && again["url"] == claim["url"]
                             && again["version"].as_u64() == Some(version) =>
                     {
-                        let secret = again["signing_secret"].as_str().unwrap_or_default();
-                        let remote = with_history(
-                            url,
-                            secret,
-                            again["token"].as_str(),
-                            attempt,
-                            0,
-                            remote_id,
-                            terminal,
-                        )
-                        .await;
+                        let remote =
+                            with_history(url, &again, attempt, 0, remote_id, terminal).await;
                         let applied = room(env, ws, crate::INTERNAL_A2A_READ_APPLY, agent, &again, &json!({
                             "attempt": attempt, "read": 0, "url": url, "version": version, "remote": remote,
                         }))
@@ -580,7 +615,7 @@ pub async fn process(env: &Env, job: &Value) -> R<Outcome> {
         }
         Sent::Failed => {
             // Counted first, so three failures switch the endpoint off even if the room can't be reached to record this one.
-            report_a2a_for(env, agent, version, false).await?;
+            report_a2a_for(env, agent, version, false, &used(&claim, accepted)).await?;
             let mut finish = pinned;
             finish["outcome"] = json!("retry");
             room(env, ws, crate::INTERNAL_A2A_FINISH, agent, &claim, &finish).await?;
@@ -712,8 +747,7 @@ fn remote_of(body: &Value) -> Option<Value> {
 /// Anything else, a failure or nothing usable, leaves the read as it was, so the existing hold stands.
 async fn with_history(
     url: &str,
-    secret: &str,
-    token: Option<&str>,
+    claim: &Value,
     attempt: &str,
     read: i64,
     expected: &str,
@@ -732,8 +766,10 @@ async fn with_history(
         "params": { "id": remote["id"], "historyLength": 1 },
     })
     .to_string();
-    if let Some((note, links)) = rpc(url, secret, token, &body)
+    // The token it's accepted with isn't reported: the read or send this follows already was.
+    if let Some((note, links)) = rpc_claimed(url, claim, &body)
         .await
+        .0
         .and_then(|answer| reply_of(&answer, remote["id"].as_str().unwrap_or_default()))
     {
         remote["note"] = note.map_or(Value::Null, Value::from);
@@ -830,22 +866,21 @@ async fn process_read(env: &Env, ws: &str, attempt: &str, agent: &str, read: i64
         "params": { "id": begun["remote_task_id"], "historyLength": 0 },
     })
     .to_string();
-    let answer = rpc(
-        url,
-        claim["signing_secret"].as_str().unwrap_or_default(),
-        claim["token"].as_str(),
-        &body,
-    )
-    .await;
+    let (answer, accepted) = rpc_claimed(url, &claim, &body).await;
     let remote = answer.as_ref().and_then(remote_of);
-    report_a2a_for(env, agent, version, remote.is_some()).await?;
+    report_a2a_for(
+        env,
+        agent,
+        version,
+        remote.is_some(),
+        &used(&claim, accepted),
+    )
+    .await?;
     match remote {
         Some(remote) => {
-            let secret = claim["signing_secret"].as_str().unwrap_or_default();
             let remote = with_history(
                 url,
-                secret,
-                claim["token"].as_str(),
+                &claim,
                 attempt,
                 read,
                 begun["remote_task_id"].as_str().unwrap_or_default(),
@@ -928,13 +963,8 @@ async fn process_cancel(env: &Env, ws: &str, attempt: &str, agent: &str) -> R<Ou
     }
     let version = claim["version"].as_u64().unwrap_or(0);
     let body = json!({ "jsonrpc": "2.0", "id": format!("{attempt}:cancel"), "method": "CancelTask", "params": { "id": begun["remote_task_id"] } }).to_string();
-    let answer = rpc(
-        claim["url"].as_str().unwrap_or_default(),
-        claim["signing_secret"].as_str().unwrap_or_default(),
-        claim["token"].as_str(),
-        &body,
-    )
-    .await;
+    let (answer, accepted) =
+        rpc_claimed(claim["url"].as_str().unwrap_or_default(), &claim, &body).await;
     let outcome = match &answer {
         Some(body) if body["error"]["code"].as_i64() == Some(TASK_NOT_CANCELABLE) => {
             Some("refused")
@@ -958,12 +988,12 @@ async fn process_cancel(env: &Env, ws: &str, attempt: &str, agent: &str) -> R<Ou
                 &finish(outcome),
             )
             .await?;
-            report_a2a_for(env, agent, version, true).await?;
+            report_a2a_for(env, agent, version, true, &used(&claim, accepted)).await?;
             log("a2a.cancel", ws, attempt, agent, outcome);
             Ok(Outcome::Ack)
         }
         None => {
-            report_a2a_for(env, agent, version, false).await?;
+            report_a2a_for(env, agent, version, false, &used(&claim, accepted)).await?;
             log("a2a.cancel", ws, attempt, agent, "failed");
             Ok(Outcome::Retry(RETRY_DELAY_SECS))
         }

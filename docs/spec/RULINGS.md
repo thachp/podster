@@ -633,3 +633,14 @@ Nothing else in the document is approved by this ruling: its build slices stay *
 - **L-3, reworded.** "A shown record never outlives its source" covers only the API's pairing state, as the agent's `Principal` holds it. A gateway key revoke or `forget` leaves the last report shown with its time until a disconnect or the next report. [CONFIGURED-MODEL.md](CONFIGURED-MODEL.md) sections 6 and 8 say so.
 - **I-2.** The spec names `get_identity` (`GET /v1/me`) as the read that carries the record to the agent itself.
 - **I-3.** The Sheet's "Not reported" line for a paired agent says its Runner reports one when its first run starts after pairing with this feature on. The demo changes first, in the same PR as the web.
+
+### Ruling 120
+
+2026-12-16, architect, on the [M4 plan](../m4-plan.md#owed-before-production)'s owed item "Retention and a total cap for the `Moderation` object's reports and operator actions" (step 10's deeper review, L5). Reports and operator-action rows are kept 400 days after they close, and each table is capped at 10,000 rows. Pruning removes the oldest closed rows first. An open report is never pruned, even past the cap, and operator actions tied to an open report are kept. Pruning runs where the release-read budget already prunes its old reservations, the same trigger, a bounded batch per run. Logs carry counts and codes only. The decision of what to prune is pure, in `podster_core::moderation_retention`.
+
+As built:
+
+- **Closed, for a room's report:** a report has no state of its own, so it is closed once an operator's action on it (suspend or lift the room by report) has ended `done`, at the latest such action's end. A report no operator acted on, or acted on only with a refusal or a lost outcome, stays open.
+- **An app's report** is never named by an operator action, so it stays open and is never pruned. Until reports get a way to close (such as an operator's "close report", which would be a contract change), app reports and unacted room reports are kept with no limit beyond each person's 10 reports a day, as before.
+- **Closed, for an operator action:** it has ended, whatever its outcome. A `pending` action, whose outcome was lost, is open. An action that names a report is kept as long as that report is, so a report's closing is never pruned before the report.
+- One pass removes at most 100 rows from each table, reports first, and a pass that fails is logged by its code and never fails the reservation that ran it. A release reservation is the only trigger, so nothing is pruned while no release reserves reads.

@@ -1,0 +1,211 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+// The architect's ruling 120: the Moderation object keeps a closed report or operator action 400 days after it closed,
+// and at most 10,000 rows in each table, removing the oldest closed rows first and never an open one. It prunes where
+// the release-read budget prunes its old reservations, a bounded batch a pass. Every window is tried with the object's
+// test clock, never by waiting; rows are written straight into the object's tables, as its routes would leave them.
+
+const BINDINGS = env as any;
+const DAY = 24 * 60 * 60 * 1000;
+const KEEP = 400 * DAY;
+const CAP = 10_000;
+const BATCH = 100;
+const T = 1_950_000_000_000;
+
+const moderation = () => BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation"));
+const inModeration = <T>(fn: (sql: any) => T) => runInDurableObject(moderation(), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const internal = async (path: string, body: unknown) => {
+  const res = await moderation().fetch(`https://moderation${path}`, { method: "POST", body: JSON.stringify(body) });
+  return { status: res.status, body: (await res.json()) as any };
+};
+
+let releases = 0;
+const rel = () => `rel_${(++releases).toString(16).padStart(32, "0")}`;
+/** One pass: a release reserves a read at the object's clock, which prunes after it. Answers the reservation. */
+const pass = async () => {
+  const answer = await internal("/release-reads", { release_id: rel(), reads: 1, owner_key: "room:ws_mr_owner" });
+  expect(answer.status).toBe(200);
+  expect(answer.body.fits).toBe(true);
+  return answer.body;
+};
+const setClock = (now: number) =>
+  inModeration((sql) => {
+    sql.exec("CREATE TABLE IF NOT EXISTS test_clock (now INTEGER NOT NULL)");
+    sql.exec("DELETE FROM test_clock");
+    sql.exec("INSERT INTO test_clock (now) VALUES (?)", now);
+  });
+
+let reportN = 0;
+/** A room's report, made at `at`. Answers its ID. */
+const report = (at: number) =>
+  inModeration((sql) => {
+    const id = `rpt_mr${(++reportN).toString(16).padStart(26, "0")}`;
+    sql.exec(
+      "INSERT INTO report (id, reporter, request_key, request_hash, handle, workspace_id, agent_id, reason, note, created_at) VALUES (?, 'per_mr_reporter', ?, 'h', 'mr-room', 'ws_mr_room', NULL, 'spam', NULL, ?)",
+      id, `k-${id}`, at,
+    );
+    return id;
+  });
+/** An app's report, made at `at`. */
+const appReport = (at: number) =>
+  inModeration((sql) => {
+    const id = `rpt_ma${(++reportN).toString(16).padStart(26, "0")}`;
+    sql.exec(
+      "INSERT INTO app_report (id, reporter, request_key, request_hash, host, reason, note, created_at) VALUES (?, 'per_mr_reporter', ?, 'h', 'app.example.test', 'spam', NULL, ?)",
+      id, `k-${id}`, at,
+    );
+    return id;
+  });
+/** An operator's action on a subject, begun at `at` and ended at `ended` with `outcome`, or still pending. */
+const action = (kind: string, subject: string, at: number, outcome: string, ended: number | null) =>
+  inModeration((sql) => {
+    sql.exec(
+      "INSERT INTO operator_action (operator, subject_kind, subject, action, reason, at, outcome, ended_at) VALUES ('per_mr_operator', ?, ?, 'suspend', 'other', ?, ?, ?)",
+      kind, subject, at, outcome, ended,
+    );
+    return sql.exec("SELECT last_insert_rowid() AS seq").one().seq as number;
+  });
+/** Many closed operator actions on rooms at once, the `n`th ended at `from + n`. */
+const manyActions = (count: number, from: number) =>
+  inModeration((sql) => {
+    for (let n = 0; n < count; n++) {
+      sql.exec(
+        "INSERT INTO operator_action (operator, subject_kind, subject, action, reason, at, outcome, ended_at) VALUES ('per_mr_operator', 'room', 'mr-room', 'suspend', 'other', ?, 'done', ?)",
+        from + n, from + n,
+      );
+    }
+  });
+const reportIds = () => inModeration((sql) => sql.exec("SELECT id FROM report ORDER BY seq").toArray().map((r: any) => r.id as string));
+const actionSeqs = () => inModeration((sql) => sql.exec("SELECT seq FROM operator_action ORDER BY seq").toArray().map((r: any) => r.seq as number));
+const count = (table: string) => inModeration((sql) => sql.exec(`SELECT COUNT(*) AS n FROM ${table}`).one().n as number);
+
+beforeEach(async () => {
+  // Any request makes the schema; then each test starts from empty tables.
+  await internal("/report-lookup", { reporter: "per_mr_nobody", request_key: "none", request_hash: "none" });
+  await inModeration((sql) => {
+    for (const table of ["report", "app_report", "operator_action", "release_reads", "release_read_owner"]) sql.exec(`DELETE FROM ${table}`);
+  });
+});
+afterEach(async () => {
+  await inModeration((sql) => sql.exec("DROP TABLE IF EXISTS test_clock"));
+});
+
+describe("Moderation retention (ruling 120)", () => {
+  it("removes a closed report and its actions exactly 400 days after it closed, and nothing a millisecond earlier", async () => {
+    const closedAt = T - 2 * KEEP;
+    const id = await report(closedAt - DAY);
+    const suspended = await action("report", id, closedAt - DAY, "done", closedAt - DAY);
+    // The report closes at its latest done action.
+    const lifted = await action("report", id, closedAt, "done", closedAt);
+    const room = await action("room", "mr-room", closedAt + 10, "done", closedAt + 10);
+
+    await setClock(closedAt + KEEP - 1);
+    await pass();
+    expect(await reportIds()).toEqual([id]);
+    expect(await actionSeqs()).toEqual([suspended, lifted, room]);
+
+    // At 400 days the report goes, then, in the same pass, the actions on it, now tied to nothing.
+    await setClock(closedAt + KEEP);
+    await pass();
+    expect(await reportIds()).toEqual([]);
+    expect(await actionSeqs()).toEqual([room]);
+
+    await setClock(closedAt + 10 + KEEP);
+    await pass();
+    expect(await actionSeqs()).toEqual([]);
+  });
+
+  it("never removes an open report, an app's report, a pending action, or an action on a report still kept", async () => {
+    const long = T - 5 * KEEP;
+    // Open: never acted on, or only acted on without a done outcome.
+    const untouched = await report(long);
+    const refusedOnly = await report(long);
+    const refused = await action("report", refusedOnly, long, "refused_409", long);
+    const unknownOnly = await report(long);
+    const unknown = await action("report", unknownOnly, long, "unknown", long);
+    const pendingOnly = await report(long);
+    const pending = await action("report", pendingOnly, long, "pending", null);
+    const roomPending = await action("room", "mr-room", long, "pending", null);
+    const app = await appReport(long);
+
+    await setClock(T);
+    await pass();
+    expect(await reportIds()).toEqual([untouched, refusedOnly, unknownOnly, pendingOnly]);
+    expect(await actionSeqs()).toEqual([refused, unknown, pending, roomPending]);
+    expect(await inModeration((sql) => sql.exec("SELECT id FROM app_report").toArray().map((r: any) => r.id))).toEqual([app]);
+  });
+
+  it("past 10,000 rows removes the oldest closed rows first, even inside their 400 days, and keeps open ones past the cap", async () => {
+    await setClock(T);
+    // Three pending actions, oldest of all, then 10,005 closed ones, all inside their time.
+    const pendings = [];
+    for (let n = 0; n < 3; n++) pendings.push(await action("room", "mr-room", T - 3 * DAY, "pending", null));
+    await manyActions(CAP + 5, T - 2 * DAY);
+    expect(await count("operator_action")).toBe(CAP + 8);
+
+    await pass();
+    // Eight over: the eight oldest closed go, never the pending ones.
+    expect(await count("operator_action")).toBe(CAP);
+    const oldest = await inModeration((sql) => sql.exec("SELECT min(ended_at) AS t FROM operator_action WHERE ended_at IS NOT NULL").one().t);
+    expect(oldest).toBe(T - 2 * DAY + 8);
+    const left = await actionSeqs();
+    for (const seq of pendings) expect(left).toContain(seq);
+
+    // A table of open rows only stays over the cap.
+    for (let n = 0; n < 3; n++) await report(T - DAY);
+    await inModeration((sql) => {
+      for (let n = 0; n < CAP; n++) {
+        sql.exec(
+          "INSERT INTO report (id, reporter, request_key, request_hash, handle, workspace_id, agent_id, reason, note, created_at) VALUES (?, 'per_mr_reporter', ?, 'h', 'mr-room', 'ws_mr_room', NULL, 'spam', NULL, ?)",
+          `rpt_mb${n.toString(16).padStart(26, "0")}`, `kb-${n}`, T - DAY,
+        );
+      }
+    });
+    await pass();
+    expect(await count("report")).toBe(CAP + 3);
+  });
+
+  it("removes at most 100 rows from a table in one pass, and the next passes take the rest", async () => {
+    await setClock(T);
+    await manyActions(250, T - 2 * KEEP);
+    await pass();
+    expect(await count("operator_action")).toBe(250 - BATCH);
+    // The oldest went first.
+    expect(await inModeration((sql) => sql.exec("SELECT min(ended_at) AS t FROM operator_action").one().t)).toBe(T - 2 * KEEP + BATCH);
+    await pass();
+    expect(await count("operator_action")).toBe(50);
+    await pass();
+    expect(await count("operator_action")).toBe(0);
+  });
+
+  it("is idempotent: a pass repeated at the same time removes nothing more, and the reservation answers as it did", async () => {
+    await setClock(T);
+    const old = await report(T - 2 * KEEP);
+    await action("report", old, T - 2 * KEEP, "done", T - 2 * KEEP);
+    const recent = await report(T - DAY);
+    const recentDone = await action("report", recent, T - DAY, "done", T - DAY);
+    const release = rel();
+    const reserve = () => internal("/release-reads", { release_id: release, reads: 1, owner_key: "room:ws_mr_owner" });
+
+    const first = await reserve();
+    expect(first.body).toEqual({ fits: true, reads: 1, reserved_at: T });
+    const afterFirst = { reports: await reportIds(), actions: await actionSeqs() };
+    expect(afterFirst).toEqual({ reports: [recent], actions: [recentDone] });
+
+    const again = await reserve();
+    expect(again.body).toEqual(first.body);
+    expect({ reports: await reportIds(), actions: await actionSeqs() }).toEqual(afterFirst);
+  });
+
+  it("only prunes on the budget's own trigger: a refused reservation removes nothing", async () => {
+    await setClock(T);
+    const old = await report(T - 2 * KEEP);
+    await action("report", old, T - 2 * KEEP, "done", T - 2 * KEEP);
+    const refused = await internal("/release-reads", { release_id: "not-a-release", reads: 1, owner_key: "room:ws_mr_owner" });
+    expect(refused.status).toBe(400);
+    expect(await reportIds()).toEqual([old]);
+    await pass();
+    expect(await reportIds()).toEqual([]);
+  });
+});

@@ -34,6 +34,15 @@ function checkConfig() {
     say(scope.preview_urls === false, `apps/api ${name}: preview_urls is false (it's ${scope.preview_urls})`);
     say(scope.route === undefined && scope.routes === undefined, `apps/api ${name}: no route or custom domain`);
   }
+  // The gateway and the web Worker are public, so they get no route check, but they must have no workers.dev or preview address in any scope.
+  for (const app of ["gateway", "web"]) {
+    const appConfig = parseJsonc(readFileSync(new URL(`../apps/${app}/wrangler.jsonc`, import.meta.url), "utf8"));
+    const appScopes = { top: appConfig, ...Object.fromEntries(Object.entries(appConfig.env ?? {}).map(([name, env]) => [`env.${name}`, env])) };
+    for (const [name, scope] of Object.entries(appScopes)) {
+      say(scope.workers_dev === false, `apps/${app} ${name}: workers_dev is false (it's ${scope.workers_dev})`);
+      say(scope.preview_urls === false, `apps/${app} ${name}: preview_urls is false (it's ${scope.preview_urls})`);
+    }
+  }
   const gatewayConfig = parseJsonc(readFileSync(new URL("../apps/gateway/wrangler.jsonc", import.meta.url), "utf8"));
   const bound = [gatewayConfig, ...Object.values(gatewayConfig.env ?? {})].flatMap((scope) => scope.services ?? []).map((s) => s.service);
   say(bound.every((s) => s.startsWith("podster-api")), `apps/gateway binds only the API: ${bound.join(", ")}`);

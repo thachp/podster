@@ -374,7 +374,7 @@ What keeps this from passing:
 - **The `workers.dev` evidence is limited.** Another session has since confirmed the account's subdomain from a deploy's output, and kept it out of this repo. There, the API's and gateway's staging addresses each answered 404 on `/`, `/health` and `/v1/workspaces`. That's not the API's answer, but a made-up subdomain also answers 404. Step 5 below ran with the confirmed subdomain and `--with-posts` on 2026-11-06 at `abe92ef`, and passed, and again on 2026-11-09 at `1d28ee2`.
 - **An untrusted service calling the API can't be tried without deploying one.** The proof is local: assertions from any other key are refused, and [e2e/probe-selftest.mjs](../e2e/probe-selftest.mjs), which runs with `run-local.mjs`, shows the probe fails against a fake API that answers like the real one, and against a gateway nothing answers on.
 
-Also, `apps/gateway/wrangler.jsonc` doesn't set `workers_dev` at its top level, only in `env.staging`. A production deploy from that config would get a `workers.dev` address for the gateway. That isn't the API, but it should be settled before production.
+`apps/gateway/wrangler.jsonc` and `apps/web/wrangler.jsonc` also set `workers_dev: false` and `preview_urls: false` at the top level and in `env.staging`, and the same `--config-only` check covers both, so a production deploy gets no `workers.dev` or preview address for either.
 
 ## Running it
 

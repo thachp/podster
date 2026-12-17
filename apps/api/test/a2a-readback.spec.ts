@@ -862,3 +862,28 @@ describe("as an A2A client (VER-CLIENT-001 and 002)", () => {
     expect(sent.map((r) => r.a2aVersion)).toEqual(sent.map(() => "1.0"));
   });
 });
+
+describe("a read during a token rotation (ruling 122)", () => {
+  it("sends the history follow-up with the promoted token only, never the retired one", async () => {
+    const NEXT = "tok_rb_next.789";
+    const room = await newRoom();
+    const t = await target(room, `/only/${NEXT}/a2a/rb-rot-${++counter}`);
+    // The offer goes out while the endpoint's current token is the one it accepts.
+    await must(t.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: t.url, token: NEXT });
+    const created = await offer(room, t.agent.id);
+    const [queued] = await attempts(room, created.id);
+    expect((await consume(room, queued)).body.outcome).toBe("ack");
+    const [attempt] = await attempts(room, created.id);
+    const remote = attempt.remote_task_id as string;
+    await must(t.agent, "POST", `/v1/workspaces/${room}/tasks/${created.id}/accept`, { version: created.version });
+    // Now Podster holds TOKEN as current, which the endpoint refuses, and NEXT staged.
+    await must(t.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: t.url, token: TOKEN });
+    await must(t.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: t.url, next_token: NEXT });
+    await script(remote, [task(remote, "TASK_STATE_COMPLETED"), { ...task(remote, "TASK_STATE_COMPLETED"), history: [{ role: "ROLE_AGENT", parts: [{ text: "Here's the brief." }] }] }]);
+    const before = (await sentTo(t.url)).length;
+    await readOnce(room, attempt.id);
+    const reads = (await sentTo(t.url)).slice(before).map((r) => ({ auth: r.authorization, history: JSON.parse(r.body).params?.historyLength }));
+    expect(reads).toEqual([{ auth: `Bearer ${TOKEN}`, history: 0 }, { auth: `Bearer ${NEXT}`, history: 0 }, { auth: `Bearer ${NEXT}`, history: 1 }]);
+    expect(await must(t.agent, "GET", "/v1/inbox/a2a-endpoint")).toMatchObject({ next_token_state: "none", consecutive_failures: 0 });
+  });
+});

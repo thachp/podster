@@ -1673,7 +1673,7 @@ impl Principal {
                 let (store, now, key) = (sql.clone(), now_ms(), a2a_endpoint::key(&self.env));
                 self.in_transaction(move || {
                     a2a_endpoint::expire_next(&store, now)?;
-                    a2a_endpoint::status_json(&store, key.as_deref())
+                    a2a_endpoint::status_json(&store, key.as_deref(), now)
                 })
             }
             Method::Put => {
@@ -1708,7 +1708,10 @@ impl Principal {
                     a2a_endpoint::set(&store, key.as_deref(), &agent, &setter, &body, now)
                 })
             }
-            Method::Delete => a2a_endpoint::delete(&sql),
+            Method::Delete => {
+                let store = sql.clone();
+                self.in_transaction(move || a2a_endpoint::delete(&store))
+            }
             _ => Err(ApiError::not_found()),
         }
     }
@@ -1767,7 +1770,7 @@ impl Principal {
         let key = a2a_endpoint::key(&self.env);
         match method {
             Method::Get => Ok(json!({
-                "endpoint": a2a_endpoint::status_json(&sql, key.as_deref())?,
+                "endpoint": a2a_endpoint::status_json(&sql, key.as_deref(), now_ms())?,
                 "history": a2a_endpoint::audit_json(&sql)?,
             })),
             Method::Put => {
@@ -3281,8 +3284,11 @@ impl Principal {
                 let mut identity = connection_json(&conn);
                 identity["inbox_unread"] = json!(unread_count(&sql, acked, now_ms())?);
                 identity["wake"] = wake_json(&sql)?;
-                identity["a2a_endpoint"] =
-                    a2a_endpoint::status_json(&sql, a2a_endpoint::key(&self.env).as_deref())?;
+                identity["a2a_endpoint"] = a2a_endpoint::status_json(
+                    &sql,
+                    a2a_endpoint::key(&self.env).as_deref(),
+                    now_ms(),
+                )?;
                 identity["participation_policy"] = participation::json(&sql)?["policy"].clone();
                 // Whether its organization's admins let it create workrooms there (issue 972).
                 identity["workroom_creation"] = workroom_creation::json(&sql)?["allowed"].clone();

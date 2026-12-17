@@ -201,7 +201,7 @@ fn next_token_state(row: &Value, key: Option<&[u8]>, agent: &str, now: i64) -> &
 }
 
 /// What a read shows: never the signing secret or the token, only whether a token is stored and can be used.
-pub(super) fn status_json(sql: &SqlStorage, key: Option<&[u8]>) -> R<Value> {
+pub(super) fn status_json(sql: &SqlStorage, key: Option<&[u8]>, now: i64) -> R<Value> {
     let agent = connection(sql)?
         .and_then(|c| text(&c["id"]))
         .unwrap_or_default();
@@ -210,7 +210,6 @@ pub(super) fn status_json(sql: &SqlStorage, key: Option<&[u8]>) -> R<Value> {
             let token_state = token_state(&row, key, &agent);
             let delivery = delivery_of(&row);
             // An expired next token shows as none, whether or not a claim or set has dropped it yet.
-            let now = now_ms();
             let next_state = next_token_state(&row, key, &agent, now);
             let next_expires = if next_state == "none" {
                 Value::Null
@@ -486,9 +485,6 @@ pub(super) fn set(
         (_, true) => return Err(ApiError::invalid_argument()),
         (change, false) => change,
     };
-    if (token.is_some() || next_token.is_some()) && key.is_none() {
-        return Err(no_token_storage());
-    }
     ensure_schema(sql)?;
     // A next token past its window is dropped before anything is decided, as if it had never been staged.
     expire_next(sql, now)?;
@@ -519,6 +515,10 @@ pub(super) fn set(
     let staged = row.as_ref().and_then(|r| staged_next(r, now)).is_some();
     let effect = decide_next(outcome.version != highest, change, next_change, staged)
         .map_err(|_| ApiError::invalid_argument())?;
+    // Checked once the request is known to be well formed, so a malformed one answers invalid_argument, as documented.
+    if (token.is_some() || next_token.is_some()) && key.is_none() {
+        return Err(no_token_storage());
+    }
     let sealed = match (token, key, effect) {
         (Some(token), Some(key), _) => Some(
             seal(key, &fresh_nonce()?, agent, outcome.version, token)
@@ -644,7 +644,7 @@ pub(super) fn set(
     if outcome.new_secret {
         clear_nudge(sql)?;
     }
-    let mut out = status_json(sql, key)?;
+    let mut out = status_json(sql, key, now)?;
     if outcome.new_secret {
         out["signing_secret"] = json!(secret);
     }
@@ -814,7 +814,7 @@ pub(super) fn verify_begin(
         .map_or(0, |r| int(&r["n"]));
     match decide_verify(row.as_ref().map(registration), recent).map_err(refused)? {
         VerifyStart::AlreadyVerified => {
-            let mut out = status_json(sql, key)?;
+            let mut out = status_json(sql, key, now)?;
             out["verified"] = json!(true);
             return Ok(json!({ "send": false, "answer": out }));
         }
@@ -903,7 +903,7 @@ pub(super) fn verify_end(
         "verify_failed"
     };
     audit(sql, kind, actor, version, reason, now)?;
-    let mut out = status_json(sql, key)?;
+    let mut out = status_json(sql, key, now)?;
     if out.is_null() {
         out = json!({});
     }
@@ -964,7 +964,7 @@ pub(super) fn switch_nudge(
             now,
         )?;
     }
-    status_json(sql, key)
+    status_json(sql, key, now)
 }
 
 /// `/internal/a2a-endpoint-pin`: the endpoint's URL and version, and whether it's usable now, with no secret or token, so a

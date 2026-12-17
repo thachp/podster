@@ -876,17 +876,38 @@ async fn process_read(env: &Env, ws: &str, attempt: &str, agent: &str, read: i64
         &used(&claim, accepted),
     )
     .await?;
+    // Accepted with the staged token, which the report may just have promoted (ruling 122): the follow-up claims again, so
+    // the retired token isn't sent after promotion. If the endpoint changed meanwhile, no follow-up goes out.
+    let follow = if accepted == Some(NEXT) {
+        match claim_a2a_for(env, agent).await {
+            Ok(again)
+                if again["send"] == Value::Bool(true)
+                    && again["url"] == claim["url"]
+                    && again["version"].as_u64() == Some(version) =>
+            {
+                Some(again)
+            }
+            _ => None,
+        }
+    } else {
+        Some(claim.clone())
+    };
     match remote {
         Some(remote) => {
-            let remote = with_history(
-                url,
-                &claim,
-                attempt,
-                read,
-                begun["remote_task_id"].as_str().unwrap_or_default(),
-                remote,
-            )
-            .await;
+            let remote = match &follow {
+                Some(follow) => {
+                    with_history(
+                        url,
+                        follow,
+                        attempt,
+                        read,
+                        begun["remote_task_id"].as_str().unwrap_or_default(),
+                        remote,
+                    )
+                    .await
+                }
+                None => remote,
+            };
             let applied = room(env, ws, crate::INTERNAL_A2A_READ_APPLY, agent, &claim, &json!({
                 "attempt": attempt, "read": read, "url": url, "version": version, "remote": remote,
             }))

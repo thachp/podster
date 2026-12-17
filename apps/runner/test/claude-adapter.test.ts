@@ -19,6 +19,7 @@ import { startBrokerListener, tokenMatches } from "../src/node/broker-listener.j
 import { claudeEnv, ClaudeDriver, claudeExecArgs, claudeNames, claudeOptions, claudeRunArgs, CLAUDE_IN_CONTAINER, CONTAINER_CONFIG, CONTAINER_HOME, fixedOptionsRefusal, PLUGIN_ALLOWLIST, QUIET, relayRunArgs, runnerToolName, sdkToolName, spawnEnv, type ClaudeSdk, type DriverObservation, type ProcessControl } from "../src/node/claude-driver.js";
 import { installedClaudeVersions, readKeyFile, taskImage } from "../src/node/claude-engine.js";
 import { DetailedError } from "../src/core/errors.js";
+import { explainLine } from "../src/core/explain.js";
 import { dockerHost, DockerSandbox, findDocker, homeLabel, LABEL_HOME, LABEL_ROLE, LABEL_RUN, LIMITS, limitsFor, RG_FLAGS, runArgs, TOOLCHAIN_IMAGE_UNAVAILABLE, TOOLCHAIN_LIMITS, toolArgv, type DockerCli } from "../src/node/docker-sandbox.js";
 import { answerUsage, envProxyRequested, ProviderKeyTransport, streamUsage } from "../src/node/provider-transport.js";
 import { ensureFolder, folderBytes, readNoFollow, UnsafePath } from "../src/node/safe-fs.js";
@@ -556,7 +557,7 @@ describe("the loopback broker listener (scoped exception 1's runtime test)", () 
 
 const RESULT = { status: "completed", summary: "Done.", files: [] };
 type ToolDef = { name: string; handler: (args: Record<string, unknown>, extra: unknown) => Promise<{ content: { text: string }[]; isError?: boolean }> };
-type Step = { kind: "tool"; id: string; name: string; input: Record<string, unknown>; meta?: boolean } | { kind: "model" } | { kind: "message"; message: Record<string, unknown> } | { kind: "handler_only"; name: string; input: Record<string, unknown> } | { kind: "client_exits"; code: number } | { kind: "throws" };
+type Step = { kind: "tool"; id: string; name: string; input: Record<string, unknown>; meta?: boolean } | { kind: "model"; model?: string } | { kind: "message"; message: Record<string, unknown> } | { kind: "handler_only"; name: string; input: Record<string, unknown> } | { kind: "client_exits"; code: number } | { kind: "throws" } | { kind: "gives_up"; how: "throws" | "error_result" };
 
 /**
  * Claude Code's request as the relay delivers it: to the listener's loopback port, with the relay's Host. In tests the
@@ -611,10 +612,16 @@ function fakeSdk(steps: Step[], init: Record<string, unknown> | null = {}, opts:
         for (const step of steps) {
           if (abort.aborted) throw new Error("aborted");
           if (step.kind === "client_exits" || step.kind === "throws") continue;
+          // Claude Code giving up after the provider's refusals: by throwing its own text, or by an error result and no more.
+          if (step.kind === "gives_up") {
+            if (step.how === "throws") throw new Error("API Error: 429 rate_limit_error, with text from the provider");
+            yield { type: "result", subtype: "error_during_execution", is_error: true };
+            return;
+          }
           if (step.kind === "message") yield step.message;
           else if (step.kind === "model") {
             const e = options.env as Record<string, string>;
-            seen.model.push({ status: await viaRelay(e, "/v1/messages?beta=true", JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 128000, messages: [{ role: "user", content: "x" }] })) });
+            seen.model.push({ status: await viaRelay(e, "/v1/messages?beta=true", JSON.stringify({ model: step.model ?? CLAUDE_MODEL, max_tokens: 128000, messages: [{ role: "user", content: "x" }] })) });
           } else {
             const tool = servers.runner.tools.find((t) => t.name === step.name.replace("mcp__runner__", ""));
             if (step.kind === "tool") {
@@ -2083,6 +2090,56 @@ describe("the exact reason a run failed, as fixed codes", () => {
     const adapter = new SupervisedAdapter({ drivers: { claude_agent_sdk: t.driver }, sandbox: new DockerSandbox({ docker: fakeDocker((a) => (a[0] === "ps" ? { stdout: "" } : {})).docker, image: IMAGE, uid: 501, gid: 20, home: t.home }), transports: { anthropic: new ProviderKeyTransport(CLAUDE_PROFILE, KEY, { fetch: (async () => new Response("{}")) as never, env: {}, execArgv: [] }) }, clock: systemClock, log: () => undefined, progress: (e) => void progress.push(e) });
     const handle = await adapter.start({ run_ref: "run-1", workspace_id: "ws_room", task_id: "tsk_one", prompt: enc.encode("x"), facts: facts(root) });
     expect(await handle.done).toMatchObject({ status: "failed", stop_reason: "driver_failed", stop_detail: "plugins_unexpected" });
+  });
+});
+
+describe("F-16 of the M7 review (R-10): a provider's 429 or 529 through the broker ends the run with a named code", () => {
+  /** A run whose provider answers each request with the next status, through the real transport, broker and listener. */
+  async function runWith(statuses: number[], steps: Step[]) {
+    const { SupervisedAdapter } = await import("../src/core/run-interface.js");
+    const { systemClock } = await import("../src/core/runtime.js");
+    const queue = [...statuses];
+    const answer = (status: number) =>
+      status === 200 ? new Response(JSON.stringify({ type: "message", usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }), { status, headers: { "content-type": "application/json" } }) : new Response(JSON.stringify({ type: "error", error: { type: status === 429 ? "rate_limit_error" : "overloaded_error", message: "words from the provider" } }), { status, headers: { "content-type": "application/json" } });
+    const fetch = (async () => answer(queue.shift() ?? 200)) as unknown as typeof globalThis.fetch;
+    const t = await driverFor(steps);
+    const root = join(await temp(), "w");
+    const lines: { at: string; outcome: string; code?: string }[] = [];
+    const adapter = new SupervisedAdapter({ drivers: { claude_agent_sdk: t.driver }, sandbox: new DockerSandbox({ docker: fakeDocker((a) => (a[0] === "ps" ? { stdout: "" } : {})).docker, image: IMAGE, uid: 501, gid: 20, home: t.home }), transports: { anthropic: new ProviderKeyTransport(CLAUDE_PROFILE, KEY, { fetch, env: {}, execArgv: [] }) }, clock: systemClock, log: (at, outcome, fields) => void lines.push({ at, outcome, ...(fields as { code?: string }) }) });
+    const handle = await adapter.start({ run_ref: "run-1", workspace_id: "ws_room", task_id: "tsk_one", prompt: enc.encode("x"), facts: facts(root) });
+    return { report: await handle.done, seen: t.seen, lines };
+  }
+
+  it("a 429, then the SDK's own error: the run fails as provider_rate_limited, and the SDK saw the 429 as it came", async () => {
+    const { report, seen } = await runWith([429], [{ kind: "model" }, { kind: "gives_up", how: "throws" }]);
+    expect(seen.model).toEqual([{ status: 429 }]);
+    expect(report).toMatchObject({ status: "failed", stop_reason: "driver_failed", stop_detail: "provider_rate_limited" });
+  });
+
+  it("a 529 after the SDK's retries, then an error result: the run fails as provider_overloaded, not result_missing alone", async () => {
+    const { report, seen } = await runWith([529, 529, 529], [{ kind: "model" }, { kind: "model" }, { kind: "model" }, { kind: "gives_up", how: "error_result" }]);
+    expect(seen.model).toEqual([{ status: 529 }, { status: 529 }, { status: 529 }]);
+    expect(report).toMatchObject({ status: "failed", stop_reason: "result_missing", stop_detail: "provider_overloaded" });
+  });
+
+  it("only the last answer counts: a 429 the SDK got past, then a 200, leaves a later failure generic", async () => {
+    const { report } = await runWith([429, 200], [{ kind: "model" }, { kind: "model" }, { kind: "gives_up", how: "throws" }]);
+    expect(report).toMatchObject({ status: "failed", stop_reason: "driver_failed", stop_detail: "sdk_error" });
+  });
+
+  it("a refusal of Runner's own after a 429 clears it: 429, a refused model, then the SDK's error ends as sdk_error", async () => {
+    const { report, seen, lines } = await runWith([429], [{ kind: "model" }, { kind: "model", model: "claude-unpriced-model" }, { kind: "gives_up", how: "throws" }]);
+    expect(seen.model.map((m) => m.status)[0]).toBe(429);
+    expect(lines.some((l) => l.at === "adapter.broker" && l.outcome === "refused" && l.code === "model_unpriced")).toBe(true);
+    expect(report).toMatchObject({ status: "failed", stop_reason: "driver_failed", stop_detail: "sdk_error" });
+  });
+
+  it("each code has its own plain-English line, naming what to do and nothing from the provider's answer", () => {
+    const limited = explainLine("provider_rate_limited", "/h/logs/errors.jsonl");
+    expect(limited).toMatch(/429: your provider key reached a rate or spending limit.*provider's console.*\(code provider_rate_limited; details: \/h\/logs\/errors\.jsonl\)$/);
+    const overloaded = explainLine("provider_overloaded", "/h/logs/errors.jsonl");
+    expect(overloaded).toMatch(/overloaded \(529, or 503\).*status page.*\(code provider_overloaded;/);
+    for (const line of [limited, overloaded]) expect(line).not.toMatch(/words from the provider|rate_limit_error/);
   });
 });
 

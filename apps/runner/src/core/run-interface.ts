@@ -70,6 +70,14 @@ export const PLACEHOLDER_KEY = "runner-broker-placeholder";
 /** How long each step of a stop may take before the stop is `unknown`. **Proposed** figure. */
 export const STOP_STEP_MS = 10_000;
 
+/**
+ * F-16 of the M7 review (R-10): a provider's refusal for quota or rate (429) or for its own load (529, Anthropic's
+ * overloaded, or 503, OpenAI's), as the run's named cause when the model's last answer was one and the run then failed
+ * with no cause of its own (the SDK's generic error, or no result). The broker passes the answer back to the SDK as it
+ * came, so the SDK may retry; only its giving up after one is named here. The status number only, never the body.
+ */
+export const PROVIDER_REFUSALS: Readonly<Record<number, string>> = Object.freeze({ 429: "provider_rate_limited", 529: "provider_overloaded", 503: "provider_overloaded" });
+
 /** The largest prompt Runner hands a driver. */
 export const MAX_PROMPT_BYTES = 1024 * 1024;
 /** The most a tool gives back to the model, in UTF-8 bytes. */
@@ -616,6 +624,12 @@ export class SupervisedAdapter implements RunAdapter {
 class LiveRun {
   private reason: StopReason | null = null;
   private detail: string | null = null;
+  /**
+   * The provider's refusal code when the model's last answer was a 429, 529 or 503 (`PROVIDER_REFUSALS`), else null.
+   * One slot for the whole run: under Auto the lead and its specialists share it, since they share the run's one broker
+   * and one outcome, and the run's last request is what its failure follows.
+   */
+  private providerRefusal: string | null = null;
   private ended = false;
   private stopping: Promise<StopResult> | null = null;
   private confirmed = false;
@@ -838,9 +852,14 @@ class LiveRun {
     } else if (threw) {
       status = "failed";
       code = "driver_failed";
+      // The SDK's generic error right after a provider's refusal: the refusal is the cause (F-16). A failure the driver
+      // names itself stands.
+      if (this.detail === "sdk_error" && this.providerRefusal !== null) this.detail = this.providerRefusal;
     } else if (outcome?.result === undefined || outcome.result === null) {
       status = "failed";
       code = "result_missing";
+      // The SDK gave up with an error result after a provider's refusal (F-16).
+      if (this.providerRefusal !== null) this.detail ??= this.providerRefusal;
     } else {
       const parsed = parseRunResult(outcome.result);
       // An Auto lead's completed result needs a delegation that completed, here as well as at the hook (security review
@@ -1054,7 +1073,12 @@ class LiveRun {
   }
 
   private async model(request: BrokerRequest, scope: Scope = this.scope): Promise<ModelAnswer> {
-    if (!this.live(scope)) return { ok: false, refused: "run_stopped" };
+    // F-16: any request that gets no provider answer clears the last one, so a later generic failure isn't named for a
+    // provider refusal that came before a refusal of Runner's own.
+    if (!this.live(scope)) {
+      this.providerRefusal = null;
+      return { ok: false, refused: "run_stopped" };
+    }
     // The lead's next turn (security review of PR 957, L3): a delegate call the hook allowed that never reached the tool
     // was dropped, so its reservation ends here and later delegations aren't refused as busy. If it does reach the tool
     // later, it is no longer the reserved call, so it never runs and the run stops.
@@ -1063,11 +1087,13 @@ class LiveRun {
       this.log("adapter.delegation", "reservation_dropped", "delegation_dropped");
     }
     if (this.overTime()) {
+      this.providerRefusal = null;
       void this.halt("run_time");
       return { ok: false, refused: "run_stopped" };
     }
     const admitted = this.broker.admit(request);
     if (!admitted.ok) {
+      this.providerRefusal = null;
       this.log("adapter.broker", "refused", admitted.reason);
       this.emit("model_refused", admitted.reason, admitted.detail ?? null);
       if (admitted.hard_stop) void this.halt(admitted.reason as HardStop);
@@ -1079,12 +1105,14 @@ class LiveRun {
       answer = await this.transport.send(admitted.forward, this.abort.signal);
     } catch (error) {
       this.broker.fail(id);
+      this.providerRefusal = null;
       // The transport's own fixed code, when it is one; never an error's text.
       const message = error instanceof Error ? error.message : "";
       this.emit("model_refused", "upstream_failed", `transport:${/^[a-z][a-z0-9_]{0,63}$/.test(message) ? message : "other"}`);
       return { ok: false, refused: "upstream_failed" };
     }
     const { cap_reached } = this.broker.settle(id, answer.usage);
+    this.providerRefusal = Object.hasOwn(PROVIDER_REFUSALS, answer.status) ? PROVIDER_REFUSALS[answer.status] : null;
     // The upstream's HTTP status, the number only: a 4xx names a request the provider refused, never with its body.
     this.emit("model_request", null, Number.isSafeInteger(answer.status) ? `status:${answer.status}` : null);
     if (cap_reached) void this.halt(cap_reached);

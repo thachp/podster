@@ -1571,7 +1571,9 @@ export class Lifecycle {
         this.log("lifecycle.publish", "no_changes", entry, left && left.run_ref === entry.run_ref ? left.counts : {});
         return { published: entry.published ?? null, outcome: "no_changes" };
       }
-      this.log("lifecycle.publish", "published", entry, { count: publication.pr_number });
+      // F-7 of the M7 review (R-42): Runner dropped its copy of the repository token, but never revokes it itself, so the
+      // terminal says it stays valid until the room revokes it or it expires.
+      this.log("lifecycle.publish", "published", entry, { code: "token_still_valid", count: publication.pr_number });
       return { published: { repository_id: consumed.repository_id as string, branch: publication.branch, commit: publication.commit, pr_number: publication.pr_number }, outcome: "published", changed_paths: changedPaths(publication.changed_paths ?? []) };
     } catch (error) {
       if (signal?.aborted) return "wait";

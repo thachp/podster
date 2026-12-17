@@ -53,6 +53,9 @@ const TABLE = new Map<string, Explanation>([
   ...group(["upstream_not_allowed", "headers_not_allowed"], "A model request didn't match the one provider address Runner allows.", SUPPORT),
   // A run that ended without a result to submit.
   ...group(["run_failed", "driver_failed", "sdk_error", "exec_exited", "plugins_unexpected"], "The agent's run failed before it gave a result.", "The details file has the driver's code; the task is released, and offered again by the room."),
+  // F-16 of the M7 review: the model provider's own refusal, when the run failed right after one.
+  ...group(["provider_rate_limited"], "The model provider refused the run's last request with 429: your provider key reached a rate or spending limit at the provider, so the run failed before it gave a result.", "Check the key's usage and limits in your provider's console (Anthropic's, or OpenAI's for the experimental adapter), then raise the limit or wait for it to reset. The task is released, and offered again by the room."),
+  ...group(["provider_overloaded"], "The model provider answered the run's last request that it is overloaded (529, or 503), so the run failed before it gave a result.", "Nothing to change on this machine: it's the provider's capacity. The task is released, and offered again by the room; if it keeps happening, check the provider's status page."),
   ...group(["run_timed_out", "run_time"], "The run used its whole time cap.", "Raise caps.run_time_ms in policy.json, or ask for a smaller task."),
   // The experimental OpenAI adapter (2026-11-22, off by default).
   ...group(["model_request_refused", "model_provider_refused"], "The experimental OpenAI adapter's SDK tried to reach the model some way other than the one request Runner's broker takes, or the broker refused the request, so the run stopped.", "The details file has the code. If the run's progress shows a body refusal, send it with the code to whoever supports your Runner; the adapter is experimental and not verified for support."),
@@ -188,6 +191,7 @@ const TABLE = new Map<string, Explanation>([
   // F-2 of M7's security review: the push and the pull request held for the owner's review.
   ...group(["publish_held", "outputs_held", "repository_public", "repository_public_unreviewed"], "A run finished, and Runner holds its commit, push and pull request for your yes at this terminal: the room's outputs are held for review, or GitHub reads the repository as public, so a push would publish the work to anyone.", "Look at the work in the task's folder, then answer y to publish it or n to release the task. Nothing leaves this machine until you do."),
   ...group(["public_share_not_acknowledged"], "The room is public and its outputs are \"share\", but you haven't accepted the public-sharing acknowledgement for it while it's public, so Runner holds the agent's words and its push for your review.", "If anyone who can see the room may read what the agent writes, accept it at a terminal with `podster trust <ws_…> --share`; otherwise set the room's outputs to \"hold\". Runner asks again if it sees the room go private and then public."),
+  ...group(["token_still_valid"], "Runner pushed the run's work and opened its pull request, then dropped its own copy of the repository token. Runner doesn't revoke that token itself: it stays valid until the room revokes it, for example when the task is submitted, ends or goes to someone else, or the agent's push grant is taken back, or until it expires, at most an hour after Podster issued it.", "Nothing to do. It never entered the task's container, and Runner holds no copy now."),
   ...group(["publish_declined"], "You declined a held publication, so nothing was committed, pushed or opened, and the task was released.", "Nothing to do."),
   ...group(["publish_review_expired"], "A publication held for your review had no terminal to answer it for a day, so nothing was pushed and the task was released.", "Nothing to do; answer held publications sooner, or set the room's outputs to share for a private repository."),
   ...group(["review_hold_expired"], "A result held for your review went unanswered for a day, so Runner submitted it with its fixed note only, never the agent's words.", "Nothing to do; answer held results sooner to share the agent's summary."),
@@ -245,6 +249,9 @@ export const FAILURE_OUTCOMES = new Set([
   "without_repository",
   // Not a failure either: a pairing that went without what Podster didn't offer, named by its code.
   "without_switched",
+  // Not a failure: a publication, whose line says the repository token stays valid until the room revokes it or it
+  // expires (F-7 of the M7 review).
+  "published",
   // Issue 1046: a site a run tried that Runner didn't ask the agent's controllers about, and why (a room that forbids it).
   "not_asked",
 ]);

@@ -5,6 +5,9 @@
   "main": "vinext/server/fetch-handler",
   "compatibility_date": "2026-08-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  // wrangler doesn't inherit these two into environments, so env.staging repeats them. e2e/probe-api.mjs --config-only checks both scopes.
+  "workers_dev": false,
+  "preview_urls": false,
   "assets": {
     "directory": "dist/client",
     "html_handling": "none",

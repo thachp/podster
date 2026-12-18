@@ -697,3 +697,14 @@ Addendum, 2026-12-18, architect, after the review of PR 1303 (no must-fix):
 - **Not done:** a replay record for the assertion's `jti`, as for the pairing sweep's.
 
 Addendum 2, 2026-12-18, architect, after the delta review of PR 1303 (no must-fix): Rust checks what an ack claims rather than trusting it. An ack's `done` or `failed` entry counts only while that operator holds a live lease on the row from a claim and doesn't already have it, and counting it spends the lease, so a replayed ack finds nothing. Seqs and operators named twice count once. A non-empty `failed` never resets the failing state, and `sent` is capped at the operators whose rows the ack settled. `giveBack` works only on `operator-alert:` counters. A give-back after the day rolls over can let one extra email past a daily cap, which is accepted. The claim orders by tier, then tries, then seq.
+
+### Ruling 125
+
+2026-12-18, [MODERATION-CLOSE-REPORT.md](MODERATION-CLOSE-REPORT.md) (PR 1304), architect, under the owner's delegation, on [ruling 120](#ruling-120)'s owed way for reports to close. The four recommended answers in its section 4 are accepted as written:
+
+1. **App reports close too.** `closeReport` closes a room's report or an app's, and the retention pass gains the `app_report` table.
+2. **No reopen.** A person can file again, and an operator can still act by report on a closed room report.
+3. **No bulk close, for now.** One report per request.
+4. **A demo screen first.** The operator Reports screen with "Close without action" is added to `apps/demo` first (PR 1305, spec-reviewed clean), built in parallel with the server and contract, which merge first.
+
+Clarification, part of this ruling: the report list shows only when a report closed and how, `close` or `action`. It never shows the operator's ID or the close reason; those stay in the `operator_action` audit row.

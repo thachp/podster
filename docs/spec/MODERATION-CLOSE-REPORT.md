@@ -1,8 +1,8 @@
 # Closing a report without action
 
-Status: **Proposed.** A short design, written 2026-12-18, for the follow-up [ruling 120](RULINGS.md#ruling-120) names: "Until reports get a way to close (such as an operator's 'close report', which would be a contract change), app reports and unacted room reports are kept with no limit". Nothing here is built or approved. Line references are to `origin/main` at `93ecb91c`.
+Status: **Accepted** by [ruling 125](RULINGS.md#ruling-125) (2026-12-18), with the four answers in section 4 as recommended; not built yet. A short design, written 2026-12-18, for the follow-up [ruling 120](RULINGS.md#ruling-120) names: "Until reports get a way to close (such as an operator's 'close report', which would be a contract change), app reports and unacted room reports are kept with no limit". Nothing here is built. Line references are to `origin/main` at `93ecb91c`.
 
-Companions: [ruling 120](RULINGS.md#ruling-120) · [PRODUCT.md decisions 158 and 160](PRODUCT.md#decisions-needed) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md).
+Companions: [ruling 120](RULINGS.md#ruling-120) · [ruling 125](RULINGS.md#ruling-125) · [PRODUCT.md decisions 158 and 160](PRODUCT.md#decisions-needed) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md).
 
 ## 1. Today
 
@@ -20,7 +20,7 @@ Companions: [ruling 120](RULINGS.md#ruling-120) · [PRODUCT.md decisions 158 and
 - **Where it's decided.** One transaction in the `Moderation` object: find the report in either table (unknown, malformed or pruned: `not_found`), decide from current rows with a pure `podster_core::moderation_retention::may_close(closure)`, then insert an `operator_action` row `{ subject_kind: 'report', subject: rpt_…, action: 'close', reason, outcome: 'done', at, ended_at }`. The close touches no other object, so there is no intent/outcome pair, no `pending` row and no lost outcome.
 - **Becoming prunable.** A report's closure becomes "the latest `done` operator action naming it, by-report suspend or lift, or close", for both tables. `prune_kept` gains an `app_report` pass (reports, then app reports, then actions, each at most `PRUNE_BATCH`), and `ACTION_MAY_GO` (`:1364`) keeps an action while the report it names is still in **either** table. `to_prune` itself doesn't change: the 400 days and the 10,000 cap apply per table, and an open report is still never removed.
 - **After closing.** Suspend-room and lift-room by report still work on a closed room report, since a lift must always be possible; a later `done` action moves the closing time later. Closing doesn't reopen and there is no reopen command (question 2). App-host actions are unchanged.
-- **Queue.** Each listed report gains `closed_at` (number or null) and `closed_by`, `close` or `action` or null. The operator ID and close reason aren't returned: the operator action row holds them. Nothing else in the queue changes, and with release off the shape is M4's plus these two fields.
+- **Queue.** Each listed report gains `closed_at` (number or null) and `closed_by`, `close` or `action` or null: when and how it closed, nothing more. The operator's ID and the close reason are never returned (ruling 125); they stay in the `operator_action` audit row. Nothing else in the queue changes, and with release off the shape is M4's plus these two fields.
 - **No bulk close** (question 3). One report per request.
 - **Audit and logs.** The `operator_action` row is the audit: IDs and codes only. No room event, since a report isn't room data and the room never learned of it. A refusal logs nothing; an internal failure logs `moderation: close failed: code=…` with no report text, note, handle or host.
 - **The reporter sees nothing new.** No notification, no read and no change to their answer. A closed report still counts toward their 10 a day while inside the window.
@@ -40,9 +40,13 @@ Companions: [ruling 120](RULINGS.md#ruling-120) · [PRODUCT.md decisions 158 and
 
 **Tests.** Core: `may_close` for open, closed by close, closed by action, refused-only and lost-only. API spec (`apps/api/test/`, beside `moderation-retention.spec.ts` and `app-reports.spec.ts`): every row of the table; a closed app report pruned at 400 days and over the cap, an open one never; an action naming a kept app report not pruned, and pruned in the same or a later pass once its report goes; `listReports` shows `closed_at` with release off and on; the close and refusals log no note, handle or host. Contracts `npm test`, and `node e2e/test-timing-check.mjs`. Web: the button, its confirm and "Already closed".
 
-## 4. Questions for the architect
+## 4. Answers (ruling 125)
 
-1. **Should app reports close too?** *Recommended: yes.* They are the larger unbounded set, since no action ever names one; leaving them out leaves ruling 120's gap open.
-2. **A reopen command?** *Recommended: no.* A person can file again, and an operator can still act by report on a closed room report. A reopen would mean a new state and a new way for a pruned row to matter.
-3. **Bulk close?** *Recommended: no, for now.* At 10 reports a day per person the queue stays small, and one-at-a-time keeps each close a deliberate, audited choice. Revisit with a measured backlog.
-4. **Demo or web first?** *Recommended: a design agent adds an operator Reports screen with "Close without action" and the reason choice to `apps/demo` first,* since the demo has no Reports screen today and is the UI source of truth; the server and contract can be built in parallel and merge first.
+The architect accepted all four as recommended in [ruling 125](RULINGS.md#ruling-125), 2026-12-18:
+
+1. **App reports close too: yes.** They are the larger unbounded set, since no action ever names one; leaving them out would leave ruling 120's gap open.
+2. **A reopen command: no.** A person can file again, and an operator can still act by report on a closed room report. A reopen would mean a new state and a new way for a pruned row to matter.
+3. **Bulk close: no, for now.** At 10 reports a day per person the queue stays small, and one at a time keeps each close a deliberate, audited choice. Revisit with a measured backlog.
+4. **Demo first: yes.** A design agent adds an operator Reports screen with "Close without action" and the reason choice to `apps/demo` (PR 1305, spec-reviewed clean), since the demo had no Reports screen and is the UI source of truth. The server and contract are built in parallel and merge first.
+
+Clarification in the ruling: the report list shows only when and how a report closed (`close` or `action`), never the operator's ID or the reason, which stay in the `operator_action` audit.

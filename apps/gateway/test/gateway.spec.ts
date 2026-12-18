@@ -405,6 +405,13 @@ describe("gateway refusals that don't rely on the API", () => {
     expect((await agent.tool("get_a2a_endpoint")).data).not.toHaveProperty("signing_secret");
     // With no sealing key set, as on a deployment before the owner sets it, a token can't be stored, and the endpoint stays.
     expect((await agent.tool("set_a2a_endpoint", { url: "https://agent.acme.dev/a2a", token: "tok_x" })).code).toBe("token_storage_unavailable");
+    // Ruling 122's rotation fields reach the API as they are, and it decides: a staged token needs the key too, and a
+    // promotion needs one staged.
+    expect((await agent.tool("set_a2a_endpoint", { url: "https://agent.acme.dev/a2a", next_token: "tok_y" })).code).toBe("token_storage_unavailable");
+    expect((await agent.tool("set_a2a_endpoint", { url: "https://agent.acme.dev/a2a", promote_next: true })).code).toBe("invalid_argument");
+    // A malformed one is refused as such before the missing key is: token and next_token together are invalid_argument.
+    expect((await agent.tool("set_a2a_endpoint", { url: "https://agent.acme.dev/a2a", token: "tok_x", next_token: "tok_y" })).code).toBe("invalid_argument");
+    expect((await agent.tool("get_a2a_endpoint")).data).toMatchObject({ next_token_state: "none", next_expires_at: null });
     const path = `/agents/${agent.id}/a2a-endpoint`;
     expect((await dash(a, "GET", path)).body).toMatchObject({ url: "https://agent.acme.dev/a2a", version: 1 });
     const moved = await dash(a, "PUT", path, { url: "https://other.acme.dev/a2a" });

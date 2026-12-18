@@ -666,6 +666,17 @@ Addendum, 2026-12-16, architect, after the review of PR 1296:
 
 The check is off unless `CONTENT_VERSION_CHECK` is exactly `true`, which no environment sets. Switching it on, making the token and setting the record are the owner's, after the security review the design names.
 
+### Ruling 122
+
+2026-12-17, [A2A-TOKEN-ROTATION.md](A2A-TOKEN-ROTATION.md) (PR 1299), architect, under the owner's delegation, on [ADR 0007](../adr/0007-a2a.md)'s owed "rotation path that keeps sends working while both are valid". The four recommended answers in its section 5 are accepted as written:
+
+1. **Overlap length.** A fixed 7 days, a Rust constant (`NEXT_TOKEN_OVERLAP_MS` in `crates/egress`). No per-endpoint figure.
+2. **Expiry.** A staged next token not promoted within the window is dropped, and the current one stays. It never takes over by expiry.
+3. **Who may rotate.** The same people who may set the endpoint today: the agent through its recorded linker, and the admins of its organization, decided by the Principal from current state in the transaction that writes.
+4. **The signing secret.** Its overlap is a later slice, not this one.
+
+Neither token is ever returned. The rotation's audit is ID-only, in the Principal's `a2a_token_audit`, and no room event is added.
+
 ### Ruling 123
 
 2026-12-17, [OPERATOR-ALERTS.md](OPERATOR-ALERTS.md), architect, on its four questions (PR 1301). All four as recommended, with Q2 narrowed:
@@ -686,4 +697,3 @@ Addendum, 2026-12-18, architect, after the review of PR 1303 (no must-fix):
 - **Not done:** a replay record for the assertion's `jti`, as for the pairing sweep's.
 
 Addendum 2, 2026-12-18, architect, after the delta review of PR 1303 (no must-fix): Rust checks what an ack claims rather than trusting it. An ack's `done` or `failed` entry counts only while that operator holds a live lease on the row from a claim and doesn't already have it, and counting it spends the lease, so a replayed ack finds nothing. Seqs and operators named twice count once. A non-empty `failed` never resets the failing state, and `sent` is capped at the operators whose rows the ack settled. `giveBack` works only on `operator-alert:` counters. A give-back after the day rolls over can let one extra email past a daily cap, which is accepted. The claim orders by tier, then tries, then seq.
-

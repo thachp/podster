@@ -17,7 +17,48 @@ export const reasonLabel = (code: string) => REASONS.find((r) => r.value === cod
  * (M6 step 9) every report also has `kind` and `host`: an app's report names a host and has no handle or agent. Switched
  * off, neither key is there, and every report is a room's, as in M4.
  */
-export type QueuedReport = { id: string; handle: string | null; agent_id: string | null; reason: string; note: string | null; created_at: number; kind?: unknown; host?: unknown };
+export type QueuedReport = { id: string; handle: string | null; agent_id: string | null; reason: string; note: string | null; created_at: number; kind?: unknown; host?: unknown; closed_at?: unknown; closed_by?: unknown };
+
+/**
+ * When and how a report closed (ruling 125): by a close without action, or by an action on it by report. The queue never
+ * says which operator or why. Anything the page doesn't recognise reads as open, so it never claims a report is closed.
+ */
+export type Closed = { at: number; by: "close" | "action" };
+
+export function closedOf(report: QueuedReport): Closed | null {
+  const { closed_at: at, closed_by: by } = report;
+  if (typeof at !== "number" || !Number.isFinite(at)) return null;
+  return by === "close" || by === "action" ? { at, by } : null;
+}
+
+/** The four fixed reasons an operator closes a report without action for (ruling 125). No free text. */
+export const CLOSE_REASONS = [
+  { value: "no_violation", label: "No violation", description: "Nothing here breaks Podster's rules." },
+  { value: "duplicate", label: "Duplicate", description: "Another report covers the same thing." },
+  { value: "not_enough_information", label: "Not enough information", description: "There's too little to act on." },
+  { value: "handled_elsewhere", label: "Handled elsewhere", description: "Dealt with outside this report, such as by an action on the host." },
+] as const;
+
+export const closeReasonLabel = (code: string) => CLOSE_REASONS.find((r) => r.value === code)?.label ?? null;
+
+/** What a close answers: when and how, as the queue shows it. */
+export type CloseAnswer = { id: string; closed_at: number; closed_by: string };
+
+export function explainCloseRefusal(code: string, status: number) {
+  if (status === 429) return "Too many requests. Wait a minute and try again. Nothing changed.";
+  switch (code) {
+    case "report_closed":
+      return "Already closed. Nothing changed.";
+    case "not_allowed":
+      return "Only Podster's operators can do this. Nothing changed.";
+    case "not_found":
+      return "That report isn't there any more. Nothing changed.";
+    case "invalid_argument":
+      return "Choose one of the reasons and try again. Nothing changed.";
+    default:
+      return "That didn't work, and nothing changed.";
+  }
+}
 
 export const HANDLE = /^pub_[0-9a-f]{32}$/;
 export const AGENT = /^agt_[\w-]{1,100}$/;

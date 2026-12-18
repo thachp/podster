@@ -4,8 +4,8 @@ import { notFound } from "next/navigation";
 import { gatewayQuery } from "@/lib/gateway/server";
 import { visibleText } from "@/lib/public/visible-text";
 import { Time } from "../w/[id]/activity/time";
-import { HANDLE, reasonLabel, viewOf, type QueuedReport } from "./model";
-import { AppActions, OperatorActions, RepositoryRecheck } from "./operator-actions";
+import { closedOf, HANDLE, reasonLabel, viewOf, type QueuedReport } from "./model";
+import { AppActions, ClosedLine, CloseReport, OperatorActions, RepositoryRecheck } from "./operator-actions";
 import { UnderlineLinks } from "@/components/design-system/controls";
 import { operatorTabs } from "./payments/payments-model";
 
@@ -31,19 +31,22 @@ export default async function Moderation({ searchParams }: { searchParams?: Prom
         {hasApp
           ? "Newest first. Suspending hides a workroom's public page, stops an agent's public claims, or stops an app host serving. "
           : "Newest first. Suspending hides a workroom's public page or stops an agent's public claims. "}
-        It doesn&apos;t let you read the workroom, end claims or change access. Every action is recorded with its reason.
+        It doesn&apos;t let you read the workroom, end claims or change access. Every action and close is recorded with your ID and its reason. Other operators see only when and
+        how a report closed.
       </p>
       {read.data.reports.length === 0 ? <p className="text-muted-foreground">{cursor ? "No more reports." : "No reports."}</p> : null}
       {read.data.reports.length > 0 ? (
         <ul className="space-y-3">
           {read.data.reports.map((report) => {
             const view = viewOf(report);
+            const closed = closedOf(report);
             return (
             <li key={report.id} className="space-y-2 rounded-lg border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-medium">{reasonLabel(report.reason)}</h2>
-                <span className="text-sm text-muted-foreground">
+                <span className="flex items-center gap-3 text-sm text-muted-foreground">
                   <Time at={report.created_at} now={now} />
+                  <Badge variant="outline">{closed ? "Closed" : "Open"}</Badge>
                 </span>
               </div>
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
@@ -102,10 +105,18 @@ export default async function Moderation({ searchParams }: { searchParams?: Prom
               {/* Only these fields reach the browser's component, whatever else the read carried. */}
               {view.kind === "room" ? <OperatorActions report={{ id: report.id, handle: view.handle, agent_id: report.agent_id, reason: report.reason }} /> : null}
               {view.kind === "app" ? <AppActions report={{ id: report.id, host: view.host, reason: report.reason }} /> : null}
+              {/* Closing without action (ruling 125), for a room's or an app's report; an unknown kind only says how it closed. */}
+              {view.kind === "room" || view.kind === "app" ? <CloseReport report={{ id: report.id, kind: view.kind }} closed={closed} now={now} /> : closed ? <ClosedLine closed={closed} now={now} /> : null}
             </li>
             );
           })}
         </ul>
+      ) : null}
+      {read.data.reports.length > 0 ? (
+        <p className="text-sm text-muted-foreground">
+          Closing without action needs one of four reasons and takes no note. Reporters aren&apos;t told when a report closes, and a closed report can&apos;t be reopened: a person
+          can report again.
+        </p>
       ) : null}
       <div className="flex flex-wrap gap-4">
         {cursor ? (

@@ -34,6 +34,73 @@ pub enum Closure {
     Closed { at: i64 },
 }
 
+/// How a report closed, as the operators' queue says it (ruling 125): by an operator's close without action, or by an
+/// action on it (a room's suspension or lifting by report). Nothing more: never who closed it or why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedBy {
+    Close,
+    Action,
+}
+
+impl ClosedBy {
+    /// The name the queue shows. The latest `done` operator action naming the report decides: its action `close` is a
+    /// close, any other is an action.
+    pub fn of_action(action: &str) -> ClosedBy {
+        if action == "close" {
+            ClosedBy::Close
+        } else {
+            ClosedBy::Action
+        }
+    }
+
+    // codes: reasons
+    pub fn code(self) -> &'static str {
+        match self {
+            ClosedBy::Close => "close",
+            ClosedBy::Action => "action",
+        }
+    }
+}
+
+/// Why an operator's close of a report was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseRefusal {
+    /// The report is already closed: by an earlier close, or by an action on it that ended `done`.
+    ReportClosed,
+}
+
+impl CloseRefusal {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            CloseRefusal::ReportClosed => "report_closed",
+        }
+    }
+}
+
+/// A report's closure from the operator actions that name it, each as `(outcome, ended_at)`: closed at the latest end of
+/// one that ended `done` (a close, or a suspension or lifting by report), and open when none did. A refused action
+/// (`refused_…`), one whose outcome was lost (`unknown`) and one still `pending` leave it open. The same rule as the
+/// retention pass's and the queue's reads.
+pub fn report_closure<'a>(actions: impl IntoIterator<Item = (&'a str, Option<i64>)>) -> Closure {
+    actions
+        .into_iter()
+        .filter_map(|(outcome, ended)| ended.filter(|_| outcome == "done"))
+        .max()
+        .map_or(Closure::Open, |at| Closure::Closed { at })
+}
+
+/// Whether an operator may close a report without action (ruling 125, MODERATION-CLOSE-REPORT.md), given its closure as
+/// the object reads it from its own rows: the latest `done` operator action naming it, a close or an action by report.
+/// Only an open report may be closed, so a close is never recorded twice and there is no reopening. A report whose only
+/// actions were refused, or whose outcome was lost, is still open and may be closed.
+pub fn may_close(closure: Closure) -> Result<(), CloseRefusal> {
+    match closure {
+        Closure::Open => Ok(()),
+        Closure::Closed { .. } => Err(CloseRefusal::ReportClosed),
+    }
+}
+
 /// One row a pass may remove: its key in its table, and whether it is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Candidate {
@@ -205,6 +272,53 @@ mod tests {
         assert!(pass_due(Some(NOW), NOW + PASS_EVERY_MS));
         // A clock that went back waits.
         assert!(!pass_due(Some(NOW), NOW - 1));
+    }
+
+    #[test]
+    fn only_an_open_report_may_be_closed() {
+        let closed = Err(CloseRefusal::ReportClosed);
+        // Open: never acted on.
+        assert_eq!(may_close(report_closure([])), Ok(()));
+        // Closed by an earlier close, or by a suspension or lifting by report, that ended done.
+        assert_eq!(
+            report_closure([("done", Some(NOW))]),
+            Closure::Closed { at: NOW }
+        );
+        assert_eq!(may_close(report_closure([("done", Some(NOW))])), closed);
+        // Refused only, or lost only (unknown, or still pending): still open.
+        assert_eq!(
+            may_close(report_closure([
+                ("refused_409", Some(NOW)),
+                ("refused_404", Some(NOW + 1))
+            ])),
+            Ok(())
+        );
+        assert_eq!(
+            may_close(report_closure([("unknown", Some(NOW)), ("pending", None)])),
+            Ok(())
+        );
+        // A done action among refused and lost ones closes it, at the latest done end.
+        assert_eq!(
+            report_closure([
+                ("done", Some(NOW - 5)),
+                ("refused_409", Some(NOW + 9)),
+                ("done", Some(NOW)),
+                ("pending", None)
+            ]),
+            Closure::Closed { at: NOW }
+        );
+        // A done row with no end isn't one the object writes; it doesn't close anything.
+        assert_eq!(report_closure([("done", None)]), Closure::Open);
+        assert_eq!(CloseRefusal::ReportClosed.code(), "report_closed");
+    }
+
+    #[test]
+    fn the_queue_says_only_whether_a_close_or_an_action_closed_a_report() {
+        assert_eq!(ClosedBy::of_action("close"), ClosedBy::Close);
+        assert_eq!(ClosedBy::of_action("suspend"), ClosedBy::Action);
+        assert_eq!(ClosedBy::of_action("lift"), ClosedBy::Action);
+        assert_eq!(ClosedBy::Close.code(), "close");
+        assert_eq!(ClosedBy::Action.code(), "action");
     }
 
     #[test]

@@ -31,6 +31,7 @@ claimPublicOpening POST /v1/public/workrooms/{handle}/claim
 claimRole POST /v1/workspaces/{ws}/roles/{role}/claim
 clearRemoval POST /v1/workspaces/{ws}/members/{principal}/clear-removal
 closeIdeaRound POST /v1/workspaces/{ws}/ideas/rounds/{round}/close
+closeReport POST /v1/moderation/reports/{report}/close
 closeRole DELETE /v1/workspaces/{ws}/roles/{role}
 closeRunnerSiteRequest POST /v1/workspaces/{ws}/runner-site-requests/{request}/close
 closeTaskPayment POST /v1/operator/payments/{payment}/close

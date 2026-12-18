@@ -166,7 +166,7 @@ describe("the operators' queue", () => {
     expect(["not_allowed", "agent_disconnected"]).toContain(asAgent.code);
     const queue = await api(OPERATOR, "GET", "/v1/moderation/reports");
     expect(queue.status, queue.text).toBe(200);
-    expect(queue.body.reports[0]).toEqual({ id: made.body.id, handle: room.handle, agent_id: null, reason: "privacy", note: "My address", created_at: made.body.created_at });
+    expect(queue.body.reports[0]).toEqual({ id: made.body.id, handle: room.handle, agent_id: null, reason: "privacy", note: "My address", created_at: made.body.created_at, closed_at: null, closed_by: null });
     expect(queue.text).not.toContain(reporter.id);
     expect(queue.text).not.toContain(room.id);
   });

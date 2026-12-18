@@ -1,6 +1,6 @@
 # Closing a report without action
 
-Status: **Accepted** by [ruling 125](RULINGS.md#ruling-125) (2026-12-18), with the four answers in section 4 as recommended. A short design, written 2026-12-18, for the follow-up [ruling 120](RULINGS.md#ruling-120) names: "Until reports get a way to close (such as an operator's 'close report', which would be a contract change), app reports and unacted room reports are kept with no limit". Nothing here is built. Line references are to `origin/main` at `93ecb91c`.
+Status: **Accepted** by [ruling 125](RULINGS.md#ruling-125) (2026-12-18), with the four answers in section 4 as recommended. A short design, written 2026-12-18, for the follow-up [ruling 120](RULINGS.md#ruling-120) names: "Until reports get a way to close (such as an operator's 'close report', which would be a contract change), app reports and unacted room reports are kept with no limit". Sections 2 and 3 are built (2026-12-18: the API, `crates/core` and `crates/policy`, the contract and the web's close control on the operators' Reports page). Line references are to `origin/main` at `93ecb91c`.
 
 Companions: [ruling 120](RULINGS.md#ruling-120) · [ruling 125](RULINGS.md#ruling-125) · [PRODUCT.md decisions 158 and 160](PRODUCT.md#decisions-needed) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md).
 

@@ -482,6 +482,8 @@ person_only:
   # refundIdeaRewardAsOperator and refundIdeaRoundAsOperator. Only people fund, read, promise, confirm or refund a reward;
   # no capability reaches one.
   - closeIdeaRound
+  # Ruling 125: an operator closes a report without action; operators are people.
+  - closeReport
   - confirmIdeaRewardTransfer
   # Issue 1046 (ruling 101): the web's Leave it out on a site request is its agent's controller's, as a person.
   - declineRunnerSiteRequest

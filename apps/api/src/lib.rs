@@ -757,6 +757,10 @@ async fn route(
             )
             .await;
         }
+        // Ruling 125: an operator closes a report, a room's or an app's, without acting on it.
+        ["v1", "moderation", "reports", report, "close"] if method == Method::Post => {
+            return moderation::close_report(&env, &caller, report, body.as_deref()).await;
+        }
         // Deleting an organization (decision 278): only from the gateway's own delete, which states the facts.
         ["v1", "orgs", org, "delete"] if method == Method::Post => {
             let key = req.headers().get("idempotency-key")?;

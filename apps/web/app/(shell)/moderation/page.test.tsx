@@ -234,6 +234,105 @@ describe("apps' reports in the operators' queue", () => {
 });
 
 
+// Ruling 125: an operator closes a report without action, with one of four fixed reasons, and the queue says only when
+// and how each report closed.
+describe("closing a report without action", () => {
+  const listItem = (id: string) => within(screen.getByText(id).closest("li") as HTMLElement);
+  beforeEach(() => {
+    answer = { status: 200, body: { id: "rpt_1", closed_at: Date.now(), closed_by: "close" } };
+  });
+
+  it("shows an open report as Open with the close button, and a closed one with when and how, and no button", async () => {
+    const byClose = { ...appReport, id: "rpt_4", closed_at: Date.now() - 2 * 60 * 60 * 1000, closed_by: "close" };
+    const byAction = { ...roomReport, id: "rpt_5", closed_at: Date.now() - 60 * 60 * 1000, closed_by: "action" };
+    // Anything the page doesn't recognise reads as open.
+    const odd = { ...roomReport, id: "rpt_6", closed_at: "yesterday", closed_by: "close" };
+    state.reply = { ok: true, data: { reports: [{ ...report, closed_at: null, closed_by: null }, byClose, byAction, odd], next_cursor: null } };
+    await show();
+    expect(listItem("rpt_1").getByText("Open")).toBeInTheDocument();
+    expect(listItem("rpt_1").getByRole("button", { name: "Close without action…" })).toBeInTheDocument();
+    expect(listItem("rpt_4").getByText("Closed")).toBeInTheDocument();
+    expect(listItem("rpt_4").getByText(/Closed without action ·/)).toHaveTextContent("Closed without action · 2 hr ago");
+    expect(listItem("rpt_4").queryByRole("button", { name: "Close without action…" })).toBeNull();
+    expect(listItem("rpt_5").getByText(/Closed after an action by report ·/)).toHaveTextContent("1 hr ago");
+    expect(listItem("rpt_5").queryByRole("button", { name: "Close without action…" })).toBeNull();
+    // A room's report closed by a close still offers its actions by report: a lift must always be possible.
+    expect(listItem("rpt_5").getByRole("button", { name: "Lift workroom suspension" })).toBeInTheDocument();
+    expect(listItem("rpt_6").getByText("Open")).toBeInTheDocument();
+    expect(listItem("rpt_6").getByRole("button", { name: "Close without action…" })).toBeInTheDocument();
+  });
+
+  it("closes only after a reason is chosen, sends just the reason, and says who and why from its own answer", async () => {
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Close without action…" }));
+    const group = screen.getByRole("group", { name: "Close rpt_1 without action?" });
+    expect(group).toHaveTextContent("The reporter and the workroom aren't told. There's no reopening; you can still suspend or lift the workroom by this report.");
+    expect(within(group).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["no_violation", "duplicate", "not_enough_information", "handled_elsewhere"]);
+    expect(within(group).queryByRole("textbox")).toBeNull();
+    const send = within(group).getByRole("button", { name: "Close report" });
+    expect(send).toBeDisabled();
+    await userEvent.click(within(group).getByRole("radio", { name: /Not enough information/ }));
+    expect(send).toBeEnabled();
+    await userEvent.click(send);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ url: "/api/v1/moderation/reports/rpt_1/close", body: { reason: "not_enough_information" } });
+    expect(await screen.findByText("Closed without action. The reporter isn't told.")).toBeInTheDocument();
+    expect(screen.getByText(/Closed without action · /)).toHaveTextContent(/just now.* · by you · Not enough information$/);
+    expect(screen.queryByRole("button", { name: "Close without action…" })).toBeNull();
+  });
+
+  it("can be cancelled, sending nothing", async () => {
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Close without action…" }));
+    await userEvent.click(screen.getByRole("radio", { name: /Duplicate/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("group", { name: "Close rpt_1 without action?" })).toBeNull();
+    expect(sent).toEqual([]);
+  });
+
+  it("says Already closed when another operator closed it first", async () => {
+    answer = { status: 409, body: { error: { code: "report_closed" } } };
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Close without action…" }));
+    await userEvent.click(screen.getByRole("radio", { name: /No violation/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Close report" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Already closed. Nothing changed.");
+    expect(screen.queryByText(/by you/)).toBeNull();
+  });
+
+  it.each([
+    [403, "not_allowed", "Only Podster's operators can do this. Nothing changed."],
+    [403, "person_only", "Only a person can close a report, not an agent. Nothing changed."],
+    [404, "not_found", "That report isn't there any more. Nothing changed."],
+    [400, "invalid_argument", "Choose one of the reasons and try again. Nothing changed."],
+  ])("explains a %i %s", async (status, code, text) => {
+    answer = { status, body: { error: { code } } };
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Close without action…" }));
+    await userEvent.click(screen.getByRole("radio", { name: /Handled elsewhere/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Close report" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(text);
+  });
+
+  it("closes an app's report the same way, saying its host's actions stay", async () => {
+    state.reply = { ok: true, data: { reports: [appReport], next_cursor: null } };
+    answer = { status: 200, body: { id: "rpt_2", closed_at: Date.now(), closed_by: "close" } };
+    await show();
+    await userEvent.click(screen.getByRole("button", { name: "Close without action…" }));
+    expect(screen.getByRole("group", { name: "Close rpt_2 without action?" })).toHaveTextContent("the app host's actions stay as they are.");
+    await userEvent.click(screen.getByRole("radio", { name: /Duplicate/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Close report" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ url: "/api/v1/moderation/reports/rpt_2/close", body: { reason: "duplicate" } });
+  });
+
+  it("passes axe with the confirm open", async () => {
+    const { container } = await show();
+    await userEvent.click(screen.getByRole("button", { name: "Close without action…" }));
+    await accessible(container);
+  });
+});
+
 // An operator's repository recheck (M5 step 7b), by a workroom's ID. Who may is the API's; the page only says its answer.
 describe("an operator's repository recheck", () => {
   const ROOM = `ws_${"c3".repeat(16)}`;

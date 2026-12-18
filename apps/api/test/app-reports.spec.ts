@@ -81,7 +81,7 @@ async function queue() {
   return all;
 }
 
-const ROOM_KEYS = ["agent_id", "created_at", "handle", "id", "note", "reason"];
+const ROOM_KEYS = ["agent_id", "closed_at", "closed_by", "created_at", "handle", "id", "note", "reason"];
 
 describe("a report that names an app (M6 step 9)", () => {
   it("switched off, is a path nobody defined, and the queue is M4's, in M4's shape, even with apps' reports kept", async () => {

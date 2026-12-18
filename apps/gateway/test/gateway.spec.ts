@@ -1851,7 +1851,7 @@ describe("rate limits", () => {
     const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
     for (const environment of [config, ...Object.values<any>(config.env)]) {
       expect(environment.durable_objects.bindings.map((b: any) => b.class_name)).toContain("StrictCounter");
-      expect(environment.triggers.crons).toHaveLength(1);
+      expect(environment.triggers.crons).toEqual(["17 * * * *", "*/5 * * * *"]);
     }
     expect(config.migrations.flatMap((m: any) => m.new_sqlite_classes)).toContain("StrictCounter");
     const expected = { RL_GENERAL: 600, RL_ACCOUNT: 120, RL_SENSITIVE: 20, RL_PERSON: 600 };

@@ -228,6 +228,14 @@ pub(crate) const ACTIVATE_PAIRING_PLUGIN: &[&str] = &[
 pub(crate) const ACTIVATE_PAIRING_PLUGIN_AGENT: &[&str] = &["id", "active"];
 /// `settlePairingSweep`
 pub(crate) const SETTLE_PAIRING_SWEEP: &[&str] = &["agent_ids"];
+/// `claimOperatorAlerts`
+pub(crate) const CLAIM_OPERATOR_ALERTS: &[&str] = &["digest"];
+/// `ackOperatorAlerts`
+pub(crate) const ACK_OPERATOR_ALERTS: &[&str] = &["done", "failed", "sent", "failure"];
+/// `ackOperatorAlerts` `done[]`
+pub(crate) const ACK_OPERATOR_ALERTS_DONE: &[&str] = &["person_id", "seqs"];
+/// `ackOperatorAlerts` `failed[]`
+pub(crate) const ACK_OPERATOR_ALERTS_FAILED: &[&str] = &["person_id", "seqs"];
 
 /// `archiveTask`
 pub(crate) const ARCHIVE_TASK: &[&str] = &["version"];

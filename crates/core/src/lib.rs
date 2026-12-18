@@ -39,6 +39,7 @@ pub mod idea_rewards;
 pub mod ideas;
 pub mod moderation_retention;
 pub mod no_code_switch;
+pub mod operator_alert;
 pub mod org_delete;
 pub mod pairing;
 pub mod payment_close;

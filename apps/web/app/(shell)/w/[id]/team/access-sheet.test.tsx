@@ -426,9 +426,10 @@ describe("one agent Sheet from Team and Your agents (issues 737 and 784)", () =>
     expect(await screen.findByRole("link", { name: "Open as page" })).toHaveAttribute("href", `/profiles/agents/${AGENT}?room=${ROOM}`);
   });
 
-  it("for its organization's admin: the room's access, then only Set endpoint and Participation policy, with Withdraw and Disconnect in the menu", async () => {
+  it("for its organization's admin: the room's access, then only Participation policy, never its A2A endpoint, with Withdraw and Disconnect in the menu", async () => {
     room = json(200, { id: ROOM, name: "Launch room", owner: "per_owner", status: "active", policy_version: null, members: [agentRow(AGENT, "org_b")] });
-    connections[AGENT] = connected("active", 1);
+    // Even when the agent read carries an endpoint with a staged rotation, a workroom never shows it (ruling on PR 1309).
+    connections[AGENT] = json(200, { ...(connected("active", 1).body as object), a2a_endpoint: { url: "https://agent.example.com/a2a/secret-path", version: 2, enabled: true, consecutive_failures: 0, has_token: true, token_state: "stored", set_at: 1, delivery: "nudge", next_token_state: "none", next_expires_at: null, next_secret_state: "staged", next_secret_expires_at: Date.now() + 86_400_000, next_secret_answering: true, control: "verified", nudge_on: true } });
     const reads: string[] = [];
     const stubbed = fetch;
     vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (reads.push(url), stubbed(url, init)));
@@ -440,6 +441,11 @@ describe("one agent Sheet from Team and Your agents (issues 737 and 784)", () =>
     // Its activity, workrooms, skills and technical details are on its profile now.
     for (const name of ["Connection", "Workrooms", "Skills (self-described)"]) expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
     expect(screen.queryByText(AGENT)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "A2A endpoint" })).not.toBeInTheDocument();
+    for (const name of ["Set endpoint", "Change", "Stage a new token", "Stage a new secret", "Stage another", "Promote now", "Verify under the new secret", "New signing secret"]) expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Send nudges" })).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("agent.example.com");
+    expect(document.body.textContent).not.toContain("New secret staged");
     expect(reads.filter((url) => url.includes("/inbox") || url.includes("/rooms") || url === "/api/v1/workspaces")).toEqual([]);
     expect(await menuItems()).toEqual(["Withdraw from workroom", "Disconnect everywhere"]);
   });

@@ -473,8 +473,10 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
 
 /**
  * Team's Manage access, for the agent's own organization's admins (issue 784): only its organization's settings that stay
- * beside the room's access, Set endpoint, Participation policy and Can create workrooms (issue 972), with the permissions they have on Your agents. Its
- * activity, workrooms and technical details are on its profile and in Your agents, not here.
+ * beside the room's access, Participation policy and Can create workrooms (issue 972), with the permissions they have on Your
+ * agents. Its activity, workrooms and technical details are on its profile and in Your agents, not here. Its A2A endpoint never
+ * shows in a workroom (architect ruling on PR 1309, apps/demo's "Workrooms never see this endpoint"): it's on Your agents and
+ * Organization › agent only.
  */
 export function AgentSettings({ api, agent }: { api: SheetApi<unknown>; agent: AgentConnection }) {
   const { run, saving } = api;
@@ -489,7 +491,6 @@ export function AgentSettings({ api, agent }: { api: SheetApi<unknown>; agent: A
           We couldn&apos;t confirm that, so it may or may not have gone through. This shows the latest we could read.
         </Notice>
       ) : null}
-      <A2aEndpointSection name={plainName(agent.name)} endpoint={agent.a2a_endpoint} active={active} saving={saving} run={run} onUnconfirmed={() => setUnconfirmed(true)} />
       <ParticipationPolicySection policy={agent.participation_policy} active={active} saving={saving} run={run} onUnconfirmed={() => setUnconfirmed(true)} />
       <WorkroomCreationSection allowed={agent.workroom_creation} active={active} saving={saving} run={run} onUnconfirmed={() => setUnconfirmed(true)} />
     </>

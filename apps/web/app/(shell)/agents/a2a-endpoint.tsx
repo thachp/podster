@@ -23,7 +23,9 @@ type Props = {
 
 /** A verify's 429s are the API's own refusals, which changed nothing: they're worded, not read as a lost answer. */
 const COUNTED = new Set(["verify_attempts_exhausted", "verify_rate_limited"]);
-const outage = (result: GatewayResult<unknown>) => !result.ok && (result.status >= 500 || (result.status === 429 && !COUNTED.has(result.code)));
+/** And a 503 that says Podster can't seal a token or secret: a definite refusal, where nothing changed. */
+const REFUSED = new Set(["token_storage_unavailable"]);
+const outage = (result: GatewayResult<unknown>) => !result.ok && !REFUSED.has(result.code) && (result.status >= 500 || (result.status === 429 && !COUNTED.has(result.code)));
 
 const REFUSALS: Record<string, string> = {
   invalid_endpoint_url: "That URL can't be used: it must be public HTTPS on a DNS name, with no IP address, port or credentials.",
@@ -43,6 +45,9 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
   const [token, setToken] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const [secret, setSecret] = useState<string | null>(null);
+  // Bumped by every action of this section's own, so a secret the rotation showed is cleared too: never two at once.
+  const [epoch, setEpoch] = useState(0);
+  const resetShown = () => setEpoch((n) => n + 1);
   // One confirmation at a time: removing the endpoint, or replacing its signing secret.
   const [confirming, setConfirming] = useState<"remove" | "rotate" | null>(null);
   // Where focus goes back to after the secret panel or a dialog closes.
@@ -83,6 +88,8 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
 
   async function send(body: unknown, method: "PUT" | "DELETE" | "POST", route: "" | "/verify" | "/nudge" = "") {
     setProblem(null);
+    // Before the command is sent, so whatever it answers shows on its own.
+    resetShown();
     let answered: GatewayResult<RotationAnswer & { signing_secret?: string }> | null = null;
     await run(async ({ target }) => {
       const result = await clientCommand<RotationAnswer & { signing_secret?: string }>(path(target) + route, body, { method }).catch(() => null);
@@ -161,6 +168,7 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
           active={active && !editing}
           saving={saving}
           send={rotationSend}
+          resetKey={epoch}
           onAction={() => {
             setSecret(null);
             setProblem(null);
@@ -193,7 +201,7 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
           </div>
           <div className="space-y-1">
             <Label htmlFor={ids.token}>Bearer token (optional)</Label>
-            <Input id={ids.token} type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+            <Input id={ids.token} type="password" autoComplete="new-password" data-1p-ignore="" data-lpignore="true" value={token} onChange={(e) => setToken(e.target.value)} />
             <p className="text-xs text-muted-foreground">Stored encrypted and never shown again. Leave it empty to keep the one stored for the same URL.</p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -207,15 +215,15 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
         </form>
       ) : active ? (
         <div className="flex flex-wrap gap-2">
-          <Button ref={changeButton} variant="outline" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => { trigger.current = changeButton.current; setUrl(""); setToken(""); setProblem(null); setEditing(true); }}>
+          <Button ref={changeButton} variant="outline" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => { trigger.current = changeButton.current; resetShown(); setSecret(null); setUrl(""); setToken(""); setProblem(null); setEditing(true); }}>
             {endpoint ? "Change" : "Set endpoint"}
           </Button>
           {endpoint ? (
             <>
-              <Button ref={rotateButton} variant="outline" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => { trigger.current = rotateButton.current; setConfirming("rotate"); }}>
+              <Button ref={rotateButton} variant="outline" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => { trigger.current = rotateButton.current; resetShown(); setConfirming("rotate"); }}>
                 New signing secret
               </Button>
-              <Button ref={removeButton} variant="destructive" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => { trigger.current = removeButton.current; setConfirming("remove"); }}>
+              <Button ref={removeButton} variant="destructive" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => { trigger.current = removeButton.current; resetShown(); setConfirming("remove"); }}>
                 Remove
               </Button>
             </>
@@ -236,7 +244,10 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
             <>
               <AlertDialogHeader>
                 <AlertDialogTitle className="break-words">Make a new signing secret for “{name}”?</AlertDialogTitle>
-                <AlertDialogDescription>Agents using the old secret will reject signed offers until they get the new one. The new secret is shown once.</AlertDialogDescription>
+                <AlertDialogDescription>
+                  Agents using the old secret will reject signed offers until they get the new one. The new secret is shown once.
+                  {endpoint?.delivery === "nudge" ? " On this nudge endpoint it also clears the proof of control and turns nudges off, until you verify again and an admin turns them back on." : ""}
+                </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel onClick={() => setConfirming(null)}>Keep the current one</AlertDialogCancel>

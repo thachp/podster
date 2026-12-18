@@ -384,3 +384,112 @@ describe("who sees it", () => {
     for (const name of ["Stage a new token", "Stage a new secret", "Promote now", "Withdraw", "Stage another"]) expect(here.queryByRole("button", { name })).toBeNull();
   });
 });
+
+describe("review fixes", () => {
+  it("clears a secret the rotation showed when the section's own Change, New signing secret or Save acts, so two never show", async () => {
+    answer = (url, method, body) => {
+      if (method !== "PUT") return undefined;
+      const b = body as Record<string, unknown>;
+      if (b.next_secret === "stage") return becomes({ next_secret_state: "staged", next_secret_expires_at: IN_7_DAYS }, { next_signing_secret: SECRET });
+      if (b.rotate_secret) return becomes({ next_secret_state: "none", next_secret_expires_at: null }, { signing_secret: SECRET_2 });
+      return undefined;
+    };
+    const user = userEvent.setup();
+    render(<Screen />);
+    const here = await section();
+    await user.click(here.getByRole("button", { name: "Stage a new secret" }));
+    expect(await here.findByText(SECRET)).toBeTruthy();
+    await user.click(here.getByRole("button", { name: "Change" }));
+    nowhere(SECRET);
+    await user.click(here.getByRole("button", { name: "Cancel" }));
+    // Staged again, then New signing secret: only the new one shows.
+    await user.click(await here.findByRole("button", { name: "Stage another" }));
+    expect(await here.findByText(SECRET)).toBeTruthy();
+    await user.click(here.getByRole("button", { name: "New signing secret" }));
+    nowhere(SECRET);
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Make a new secret" }));
+    expect(await here.findByText(SECRET_2)).toBeTruthy();
+    nowhere(SECRET);
+  });
+
+  it("words 503 token_storage_unavailable as a refusal when staging or promoting, never as a lost answer", async () => {
+    answer = (url, method) => (method === "PUT" ? refuse(503, "token_storage_unavailable") : undefined);
+    const user = userEvent.setup();
+    render(<Screen />);
+    let here = await section();
+    await user.click(here.getByRole("button", { name: "Stage a new token" }));
+    await user.type(here.getByLabelText("New token"), TOKEN);
+    await user.click(here.getByRole("button", { name: "Stage token" }));
+    let alert = await here.findByRole("alert");
+    expect(alert.textContent).toContain("503 token_storage_unavailable");
+    expect(alert.textContent).toContain("Nothing changed.");
+    nowhere(TOKEN);
+    await user.click(here.getByRole("button", { name: "Stage a new secret" }));
+    await waitFor(() => expect(here.getByRole("alert").textContent).toContain("signing secret just now"));
+    expect(screen.queryByText(/We couldn't confirm that/)).toBeNull();
+  });
+
+  it("words 503 token_storage_unavailable when promoting a staged token", async () => {
+    agent = { ...BASE, a2a_endpoint: { ...OFFERS, next_token_state: "stored", next_expires_at: IN_7_DAYS } };
+    answer = (url, method) => (method === "PUT" ? refuse(503, "token_storage_unavailable") : undefined);
+    const user = userEvent.setup();
+    render(<Screen />);
+    const here = await section();
+    await user.click(here.getByRole("button", { name: "Promote now" }));
+    expect((await here.findByRole("alert")).textContent).toContain("503 token_storage_unavailable");
+    expect(here.getByText("New token staged · expires in 7 days")).toBeTruthy();
+    expect(screen.queryByText(/We couldn't confirm that/)).toBeNull();
+  });
+
+  it("keeps password managers off both token fields", async () => {
+    const user = userEvent.setup();
+    render(<Screen />);
+    const here = await section();
+    await user.click(here.getByRole("button", { name: "Stage a new token" }));
+    const next = here.getByLabelText("New token");
+    for (const field of [next]) {
+      expect(field).not.toHaveAttribute("name");
+      expect(field).toHaveAttribute("autocomplete", "new-password");
+      expect(field).toHaveAttribute("data-1p-ignore");
+      expect(field).toHaveAttribute("data-lpignore", "true");
+    }
+    await user.click(here.getByRole("button", { name: "Cancel" }));
+    await user.click(here.getByRole("button", { name: "Change" }));
+    const set = here.getByLabelText("Bearer token (optional)");
+    expect(set).not.toHaveAttribute("name");
+    expect(set).toHaveAttribute("autocomplete", "new-password");
+    expect(set).toHaveAttribute("data-1p-ignore");
+    expect(set).toHaveAttribute("data-lpignore", "true");
+  });
+
+  it("says a verify made the new secret current only when the answer has nothing staged", async () => {
+    agent = { ...BASE, a2a_endpoint: { ...NUDGE, next_secret_state: "staged", next_secret_expires_at: IN_7_DAYS } };
+    answer = (url, method) => (url.endsWith("/verify") && method === "POST" ? Response.json({ ...endpointNow(), verified: true }) : undefined);
+    const user = userEvent.setup();
+    render(<Screen />);
+    const here = await section();
+    await user.click(here.getByRole("button", { name: "Verify under the new secret" }));
+    expect(await here.findByText("Verified. The new secret is still staged, so it isn't current yet.")).toBeTruthy();
+    expect(here.queryByText(/It's current now/)).toBeNull();
+  });
+
+  it("says plainly that a switched-off endpoint can't be challenged", async () => {
+    agent = { ...BASE, a2a_endpoint: { ...NUDGE, next_secret_state: "staged", next_secret_expires_at: IN_7_DAYS } };
+    answer = (url, method) => (url.endsWith("/verify") && method === "POST" ? refuse(409, "endpoint_switched_off") : undefined);
+    const user = userEvent.setup();
+    render(<Screen />);
+    const here = await section();
+    await user.click(here.getByRole("button", { name: "Verify under the new secret" }));
+    expect((await here.findByRole("alert")).textContent).toContain("It's switched off");
+  });
+
+  it("says, before a new signing secret on a nudge endpoint, that it clears the proof and turns nudges off", async () => {
+    agent = { ...BASE, a2a_endpoint: NUDGE };
+    const user = userEvent.setup();
+    render(<Screen />);
+    const here = await section();
+    await user.click(here.getByRole("button", { name: "New signing secret" }));
+    expect((await screen.findByRole("alertdialog")).textContent).toContain("clears the proof of control and turns nudges off");
+  });
+});
+

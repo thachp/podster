@@ -119,4 +119,23 @@ describe("an agent the organization owns, for its admins", () => {
     await show();
     expect(screen.queryByRole("heading", { name: "A2A endpoint" })).toBeNull();
   });
+
+  it("keeps a secret shown once on screen when reading the agent again fails, and says it couldn't refresh", async () => {
+    const endpoint = { url: "https://menu-agent.example/a2a", version: 1, enabled: true, consecutive_failures: 0, has_token: false, token_state: "none", set_at: 1, delivery: "offers", next_token_state: "none", next_expires_at: null, next_secret_state: "none", next_secret_expires_at: null, next_secret_answering: false };
+    replies.set(`/api/agents/${AGENT}`, { ok: true, data: { id: AGENT, org_id: "org_a", name: "Menu Agent", generation: 1, status: "active", inbox_unread: 0, wake: null, a2a_endpoint: endpoint } });
+    const secret = "a2asec_" + "e".repeat(64);
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (url === `/api/agents/${AGENT}/a2a-endpoint` && init.method === "PUT") return Response.json({ ...endpoint, next_secret_state: "staged", next_secret_expires_at: Date.now() + 86_400_000, next_signing_secret: secret });
+      return Response.json({ error: { code: "unavailable" } }, { status: 503 });
+    }));
+    await show();
+    const section = screen.getByRole("heading", { name: "A2A endpoint" }).closest("section")!;
+    await userEvent.click(within(section).getByRole("button", { name: "Stage a new secret" }));
+    expect(await within(section).findByText(secret)).toBeInTheDocument();
+    expect(await screen.findByText(/Couldn't refresh, so this may be out of date/)).toBeInTheDocument();
+    expect(within(section).getByText(secret)).toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: "I've copied it" }));
+    expect(document.body.textContent).not.toContain(secret);
+    vi.unstubAllGlobals();
+  });
 });

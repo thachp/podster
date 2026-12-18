@@ -45,9 +45,9 @@ function refusal(code: string, name: string, part: "token" | "secret"): Said {
     case "verify_rate_limited":
       return { title: "Too many challenges this hour", text: `${name} has had ${HOURLY} challenges in the last hour, across all its secrets. Try again later. No rotation, new address or delete resets this.`, code: "429 verify_rate_limited" };
     case "token_storage_unavailable":
-      return { title: "Podster can't seal it right now", text: `Podster can't store a new ${part === "token" ? "token" : "signing secret"} just now. Try again later. Nothing changed.`, code: "503 token_storage_unavailable" };
+      return { title: "Podster can't use its encryption key right now", text: `Podster can't seal or open a ${part === "token" ? "token" : "signing secret"} just now, so it refused this. Nothing changed. Try again later.`, code: "503 token_storage_unavailable" };
     case "endpoint_switched_off":
-      return { title: "The endpoint is off", text: "It was switched off after failed sends, so it can't be challenged. Setting it again turns it back on.", code: "409 endpoint_switched_off" };
+      return { title: "It's switched off", text: "Podster switched this endpoint off after failed sends, so it can't be challenged. Setting it again turns it back on.", code: "409 endpoint_switched_off" };
     case "endpoint_unverified":
       return { title: "Verify the endpoint first", text: "Nudges go on only once the endpoint has proved control. Nothing changed.", code: "409 endpoint_unverified" };
     case "endpoint_changed":
@@ -64,6 +64,8 @@ function refusal(code: string, name: string, part: "token" | "secret"): Said {
 /** What a verify answered with 200: proved, or why not. */
 function verifyAnswer(answer: RotationAnswer, underNext: boolean): Said | string {
   if (answer.verified) {
+    // Only an answer with nothing staged any more says the proof made the new secret current.
+    if (underNext && answer.next_secret_state !== "none") return "Verified. The new secret is still staged, so it isn't current yet.";
     if (underNext) return `Proved under the new secret. It's current now, the old one is deleted, and nudges stay ${answer.nudge_on ? "on" : "off"}.`;
     return "Verified. An admin of its organization can turn nudges on.";
   }
@@ -85,6 +87,8 @@ type Props = {
   send: EndpointSend;
   /** Called before any action here, so a secret shown elsewhere in the section is cleared too. */
   onAction?: () => void;
+  /** Changes whenever the section around it acts on its own (Change, Save, New signing secret, Remove): a shown secret goes. */
+  resetKey?: number;
   now?: number;
 };
 
@@ -96,7 +100,7 @@ type Props = {
  * action here or leaving the page: never in a URL, storage or a log. One rotation at a time (`409 rotation_pending`). A nudge
  * endpoint's secret rotation ends with Verify; promoting it by hand clears the proof and the nudge switch.
  */
-export function A2aRotation({ name, endpoint, active, saving, send, onAction, now = Date.now() }: Props) {
+export function A2aRotation({ name, endpoint, active, saving, send, onAction, resetKey = 0, now = Date.now() }: Props) {
   const ids = { token: useId(), tokenNote: useId(), tokenProblem: useId(), secret: useId(), nudge: useId(), nudgeAbout: useId() };
   const nudge = endpoint.delivery === "nudge";
   const tokenState = endpoint.next_token_state ?? "none";
@@ -117,6 +121,12 @@ export function A2aRotation({ name, endpoint, active, saving, send, onAction, no
   useEffect(() => {
     if (form) tokenField.current?.focus();
   }, [form]);
+  // The section's own actions clear what this one showed or said.
+  useEffect(() => {
+    setShown(null);
+    setSaid(null);
+    setDone(null);
+  }, [resetKey]);
 
   /** Every action starts here: whatever was shown or said before is gone, so a secret is never shown twice. */
   const begin = () => {
@@ -244,9 +254,11 @@ export function A2aRotation({ name, endpoint, active, saving, send, onAction, no
       <Input
         ref={tokenField}
         id={ids.token}
-        name="next_token"
         type="password"
-        autoComplete="off"
+        // A password manager mustn't offer to save it: no name, a new-password hint, and the managers' own opt-outs.
+        autoComplete="new-password"
+        data-1p-ignore=""
+        data-lpignore="true"
         spellCheck={false}
         defaultValue=""
         placeholder="Paste the token your endpoint will accept"

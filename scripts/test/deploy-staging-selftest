@@ -892,14 +892,14 @@ check "with no secrets at all it deploys: exit 0" deploy 0
 fresh
 echo '[{"name":"A2A_TOKEN_KEY","type":"secret_text"}]' > "$fix/secret-list"
 check "a secret the code reads as a secret, by name, deploys: exit 0" deploy 0
-check "  and says no release secret is set" said '^release \(M6\) secrets set: 0 of 12; not set: CONTENT_ACCOUNT_ID, '
+check "  and says no release secret is set" said '^release \(M6\) secrets set: 0 of 14; not set: CONTENT_ACCOUNT_ID, '
 check "  and, with none set, no reminder of the account check" never_said "their values can't be read here"
 fresh
 
 # --- the release settings are secrets by design (audit item E3, 2026-11-23) ---
 echo '[{"name":"CONTENT_SCRIPTS_TOKEN","type":"secret_text"},{"name":"CUSTOM_HOSTNAME_ZONE_ID","type":"secret_text"},{"name":"GITHUB_RELEASE_APP_KEY","type":"secret_text"}]' > "$fix/secret-list"
 check "release secrets read with crate::secret, or by the release App's names, deploy: exit 0" deploy 0
-check "  and are counted by name" said '^release \(M6\) secrets set: 3 of 12; not set: CONTENT_ACCOUNT_ID, CONTENT_DISPATCH_NAMESPACE, CONTENT_KV_NAMESPACE_ID, CONTENT_DOMAIN, CONTENT_ROUTING_TOKEN, CONTENT_STORE_TOKEN, CUSTOM_HOSTNAME_TOKEN, GITHUB_RELEASE_APP_ID, GITHUB_RELEASE_INSTALLATION_ID$'
+check "  and are counted by name" said '^release \(M6\) secrets set: 3 of 14; not set: CONTENT_ACCOUNT_ID, CONTENT_DISPATCH_NAMESPACE, CONTENT_KV_NAMESPACE_ID, CONTENT_DOMAIN, CONTENT_ROUTING_TOKEN, CONTENT_STORE_TOKEN, CUSTOM_HOSTNAME_TOKEN, GITHUB_RELEASE_APP_ID, GITHUB_RELEASE_INSTALLATION_ID, CONTENT_VERSIONS_TOKEN, CONTENT_WORKER_VERSIONS$'
 check "  and a plain setting beside them is still guarded" said 'no secret holds any of: .*PUBLIC_ROOMS'
 check "  and the account check is said to be the owner's, since no value can be read" said "^release \\(M6\\): their values can't be read here, so that CONTENT_ACCOUNT_ID isn't the podster.dev account"
 fresh
@@ -977,7 +977,7 @@ done
 # docs/staging.md.
 # The module's path goes in the environment, not as an argument, which would run its command line instead.
 release_names=$(SETTING_NAMES="$scripts/setting-names.mjs" node --input-type=module -e 'const { RELEASE_SECRETS } = await import(process.env.SETTING_NAMES); console.log(RELEASE_SECRETS.join("\n"))')
-check "there are twelve release secrets" test "$(grep -c . <<< "$release_names")" -eq 12
+check "there are fourteen release secrets, the version check's two among them" test "$(grep -c . <<< "$release_names")" -eq 14
 check "the real source's release secrets are consistent" bash -c 'node "$1" release "$2" <<< "[]"' _ "$scripts/setting-names.mjs" "$scripts/../apps/api/src"
 # Every secret docs/staging.md has the owner put on the API Worker stays out of the list, or the guard would refuse
 # every deploy.

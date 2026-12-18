@@ -48,6 +48,7 @@ mod task_keys;
 #[cfg(feature = "failpoints")]
 mod test_clock;
 mod wake;
+mod worker_versions;
 mod workspace;
 
 use error::ApiError;

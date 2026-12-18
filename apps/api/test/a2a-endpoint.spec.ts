@@ -152,7 +152,7 @@ describe("the bearer token", () => {
     }
     expect(await claim(agent)).toEqual({
       send: true, agent_id: agent.id, org_id: ORG, generation: 1, url: URL_A, version: 1, signing_secret: made.body.signing_secret, token: TOKEN,
-      token_seq: 1, setter: { person: ADMIN.id, org: ORG, since: 1 },
+      token_seq: 1, secret_seq: 1, setter: { person: ADMIN.id, org: ORG, since: 1 },
     });
   });
 

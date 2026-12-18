@@ -66,6 +66,10 @@ export const RELEASE_SECRETS = [
   "GITHUB_RELEASE_APP_ID",
   "GITHUB_RELEASE_INSTALLATION_ID",
   "GITHUB_RELEASE_APP_KEY",
+  // The content and outbound Workers' version check (ruling 121): its read token and the owner's record. Its switch,
+  // CONTENT_VERSION_CHECK, is a plain variable, never a secret.
+  "CONTENT_VERSIONS_TOKEN",
+  "CONTENT_WORKER_VERSIONS",
 ];
 
 function rustFiles(dir) {

@@ -228,7 +228,7 @@ function contractRoutes() {
  * provider's two namespaces, which only this partition's calls name (`CONTENT_PARTITIONS` in test/fake-content.ts),
  * and the GitHub fake its calls reach.
  */
-const pool = (partition: ContentPartition, github: GithubFake = "shared", stripeKey: string = FAKE_STRIPE.testKey, paidTasks = false, ideaRewards = false) =>
+const pool = (partition: ContentPartition, github: GithubFake = "shared", stripeKey: string = FAKE_STRIPE.testKey, paidTasks = false, ideaRewards = false, versionCheck = false) =>
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
@@ -256,6 +256,9 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
           // Idea rewards' switch (issue 919, slice R4): unset, as every environment has it, but in the one project whose files
           // test what it lets through (`IDEA_REWARDS_ON` below). No environment is switched on by this.
           ...(ideaRewards ? { IDEA_REWARDS: "true" } : {}),
+          // The version check's switch and the owner's record (ruling 121): unset, as every environment has them, but in
+          // the one project whose file shows the variable itself switches the check on (`VERSION_CHECK_ON` below).
+          ...(versionCheck ? { CONTENT_VERSION_CHECK: "true", CONTENT_WORKER_VERSIONS: FAKE_CONTENT.workerVersions } : {}),
           PREVIEW_TICKET_KEY: `test-run:${previewSeed}`,
           TEST_PREVIEW_TICKET_PUBLIC: previewPublic,
           SCANNER_SECRET: "test-scanner-secret",
@@ -316,6 +319,10 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
           CONTENT_DOMAIN: FAKE_CONTENT.domain,
           CONTENT_SCRIPTS_TOKEN: FAKE_CONTENT.scriptsToken,
           CONTENT_ROUTING_TOKEN: FAKE_CONTENT.routingToken,
+          // The version check's own read token (ruling 121), pointing at the stand-in. A test value: no environment binds
+          // this name, the real token is the owner's to make, and the check is off unless a test switches it on.
+          // `CONTENT_WORKER_VERSIONS`, the owner's record, is bound in no project: `worker-versions.spec.ts` gives it.
+          CONTENT_VERSIONS_TOKEN: FAKE_CONTENT.versionsToken,
           // The app stores' own credential (M6 stage 1), on the content provider's account, pointing at D1's stand-in.
           // A test value: no environment binds this name, and the real token is the owner's to make.
           CONTENT_STORE_TOKEN: FAKE_STORES.token,
@@ -384,6 +391,7 @@ const OWN_PARTITION: Record<Exclude<ContentPartition, "default">, string> = {
   "preview-hostname": "test/preview-hostname.spec.ts",
   "demo-hostname": "test/demo-hostname.spec.ts",
   takedown: "test/takedown.spec.ts",
+  "worker-versions": "test/worker-versions.spec.ts",
 };
 /** The spec file that owns a GitHub fake of its own (`GITHUB_FAKES` above). */
 const OWN_GITHUB = "test/provisioning.spec.ts";
@@ -392,6 +400,8 @@ const LIVE_STRIPE_KEY = "test/stripe-live-key.spec.ts";
 /** The spec files whose pool has `PAID_TASKS` switched on (issue 846, slices P4 to P8, P5b and P9b). Every other file's has it off. */
 const PAID_TASKS_ON = ["test/payouts.spec.ts", "test/payments.spec.ts", "test/payment-release.spec.ts", "test/payment-refunds.spec.ts", "test/operator-payments.spec.ts", "test/payment-close.spec.ts", "test/payment-agents.spec.ts", "test/paid-tasks-p9b.spec.ts"];
 /** The spec files whose pool has `IDEA_REWARDS` and `PAID_TASKS` switched on (issue 919, slice R4). Every other file's has it unset. */
+/** The spec file whose pool has `CONTENT_VERSION_CHECK` set to "true" as a variable (ruling 121). Every other file's has it unset. */
+const VERSION_CHECK_ON = "test/worker-versions-on.spec.ts";
 const IDEA_REWARDS_ON = ["test/idea-ledger.spec.ts", "test/idea-rounds.spec.ts", "test/idea-reward-lines.spec.ts", "test/idea-reward-payouts.spec.ts"];
 // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
 //
@@ -421,7 +431,8 @@ function roomSteps(): Record<string, { step: number; sql: string }> {
 export default defineConfig({
   test: {
     projects: [
-      { plugins: [pool("default")], test: { ...shared, name: "api", include: ["test/**/*.spec.ts"], exclude: [...Object.values(OWN_PARTITION), OWN_GITHUB, LIVE_STRIPE_KEY, ...PAID_TASKS_ON, ...IDEA_REWARDS_ON] } },
+      { plugins: [pool("default")], test: { ...shared, name: "api", include: ["test/**/*.spec.ts"], exclude: [...Object.values(OWN_PARTITION), OWN_GITHUB, LIVE_STRIPE_KEY, ...PAID_TASKS_ON, ...IDEA_REWARDS_ON, VERSION_CHECK_ON] } },
+      { plugins: [pool("default", "shared", FAKE_STRIPE.testKey, false, false, true)], test: { ...shared, name: "version-check-on", include: [VERSION_CHECK_ON] } },
       { plugins: [pool("default", "shared", FAKE_STRIPE.liveKey)], test: { ...shared, name: "stripe-live-key", include: [LIVE_STRIPE_KEY] } },
       { plugins: [pool("default", "shared", FAKE_STRIPE.testKey, true)], test: { ...shared, name: "paid-tasks-on", include: PAID_TASKS_ON } },
       { plugins: [pool("default", "shared", FAKE_STRIPE.testKey, true, true)], test: { ...shared, name: "idea-rewards-on", include: IDEA_REWARDS_ON } },

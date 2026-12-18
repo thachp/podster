@@ -1,6 +1,13 @@
 # Checking the content and outbound Workers' deployed versions
 
-Status: **Proposed.** A short design for the M6 security review's F-3 (threat T22), written on 2026-12-16 so the architect can rule before anything is built. **Nothing is built.** Line references are to `origin/main` at `2227fc73`. Switching the check on, the read token and the recorded versions on any deployment are the owner's.
+Status: **Accepted** for the four answers in section 5, by [ruling 121](RULINGS.md#ruling-121) (2026-12-16), and **built, off:** `apps/api/src/worker_versions.rs`, `crates/core/src/worker_version.rs` and the printed record in `scripts/deploy-content`. A short design for the M6 security review's F-3 (threat T22), written on 2026-12-16 so the architect could rule before anything was built. Line references are to `origin/main` at `2227fc73`. Switching the check on, the read token and the recorded versions on any deployment are the owner's, after the security review in section 4. The pushed operator email of question 4 is still owed before production.
+
+**As built (2026-12-16, PR 1298):**
+
+- **What the token can read.** Workers Scripts Read is account-wide. `CONTENT_VERSIONS_TOKEN` can read every script on the second account, every app's code and its plain-text bindings included, though it can change nothing. The API sends it only on the two deployments reads, and never logs it.
+- **Who can read the findings.** `listTakedownFindings` answers only while `RELEASES` is on (operators only), so with release off nobody reads these findings, even with the check on.
+- **A match deletes the difference.** A later pass that reads a match deletes the `worker_version_differs` row, so a swap that was put back before anyone read the record leaves no row. The operator alert emails of ruling 123, being built, send the difference as it first appears and send a cleared email when it goes, which keeps the evidence.
+- **Statuses.** Besides `refused` (401/403) and `unavailable` (no answer, 429, 5xx), every other status, a 404 for a missing Worker among them, is `unshaped`.
 
 Companions: [ADR 0010](../adr/0010-release-and-the-content-domain.md) · [M6 security review](../security/m6-review.md) · [Staging settings](../staging.md) · [Architecture](ARCHITECTURE.md).
 

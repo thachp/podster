@@ -908,7 +908,7 @@ The architect proposes the gate call, for the owner to review.
 - **Before production, 5:**
   - F-1: the write cap doesn't count store writes an app makes while handling a read.
   - F-2: no spend ceiling on the second account is recorded.
-  - F-3: the reconcile doesn't compare the content and outbound Workers' deployed versions, which the threat model counts on.
+  - F-3: the reconcile doesn't compare the content and outbound Workers' deployed versions, which the threat model counts on. **Built, off** (ruling 121, [WORKER-VERSION-RECONCILE.md](spec/WORKER-VERSION-RECONCILE.md)): a 5-minute check behind `CONTENT_VERSION_CHECK`, which no environment sets. Switching it on, its read token and the record are the owner's, after its security review; a pushed operator email is still owed before production.
   - F-4: the store token reaches every app's data. Its D1-Edit-only repeat on the second account is still owed.
   - F-5: CX1's deletion is guaranteed by the code once a store provider is set and hosts are confirmed down, but it was never seen against real D1.
 - **Nits, 5:**

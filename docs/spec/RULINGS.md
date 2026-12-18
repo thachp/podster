@@ -708,3 +708,14 @@ Addendum 2, 2026-12-18, architect, after the delta review of PR 1303 (no must-fi
 4. **Overlap length.** The same 7 days, the shared constant renamed `NEXT_CREDENTIAL_OVERLAP_MS` in `crates/egress`.
 
 The new secret is shown once, when it's staged, and never again. The audit is ID-only, in the existing `a2a_token_audit`, and no room event is added. The pure decisions are in `crates/egress`.
+
+### Ruling 125
+
+2026-12-18, [MODERATION-CLOSE-REPORT.md](MODERATION-CLOSE-REPORT.md) (PR 1304), architect, under the owner's delegation, on [ruling 120](#ruling-120)'s owed way for reports to close. The four recommended answers in its section 4 are accepted as written:
+
+1. **App reports close too.** `closeReport` closes a room's report or an app's, and the retention pass gains the `app_report` table.
+2. **No reopen.** A person can file again, and an operator can still act by report on a closed room report.
+3. **No bulk close, for now.** One report per request.
+4. **A demo screen first.** The operator Reports screen with "Close without action" is added to `apps/demo` first (PR 1305, spec-reviewed clean), built in parallel with the server and contract, which merge first.
+
+Clarification, part of this ruling: the report list shows only when a report closed and how, `close` or `action`. It never shows the operator's ID or the close reason; those stay in the `operator_action` audit row.

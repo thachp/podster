@@ -17,7 +17,12 @@
 //!   second, staged `next` token may wait beside the current one, so at most two are held. Podster keeps sending the
 //!   current one; a 401 or 403 is resent once with the next one, and a 2xx to that promotes it ([`decide_token_report`]).
 //!   The setter may also promote it outright or withdraw it ([`decide_next`]). Not promoted within
-//!   [`NEXT_TOKEN_OVERLAP_MS`], it's dropped and the current one stays. Neither token is ever shown.
+//!   [`NEXT_CREDENTIAL_OVERLAP_MS`], it's dropped and the current one stays. Neither token is ever shown.
+//! - **The signing secret rotates the same way** (ruling 124, [A2A-SECRET-ROTATION.md](../../../docs/spec/A2A-SECRET-ROTATION.md)):
+//!   a staged next secret, sealed under its own binding and shown once when it's made, waits beside the current one. A 401
+//!   or 403 is re-signed under it and resent once, and a 2xx to that promotes it, except on a nudge endpoint, whose staged
+//!   secret is promoted only by a proof of control under it ([`decide_secret_next`], [`decide_token_report`]). Only one
+//!   credential, the token or the secret, is staged at a time.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -32,8 +37,9 @@ pub const KEY_BYTES: usize = 32;
 pub const NONCE_BYTES: usize = 12;
 /// Every sealed token starts with this, so a later scheme can be told apart.
 const SEALED_PREFIX: &str = "v1:";
-/// How long a staged next token waits to be accepted or promoted before it's dropped: 7 days, fixed (ruling 122, Q1).
-pub const NEXT_TOKEN_OVERLAP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// How long a staged next token or next signing secret waits to be accepted or promoted before it's dropped: 7 days, fixed
+/// (ruling 122, Q1; ruling 124 shares it with the signing secret).
+pub const NEXT_CREDENTIAL_OVERLAP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The URL rule is wake's (decision 134): `https`, a public DNS name, no IP address in any form, no credentials, the default
 /// port, not `podster.dev`. Returns the normalized URL.
@@ -155,7 +161,7 @@ pub enum NextReason {
     Explicit,
     /// The endpoint answered a send with it.
     Accepted,
-    /// Not promoted within [`NEXT_TOKEN_OVERLAP_MS`].
+    /// Not promoted within [`NEXT_CREDENTIAL_OVERLAP_MS`].
     Expired,
     /// Another next token was staged, or the current one was replaced directly.
     Replaced,
@@ -165,6 +171,8 @@ pub enum NextReason {
     UrlChanged,
     /// Deleted, disconnected, revoked, or its setter left the organization.
     Deleted,
+    /// A nudge endpoint proved control under the staged signing secret (ruling 124).
+    Proved,
 }
 
 impl NextReason {
@@ -178,6 +186,7 @@ impl NextReason {
             NextReason::Cleared => "cleared",
             NextReason::UrlChanged => "url_changed",
             NextReason::Deleted => "deleted",
+            NextReason::Proved => "proved",
         }
     }
 }
@@ -202,8 +211,12 @@ pub enum NextRefusal {
     TokenAndNext,
     /// A next-token change with a new URL, delivery mode, or a set after a delete: a new registration has nothing to overlap.
     NewRegistration,
-    /// `promote_next` with nothing staged.
+    /// `promote_next` with nothing staged, or a secret's `promote` or `withdraw` with nothing staged.
     NothingStaged,
+    /// `next_secret` with `rotate_secret`, `next_token` or `promote_next` in one request (ruling 124).
+    SecretAndOther,
+    /// Staging a token while a secret is staged, or the reverse: `409 rotation_pending`, one rotation at a time (ruling 124).
+    RotationPending,
 }
 
 /// Decides what a set does to the staged next token. `version_moves` is whether this set makes a new registration, from
@@ -238,9 +251,51 @@ pub fn decide_next(
     })
 }
 
-/// When a next token staged at `set_at` stops counting: [`NEXT_TOKEN_OVERLAP_MS`] later.
+/// Decides what a set does to the staged next signing secret (ruling 124). `version_moves` is whether this set makes a new
+/// registration, from [`decide_set`]; `rotate_secret` whether it replaces the current secret at once. `other_rotation` is
+/// whether the request also names `next_token` or `promote_next`. `staged` is whether a next secret is staged now and not
+/// past its window, and `token_staged` the same for a next token, so expiry is applied first. Staging needs nothing else
+/// staged: one rotation at a time, since a resend can't tell which credential the endpoint switched.
+pub fn decide_secret_next(
+    version_moves: bool,
+    rotate_secret: bool,
+    other_rotation: bool,
+    next: NextChange,
+    staged: bool,
+    token_staged: bool,
+) -> Result<NextEffect, NextRefusal> {
+    if next != NextChange::Unchanged {
+        if rotate_secret || other_rotation {
+            return Err(NextRefusal::SecretAndOther);
+        }
+        if version_moves {
+            return Err(NextRefusal::NewRegistration);
+        }
+    }
+    Ok(match next {
+        NextChange::Unchanged if !staged => NextEffect::Keep,
+        NextChange::Unchanged if version_moves => NextEffect::Drop(NextReason::UrlChanged),
+        NextChange::Unchanged if rotate_secret => NextEffect::Drop(NextReason::Replaced),
+        NextChange::Unchanged => NextEffect::Keep,
+        NextChange::Stage if token_staged => return Err(NextRefusal::RotationPending),
+        NextChange::Stage => NextEffect::Stage { replacing: staged },
+        NextChange::Withdraw if staged => NextEffect::Drop(NextReason::Explicit),
+        NextChange::Promote if staged => NextEffect::Promote(NextReason::Explicit),
+        NextChange::Withdraw | NextChange::Promote => return Err(NextRefusal::NothingStaged),
+    })
+}
+
+/// Whether a set may stage a next token, given whether a next secret is staged now (ruling 124): one rotation at a time.
+pub fn token_stage_allowed(next: NextChange, secret_staged: bool) -> Result<(), NextRefusal> {
+    if next == NextChange::Stage && secret_staged {
+        return Err(NextRefusal::RotationPending);
+    }
+    Ok(())
+}
+
+/// When a next token staged at `set_at` stops counting: [`NEXT_CREDENTIAL_OVERLAP_MS`] later.
 pub fn next_expires_at(set_at: i64) -> i64 {
-    set_at.saturating_add(NEXT_TOKEN_OVERLAP_MS)
+    set_at.saturating_add(NEXT_CREDENTIAL_OVERLAP_MS)
 }
 
 /// Whether a staged next token is past its window at `now`, and so is dropped by the next claim, read or set.
@@ -248,13 +303,15 @@ pub fn next_expired(expires_at: Option<i64>, now: i64) -> bool {
     expires_at.is_some_and(|at| now >= at)
 }
 
-/// Which token a send was accepted with.
+/// Which credentials a send was accepted with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
-    /// The current token, or no token when none is stored.
+    /// The current token and secret, or no token when none is stored.
     Current,
     /// The staged next token, on the one resend after a 401 or 403.
     Next,
+    /// The staged next signing secret, on the one resend after a 401 or 403, re-signed under it (ruling 124).
+    NextSecret,
 }
 
 /// Where the endpoint's tokens stand when a report arrives.
@@ -268,6 +325,12 @@ pub struct TokensNow {
     pub token_seq: u64,
     /// The staged next token's sequence number, if one is staged and not past its window.
     pub next_seq: Option<u64>,
+    /// The current signing secret's sequence number. It moves whenever the current secret changes (ruling 124).
+    pub secret_seq: u64,
+    /// The staged next secret's sequence number, if one is staged and not past its window.
+    pub next_secret_seq: Option<u64>,
+    /// Whether a 2xx under the staged secret promotes it: false for a nudge endpoint, whose secret only a proof promotes.
+    pub secret_promotes_on_send: bool,
 }
 
 /// One send's report, with the token numbers its claim pinned.
@@ -281,12 +344,17 @@ pub struct TokenReport {
     pub accepted: Option<Slot>,
     /// The next token's sequence number the claim held, if it held one.
     pub next_seq: Option<u64>,
+    /// The current secret's sequence number the claim held. `None` from a sender that predates ruling 124.
+    pub secret_seq: Option<u64>,
+    /// The next secret's sequence number the claim held, if it held one.
+    pub next_secret_seq: Option<u64>,
 }
 
-/// What a report does: whether the staged next token is promoted, and how the result counts.
+/// What a report does: whether the staged next token or next secret is promoted, and how the result counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReportDecision {
     pub promote: bool,
+    pub promote_secret: bool,
     pub outcome: ReportOutcome,
 }
 
@@ -294,9 +362,14 @@ pub struct ReportDecision {
 /// only if that same next token is still staged, for the same registration: one restaged or withdrawn meanwhile promotes
 /// nothing. A result counts only for the token in force now, so a send still holding a token that was replaced since can't
 /// switch the endpoint off or reset its count. A resend that was refused too is one report, so one failure.
+///
+/// Ruling 124: the same holds for the signing secret. A 2xx to the resend under the staged secret promotes it if that same
+/// one is still staged, unless the endpoint is a nudge one, where it only counts; and a result counts only for the secret
+/// in force now.
 pub fn decide_token_report(now: TokensNow, report: TokenReport) -> ReportDecision {
     let ignored = ReportDecision {
         promote: false,
+        promote_secret: false,
         outcome: ReportOutcome::Ignored,
     };
     let count = |ok| decide_report(now.version, now.enabled, now.failures, report.version, ok);
@@ -309,6 +382,20 @@ pub fn decide_token_report(now: TokensNow, report: TokenReport) -> ReportDecisio
             if same_next {
                 ReportDecision {
                     promote: true,
+                    promote_secret: false,
+                    outcome: count(report.ok),
+                }
+            } else {
+                ignored
+            }
+        }
+        Some(Slot::NextSecret) => {
+            let same_next =
+                now.next_secret_seq.is_some() && report.next_secret_seq == now.next_secret_seq;
+            if same_next {
+                ReportDecision {
+                    promote: false,
+                    promote_secret: now.secret_promotes_on_send,
                     outcome: count(report.ok),
                 }
             } else {
@@ -316,11 +403,14 @@ pub fn decide_token_report(now: TokensNow, report: TokenReport) -> ReportDecisio
             }
         }
         Some(Slot::Current) | None => {
-            if report.token_seq.is_some_and(|seq| seq != now.token_seq) {
+            if report.token_seq.is_some_and(|seq| seq != now.token_seq)
+                || report.secret_seq.is_some_and(|seq| seq != now.secret_seq)
+            {
                 ignored
             } else {
                 ReportDecision {
                     promote: false,
+                    promote_secret: false,
                     outcome: count(report.ok),
                 }
             }
@@ -346,6 +436,12 @@ fn binding(agent: &str, version: u64) -> String {
 /// and a restaged one's value never opens as another's.
 fn next_binding(agent: &str, version: u64, next_seq: u64) -> String {
     format!("podster-a2a-token-next:{agent}:{version}:{next_seq}")
+}
+
+/// What a staged next signing secret is bound to (ruling 124): its own label, so it never opens as a token, and its
+/// sequence number, so a restaged one's value never opens as another's.
+fn next_secret_binding(agent: &str, version: u64, next_secret_seq: u64) -> String {
+    format!("podster-a2a-secret-next:{agent}:{version}:{next_secret_seq}")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -404,6 +500,39 @@ pub fn open_next(
     stored: &str,
 ) -> Result<String, SealError> {
     open_bound(key, &next_binding(agent, version, next_seq), stored)
+}
+
+/// Seals a staged next signing secret (ruling 124), bound to its agent, version and sequence number. The current secret is
+/// stored as it is, since it signs every send; only the staged one waits sealed.
+pub fn seal_next_secret(
+    key: &[u8],
+    nonce: &[u8; NONCE_BYTES],
+    agent: &str,
+    version: u64,
+    next_secret_seq: u64,
+    secret: &str,
+) -> Result<String, SealError> {
+    seal_bound(
+        key,
+        nonce,
+        &next_secret_binding(agent, version, next_secret_seq),
+        secret,
+    )
+}
+
+/// Opens a staged next signing secret, only for the agent, version and sequence number it was sealed for.
+pub fn open_next_secret(
+    key: &[u8],
+    agent: &str,
+    version: u64,
+    next_secret_seq: u64,
+    stored: &str,
+) -> Result<String, SealError> {
+    open_bound(
+        key,
+        &next_secret_binding(agent, version, next_secret_seq),
+        stored,
+    )
 }
 
 fn seal_bound(
@@ -915,9 +1044,9 @@ mod tests {
 
     #[test]
     fn a_staged_token_expires_after_seven_days() {
-        assert_eq!(NEXT_TOKEN_OVERLAP_MS, 604_800_000);
+        assert_eq!(NEXT_CREDENTIAL_OVERLAP_MS, 604_800_000);
         let at = next_expires_at(1_000);
-        assert_eq!(at, 1_000 + NEXT_TOKEN_OVERLAP_MS);
+        assert_eq!(at, 1_000 + NEXT_CREDENTIAL_OVERLAP_MS);
         assert!(!next_expired(Some(at), at - 1));
         assert!(next_expired(Some(at), at));
         assert!(!next_expired(None, i64::MAX));
@@ -931,6 +1060,9 @@ mod tests {
             failures: 0,
             token_seq: 5,
             next_seq: Some(3),
+            secret_seq: 7,
+            next_secret_seq: None,
+            secret_promotes_on_send: true,
         }
     }
 
@@ -941,6 +1073,8 @@ mod tests {
             token_seq: Some(5),
             accepted,
             next_seq: Some(3),
+            secret_seq: Some(7),
+            next_secret_seq: None,
         }
     }
 
@@ -950,6 +1084,7 @@ mod tests {
             decide_token_report(tokens_now(), sent(true, Some(Slot::Next))),
             ReportDecision {
                 promote: true,
+                promote_secret: false,
                 outcome: ReportOutcome::Reset
             }
         );
@@ -958,6 +1093,7 @@ mod tests {
             decide_token_report(tokens_now(), sent(false, Some(Slot::Next))),
             ReportDecision {
                 promote: true,
+                promote_secret: false,
                 outcome: ReportOutcome::Counted(1)
             }
         );
@@ -966,6 +1102,7 @@ mod tests {
             decide_token_report(tokens_now(), sent(true, Some(Slot::Current))),
             ReportDecision {
                 promote: false,
+                promote_secret: false,
                 outcome: ReportOutcome::Reset
             }
         );
@@ -989,6 +1126,7 @@ mod tests {
                     decide_token_report(now, sent(ok, Some(Slot::Next))),
                     ReportDecision {
                         promote: false,
+                        promote_secret: false,
                         outcome: ReportOutcome::Ignored
                     }
                 );
@@ -1034,6 +1172,7 @@ mod tests {
             decide_token_report(tokens_now(), sent(false, None)),
             ReportDecision {
                 promote: false,
+                promote_secret: false,
                 outcome: ReportOutcome::Counted(1)
             }
         );
@@ -1041,6 +1180,7 @@ mod tests {
         let old = TokenReport {
             token_seq: None,
             next_seq: None,
+            secret_seq: None,
             ..sent(false, None)
         };
         assert_eq!(
@@ -1076,6 +1216,241 @@ mod tests {
     }
 
     #[test]
+    fn a_next_secret_is_staged_withdrawn_or_promoted_only_for_the_same_registration() {
+        use NextChange as N;
+        assert_eq!(
+            decide_secret_next(false, false, false, N::Stage, false, false),
+            Ok(NextEffect::Stage { replacing: false })
+        );
+        // Staging again replaces the staged one: never three secrets.
+        assert_eq!(
+            decide_secret_next(false, false, false, N::Stage, true, false),
+            Ok(NextEffect::Stage { replacing: true })
+        );
+        assert_eq!(
+            decide_secret_next(false, false, false, N::Withdraw, true, false),
+            Ok(NextEffect::Drop(NextReason::Explicit))
+        );
+        assert_eq!(
+            decide_secret_next(false, false, false, N::Promote, true, false),
+            Ok(NextEffect::Promote(NextReason::Explicit))
+        );
+        // Unlike a token's withdraw, the secret's promote and withdraw both need one staged.
+        for next in [N::Withdraw, N::Promote] {
+            assert_eq!(
+                decide_secret_next(false, false, false, next, false, false),
+                Err(NextRefusal::NothingStaged)
+            );
+        }
+        for next in [N::Stage, N::Withdraw, N::Promote] {
+            // Not with a new URL or delivery mode.
+            assert_eq!(
+                decide_secret_next(true, false, false, next, true, false),
+                Err(NextRefusal::NewRegistration)
+            );
+            // Not with rotate_secret, next_token or promote_next.
+            assert_eq!(
+                decide_secret_next(false, true, false, next, true, false),
+                Err(NextRefusal::SecretAndOther)
+            );
+            assert_eq!(
+                decide_secret_next(false, false, true, next, true, false),
+                Err(NextRefusal::SecretAndOther)
+            );
+        }
+    }
+
+    #[test]
+    fn one_rotation_at_a_time() {
+        use NextChange as N;
+        assert_eq!(
+            decide_secret_next(false, false, false, N::Stage, false, true),
+            Err(NextRefusal::RotationPending)
+        );
+        // A staged token doesn't stop the secret's withdraw or promote, and nothing else is refused for it.
+        assert_eq!(
+            decide_secret_next(false, false, false, N::Withdraw, true, true),
+            Ok(NextEffect::Drop(NextReason::Explicit))
+        );
+        assert_eq!(
+            token_stage_allowed(N::Stage, true),
+            Err(NextRefusal::RotationPending)
+        );
+        assert_eq!(token_stage_allowed(N::Stage, false), Ok(()));
+        for next in [N::Unchanged, N::Withdraw, N::Promote] {
+            assert_eq!(token_stage_allowed(next, true), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_staged_secret_goes_with_a_new_registration_or_an_immediate_rotation() {
+        use NextChange as N;
+        assert_eq!(
+            decide_secret_next(false, false, false, N::Unchanged, true, false),
+            Ok(NextEffect::Keep)
+        );
+        assert_eq!(
+            decide_secret_next(true, false, false, N::Unchanged, true, false),
+            Ok(NextEffect::Drop(NextReason::UrlChanged))
+        );
+        assert_eq!(
+            decide_secret_next(false, true, false, N::Unchanged, true, false),
+            Ok(NextEffect::Drop(NextReason::Replaced))
+        );
+        // A token change alone leaves it staged.
+        assert_eq!(
+            decide_secret_next(false, false, false, N::Unchanged, true, true),
+            Ok(NextEffect::Keep)
+        );
+        for moves in [false, true] {
+            for rotate in [false, true] {
+                assert_eq!(
+                    decide_secret_next(moves, rotate, false, N::Unchanged, false, false),
+                    Ok(NextEffect::Keep)
+                );
+            }
+        }
+    }
+
+    fn secret_now() -> TokensNow {
+        TokensNow {
+            next_seq: None,
+            next_secret_seq: Some(4),
+            ..tokens_now()
+        }
+    }
+
+    fn sent_secret(ok: bool, accepted: Option<Slot>) -> TokenReport {
+        TokenReport {
+            next_seq: None,
+            next_secret_seq: Some(4),
+            ..sent(ok, accepted)
+        }
+    }
+
+    #[test]
+    fn a_send_accepted_under_the_staged_secret_promotes_it_except_on_a_nudge_endpoint() {
+        assert_eq!(
+            decide_token_report(secret_now(), sent_secret(true, Some(Slot::NextSecret))),
+            ReportDecision {
+                promote: false,
+                promote_secret: true,
+                outcome: ReportOutcome::Reset
+            }
+        );
+        // A nudge endpoint's 2xx proves nothing: it counts, and the staged secret waits for a proof.
+        let nudge = TokensNow {
+            secret_promotes_on_send: false,
+            ..secret_now()
+        };
+        assert_eq!(
+            decide_token_report(nudge, sent_secret(true, Some(Slot::NextSecret))),
+            ReportDecision {
+                promote: false,
+                promote_secret: false,
+                outcome: ReportOutcome::Reset
+            }
+        );
+        // Accepted under the current secret: nothing is promoted.
+        assert_eq!(
+            decide_token_report(secret_now(), sent_secret(true, Some(Slot::Current))),
+            ReportDecision {
+                promote: false,
+                promote_secret: false,
+                outcome: ReportOutcome::Reset
+            }
+        );
+        // Both refused is one report, so one failure, and the staged one stays.
+        assert_eq!(
+            decide_token_report(secret_now(), sent_secret(false, None)),
+            ReportDecision {
+                promote: false,
+                promote_secret: false,
+                outcome: ReportOutcome::Counted(1)
+            }
+        );
+    }
+
+    #[test]
+    fn a_stale_next_secret_promotes_nothing_and_a_retired_secret_counts_nothing() {
+        // Restaged since the claim, or withdrawn, dropped or already promoted.
+        for next_secret_seq in [Some(5), None] {
+            let now = TokensNow {
+                next_secret_seq,
+                ..secret_now()
+            };
+            for ok in [true, false] {
+                assert_eq!(
+                    decide_token_report(now, sent_secret(ok, Some(Slot::NextSecret))),
+                    ReportDecision {
+                        promote: false,
+                        promote_secret: false,
+                        outcome: ReportOutcome::Ignored
+                    }
+                );
+            }
+        }
+        // Another registration: a staged secret never outlives its version.
+        let moved = TokensNow {
+            version: Some(3),
+            ..secret_now()
+        };
+        assert!(
+            !decide_token_report(moved, sent_secret(true, Some(Slot::NextSecret))).promote_secret
+        );
+        // A claim made before a promotion or immediate rotation signs with the retired secret: it counts for nothing.
+        let rotated = TokensNow {
+            secret_seq: 8,
+            failures: 2,
+            ..secret_now()
+        };
+        for accepted in [None, Some(Slot::Current)] {
+            assert_eq!(
+                decide_token_report(rotated, sent_secret(false, accepted)).outcome,
+                ReportOutcome::Ignored
+            );
+        }
+        // A sender that predates ruling 124 names no secret: counted as before.
+        let old = TokenReport {
+            secret_seq: None,
+            ..sent_secret(false, None)
+        };
+        assert_eq!(
+            decide_token_report(rotated, old).outcome,
+            ReportOutcome::SwitchedOff
+        );
+    }
+
+    #[test]
+    fn a_next_secret_never_opens_as_a_token_or_another_next_secret() {
+        let key = key();
+        let sealed =
+            seal_next_secret(&key, &nonce("secret"), "agt_1", 4, 2, "a2asec_next").unwrap();
+        assert!(!sealed.contains("a2asec_next"));
+        assert_eq!(
+            open_next_secret(&key, "agt_1", 4, 2, &sealed).unwrap(),
+            "a2asec_next"
+        );
+        assert_eq!(open(&key, "agt_1", 4, &sealed), Err(SealError::NotOpenable));
+        assert_eq!(
+            open_next(&key, "agt_1", 4, 2, &sealed),
+            Err(SealError::NotOpenable)
+        );
+        for (agent, version, seq) in [("agt_1", 4, 3), ("agt_1", 5, 2), ("agt_2", 4, 2)] {
+            assert_eq!(
+                open_next_secret(&key, agent, version, seq, &sealed),
+                Err(SealError::NotOpenable),
+                "{agent} {version} {seq}"
+            );
+        }
+        let token = seal_next(&key, &nonce("token"), "agt_1", 4, 2, "next-token").unwrap();
+        assert_eq!(
+            open_next_secret(&key, "agt_1", 4, 2, &token),
+            Err(SealError::NotOpenable)
+        );
+    }
+
+    #[test]
     fn reason_codes_are_fixed() {
         let names: Vec<&str> = [
             NextReason::Explicit,
@@ -1085,6 +1460,7 @@ mod tests {
             NextReason::Cleared,
             NextReason::UrlChanged,
             NextReason::Deleted,
+            NextReason::Proved,
         ]
         .iter()
         .map(|r| r.name())
@@ -1098,7 +1474,8 @@ mod tests {
                 "replaced",
                 "cleared",
                 "url_changed",
-                "deleted"
+                "deleted",
+                "proved"
             ]
         );
     }

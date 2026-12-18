@@ -19,11 +19,18 @@
 //! 401 or 403 once with the next one; a report that it was accepted promotes it here, in the transaction that counts the
 //! report. The setter may also promote or withdraw it. One not promoted within 7 days is dropped by the next claim, read or
 //! set. Each change is in `a2a_token_audit`, IDs and reason codes only. Neither token is ever shown.
+//!
+//! Ruling 124 ([A2A-SECRET-ROTATION.md](../../../../docs/spec/A2A-SECRET-ROTATION.md)) does the same for the signing secret:
+//! `next_secret: "stage"` makes a second secret, sealed under its own binding and shown once, beside the current one, which
+//! keeps signing. A 401 or 403 is re-signed under the staged one and resent once, and a report that it was accepted promotes
+//! it here, except for a nudge endpoint, whose staged secret only a proof of control under it promotes, keeping the opt-in.
+//! Only one rotation, the token's or the secret's, is staged at a time (`409 rotation_pending`).
 use super::*;
 use podster_egress::endpoint::{
-    check_endpoint_url, decide_next, decide_token_report, next_expired, next_expires_at, open,
-    open_next, parse_key, seal, seal_next, valid_bearer_token, NextChange, NextEffect, NextReason,
-    ReportOutcome, Slot, TokenChange, TokenReport, TokensNow, NONCE_BYTES,
+    check_endpoint_url, decide_next, decide_secret_next, decide_token_report, next_expired,
+    next_expires_at, open, open_next, open_next_secret, parse_key, seal, seal_next,
+    seal_next_secret, token_stage_allowed, valid_bearer_token, NextChange, NextEffect, NextReason,
+    NextRefusal, ReportOutcome, Slot, TokenChange, TokenReport, TokensNow, NONCE_BYTES,
 };
 use podster_egress::nudge::{
     decide_nudge, decide_opt_in, decide_set_for, decide_verify, decide_verify_result,
@@ -78,8 +85,19 @@ const ROTATION_COLUMNS: [(&str, &str); 5] = [
     ("next_expires_at", "INTEGER"),
 ];
 
+/// Ruling 124's columns: the current signing secret's sequence number, which moves whenever it changes, and the staged next
+/// secret, sealed, with its own sequence number, which only goes up, and its window. Forward-only: never dropped or changed.
+const SECRET_ROTATION_COLUMNS: [(&str, &str); 5] = [
+    ("secret_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_secret_sealed", "TEXT"),
+    ("next_secret_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_secret_set_at", "INTEGER"),
+    ("next_secret_expires_at", "INTEGER"),
+];
+
 /// The token rotation's own audit (ruling 122): `next_set`, `promoted` or `next_dropped`, who did it when a person or the
-/// agent did, the version and a reason code. Never anything of a token.
+/// agent did, the version and a reason code. Never anything of a token. Ruling 124 adds the secret's `secret_next_set`,
+/// `secret_promoted` and `secret_next_dropped`, never anything of a secret.
 const TOKEN_AUDIT_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS a2a_token_audit (seq INTEGER PRIMARY KEY, type TEXT NOT NULL, actor_id TEXT,
   version INTEGER NOT NULL, reason TEXT, created_at INTEGER NOT NULL);";
 
@@ -102,7 +120,11 @@ fn ensure_schema(sql: &SqlStorage) -> R<()> {
     .iter()
     .filter_map(|r| text(&r["name"]))
     .collect();
-    for (name, definition) in NUDGE_COLUMNS.into_iter().chain(ROTATION_COLUMNS) {
+    for (name, definition) in NUDGE_COLUMNS
+        .into_iter()
+        .chain(ROTATION_COLUMNS)
+        .chain(SECRET_ROTATION_COLUMNS)
+    {
         if !present.iter().any(|p| p == name) {
             exec(
                 sql,
@@ -137,6 +159,16 @@ fn invalid_url() -> ApiError {
 
 fn no_token_storage() -> ApiError {
     ApiError::api(503, "token_storage_unavailable")
+}
+
+/// A rotation's refusal: `409 rotation_pending` while the other credential is staged (ruling 124), and otherwise
+/// `invalid_argument`.
+fn next_refused(refusal: NextRefusal) -> ApiError {
+    match refusal {
+        // error-codes: rotation_pending
+        NextRefusal::RotationPending => ApiError::api(409, "rotation_pending"),
+        _ => ApiError::invalid_argument(),
+    }
 }
 
 fn stored(sql: &SqlStorage) -> R<Option<Value>> {
@@ -200,6 +232,22 @@ fn next_token_state(row: &Value, key: Option<&[u8]>, agent: &str, now: i64) -> &
     }
 }
 
+/// The staged next secret's sealed value and sequence number, if one is staged and not past its window at `now` (ruling 124).
+fn staged_secret(row: &Value, now: i64) -> Option<(&str, u64)> {
+    let sealed = row["next_secret_sealed"].as_str()?;
+    if next_expired(row["next_secret_expires_at"].as_i64(), now) {
+        return None;
+    }
+    Some((sealed, int(&row["next_secret_seq"]).max(0) as u64))
+}
+
+/// Opens the staged next secret, if one is staged, not past its window and openable.
+fn open_staged_secret(row: &Value, key: Option<&[u8]>, agent: &str, now: i64) -> Option<String> {
+    let (sealed, seq) = staged_secret(row, now)?;
+    let version = int(&row["version"]).max(0) as u64;
+    key.and_then(|key| open_next_secret(key, agent, version, seq, sealed).ok())
+}
+
 /// What a read shows: never the signing secret or the token, only whether a token is stored and can be used.
 pub(super) fn status_json(sql: &SqlStorage, key: Option<&[u8]>, now: i64) -> R<Value> {
     let agent = connection(sql)?
@@ -222,6 +270,17 @@ pub(super) fn status_json(sql: &SqlStorage, key: Option<&[u8]>, now: i64) -> R<V
                 "token_state": token_state, "set_at": row["set_at"], "delivery": delivery.name(),
                 "next_token_state": next_state, "next_expires_at": next_expires,
             });
+            // Ruling 124: whether a next secret is staged, and until when. Never the secret.
+            match staged_secret(&row, now) {
+                Some(_) => {
+                    out["next_secret_state"] = json!("staged");
+                    out["next_secret_expires_at"] = row["next_secret_expires_at"].clone();
+                }
+                None => {
+                    out["next_secret_state"] = json!("none");
+                    out["next_secret_expires_at"] = Value::Null;
+                }
+            }
             // A nudge endpoint also says whether it proved control, and whether the owner switched it on for this version.
             if delivery == Delivery::Nudge {
                 let state = nudge_state(&row);
@@ -255,13 +314,14 @@ fn nudge_state(row: &Value) -> NudgeState {
     }
 }
 
-fn registration(row: &Value) -> Registration {
+fn registration(row: &Value, now: i64) -> Registration {
     Registration {
         version: int(&row["version"]).max(0) as u64,
         delivery: delivery_of(row),
         enabled: int(&row["enabled"]) == 1,
         verified: row["verified_at"].as_i64().is_some(),
         verify_attempts: int(&row["verify_attempts"]),
+        secret_staged: staged_secret(row, now).is_some(),
     }
 }
 
@@ -340,6 +400,8 @@ fn token_audit(
     let event = match kind {
         "promoted" => "a2a.token_promoted",
         "next_dropped" => "a2a.token_next_dropped",
+        "secret_promoted" => "a2a.secret_promoted",
+        "secret_next_dropped" => "a2a.secret_next_dropped",
         _ => return Ok(()),
     };
     let agent = connection(sql)?
@@ -361,27 +423,61 @@ fn clear_next(sql: &SqlStorage) -> R<()> {
     )
 }
 
-/// Drops a staged next token past its window (ruling 122), lazily: every claim, read and set calls this first, so no alarm
-/// is needed. The current token stays.
+/// Blanks the staged next secret (ruling 124). Its sequence number stays, so the next one staged moves past it.
+fn clear_next_secret(sql: &SqlStorage) -> R<()> {
+    exec(
+        sql,
+        "UPDATE a2a_endpoint SET next_secret_sealed = NULL, next_secret_set_at = NULL, next_secret_expires_at = NULL",
+        vec![],
+    )
+}
+
+/// Makes the staged next secret the current one: the old one is gone, the secret's number moves, and the staged one is
+/// blanked, all in the caller's transaction (ruling 124).
+fn promote_secret(sql: &SqlStorage, secret: &str) -> R<()> {
+    exec(
+        sql,
+        "UPDATE a2a_endpoint SET signing_secret = ?, secret_seq = secret_seq + 1",
+        vec![secret.into()],
+    )?;
+    clear_next_secret(sql)
+}
+
+/// Drops a staged next token or next secret past its window (rulings 122 and 124), lazily: every claim, read and set calls
+/// this first, so no alarm is needed. The current one stays.
 pub(super) fn expire_next(sql: &SqlStorage, now: i64) -> R<()> {
     let Some(row) = stored(sql)? else {
         return Ok(());
     };
-    if row["next_token_sealed"].as_str().is_none()
-        || !next_expired(row["next_expires_at"].as_i64(), now)
+    if row["next_token_sealed"].as_str().is_some()
+        && next_expired(row["next_expires_at"].as_i64(), now)
     {
-        return Ok(());
+        ensure_schema(sql)?;
+        clear_next(sql)?;
+        token_audit(
+            sql,
+            "next_dropped",
+            None,
+            int(&row["version"]),
+            NextReason::Expired,
+            now,
+        )?;
     }
-    ensure_schema(sql)?;
-    clear_next(sql)?;
-    token_audit(
-        sql,
-        "next_dropped",
-        None,
-        int(&row["version"]),
-        NextReason::Expired,
-        now,
-    )
+    if row["next_secret_sealed"].as_str().is_some()
+        && next_expired(row["next_secret_expires_at"].as_i64(), now)
+    {
+        ensure_schema(sql)?;
+        clear_next_secret(sql)?;
+        token_audit(
+            sql,
+            "secret_next_dropped",
+            None,
+            int(&row["version"]),
+            NextReason::Expired,
+            now,
+        )?;
+    }
+    Ok(())
 }
 
 /// A fresh 96-bit nonce from the Worker's own `crypto.getRandomValues`. If that isn't there, nothing is sealed.
@@ -424,6 +520,13 @@ fn new_secret() -> String {
 /// Ruling 122: `next_token` stages a second token beside the current one for the same registration, `null` withdraws it, and
 /// `promote_next` makes the staged one current now. Neither goes with `token` or with a new registration, and promoting needs
 /// one staged: each is `invalid_argument`. Replacing or clearing the current token, or a new registration, drops a staged one.
+///
+/// Ruling 124: `next_secret` is `stage`, `promote` or `withdraw`. Staging makes a second signing secret beside the current
+/// one, sealed, and returns it once as `next_signing_secret`; the current one keeps signing. It doesn't go with a new
+/// registration, `rotate_secret`, `next_token` or `promote_next`, and promoting or withdrawing needs one staged: each is
+/// `invalid_argument`. Staging either credential while the other is staged is `409 rotation_pending`. `rotate_secret` and a
+/// new registration drop a staged secret. Promoting one on a nudge endpoint by hand proves nothing, so it clears the proof
+/// and the opt-in, as an immediate rotation does; only a proof under it keeps them.
 pub(super) fn set(
     sql: &SqlStorage,
     key: Option<&[u8]>,
@@ -436,7 +539,13 @@ pub(super) fn set(
     if object.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "url" | "token" | "rotate_secret" | "delivery" | "next_token" | "promote_next"
+            "url"
+                | "token"
+                | "rotate_secret"
+                | "delivery"
+                | "next_token"
+                | "promote_next"
+                | "next_secret"
         )
     }) {
         return Err(ApiError::invalid_argument());
@@ -485,6 +594,18 @@ pub(super) fn set(
         (_, true) => return Err(ApiError::invalid_argument()),
         (change, false) => change,
     };
+    let secret_change = match body.get("next_secret") {
+        None | Some(Value::Null) => NextChange::Unchanged,
+        Some(Value::String(asked)) => match asked.as_str() {
+            "stage" => NextChange::Stage,
+            "promote" => NextChange::Promote,
+            "withdraw" => NextChange::Withdraw,
+            _ => return Err(ApiError::invalid_argument()),
+        },
+        Some(_) => return Err(ApiError::invalid_argument()),
+    };
+    // `next_token: null` names a token rotation too, so it doesn't go with a secret's either.
+    let other_rotation = body.get("next_token").is_some() || promote;
     ensure_schema(sql)?;
     // A next token past its window is dropped before anything is decided, as if it had never been staged.
     expire_next(sql, now)?;
@@ -513,12 +634,37 @@ pub(super) fn set(
             .unwrap_or_default()
     };
     let staged = row.as_ref().and_then(|r| staged_next(r, now)).is_some();
-    let effect = decide_next(outcome.version != highest, change, next_change, staged)
+    let secret_staged = row.as_ref().and_then(|r| staged_secret(r, now)).is_some();
+    let version_moves = outcome.version != highest;
+    let effect = decide_next(version_moves, change, next_change, staged)
         .map_err(|_| ApiError::invalid_argument())?;
+    let secret_effect = decide_secret_next(
+        version_moves,
+        rotate_secret,
+        other_rotation,
+        secret_change,
+        secret_staged,
+        staged,
+    )
+    .map_err(next_refused)?;
+    token_stage_allowed(next_change, secret_staged).map_err(next_refused)?;
+    let secret_sealing = matches!(
+        secret_effect,
+        NextEffect::Stage { .. } | NextEffect::Promote(_)
+    );
     // Checked once the request is known to be well formed, so a malformed one answers invalid_argument, as documented.
-    if (token.is_some() || next_token.is_some()) && key.is_none() {
+    if (token.is_some() || next_token.is_some() || secret_sealing) && key.is_none() {
         return Err(no_token_storage());
     }
+    // A staged secret promoted by hand is opened from its own binding and becomes the current one. One that can't be opened,
+    // as after a key change, can't be promoted.
+    let secret = match secret_effect {
+        NextEffect::Promote(_) => row
+            .as_ref()
+            .and_then(|r| open_staged_secret(r, key, agent, now))
+            .ok_or_else(no_token_storage)?,
+        _ => secret,
+    };
     let sealed = match (token, key, effect) {
         (Some(token), Some(key), _) => Some(
             seal(key, &fresh_nonce()?, agent, outcome.version, token)
@@ -541,6 +687,9 @@ pub(super) fn set(
         _ => None,
     };
     let next_seq = row.as_ref().map_or(0, |r| int(&r["next_seq"]).max(0));
+    let next_secret_seq = row
+        .as_ref()
+        .map_or(0, |r| int(&r["next_secret_seq"]).max(0));
     exec(
         sql,
         "INSERT INTO a2a_endpoint (id, url, version, signing_secret, token_sealed, enabled, consecutive_failures, set_at, set_by, set_by_org, set_by_since)
@@ -569,6 +718,14 @@ pub(super) fn set(
         exec(
             sql,
             "UPDATE a2a_endpoint SET token_seq = token_seq + 1",
+            vec![],
+        )?;
+    }
+    // The current secret's number moves with every change to it, so a send still signing with the old one counts for nothing.
+    if outcome.new_secret || matches!(secret_effect, NextEffect::Promote(_)) {
+        exec(
+            sql,
+            "UPDATE a2a_endpoint SET secret_seq = secret_seq + 1",
             vec![],
         )?;
     }
@@ -640,13 +797,94 @@ pub(super) fn set(
             token_audit(sql, "promoted", Some(setter.person), version, reason, now)?;
         }
     }
-    // A new signing secret is a new proof to make, and a new opt-in to give: neither carries over (M7 step 13).
-    if outcome.new_secret {
+    let mut shown_next_secret = None;
+    match secret_effect {
+        NextEffect::Keep => {}
+        NextEffect::Stage { replacing } => {
+            let key = key.ok_or_else(no_token_storage)?;
+            let seq = next_secret_seq + 1;
+            let next = new_secret();
+            let sealed = seal_next_secret(
+                key,
+                &fresh_nonce()?,
+                agent,
+                outcome.version,
+                seq as u64,
+                &next,
+            )
+            .map_err(|_| no_token_storage())?;
+            // Challenges are counted per signing secret: the staged one gets its own, within the agent's hourly cap.
+            exec(
+                sql,
+                "UPDATE a2a_endpoint SET next_secret_sealed = ?, next_secret_seq = ?, next_secret_set_at = ?, next_secret_expires_at = ?,
+                   challenge = NULL, verify_attempts = 0",
+                vec![
+                    sealed.as_str().into(),
+                    seq.into(),
+                    now.into(),
+                    next_expires_at(now).into(),
+                ],
+            )?;
+            if replacing {
+                token_audit(
+                    sql,
+                    "secret_next_dropped",
+                    Some(setter.person),
+                    version,
+                    NextReason::Replaced,
+                    now,
+                )?;
+            }
+            token_audit(
+                sql,
+                "secret_next_set",
+                Some(setter.person),
+                version,
+                NextReason::Explicit,
+                now,
+            )?;
+            shown_next_secret = Some(next);
+        }
+        NextEffect::Drop(reason) => {
+            clear_next_secret(sql)?;
+            let staged_for = if reason == NextReason::UrlChanged {
+                highest as i64
+            } else {
+                version
+            };
+            token_audit(
+                sql,
+                "secret_next_dropped",
+                Some(setter.person),
+                staged_for,
+                reason,
+                now,
+            )?;
+        }
+        NextEffect::Promote(reason) => {
+            clear_next_secret(sql)?;
+            token_audit(
+                sql,
+                "secret_promoted",
+                Some(setter.person),
+                version,
+                reason,
+                now,
+            )?;
+        }
+    }
+    // A new signing secret is a new proof to make, and a new opt-in to give: neither carries over (M7 step 13). A staged one
+    // promoted by hand is new and unproved too; only a proof under it keeps them (ruling 124).
+    if outcome.new_secret || matches!(secret_effect, NextEffect::Promote(_)) {
         clear_nudge(sql)?;
     }
     let mut out = status_json(sql, key, now)?;
     if outcome.new_secret {
         out["signing_secret"] = json!(secret);
+    }
+    // Shown here once, and never again: no read, event, inbox entry or log has it.
+    if let Some(next) = shown_next_secret {
+        out["next_signing_secret"] = json!(next);
     }
     Ok(out)
 }
@@ -659,7 +897,7 @@ pub(super) fn delete(sql: &SqlStorage) -> R<Value> {
         exec(
             sql,
             "UPDATE a2a_endpoint SET url = '', signing_secret = '', token_sealed = NULL, enabled = 0, consecutive_failures = 0, set_by = NULL,
-               token_seq = token_seq + 1",
+               token_seq = token_seq + 1, secret_seq = secret_seq + 1",
             vec![],
         )?;
         clear_nudge(sql)?;
@@ -669,6 +907,18 @@ pub(super) fn delete(sql: &SqlStorage) -> R<Value> {
             token_audit(
                 sql,
                 "next_dropped",
+                None,
+                int(&row["version"]),
+                NextReason::Deleted,
+                now_ms(),
+            )?;
+        }
+        // And so does a staged next secret (ruling 124).
+        if row["next_secret_sealed"].as_str().is_some() {
+            clear_next_secret(sql)?;
+            token_audit(
+                sql,
+                "secret_next_dropped",
                 None,
                 int(&row["version"]),
                 NextReason::Deleted,
@@ -693,7 +943,8 @@ pub(super) fn delete_version(sql: &SqlStorage, version: i64) -> R<Value> {
 /// can't be opened, because the key changed or is missing, sends nothing and says so, without the token.
 ///
 /// Ruling 122: it names the current token's sequence number, and, when a next token is staged, still in its window and
-/// openable, that token and its sequence number too, which the consumer's report hands back. A staged one past its window
+/// openable, that token and its sequence number too, which the consumer's report hands back. Ruling 124 does the same for
+/// the signing secret: `secret_seq`, and `next_signing_secret` with `next_secret_seq` while one is staged. A staged one past its window
 /// is dropped here first, and one that can't be opened is left out, so the current one alone is sent.
 pub(super) fn claim(sql: &SqlStorage, key: Option<&[u8]>, now: i64) -> R<Value> {
     let skip = |reason: &str| json!({ "send": false, "reason": reason });
@@ -744,6 +995,7 @@ pub(super) fn claim(sql: &SqlStorage, key: Option<&[u8]>, now: i64) -> R<Value> 
     let mut out = json!({
         "send": true, "agent_id": conn["id"], "org_id": conn["org_id"], "generation": conn["generation"], "url": url, "version": version,
         "signing_secret": row["signing_secret"], "token": token, "token_seq": int(&row["token_seq"]).max(0),
+        "secret_seq": int(&row["secret_seq"]).max(0),
         "setter": { "person": set_by, "org": set_by_org, "since": set_by_since },
     });
     let agent = conn["id"].as_str().unwrap_or_default();
@@ -752,6 +1004,14 @@ pub(super) fn claim(sql: &SqlStorage, key: Option<&[u8]>, now: i64) -> R<Value> 
     {
         out["next_token"] = json!(next);
         out["next_seq"] = json!(seq);
+    }
+    // Ruling 124: a staged next secret the consumer re-signs a 401 or 403 under, once. One that can't be opened is left out.
+    if let (Some(next), Some((_, seq))) = (
+        open_staged_secret(&row, key, agent, now),
+        staged_secret(&row, now),
+    ) {
+        out["next_signing_secret"] = json!(next);
+        out["next_secret_seq"] = json!(seq);
     }
     if delivery == Delivery::Nudge {
         // Who switched it on, so the route can check they're still in the agent's organization, as for the setter.
@@ -812,7 +1072,7 @@ pub(super) fn verify_begin(
     let recent = rows(sql, "SELECT count(*) AS n FROM a2a_verify_window", vec![])?
         .first()
         .map_or(0, |r| int(&r["n"]));
-    match decide_verify(row.as_ref().map(registration), recent).map_err(refused)? {
+    match decide_verify(row.as_ref().map(|r| registration(r, now)), recent).map_err(refused)? {
         VerifyStart::AlreadyVerified => {
             let mut out = status_json(sql, key, now)?;
             out["verified"] = json!(true);
@@ -829,6 +1089,19 @@ pub(super) fn verify_begin(
         return Ok(json!({ "send": false, "refused": "switched_off" }));
     }
     ensure_schema(sql)?;
+    let agent = connection(sql)?
+        .and_then(|c| text(&c["id"]))
+        .unwrap_or_default();
+    // Ruling 124: while a next secret is staged, the challenge goes under it, so a good proof promotes it. One that can't be
+    // opened, as after a key change, can't be proved.
+    let staged = staged_secret(&row, now).map(|(_, seq)| seq);
+    let (signing_secret, proving) = match staged {
+        Some(seq) => (
+            open_staged_secret(&row, key, &agent, now).ok_or_else(no_token_storage)?,
+            Some(seq),
+        ),
+        None => (text(&row["signing_secret"]).unwrap_or_default(), None),
+    };
     // 256 bits from the Worker's random source, as 64 lowercase hex characters.
     let challenge: String = random_bytes::<32>()?
         .iter()
@@ -846,17 +1119,22 @@ pub(super) fn verify_begin(
     )?;
     let version = int(&row["version"]);
     audit(sql, "challenge_sent", actor, version, None, now)?;
-    let agent = connection(sql)?
-        .and_then(|c| text(&c["id"]))
-        .unwrap_or_default();
-    Ok(json!({
+    let mut begun = json!({
         "send": true, "url": url, "version": version, "challenge": challenge, "agent_id": agent,
-        "signing_secret": row["signing_secret"],
-    }))
+        "signing_secret": signing_secret,
+    });
+    if let Some(seq) = proving {
+        begun["next_secret_seq"] = json!(seq);
+    }
+    Ok(begun)
 }
 
 /// The second half: records how the challenge was answered, if the registration and its challenge are still the ones it
 /// was sent for. `proof` is what the endpoint answered, if it answered usably.
+///
+/// Ruling 124: a challenge sent under a staged next secret is checked under that one, and counts only while that same one
+/// is still staged. A good proof promotes it, and keeps the owner's opt-in, since the URL and version don't move and
+/// control is proved again.
 pub(super) fn verify_end(
     sql: &SqlStorage,
     key: Option<&[u8]>,
@@ -868,18 +1146,31 @@ pub(super) fn verify_end(
     let version = sent["version"].as_i64().unwrap_or(-1);
     let challenge = sent["challenge"].as_str().unwrap_or_default();
     let row = current(sql)?;
-    let proof_ok = row.as_ref().is_some_and(|row| {
-        let secret = row["signing_secret"].as_str().unwrap_or_default();
-        let agent = sent["agent_id"].as_str().unwrap_or_default();
+    let agent = sent["agent_id"].as_str().unwrap_or_default();
+    let proving = sent["next_secret_seq"].as_u64();
+    // The secret the challenge went under: the staged one it named, if that's still the one staged, or the current one.
+    let secret = row.as_ref().and_then(|row| match proving {
+        Some(seq) => staged_secret(row, now)
+            .filter(|(_, staged)| *staged == seq)
+            .and_then(|_| open_staged_secret(row, key, agent, now)),
+        None => text(&row["signing_secret"]),
+    });
+    let proof_ok = secret.as_deref().is_some_and(|secret| {
         valid_challenge(challenge)
             && proof
                 .is_some_and(|p| proof_matches(secret, agent, version.max(0) as u64, challenge, p))
     });
+    // A staged secret withdrawn, replaced or promoted meanwhile leaves nothing the answer is for.
+    let current_challenge = if proving.is_some() && secret.is_none() {
+        None
+    } else {
+        row.as_ref().and_then(|r| r["challenge"].as_str())
+    };
     let result = decide_verify_result(
         version.max(0) as u64,
         challenge,
         row.as_ref().map(|r| int(&r["version"]).max(0) as u64),
-        row.as_ref().and_then(|r| r["challenge"].as_str()),
+        current_challenge,
         proof_ok,
     );
     let reason = match (result, proof) {
@@ -889,11 +1180,25 @@ pub(super) fn verify_end(
         (VerifyResult::Failed, Some(_)) => Some("wrong_proof"),
     };
     match result {
-        VerifyResult::Verified => exec(
-            sql,
-            "UPDATE a2a_endpoint SET verified_at = ?, challenge = NULL",
-            vec![now.into()],
-        )?,
+        VerifyResult::Verified => {
+            exec(
+                sql,
+                "UPDATE a2a_endpoint SET verified_at = ?, challenge = NULL",
+                vec![now.into()],
+            )?;
+            if let (Some(_), Some(secret)) = (proving, secret.as_deref()) {
+                ensure_schema(sql)?;
+                promote_secret(sql, secret)?;
+                token_audit(
+                    sql,
+                    "secret_promoted",
+                    Some(actor),
+                    version,
+                    NextReason::Proved,
+                    now,
+                )?;
+            }
+        }
         VerifyResult::Failed => exec(sql, "UPDATE a2a_endpoint SET challenge = NULL", vec![])?,
         VerifyResult::Stale => {}
     }
@@ -938,7 +1243,7 @@ pub(super) fn switch_nudge(
         Some(v) => Some(v.as_u64().ok_or_else(ApiError::invalid_argument)?),
     };
     let row = current(sql)?;
-    decide_opt_in(row.as_ref().map(registration), on, version).map_err(refused)?;
+    decide_opt_in(row.as_ref().map(|r| registration(r, now)), on, version).map_err(refused)?;
     if let Some(row) = row {
         ensure_schema(sql)?;
         let current_version = int(&row["version"]);
@@ -992,6 +1297,9 @@ pub(super) fn pin(sql: &SqlStorage) -> R<Value> {
 /// "next_seq"?: n }`: counts one request's result toward switching the endpoint off. A report for an older version, or a
 /// deleted or switched-off endpoint, changes nothing. Ruling 122: a send the endpoint accepted with the staged next token
 /// promotes it, if that same one is still staged, in this transaction. A result counts only for the token in force now.
+///
+/// Ruling 124: `accepted: "next_secret"` with `secret_seq` and `next_secret_seq` does the same for the signing secret, except
+/// on a nudge endpoint, where it only counts: a proof promotes that one.
 pub(super) fn report(sql: &SqlStorage, key: Option<&[u8]>, body: &Value, now: i64) -> R<Value> {
     let version = body["version"]
         .as_u64()
@@ -1007,10 +1315,12 @@ pub(super) fn report(sql: &SqlStorage, key: Option<&[u8]>, body: &Value, now: i6
             .ok_or_else(ApiError::invalid_argument),
     };
     let (token_seq, next_seq) = (seq("token_seq")?, seq("next_seq")?);
+    let (secret_seq, next_secret_seq) = (seq("secret_seq")?, seq("next_secret_seq")?);
     let accepted = match body.get("accepted") {
         None | Some(Value::Null) => None,
         Some(Value::String(slot)) if slot == "current" => Some(Slot::Current),
         Some(Value::String(slot)) if slot == "next" => Some(Slot::Next),
+        Some(Value::String(slot)) if slot == "next_secret" => Some(Slot::NextSecret),
         Some(_) => return Err(ApiError::invalid_argument()),
     };
     expire_next(sql, now)?;
@@ -1026,6 +1336,16 @@ pub(super) fn report(sql: &SqlStorage, key: Option<&[u8]>, body: &Value, now: i6
             .as_ref()
             .and_then(|r| staged_next(r, now))
             .map(|(_, seq)| seq),
+        secret_seq: row
+            .as_ref()
+            .map_or(0, |r| int(&r["secret_seq"]).max(0) as u64),
+        next_secret_seq: row
+            .as_ref()
+            .and_then(|r| staged_secret(r, now))
+            .map(|(_, seq)| seq),
+        secret_promotes_on_send: row
+            .as_ref()
+            .is_some_and(|r| delivery_of(r) != Delivery::Nudge),
     };
     let decision = decide_token_report(
         tokens_now,
@@ -1035,6 +1355,8 @@ pub(super) fn report(sql: &SqlStorage, key: Option<&[u8]>, body: &Value, now: i6
             token_seq,
             accepted,
             next_seq,
+            secret_seq,
+            next_secret_seq,
         },
     );
     let mut outcome = decision.outcome;
@@ -1070,6 +1392,33 @@ pub(super) fn report(sql: &SqlStorage, key: Option<&[u8]>, body: &Value, now: i6
             _ => outcome = ReportOutcome::Ignored,
         }
     }
+    let mut secret_promoted = false;
+    if decision.promote_secret {
+        // Opened from its own binding, and the current secret from now on. If it can't be opened, nothing is promoted and the
+        // result counts for nothing.
+        let agent = connection(sql)?
+            .and_then(|c| text(&c["id"]))
+            .unwrap_or_default();
+        match row
+            .as_ref()
+            .and_then(|r| open_staged_secret(r, key, &agent, now))
+        {
+            Some(next) => {
+                ensure_schema(sql)?;
+                promote_secret(sql, &next)?;
+                token_audit(
+                    sql,
+                    "secret_promoted",
+                    None,
+                    version as i64,
+                    NextReason::Accepted,
+                    now,
+                )?;
+                secret_promoted = true;
+            }
+            None => outcome = ReportOutcome::Ignored,
+        }
+    }
     let name =
         match outcome {
             ReportOutcome::Ignored => "ignored",
@@ -1101,6 +1450,9 @@ pub(super) fn report(sql: &SqlStorage, key: Option<&[u8]>, body: &Value, now: i6
     let mut out = json!({ "outcome": name });
     if promoted {
         out["promoted"] = json!(true);
+    }
+    if secret_promoted {
+        out["secret_promoted"] = json!(true);
     }
     Ok(out)
 }

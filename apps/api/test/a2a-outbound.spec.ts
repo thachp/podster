@@ -588,3 +588,83 @@ describe("a token rotation's overlap (ruling 122)", () => {
     expect((await sentTo(url)).map((r) => r.authorization)).toEqual([`Bearer ${TOKEN}`]);
   });
 });
+
+describe("a signing secret rotation's overlap (ruling 124)", () => {
+  const principalSql = (agent: Who, query: string, ...args: unknown[]) =>
+    runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(agent.id)), (_: any, state: any) => state.storage.sql.exec(query, ...args).toArray()) as Promise<any[]>;
+  /** Tells the fake endpoint at `rest` the one secret it checks signatures under, as a verifier holding one secret would. */
+  const holds = (rest: string, secret: string) =>
+    fetch("https://a2a-script.example.com/", { method: "POST", body: JSON.stringify({ key: `secret:${rest}`, answers: [secret] }) });
+  /** An agent whose endpoint checks signatures, holding the current secret, with a next secret staged. */
+  async function rotating(room: string, prefix = "/signed") {
+    const rest = `/a2a/srot-${++counter}`;
+    const t = await target(room, `${prefix}${rest}`);
+    await holds(rest, t.secret);
+    const next = (await must(t.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: t.url, next_secret: "stage" })).next_signing_secret as string;
+    return { ...t, rest, next };
+  }
+
+  for (const prefix of ["/signed", "/signed403"]) {
+    it(`re-signs a ${prefix === "/signed" ? "401" : "403"} under the staged secret, resends it once, and promotes it when accepted`, async () => {
+      const room = await newRoom();
+      const { agent, url, secret, rest, next } = await rotating(room, prefix);
+      // The endpoint switches to the new secret: from now on it refuses anything signed under the old one.
+      await holds(rest, next);
+      const task = await offer(room, agent.id);
+      const [attempt] = await attempts(room, task.id);
+      expect((await consume(room, attempt)).body.outcome).toBe("ack");
+      const [first, second, ...more] = await sentTo(url);
+      expect(more).toEqual([]);
+      // The same body and token, signed again under the staged secret.
+      expect(second.body).toBe(first.body);
+      expect([first.authorization, second.authorization]).toEqual([`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]);
+      expect(await verifies(secret, first.signature, first.body)).toBe(true);
+      expect(await verifies(next, second.signature, second.body)).toBe(true);
+      expect(await verifies(secret, second.signature, second.body)).toBe(false);
+      expect((await attempts(room, task.id))[0]).toMatchObject({ state: "sent", remote_task_id: `remote-${url.split("/").pop()}` });
+      expect(await must(agent, "GET", "/v1/inbox/a2a-endpoint")).toMatchObject({ next_secret_state: "none", consecutive_failures: 0 });
+      expect((await principalSql(agent, "SELECT type, actor_id, reason FROM a2a_token_audit ORDER BY seq")).at(-1)).toEqual({ type: "secret_promoted", actor_id: null, reason: "accepted" });
+      // Promoted, and the old one deleted: the next offer goes once, signed under the new one.
+      const later = await offer(room, agent.id);
+      const [again] = await attempts(room, later.id);
+      expect((await consume(room, again)).body.outcome).toBe("ack");
+      const all = await sentTo(url);
+      expect(all).toHaveLength(3);
+      expect(await verifies(next, all[2].signature, all[2].body)).toBe(true);
+    });
+  }
+
+  it("keeps signing with the current secret while the endpoint still holds it, and the staged one waits", async () => {
+    const room = await newRoom();
+    const { agent, url, secret } = await rotating(room);
+    const task = await offer(room, agent.id);
+    const [attempt] = await attempts(room, task.id);
+    expect((await consume(room, attempt)).body.outcome).toBe("ack");
+    const sent = await sentTo(url);
+    expect(sent).toHaveLength(1);
+    expect(await verifies(secret, sent[0].signature, sent[0].body)).toBe(true);
+    expect(await must(agent, "GET", "/v1/inbox/a2a-endpoint")).toMatchObject({ next_secret_state: "staged", consecutive_failures: 0 });
+  });
+
+  it("counts both secrets refused as one failure, and keeps the staged one", async () => {
+    const room = await newRoom();
+    const { agent, url, rest } = await rotating(room);
+    await holds(rest, "a2asec_neither");
+    const task = await offer(room, agent.id);
+    const [attempt] = await attempts(room, task.id);
+    expect((await consume(room, attempt)).body.outcome).toEqual({ retry: 1 });
+    expect(await sentTo(url)).toHaveLength(2);
+    expect(await must(agent, "GET", "/v1/inbox/a2a-endpoint")).toMatchObject({ consecutive_failures: 1, enabled: true, next_secret_state: "staged" });
+  });
+
+  it("doesn't resend any other failure under the staged secret", async () => {
+    const room = await newRoom();
+    const { agent, url } = await target(room, `/fail-srot-${++counter}`);
+    await must(agent, "PUT", "/v1/inbox/a2a-endpoint", { url, next_secret: "stage" });
+    const task = await offer(room, agent.id);
+    const [attempt] = await attempts(room, task.id);
+    expect((await consume(room, attempt)).body.outcome).toEqual({ retry: 1 });
+    expect(await sentTo(url)).toHaveLength(1);
+    expect(await must(agent, "GET", "/v1/inbox/a2a-endpoint")).toMatchObject({ consecutive_failures: 1, next_secret_state: "staged" });
+  });
+});

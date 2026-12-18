@@ -15,6 +15,8 @@ module.exports = () => {
   if (card(room).indexOf('Suspend workroom') < 0 || card(room).indexOf('data-act="rpt-ask" data-p="' + room + '">Close without action') < 0) fail('room report');
   if (card(app).indexOf('Suspend app host') < 0 || card(app).indexOf('invoice-parser.podster.site') < 0 || card(app).indexOf('Close without action') < 0) fail('app report');
   for (const id of ['rpt_6Gm1Ws9Dz5', 'rpt_3Tb7Qh4Kc8']) if (card(id).indexOf('Close without action') >= 0 || card(id).indexOf('>Closed</span>') < 0) fail('closed row ' + id);
+  for (const id of ['rpt_6Gm1Ws9Dz5', 'rpt_3Tb7Qh4Kc8']) if (/per_/.test(card(id))) fail('seeded closed row shows an operator ' + id);
+  if (card('rpt_3Tb7Qh4Kc8').indexOf('&lt;script&gt;') < 0 || card('rpt_3Tb7Qh4Kc8').indexOf('<script>') >= 0) fail('note escaped');
   if (card('rpt_6Gm1Ws9Dz5').indexOf('Closed after an action by report') < 0 || card('rpt_3Tb7Qh4Kc8').indexOf('Closed without action · Dec 16, 4:05 PM') < 0) fail('closed lines');
   // Confirm: four fixed reasons, no text box, Close disabled until one is picked.
   click({ act: 'rpt-ask', p: room }); __t.render();
@@ -33,10 +35,17 @@ module.exports = () => {
   // Race: another operator closes first.
   click({ act: 'rpt-ask', p: app }); click({ act: 'rpt-race', p: app }); click({ act: 'rpt-why', p: app, v: 'duplicate' }); click({ act: 'rpt-close', p: app }); __t.render();
   if (card(app).indexOf('Already closed. Another operator closed it first') < 0 || card(app).indexOf('Close without action…') >= 0 || card(app).indexOf('by you') >= 0) fail('race');
+  if (card(app).indexOf('Duplicate') >= 0 || /per_/.test(card(app))) fail('race shows the picked reason or an operator');
   // App-host actions don't close an app report; a room suspend by report does.
   const app2 = 'rpt_2Ny8Fk5Jv3'; click({ act: 'rpt-act', p: 'host:' + app2 }); click({ act: 'rpt-do', p: app2, v: 'host' }); __t.render(); if (card(app2).indexOf('Close without action') < 0) fail('host action closes nothing');
   const room2 = 'rpt_9Pw3Tc6Rb1'; click({ act: 'rpt-act', p: 'suspend:' + room2 }); __t.render(); if (card(room2).indexOf('data-act="rpt-do"') < 0) fail('suspend confirm');
   click({ act: 'rpt-do', p: room2, v: 'suspend' }); __t.render(); if (card(room2).indexOf('Closed after an action by report') < 0 || card(room2).indexOf('Close without action') >= 0) fail('suspend by report closes');
+  // Agent and host-lift actions don't close a report; a lift by report closes an open one.
+  click({ act: 'rpt-ask', p: '' }); S.rpt.closed = {}; __t.render();
+  click({ act: 'rpt-act', p: 'agent:' + room2 }); click({ act: 'rpt-do', p: room2, v: 'agent' }); __t.render(); if (card(room2).indexOf('Close without action') < 0 || card(room2).indexOf('>Open</span>') < 0) fail('agent action closes nothing');
+  click({ act: 'rpt-act', p: 'hostlift:' + app2 }); click({ act: 'rpt-do', p: app2, v: 'hostlift' }); __t.render(); if (card(app2).indexOf('Close without action') < 0) fail('host lift closes nothing');
+  click({ act: 'rpt-act', p: 'lift:' + room }); click({ act: 'rpt-do', p: room, v: 'lift' }); __t.render(); if (card(room).indexOf('Closed after an action by report') < 0 || card(room).indexOf('data-act="rpt-ask" data-p="' + room + '"') >= 0) fail('lift by report closes');
+  S.rpt = { ask: null, why: {}, closed: {}, race: {}, act: null, said: {} };
   location.hash = ''; __t.fromHash();
   console.log('REPORTS-OK');
 };

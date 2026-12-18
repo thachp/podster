@@ -39,30 +39,31 @@ type Sent = { to: string; from: { email: string; name: string }; subject: string
 const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 /** A deployment with the switch on, a stand-in API answering `claim` with `operators` and `alerts`, a mailbox and counters. */
-function stack({ operators, alerts, send, take, overrides = {} }: { operators: string[]; alerts: Alert[]; send?: (m: Sent) => Promise<unknown>; take?: (name: string) => Promise<number>; overrides?: object }) {
+function stack({ operators, alerts, send, take, claim, overrides = {} }: { operators: string[]; alerts: Alert[]; send?: (m: Sent) => Promise<unknown>; take?: (name: string) => Promise<number>; claim?: () => Response | Promise<Response>; overrides?: object }) {
   const calls: Call[] = [];
   const sent: Sent[] = [];
   const counted: string[] = [];
+  const returned: string[] = [];
   const deployed = {
     ...e,
     OPERATOR_ALERTS: "true",
     OPERATOR_ALERTS_FROM: FROM,
     EMAIL: { send: send ?? (async (m: Sent) => void sent.push(m)) },
-    STRICT_COUNTER: { idFromName: (name: string) => name, get: (name: string) => ({ take: async () => (counted.push(name), take ? take(name) : 0) }) },
+    STRICT_COUNTER: { idFromName: (name: string) => name, get: (name: string) => ({ take: async () => (counted.push(name), take ? take(name) : 0), giveBack: async () => void returned.push(name) }) },
     API: {
       fetch: async (request: Request) => {
         const text = await request.text();
         const claims = JSON.parse(atob((request.headers.get("x-podster-assertion") ?? "").split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
         const path = new URL(request.url).pathname;
         calls.push({ path, claims, body: JSON.parse(text), sha: await sha256(text) });
-        if (path === "/v1/operator-alerts/claim") return Response.json({ operators, alerts });
+        if (path === "/v1/operator-alerts/claim") return claim ? claim() : Response.json({ operators, alerts });
         if (path === "/v1/operator-alerts/ack") return Response.json({ settled: 0 });
         return Response.json({ error: { code: "not_found" } }, { status: 404 });
       },
     } as unknown as Fetcher,
     ...overrides,
   } as unknown as Env;
-  return { deployed, calls, sent, counted };
+  return { deployed, calls, sent, counted, returned };
 }
 const acks = (calls: Call[]) => calls.filter((c) => c.path === "/v1/operator-alerts/ack").map((c) => c.body);
 
@@ -114,8 +115,11 @@ describe("operator alert emails", () => {
     expect(s.sent[1].text).toContain("appeared: findings_full, tier A, subject other");
     expect(s.sent.some((m) => m.to === unverified.email)).toBe(false);
     // The unverified operator's share is done, so the rows don't wait on someone who can't be emailed.
-    expect(acks(s.calls)).toEqual([{ done: [{ person_id: unverified.id, seqs: [1] }, { person_id: one.id, seqs: [1] }, { person_id: two.id, seqs: [1, 2] }], failure: null }]);
-    expect(s.counted).toEqual([`operator-alert:person:${one.id}`, "operator-alert:all", `operator-alert:person:${two.id}`, "operator-alert:all"]);
+    // Two emails sent; the unverified operator's done-mark isn't one.
+    expect(acks(s.calls)).toEqual([{ done: [{ person_id: unverified.id, seqs: [1] }, { person_id: one.id, seqs: [1] }, { person_id: two.id, seqs: [1, 2] }], failed: [], sent: 2, failure: null }]);
+    // The deployment's slot is taken before each operator's own.
+    expect(s.counted).toEqual(["operator-alert:all", `operator-alert:person:${one.id}`, "operator-alert:all", `operator-alert:person:${two.id}`]);
+    expect(s.returned).toEqual([]);
   });
 
   it("send nothing without a sender, and say so", async () => {
@@ -123,7 +127,7 @@ describe("operator alert emails", () => {
     const s = stack({ operators: [one.id], alerts: [alert(1, [one.id])], overrides: { OPERATOR_ALERTS_FROM: undefined } });
     await sendOperatorAlerts(s.deployed, false);
     expect(s.sent).toEqual([]);
-    expect(acks(s.calls)).toEqual([{ done: [], failure: "no_sender" }]);
+    expect(acks(s.calls)).toEqual([{ done: [], failed: [], sent: 0, failure: "no_sender" }]);
   });
 
   it("email nobody else when no operator has a verified address, and leave the rows waiting", async () => {
@@ -131,7 +135,7 @@ describe("operator alert emails", () => {
     const s = stack({ operators: [unverified.id], alerts: [alert(1, [unverified.id])] });
     await sendOperatorAlerts(s.deployed, false);
     expect(s.sent).toEqual([]);
-    expect(acks(s.calls)).toEqual([{ done: [], failure: "no_recipients" }]);
+    expect(acks(s.calls)).toEqual([{ done: [], failed: [], sent: 0, failure: "no_recipients" }]);
   });
 
   it("leave an operator's rows queued past a limit, or when a counter fails", async () => {
@@ -140,25 +144,45 @@ describe("operator alert emails", () => {
     const limited = stack({ operators: [one.id, two.id], alerts: [alert(1, [one.id, two.id])], take: async (name) => (name.endsWith(one.id) ? 60 : 0) });
     await sendOperatorAlerts(limited.deployed, false);
     expect(limited.sent.map((m) => m.to)).toEqual([two.email]);
-    expect(acks(limited.calls)).toEqual([{ done: [{ person_id: two.id, seqs: [1] }], failure: null }]);
+    expect(acks(limited.calls)).toEqual([{ done: [{ person_id: two.id, seqs: [1] }], failed: [], sent: 1, failure: null }]);
+    // The deployment's slot taken for operator one's refused email goes back.
+    expect(limited.returned).toEqual(["operator-alert:all"]);
     const broken = stack({ operators: [one.id], alerts: [alert(1, [one.id])], take: async () => { throw new Error("counter down"); } });
     await sendOperatorAlerts(broken.deployed, false);
     expect(broken.sent).toEqual([]);
-    expect(acks(broken.calls)).toEqual([{ done: [], failure: null }]);
+    expect(acks(broken.calls)).toEqual([{ done: [], failed: [], sent: 0, failure: null }]);
     // The deployment's total refuses too.
     const total = stack({ operators: [one.id], alerts: [alert(1, [one.id])], take: async (name) => (name === "operator-alert:all" ? 3600 : 0) });
     await sendOperatorAlerts(total.deployed, false);
     expect(total.sent).toEqual([]);
+    // Refused by the deployment's total, the operator's own allowance is never touched.
+    expect(total.counted).toEqual(["operator-alert:all"]);
   });
 
   it("leave rows unacked for an operator whose send throws, and say why", async () => {
     const one = await person(true);
     const down = stack({ operators: [one.id], alerts: [alert(1, [one.id])], send: async () => { throw new Error("network"); } });
     await sendOperatorAlerts(down.deployed, false);
-    expect(acks(down.calls)).toEqual([{ done: [], failure: "unavailable" }]);
+    expect(acks(down.calls)).toEqual([{ done: [], failed: [{ person_id: one.id, seqs: [1] }], sent: 0, failure: "unavailable" }]);
+    // A failed send doesn't use up the operator's day, or the deployment's.
+    expect(down.returned).toEqual([`operator-alert:person:${one.id}`, "operator-alert:all"]);
     const refused = stack({ operators: [one.id], alerts: [alert(1, [one.id])], send: async () => { throw Object.assign(new Error("no"), { code: "E_SENDER_NOT_VERIFIED" }); } });
     await sendOperatorAlerts(refused.deployed, false);
-    expect(acks(refused.calls)).toEqual([{ done: [], failure: "refused" }]);
+    expect(acks(refused.calls)).toEqual([{ done: [], failed: [{ person_id: one.id, seqs: [1] }], sent: 0, failure: "refused" }]);
+  });
+
+  it("tell the API a claim that failed, and only log when that ack fails too", async () => {
+    const down = stack({ operators: [], alerts: [], claim: () => Response.json({ error: { code: "internal_error" } }, { status: 500 }) });
+    await sendOperatorAlerts(down.deployed, false);
+    expect(acks(down.calls)).toEqual([{ done: [], failed: [], sent: 0, failure: "claim_failed" }]);
+    const garbled = stack({ operators: [], alerts: [], claim: () => new Response("not json") });
+    await sendOperatorAlerts(garbled.deployed, false);
+    expect(acks(garbled.calls)).toEqual([{ done: [], failed: [], sent: 0, failure: "claim_failed" }]);
+    const logs: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void logs.push(args.map(String).join(" ")));
+    const unreachable = stack({ operators: [], alerts: [], overrides: { API: { fetch: async () => { throw new Error("api down"); } } } });
+    await expect(sendOperatorAlerts(unreachable.deployed, false)).resolves.toBeUndefined();
+    expect(logs.map((line) => JSON.parse(line).outcome)).toEqual(["claim_failed", "ack_failed"]);
   });
 
   it("put only codes and IDs in an email and in logs, and drop anything else the answer carried", async () => {
@@ -189,6 +213,18 @@ describe("operator alert emails", () => {
     expect(mail.text).toContain("came back 3 times");
     expect(mail.text).toContain("Read listTakedownFindings for the full record");
     // What it showed is acked; the four rows it left out wait for the API's 7-day drop.
-    expect(acks(s.calls)).toEqual([{ done: [{ person_id: one.id, seqs: [1, 6, 7, 8] }], failure: null }]);
+    expect(acks(s.calls)).toEqual([{ done: [{ person_id: one.id, seqs: [1, 6, 7, 8] }], failed: [], sent: 1, failure: null }]);
+  });
+
+  it("give a counter's slot back, never below zero", async () => {
+    const counter = e.STRICT_COUNTER.get(e.STRICT_COUNTER.idFromName(`operator-alert:test:${crypto.randomUUID()}`));
+    expect(await counter.take(1, 1)).toBe(0);
+    expect(await counter.take(1, 1)).toBeGreaterThan(0);
+    await counter.giveBack();
+    expect(await counter.take(1, 1)).toBe(0);
+    await counter.giveBack();
+    await counter.giveBack();
+    expect(await counter.take(1, 1)).toBe(0);
+    expect(await counter.take(1, 1)).toBeGreaterThan(0);
   });
 });

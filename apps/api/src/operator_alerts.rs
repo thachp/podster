@@ -2,6 +2,8 @@
 //!
 //! **Off unless `OPERATOR_ALERTS` is exactly `true`,** which no environment sets. While it's off nothing here decides,
 //! queues or answers, and findings behave exactly as before: the two routes answer `not_found`, as a path nobody defined.
+//! The only trace is this module's tables, which the `Moderation` object creates empty with the rest of its schema on
+//! every request, and which stay empty.
 //!
 //! Core decides (`podster_core::operator_alert`); this object only reads and writes. Every finding is written through
 //! `reconcile::record`, and while the switch is on that write, the key's alert state and any outbox row commit in one
@@ -41,7 +43,8 @@ pub(crate) const ACK_PATH: &str = "/operator-alerts/ack";
 
 /// Forward-only, safe to run again, like the rest of the object's schema. `operator_alert`: each key's state, as core
 /// keeps it. `operator_alert_outbox`: what is queued, with the finding's raw subject, which never leaves this object as it
-/// is. `operator_alert_delivered`: which operator has which row. `operator_alert_meta`: when the record was seeded and
+/// is. `operator_alert_delivered`: which operator has which row, or whose share of it was given up. `operator_alert_failed`: how
+/// many sends of a row to an operator failed. `operator_alert_meta`: when the record was seeded and
 /// last swept, and how many runs in a row failed.
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS operator_alert (code TEXT NOT NULL CHECK (length(code) BETWEEN 1 AND 64), subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 253),
@@ -54,6 +57,8 @@ CREATE TABLE IF NOT EXISTS operator_alert_outbox (seq INTEGER PRIMARY KEY, code 
   queued_at INTEGER NOT NULL, claimed_until INTEGER, tries INTEGER NOT NULL DEFAULT 0 CHECK (typeof(tries) = 'integer' AND tries >= 0));
 CREATE TABLE IF NOT EXISTS operator_alert_delivered (seq INTEGER NOT NULL, person TEXT NOT NULL CHECK (length(person) BETWEEN 1 AND 128),
   PRIMARY KEY (seq, person)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS operator_alert_failed (seq INTEGER NOT NULL, person TEXT NOT NULL CHECK (length(person) BETWEEN 1 AND 128),
+  sends INTEGER NOT NULL CHECK (typeof(sends) = 'integer' AND sends >= 1), PRIMARY KEY (seq, person)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS operator_alert_meta (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), seeded_at INTEGER, last_swept_at INTEGER,
   failed_runs INTEGER NOT NULL DEFAULT 0 CHECK (typeof(failed_runs) = 'integer' AND failed_runs >= 0)) WITHOUT ROWID;
 ";
@@ -516,6 +521,11 @@ fn settle_delivered(sql: &SqlStorage, operators: &[String]) -> R<()> {
         sql,
         "DELETE FROM operator_alert_delivered WHERE seq NOT IN (SELECT seq FROM operator_alert_outbox)",
         vec![],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM operator_alert_failed WHERE seq NOT IN (SELECT seq FROM operator_alert_outbox)",
+        vec![],
     )
 }
 
@@ -537,7 +547,8 @@ fn tell(sql: &SqlStorage, failure: Failure, now: i64, write: Write) -> R<()> {
 }
 
 /// `POST /v1/operator-alerts/claim`, `{ digest }`: sweeps, then leases up to 50 rows not yet held by a run, tier A always
-/// and tier B only on the hourly run's digest, each with the operators it is still owed to. With no operator configured,
+/// and tier B only on the hourly run's digest, each with the operators it is still owed to. Rows claimed fewer times come
+/// first, so a backlog one operator keeps failing never holds newer alerts back from the others. With no operator configured,
 /// nothing is leased and `operator_alerts_failing` is recorded with `no_recipients`.
 pub(crate) fn claim(
     sql: &SqlStorage,
@@ -555,7 +566,7 @@ pub(crate) fn claim(
     let pending = rows(
         sql,
         "SELECT seq, code, subject, detail, kind, tier, first_seen_at, last_seen_at, seen, flaps, count FROM operator_alert_outbox
-           WHERE (tier = 'a' OR ? = 1) AND (claimed_until IS NULL OR claimed_until <= ?) ORDER BY seq LIMIT ?",
+           WHERE (tier = 'a' OR ? = 1) AND (claimed_until IS NULL OR claimed_until <= ?) ORDER BY tries, seq LIMIT ?",
         vec![i64::from(digest).into(), now.into(), (decide::CLAIM_BATCH * 4).into()],
     )?;
     if operators.is_empty() {
@@ -611,33 +622,16 @@ pub(crate) fn claim(
     Ok(json!({ "operators": operators, "alerts": alerts }))
 }
 
-/// `POST /v1/operator-alerts/ack`, `{ done, failure }`: `done` lists, for each operator, the rows they no longer need
-/// (sent to them, or they have no verified address); a row goes once every current operator has it. `failure` says why a
-/// run sent nothing, or not to everyone: counted, and told as `operator_alerts_failing` as core says. A run with no
-/// failure that sent something resets the count and takes the failing finding away.
-pub(crate) fn ack(
-    sql: &SqlStorage,
-    body: &Value,
-    operators: &[String],
-    now: i64,
-    write: Write,
-) -> R<Value> {
-    use crate::closed_bodies::{only_keys, ACK_OPERATOR_ALERTS, ACK_OPERATOR_ALERTS_DONE};
-    only_keys(body, ACK_OPERATOR_ALERTS)?;
-    let failure = match &body["failure"] {
-        Value::Null => None,
-        Value::String(name) => {
-            Some(Failure::from_name(name).ok_or_else(ApiError::invalid_argument)?)
-        }
-        _ => return Err(ApiError::invalid_argument()),
-    };
-    let done = body["done"]
+/// Each `{ person_id, seqs }` of an ack's list, for current operators only: someone no longer an operator counts for
+/// nothing towards a row.
+fn per_operator(list: &Value, fields: &[&str], operators: &[String]) -> R<Vec<(String, Vec<i64>)>> {
+    let list = list
         .as_array()
-        .filter(|done| done.len() <= 50)
+        .filter(|list| list.len() <= 50)
         .ok_or_else(ApiError::invalid_argument)?;
-    let mut marked = 0i64;
-    for entry in done {
-        only_keys(entry, ACK_OPERATOR_ALERTS_DONE)?;
+    let mut found = Vec::new();
+    for entry in list {
+        crate::closed_bodies::only_keys(entry, fields)?;
         let person = entry["person_id"]
             .as_str()
             .filter(|id| person_id(id))
@@ -647,51 +641,120 @@ pub(crate) fn ack(
             .filter(|seqs| seqs.len() as i64 <= decide::CLAIM_BATCH)
             .and_then(|seqs| seqs.iter().map(Value::as_i64).collect::<Option<Vec<_>>>())
             .ok_or_else(ApiError::invalid_argument)?;
-        // Someone no longer an operator is ignored: only current operators count towards a row's delivery.
-        if !operators.iter().any(|id| id == person) {
-            continue;
+        if operators.iter().any(|id| id == person) {
+            found.push((person.to_owned(), seqs));
         }
+    }
+    Ok(found)
+}
+
+fn mark_done(sql: &SqlStorage, person: &str, seq: i64) -> R<()> {
+    exec(
+        sql,
+        "INSERT OR IGNORE INTO operator_alert_delivered (seq, person) SELECT seq, ? FROM operator_alert_outbox WHERE seq = ?",
+        vec![person.into(), seq.into()],
+    )
+}
+
+/// `POST /v1/operator-alerts/ack`, `{ done, failed, sent, failure }`. `done` lists, for each operator, the rows they no
+/// longer need (sent to them, or they have no verified address); a row goes once every current operator has it. `failed`
+/// lists, for each operator, the rows whose send to them failed: after six, that operator's share of the row is given up
+/// and `operator_alerts_failing` is recorded with `operator_gave_up`. `sent` is how many emails the run sent. `failure`
+/// says why a run sent nothing, or not to everyone: counted, and told as `operator_alerts_failing` as core says. Only a
+/// run with no failure that emailed someone resets the count and takes the failing finding away.
+pub(crate) fn ack(
+    sql: &SqlStorage,
+    body: &Value,
+    operators: &[String],
+    now: i64,
+    write: Write,
+) -> R<Value> {
+    use crate::closed_bodies::{
+        only_keys, ACK_OPERATOR_ALERTS, ACK_OPERATOR_ALERTS_DONE, ACK_OPERATOR_ALERTS_FAILED,
+    };
+    only_keys(body, ACK_OPERATOR_ALERTS)?;
+    let failure = match &body["failure"] {
+        Value::Null => None,
+        Value::String(name) => {
+            Some(Failure::from_name(name).ok_or_else(ApiError::invalid_argument)?)
+        }
+        _ => return Err(ApiError::invalid_argument()),
+    };
+    let sent = body["sent"]
+        .as_i64()
+        .filter(|n| (0..=50).contains(n))
+        .ok_or_else(ApiError::invalid_argument)?;
+    let done = per_operator(&body["done"], ACK_OPERATOR_ALERTS_DONE, operators)?;
+    let failed = per_operator(&body["failed"], ACK_OPERATOR_ALERTS_FAILED, operators)?;
+    for (person, seqs) in &done {
+        for seq in seqs {
+            mark_done(sql, person, *seq)?;
+        }
+    }
+    let mut gave_up = 0i64;
+    for (person, seqs) in &failed {
         for seq in seqs {
             exec(
                 sql,
-                "INSERT OR IGNORE INTO operator_alert_delivered (seq, person) SELECT seq, ? FROM operator_alert_outbox WHERE seq = ?",
-                vec![person.into(), seq.into()],
+                "INSERT INTO operator_alert_failed (seq, person, sends) SELECT seq, ?, 1 FROM operator_alert_outbox WHERE seq = ?
+                   ON CONFLICT (seq, person) DO UPDATE SET sends = sends + 1",
+                vec![person.as_str().into(), (*seq).into()],
             )?;
-            marked += 1;
+            let sends = rows(
+                sql,
+                "SELECT sends FROM operator_alert_failed WHERE seq = ? AND person = ?",
+                vec![(*seq).into(), person.as_str().into()],
+            )?
+            .first()
+            .map_or(0, |row| int(&row["sends"]));
+            if decide::give_up(sends) {
+                mark_done(sql, person, *seq)?;
+                gave_up += 1;
+            }
         }
+    }
+    if gave_up > 0 {
+        console_error!(
+            "operator alerts: an operator's share of alerts was given up: code={} detail={} count={gave_up}",
+            decide::FAILING,
+            decide::GAVE_UP
+        );
+        write(
+            sql,
+            decide::FAILING,
+            decide::FAILING_SUBJECT,
+            Some(decide::GAVE_UP),
+            now,
+        )?;
     }
     let before = queued_all(sql)?;
     settle_delivered(sql, operators)?;
     let settled = before - queued_all(sql)?;
-    match failure {
-        Some(failure) => {
-            let failed_runs = meta(sql)?.failed_runs.saturating_add(1);
-            exec(
-                sql,
-                "INSERT INTO operator_alert_meta (singleton, failed_runs) VALUES (1, ?)
-                   ON CONFLICT (singleton) DO UPDATE SET failed_runs = excluded.failed_runs",
-                vec![failed_runs.into()],
-            )?;
-            if tell_failure(failure, failed_runs) {
-                tell(sql, failure, now, write)?;
-            }
+    if let Some(failure) = failure {
+        let failed_runs = meta(sql)?.failed_runs.saturating_add(1);
+        exec(
+            sql,
+            "INSERT INTO operator_alert_meta (singleton, failed_runs) VALUES (1, ?)
+               ON CONFLICT (singleton) DO UPDATE SET failed_runs = excluded.failed_runs",
+            vec![failed_runs.into()],
+        )?;
+        if tell_failure(failure, failed_runs) {
+            tell(sql, failure, now, write)?;
         }
-        None if marked > 0 => {
-            exec(
-                sql,
-                "INSERT INTO operator_alert_meta (singleton, failed_runs) VALUES (1, 0)
-                   ON CONFLICT (singleton) DO UPDATE SET failed_runs = 0",
-                vec![],
-            )?;
-            exec(
-                sql,
-                "DELETE FROM takedown_finding WHERE code = ? AND subject = ?",
-                vec![decide::FAILING.into(), decide::FAILING_SUBJECT.into()],
-            )?;
-        }
-        None => {}
+    } else if decide::resets_failing(failure, sent) && gave_up == 0 {
+        exec(
+            sql,
+            "INSERT INTO operator_alert_meta (singleton, failed_runs) VALUES (1, 0)
+               ON CONFLICT (singleton) DO UPDATE SET failed_runs = 0",
+            vec![],
+        )?;
+        exec(
+            sql,
+            "DELETE FROM takedown_finding WHERE code = ? AND subject = ?",
+            vec![decide::FAILING.into(), decide::FAILING_SUBJECT.into()],
+        )?;
     }
-    Ok(json!({ "settled": settled }))
+    Ok(json!({ "settled": settled, "gave_up": gave_up }))
 }
 
 fn queued_all(sql: &SqlStorage) -> R<i64> {

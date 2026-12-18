@@ -81,7 +81,9 @@ async function call(route: "claim" | "ack", body: object, token?: string) {
   return { status: res.status, body: answer ? JSON.parse(answer) : null, text: answer };
 }
 const claim = (digest = false) => call("claim", { digest });
-const ack = (done: { person_id: string; seqs: number[] }[], failure: string | null = null) => call("ack", { done, failure });
+type Share = { person_id: string; seqs: number[] };
+/** What the gateway acks after a run: by default, each operator in `done` was emailed. */
+const ack = (done: Share[], failure: string | null = null, { failed = [] as Share[], sent = done.length } = {}) => call("ack", { done, failed, sent, failure });
 
 describe("operator alerts, switched off", () => {
   it("is set nowhere in the API's configuration", () => {
@@ -118,9 +120,12 @@ describe("operator alerts, switched on", () => {
     expect((await call("claim", { digest: false }, person)).status).toBe(401);
     // A field the body doesn't name is refused.
     expect((await call("claim", { digest: false, to: "someone" })).status).toBe(400);
-    expect((await call("ack", { done: [], failure: null, extra: 1 })).status).toBe(400);
-    expect((await call("ack", { done: [{ person_id: OPERATOR_ONE, seqs: [], note: "x" }], failure: null })).status).toBe(400);
-    expect((await call("ack", { done: [], failure: "some_reason" })).status).toBe(400);
+    expect((await call("ack", { done: [], failed: [], sent: 0, failure: null, extra: 1 })).status).toBe(400);
+    expect((await call("ack", { done: [{ person_id: OPERATOR_ONE, seqs: [], note: "x" }], failed: [], sent: 0, failure: null })).status).toBe(400);
+    expect((await call("ack", { done: [], failed: [{ person_id: OPERATOR_ONE, seqs: [], note: "x" }], sent: 0, failure: null })).status).toBe(400);
+    expect((await call("ack", { done: [], failed: [], sent: 0, failure: "some_reason" })).status).toBe(400);
+    expect((await call("ack", { done: [], failed: [], failure: null })).status).toBe(400);
+    expect((await call("ack", { done: [], failed: [], sent: -1, failure: null })).status).toBe(400);
   });
 
   it("records what is open at switch-on silently and sends one summary with counts by code", async () => {
@@ -205,13 +210,13 @@ describe("operator alerts, switched on", () => {
     // Leased: another run inside 10 minutes gets nothing.
     expect((await claim()).body.alerts).toEqual([]);
     // One operator got it, the other was over a limit.
-    expect((await ack([{ person_id: OPERATOR_ONE, seqs: [seq] }])).body).toEqual({ settled: 0 });
+    expect((await ack([{ person_id: OPERATOR_ONE, seqs: [seq] }])).body).toEqual({ settled: 0, gave_up: 0 });
     // Someone who isn't an operator counts for nothing.
     await ack([{ person_id: "per_not_an_operator", seqs: [seq] }]);
     await clockAt(now + 10 * MINUTE + 1);
     const again = await claim();
     expect(again.body.alerts.map((a: any) => [a.seq, a.to])).toEqual([[seq, [OPERATOR_TWO]]]);
-    expect((await ack([{ person_id: OPERATOR_TWO, seqs: [seq] }])).body).toEqual({ settled: 1 });
+    expect((await ack([{ person_id: OPERATOR_TWO, seqs: [seq] }])).body).toEqual({ settled: 1, gave_up: 0 });
     expect(await outbox()).toEqual([]);
   });
 
@@ -327,5 +332,78 @@ describe("operator alerts, switched on", () => {
     const overflowed = claimed.body.alerts.filter((a: any) => a.kind === "overflow");
     expect(overflowed.map((a: any) => [a.code, a.subject])).toEqual([["alerts_overflow", null]]);
     expect(rows.filter((r) => r.kind === "overflow").reduce((sum, r) => sum + r.count, 0)).toBe(502);
+  });
+
+  it("gives up an operator's share after six failed sends, and newer alerts still reach the others", async () => {
+    const now = Date.now();
+    await switchOn();
+    await clockAt(now);
+    await claim();
+    await finding("stop_key_differs", "_stop");
+    const failing = () => all("SELECT detail FROM takedown_finding WHERE code = 'operator_alerts_failing'");
+    let at = now;
+    // X (operator one) keeps failing; Y (operator two) gets each alert.
+    const [{ seq: stuck }] = (await claim()).body.alerts;
+    await ack([{ person_id: OPERATOR_TWO, seqs: [stuck] }], "unavailable", { failed: [{ person_id: OPERATOR_ONE, seqs: [stuck] }], sent: 1 });
+    for (let send = 2; send <= 5; send++) {
+      at += 11 * MINUTE;
+      await clockAt(at);
+      const claimed = await claim();
+      expect(claimed.body.alerts.map((a: any) => [a.seq, a.to])).toEqual([[stuck, [OPERATOR_ONE]]]);
+      await ack([], "unavailable", { failed: [{ person_id: OPERATOR_ONE, seqs: [stuck] }], sent: 0 });
+    }
+    expect(await failing()).toEqual([]);
+    // A new alert, while X's backlog waits: Y still gets it.
+    await finding("stripe_dispute_unrouted", "dp_1Starved");
+    at += 11 * MINUTE;
+    await clockAt(at);
+    const claimed = await claim();
+    const fresh = claimed.body.alerts.find((a: any) => a.code === "stripe_dispute_unrouted");
+    expect(fresh.to).toEqual([OPERATOR_ONE, OPERATOR_TWO]);
+    await ack([{ person_id: OPERATOR_TWO, seqs: [fresh.seq] }], "unavailable", { failed: [{ person_id: OPERATOR_ONE, seqs: [stuck, fresh.seq] }], sent: 1 });
+    // The sixth failed send to X: X's share of the stuck row is given up, and the row goes.
+    expect((await outbox()).map((r) => r.seq)).toEqual([fresh.seq]);
+    expect(await failing()).toEqual([{ detail: "operator_gave_up" }]);
+  });
+
+  it("claims rows tried fewer times first, so a stuck backlog doesn't hold newer alerts back", async () => {
+    const now = Date.now();
+    await switchOn();
+    await clockAt(now);
+    await claim();
+    await inRecord((sql) => {
+      for (let n = 0; n < 60; n++) sql.exec("INSERT INTO operator_alert_outbox (code, subject, kind, tier, queued_at, tries) VALUES ('app_label_taken', ?, 'appeared', 'a', ?, 5)", `label-${n}`, now);
+    });
+    await finding("stop_key_differs", "_stop");
+    const claimed = await claim();
+    expect(claimed.body.alerts).toHaveLength(50);
+    expect(claimed.body.alerts[0].code).toBe("stop_key_differs");
+  });
+
+  it("resets the failing state only when a run emailed someone", async () => {
+    await switchOn();
+    await claim();
+    await finding("stop_key_differs", "_stop");
+    const failing = () => all("SELECT detail FROM takedown_finding WHERE code = 'operator_alerts_failing'");
+    await ack([], "no_sender");
+    expect(await failing()).toEqual([{ detail: "no_sender" }]);
+    const [{ seq }] = (await claim()).body.alerts;
+    // Done-marks for an operator with no verified address aren't a send.
+    await ack([{ person_id: OPERATOR_ONE, seqs: [seq] }], null, { sent: 0 });
+    expect(await failing()).toEqual([{ detail: "no_sender" }]);
+    expect((await all("SELECT failed_runs FROM operator_alert_meta"))[0].failed_runs).toBe(1);
+    await ack([{ person_id: OPERATOR_TWO, seqs: [seq] }], null, { sent: 1 });
+    expect(await failing()).toEqual([]);
+    expect((await all("SELECT failed_runs FROM operator_alert_meta"))[0].failed_runs).toBe(0);
+  });
+
+  it("counts a failed claim towards the failing finding", async () => {
+    await switchOn();
+    await claim();
+    const failing = () => all("SELECT detail FROM takedown_finding WHERE code = 'operator_alerts_failing'");
+    for (let run = 1; run <= 11; run++) expect((await ack([], "claim_failed", { sent: 0 })).status).toBe(200);
+    expect(await failing()).toEqual([]);
+    await ack([], "claim_failed", { sent: 0 });
+    expect(await failing()).toEqual([{ detail: "claim_failed" }]);
   });
 });

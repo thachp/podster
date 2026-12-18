@@ -666,3 +666,11 @@ Addendum, 2026-12-16, architect, after the review of PR 1296:
 
 `OPERATOR_ALERTS` stays unset everywhere, on the API and the gateway. Switching it on anywhere is the owner's, after a security review.
 
+Addendum, 2026-12-18, architect, after the review of PR 1303 (no must-fix):
+
+- **Starvation.** After six failed sends of an alert to one operator, that operator's share of it counts as given up, and `operator_alerts_failing` is recorded with the code-only detail `operator_gave_up`. The claim takes alerts tried fewer times first, so one stuck operator's backlog never blocks newer alerts for the others.
+- **Reset.** The failing count and finding reset only when a run actually emailed someone. The ack carries `sent`, and a done-mark for an operator with no verified address isn't a send.
+- **Counters.** The deployment's daily slot is taken before the operator's. A slot taken for an email that isn't sent is given back. A counter error still refuses.
+- **Claim failures.** A failed claim is acked with `claim_failed`, which counts toward `operator_alerts_failing`. If that ack fails too, it is only logged.
+- **Not done:** a replay record for the assertion's `jti`, as for the pairing sweep's.
+

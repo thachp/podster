@@ -41,6 +41,23 @@ pub const FAILED_RUNS_TOLD: i64 = 12;
 pub const FAILING: &str = "operator_alerts_failing";
 /// Its one subject.
 pub const FAILING_SUBJECT: &str = "EMAIL";
+/// Failed sends of one row to one operator before that operator's share of it is given up (ruling 123's addendum), so one
+/// operator whose sends keep failing never holds a row, or the queue, for everyone else.
+pub const GIVE_UP_TRIES: i64 = 6;
+/// The `detail` of `operator_alerts_failing` when an operator's share of a row was given up.
+pub const GAVE_UP: &str = "operator_gave_up";
+
+/// Whether an operator's share of a row is given up after this many failed sends to them.
+pub fn give_up(failed_sends: i64) -> bool {
+    failed_sends >= GIVE_UP_TRIES
+}
+
+/// Whether a run's ack resets the failing count and takes `operator_alerts_failing` away: only when it reports no failure
+/// and actually emailed someone. An operator marked done for having no verified address is no send.
+pub fn resets_failing(failure: Option<Failure>, sent: i64) -> bool {
+    failure.is_none() && sent > 0
+}
+
 /// The outbox row that counts what was dropped, by the overflow cap or the 7-day drop.
 pub const OVERFLOW: &str = "alerts_overflow";
 
@@ -352,12 +369,15 @@ const FIXED_SUBJECTS: &[&str] = &[
 /// Prefixes of the IDs Podster makes, shown as they are: a room, an organization, a person, an agent, a Stripe dispute.
 const ID_PREFIXES: &[&str] = &["ws_", "org_", "per_", "agt_", "dp_", "du_"];
 
+/// An ID shown as it is: one of the prefixes, then letters and digits, 64 characters at most in all, the length the
+/// gateway's own check of a subject allows.
 fn is_id(subject: &str) -> bool {
-    ID_PREFIXES.iter().any(|prefix| {
-        subject.strip_prefix(prefix).is_some_and(|rest| {
-            (1..=64).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+    subject.len() <= 64
+        && ID_PREFIXES.iter().any(|prefix| {
+            subject.strip_prefix(prefix).is_some_and(|rest| {
+                !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
         })
-    })
 }
 
 /// What an email shows for a finding's subject: an ID or a fixed name as it is; anything else, a hostname, a label, a key
@@ -394,6 +414,8 @@ pub enum Failure {
     NoRecipients,
     /// The gateway has no sender address configured (ruling 123, Q2).
     NoSender,
+    /// The gateway's claim failed, so the run could send nothing (ruling 123's addendum).
+    ClaimFailed,
 }
 
 impl Failure {
@@ -403,6 +425,7 @@ impl Failure {
             "unavailable" => Some(Failure::Unavailable),
             "no_recipients" => Some(Failure::NoRecipients),
             "no_sender" => Some(Failure::NoSender),
+            "claim_failed" => Some(Failure::ClaimFailed),
             _ => None,
         }
     }
@@ -413,16 +436,19 @@ impl Failure {
             Failure::Unavailable => "unavailable",
             Failure::NoRecipients => "no_recipients",
             Failure::NoSender => "no_sender",
+            Failure::ClaimFailed => "claim_failed",
         }
     }
 }
 
 /// Whether a failed run is told to operators' record now, as `operator_alerts_failing` with the failure's name as
-/// `detail`: a provider failure from the twelfth run in a row on; nobody to send to, or nothing to send from, at once,
-/// since waiting changes nothing.
+/// `detail`: a provider failure or a failed claim from the twelfth run in a row on; nobody to send to, or nothing to send
+/// from, at once, since waiting changes nothing.
 pub fn tell_failure(failure: Failure, failed_runs: i64) -> bool {
     match failure {
-        Failure::Refused | Failure::Unavailable => failed_runs >= FAILED_RUNS_TOLD,
+        Failure::Refused | Failure::Unavailable | Failure::ClaimFailed => {
+            failed_runs >= FAILED_RUNS_TOLD
+        }
         Failure::NoRecipients | Failure::NoSender => true,
     }
 }
@@ -628,7 +654,12 @@ mod tests {
             assert_eq!(shown_subject(shown), shown);
         }
         // A hostname, a label, a key, a script's name: never as they are.
+        // An ID over the 64 characters the gateway accepts is hashed, so the two never disagree.
+        let long = format!("ws_{}", "a".repeat(62));
+        assert_eq!(long.len(), 65);
+        assert_eq!(shown_subject(&long[..64]), &long[..64]);
         for hidden in [
+            long.as_str(),
             "shop.example.com",
             "my-label",
             "_full:my-label",
@@ -668,9 +699,29 @@ mod tests {
         assert!(tell_failure(Failure::Refused, 12));
         assert!(tell_failure(Failure::NoRecipients, 1));
         assert!(tell_failure(Failure::NoSender, 1));
-        for name in ["refused", "unavailable", "no_recipients", "no_sender"] {
+        assert!(!tell_failure(Failure::ClaimFailed, 11));
+        assert!(tell_failure(Failure::ClaimFailed, 12));
+        for name in [
+            "refused",
+            "unavailable",
+            "no_recipients",
+            "no_sender",
+            "claim_failed",
+        ] {
             assert_eq!(Failure::from_name(name).map(Failure::name), Some(name));
         }
         assert_eq!(Failure::from_name("other"), None);
+    }
+
+    #[test]
+    fn an_operator_is_given_up_after_six_failed_sends_and_only_a_send_resets() {
+        assert!(!give_up(5));
+        assert!(give_up(GIVE_UP_TRIES));
+        assert!(resets_failing(None, 1));
+        assert!(
+            !resets_failing(None, 0),
+            "done-marks for unverified operators aren't a send"
+        );
+        assert!(!resets_failing(Some(Failure::Unavailable), 3));
     }
 }

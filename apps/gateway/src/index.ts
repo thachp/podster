@@ -238,6 +238,13 @@ export class StrictCounter extends DurableObject<Env> {
     return 0;
   }
 
+  /** Gives back one slot taken this minute and day, for something that then didn't happen. Never below zero. */
+  async giveBack(): Promise<void> {
+    const stored = await this.ctx.storage.get<{ minuteStart: number; minute: number; dayStart: number; day: number }>("count");
+    if (!stored) return;
+    await this.ctx.storage.put("count", { ...stored, minute: Math.max(0, stored.minute - 1), day: Math.max(0, stored.day - 1) });
+  }
+
   async alarm() {
     const stored = await this.ctx.storage.get<{ dayStart: number }>("count");
     if (stored && Date.now() - stored.dayStart < DAY_MS) await this.ctx.storage.setAlarm(stored.dayStart + DAY_MS);

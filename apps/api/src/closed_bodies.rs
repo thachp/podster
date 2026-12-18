@@ -411,6 +411,8 @@ pub(crate) const LIFT_ROOM_SUSPENSION: &[&str] = &["reason"];
 pub(crate) const SUSPEND_ROOM_BY_REPORT: &[&str] = &["reason"];
 /// `liftRoomByReport`
 pub(crate) const LIFT_ROOM_BY_REPORT: &[&str] = &["reason"];
+/// `closeReport`
+pub(crate) const CLOSE_REPORT: &[&str] = &["reason"];
 /// `suspendAgentPublicClaims`
 pub(crate) const SUSPEND_AGENT_PUBLIC_CLAIMS: &[&str] = &["reason"];
 /// `liftAgentPublicClaimsSuspension`

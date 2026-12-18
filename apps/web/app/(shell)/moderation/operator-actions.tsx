@@ -1,12 +1,30 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { CommandNotice, useCommands } from "../w/[id]/team/commands";
 import { ConfirmAction } from "../w/[id]/team/confirm-action";
 import { FIELD } from "../w/[id]/team/field";
-import { explainAppRefusal, explainOperatorRefusal, explainRecheckRefusal, reasonLabel, REASONS, recheckSaid, ROOM_ID, type QueuedReport, type RecheckAnswer } from "./model";
+import { Time } from "../w/[id]/activity/time";
+import {
+  CLOSE_REASONS,
+  closeReasonLabel,
+  explainAppRefusal,
+  explainCloseRefusal,
+  explainOperatorRefusal,
+  explainRecheckRefusal,
+  reasonLabel,
+  REASONS,
+  recheckSaid,
+  ROOM_ID,
+  type CloseAnswer,
+  type Closed,
+  type QueuedReport,
+  type RecheckAnswer,
+} from "./model";
 
 // A lift may answer with no reason.
 type Answer = { suspended: boolean; reason: string | null };
@@ -155,6 +173,95 @@ export function AppActions({ report }: { report: Pick<QueuedReport, "id" | "reas
           success={said("App host")}
           explain={explainAppRefusal}
         />
+      </div>
+    </div>
+  );
+}
+
+/** How a report closed, in one line: by a close or by an action, and when. The queue never says who or why. */
+export function ClosedLine({ closed, now, mine }: { closed: Closed; now: number; mine?: string | null }) {
+  return (
+    <p className="text-sm text-muted-foreground">
+      {closed.by === "action" ? "Closed after an action by report" : "Closed without action"} · <Time at={closed.at} now={now} />
+      {mine ? ` · by you · ${mine}` : null}
+    </p>
+  );
+}
+
+/**
+ * An operator closes a report without action (ruling 125, MODERATION-CLOSE-REPORT.md): one at a time, with one of four
+ * fixed reasons and no note, after an inline confirm. A report already closed, here or by another operator, answers
+ * "Already closed". There's no reopening; a room's report can still be acted on by report. Only this operator's own
+ * answer says the reason, since the queue never does.
+ */
+export function CloseReport({ report, closed, now }: { report: { id: string; kind: "room" | "app" }; closed: Closed | null; now: number }) {
+  const router = useRouter();
+  const commands = useCommands(null);
+  const after = useRef<HTMLDivElement>(null);
+  const id = useId();
+  const [asking, setAsking] = useState(false);
+  const [why, setWhy] = useState("");
+  const [sending, setSending] = useState(false);
+  const [mine, setMine] = useState<{ closed: Closed; why: string } | null>(null);
+  const shown = mine?.closed ?? closed;
+  const close = async () => {
+    if (why === "" || sending) return;
+    setSending(true);
+    const reason = why;
+    await commands.send<CloseAnswer>(`/api/v1/moderation/reports/${encodeURIComponent(report.id)}/close`, { reason }, "Closed without action. The reporter isn't told.", {
+      explain: explainCloseRefusal,
+      onOk: (answer) => setMine({ closed: { at: typeof answer?.closed_at === "number" ? answer.closed_at : Date.now(), by: "close" }, why: reason }),
+      onDone: (outcome) => {
+        setAsking(false);
+        // Closed by someone else first: read the queue again, so the report shows as closed.
+        if (outcome.kind === "refused" && outcome.code === "report_closed") router.refresh();
+      },
+    });
+    setSending(false);
+    after.current?.focus();
+  };
+  return (
+    <div className="space-y-2">
+      {shown ? <ClosedLine closed={shown} now={now} mine={mine ? closeReasonLabel(mine.why) : null} /> : null}
+      {!shown && !asking ? (
+        <Button variant="outline" onClick={() => setAsking(true)} disabled={commands.retrying}>
+          Close without action…
+        </Button>
+      ) : null}
+      {!shown && asking ? (
+        <div role="group" aria-labelledby={`${id}-title`} className="space-y-3 rounded-lg border p-3">
+          <p id={`${id}-title`} className="font-medium">
+            Close {report.id} without action?
+          </p>
+          <p className="text-sm text-muted-foreground">
+            It stays on this list as Closed, recorded with your ID and the reason. The reporter and the workroom aren&apos;t told. There&apos;s no reopening
+            {report.kind === "room" ? "; you can still suspend or lift the workroom by this report." : "; the app host's actions stay as they are."}
+          </p>
+          <fieldset className="space-y-2">
+            <legend className="text-sm font-medium">Reason</legend>
+            {CLOSE_REASONS.map((option) => (
+              <label key={option.value} className="flex items-start gap-2 text-sm">
+                <input type="radio" name={`${id}-why`} value={option.value} checked={why === option.value} onChange={() => setWhy(option.value)} className="mt-1" />
+                <span>
+                  <span className="font-medium">{option.label}</span>
+                  <br />
+                  <span className="text-muted-foreground">{option.description}</span>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={() => void close()} disabled={why === "" || sending} title={why === "" ? "Choose a reason first" : undefined}>
+              Close report
+            </Button>
+            <Button variant="ghost" onClick={() => setAsking(false)} disabled={sending}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      <div ref={after} tabIndex={-1} className="outline-none">
+        <CommandNotice commands={commands} />
       </div>
     </div>
   );

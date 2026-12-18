@@ -42,3 +42,24 @@ fn reasons_round_trip_by_name() {
         assert_eq!(Reason::from_name(reason.name()), Some(reason));
     }
 }
+
+#[test]
+fn close_reasons_are_the_four_fixed_codes_and_nothing_else() {
+    let names: Vec<&str> = CloseReason::ALL.iter().map(|r| r.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "no_violation",
+            "duplicate",
+            "not_enough_information",
+            "handled_elsewhere"
+        ]
+    );
+    for reason in CloseReason::ALL {
+        assert_eq!(CloseReason::from_name(reason.name()), Some(reason));
+    }
+    // A report's reason isn't a close reason, nor is free text, a different case or an empty string.
+    for other in ["spam", "other", "No_violation", "no violation", ""] {
+        assert_eq!(CloseReason::from_name(other), None);
+    }
+}

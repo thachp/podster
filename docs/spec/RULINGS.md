@@ -655,6 +655,8 @@ Addendum, 2026-12-16, architect, after the review of PR 1296:
 - **Closed means the latest done action.** A room's report is closed at its latest by-report action that ended `done`, whatever non-done actions came after it.
 - **A report pruned mid-action.** A report pruned between `/report-room` and `/action-begin` leaves a report-kind action naming no report. That is harmless, and the action is prunable once it has ended.
 
+Since [ruling 125](#ruling-125), reports close without action too, and app reports prune once closed.
+
 ### Ruling 121
 
 2026-12-16, [WORKER-VERSION-RECONCILE.md](WORKER-VERSION-RECONCILE.md) (PR 1297), architect, under the owner's delegation, on the M6 security review's F-3 (threat T22). The four recommended answers in its section 5 are accepted as written:
@@ -719,3 +721,10 @@ The new secret is shown once, when it's staged, and never again. The audit is ID
 4. **A demo screen first.** The operator Reports screen with "Close without action" is added to `apps/demo` first (PR 1305, spec-reviewed clean), built in parallel with the server and contract, which merge first.
 
 Clarification, part of this ruling: the report list shows only when a report closed and how, `close` or `action`. It never shows the operator's ID or the close reason; those stay in the `operator_action` audit row.
+
+Addendum, 2026-12-18, architect, after the review of PR 1307 (no must-fix):
+
+- **App reports now prune once closed.** This supersedes [ruling 120](#ruling-120)'s "app reports are never pruned": a closed app report is kept 400 days after it closed and is subject to the 10,000-row cap, as a room's report is.
+- **Accepted: the cap can prune recent closed app reports.** If `app_report` goes past 10,000 rows, the cap may prune closed app reports still inside their 400 days, which gives a reporter back a daily slot. Room reports already behave this way.
+- **Accepted: a retry after pruning files anew.** A `createAppReport` retry sent after its row was pruned files a new report.
+- **Accepted: seq reuse.** A report's seq can be reused after the cap prunes the newest one.

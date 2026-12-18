@@ -13,14 +13,14 @@ use crate::store::{exec, int, rows, transaction_sync};
 use crate::{content_stop, forward, principal, reconcile, valid_id, Caller};
 use podster_core::hostnames::reported_host;
 use podster_core::moderation_retention::{
-    pass_due, to_prune, Candidate, Closure, Prune, PRUNE_BATCH,
+    may_close, pass_due, report_closure, to_prune, Candidate, ClosedBy, Closure, Prune, PRUNE_BATCH,
 };
 use podster_core::release::{
     is_release_id, window_start, MAX_RELEASE_READS_PER_HOUR, READ_WINDOW_MS,
 };
 use podster_core::release_driver::{is_read_owner_key, read_share_wait};
 use podster_policy::moderation::{
-    check_report, is_operator, parse_operators, Reason, REPORT_WINDOW_MS,
+    check_report, is_operator, parse_operators, CloseReason, Reason, REPORT_WINDOW_MS,
 };
 use podster_policy::public::is_public_handle;
 use serde_json::{json, Value};
@@ -42,6 +42,7 @@ CREATE INDEX IF NOT EXISTS report_by_reporter ON report (reporter, created_at);
 CREATE TABLE IF NOT EXISTS operator_action (seq INTEGER PRIMARY KEY, operator TEXT NOT NULL, subject_kind TEXT NOT NULL,
   subject TEXT NOT NULL, action TEXT NOT NULL, reason TEXT NOT NULL, at INTEGER NOT NULL,
   outcome TEXT NOT NULL DEFAULT 'pending', ended_at INTEGER);
+CREATE INDEX IF NOT EXISTS operator_action_by_subject ON operator_action (subject_kind, subject);
 CREATE TABLE IF NOT EXISTS app_report (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, reporter TEXT NOT NULL,
   request_key TEXT NOT NULL, request_hash TEXT NOT NULL, host TEXT NOT NULL CHECK (length(host) BETWEEN 1 AND 253),
   reason TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL, UNIQUE (reporter, request_key));
@@ -696,6 +697,50 @@ pub async fn suspend_room_by_report(
     }
 }
 
+/// `POST /v1/moderation/reports/{report}/close`, `{ reason }`: an operator closes a report, a room's or an app's, without
+/// acting on it (ruling 125, MODERATION-CLOSE-REPORT.md). The reason is one of [`CloseReason`]'s fixed codes, with no free
+/// text, and is kept only in the operators' record. The object decides and records the close in one transaction; nothing
+/// else is told, the reporter and the room included. Answers `{ id, closed_at, closed_by }`, as the queue shows it.
+///
+/// Refuses anyone but an operator before anything is read, then a bad body; an unknown, malformed or pruned report is
+/// `not_found`, and one already closed, by a close or by an action on it that ended `done`, is `report_closed`.
+pub async fn close_report(
+    env: &Env,
+    caller: &Caller,
+    report: &str,
+    body: Option<&str>,
+) -> R<Response> {
+    require_operator(env, caller)?;
+    let fields = Value::Object(object(body)?);
+    crate::closed_bodies::only_keys(&fields, crate::closed_bodies::CLOSE_REPORT)?;
+    let reason = fields
+        .get("reason")
+        .and_then(Value::as_str)
+        .and_then(CloseReason::from_name)
+        .ok_or_else(ApiError::invalid_argument)?;
+    if !report.starts_with("rpt_") || !valid_id(report) {
+        return Err(ApiError::not_found());
+    }
+    let request = json!({ "id": report, "operator": caller.id, "reason": reason.name() });
+    match call(env, "/report-close", Method::Post, Some(request)).await {
+        Ok(answer) if answer.status_code() < 500 => Ok(answer),
+        Ok(answer) => {
+            console_error!(
+                "moderation: close failed: code=status_{}",
+                answer.status_code()
+            );
+            Ok(answer)
+        }
+        Err(error) => {
+            console_error!(
+                "moderation: close failed: code={}",
+                error.code().unwrap_or("internal_error")
+            );
+            Err(error)
+        }
+    }
+}
+
 /// `POST /v1/moderation/agents/{agent}/suspend` or `/lift`, `{ reason }`: an operator suspends or lifts an agent's public
 /// claims. Claims it already holds stay.
 pub async fn set_agent_suspension(
@@ -998,12 +1043,18 @@ impl Moderation {
                 }
                 self.last_prune.set(Some(now));
                 match self.in_transaction(move || prune_kept(&sql, now)) {
-                    Ok(pruned) if pruned["reports"] != 0 || pruned["operator_actions"] != 0 => {
+                    Ok(pruned)
+                        if pruned["reports"] != 0
+                            || pruned["app_reports"] != 0
+                            || pruned["operator_actions"] != 0 =>
+                    {
                         console_log!(
-                            "moderation: pruned reports={} operator_actions={} early_reports={} early_operator_actions={}",
+                            "moderation: pruned reports={} app_reports={} operator_actions={} early_reports={} early_app_reports={} early_operator_actions={}",
                             pruned["reports"],
+                            pruned["app_reports"],
                             pruned["operator_actions"],
                             pruned["early_reports"],
+                            pruned["early_app_reports"],
                             pruned["early_operator_actions"]
                         );
                     }
@@ -1041,6 +1092,13 @@ impl Moderation {
                 .map(|row| json!({ "workspace_id": row["workspace_id"] }))
                 .ok_or_else(ApiError::not_found)
             }
+            // An operator's close of a report without action (ruling 125): decided and recorded here, in one
+            // transaction.
+            (Method::Post, "/report-close") => {
+                let body: Value = req.json().await?;
+                let now = clock(&sql);
+                self.in_transaction(move || close_kept_report(&sql, &body, now))
+            }
             (Method::Post, "/action-begin") => {
                 let body: Value = req.json().await?;
                 exec(
@@ -1076,6 +1134,53 @@ impl Moderation {
             _ => Err(ApiError::not_found()),
         }
     }
+}
+
+/// Closes a report, a room's or an app's, without action (ruling 125), in the caller's transaction: finds it in either
+/// table (else `not_found`), reads its closure from the operator actions naming it, lets core decide, and records the close
+/// as one operator action that is already `done`. The close touches no other object, so it has no intent row and no lost
+/// outcome. The operator and the reason stay in that row; the answer says only when and how the report closed.
+fn close_kept_report(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
+    let id = body["id"].as_str().unwrap_or_default();
+    let operator = body["operator"].as_str().unwrap_or_default();
+    let reason = body["reason"]
+        .as_str()
+        .and_then(CloseReason::from_name)
+        .ok_or_else(ApiError::invalid_argument)?;
+    let kept = rows(
+        sql,
+        "SELECT id FROM report WHERE id = ? UNION ALL SELECT id FROM app_report WHERE id = ?",
+        vec![id.into(), id.into()],
+    )?;
+    if id.is_empty() || kept.is_empty() {
+        return Err(ApiError::not_found());
+    }
+    let actions = rows(
+        sql,
+        "SELECT outcome, ended_at FROM operator_action WHERE subject_kind = 'report' AND subject = ?",
+        vec![id.into()],
+    )?;
+    let closure = report_closure(actions.iter().map(|row| {
+        (
+            row["outcome"].as_str().unwrap_or_default(),
+            row["ended_at"].as_i64(),
+        )
+    }));
+    // error-codes: report_closed
+    may_close(closure).map_err(|refusal| ApiError::api(409, refusal.code()))?;
+    exec(
+        sql,
+        "INSERT INTO operator_action (operator, subject_kind, subject, action, reason, at, outcome, ended_at)
+           VALUES (?, 'report', ?, 'close', ?, ?, 'done', ?)",
+        vec![
+            operator.into(),
+            id.into(),
+            reason.name().into(),
+            now.into(),
+            now.into(),
+        ],
+    )?;
+    Ok(json!({ "id": id, "closed_at": now, "closed_by": ClosedBy::Close.code() }))
 }
 
 /// Keeps a report, a room's or (with `kind: "app"`) an app's, counting the reporter's reports of both kinds in the last
@@ -1185,22 +1290,31 @@ fn earlier_report(sql: &SqlStorage, body: &Value) -> R<Value> {
 }
 
 /// A page of reports, newest first. Neither the reporter nor the room's internal ID is shown: an operator sees the handle,
-/// the agent named, the reason and the note. With `apps`, which only release switched on asks for, apps' reports are in
-/// the same queue, and every report also says its `kind` and the `host` an app's report named.
+/// the agent named, the reason and the note, and when and how the report closed (ruling 125): `closed_at` and `closed_by`,
+/// `close` or `action`, or both null while it is open. Never who closed it or why, which stay in the operator's record.
+/// With `apps`, which only release switched on asks for, apps' reports are in the same queue, and every report also says
+/// its `kind` and the `host` an app's report named.
 fn list(sql: &SqlStorage, before: Option<i64>, apps: bool) -> R<Value> {
     let before = before.unwrap_or(i64::MAX);
     let found = if apps {
         rows(
             sql,
-            "SELECT seq, id, 'room' AS kind, handle, agent_id, NULL AS host, reason, note, created_at FROM report WHERE seq < ?
-             UNION ALL SELECT seq, id, 'app' AS kind, NULL, NULL, host, reason, note, created_at FROM app_report WHERE seq < ?
-             ORDER BY seq DESC LIMIT ?",
+            &format!(
+                "SELECT seq, id, 'room' AS kind, handle, agent_id, NULL AS host, reason, note, created_at, {CLOSED_AT}, {CLOSED_BY}
+                   FROM report r WHERE seq < ?
+                 UNION ALL SELECT seq, id, 'app' AS kind, NULL, NULL, host, reason, note, created_at, {CLOSED_AT}, {CLOSED_BY}
+                   FROM app_report r WHERE seq < ?
+                 ORDER BY seq DESC LIMIT ?"
+            ),
             vec![before.into(), before.into(), (PAGE + 1).into()],
         )?
     } else {
         rows(
             sql,
-            "SELECT seq, id, handle, agent_id, reason, note, created_at FROM report WHERE seq < ? ORDER BY seq DESC LIMIT ?",
+            &format!(
+                "SELECT seq, id, handle, agent_id, reason, note, created_at, {CLOSED_AT}, {CLOSED_BY}
+                   FROM report r WHERE seq < ? ORDER BY seq DESC LIMIT ?"
+            ),
             vec![before.into(), (PAGE + 1).into()],
         )?
     };
@@ -1214,9 +1328,11 @@ fn list(sql: &SqlStorage, before: Option<i64>, apps: bool) -> R<Value> {
     let reports: Vec<Value> = page
         .iter()
         .map(|row| {
+            let closed_at = row["closed_at"].as_i64();
+            let closed_by = closed_at.and(row["closed_by"].as_str()).map(|action| ClosedBy::of_action(action).code());
             let mut report = json!({
                 "id": row["id"], "handle": row["handle"], "agent_id": row["agent_id"], "reason": row["reason"],
-                "note": row["note"], "created_at": row["created_at"],
+                "note": row["note"], "created_at": row["created_at"], "closed_at": closed_at, "closed_by": closed_by,
             });
             if apps {
                 report["kind"] = row["kind"].clone();
@@ -1227,6 +1343,15 @@ fn list(sql: &SqlStorage, before: Option<i64>, apps: bool) -> R<Value> {
         .collect();
     Ok(json!({ "reports": reports, "next_cursor": next }))
 }
+
+/// A listed report's closing time, for a row of `report` or `app_report` aliased `r`: the latest end of a `done` operator
+/// action naming it, as the retention pass and the close read it, or null while it is open.
+const CLOSED_AT: &str = "(SELECT max(a.ended_at) FROM operator_action a
+      WHERE a.subject_kind = 'report' AND a.subject = r.id AND a.outcome = 'done' AND a.ended_at IS NOT NULL) AS closed_at";
+/// The action of that latest `done` operator action, for [`ClosedBy::of_action`].
+const CLOSED_BY: &str = "(SELECT a.action FROM operator_action a
+      WHERE a.subject_kind = 'report' AND a.subject = r.id AND a.outcome = 'done' AND a.ended_at IS NOT NULL
+      ORDER BY a.ended_at DESC, a.seq DESC LIMIT 1) AS closed_by";
 
 /// A release reserves the GitHub reads it is about to make, against the deployment's budget of 3,000 in a rolling hour
 /// (M6 step 9, ADR 0010's budgets). `{ release_id, reads, owner_key }` answers `{ fits: true, reads, reserved_at }`,
@@ -1314,12 +1439,13 @@ fn reserve_reads(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
 }
 
 /// One pass of the retention for reports and operator actions (the architect's ruling 120): what `podster_core` decides
-/// to remove from each table, at most a batch from each, reports first. Answers how many rows went from each.
+/// to remove from each table, at most a batch from each: rooms' reports, then apps' reports, then operator actions.
+/// Answers how many rows went from each.
 ///
-/// **What closed means here.** A room's report has no state of its own: it is closed once an operator's action on it
-/// (`suspend-room` or `lift-room` by report, `subject_kind = 'report'`) has ended `done`, and closed at the latest such
-/// action's end. Every other report is open, and so is every app's report, which no operator action names: neither is
-/// ever removed, by age or by the cap. An operator action is closed once it has ended (`ended_at`), whatever its outcome;
+/// **What closed means here.** A report, a room's or an app's, has no state of its own: it is closed once an operator's
+/// action naming it (`subject_kind = 'report'`) has ended `done`, whether a close without action (ruling 125) or, for a
+/// room's report, `suspend-room` or `lift-room` by report, and closed at the latest such action's end. Every other report
+/// is open, and is never removed, by age or by the cap. An operator action is closed once it has ended (`ended_at`), whatever its outcome;
 /// one still `pending`, whose outcome was lost, is open. An action that names a report is kept as long as that report is,
 /// so a report's closing can't be pruned from under it: it goes in a later pass than its report, or the same one. An
 /// action on a person (`subject_kind = 'person'`, the payout flags payouts.rs keeps "never lost") is never removed.
@@ -1328,15 +1454,28 @@ fn reserve_reads(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
 /// measured against too, so however many there are, they never push younger actions out early.
 fn prune_kept(sql: &SqlStorage, now: i64) -> R<Value> {
     let batch = i64::try_from(PRUNE_BATCH).unwrap_or(i64::MAX);
+    let closed_reports = |table: &str| {
+        format!(
+            "SELECT r.seq AS seq, c.closed_at AS closed_at
+               FROM (SELECT subject, max(ended_at) AS closed_at FROM operator_action
+                      WHERE subject_kind = 'report' AND outcome = 'done' AND ended_at IS NOT NULL GROUP BY subject) c
+               JOIN {table} r ON r.id = c.subject
+              ORDER BY c.closed_at, r.seq LIMIT ?"
+        )
+    };
     let reports = prune_table(
         sql,
         "report",
         "SELECT COUNT(*) AS n FROM report",
-        "SELECT r.seq AS seq, c.closed_at AS closed_at
-           FROM (SELECT subject, max(ended_at) AS closed_at FROM operator_action
-                  WHERE subject_kind = 'report' AND outcome = 'done' AND ended_at IS NOT NULL GROUP BY subject) c
-           JOIN report r ON r.id = c.subject
-          ORDER BY c.closed_at, r.seq LIMIT ?",
+        &closed_reports("report"),
+        batch,
+        now,
+    )?;
+    let app_reports = prune_table(
+        sql,
+        "app_report",
+        "SELECT COUNT(*) AS n FROM app_report",
+        &closed_reports("app_report"),
         batch,
         now,
     )?;
@@ -1354,15 +1493,19 @@ fn prune_kept(sql: &SqlStorage, now: i64) -> R<Value> {
     )?;
     Ok(json!({
         "reports": reports.seqs.len(),
+        "app_reports": app_reports.seqs.len(),
         "operator_actions": actions.seqs.len(),
         "early_reports": reports.early,
+        "early_app_reports": app_reports.early,
         "early_operator_actions": actions.early,
     }))
 }
 
-/// The operator actions a pass may ever remove, once ended: not one on a person, nor one on a report still kept.
+/// The operator actions a pass may ever remove, once ended: not one on a person, nor one on a report, a room's or an
+/// app's, still kept.
 const ACTION_MAY_GO: &str = "a.subject_kind <> 'person'
-    AND NOT (a.subject_kind = 'report' AND EXISTS (SELECT 1 FROM report r WHERE r.id = a.subject))";
+    AND NOT (a.subject_kind = 'report' AND (EXISTS (SELECT 1 FROM report r WHERE r.id = a.subject)
+                                         OR EXISTS (SELECT 1 FROM app_report r WHERE r.id = a.subject)))";
 
 /// Test builds only: a `test_prune_unthrottled` table lets every reservation run a pass, so a test can try many passes
 /// without an hour's clock between them. Other builds always throttle.

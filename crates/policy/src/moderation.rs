@@ -50,6 +50,39 @@ impl Reason {
     }
 }
 
+/// Why an operator closed a report without acting on it (ruling 125, MODERATION-CLOSE-REPORT.md). A fixed list, with no
+/// free text: the code is for operators only, kept in the operator's record, and never shown to the reporter, the room or
+/// the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseReason {
+    NoViolation,
+    Duplicate,
+    NotEnoughInformation,
+    HandledElsewhere,
+}
+
+impl CloseReason {
+    pub const ALL: [CloseReason; 4] = [
+        CloseReason::NoViolation,
+        CloseReason::Duplicate,
+        CloseReason::NotEnoughInformation,
+        CloseReason::HandledElsewhere,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CloseReason::NoViolation => "no_violation",
+            CloseReason::Duplicate => "duplicate",
+            CloseReason::NotEnoughInformation => "not_enough_information",
+            CloseReason::HandledElsewhere => "handled_elsewhere",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<CloseReason> {
+        CloseReason::ALL.into_iter().find(|r| r.name() == name)
+    }
+}
+
 /// Whether a caller is a Podster operator: a person whose ID is in the configured list. An agent never is, even with a
 /// listed ID, and an empty list names nobody.
 pub fn is_operator(caller_kind: &str, caller_id: &str, operators: &[&str]) -> bool {

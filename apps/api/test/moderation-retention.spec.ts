@@ -79,6 +79,16 @@ const manyActions = (count: number, from: number, kind = "room", subject = "mr-r
       );
     }
   });
+/** An operator's close of a report without action (ruling 125), at `at`, as the close route records it. */
+const closeAction = (subject: string, at: number) =>
+  inModeration((sql) => {
+    sql.exec(
+      "INSERT INTO operator_action (operator, subject_kind, subject, action, reason, at, outcome, ended_at) VALUES ('per_mr_operator', 'report', ?, 'close', 'no_violation', ?, 'done', ?)",
+      subject, at, at,
+    );
+    return sql.exec("SELECT last_insert_rowid() AS seq").one().seq as number;
+  });
+const appReportIds = () => inModeration((sql) => sql.exec("SELECT id FROM app_report ORDER BY seq").toArray().map((r: any) => r.id as string));
 const reportIds = () => inModeration((sql) => sql.exec("SELECT id FROM report ORDER BY seq").toArray().map((r: any) => r.id as string));
 const actionSeqs = () => inModeration((sql) => sql.exec("SELECT seq FROM operator_action ORDER BY seq").toArray().map((r: any) => r.seq as number));
 const count = (table: string) => inModeration((sql) => sql.exec(`SELECT COUNT(*) AS n FROM ${table}`).one().n as number);
@@ -272,5 +282,98 @@ describe("Moderation retention (ruling 120)", () => {
     expect(await reportIds()).toEqual([old]);
     await pass();
     expect(await reportIds()).toEqual([]);
+  });
+});
+
+describe("Moderation retention of closed reports (ruling 125)", () => {
+  it("removes a closed app report exactly 400 days after its close, and its close in the same pass", async () => {
+    const closedAt = T - 2 * KEEP;
+    const id = await appReport(closedAt - DAY);
+    const closed = await closeAction(id, closedAt);
+    const open = await appReport(closedAt - DAY);
+
+    await setClock(closedAt + KEEP - 1);
+    await pass();
+    expect(await appReportIds()).toEqual([id, open]);
+    expect(await actionSeqs()).toEqual([closed]);
+
+    await setClock(closedAt + KEEP);
+    await pass();
+    expect(await appReportIds()).toEqual([open]);
+    // Its close went with it, now naming nothing kept, since it ended as long ago.
+    expect(await actionSeqs()).toEqual([]);
+
+    // The open one is never removed, however late.
+    await setClock(closedAt + 10 * KEEP);
+    await pass();
+    expect(await appReportIds()).toEqual([open]);
+  });
+
+  it("removes a room report closed without action as one closed by an action", async () => {
+    const closedAt = T - 2 * KEEP;
+    const id = await report(closedAt - DAY);
+    await closeAction(id, closedAt);
+    await setClock(closedAt + KEEP - 1);
+    await pass();
+    expect(await reportIds()).toEqual([id]);
+    await setClock(closedAt + KEEP);
+    await pass();
+    expect(await reportIds()).toEqual([]);
+    expect(await actionSeqs()).toEqual([]);
+  });
+
+  it("past 10,000 app reports removes the oldest closed ones first, even inside their 400 days, never an open one", async () => {
+    await setClock(T);
+    const open = [await appReport(T - 5 * DAY), await appReport(T - 5 * DAY)];
+    await inModeration((sql) => {
+      for (let n = 0; n < CAP; n++) {
+        const id = `rpt_mc${n.toString(16).padStart(26, "0")}`;
+        sql.exec(
+          "INSERT INTO app_report (id, reporter, request_key, request_hash, host, reason, note, created_at) VALUES (?, 'per_mr_reporter', ?, 'h', 'app.example.test', 'spam', NULL, ?)",
+          id, `kc-${n}`, T - 3 * DAY,
+        );
+        // Closed yesterday, the nth a millisecond after the one before.
+        sql.exec(
+          "INSERT INTO operator_action (operator, subject_kind, subject, action, reason, at, outcome, ended_at) VALUES ('per_mr_operator', 'report', ?, 'close', 'duplicate', ?, 'done', ?)",
+          id, T - DAY + n, T - DAY + n,
+        );
+      }
+    });
+    expect(await count("app_report")).toBe(CAP + 2);
+    await pass();
+    // Two over the cap: the two earliest closed go, and their closes stay until a pass finds them naming nothing kept.
+    expect(await count("app_report")).toBe(CAP);
+    const left = await appReportIds();
+    for (const id of open) expect(left).toContain(id);
+    expect(left).not.toContain(`rpt_mc${(0).toString(16).padStart(26, "0")}`);
+    expect(left).not.toContain(`rpt_mc${(1).toString(16).padStart(26, "0")}`);
+    expect(left).toContain(`rpt_mc${(2).toString(16).padStart(26, "0")}`);
+  });
+
+  it("keeps operator actions naming a kept app report, by age and by the cap, and lets them go once the report has gone", async () => {
+    await setClock(T);
+    // An open app report with more ended actions naming it than the cap, all long past 400 days, none of them done, so
+    // the report stays open.
+    const kept = await appReport(T - 2 * DAY);
+    await inModeration((sql) => {
+      for (let n = 0; n < CAP + 5; n++) {
+        sql.exec(
+          "INSERT INTO operator_action (operator, subject_kind, subject, action, reason, at, outcome, ended_at) VALUES ('per_mr_operator', 'report', ?, 'suspend', 'other', ?, 'refused_404', ?)",
+          kept, T - 3 * KEEP + n, T - 3 * KEEP + n,
+        );
+      }
+    });
+    const room = await action("room", "mr-room", T - DAY, "done", T - DAY);
+    await pass();
+    // None may go while the report is kept, and none counts toward the cap: the recent room action stays too.
+    expect(await appReportIds()).toEqual([kept]);
+    expect(await count("operator_action")).toBe(CAP + 6);
+    expect(await actionSeqs()).toContain(room);
+
+    // Once its report has gone, they go, a batch a pass, oldest first.
+    await inModeration((sql) => sql.exec("DELETE FROM app_report WHERE id = ?", kept));
+    await pass();
+    expect(await count("operator_action")).toBe(CAP + 6 - BATCH);
+    expect(await actionSeqs()).toContain(room);
   });
 });

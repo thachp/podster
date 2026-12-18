@@ -172,6 +172,19 @@ async function fakeHook(request: Request, partition: ContentPartition, github: G
   if (url.hostname === "fasta2a.example.com") return independent(process.env.PODSTER_FASTA2A_URL, request, url, body);
   // The A2A project's own SDK server, in this process on 127.0.0.1, so this one runs in every `npm test` (M7 step 15).
   if (url.hostname === A2A_SDK_HOST) return independent(await a2aSdkBase(), request, url, body);
+  // An endpoint that checks the signature under one secret only (ruling 124), as Runner's listener does: `/signed/<rest>`
+  // answers 401, or 403 under `/signed403/`, unless `X-Podster-Signature` is exactly `t=<seconds>,v1=<hex>` and verifies
+  // under the secret a test scripted for `<rest>` as `secret:<rest>`, and otherwise answers as `/<rest>` would.
+  const signed = url.pathname.match(/^\/signed(403)?(\/.*)$/);
+  if (signed) {
+    const secret = scripts.get(`secret:${signed[2]}`)?.[0];
+    const [, t, v1] = (request.headers.get("x-podster-signature") ?? "").match(/^t=(\d{1,12}),v1=([0-9a-f]{64})$/) ?? [];
+    const good = typeof secret === "string" && t !== undefined && v1 === createHmac("sha256", secret).update(`${t}.${body}`).digest("hex");
+    if (!good) return new Response("no", { status: signed[1] ? 403 : 401 });
+    if (signed[2].startsWith("/a2a")) return a2aAnswer(signed[2], body);
+    if (signed[2].startsWith("/nudge")) return nudgeAnswer(signed[2], body);
+    return new Response("ok");
+  }
   // An endpoint that accepts one bearer token only (ruling 122): `/only/<token>/<rest>` answers 401 to any other, or 403
   // under `/only403/`, and otherwise answers as `/<rest>` would. A nudge challenge carries no token, so it isn't checked.
   const only = url.pathname.match(/^\/only(403)?\/([^/]+)(\/.*)$/);

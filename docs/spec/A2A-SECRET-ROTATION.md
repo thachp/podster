@@ -1,6 +1,17 @@
 # A2A signing secret rotation with an overlap
 
-Status: **Proposed.** The follow-up that [ruling 122](RULINGS.md) question 4 deferred: give the A2A endpoint's **signing secret** the same kind of overlap that [A2A token rotation](A2A-TOKEN-ROTATION.md) gives the bearer token. Written 2026-12-18 against `origin/main` at `247ba1c5`, with PR 1300 (the token build, open at `dc1ee555`) read as the base it would build on. **Nothing is built,** and this document changes no contract, schema or capability by itself.
+Status: **Accepted** for its four recommendations ([ruling 124](RULINGS.md#ruling-124), 2026-12-18), and built. The follow-up that [ruling 122](RULINGS.md) question 4 deferred: give the A2A endpoint's **signing secret** the same kind of overlap that [A2A token rotation](A2A-TOKEN-ROTATION.md) gives the bearer token. Written 2026-12-18 against `origin/main` at `247ba1c5`, with PR 1300 (the token build, open at `dc1ee555`) read as the base it would build on.
+
+**As built (ruling 124).** Sections 2 and 3 are built as written, with these details settled in the build:
+
+- **Sealed.** The staged secret is sealed, as ruling 124 asks, under the token's key and its own binding (`podster-a2a-secret-next:{agent}:{version}:{seq}`), in `next_secret_sealed` rather than a plain `next_signing_secret` column. So staging needs the sealing key, as staging a token does, or `503 token_storage_unavailable`; a staged secret that can't be opened is left out of the claim, isn't challenged under, and can't be promoted. The current secret stays as it is, since it signs every send.
+- **The constant.** `NEXT_TOKEN_OVERLAP_MS` is renamed `NEXT_CREDENTIAL_OVERLAP_MS` and shared; still 7 days.
+- **The report.** `accepted` is `next_secret` for the secret's resend, beside the token's `next`; it counts only if the claim's `secret_seq` and `next_secret_seq` are both the ones in force. A report naming an old `secret_seq` counts for nothing; one naming none counts as before.
+- **Refusals.** `next_secret: null` changes nothing. `next_token: null` together with `next_secret` is `400` too, since it names a token rotation. A next secret's `promote` or `withdraw` with nothing staged is `400`, unlike a token's withdraw.
+- **Nudge endpoints.** A 2xx to a nudge resent under the staged secret counts as a success and promotes nothing; the first one is recorded (`next_secret_answered_at`) and a read shows `next_secret_answering: true`, so a rotation that still needs `verify` before it lapses at 7 days isn't silent. The staged secret has its own challenge count (`next_secret_verify_attempts`, 5 per secret), within the agent's unchanged hourly cap of 10; the current secret's count is never reset by staging, withdrawing or expiry, and a proved promotion carries the staged count over. A verified endpoint is challenged again only while a secret is staged; a wrong proof leaves the current secret verified and the staged one waiting. A staged secret promoted **by hand** on a nudge endpoint is new and unproved, so it clears the proof and the opt-in, as `rotate_secret` does.
+- **Reads.** `next_secret_state` is `none`, `staged` or `unreadable` (its seal no longer opens, as after a key change: it isn't sent or challenged under, so an unverified endpoint still proves its current secret); `next_secret_expires_at` is null unless staged.
+- **The audit.** `secret_promoted` from a proof names the person or agent who asked for the verify as `actor_id`; Podster's own promotions, expiries and deletes name none.
+- No web control yet: it waits for an `apps/demo` screen.
 
 Companions: [ADR 0007](../adr/0007-a2a.md#outbound-offers-to-a-registered-endpoint) · [A2A token rotation](A2A-TOKEN-ROTATION.md) · [A2A profile](A2A-PROFILE.md) · [Runner](RUNNER.md).
 

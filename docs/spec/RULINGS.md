@@ -700,6 +700,17 @@ Addendum, 2026-12-18, architect, after the review of PR 1303 (no must-fix):
 
 Addendum 2, 2026-12-18, architect, after the delta review of PR 1303 (no must-fix): Rust checks what an ack claims rather than trusting it. An ack's `done` or `failed` entry counts only while that operator holds a live lease on the row from a claim and doesn't already have it, and counting it spends the lease, so a replayed ack finds nothing. Seqs and operators named twice count once. A non-empty `failed` never resets the failing state, and `sent` is capped at the operators whose rows the ack settled. `giveBack` works only on `operator-alert:` counters. A give-back after the day rolls over can let one extra email past a daily cap, which is accepted. The claim orders by tier, then tries, then seq.
 
+### Ruling 124
+
+2026-12-18, [A2A-SECRET-ROTATION.md](A2A-SECRET-ROTATION.md) (PR 1302), architect, under the owner's delegation, on the follow-up ruling 122 question 4 deferred. The four recommended answers in its section 4 are accepted:
+
+1. **Option (b).** A staged, sealed next signing secret. The current one keeps signing; a 401 or 403 is re-signed under the staged one and resent once, and a 2xx to that promotes it in the Principal's transaction. It reuses ruling 122's resend, claim, report and audit. Explicit `promote` and `withdraw` too.
+2. **One staged rotation at a time.** Staging a secret while a token is staged, or the reverse, is `409 rotation_pending`.
+3. **Keep the nudge opt-in on a proved rotation.** A nudge endpoint's staged secret is promoted only by a proof under it, which keeps the owner's opt-in. This narrows ADR 0007's "any new signing secret clears the proof and the opt-in" to immediate rotations, new registrations and a staged secret promoted by hand.
+4. **Overlap length.** The same 7 days, the shared constant renamed `NEXT_CREDENTIAL_OVERLAP_MS` in `crates/egress`.
+
+The new secret is shown once, when it's staged, and never again. The audit is ID-only, in the existing `a2a_token_audit`, and no room event is added. The pure decisions are in `crates/egress`.
+
 ### Ruling 125
 
 2026-12-18, [MODERATION-CLOSE-REPORT.md](MODERATION-CLOSE-REPORT.md) (PR 1304), architect, under the owner's delegation, on [ruling 120](#ruling-120)'s owed way for reports to close. The four recommended answers in its section 4 are accepted as written:

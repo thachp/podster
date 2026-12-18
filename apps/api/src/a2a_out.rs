@@ -15,6 +15,9 @@
 //! body, with the next token. The report says which token was accepted, with the sequence numbers the claim held, and the
 //! Principal promotes the next one when it was. Any other answer is handled as before, with no second try.
 //!
+//! Ruling 124: when the claim holds a staged next signing secret instead, the same body is signed again under it, with a
+//! fresh time, and resent once. Only one of the two is ever staged.
+//!
 //! The text is the one thing that leaves Podster with content in it. It, the URL, the token, the secret and the remote's
 //! answer are never logged: logs carry IDs and outcomes only.
 
@@ -172,9 +175,10 @@ enum Reply {
     Failed,
 }
 
-/// Which token a send was accepted with, as the report names it (ruling 122).
+/// Which credentials a send was accepted with, as the report names it (rulings 122 and 124).
 const CURRENT: &str = "current";
 const NEXT: &str = "next";
+const NEXT_SECRET: &str = "next_secret";
 
 /// One signed JSON-RPC request to the endpoint, with the token if there is one, a timeout and no redirects. Answers the parsed
 /// body of a 2xx response read to at most `max` bytes, or `None` for anything else.
@@ -194,7 +198,9 @@ async fn rpc_bounded(
 
 /// A request with the claim's tokens (ruling 122): the current one, and, if that's refused with a 401 or 403 and the claim
 /// holds a staged next token, the same signed body once more with the next one. Answers the parsed 2xx body, if any, and
-/// which token was accepted: `current`, `next`, or `None` when neither was.
+/// which token was accepted: `current`, `next`, or `None` when neither was. Ruling 124: if the claim holds a staged next
+/// signing secret instead, the resend carries the current token and the same body signed under that secret with a fresh
+/// time, so a replay cache keyed on the signature doesn't refuse it, and a 2xx to it is `next_secret`.
 async fn rpc_claimed(
     url: &str,
     claim: &Value,
@@ -206,12 +212,26 @@ async fn rpc_claimed(
     match once(url, &signature, claim["token"].as_str(), body, max).await {
         Reply::Answered(answer) => (answer, Some(CURRENT)),
         Reply::Failed => (None, None),
-        Reply::TokenRefused => match claim["next_token"].as_str() {
-            Some(next) => match once(url, &signature, Some(next), body, max).await {
+        Reply::TokenRefused => match (
+            claim["next_token"].as_str(),
+            claim["next_signing_secret"].as_str(),
+        ) {
+            (Some(next), _) => match once(url, &signature, Some(next), body, max).await {
                 Reply::Answered(answer) => (answer, Some(NEXT)),
                 Reply::TokenRefused | Reply::Failed => (None, None),
             },
-            None => (None, None),
+            (None, Some(next_secret)) => {
+                let signature = podster_egress::sign(
+                    next_secret,
+                    (Date::now().as_millis() / 1000) as i64,
+                    body,
+                );
+                match once(url, &signature, claim["token"].as_str(), body, max).await {
+                    Reply::Answered(answer) => (answer, Some(NEXT_SECRET)),
+                    Reply::TokenRefused | Reply::Failed => (None, None),
+                }
+            }
+            (None, None) => (None, None),
         },
     }
 }
@@ -263,9 +283,13 @@ async fn once(url: &str, signature: &str, token: Option<&str>, body: &str, max: 
     reply
 }
 
-/// What a report hands back of the claim (ruling 122): the token numbers it held and which token, if any, was accepted.
+/// What a report hands back of the claim (rulings 122 and 124): the token and secret numbers it held and which credential,
+/// if any, was accepted.
 fn used(claim: &Value, accepted: Option<&str>) -> Value {
-    json!({ "token_seq": claim["token_seq"], "next_seq": claim["next_seq"], "accepted": accepted })
+    json!({
+        "token_seq": claim["token_seq"], "next_seq": claim["next_seq"], "secret_seq": claim["secret_seq"],
+        "next_secret_seq": claim["next_secret_seq"], "accepted": accepted,
+    })
 }
 
 async fn send(url: &str, claim: &Value, body: &str) -> (Sent, Option<&'static str>) {
@@ -876,9 +900,9 @@ async fn process_read(env: &Env, ws: &str, attempt: &str, agent: &str, read: i64
         &used(&claim, accepted),
     )
     .await?;
-    // Accepted with the staged token, which the report may just have promoted (ruling 122): the follow-up claims again, so
-    // the retired token isn't sent after promotion. If the endpoint changed meanwhile, no follow-up goes out.
-    let follow = if accepted == Some(NEXT) {
+    // Accepted with the staged token or secret, which the report may just have promoted (rulings 122 and 124): the follow-up
+    // claims again, so the retired one isn't used after promotion. If the endpoint changed meanwhile, no follow-up goes out.
+    let follow = if accepted == Some(NEXT) || accepted == Some(NEXT_SECRET) {
         match claim_a2a_for(env, agent).await {
             Ok(again)
                 if again["send"] == Value::Bool(true)

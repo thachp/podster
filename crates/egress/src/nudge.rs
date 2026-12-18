@@ -15,7 +15,8 @@
 //!   version, after it's verified. The agent can't switch it on for itself.
 //!
 //! Any set that makes a new signing secret (a new URL, a new delivery mode, or a rotation) clears both, and so does a
-//! delete or a disconnect. Failed nudges count toward switching the endpoint off as offers do, and are retried with
+//! delete or a disconnect. A staged next secret (ruling 124) is the exception: a proof under it promotes it and keeps the
+//! opt-in, since the URL and version don't move and control is proved again. Failed nudges count toward switching the endpoint off as offers do, and are retried with
 //! [`retry_delay_secs`]. The inbox stays the source of truth, so a missed nudge loses nothing.
 
 use crate::endpoint::{decide_set, SetOutcome, TokenChange};
@@ -193,6 +194,9 @@ pub struct Registration {
     pub enabled: bool,
     pub verified: bool,
     pub verify_attempts: i64,
+    /// Whether a next signing secret is staged (ruling 124): a verified endpoint is then challenged under it, and a good
+    /// proof promotes it.
+    pub secret_staged: bool,
 }
 
 /// Why a challenge or an opt-in is refused.
@@ -234,13 +238,14 @@ pub enum VerifyStart {
 
 /// Decides a request to verify the endpoint. Only a nudge endpoint that's on is challenged, only [`MAX_VERIFY_ATTEMPTS`]
 /// times for one signing secret, and only [`MAX_VERIFY_PER_WINDOW`] times for the agent in the last hour, of which
-/// `recent` have been sent.
+/// `recent` have been sent. One already verified is challenged again only while a next secret is staged (ruling 124), so
+/// it can prove control under that one.
 pub fn decide_verify(current: Option<Registration>, recent: i64) -> Result<VerifyStart, Refusal> {
     let current = current.ok_or(Refusal::NoEndpoint)?;
     if current.delivery != Delivery::Nudge {
         return Err(Refusal::NotNudge);
     }
-    if current.verified {
+    if current.verified && !current.secret_staged {
         return Ok(VerifyStart::AlreadyVerified);
     }
     if !current.enabled {
@@ -452,6 +457,7 @@ mod tests {
             enabled: true,
             verified: false,
             verify_attempts: 0,
+            secret_staged: false,
         }
     }
 
@@ -490,6 +496,27 @@ mod tests {
             ..registration()
         };
         assert_eq!(decide_verify(Some(spent), 0), Err(Refusal::Exhausted));
+        // Ruling 124: a verified endpoint with a staged secret is challenged under it, within the same limits.
+        let rotating = Registration {
+            verified: true,
+            secret_staged: true,
+            ..registration()
+        };
+        assert_eq!(decide_verify(Some(rotating), 0), Ok(VerifyStart::Challenge));
+        assert_eq!(
+            decide_verify(Some(rotating), MAX_VERIFY_PER_WINDOW),
+            Err(Refusal::RateLimited)
+        );
+        assert_eq!(
+            decide_verify(
+                Some(Registration {
+                    verify_attempts: MAX_VERIFY_ATTEMPTS,
+                    ..rotating
+                }),
+                0
+            ),
+            Err(Refusal::Exhausted)
+        );
     }
 
     #[test]

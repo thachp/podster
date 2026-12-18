@@ -292,7 +292,8 @@ pub async fn a2a_endpoint_pin_for(env: &Env, agent: &str) -> R<Value> {
 }
 
 /// Counts one A2A send toward switching the agent's endpoint off. `used` carries the claim's token numbers and which token, if
-/// any, the endpoint accepted (ruling 122), so a send accepted with the staged next token promotes it.
+/// any, the endpoint accepted (ruling 122), so a send accepted with the staged next token promotes it, and the same for the
+/// signing secret (ruling 124).
 pub async fn report_a2a_for(
     env: &Env,
     agent: &str,
@@ -301,7 +302,13 @@ pub async fn report_a2a_for(
     used: &Value,
 ) -> R<Value> {
     let mut body = json!({ "version": version, "ok": ok });
-    for name in ["token_seq", "next_seq", "accepted"] {
+    for name in [
+        "token_seq",
+        "next_seq",
+        "secret_seq",
+        "next_secret_seq",
+        "accepted",
+    ] {
         if !used[name].is_null() {
             body[name] = used[name].clone();
         }

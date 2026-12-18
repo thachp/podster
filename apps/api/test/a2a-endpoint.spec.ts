@@ -152,7 +152,7 @@ describe("the bearer token", () => {
     }
     expect(await claim(agent)).toEqual({
       send: true, agent_id: agent.id, org_id: ORG, generation: 1, url: URL_A, version: 1, signing_secret: made.body.signing_secret, token: TOKEN,
-      token_seq: 1, setter: { person: ADMIN.id, org: ORG, since: 1 },
+      token_seq: 1, secret_seq: 1, setter: { person: ADMIN.id, org: ORG, since: 1 },
     });
   });
 
@@ -494,6 +494,204 @@ describe("reports during a rotation (ruling 122)", () => {
   it("refuses a malformed rotation report", async () => {
     const agent = await rotating();
     for (const extra of [{ accepted: "both" }, { token_seq: "1" }, { next_seq: -1 }]) {
+      const res = await stub(agent).fetch("https://principal.internal/internal/a2a-endpoint-report", { method: "POST", body: JSON.stringify({ version: 1, ok: true, ...extra }) });
+      expect(res.status, JSON.stringify(extra)).toBe(400);
+      await res.text();
+    }
+  });
+});
+
+describe("rotating the signing secret with an overlap (ruling 124)", () => {
+  const SECRET = /^a2asec_[0-9a-f]{64}$/;
+  async function staged() {
+    const agent = await newAgent();
+    const made = await set(agent, { url: URL_A, token: TOKEN });
+    const stage = await set(agent, { url: URL_A, next_secret: "stage" });
+    expect(stage.status, stage.text).toBe(200);
+    return { agent, current: made.body.signing_secret as string, next: stage.body.next_signing_secret as string, stage };
+  }
+
+  it("stages a second secret, shown once and sealed, while the current one keeps signing", async () => {
+    const before = Date.now();
+    const { agent, current, next, stage } = await staged();
+    expect(next).toMatch(SECRET);
+    expect(next).not.toBe(current);
+    // The current secret isn't shown again, and the registration doesn't move.
+    expect(stage.body).not.toHaveProperty("signing_secret");
+    expect(stage.body).toMatchObject({ version: 1, token_state: "stored", next_secret_state: "staged", next_secret_answering: false, next_token_state: "none" });
+    expect(stage.body.next_secret_expires_at).toBeGreaterThanOrEqual(before + 7 * DAY);
+    expect(stage.body.next_secret_expires_at).toBeLessThanOrEqual(Date.now() + 7 * DAY);
+    // Never again: no read has it.
+    for (const read of [await status(agent), (await api(agent, "GET", `/v1/agents/${agent.id}`)).body.a2a_endpoint]) {
+      expect(read).toMatchObject({ next_secret_state: "staged" });
+      expect(JSON.stringify(read)).not.toContain(next);
+      expect(read).not.toHaveProperty("next_signing_secret");
+    }
+    const row = await storedRow(agent);
+    expect(row.signing_secret).toBe(current);
+    expect(row.next_secret_sealed).toMatch(/^v1:[0-9a-f]+$/);
+    expect(row.next_secret_sealed).not.toContain(next);
+    // The consumer gets both, and signs with the current one.
+    expect(await claim(agent)).toMatchObject({ send: true, signing_secret: current, secret_seq: row.secret_seq, next_signing_secret: next, next_secret_seq: 1 });
+    expect(await tokenAudit(agent)).toEqual([{ type: "secret_next_set", actor_id: ADMIN.id, version: 1, reason: "explicit" }]);
+    // The audit and the logs name no secret.
+    expect(JSON.stringify(await principalSql(agent, "SELECT * FROM a2a_token_audit"))).not.toContain(next);
+  });
+
+  it("restages, withdraws and promotes, never holding more than two secrets", async () => {
+    const { agent, current, next } = await staged();
+    const again = (await set(agent, { url: URL_A, next_secret: "stage" })).body;
+    expect(again.next_signing_secret).toMatch(SECRET);
+    expect(again.next_signing_secret).not.toBe(next);
+    expect(await claim(agent)).toMatchObject({ signing_secret: current, next_signing_secret: again.next_signing_secret, next_secret_seq: 2 });
+    expect((await set(agent, { url: URL_A, next_secret: "withdraw" })).body).toMatchObject({ next_secret_state: "none", next_secret_expires_at: null });
+    expect(await claim(agent)).not.toHaveProperty("next_signing_secret");
+    const third = (await set(agent, { url: URL_A, next_secret: "stage" })).body.next_signing_secret;
+    const held = await claim(agent);
+    const promoted = await set(agent, { url: URL_A, next_secret: "promote" });
+    expect(promoted.body).toMatchObject({ version: 1, next_secret_state: "none", token_state: "stored" });
+    expect(promoted.body).not.toHaveProperty("signing_secret");
+    const after = await claim(agent);
+    expect(after).toMatchObject({ signing_secret: third, secret_seq: held.secret_seq + 1, token: TOKEN });
+    expect(after).not.toHaveProperty("next_signing_secret");
+    expect((await tokenAudit(agent)).map((r: any) => [r.type, r.reason])).toEqual([
+      ["secret_next_set", "explicit"], ["secret_next_dropped", "replaced"], ["secret_next_set", "explicit"],
+      ["secret_next_dropped", "explicit"], ["secret_next_set", "explicit"], ["secret_promoted", "explicit"],
+    ]);
+  });
+
+  it("refuses a next secret with another rotation or a new registration, and promote or withdraw with nothing staged", async () => {
+    const agent = await newAgent();
+    await set(agent, { url: URL_A });
+    for (const asked of ["promote", "withdraw"]) expect((await set(agent, { url: URL_A, next_secret: asked })).code, asked).toBe("invalid_argument");
+    for (const body of [
+      { url: URL_A, next_secret: "rotate" }, { url: URL_A, next_secret: true },
+      { url: URL_A, next_secret: "stage", rotate_secret: true }, { url: URL_A, next_secret: "stage", next_token: NEXT },
+      { url: URL_A, next_secret: "stage", next_token: null }, { url: URL_A, next_secret: "stage", promote_next: true },
+      { url: URL_B, next_secret: "stage" }, { url: URL_A, next_secret: "stage", delivery: "nudge" },
+    ]) expect((await set(agent, body)).code, JSON.stringify(body)).toBe("invalid_argument");
+    expect(await status(agent)).toMatchObject({ version: 1, next_secret_state: "none" });
+  });
+
+  it("stages one rotation at a time: a token and a secret are never staged together", async () => {
+    const agent = await newAgent();
+    await set(agent, { url: URL_A, token: TOKEN });
+    await set(agent, { url: URL_A, next_token: NEXT });
+    const pending = await set(agent, { url: URL_A, next_secret: "stage" });
+    expect([pending.status, pending.code]).toEqual([409, "rotation_pending"]);
+    expect(await status(agent)).toMatchObject({ next_token_state: "stored", next_secret_state: "none" });
+    await set(agent, { url: URL_A, next_token: null });
+    await set(agent, { url: URL_A, next_secret: "stage" });
+    const other = await set(agent, { url: URL_A, next_token: "tok_other" });
+    expect([other.status, other.code]).toEqual([409, "rotation_pending"]);
+    // Changing the current token, withdrawing a token that isn't staged, or the secret's own withdraw are all still fine.
+    expect((await set(agent, { url: URL_A, token: "tok_direct" })).body).toMatchObject({ next_secret_state: "staged" });
+    expect((await set(agent, { url: URL_A, next_token: null })).status).toBe(200);
+    expect((await set(agent, { url: URL_A, next_secret: "withdraw" })).status).toBe(200);
+    expect((await set(agent, { url: URL_A, next_token: NEXT })).body).toMatchObject({ next_token_state: "stored" });
+  });
+
+  it("drops a staged secret with rotate_secret, a new URL, a delete or a disconnect", async () => {
+    const { agent, next } = await staged();
+    const rotated = await set(agent, { url: URL_A, rotate_secret: true });
+    expect(rotated.body).toMatchObject({ version: 1, next_secret_state: "none" });
+    expect(rotated.body.signing_secret).toMatch(SECRET);
+    expect(rotated.body.signing_secret).not.toBe(next);
+    expect((await claim(agent)).signing_secret).toBe(rotated.body.signing_secret);
+    await set(agent, { url: URL_A, next_secret: "stage" });
+    expect((await set(agent, { url: URL_B })).body).toMatchObject({ version: 2, next_secret_state: "none" });
+    await set(agent, { url: URL_B, next_secret: "stage" });
+    await api(agent, "DELETE", "/v1/inbox/a2a-endpoint");
+    expect((await storedRow(agent)).next_secret_sealed).toBeNull();
+    await set(agent, { url: URL_B });
+    await set(agent, { url: URL_B, next_secret: "stage" });
+    expect((await api(ADMIN, "POST", `/v1/agents/${agent.id}/disconnect`)).status).toBe(200);
+    const row = await storedRow(agent);
+    expect([row.signing_secret, row.next_secret_sealed, row.next_secret_expires_at]).toEqual(["", null, null]);
+    expect((await tokenAudit(agent)).filter((r: any) => r.type === "secret_next_dropped").map((r: any) => [r.reason, r.actor_id, r.version])).toEqual([
+      ["replaced", ADMIN.id, 1], ["url_changed", ADMIN.id, 1], ["deleted", null, 2], ["deleted", null, 3],
+    ]);
+  });
+
+  it("drops a staged secret not promoted within 7 days, on the next claim, read or set, and keeps the current one", async () => {
+    for (const step of ["claim", "read", "set"] as const) {
+      const { agent, current } = await staged();
+      await principalSql(agent, "UPDATE a2a_endpoint SET next_secret_expires_at = ?", Date.now() - 1);
+      expect((await api(agent, "GET", `/v1/agents/${agent.id}`)).body.a2a_endpoint).toMatchObject({ next_secret_state: "none", next_secret_expires_at: null });
+      if (step === "claim") expect(await claim(agent)).not.toHaveProperty("next_signing_secret");
+      if (step === "read") expect(await status(agent)).toMatchObject({ next_secret_state: "none" });
+      if (step === "set") expect((await set(agent, { url: URL_A })).body).toMatchObject({ next_secret_state: "none" });
+      expect((await storedRow(agent)).next_secret_sealed, step).toBeNull();
+      expect((await claim(agent)).signing_secret).toBe(current);
+      expect((await tokenAudit(agent)).at(-1), step).toEqual({ type: "secret_next_dropped", actor_id: null, version: 1, reason: "expired" });
+      // Dropped, never promoted: promoting now has nothing to promote.
+      expect((await set(agent, { url: URL_A, next_secret: "promote" })).code).toBe("invalid_argument");
+    }
+  });
+
+  it("leaves out a staged secret that can't be opened, and can't promote it", async () => {
+    const { agent, current } = await staged();
+    await principalSql(agent, "UPDATE a2a_endpoint SET next_secret_seq = next_secret_seq + 1");
+    expect(await status(agent)).toMatchObject({ next_secret_state: "unreadable" });
+    const claimed = await claim(agent);
+    expect(claimed).toMatchObject({ send: true, signing_secret: current });
+    expect(claimed).not.toHaveProperty("next_signing_secret");
+    expect((await set(agent, { url: URL_A, next_secret: "promote" })).code).toBe("token_storage_unavailable");
+    expect((await claim(agent)).signing_secret).toBe(current);
+  });
+});
+
+describe("reports during a secret rotation (ruling 124)", () => {
+  async function rotating() {
+    const agent = await newAgent();
+    const current = (await set(agent, { url: URL_A, token: TOKEN })).body.signing_secret as string;
+    const next = (await set(agent, { url: URL_A, next_secret: "stage" })).body.next_signing_secret as string;
+    return { agent, current, next };
+  }
+  const usedOf = (c: any, accepted?: string) => ({ token_seq: c.token_seq, secret_seq: c.secret_seq, next_secret_seq: c.next_secret_seq, ...(accepted ? { accepted } : {}) });
+
+  it("promotes the staged secret when a send was accepted under it, and deletes the old one", async () => {
+    const { agent, current, next } = await rotating();
+    const held = await claim(agent);
+    expect(await report(agent, 1, true, usedOf(held, "next_secret"))).toEqual({ outcome: "reset", secret_promoted: true });
+    const after = await claim(agent);
+    expect(after).toMatchObject({ signing_secret: next, secret_seq: held.secret_seq + 1, token: TOKEN });
+    expect(after).not.toHaveProperty("next_signing_secret");
+    expect(JSON.stringify(await storedRow(agent))).not.toContain(current);
+    expect(await status(agent)).toMatchObject({ next_secret_state: "none" });
+    expect((await tokenAudit(agent)).at(-1)).toEqual({ type: "secret_promoted", actor_id: null, version: 1, reason: "accepted" });
+    // The same accepted send reported again promotes nothing and counts for nothing.
+    expect(await report(agent, 1, false, usedOf(held, "next_secret"))).toEqual({ outcome: "ignored" });
+    // A send still signing with the retired secret, from a claim made before the promotion, counts for nothing.
+    for (let n = 0; n < 3; n++) expect(await report(agent, 1, false, usedOf(held))).toEqual({ outcome: "ignored" });
+    expect(await status(agent)).toMatchObject({ enabled: true, consecutive_failures: 0 });
+  });
+
+  it("doesn't promote a secret restaged or withdrawn while the send was in flight", async () => {
+    const { agent, current } = await rotating();
+    const held = await claim(agent);
+    const restaged = (await set(agent, { url: URL_A, next_secret: "stage" })).body.next_signing_secret;
+    expect(await report(agent, 1, true, usedOf(held, "next_secret"))).toEqual({ outcome: "ignored" });
+    expect(await claim(agent)).toMatchObject({ signing_secret: current, next_signing_secret: restaged });
+    const second = await claim(agent);
+    await set(agent, { url: URL_A, next_secret: "withdraw" });
+    expect(await report(agent, 1, true, usedOf(second, "next_secret"))).toEqual({ outcome: "ignored" });
+    expect((await claim(agent)).signing_secret).toBe(current);
+  });
+
+  it("ignores a report for a staged secret once the endpoint changed, and counts both refused as one failure", async () => {
+    const { agent } = await rotating();
+    const held = await claim(agent);
+    expect(await report(agent, 1, false, usedOf(held))).toEqual({ outcome: "counted" });
+    expect(await status(agent)).toMatchObject({ consecutive_failures: 1, next_secret_state: "staged" });
+    await set(agent, { url: URL_B });
+    expect(await report(agent, 1, true, usedOf(held, "next_secret"))).toEqual({ outcome: "ignored" });
+    expect(await status(agent)).toMatchObject({ version: 2, next_secret_state: "none" });
+  });
+
+  it("refuses a malformed secret report", async () => {
+    const { agent } = await rotating();
+    for (const extra of [{ accepted: "secret" }, { secret_seq: "1" }, { next_secret_seq: -1 }]) {
       const res = await stub(agent).fetch("https://principal.internal/internal/a2a-endpoint-report", { method: "POST", body: JSON.stringify({ version: 1, ok: true, ...extra }) });
       expect(res.status, JSON.stringify(extra)).toBe(400);
       await res.text();

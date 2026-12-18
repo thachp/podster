@@ -226,5 +226,10 @@ describe("operator alert emails", () => {
     await counter.giveBack();
     expect(await counter.take(1, 1)).toBe(0);
     expect(await counter.take(1, 1)).toBeGreaterThan(0);
+    // Any other counter, sign-in's included, never gives a slot back.
+    const signIn = e.STRICT_COUNTER.get(e.STRICT_COUNTER.idFromName(`email-link-all:test:${crypto.randomUUID()}`));
+    expect(await signIn.take(1, 1)).toBe(0);
+    await signIn.giveBack();
+    expect(await signIn.take(1, 1)).toBeGreaterThan(0);
   });
 });

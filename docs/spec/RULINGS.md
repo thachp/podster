@@ -685,3 +685,5 @@ Addendum, 2026-12-18, architect, after the review of PR 1303 (no must-fix):
 - **Claim failures.** A failed claim is acked with `claim_failed`, which counts toward `operator_alerts_failing`. If that ack fails too, it is only logged.
 - **Not done:** a replay record for the assertion's `jti`, as for the pairing sweep's.
 
+Addendum 2, 2026-12-18, architect, after the delta review of PR 1303 (no must-fix): Rust checks what an ack claims rather than trusting it. An ack's `done` or `failed` entry counts only while that operator holds a live lease on the row from a claim and doesn't already have it, and counting it spends the lease, so a replayed ack finds nothing. Seqs and operators named twice count once. A non-empty `failed` never resets the failing state, and `sent` is capped at the operators whose rows the ack settled. `giveBack` works only on `operator-alert:` counters. A give-back after the day rolls over can let one extra email past a daily cap, which is accepted. The claim orders by tier, then tries, then seq.
+

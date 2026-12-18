@@ -238,8 +238,14 @@ export class StrictCounter extends DurableObject<Env> {
     return 0;
   }
 
-  /** Gives back one slot taken this minute and day, for something that then didn't happen. Never below zero. */
+  /**
+   * Gives back one slot taken this minute and day, for an operator alert email that then wasn't sent (operator-alerts.ts).
+   * Never below zero. Only an `operator-alert:` counter, by the name it was made with, takes it: sign-in's limits and every
+   * other counter never give a slot back. Given back after the day rolled over, it can let one more email past that day's
+   * cap; that is accepted (OPERATOR-ALERTS.md section 6).
+   */
   async giveBack(): Promise<void> {
+    if (!this.ctx.id.name?.startsWith("operator-alert:")) return;
     const stored = await this.ctx.storage.get<{ minuteStart: number; minute: number; dayStart: number; day: number }>("count");
     if (!stored) return;
     await this.ctx.storage.put("count", { ...stored, minute: Math.max(0, stored.minute - 1), day: Math.max(0, stored.day - 1) });

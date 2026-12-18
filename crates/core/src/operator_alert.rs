@@ -52,10 +52,11 @@ pub fn give_up(failed_sends: i64) -> bool {
     failed_sends >= GIVE_UP_TRIES
 }
 
-/// Whether a run's ack resets the failing count and takes `operator_alerts_failing` away: only when it reports no failure
-/// and actually emailed someone. An operator marked done for having no verified address is no send.
-pub fn resets_failing(failure: Option<Failure>, sent: i64) -> bool {
-    failure.is_none() && sent > 0
+/// Whether a run's ack resets the failing count and takes `operator_alerts_failing` away: only when it reports no failure,
+/// no failed send whatever `failure` says, and actually emailed someone. An operator marked done for having no verified
+/// address is no send, and the API caps `sent` at the operators whose rows the ack settled.
+pub fn resets_failing(failure: Option<Failure>, sent: i64, any_failed: bool) -> bool {
+    failure.is_none() && !any_failed && sent > 0
 }
 
 /// The outbox row that counts what was dropped, by the overflow cap or the 7-day drop.
@@ -728,11 +729,15 @@ mod tests {
     fn an_operator_is_given_up_after_six_failed_sends_and_only_a_send_resets() {
         assert!(!give_up(5));
         assert!(give_up(GIVE_UP_TRIES));
-        assert!(resets_failing(None, 1));
+        assert!(resets_failing(None, 1, false));
         assert!(
-            !resets_failing(None, 0),
+            !resets_failing(None, 0, false),
             "done-marks for unverified operators aren't a send"
         );
-        assert!(!resets_failing(Some(Failure::Unavailable), 3));
+        assert!(!resets_failing(Some(Failure::Unavailable), 3, false));
+        assert!(
+            !resets_failing(None, 3, true),
+            "a failed send never resets, whatever failure says"
+        );
     }
 }

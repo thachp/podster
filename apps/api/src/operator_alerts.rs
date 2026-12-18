@@ -44,7 +44,8 @@ pub(crate) const ACK_PATH: &str = "/operator-alerts/ack";
 /// Forward-only, safe to run again, like the rest of the object's schema. `operator_alert`: each key's state, as core
 /// keeps it. `operator_alert_outbox`: what is queued, with the finding's raw subject, which never leaves this object as it
 /// is. `operator_alert_delivered`: which operator has which row, or whose share of it was given up. `operator_alert_failed`: how
-/// many sends of a row to an operator failed. `operator_alert_meta`: when the record was seeded and
+/// many sends of a row to an operator failed. `operator_alert_lease`: which operator's share of a row a claim handed out,
+/// until when; an ack counts an operator's outcome for a row only against such a lease, and spends it. `operator_alert_meta`: when the record was seeded and
 /// last swept, and how many runs in a row failed.
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS operator_alert (code TEXT NOT NULL CHECK (length(code) BETWEEN 1 AND 64), subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 253),
@@ -59,6 +60,8 @@ CREATE TABLE IF NOT EXISTS operator_alert_delivered (seq INTEGER NOT NULL, perso
   PRIMARY KEY (seq, person)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS operator_alert_failed (seq INTEGER NOT NULL, person TEXT NOT NULL CHECK (length(person) BETWEEN 1 AND 128),
   sends INTEGER NOT NULL CHECK (typeof(sends) = 'integer' AND sends >= 1), PRIMARY KEY (seq, person)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS operator_alert_lease (seq INTEGER NOT NULL, person TEXT NOT NULL CHECK (length(person) BETWEEN 1 AND 128),
+  until INTEGER NOT NULL, PRIMARY KEY (seq, person)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS operator_alert_meta (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), seeded_at INTEGER, last_swept_at INTEGER,
   failed_runs INTEGER NOT NULL DEFAULT 0 CHECK (typeof(failed_runs) = 'integer' AND failed_runs >= 0)) WITHOUT ROWID;
 ";
@@ -526,6 +529,11 @@ fn settle_delivered(sql: &SqlStorage, operators: &[String]) -> R<()> {
         sql,
         "DELETE FROM operator_alert_failed WHERE seq NOT IN (SELECT seq FROM operator_alert_outbox)",
         vec![],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM operator_alert_lease WHERE seq NOT IN (SELECT seq FROM operator_alert_outbox)",
+        vec![],
     )
 }
 
@@ -548,7 +556,9 @@ fn tell(sql: &SqlStorage, failure: Failure, now: i64, write: Write) -> R<()> {
 
 /// `POST /v1/operator-alerts/claim`, `{ digest }`: sweeps, then leases up to 50 rows not yet held by a run, tier A always
 /// and tier B only on the hourly run's digest, each with the operators it is still owed to. Rows claimed fewer times come
-/// first, so a backlog one operator keeps failing never holds newer alerts back from the others. With no operator configured,
+/// first within each tier, tier A before tier B, so a backlog one operator keeps failing never holds newer alerts back from
+/// the others, and a tried tier A alert never waits behind fresh tier B ones on the hourly digest. Each operator a row is
+/// owed to gets a lease of their own on it, which their ack spends once. With no operator configured,
 /// nothing is leased and `operator_alerts_failing` is recorded with `no_recipients`.
 pub(crate) fn claim(
     sql: &SqlStorage,
@@ -566,7 +576,7 @@ pub(crate) fn claim(
     let pending = rows(
         sql,
         "SELECT seq, code, subject, detail, kind, tier, first_seen_at, last_seen_at, seen, flaps, count FROM operator_alert_outbox
-           WHERE (tier = 'a' OR ? = 1) AND (claimed_until IS NULL OR claimed_until <= ?) ORDER BY tries, seq LIMIT ?",
+           WHERE (tier = 'a' OR ? = 1) AND (claimed_until IS NULL OR claimed_until <= ?) ORDER BY tier, tries, seq LIMIT ?",
         vec![i64::from(digest).into(), now.into(), (decide::CLAIM_BATCH * 4).into()],
     )?;
     if operators.is_empty() {
@@ -598,6 +608,18 @@ pub(crate) fn claim(
             "UPDATE operator_alert_outbox SET claimed_until = ?, tries = tries + 1 WHERE seq = ?",
             vec![(now + decide::LEASE_MS).into(), seq.into()],
         )?;
+        for person in &owed {
+            exec(
+                sql,
+                "INSERT INTO operator_alert_lease (seq, person, until) VALUES (?, ?, ?)
+                   ON CONFLICT (seq, person) DO UPDATE SET until = excluded.until",
+                vec![
+                    seq.into(),
+                    person.as_str().into(),
+                    (now + decide::LEASE_MS).into(),
+                ],
+            )?;
+        }
         let kind = row["kind"].as_str().unwrap_or_default();
         // A summary or the overflow row has no subject of its own; anything else shows only what core lets an email show.
         let subject = match kind {
@@ -622,14 +644,18 @@ pub(crate) fn claim(
     Ok(json!({ "operators": operators, "alerts": alerts }))
 }
 
-/// Each `{ person_id, seqs }` of an ack's list, for current operators only: someone no longer an operator counts for
-/// nothing towards a row.
-fn per_operator(list: &Value, fields: &[&str], operators: &[String]) -> R<Vec<(String, Vec<i64>)>> {
+/// Each `{ person_id, seqs }` of an ack's list, for current operators only (someone no longer an operator counts for
+/// nothing towards a row), with a person named twice taken once and each seq once.
+fn per_operator(
+    list: &Value,
+    fields: &[&str],
+    operators: &[String],
+) -> R<BTreeMap<String, BTreeSet<i64>>> {
     let list = list
         .as_array()
         .filter(|list| list.len() <= 50)
         .ok_or_else(ApiError::invalid_argument)?;
-    let mut found = Vec::new();
+    let mut found: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
     for entry in list {
         crate::closed_bodies::only_keys(entry, fields)?;
         let person = entry["person_id"]
@@ -642,10 +668,28 @@ fn per_operator(list: &Value, fields: &[&str], operators: &[String]) -> R<Vec<(S
             .and_then(|seqs| seqs.iter().map(Value::as_i64).collect::<Option<Vec<_>>>())
             .ok_or_else(ApiError::invalid_argument)?;
         if operators.iter().any(|id| id == person) {
-            found.push((person.to_owned(), seqs));
+            found.entry(person.to_owned()).or_default().extend(seqs);
         }
     }
     Ok(found)
+}
+
+/// Spends `person`'s lease on `seq`, if a claim handed it to them, it hasn't ended, and they don't already have the row:
+/// whether their outcome for it counts. A replayed or forged ack finds nothing to spend.
+fn spend_lease(sql: &SqlStorage, person: &str, seq: i64, now: i64) -> R<bool> {
+    let leased = !rows(
+        sql,
+        "SELECT 1 AS leased FROM operator_alert_lease l WHERE l.seq = ? AND l.person = ? AND l.until > ?
+           AND NOT EXISTS (SELECT 1 FROM operator_alert_delivered d WHERE d.seq = l.seq AND d.person = l.person)",
+        vec![seq.into(), person.into(), now.into()],
+    )?
+    .is_empty();
+    exec(
+        sql,
+        "DELETE FROM operator_alert_lease WHERE seq = ? AND person = ?",
+        vec![seq.into(), person.into()],
+    )?;
+    Ok(leased)
 }
 
 fn mark_done(sql: &SqlStorage, person: &str, seq: i64) -> R<()> {
@@ -684,16 +728,31 @@ pub(crate) fn ack(
         .as_i64()
         .filter(|n| (0..=50).contains(n))
         .ok_or_else(ApiError::invalid_argument)?;
+    let any_failed = body["failed"]
+        .as_array()
+        .is_some_and(|failed| !failed.is_empty());
     let done = per_operator(&body["done"], ACK_OPERATOR_ALERTS_DONE, operators)?;
     let failed = per_operator(&body["failed"], ACK_OPERATOR_ALERTS_FAILED, operators)?;
+    // Only an outcome against an operator's own live lease counts, once.
+    let mut emailed = 0i64;
     for (person, seqs) in &done {
+        let mut any = false;
         for seq in seqs {
-            mark_done(sql, person, *seq)?;
+            if spend_lease(sql, person, *seq, now)? {
+                mark_done(sql, person, *seq)?;
+                any = true;
+            }
         }
+        emailed += i64::from(any);
     }
+    // `sent` can't claim more emails than operators whose rows this ack settled.
+    let sent = sent.min(emailed);
     let mut gave_up = 0i64;
     for (person, seqs) in &failed {
         for seq in seqs {
+            if !spend_lease(sql, person, *seq, now)? {
+                continue;
+            }
             exec(
                 sql,
                 "INSERT INTO operator_alert_failed (seq, person, sends) SELECT seq, ?, 1 FROM operator_alert_outbox WHERE seq = ?
@@ -741,7 +800,7 @@ pub(crate) fn ack(
         if tell_failure(failure, failed_runs) {
             tell(sql, failure, now, write)?;
         }
-    } else if decide::resets_failing(failure, sent) && gave_up == 0 {
+    } else if decide::resets_failing(failure, sent, any_failed) && gave_up == 0 {
         exec(
             sql,
             "INSERT INTO operator_alert_meta (singleton, failed_runs) VALUES (1, 0)

@@ -406,4 +406,49 @@ describe("operator alerts, switched on", () => {
     await ack([], "claim_failed", { sent: 0 });
     expect(await failing()).toEqual([{ detail: "claim_failed" }]);
   });
+
+  it("counts an ack's outcome only against an operator's own live lease, once", async () => {
+    await switchOn();
+    await claim();
+    await finding("stop_key_differs", "_stop");
+    const sends = () => all("SELECT person, sends FROM operator_alert_failed ORDER BY person");
+    const [{ seq }] = (await claim()).body.alerts;
+    // The same seq six times, and the same operator twice, count once: no give-up.
+    const six = [seq, seq, seq, seq, seq, seq];
+    const repeated = await ack([], "unavailable", { failed: [{ person_id: OPERATOR_ONE, seqs: six }, { person_id: OPERATOR_ONE, seqs: six }], sent: 0 });
+    expect(repeated.body).toEqual({ settled: 0, gave_up: 0 });
+    expect(await sends()).toEqual([{ person: OPERATOR_ONE, sends: 1 }]);
+    // The same ack again: its lease is spent, so nothing more counts.
+    await ack([], "unavailable", { failed: [{ person_id: OPERATOR_ONE, seqs: [seq] }], sent: 0 });
+    expect(await sends()).toEqual([{ person: OPERATOR_ONE, sends: 1 }]);
+    // Operator two gets it; a failed entry for that row afterwards, or a replayed done, is ignored.
+    await ack([{ person_id: OPERATOR_TWO, seqs: [seq] }]);
+    await ack([], "unavailable", { failed: [{ person_id: OPERATOR_TWO, seqs: [seq] }], sent: 0 });
+    expect(await sends()).toEqual([{ person: OPERATOR_ONE, sends: 1 }]);
+    expect((await ack([{ person_id: OPERATOR_TWO, seqs: [seq] }])).body).toEqual({ settled: 0, gave_up: 0 });
+    // A row never claimed for an operator can't be marked done by them.
+    await finding("stripe_dispute_unrouted", "dp_1Unclaimed");
+    const [unclaimed] = (await outbox()).filter((r) => r.code === "stripe_dispute_unrouted");
+    await ack([{ person_id: OPERATOR_ONE, seqs: [unclaimed.seq] }, { person_id: OPERATOR_TWO, seqs: [unclaimed.seq] }]);
+    expect((await outbox()).map((r) => r.seq)).toContain(unclaimed.seq);
+    expect(await all("SELECT * FROM operator_alert_delivered WHERE seq = ?", unclaimed.seq)).toEqual([]);
+  });
+
+  it("never resets the failing state from a forged shape: a failed send, or more sent than operators settled", async () => {
+    await switchOn();
+    await claim();
+    await finding("stop_key_differs", "_stop");
+    const failing = () => all("SELECT detail FROM takedown_finding WHERE code = 'operator_alerts_failing'");
+    await ack([], "no_sender");
+    expect(await failing()).toEqual([{ detail: "no_sender" }]);
+    const [{ seq }] = (await claim()).body.alerts;
+    // No failure named, but a failed send listed: no reset, whatever `sent` says.
+    await ack([{ person_id: OPERATOR_TWO, seqs: [seq] }], null, { failed: [{ person_id: OPERATOR_ONE, seqs: [seq] }], sent: 50 });
+    expect(await failing()).toEqual([{ detail: "no_sender" }]);
+    // `sent` with nothing settled: capped at none, so no reset.
+    await finding("stripe_dispute_unrouted", "dp_1Forged");
+    await ack([{ person_id: OPERATOR_ONE, seqs: [999999] }], null, { sent: 50 });
+    expect(await failing()).toEqual([{ detail: "no_sender" }]);
+    expect((await all("SELECT failed_runs FROM operator_alert_meta"))[0].failed_runs).toBe(1);
+  });
 });

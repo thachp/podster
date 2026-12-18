@@ -665,3 +665,25 @@ Addendum, 2026-12-16, architect, after the review of PR 1296:
 4. **Is a finding enough.** Yes, for now. A pushed operator email when `worker_version_differs` first appears is owed before production, as its own slice.
 
 The check is off unless `CONTENT_VERSION_CHECK` is exactly `true`, which no environment sets. Switching it on, making the token and setting the record are the owner's, after the security review the design names.
+
+### Ruling 123
+
+2026-12-17, [OPERATOR-ALERTS.md](OPERATOR-ALERTS.md), architect, on its four questions (PR 1301). All four as recommended, with Q2 narrowed:
+
+- **Q1, yes.** The API decides, in pure core (`podster_core::operator_alert`), and keeps an outbox in the same transaction as `reconcile::record`. The gateway pulls through `claimOperatorAlerts` and `ackOperatorAlerts` under its own `operator_alerts` service assertion, and sends. The operators are read from `OPERATORS` in Rust at claim time; the gateway never decides who is one.
+- **Q2, yes to a separate sender, from configuration.** The address is the gateway's `OPERATOR_ALERTS_FROM`, unset by default. Creating and allowing `alerts@podster.dev` in Cloudflare Email Service, and adding it to the `EMAIL` binding's allowed senders, is the owner's cloud change. With no sender configured the gateway sends nothing, and the API records `operator_alerts_failing` with `no_sender`.
+- **Q3, yes.** Name-like subjects (hostnames, labels, keys, script names) appear in an email as `ref:` and the first 12 hex characters of their SHA-256. IDs and fixed names appear as they are.
+- **Q4, yes.** The findings open when the switch first goes on, or after a sweep gap of over an hour, are recorded silently, and one summary is sent with counts by code.
+
+`OPERATOR_ALERTS` stays unset everywhere, on the API and the gateway. Switching it on anywhere is the owner's, after a security review.
+
+Addendum, 2026-12-18, architect, after the review of PR 1303 (no must-fix):
+
+- **Starvation.** After six failed sends of an alert to one operator, that operator's share of it counts as given up, and `operator_alerts_failing` is recorded with the code-only detail `operator_gave_up`. The claim takes alerts tried fewer times first, so one stuck operator's backlog never blocks newer alerts for the others.
+- **Reset.** The failing count and finding reset only when a run actually emailed someone. The ack carries `sent`, and a done-mark for an operator with no verified address isn't a send.
+- **Counters.** The deployment's daily slot is taken before the operator's. A slot taken for an email that isn't sent is given back. A counter error still refuses.
+- **Claim failures.** A failed claim is acked with `claim_failed`, which counts toward `operator_alerts_failing`. If that ack fails too, it is only logged.
+- **Not done:** a replay record for the assertion's `jti`, as for the pairing sweep's.
+
+Addendum 2, 2026-12-18, architect, after the delta review of PR 1303 (no must-fix): Rust checks what an ack claims rather than trusting it. An ack's `done` or `failed` entry counts only while that operator holds a live lease on the row from a claim and doesn't already have it, and counting it spends the lease, so a replayed ack finds nothing. Seqs and operators named twice count once. A non-empty `failed` never resets the failing state, and `sent` is capped at the operators whose rows the ack settled. `giveBack` works only on `operator-alert:` counters. A give-back after the day rolls over can let one extra email past a daily cap, which is accepted. The claim orders by tier, then tries, then seq.
+

@@ -1,6 +1,6 @@
 # Emailing operators when a finding appears
 
-Status: **Proposed.** A short design, written on 2026-12-16 so the architect can rule before anything is built. **Nothing is built.** Line references are to `origin/main` at `82c0c4be`. Switching it on anywhere, the sender address on the email binding and any deploy are the owner's.
+Status: **Accepted** for the answers in [ruling 123](RULINGS.md#ruling-123) (2026-12-17), and **built, switched off**: `OPERATOR_ALERTS` is unset on the API and the gateway in every environment. Switching it on anywhere, the sender address (`OPERATOR_ALERTS_FROM`) and allowing it on the email binding, and any deploy are the owner's. Written on 2026-12-16; line references are to `origin/main` at `82c0c4be`. Section 6 records where the build settled details this design left open.
 
 Companions: [Worker version check](WORKER-VERSION-RECONCILE.md) (its question 4 owes this) · [ADR 0004](../adr/0004-email-sign-in.md) (the only email Podster sends today) · [Managed services](MANAGED-SERVICES.md) · [Staging settings](../staging.md).
 
@@ -20,8 +20,8 @@ Tier **A** emails at once. Tier **B** goes in the hourly digest. Tier **—** st
 
 | Code | Where it's told (file:line) | Tier |
 | --- | --- | --- |
-| `worker_version_differs` *(Proposed, not built)* | WORKER-VERSION-RECONCILE.md §3 | A |
-| `worker_version_unread` *(Proposed, not built)* | same | B |
+| `worker_version_differs` *(built in PR 1298, ruling 121)* | WORKER-VERSION-RECONCILE.md §3 | A |
+| `worker_version_unread` *(built in PR 1298)* | same | B |
 | `stop_key_differs`, `stop_key_without_stop` | `content_stop.rs:95`, `:85`, told at `reconcile.rs:1352` | A |
 | `script_binding_foreign`, `script_binding_held` | `reconcile.rs:1177`, `:1188` (codes in `core/app_bindings.rs:51`, `:54`) | A |
 | `release_branch_unexpected` | `workspace/release_branch_check.rs:31`, `:551` | A |
@@ -135,7 +135,9 @@ Logs carry `seq`, code and person ID only.
 - **`OPERATORS` is empty, or no operator has a verified address:** claim answers no recipients, or the gateway finds no address. Nothing is sent or acked, and the finding `operator_alerts_failing` is recorded with `no_recipients`. Rows wait and drop after 7 days, counted. Nobody else is ever emailed instead.
 - **A finding flaps:** rule 4 above caps it at one `Appeared` a day per key. A Tier A kind stuck on and off across many subjects is bounded by one email per run per operator and the daily caps. `findings_full` itself is tier A, so a flood that fills the record is told.
 - **A burst at switch-on:** see question 4.
-- **The gateway cron doesn't run:** the outbox simply waits. Nothing on the API side depends on delivery.
+- **The gateway cron doesn't run:** the outbox simply waits. Nothing on the API side depends on delivery. If the sweeps stop for over an hour (the switch off, or neither the entries pass nor a claim running), the next sweep seeds what it doesn't know silently: a tier A finding that appeared in the gap is told only as a count in that sweep's summary, never as its own `Appeared` (section 6).
+- **One operator's sends keep failing:** after six failed sends of a row to that operator, their share of it is given up and `operator_alerts_failing` is recorded with `operator_gave_up`, and the claim takes rows tried fewer times first, so that operator's backlog never holds newer alerts back from the others (ruling 123's addendum).
+- **The claim fails:** the gateway acks with `claim_failed`, which counts toward `operator_alerts_failing` as a provider failure does. If that ack fails too, it is only logged.
 
 ## 5. Questions for the architect
 
@@ -143,3 +145,22 @@ Logs carry `seq`, code and person ID only.
 2. **A separate sender, `alerts@podster.dev`?** *Recommend yes.* It keeps sign-in's reputation and counters apart. The domain is already onboarded, so it's one address added to the binding, in config the owner deploys. Reusing `sign-in@` needs no binding change, but it mixes the two.
 3. **Hash name-like subjects in email?** *Recommend yes,* as `ref:` plus 12 hex characters. Custom hostnames and labels are owner-chosen names that point at app content, and an inbox is a weaker store than the operator-only read. The cost is a lookup in `listTakedownFindings` before acting.
 4. **What happens to open findings when the switch first goes on?** *Recommend: seed `operator_alert` from the current rows without sending, then send one summary email with counts by code.* Otherwise up to 1,000 existing rows would each queue an `Appeared`.
+
+## 6. As built
+
+Where the build settled what the design above left open. The ruling's answers are in [ruling 123](RULINGS.md#ruling-123).
+
+- **Where it lives.** Core: `crates/core/src/operator_alert.rs` (tiers, `on_seen`, `on_sweep`, `seed`, `forget`, what an email may show, when a failure is told). API: `apps/api/src/operator_alerts.rs` and its tables in the `Moderation` object. Gateway: `apps/gateway/src/operator-alerts.ts`. Assertion: `podster_assertion::verify_operator_alerts`, with a `route` claim (`claim` or `ack`) beside the body's SHA-256.
+- **One transaction.** While the switch is on, `reconcile::record` writes the finding, the key's state and any outbox row inside one `transactionSync`, or inside the transaction it is already in. A failed outbox write rolls the finding back.
+- **The sweep runs at each claim too,** not only at the end of each 5-minute entries pass, since that pass runs only while a content provider is configured, and Stripe disputes, release switch notices and other findings arrive without one.
+- **Seeding.** The record is seeded (Q4) on the first sweep with the switch on, and again whenever the last sweep is over an hour old, which covers the switch going off and on. Only keys the alert state doesn't know are seeded; each code's count is one `summary` row. While the record isn't seeded or swept recently, a new finding's write queues nothing and the next sweep counts it in the summary: **a tier A finding that appeared during such a gap shows only as a count in the summary,** not as its own `Appeared` with its subject. Its reminders and its clear follow as for any key.
+- **Keys.** A key's state also keeps when its row was first found gone, when it closed, when its last `Cleared` went, and its last seen time. A closed key is forgotten a day after it closed, its `Appeared` and its `Cleared`.
+- **Delivery to each operator.** An outbox row goes once every current operator has it, or has had their share given up: the ack names, for each operator, the rows they got, or no longer need because they have no verified address (`done`), and the rows whose send to them failed (`failed`). After six failed sends of a row to one operator, that operator's share is given up and `operator_alerts_failing` is recorded with `operator_gave_up`, and the claim takes rows tried fewer times first, so one stuck operator never holds newer alerts back from the others (ruling 123's addendum). One operator over a limit still gets the row on a later run, and a row isn't sent twice to the one who got it. If no operator has a verified address, nothing is acked and the rows wait. An ack's outcome for an operator counts only against their own live lease on the row, once; `sent` is capped at the number of operators whose rows the ack settled, and any `failed` entry blocks the reset, whatever `failure` says. The claim orders by tier, then tries, then seq, so a tried tier A row never waits behind fresh tier B rows on the digest.
+- **Failures.** The gateway reports each failed run; the API counts them and records `operator_alerts_failing` from the twelfth `refused`, `unavailable` or `claim_failed` run in a row, and at once for `no_recipients` and `no_sender`. A failed claim is acked with `claim_failed`; an ack that fails too is only logged. The ack carries `sent`, how many emails the run sent, and only a run with no failure that emailed someone resets the count and takes the finding away: done-marks for operators with no verified address aren't a send. A send that threw with a provider code is `refused`; anything else is `unavailable`.
+- **Limits.** One email per operator per run, and at most one a minute; 30 a day per operator and 100 a day for the deployment, on `STRICT_COUNTER` objects named `operator-alert:all` and `operator-alert:person:<id>`. The deployment's slot is taken first, then the operator's. A slot taken for an email that isn't sent, because the operator's own limit refused or the send failed, is given back through the counter's `giveBack`, never below zero; a give-back that fails keeps the slot, which only sends less. A give-back can land in a minute, or a day, after the one the slot was taken in, which at most lets one more email past that minute's or that day's cap; that is accepted. Only counters named `operator-alert:` give a slot back: `giveBack` does nothing on sign-in's or any other counter. A counter that fails to take refuses.
+- **The two crons.** The gateway's `*/5 * * * *` runs tier A alone. Its existing hourly `17 * * * *` also runs the digest, tier A and B.
+- **Content.** The API renders each row (subject, detail) before it leaves the object, and the gateway checks every field again against the same shapes and leaves out a row that fails. A `summary` or `overflow` row has no subject. The email has no link. An ID is shown as it is only up to 64 characters in all, the length the gateway's check allows; a longer one is hashed like a name.
+
+
+- **No replay record for the assertion.** The `operator_alerts` assertion's `jti` isn't stored, as the pairing sweep's isn't. It lives 60 seconds and is bound to its route and the exact body. A replayed claim only leases rows again, and the lease keeps two runs apart. A replayed ack finds nothing to count: each claim gives every operator a row is owed to a lease of their own (`operator_alert_lease`), and an ack's `done` or `failed` entry for an operator counts only against that operator's live lease on that row, while they don't already have it, and spends the lease. Seqs and operators named twice in one ack count once (ruling 123's addendum).
+- **A forward check of the codes.** `packages/contracts/finding-codes.mjs` reads every call site that gives the record a code and fails if a code isn't in core's `CODES`, tiered or pulled only.

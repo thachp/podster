@@ -2724,13 +2724,30 @@ pub fn record_change_request_attempt(
 
 /// Calls the runtime's `storage.transactionSync`, which `worker` doesn't expose. Any error or trap rolls back.
 pub fn transaction_sync(state: &State, f: impl FnOnce() -> R<()> + 'static) -> R<()> {
-    let failure: Rc<RefCell<Option<ApiError>>> = Rc::new(RefCell::new(None));
-    let slot = failure.clone();
     let storage: JsValue = state
         .as_raw()
         .storage()
         .map_err(|e| ApiError::internal(&format!("{e:?}")))?
         .into();
+    transaction_sync_on(&storage, f)
+}
+
+thread_local! {
+    /// How many `transactionSync` callbacks are running now. A callback runs to its end with no await, so on the Worker's one
+    /// thread this is exact: what runs while it is above zero runs inside a transaction of the object that started it.
+    static TRANSACTION_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether this code runs inside a `transactionSync` callback now, so its writes already commit or roll back together.
+pub fn in_transaction() -> bool {
+    TRANSACTION_DEPTH.with(|depth| depth.get() > 0)
+}
+
+/// [`transaction_sync`] on an object's storage, as `state.storage()` gives it.
+pub fn transaction_sync_on(storage: &JsValue, f: impl FnOnce() -> R<()> + 'static) -> R<()> {
+    let failure: Rc<RefCell<Option<ApiError>>> = Rc::new(RefCell::new(None));
+    let slot = failure.clone();
+    let storage = storage.clone();
     let func: js_sys::Function =
         js_sys::Reflect::get(&storage, &JsValue::from_str("transactionSync"))
             .and_then(|f| f.dyn_into())
@@ -2741,7 +2758,10 @@ pub fn transaction_sync(state: &State, f: impl FnOnce() -> R<()> + 'static) -> R
             .borrow_mut()
             .take()
             .ok_or_else(|| JsValue::from_str("transaction ran twice"))?;
-        f().map(|()| JsValue::UNDEFINED).map_err(|e| {
+        TRANSACTION_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        let outcome = f();
+        TRANSACTION_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        outcome.map(|()| JsValue::UNDEFINED).map_err(|e| {
             *slot.borrow_mut() = Some(e);
             JsValue::from_str("rollback")
         })

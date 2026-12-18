@@ -552,6 +552,11 @@ host_token_only:
 service_only:
   - sweepPairings
   - settlePairingSweep
+# Not a call a person or an agent makes: the gateway's cron, a service, claims and acks operator alert emails
+# (docs/spec/OPERATOR-ALERTS.md, ruling 123), with an assertion that names no one. Never a capability or a tool.
+operator_alerts_only:
+  - claimOperatorAlerts
+  - ackOperatorAlerts
 # What an `/a2a` token reaches (docs/spec/A2A-PROFILE.md), and nothing else: each A2A method or lifecycle-extension method,
 # and the one capability it calls, as the agent the token names. The gateway's A2A_CAPABILITIES is exactly these
 # capabilities, and a gateway test holds the two together, so the token's reach changes only with this list. Policy and the

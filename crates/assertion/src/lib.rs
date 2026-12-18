@@ -514,6 +514,48 @@ pub fn verify_pairing_sweep(
     Ok(sweep)
 }
 
+/// The gateway's assertion for operator alert emails (docs/spec/OPERATOR-ALERTS.md, ruling 123). A service's, not a
+/// person's: it names no one, only which of the two routes it is for, `claim` or `ack`, and binds the exact body sent. The
+/// API reads the operators from its own `OPERATORS` at that moment, so this carries nothing to authorize. Only
+/// [`verify_operator_alerts`] accepts it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorAlerts {
+    kind: String,
+    /// `claim` or `ack`: the one route it is for.
+    pub route: String,
+    /// Lowercase hex SHA-256 of the body the gateway sent with this assertion.
+    pub body_sha256: String,
+    pub jti: String,
+    pub iat: i64,
+    pub exp: i64,
+    #[serde(rename = "aud")]
+    _aud: String,
+    #[serde(rename = "iss")]
+    _iss: String,
+}
+
+/// For the operator alert routes alone: the assertion with exactly `kind`, `route`, `body_sha256`, `jti`, `iat`, `exp`,
+/// `aud` and `iss`, and nothing else. Any other assertion is refused here, as malformed, and this one everywhere else.
+pub fn verify_operator_alerts(
+    token: &str,
+    keys: &KeySet,
+    now: i64,
+) -> Result<OperatorAlerts, AssertionError> {
+    let claims = verified_claims(token, keys)?;
+    let alerts: OperatorAlerts =
+        serde_json::from_slice(&claims).map_err(|_| AssertionError::Malformed)?;
+    if alerts.kind != "operator_alerts"
+        || !matches!(alerts.route.as_str(), "claim" | "ack")
+        || alerts.jti.is_empty()
+        || !is_sha256_hex(&alerts.body_sha256)
+    {
+        return Err(AssertionError::Malformed);
+    }
+    check_lifetime(alerts.iat, alerts.exp, now)?;
+    Ok(alerts)
+}
+
 /// The gateway's assertion for spending one Agent Auth host token (issue 724). It names no person, agent or
 /// organization, so it carries nothing to authorize: it says only that a host JWT with this `token_key` reached a route
 /// with an effect, and that the plugin accepts such a token until `token_exp` at the latest. The API records the key once

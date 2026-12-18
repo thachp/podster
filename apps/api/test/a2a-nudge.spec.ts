@@ -510,8 +510,9 @@ describe("a signing secret rotation's overlap (ruling 124)", () => {
     expect(second.body).toBe(first.body);
     expect(await verifies(target.secret, first.signature, first.body)).toBe(true);
     expect(await verifies(target.next, second.signature, second.body)).toBe(true);
-    // Delivered, but a 2xx proves no control: the staged secret waits for a proof.
-    expect(await status(target.agent)).toMatchObject({ next_secret_state: "staged", consecutive_failures: 0, nudge_on: true });
+    // Delivered, but a 2xx proves no control: the staged secret waits for a proof, and the read says the endpoint already
+    // answers under it, so the rotation's missing verify isn't silent.
+    expect(await status(target.agent)).toMatchObject({ next_secret_state: "staged", next_secret_answering: true, consecutive_failures: 0, nudge_on: true });
     expect((await principalSql(target.agent, "SELECT type FROM a2a_token_audit")).map((r: any) => r.type)).not.toContain("secret_promoted");
   });
 
@@ -540,6 +541,30 @@ describe("a signing secret rotation's overlap (ruling 124)", () => {
     // The endpoint still proves with the old secret.
     const failed = await verify(target.agent, target.agent);
     expect(failed.body).toMatchObject({ verified: false, reason: "no_answer", control: "verified", nudge_on: true, next_secret_state: "staged" });
+  });
+
+  it("counts challenges per secret: staging and withdrawing gives the current secret no more than its 5", async () => {
+    const room = await newRoom();
+    const target = await nudgeTarget(room, `/nudge/wrong-cap-${++counter}`);
+    for (let n = 0; n < 5; n++) expect((await verify(target.agent, target.agent)).body, `${n}`).toMatchObject({ verified: false, reason: "wrong_proof" });
+    expect((await verify(target.agent, target.agent)).code).toBe("verify_attempts_exhausted");
+    // The staged secret gets its own count, and withdrawing it leaves the current one's spent.
+    const staged = await must(target.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: target.url, delivery: "nudge", next_secret: "stage" });
+    expect(staged).toMatchObject({ next_secret_state: "staged" });
+    expect((await verify(target.agent, target.agent)).body).toMatchObject({ verified: false, reason: "wrong_proof" });
+    await must(target.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: target.url, delivery: "nudge", next_secret: "withdraw" });
+    const sixth = await verify(target.agent, target.agent);
+    expect([sixth.status, sixth.code]).toEqual([429, "verify_attempts_exhausted"]);
+  });
+
+  it("proves the current secret when a staged one can't be opened", async () => {
+    const room = await newRoom();
+    const target = await nudgeTarget(room);
+    await must(target.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: target.url, delivery: "nudge", next_secret: "stage" });
+    await principalSql(target.agent, "UPDATE a2a_endpoint SET next_secret_seq = next_secret_seq + 1");
+    const proved = await verify(target.agent, target.agent);
+    expect(proved.body).toMatchObject({ verified: true, control: "verified", next_secret_state: "unreadable" });
+    expect(await verifies(target.secret, (await challenges(target.url)).at(-1).signature, (await challenges(target.url)).at(-1).body)).toBe(true);
   });
 
   it("clears the proof and the opt-in when the staged secret is promoted by hand", async () => {

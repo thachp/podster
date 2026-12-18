@@ -355,6 +355,9 @@ pub struct TokenReport {
 pub struct ReportDecision {
     pub promote: bool,
     pub promote_secret: bool,
+    /// The endpoint accepted the staged secret and it isn't promoted for that, as on a nudge endpoint: the read says so,
+    /// since only `verify` finishes that rotation before the window ends.
+    pub secret_answered: bool,
     pub outcome: ReportOutcome,
 }
 
@@ -365,11 +368,12 @@ pub struct ReportDecision {
 ///
 /// Ruling 124: the same holds for the signing secret. A 2xx to the resend under the staged secret promotes it if that same
 /// one is still staged, unless the endpoint is a nudge one, where it only counts; and a result counts only for the secret
-/// in force now.
+/// in force now. The secret's resend counts only if the claim held the current secret in force now too.
 pub fn decide_token_report(now: TokensNow, report: TokenReport) -> ReportDecision {
     let ignored = ReportDecision {
         promote: false,
         promote_secret: false,
+        secret_answered: false,
         outcome: ReportOutcome::Ignored,
     };
     let count = |ok| decide_report(now.version, now.enabled, now.failures, report.version, ok);
@@ -383,6 +387,7 @@ pub fn decide_token_report(now: TokensNow, report: TokenReport) -> ReportDecisio
                 ReportDecision {
                     promote: true,
                     promote_secret: false,
+                    secret_answered: false,
                     outcome: count(report.ok),
                 }
             } else {
@@ -390,12 +395,14 @@ pub fn decide_token_report(now: TokensNow, report: TokenReport) -> ReportDecisio
             }
         }
         Some(Slot::NextSecret) => {
-            let same_next =
-                now.next_secret_seq.is_some() && report.next_secret_seq == now.next_secret_seq;
+            let same_next = now.next_secret_seq.is_some()
+                && report.next_secret_seq == now.next_secret_seq
+                && report.secret_seq == Some(now.secret_seq);
             if same_next {
                 ReportDecision {
                     promote: false,
                     promote_secret: now.secret_promotes_on_send,
+                    secret_answered: !now.secret_promotes_on_send,
                     outcome: count(report.ok),
                 }
             } else {
@@ -411,6 +418,7 @@ pub fn decide_token_report(now: TokensNow, report: TokenReport) -> ReportDecisio
                 ReportDecision {
                     promote: false,
                     promote_secret: false,
+                    secret_answered: false,
                     outcome: count(report.ok),
                 }
             }
@@ -1085,6 +1093,7 @@ mod tests {
             ReportDecision {
                 promote: true,
                 promote_secret: false,
+                secret_answered: false,
                 outcome: ReportOutcome::Reset
             }
         );
@@ -1094,6 +1103,7 @@ mod tests {
             ReportDecision {
                 promote: true,
                 promote_secret: false,
+                secret_answered: false,
                 outcome: ReportOutcome::Counted(1)
             }
         );
@@ -1103,6 +1113,7 @@ mod tests {
             ReportDecision {
                 promote: false,
                 promote_secret: false,
+                secret_answered: false,
                 outcome: ReportOutcome::Reset
             }
         );
@@ -1127,6 +1138,7 @@ mod tests {
                     ReportDecision {
                         promote: false,
                         promote_secret: false,
+                        secret_answered: false,
                         outcome: ReportOutcome::Ignored
                     }
                 );
@@ -1173,6 +1185,7 @@ mod tests {
             ReportDecision {
                 promote: false,
                 promote_secret: false,
+                secret_answered: false,
                 outcome: ReportOutcome::Counted(1)
             }
         );
@@ -1335,10 +1348,12 @@ mod tests {
             ReportDecision {
                 promote: false,
                 promote_secret: true,
+                secret_answered: false,
                 outcome: ReportOutcome::Reset
             }
         );
-        // A nudge endpoint's 2xx proves nothing: it counts, and the staged secret waits for a proof.
+        // A nudge endpoint's 2xx proves nothing: it counts, and the staged secret waits for a proof,
+        // with the answer recorded so a read can say the rotation still needs verify.
         let nudge = TokensNow {
             secret_promotes_on_send: false,
             ..secret_now()
@@ -1348,6 +1363,7 @@ mod tests {
             ReportDecision {
                 promote: false,
                 promote_secret: false,
+                secret_answered: true,
                 outcome: ReportOutcome::Reset
             }
         );
@@ -1357,6 +1373,7 @@ mod tests {
             ReportDecision {
                 promote: false,
                 promote_secret: false,
+                secret_answered: false,
                 outcome: ReportOutcome::Reset
             }
         );
@@ -1366,6 +1383,7 @@ mod tests {
             ReportDecision {
                 promote: false,
                 promote_secret: false,
+                secret_answered: false,
                 outcome: ReportOutcome::Counted(1)
             }
         );
@@ -1385,6 +1403,7 @@ mod tests {
                     ReportDecision {
                         promote: false,
                         promote_secret: false,
+                        secret_answered: false,
                         outcome: ReportOutcome::Ignored
                     }
                 );
@@ -1398,6 +1417,16 @@ mod tests {
         assert!(
             !decide_token_report(moved, sent_secret(true, Some(Slot::NextSecret))).promote_secret
         );
+        // A resend from a claim that held another current secret, as before an immediate rotation, is for nothing either.
+        let other_current = TokenReport {
+            secret_seq: Some(6),
+            ..sent_secret(true, Some(Slot::NextSecret))
+        };
+        assert_eq!(
+            decide_token_report(secret_now(), other_current).outcome,
+            ReportOutcome::Ignored
+        );
+        assert!(!decide_token_report(secret_now(), other_current).promote_secret);
         // A claim made before a promotion or immediate rotation signs with the retired secret: it counts for nothing.
         let rotated = TokensNow {
             secret_seq: 8,

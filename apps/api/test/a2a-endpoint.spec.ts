@@ -518,7 +518,7 @@ describe("rotating the signing secret with an overlap (ruling 124)", () => {
     expect(next).not.toBe(current);
     // The current secret isn't shown again, and the registration doesn't move.
     expect(stage.body).not.toHaveProperty("signing_secret");
-    expect(stage.body).toMatchObject({ version: 1, token_state: "stored", next_secret_state: "staged", next_token_state: "none" });
+    expect(stage.body).toMatchObject({ version: 1, token_state: "stored", next_secret_state: "staged", next_secret_answering: false, next_token_state: "none" });
     expect(stage.body.next_secret_expires_at).toBeGreaterThanOrEqual(before + 7 * DAY);
     expect(stage.body.next_secret_expires_at).toBeLessThanOrEqual(Date.now() + 7 * DAY);
     // Never again: no read has it.
@@ -632,6 +632,7 @@ describe("rotating the signing secret with an overlap (ruling 124)", () => {
   it("leaves out a staged secret that can't be opened, and can't promote it", async () => {
     const { agent, current } = await staged();
     await principalSql(agent, "UPDATE a2a_endpoint SET next_secret_seq = next_secret_seq + 1");
+    expect(await status(agent)).toMatchObject({ next_secret_state: "unreadable" });
     const claimed = await claim(agent);
     expect(claimed).toMatchObject({ send: true, signing_secret: current });
     expect(claimed).not.toHaveProperty("next_signing_secret");

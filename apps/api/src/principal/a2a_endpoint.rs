@@ -87,12 +87,18 @@ const ROTATION_COLUMNS: [(&str, &str); 5] = [
 
 /// Ruling 124's columns: the current signing secret's sequence number, which moves whenever it changes, and the staged next
 /// secret, sealed, with its own sequence number, which only goes up, and its window. Forward-only: never dropped or changed.
-const SECRET_ROTATION_COLUMNS: [(&str, &str); 5] = [
+///
+/// The staged secret keeps its own challenge count, `next_secret_verify_attempts`, so staging and withdrawing never gives the
+/// current secret more than its 5, and `next_secret_answered_at` records the first send a nudge endpoint accepted only
+/// under the staged secret, which a read shows so a rotation that still needs `verify` isn't silent.
+const SECRET_ROTATION_COLUMNS: [(&str, &str); 7] = [
     ("secret_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("next_secret_sealed", "TEXT"),
     ("next_secret_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("next_secret_set_at", "INTEGER"),
     ("next_secret_expires_at", "INTEGER"),
+    ("next_secret_verify_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("next_secret_answered_at", "INTEGER"),
 ];
 
 /// The token rotation's own audit (ruling 122): `next_set`, `promoted` or `next_dropped`, who did it when a person or the
@@ -270,15 +276,21 @@ pub(super) fn status_json(sql: &SqlStorage, key: Option<&[u8]>, now: i64) -> R<V
                 "token_state": token_state, "set_at": row["set_at"], "delivery": delivery.name(),
                 "next_token_state": next_state, "next_expires_at": next_expires,
             });
-            // Ruling 124: whether a next secret is staged, and until when. Never the secret.
+            // Ruling 124: whether a next secret is staged, can still be opened, and until when, and whether the endpoint has
+            // already answered under it. Never the secret.
             match staged_secret(&row, now) {
                 Some(_) => {
-                    out["next_secret_state"] = json!("staged");
+                    let readable = open_staged_secret(&row, key, &agent, now).is_some();
+                    out["next_secret_state"] =
+                        json!(if readable { "staged" } else { "unreadable" });
                     out["next_secret_expires_at"] = row["next_secret_expires_at"].clone();
+                    out["next_secret_answering"] =
+                        json!(row["next_secret_answered_at"].as_i64().is_some());
                 }
                 None => {
                     out["next_secret_state"] = json!("none");
                     out["next_secret_expires_at"] = Value::Null;
+                    out["next_secret_answering"] = json!(false);
                 }
             }
             // A nudge endpoint also says whether it proved control, and whether the owner switched it on for this version.
@@ -314,14 +326,20 @@ fn nudge_state(row: &Value) -> NudgeState {
     }
 }
 
-fn registration(row: &Value, now: i64) -> Registration {
+/// The endpoint as a challenge sees it. `proving` is whether a staged next secret can be challenged under now: staged, in
+/// its window and openable. The challenge count is then the staged secret's own, and otherwise the current one's.
+fn registration(row: &Value, proving: bool) -> Registration {
     Registration {
         version: int(&row["version"]).max(0) as u64,
         delivery: delivery_of(row),
         enabled: int(&row["enabled"]) == 1,
         verified: row["verified_at"].as_i64().is_some(),
-        verify_attempts: int(&row["verify_attempts"]),
-        secret_staged: staged_secret(row, now).is_some(),
+        verify_attempts: int(&row[if proving {
+            "next_secret_verify_attempts"
+        } else {
+            "verify_attempts"
+        }]),
+        secret_staged: proving,
     }
 }
 
@@ -427,17 +445,18 @@ fn clear_next(sql: &SqlStorage) -> R<()> {
 fn clear_next_secret(sql: &SqlStorage) -> R<()> {
     exec(
         sql,
-        "UPDATE a2a_endpoint SET next_secret_sealed = NULL, next_secret_set_at = NULL, next_secret_expires_at = NULL",
+        "UPDATE a2a_endpoint SET next_secret_sealed = NULL, next_secret_set_at = NULL, next_secret_expires_at = NULL,
+           next_secret_verify_attempts = 0, next_secret_answered_at = NULL",
         vec![],
     )
 }
 
 /// Makes the staged next secret the current one: the old one is gone, the secret's number moves, and the staged one is
-/// blanked, all in the caller's transaction (ruling 124).
+/// blanked, all in the caller's transaction (ruling 124). Its challenge count comes with it.
 fn promote_secret(sql: &SqlStorage, secret: &str) -> R<()> {
     exec(
         sql,
-        "UPDATE a2a_endpoint SET signing_secret = ?, secret_seq = secret_seq + 1",
+        "UPDATE a2a_endpoint SET signing_secret = ?, secret_seq = secret_seq + 1, verify_attempts = next_secret_verify_attempts",
         vec![secret.into()],
     )?;
     clear_next_secret(sql)
@@ -813,11 +832,12 @@ pub(super) fn set(
                 &next,
             )
             .map_err(|_| no_token_storage())?;
-            // Challenges are counted per signing secret: the staged one gets its own, within the agent's hourly cap.
+            // Challenges are counted per signing secret: the staged one gets its own count, within the agent's hourly cap, and
+            // the current one's stays as it was, whatever happens to the staged one.
             exec(
                 sql,
                 "UPDATE a2a_endpoint SET next_secret_sealed = ?, next_secret_seq = ?, next_secret_set_at = ?, next_secret_expires_at = ?,
-                   challenge = NULL, verify_attempts = 0",
+                   challenge = NULL, next_secret_verify_attempts = 0, next_secret_answered_at = NULL",
                 vec![
                     sealed.as_str().into(),
                     seq.into(),
@@ -1072,7 +1092,21 @@ pub(super) fn verify_begin(
     let recent = rows(sql, "SELECT count(*) AS n FROM a2a_verify_window", vec![])?
         .first()
         .map_or(0, |r| int(&r["n"]));
-    match decide_verify(row.as_ref().map(|r| registration(r, now)), recent).map_err(refused)? {
+    let agent = connection(sql)?
+        .and_then(|c| text(&c["id"]))
+        .unwrap_or_default();
+    // Ruling 124: while a next secret is staged and can be opened, the challenge goes under it, so a good proof promotes it.
+    // One that can't be opened, as after a key change, can't be proved: the current secret is challenged as before.
+    let proving = row.as_ref().and_then(|r| {
+        let (_, seq) = staged_secret(r, now)?;
+        open_staged_secret(r, key, &agent, now).map(|secret| (seq, secret))
+    });
+    match decide_verify(
+        row.as_ref().map(|r| registration(r, proving.is_some())),
+        recent,
+    )
+    .map_err(refused)?
+    {
         VerifyStart::AlreadyVerified => {
             let mut out = status_json(sql, key, now)?;
             out["verified"] = json!(true);
@@ -1089,17 +1123,8 @@ pub(super) fn verify_begin(
         return Ok(json!({ "send": false, "refused": "switched_off" }));
     }
     ensure_schema(sql)?;
-    let agent = connection(sql)?
-        .and_then(|c| text(&c["id"]))
-        .unwrap_or_default();
-    // Ruling 124: while a next secret is staged, the challenge goes under it, so a good proof promotes it. One that can't be
-    // opened, as after a key change, can't be proved.
-    let staged = staged_secret(&row, now).map(|(_, seq)| seq);
-    let (signing_secret, proving) = match staged {
-        Some(seq) => (
-            open_staged_secret(&row, key, &agent, now).ok_or_else(no_token_storage)?,
-            Some(seq),
-        ),
+    let (signing_secret, proving) = match proving {
+        Some((seq, secret)) => (secret, Some(seq)),
         None => (text(&row["signing_secret"]).unwrap_or_default(), None),
     };
     // 256 bits from the Worker's random source, as 64 lowercase hex characters.
@@ -1107,9 +1132,14 @@ pub(super) fn verify_begin(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
+    // Counted against the secret it goes under.
     exec(
         sql,
-        "UPDATE a2a_endpoint SET challenge = ?, verify_attempts = verify_attempts + 1",
+        if proving.is_some() {
+            "UPDATE a2a_endpoint SET challenge = ?, next_secret_verify_attempts = next_secret_verify_attempts + 1"
+        } else {
+            "UPDATE a2a_endpoint SET challenge = ?, verify_attempts = verify_attempts + 1"
+        },
         vec![challenge.as_str().into()],
     )?;
     exec(
@@ -1243,7 +1273,7 @@ pub(super) fn switch_nudge(
         Some(v) => Some(v.as_u64().ok_or_else(ApiError::invalid_argument)?),
     };
     let row = current(sql)?;
-    decide_opt_in(row.as_ref().map(|r| registration(r, now)), on, version).map_err(refused)?;
+    decide_opt_in(row.as_ref().map(|r| registration(r, false)), on, version).map_err(refused)?;
     if let Some(row) = row {
         ensure_schema(sql)?;
         let current_version = int(&row["version"]);
@@ -1391,6 +1421,15 @@ pub(super) fn report(sql: &SqlStorage, key: Option<&[u8]>, body: &Value, now: i6
             }
             _ => outcome = ReportOutcome::Ignored,
         }
+    }
+    // A nudge endpoint answered under the staged secret: kept, from its first such answer, for the read (ruling 124).
+    if decision.secret_answered {
+        ensure_schema(sql)?;
+        exec(
+            sql,
+            "UPDATE a2a_endpoint SET next_secret_answered_at = coalesce(next_secret_answered_at, ?)",
+            vec![now.into()],
+        )?;
     }
     let mut secret_promoted = false;
     if decision.promote_secret {

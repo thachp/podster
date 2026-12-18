@@ -416,7 +416,7 @@ describe("gateway refusals that don't rely on the API", () => {
     expect((await agent.tool("set_a2a_endpoint", { url: "https://agent.acme.dev/a2a", next_secret: "stage" })).code).toBe("token_storage_unavailable");
     expect((await agent.tool("set_a2a_endpoint", { url: "https://agent.acme.dev/a2a", next_secret: "promote" })).code).toBe("invalid_argument");
     expect((await agent.tool("set_a2a_endpoint", { url: "https://agent.acme.dev/a2a", next_secret: "stage", rotate_secret: true })).code).toBe("invalid_argument");
-    expect((await agent.tool("get_a2a_endpoint")).data).toMatchObject({ next_token_state: "none", next_expires_at: null, next_secret_state: "none", next_secret_expires_at: null });
+    expect((await agent.tool("get_a2a_endpoint")).data).toMatchObject({ next_token_state: "none", next_expires_at: null, next_secret_state: "none", next_secret_expires_at: null, next_secret_answering: false });
     const path = `/agents/${agent.id}/a2a-endpoint`;
     expect((await dash(a, "GET", path)).body).toMatchObject({ url: "https://agent.acme.dev/a2a", version: 1 });
     const moved = await dash(a, "PUT", path, { url: "https://other.acme.dev/a2a" });

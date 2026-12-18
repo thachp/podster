@@ -1264,6 +1264,20 @@ echo "NOT SHOWN an app's fetch refused by $OUTBOUND: that needs an app with code
 echo "NOT SHOWN a request flood blocked by the rate limiting rule: no probe sends $RL_REQUESTS requests in $RL_PERIOD s"
 echo "NOT SHOWN a custom hostname reaching podster-content through $route_all: that needs an active custom hostname, which this script never makes"
 
+# --- the version check's record (ruling 121) ---
+# The API's version check compares both Workers' live versions with CONTENT_WORKER_VERSIONS, a secret on the API Worker
+# in Podster's own account, which no token here reaches. This only prints the line to paste and the command that sets
+# it, for the owner to run at this terminal: it sets nothing, and deploys nothing else.
+echo
+if [[ "${version:-}" =~ ^[0-9a-f-]{36}$ ]] && [[ "${outbound_version:-}" =~ ^[0-9a-f-]{36}$ ]]; then
+  echo "RECORD  the version check's record, podster-content's version and then $OUTBOUND's, to paste as CONTENT_WORKER_VERSIONS:"
+  echo "$version $outbound_version"
+  echo "RECORD  set it on the API Worker, from the repository's root, pasting the line above when asked:"
+  echo "cd apps/api && npx wrangler secret put CONTENT_WORKER_VERSIONS --env staging"
+else
+  echo "RECORD  wrangler didn't print both Workers' version IDs, so the version check's record isn't printed. Read each Worker's latest deployment in the dashboard, and set CONTENT_WORKER_VERSIONS to \"<podster-content's version> <$OUTBOUND's version>\" with: cd apps/api && npx wrangler secret put CONTENT_WORKER_VERSIONS --env staging"
+fi
+
 echo
 if [ "$probe_failures" -ne 0 ] || [ "$not_shown_count" -ne 0 ]; then
   echo "deploy-content: deployed $OUTBOUND (version ${outbound_version:-unknown}) and podster-content at $here (version ${version:-unknown}), but $probe_failures probe(s) failed and $not_shown_count check(s) were NOT SHOWN (above): the Workers are deployed and NOT verified."

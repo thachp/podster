@@ -20,8 +20,8 @@ Tier **A** emails at once. Tier **B** goes in the hourly digest. Tier **—** st
 
 | Code | Where it's told (file:line) | Tier |
 | --- | --- | --- |
-| `worker_version_differs` *(Proposed, not built)* | WORKER-VERSION-RECONCILE.md §3 | A |
-| `worker_version_unread` *(Proposed, not built)* | same | B |
+| `worker_version_differs` *(built in PR 1298, ruling 121)* | WORKER-VERSION-RECONCILE.md §3 | A |
+| `worker_version_unread` *(built in PR 1298)* | same | B |
 | `stop_key_differs`, `stop_key_without_stop` | `content_stop.rs:95`, `:85`, told at `reconcile.rs:1352` | A |
 | `script_binding_foreign`, `script_binding_held` | `reconcile.rs:1177`, `:1188` (codes in `core/app_bindings.rs:51`, `:54`) | A |
 | `release_branch_unexpected` | `workspace/release_branch_check.rs:31`, `:551` | A |

@@ -2,7 +2,7 @@
 // code `reconcile::record` is called with is in `podster_core::operator_alert::CODES`, tiered or explicitly pulled only, so
 // no new finding goes unseen by the alerts' tiering. A text scan, so it reads the call sites as written:
 //
-// - In the files that write the record themselves (reconcile.rs, store_reconcile.rs, repo_ceiling.rs): the code argument
+// - In the files that write the record themselves (reconcile.rs, store_reconcile.rs, repo_ceiling.rs, worker_versions.rs): the code argument
 //   of `record(sql, …)`, `….finding(sql, …)` and `tell(sql, …)`.
 // - In those files, the files that send a finding to the record (those naming `FINDING_PATH`), and a room's takedown answer
 //   (workspace/takedown.rs): each `"code": …, "subject": …` object.
@@ -22,7 +22,7 @@ export const FORWARDED = {
   // reconcile.rs, the stop key's recheck (content_stop.rs).
   differs: ["stop_key_differs", "stop_key_without_stop"],
 };
-const WRITERS = ["reconcile.rs", "store_reconcile.rs", "repo_ceiling.rs"];
+const WRITERS = ["reconcile.rs", "store_reconcile.rs", "repo_ceiling.rs", "worker_versions.rs"];
 const WRITE_CALL = /\b(?:record|finding|tell)\(\s*&?sql,\s*([^,\s()]+)\s*,/g;
 const SENT_OBJECT = /"code":\s*([^,\s}]+),\s*"subject":/g;
 const CONST = /const\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:'static\s+)?str\s*=\s*"([^"]*)"\s*;/g;
@@ -74,7 +74,7 @@ export function findingCodeProblems(root) {
   const { codes, problems } = scanFindingCodes(sources, rustFiles(core).map((f) => readFileSync(join(core, f), "utf8")));
   const known = coreCodes(readFileSync(join(core, "operator_alert.rs"), "utf8"));
   // So a scan that stopped matching can't pass by finding nothing.
-  for (const expected of ["stop_key_differs", "stripe_dispute_unrouted", "store_orphan", "script_binding_foreign", "host_refused", "release_branch_unexpected", "entry_keeps_failing", "repo_unpublish_held"]) {
+  for (const expected of ["stop_key_differs", "stripe_dispute_unrouted", "store_orphan", "script_binding_foreign", "host_refused", "release_branch_unexpected", "entry_keeps_failing", "repo_unpublish_held", "worker_version_differs"]) {
     if (!codes.has(expected)) problems.push(`finding codes: the scan didn't find ${expected}`);
   }
   for (const code of codes) if (!known.has(code)) problems.push(`operator_alert.rs: the finding code ${code} isn't in CODES, tiered or pulled only`);

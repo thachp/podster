@@ -89,7 +89,7 @@ impl Tier {
 /// Every code a finding can be recorded with, as OPERATOR-ALERTS.md's inventory has them, each with its tier, or `None`
 /// for one that stays pulled only. A code missing here is never emailed: a new finding is silent until someone tiers it.
 pub const CODES: &[(&str, Option<Tier>)] = &[
-    // Proposed in WORKER-VERSION-RECONCILE.md; tiered now so they speak when built.
+    // The Worker version check (WORKER-VERSION-RECONCILE.md, ruling 121).
     ("worker_version_differs", Some(Tier::A)),
     ("worker_version_unread", Some(Tier::B)),
     ("stop_key_differs", Some(Tier::A)),
@@ -364,6 +364,10 @@ const FIXED_SUBJECTS: &[&str] = &[
     "other",
     // The stop's own key at the provider, a fixed name.
     "_stop",
+    // The Worker version check's switch and the two Workers it reads (WORKER-VERSION-RECONCILE.md), fixed names.
+    crate::worker_version::SWITCH,
+    crate::worker_version::CONTENT_WORKER,
+    crate::worker_version::OUTBOUND_WORKER,
 ];
 
 /// Prefixes of the IDs Podster makes, shown as they are: a room, an organization, a person, an agent, a Stripe dispute.
@@ -641,6 +645,13 @@ mod tests {
 
     #[test]
     fn an_email_shows_ids_and_fixed_names_and_hashes_the_rest() {
+        for worker in [
+            "podster-content",
+            "podster-outbound",
+            "CONTENT_VERSION_CHECK",
+        ] {
+            assert_eq!(shown_subject(worker), worker);
+        }
         for shown in [
             "ws_0123456789abcdef0123456789abcdef",
             "org_Abc1",

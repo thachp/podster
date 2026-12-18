@@ -416,7 +416,7 @@ A sealed token that opens with neither key is recorded as `repo_token.unrevocabl
 
 **Why secrets, the IDs too.** The tokens and the App's key are credentials. The IDs, names and the domain aren't secret, but the owner's Cloudflare IDs never go in git, and a variable set on the dashboard doesn't last: `scripts/deploy-staging` deploys without `--keep-vars`, so each deploy replaces the dashboard's variables with the file's. It won't keep them, because a `RELEASES` set by hand would then survive every deploy unseen by the checks on `wrangler.jsonc`. A secret survives deploys, so every one of the twelve is a secret, and the API reads each only as a secret: `crate::secret` for the provider settings, and `github::lookup`, which reads an App's key and all three of the release App's settings with `env.secret` and nothing else.
 
-**What `scripts/deploy-staging` does with them.** It still refuses a secret named as a setting the API reads as plain configuration, such as `RELEASES`, `HOSTNAME_RESOLVER_URL`, `PUBLIC_ROOMS` or `MANAGED_REPOSITORIES`: a secret of one of those names would switch a feature on whatever `wrangler.jsonc` says. These twelve it doesn't refuse. It prints which of them staging holds, by name, as `release (M6) secrets set: N of 12`, and deploys whether or not they are set. When any is set, it also prints a reminder that it can't see their values, so the account check below is the owner's.
+**What `scripts/deploy-staging` does with them.** It still refuses a secret named as a setting the API reads as plain configuration, such as `RELEASES`, `HOSTNAME_RESOLVER_URL`, `PUBLIC_ROOMS` or `MANAGED_REPOSITORIES`: a secret of one of those names would switch a feature on whatever `wrangler.jsonc` says. These twelve it doesn't refuse. It prints which of them staging holds, by name, as `release (M6) secrets set: N of 14` (these twelve, and the version check's `CONTENT_VERSIONS_TOKEN` and `CONTENT_WORKER_VERSIONS`, below), and deploys whether or not they are set. When any is set, it also prints a reminder that it can't see their values, so the account check below is the owner's.
 
 **When.** The architect's ruling of 2026-11-22 puts [spike G](m6-plan.md) on the second account after the content Worker's first deploy and **before `RELEASES` or the provider settings**, so set none of the first nine until spike G has run. **`RELEASES` is set in `apps/api/wrangler.jsonc`, not here:** exactly `true` under `env.staging`, since the owner's yes of 2026-11-23 ("i'm gonna say yes to Releases=true now"), for staging only; production needs its own yes. A test fails if any other environment sets it, or staging sets anything but `true`. [Below](#switching-release-off-for-the-deployment) is what its values mean. With `RELEASES` on and no provider, nothing is served. Once all six content provider settings are set and well-formed, the provider is configured, and the two scheduled reconciles run whatever `RELEASES` says: they list the namespace's scripts and the serve entries, ask the rooms, and tell operators what they find. Neither writes or removes a serve entry, and neither deletes a script. With any setting missing or malformed, that part has no provider at all, never half of one.
 
@@ -494,6 +494,26 @@ cd apps/api && npx wrangler secret put GITHUB_RELEASE_INSTALLATION_ID --env stag
 ```bash
 cd apps/api && npx wrangler secret put GITHUB_RELEASE_APP_KEY --env staging
 ```
+
+**The content and outbound Workers' version check** (ruling 121, [WORKER-VERSION-RECONCILE.md](spec/WORKER-VERSION-RECONCILE.md)) has three settings of its own. It is off, and none of them is set anywhere. Make the token and set the record only once the check's security review has passed, and switch it on last.
+
+| Setting | What it is | Where the owner gets it |
+| --- | --- | --- |
+| `CONTENT_VERSION_CHECK` | The switch, a plain variable in `apps/api/wrangler.jsonc`, never a secret: on only when it is exactly `true`. While it is off, the API makes no call for the check and records nothing | The owner's yes, under `env.staging` |
+| `CONTENT_VERSIONS_TOKEN` | A secret: reads `podster-content`'s and `podster-outbound`'s deployments, every 5 minutes | A token on the second account with **Account → Workers Scripts → Read** alone. It must differ from the scripts, routing, store and custom hostname tokens, or the check reads nothing and tells `worker_version_unread` with `missing` |
+| `CONTENT_WORKER_VERSIONS` | A secret: the versions the owner deployed, `<podster-content's version> <podster-outbound's version>` | The line `scripts/deploy-content --deploy` prints after a deploy, under `RECORD`, with the command below. Set it again after every content deploy, or the check tells `worker_version_differs` |
+
+```bash
+cd apps/api && npx wrangler secret put CONTENT_VERSIONS_TOKEN --env staging
+```
+
+```bash
+cd apps/api && npx wrangler secret put CONTENT_WORKER_VERSIONS --env staging
+```
+
+It also uses `CONTENT_ACCOUNT_ID`, above. Its findings, `worker_version_differs` and `worker_version_unread`, are read through `listTakedownFindings`, which answers only while `RELEASES` is on. A finding is all it does: it never deploys, rolls back, suspends an app or stops the domain. A later pass that reads a match deletes the `worker_version_differs` row, so a swap that was put back leaves no row; the operator alert emails of ruling 123, being built, send it as it first appears and send a cleared email, which keeps the evidence.
+
+**What the token can read.** Workers Scripts Read is account-wide: besides the two Workers' deployments, `CONTENT_VERSIONS_TOKEN` can read every script on the second account, every app's code and its plain-text bindings among them. It can change nothing. The API uses it only for the two deployments reads, and keeps it out of logs.
 
 To see which are set, by name only:
 

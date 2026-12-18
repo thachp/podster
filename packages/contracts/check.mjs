@@ -95,14 +95,13 @@ for (const id of operatorAlertsOnly) {
 // Operator alert emails (OPERATOR-ALERTS.md, ruling 123) are the gateway's cron, a service, never a person or an agent.
 for (const id of ["claimOperatorAlerts", "ackOperatorAlerts"]) if (!operatorAlertsOnly.includes(id)) problems.push(`${id}: must be operator_alerts_only`);
 // Every finding code core tiers for operator alert emails, or keeps pulled only, is one listTakedownFindings names, so the
-// operators' read and the emails speak of the same codes. The worker version codes are Proposed and not built yet.
+// operators' read and the emails speak of the same codes.
 {
   const coreAlerts = readFileSync(new URL("../../crates/core/src/operator_alert.rs", import.meta.url), "utf8");
   const listed = operations.get("listTakedownFindings")?.op.summary ?? "";
-  const notBuilt = ["worker_version_differs", "worker_version_unread"];
   const codes = [...coreAlerts.matchAll(/^\s*\("([a-z0-9_]+)", (?:Some|None)/gm)].map((m) => m[1]);
   if (codes.length < 40) problems.push("operator_alert.rs: its CODES table wasn't read");
-  for (const code of codes) if (!notBuilt.includes(code) && !listed.includes(`\`${code}\``)) problems.push(`listTakedownFindings: doesn't name the finding code ${code} that operator alerts tier`);
+  for (const code of codes) if (!listed.includes(`\`${code}\``)) problems.push(`listTakedownFindings: doesn't name the finding code ${code} that operator alerts tier`);
   if (!listed.includes("`operator_alerts_failing`")) problems.push("listTakedownFindings: doesn't name operator_alerts_failing");
 }
 if (!hostTokenOnly.includes("spendHostToken")) problems.push("spendHostToken: must be host_token_only");

@@ -22,6 +22,8 @@ mod hostname_proof;
 mod moderation;
 mod notices;
 mod objects;
+/// Emailing operators when a finding appears (OPERATOR-ALERTS.md, ruling 123), off unless `OPERATOR_ALERTS` is on.
+mod operator_alerts;
 /// An operator's confirmation of a payment's release (issue 846, slice P6).
 mod operator_idea_rewards;
 mod operator_payments;
@@ -48,6 +50,7 @@ mod task_keys;
 #[cfg(feature = "failpoints")]
 mod test_clock;
 mod wake;
+mod worker_versions;
 mod workspace;
 
 use error::ApiError;
@@ -501,6 +504,10 @@ async fn route(
         // The expiry sweep (M7 step 5(c)) is the gateway's cron, a service: its own assertion, on its two routes alone.
         if let Some(settle) = principal::pairing::sweep_route(&req.method(), &parts) {
             return principal::pairing::sweep_service(req, env, settle).await;
+        }
+        // Operator alert emails (OPERATOR-ALERTS.md) are the gateway's cron too: their own assertion, on their two routes.
+        if let Some(path) = operator_alerts::route(&req.method(), &parts) {
+            return operator_alerts::service(req, env, path).await;
         }
     }
 

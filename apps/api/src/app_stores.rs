@@ -9,12 +9,13 @@
 //! are never the one that makes and deletes stores. **Whether a token with D1 Edit alone can do all four calls is owed
 //! to the second account's repeat of the spike** (item 7).
 //!
-//! **Nothing is configured anywhere.** The release job makes a store through [`StoreProvider::create`] and settles a
+//! **Staging alone is configured:** the owner set `CONTENT_STORE_TOKEN` as a staging secret, and `wrangler.jsonc` binds
+//! it in no environment. The release job makes a store through [`StoreProvider::create`] and settles a
 //! lost create through [`StoreProvider::list`] (`workspace/release_store.rs`, S2 of the store plan); the `Moderation`
 //! object's store reconcile lists and reads ([`StoreProvider::for_reconcile`], S5's second PR) and never deletes; the
 //! room's deletion job (`workspace/store_delete.rs`, S4) deletes, reads and lists, and only a store its own record
 //! names. [`StoreProvider::from_env`] answers `None` unless both
-//! settings are bound and well-formed, and no environment binds `CONTENT_STORE_TOKEN`.
+//! settings are bound and well-formed, so every other environment has no store provider.
 //!
 //! **What was seen and what is assumed.** The store spike (`spikes/m6-store`) saw a create (`POST`, `{"name": …}`,
 //! answered `200` with `result.uuid` and `result.name`), the list (`GET`, `page` and `per_page=100`, entries with

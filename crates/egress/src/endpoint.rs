@@ -13,6 +13,11 @@
 //!   delete, and on disconnect.
 //! - **Three failed requests in a row** switch the endpoint off. Any success resets the count. Setting it again turns it
 //!   back on.
+//! - **Rotation with an overlap** (ruling 122, [A2A-TOKEN-ROTATION.md](../../../docs/spec/A2A-TOKEN-ROTATION.md)): a
+//!   second, staged `next` token may wait beside the current one, so at most two are held. Podster keeps sending the
+//!   current one; a 401 or 403 is resent once with the next one, and a 2xx to that promotes it ([`decide_token_report`]).
+//!   The setter may also promote it outright or withdraw it ([`decide_next`]). Not promoted within
+//!   [`NEXT_TOKEN_OVERLAP_MS`], it's dropped and the current one stays. Neither token is ever shown.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -27,6 +32,8 @@ pub const KEY_BYTES: usize = 32;
 pub const NONCE_BYTES: usize = 12;
 /// Every sealed token starts with this, so a later scheme can be told apart.
 const SEALED_PREFIX: &str = "v1:";
+/// How long a staged next token waits to be accepted or promoted before it's dropped: 7 days, fixed (ruling 122, Q1).
+pub const NEXT_TOKEN_OVERLAP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The URL rule is wake's (decision 134): `https`, a public DNS name, no IP address in any form, no credentials, the default
 /// port, not `podster.dev`. Returns the normalized URL.
@@ -128,6 +135,199 @@ pub fn decide_report(
     }
 }
 
+/// What the request said about the staged next token (ruling 122).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextChange {
+    /// Not mentioned: it stays staged unless the registration or the current token changes.
+    Unchanged,
+    /// `next_token`: stage it, replacing any staged one.
+    Stage,
+    /// `next_token: null`: withdraw the staged one.
+    Withdraw,
+    /// `promote_next: true`: make the staged one the current one now.
+    Promote,
+}
+
+/// Why a staged next token stopped being staged, as the audit and logs name it. A code, never anything of the token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextReason {
+    /// Promoted or withdrawn by the setter.
+    Explicit,
+    /// The endpoint answered a send with it.
+    Accepted,
+    /// Not promoted within [`NEXT_TOKEN_OVERLAP_MS`].
+    Expired,
+    /// Another next token was staged, or the current one was replaced directly.
+    Replaced,
+    /// `token: null` cleared both.
+    Cleared,
+    /// A new URL or delivery mode, which is a new registration with nothing to overlap.
+    UrlChanged,
+    /// Deleted, disconnected, revoked, or its setter left the organization.
+    Deleted,
+}
+
+impl NextReason {
+    // codes: reasons
+    pub fn name(self) -> &'static str {
+        match self {
+            NextReason::Explicit => "explicit",
+            NextReason::Accepted => "accepted",
+            NextReason::Expired => "expired",
+            NextReason::Replaced => "replaced",
+            NextReason::Cleared => "cleared",
+            NextReason::UrlChanged => "url_changed",
+            NextReason::Deleted => "deleted",
+        }
+    }
+}
+
+/// What a set does to the staged next token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextEffect {
+    /// Nothing changes: still staged, or still none.
+    Keep,
+    /// A new next token is staged, with a new sequence number and its own window. `replacing` says one was staged before.
+    Stage { replacing: bool },
+    /// The staged one is dropped, and the current one stays as the set leaves it.
+    Drop(NextReason),
+    /// The staged one becomes the current one, and the old current one is gone.
+    Promote(NextReason),
+}
+
+/// Why a set's next-token change is refused. Each is `400 invalid_argument`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextRefusal {
+    /// `token` and `next_token` or `promote_next` in one request: which one is meant is unclear.
+    TokenAndNext,
+    /// A next-token change with a new URL, delivery mode, or a set after a delete: a new registration has nothing to overlap.
+    NewRegistration,
+    /// `promote_next` with nothing staged.
+    NothingStaged,
+}
+
+/// Decides what a set does to the staged next token. `version_moves` is whether this set makes a new registration, from
+/// [`decide_set`]. `staged` is whether a next token is staged now and not past its window, so expiry is applied first.
+pub fn decide_next(
+    version_moves: bool,
+    token: TokenChange,
+    next: NextChange,
+    staged: bool,
+) -> Result<NextEffect, NextRefusal> {
+    if next != NextChange::Unchanged {
+        if token != TokenChange::Unchanged {
+            return Err(NextRefusal::TokenAndNext);
+        }
+        if version_moves {
+            return Err(NextRefusal::NewRegistration);
+        }
+    }
+    Ok(match next {
+        NextChange::Unchanged if !staged => NextEffect::Keep,
+        NextChange::Unchanged if version_moves => NextEffect::Drop(NextReason::UrlChanged),
+        NextChange::Unchanged => match token {
+            TokenChange::Unchanged => NextEffect::Keep,
+            TokenChange::Clear => NextEffect::Drop(NextReason::Cleared),
+            TokenChange::Replace => NextEffect::Drop(NextReason::Replaced),
+        },
+        NextChange::Stage => NextEffect::Stage { replacing: staged },
+        NextChange::Withdraw if staged => NextEffect::Drop(NextReason::Explicit),
+        NextChange::Withdraw => NextEffect::Keep,
+        NextChange::Promote if staged => NextEffect::Promote(NextReason::Explicit),
+        NextChange::Promote => return Err(NextRefusal::NothingStaged),
+    })
+}
+
+/// When a next token staged at `set_at` stops counting: [`NEXT_TOKEN_OVERLAP_MS`] later.
+pub fn next_expires_at(set_at: i64) -> i64 {
+    set_at.saturating_add(NEXT_TOKEN_OVERLAP_MS)
+}
+
+/// Whether a staged next token is past its window at `now`, and so is dropped by the next claim, read or set.
+pub fn next_expired(expires_at: Option<i64>, now: i64) -> bool {
+    expires_at.is_some_and(|at| now >= at)
+}
+
+/// Which token a send was accepted with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// The current token, or no token when none is stored.
+    Current,
+    /// The staged next token, on the one resend after a 401 or 403.
+    Next,
+}
+
+/// Where the endpoint's tokens stand when a report arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokensNow {
+    /// The current registration version, or `None` when deleted.
+    pub version: Option<u64>,
+    pub enabled: bool,
+    pub failures: i64,
+    /// The current token's sequence number. It moves whenever the current token changes: replaced, cleared or promoted.
+    pub token_seq: u64,
+    /// The staged next token's sequence number, if one is staged and not past its window.
+    pub next_seq: Option<u64>,
+}
+
+/// One send's report, with the token numbers its claim pinned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenReport {
+    pub version: u64,
+    pub ok: bool,
+    /// The current token's sequence number the claim held. `None` from a sender that predates rotation: counted as before.
+    pub token_seq: Option<u64>,
+    /// The token the endpoint accepted, if it answered with a 2xx.
+    pub accepted: Option<Slot>,
+    /// The next token's sequence number the claim held, if it held one.
+    pub next_seq: Option<u64>,
+}
+
+/// What a report does: whether the staged next token is promoted, and how the result counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportDecision {
+    pub promote: bool,
+    pub outcome: ReportOutcome,
+}
+
+/// Counts one send's result with the tokens it used (ruling 122). A 2xx to the resend with the next token promotes it, but
+/// only if that same next token is still staged, for the same registration: one restaged or withdrawn meanwhile promotes
+/// nothing. A result counts only for the token in force now, so a send still holding a token that was replaced since can't
+/// switch the endpoint off or reset its count. A resend that was refused too is one report, so one failure.
+pub fn decide_token_report(now: TokensNow, report: TokenReport) -> ReportDecision {
+    let ignored = ReportDecision {
+        promote: false,
+        outcome: ReportOutcome::Ignored,
+    };
+    let count = |ok| decide_report(now.version, now.enabled, now.failures, report.version, ok);
+    if count(report.ok) == ReportOutcome::Ignored {
+        return ignored;
+    }
+    match report.accepted {
+        Some(Slot::Next) => {
+            let same_next = now.next_seq.is_some() && report.next_seq == now.next_seq;
+            if same_next {
+                ReportDecision {
+                    promote: true,
+                    outcome: count(report.ok),
+                }
+            } else {
+                ignored
+            }
+        }
+        Some(Slot::Current) | None => {
+            if report.token_seq.is_some_and(|seq| seq != now.token_seq) {
+                ignored
+            } else {
+                ReportDecision {
+                    promote: false,
+                    outcome: count(report.ok),
+                }
+            }
+        }
+    }
+}
+
 /// Why sealing or opening failed. Carries nothing secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SealError {
@@ -140,6 +340,12 @@ pub enum SealError {
 /// What a token is bound to, so a sealed value copied to another agent or kept past a version change can't be opened.
 fn binding(agent: &str, version: u64) -> String {
     format!("podster-a2a-token:{agent}:{version}")
+}
+
+/// What a staged next token is bound to: its own label and its sequence number too, so it never opens as the current token,
+/// and a restaged one's value never opens as another's.
+fn next_binding(agent: &str, version: u64, next_seq: u64) -> String {
+    format!("podster-a2a-token-next:{agent}:{version}:{next_seq}")
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -169,8 +375,44 @@ pub fn seal(
     version: u64,
     token: &str,
 ) -> Result<String, SealError> {
+    seal_bound(key, nonce, &binding(agent, version), token)
+}
+
+/// Opens a sealed token, only for the agent and version it was sealed for.
+pub fn open(key: &[u8], agent: &str, version: u64, stored: &str) -> Result<String, SealError> {
+    open_bound(key, &binding(agent, version), stored)
+}
+
+/// Seals a staged next token, bound to its agent, version and sequence number, never openable as the current token.
+pub fn seal_next(
+    key: &[u8],
+    nonce: &[u8; NONCE_BYTES],
+    agent: &str,
+    version: u64,
+    next_seq: u64,
+    token: &str,
+) -> Result<String, SealError> {
+    seal_bound(key, nonce, &next_binding(agent, version, next_seq), token)
+}
+
+/// Opens a staged next token, only for the agent, version and sequence number it was sealed for.
+pub fn open_next(
+    key: &[u8],
+    agent: &str,
+    version: u64,
+    next_seq: u64,
+    stored: &str,
+) -> Result<String, SealError> {
+    open_bound(key, &next_binding(agent, version, next_seq), stored)
+}
+
+fn seal_bound(
+    key: &[u8],
+    nonce: &[u8; NONCE_BYTES],
+    aad: &str,
+    token: &str,
+) -> Result<String, SealError> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| SealError::BadKey)?;
-    let aad = binding(agent, version);
     let sealed = cipher
         .encrypt(
             Nonce::from_slice(nonce),
@@ -183,8 +425,7 @@ pub fn seal(
     Ok(format!("{SEALED_PREFIX}{}{}", hex(nonce), hex(&sealed)))
 }
 
-/// Opens a sealed token, only for the agent and version it was sealed for.
-pub fn open(key: &[u8], agent: &str, version: u64, stored: &str) -> Result<String, SealError> {
+fn open_bound(key: &[u8], aad: &str, stored: &str) -> Result<String, SealError> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| SealError::BadKey)?;
     let bytes = stored
         .strip_prefix(SEALED_PREFIX)
@@ -194,7 +435,6 @@ pub fn open(key: &[u8], agent: &str, version: u64, stored: &str) -> Result<Strin
         return Err(SealError::NotOpenable);
     }
     let (nonce, sealed) = bytes.split_at(NONCE_BYTES);
-    let aad = binding(agent, version);
     let plain = cipher
         .decrypt(
             Nonce::from_slice(nonce),
@@ -596,6 +836,270 @@ mod tests {
         assert_eq!(
             seal(&test_bytes("short key", 16), &nonce("first"), "a", 1, "t"),
             Err(SealError::BadKey)
+        );
+    }
+
+    #[test]
+    fn a_next_token_is_staged_withdrawn_or_promoted_only_for_the_same_registration() {
+        use NextChange as N;
+        use TokenChange as T;
+        assert_eq!(
+            decide_next(false, T::Unchanged, N::Stage, false),
+            Ok(NextEffect::Stage { replacing: false })
+        );
+        // Staging again replaces the staged one: never three tokens.
+        assert_eq!(
+            decide_next(false, T::Unchanged, N::Stage, true),
+            Ok(NextEffect::Stage { replacing: true })
+        );
+        assert_eq!(
+            decide_next(false, T::Unchanged, N::Withdraw, true),
+            Ok(NextEffect::Drop(NextReason::Explicit))
+        );
+        assert_eq!(
+            decide_next(false, T::Unchanged, N::Withdraw, false),
+            Ok(NextEffect::Keep)
+        );
+        assert_eq!(
+            decide_next(false, T::Unchanged, N::Promote, true),
+            Ok(NextEffect::Promote(NextReason::Explicit))
+        );
+        assert_eq!(
+            decide_next(false, T::Unchanged, N::Promote, false),
+            Err(NextRefusal::NothingStaged)
+        );
+        // A new registration has nothing to overlap with.
+        for next in [N::Stage, N::Withdraw, N::Promote] {
+            assert_eq!(
+                decide_next(true, T::Unchanged, next, true),
+                Err(NextRefusal::NewRegistration)
+            );
+            for token in [T::Clear, T::Replace] {
+                assert_eq!(
+                    decide_next(false, token, next, true),
+                    Err(NextRefusal::TokenAndNext)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_staged_token_goes_with_a_new_registration_or_a_direct_token_change() {
+        use NextChange as N;
+        use TokenChange as T;
+        assert_eq!(
+            decide_next(false, T::Unchanged, N::Unchanged, true),
+            Ok(NextEffect::Keep)
+        );
+        assert_eq!(
+            decide_next(true, T::Unchanged, N::Unchanged, true),
+            Ok(NextEffect::Drop(NextReason::UrlChanged))
+        );
+        assert_eq!(
+            decide_next(false, T::Clear, N::Unchanged, true),
+            Ok(NextEffect::Drop(NextReason::Cleared))
+        );
+        assert_eq!(
+            decide_next(false, T::Replace, N::Unchanged, true),
+            Ok(NextEffect::Drop(NextReason::Replaced))
+        );
+        for token in [T::Unchanged, T::Clear, T::Replace] {
+            for moves in [false, true] {
+                assert_eq!(
+                    decide_next(moves, token, N::Unchanged, false),
+                    Ok(NextEffect::Keep)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_staged_token_expires_after_seven_days() {
+        assert_eq!(NEXT_TOKEN_OVERLAP_MS, 604_800_000);
+        let at = next_expires_at(1_000);
+        assert_eq!(at, 1_000 + NEXT_TOKEN_OVERLAP_MS);
+        assert!(!next_expired(Some(at), at - 1));
+        assert!(next_expired(Some(at), at));
+        assert!(!next_expired(None, i64::MAX));
+        assert_eq!(next_expires_at(i64::MAX), i64::MAX);
+    }
+
+    fn tokens_now() -> TokensNow {
+        TokensNow {
+            version: Some(2),
+            enabled: true,
+            failures: 0,
+            token_seq: 5,
+            next_seq: Some(3),
+        }
+    }
+
+    fn sent(ok: bool, accepted: Option<Slot>) -> TokenReport {
+        TokenReport {
+            version: 2,
+            ok,
+            token_seq: Some(5),
+            accepted,
+            next_seq: Some(3),
+        }
+    }
+
+    #[test]
+    fn a_send_accepted_with_the_staged_token_promotes_it() {
+        assert_eq!(
+            decide_token_report(tokens_now(), sent(true, Some(Slot::Next))),
+            ReportDecision {
+                promote: true,
+                outcome: ReportOutcome::Reset
+            }
+        );
+        // Accepted, but an answer Podster couldn't use: still promoted, and the failure counts for the token now in force.
+        assert_eq!(
+            decide_token_report(tokens_now(), sent(false, Some(Slot::Next))),
+            ReportDecision {
+                promote: true,
+                outcome: ReportOutcome::Counted(1)
+            }
+        );
+        // Accepted with the current one: nothing is promoted, and the next one stays staged.
+        assert_eq!(
+            decide_token_report(tokens_now(), sent(true, Some(Slot::Current))),
+            ReportDecision {
+                promote: false,
+                outcome: ReportOutcome::Reset
+            }
+        );
+    }
+
+    #[test]
+    fn a_stale_next_token_promotes_nothing_and_counts_nothing() {
+        // Restaged since the claim.
+        let restaged = TokensNow {
+            next_seq: Some(4),
+            ..tokens_now()
+        };
+        // Withdrawn, dropped or already promoted.
+        let gone = TokensNow {
+            next_seq: None,
+            ..tokens_now()
+        };
+        for now in [restaged, gone] {
+            for ok in [true, false] {
+                assert_eq!(
+                    decide_token_report(now, sent(ok, Some(Slot::Next))),
+                    ReportDecision {
+                        promote: false,
+                        outcome: ReportOutcome::Ignored
+                    }
+                );
+            }
+        }
+        // Another registration, or one switched off.
+        for now in [
+            TokensNow {
+                version: Some(3),
+                ..tokens_now()
+            },
+            TokensNow {
+                enabled: false,
+                ..tokens_now()
+            },
+            TokensNow {
+                version: None,
+                ..tokens_now()
+            },
+        ] {
+            assert!(!decide_token_report(now, sent(true, Some(Slot::Next))).promote);
+        }
+    }
+
+    #[test]
+    fn a_result_counts_only_for_the_token_in_force() {
+        // The current token was replaced or promoted since the claim: the old one's refusal doesn't count against it.
+        let replaced = TokensNow {
+            token_seq: 6,
+            failures: 2,
+            ..tokens_now()
+        };
+        assert_eq!(
+            decide_token_report(replaced, sent(false, None)).outcome,
+            ReportOutcome::Ignored
+        );
+        assert_eq!(
+            decide_token_report(replaced, sent(true, Some(Slot::Current))).outcome,
+            ReportOutcome::Ignored
+        );
+        // Both tries refused is one report, so one failure.
+        assert_eq!(
+            decide_token_report(tokens_now(), sent(false, None)),
+            ReportDecision {
+                promote: false,
+                outcome: ReportOutcome::Counted(1)
+            }
+        );
+        // A sender that predates rotation names no sequence: counted as before.
+        let old = TokenReport {
+            token_seq: None,
+            next_seq: None,
+            ..sent(false, None)
+        };
+        assert_eq!(
+            decide_token_report(replaced, old).outcome,
+            ReportOutcome::SwitchedOff
+        );
+    }
+
+    #[test]
+    fn a_next_token_never_opens_as_the_current_one_or_another_next() {
+        let key = key();
+        let next = seal_next(&key, &nonce("next"), "agt_1", 4, 2, "next-token").unwrap();
+        assert!(next.starts_with("v1:"));
+        assert!(!next.contains("next-token"));
+        assert_eq!(open_next(&key, "agt_1", 4, 2, &next).unwrap(), "next-token");
+        assert_eq!(open(&key, "agt_1", 4, &next), Err(SealError::NotOpenable));
+        for (agent, version, seq) in [("agt_1", 4, 3), ("agt_1", 5, 2), ("agt_2", 4, 2)] {
+            assert_eq!(
+                open_next(&key, agent, version, seq, &next),
+                Err(SealError::NotOpenable),
+                "{agent} {version} {seq}"
+            );
+        }
+        let current = seal(&key, &nonce("current"), "agt_1", 4, "current-token").unwrap();
+        assert_eq!(
+            open_next(&key, "agt_1", 4, 0, &current),
+            Err(SealError::NotOpenable)
+        );
+        assert_eq!(
+            open_next(&test_bytes("other key", KEY_BYTES), "agt_1", 4, 2, &next),
+            Err(SealError::NotOpenable)
+        );
+    }
+
+    #[test]
+    fn reason_codes_are_fixed() {
+        let names: Vec<&str> = [
+            NextReason::Explicit,
+            NextReason::Accepted,
+            NextReason::Expired,
+            NextReason::Replaced,
+            NextReason::Cleared,
+            NextReason::UrlChanged,
+            NextReason::Deleted,
+        ]
+        .iter()
+        .map(|r| r.name())
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "explicit",
+                "accepted",
+                "expired",
+                "replaced",
+                "cleared",
+                "url_changed",
+                "deleted"
+            ]
         );
     }
 }

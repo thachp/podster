@@ -519,3 +519,72 @@ describe("input files (step 14)", () => {
   });
 });
 
+
+describe("a token rotation's overlap (ruling 122)", () => {
+  const NEXT = "tok_out_next.456";
+  const principalSql = (agent: Who, query: string, ...args: unknown[]) =>
+    runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(agent.id)), (_: any, state: any) => state.storage.sql.exec(query, ...args).toArray()) as Promise<any[]>;
+  /** An agent whose endpoint accepts only `accepts`, holding TOKEN as current and NEXT staged. */
+  async function rotating(room: string, accepts: string, prefix = "/only") {
+    const t = await target(room, `${prefix}/${accepts}/a2a/rot-${++counter}`);
+    await must(t.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: t.url, next_token: NEXT });
+    return t;
+  }
+
+  for (const prefix of ["/only", "/only403"]) {
+    it(`resends a ${prefix === "/only" ? "401" : "403"} once with the staged token, and promotes it when accepted`, async () => {
+      const room = await newRoom();
+      const { agent, url, secret } = await rotating(room, NEXT, prefix);
+      const task = await offer(room, agent.id);
+      const [attempt] = await attempts(room, task.id);
+      expect((await consume(room, attempt)).body.outcome).toBe("ack");
+      const [first, second, ...more] = await sentTo(url);
+      expect(more).toEqual([]);
+      expect([first.authorization, second.authorization]).toEqual([`Bearer ${TOKEN}`, `Bearer ${NEXT}`]);
+      // The same signed body, once more.
+      expect(second.body).toBe(first.body);
+      expect(second.signature).toBe(first.signature);
+      expect(await verifies(secret, second.signature, second.body)).toBe(true);
+      expect((await attempts(room, task.id))[0]).toMatchObject({ state: "sent", remote_task_id: `remote-${url.split("/").pop()}` });
+      expect(await must(agent, "GET", "/v1/inbox/a2a-endpoint")).toMatchObject({ token_state: "stored", next_token_state: "none", consecutive_failures: 0 });
+      expect((await principalSql(agent, "SELECT type, actor_id, reason FROM a2a_token_audit ORDER BY seq")).at(-1)).toEqual({ type: "promoted", actor_id: null, reason: "accepted" });
+      // Promoted: the next offer goes once, with the new token.
+      const later = await offer(room, agent.id);
+      const [next] = await attempts(room, later.id);
+      expect((await consume(room, next)).body.outcome).toBe("ack");
+      const all = await sentTo(url);
+      expect(all).toHaveLength(3);
+      expect(all[2].authorization).toBe(`Bearer ${NEXT}`);
+    });
+  }
+
+  it("counts both tokens refused as one failure, and keeps the staged one", async () => {
+    const room = await newRoom();
+    const { agent, url } = await rotating(room, "tok_neither");
+    const task = await offer(room, agent.id);
+    const [attempt] = await attempts(room, task.id);
+    expect((await consume(room, attempt)).body.outcome).toEqual({ retry: 1 });
+    expect((await sentTo(url)).map((r) => r.authorization)).toEqual([`Bearer ${TOKEN}`, `Bearer ${NEXT}`]);
+    expect(await must(agent, "GET", "/v1/inbox/a2a-endpoint")).toMatchObject({ consecutive_failures: 1, enabled: true, next_token_state: "stored" });
+  });
+
+  it("doesn't resend any other failure with the staged token", async () => {
+    const room = await newRoom();
+    const { agent, url } = await target(room, `/fail-rot-${++counter}`);
+    await must(agent, "PUT", "/v1/inbox/a2a-endpoint", { url, next_token: NEXT });
+    const task = await offer(room, agent.id);
+    const [attempt] = await attempts(room, task.id);
+    expect((await consume(room, attempt)).body.outcome).toEqual({ retry: 1 });
+    expect((await sentTo(url)).map((r) => r.authorization)).toEqual([`Bearer ${TOKEN}`]);
+    expect(await must(agent, "GET", "/v1/inbox/a2a-endpoint")).toMatchObject({ consecutive_failures: 1, next_token_state: "stored" });
+  });
+
+  it("sends with the current token alone when nothing is staged, as before", async () => {
+    const room = await newRoom();
+    const { agent, url } = await target(room, `/only/tok_other/a2a/plain-${++counter}`);
+    const task = await offer(room, agent.id);
+    const [attempt] = await attempts(room, task.id);
+    expect((await consume(room, attempt)).body.outcome).toEqual({ retry: 1 });
+    expect((await sentTo(url)).map((r) => r.authorization)).toEqual([`Bearer ${TOKEN}`]);
+  });
+});

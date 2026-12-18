@@ -451,3 +451,30 @@ describe("a nudge", () => {
     expect(await nudges(url)).toEqual([]);
   });
 });
+
+describe("a token rotation's overlap (ruling 122)", () => {
+  it("resends a refused nudge once with the staged token, and promotes it when accepted", async () => {
+    const room = await newRoom();
+    const [current, next, rest] = ["tok_nudge_current", "tok_nudge_next", `/nudge/rot-${++counter}`];
+    const target = await nudgeTarget(room, `/only/${next}${rest}`);
+    // The fake answers the challenge under the path it serves, past the token check.
+    await holdSecret(rest, target.secret);
+    expect((await verify(target.agent, target.agent)).body).toMatchObject({ verified: true });
+    expect((await switchNudge(OWNER, target.agent, { on: true, version: target.version })).status).toBe(200);
+    await must(target.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: target.url, delivery: "nudge", token: current });
+    const staged = await must(target.agent, "PUT", "/v1/inbox/a2a-endpoint", { url: target.url, delivery: "nudge", next_token: next });
+    // Neither changes the registration, so the proof and the owner's opt-in stand.
+    expect(staged).toMatchObject({ version: target.version, control: "verified", nudge_on: true, next_token_state: "stored" });
+    const task = await offer(room, target.agent.id);
+    const [attempt] = await attempts(room, task.id);
+    expect((await consume(room, attempt)).body.outcome).toBe("ack");
+    const [first, second, ...more] = await nudges(target.url);
+    expect(more).toEqual([]);
+    expect([first.authorization, second.authorization]).toEqual([`Bearer ${current}`, `Bearer ${next}`]);
+    expect(second.body).toBe(first.body);
+    expect(await verifies(target.secret, second.signature, second.body)).toBe(true);
+    expect((await attempts(room, task.id))[0]).toMatchObject({ state: "sent" });
+    expect(await status(target.agent)).toMatchObject({ token_state: "stored", next_token_state: "none", consecutive_failures: 0, nudge_on: true });
+    expect((await principalSql(target.agent, "SELECT type, reason FROM a2a_token_audit ORDER BY seq")).at(-1)).toEqual({ type: "promoted", reason: "accepted" });
+  });
+});

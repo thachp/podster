@@ -416,7 +416,7 @@ A sealed token that opens with neither key is recorded as `repo_token.unrevocabl
 
 **Why secrets, the IDs too.** The tokens and the App's key are credentials. The IDs, names and the domain aren't secret, but the owner's Cloudflare IDs never go in git, and a variable set on the dashboard doesn't last: `scripts/deploy-staging` deploys without `--keep-vars`, so each deploy replaces the dashboard's variables with the file's. It won't keep them, because a `RELEASES` set by hand would then survive every deploy unseen by the checks on `wrangler.jsonc`. A secret survives deploys, so every one of the twelve is a secret, and the API reads each only as a secret: `crate::secret` for the provider settings, and `github::lookup`, which reads an App's key and all three of the release App's settings with `env.secret` and nothing else.
 
-**What `scripts/deploy-staging` does with them.** It still refuses a secret named as a setting the API reads as plain configuration, such as `RELEASES`, `HOSTNAME_RESOLVER_URL`, `PUBLIC_ROOMS` or `MANAGED_REPOSITORIES`: a secret of one of those names would switch a feature on whatever `wrangler.jsonc` says. These twelve it doesn't refuse. It prints which of them staging holds, by name, as `release (M6) secrets set: N of 12`, and deploys whether or not they are set. When any is set, it also prints a reminder that it can't see their values, so the account check below is the owner's.
+**What `scripts/deploy-staging` does with them.** It still refuses a secret named as a setting the API reads as plain configuration, such as `RELEASES`, `HOSTNAME_RESOLVER_URL`, `PUBLIC_ROOMS` or `MANAGED_REPOSITORIES`: a secret of one of those names would switch a feature on whatever `wrangler.jsonc` says. These twelve it doesn't refuse. It prints which of them staging holds, by name, as `release (M6) secrets set: N of 14` (these twelve, and the version check's `CONTENT_VERSIONS_TOKEN` and `CONTENT_WORKER_VERSIONS`, below), and deploys whether or not they are set. When any is set, it also prints a reminder that it can't see their values, so the account check below is the owner's.
 
 **When.** The architect's ruling of 2026-11-22 puts [spike G](m6-plan.md) on the second account after the content Worker's first deploy and **before `RELEASES` or the provider settings**, so set none of the first nine until spike G has run. **`RELEASES` is set in `apps/api/wrangler.jsonc`, not here:** exactly `true` under `env.staging`, since the owner's yes of 2026-11-23 ("i'm gonna say yes to Releases=true now"), for staging only; production needs its own yes. A test fails if any other environment sets it, or staging sets anything but `true`. [Below](#switching-release-off-for-the-deployment) is what its values mean. With `RELEASES` on and no provider, nothing is served. Once all six content provider settings are set and well-formed, the provider is configured, and the two scheduled reconciles run whatever `RELEASES` says: they list the namespace's scripts and the serve entries, ask the rooms, and tell operators what they find. Neither writes or removes a serve entry, and neither deletes a script. With any setting missing or malformed, that part has no provider at all, never half of one.
 
@@ -494,6 +494,26 @@ cd apps/api && npx wrangler secret put GITHUB_RELEASE_INSTALLATION_ID --env stag
 ```bash
 cd apps/api && npx wrangler secret put GITHUB_RELEASE_APP_KEY --env staging
 ```
+
+**The content and outbound Workers' version check** (ruling 121, [WORKER-VERSION-RECONCILE.md](spec/WORKER-VERSION-RECONCILE.md)) has three settings of its own. It is off, and none of them is set anywhere. Make the token and set the record only once the check's security review has passed, and switch it on last.
+
+| Setting | What it is | Where the owner gets it |
+| --- | --- | --- |
+| `CONTENT_VERSION_CHECK` | The switch, a plain variable in `apps/api/wrangler.jsonc`, never a secret: on only when it is exactly `true`. While it is off, the API makes no call for the check and records nothing | The owner's yes, under `env.staging` |
+| `CONTENT_VERSIONS_TOKEN` | A secret: reads `podster-content`'s and `podster-outbound`'s deployments, every 5 minutes | A token on the second account with **Account → Workers Scripts → Read** alone. It must differ from the scripts, routing, store and custom hostname tokens, or the check reads nothing and tells `worker_version_unread` with `missing` |
+| `CONTENT_WORKER_VERSIONS` | A secret: the versions the owner deployed, `<podster-content's version> <podster-outbound's version>` | The line `scripts/deploy-content --deploy` prints after a deploy, under `RECORD`, with the command below. Set it again after every content deploy, or the check tells `worker_version_differs` |
+
+```bash
+cd apps/api && npx wrangler secret put CONTENT_VERSIONS_TOKEN --env staging
+```
+
+```bash
+cd apps/api && npx wrangler secret put CONTENT_WORKER_VERSIONS --env staging
+```
+
+It also uses `CONTENT_ACCOUNT_ID`, above. Its findings, `worker_version_differs` and `worker_version_unread`, are read through `listTakedownFindings`, which answers only while `RELEASES` is on. A finding is all it does: it never deploys, rolls back, suspends an app or stops the domain. A later pass that reads a match deletes the `worker_version_differs` row, so a swap that was put back leaves no row; the operator alert emails of ruling 123, being built, send it as it first appears and send a cleared email, which keeps the evidence.
+
+**What the token can read.** Workers Scripts Read is account-wide: besides the two Workers' deployments, `CONTENT_VERSIONS_TOKEN` can read every script on the second account, every app's code and its plain-text bindings among them. It can change nothing. The API uses it only for the two deployments reads, and keeps it out of logs.
 
 To see which are set, by name only:
 
@@ -616,6 +636,16 @@ cd apps/api && npx wrangler secret put OPERATORS --env staging
 ```
 
 **A repository recheck of a room the ceiling holds unpublishes its app at once** (M6 step 6, the architect's rulings of 2026-11-14, confirmed by the owner on 2026-11-14: [the owner's words](m6-plan.md#confirmed-by-the-owner-2026-11-14)). When more rooms' links go off ready in an hour than the ceiling lets come down, the rest are held, each listed in the takedown findings as `repo_unpublish_held` with the room's ID. `POST /v1/moderation/repositories/{room}/recheck` on such a room is the operator's confirmation: if the link still reads not ready, the room's app comes down for good, its label retired, whatever the ceiling says. If the link reads ready again, the room leaves the hold and its app stays up. Read the room's repository first; recheck only a room whose app should come down or whose repository is fixed. A `repo_unpublish_stalled` finding names a room whose ask got no answer, was undecided, or whose unpublish failed; it asks again by itself within the hour.
+
+### Operator alert emails (off)
+
+Operators can be emailed when a takedown finding appears ([OPERATOR-ALERTS.md](spec/OPERATOR-ALERTS.md), [ruling 123](spec/RULINGS.md#ruling-123)). **It's built and off everywhere.** Switching it on is the owner's, after its security review, and takes all of these:
+
+1. The owner creates and allows the sender address (for example `alerts@podster.dev`) in Cloudflare Email Service, and adds it to the gateway's `send_email` binding under `env.staging`, beside `sign-in@podster.dev`.
+2. The gateway's `OPERATOR_ALERTS_FROM` names that address, and its `OPERATOR_ALERTS` is exactly `"true"`, both under `env.staging` in `apps/gateway/wrangler.jsonc`.
+3. The API's `OPERATOR_ALERTS` is exactly `"true"` under `env.staging` in `apps/api/wrangler.jsonc`.
+
+Only operators named in `OPERATORS` whose sign-in email is verified are emailed, each at most once a run and 30 times a day, and the deployment at most 100 times a day. The gateway's 5-minute cron sends tier A findings; its hourly cron also sends tier B as a digest. The first run after switching on sends one summary of what was already open, by code. An email lists codes and IDs only, with name-like subjects as `ref:` and 12 hex characters: match them against `GET /v1/moderation/takedown-findings`. If email stops getting through, that record shows `operator_alerts_failing` with the reason. **To switch it off,** unset either `OPERATOR_ALERTS` and deploy: the API's stops queuing and answers the routes as unknown paths; the gateway's stops sending.
 
 ## M4's staging run
 

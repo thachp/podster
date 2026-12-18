@@ -3,9 +3,10 @@
 //! nothing: when to create, what a read means and when a claim may be freed are the room's, by
 //! `podster_core::hostname_requests`.
 //!
-//! **Nothing is configured anywhere.** [`HostnameProvider::from_env`] answers `None` unless both settings are bound and
-//! well-formed, and no environment binds either: the zone that serves custom hostnames and a token for its custom
-//! hostnames are the owner's to make and choose. With none, nothing is created, and a claim for which a create was once
+//! **Staging alone is configured.** [`HostnameProvider::from_env`] answers `None` unless both settings are bound and
+//! well-formed. The owner set both as staging's secrets (`docs/staging.md`), and `wrangler.jsonc` binds neither in any
+//! environment: the zone that serves custom hostnames and a token for its custom hostnames are the owner's to make and
+//! choose. With none, nothing is created, and a claim for which a create was once
 //! sent can't be read gone, so it stays held, which fails closed.
 //!
 //! **Every answer read here is an assumption, from Cloudflare's documented API: no spike has made a custom hostname.**

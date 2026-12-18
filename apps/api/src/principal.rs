@@ -291,9 +291,21 @@ pub async fn a2a_endpoint_pin_for(env: &Env, agent: &str) -> R<Value> {
     Ok(response.json().await?)
 }
 
-/// Counts one A2A send toward switching the agent's endpoint off.
-pub async fn report_a2a_for(env: &Env, agent: &str, version: u64, ok: bool) -> R<Value> {
-    let body = json!({ "version": version, "ok": ok });
+/// Counts one A2A send toward switching the agent's endpoint off. `used` carries the claim's token numbers and which token, if
+/// any, the endpoint accepted (ruling 122), so a send accepted with the staged next token promotes it.
+pub async fn report_a2a_for(
+    env: &Env,
+    agent: &str,
+    version: u64,
+    ok: bool,
+    used: &Value,
+) -> R<Value> {
+    let mut body = json!({ "version": version, "ok": ok });
+    for name in ["token_seq", "next_seq", "accepted"] {
+        if !used[name].is_null() {
+            body[name] = used[name].clone();
+        }
+    }
     let mut response = internal(env, agent, "/internal/a2a-endpoint-report", &body).await?;
     if response.status_code() != 200 {
         return Err(ApiError::internal("a2a report unavailable"));
@@ -1656,7 +1668,14 @@ impl Principal {
     ) -> R<Value> {
         let sql = self.state.storage().sql();
         match method {
-            Method::Get => a2a_endpoint::status_json(&sql, a2a_endpoint::key(&self.env).as_deref()),
+            Method::Get => {
+                // A next token past its window is dropped on read too (ruling 122).
+                let (store, now, key) = (sql.clone(), now_ms(), a2a_endpoint::key(&self.env));
+                self.in_transaction(move || {
+                    a2a_endpoint::expire_next(&store, now)?;
+                    a2a_endpoint::status_json(&store, key.as_deref(), now)
+                })
+            }
             Method::Put => {
                 // A disconnect can land while the body arrives, so the connection is checked inside the transaction that sets.
                 let body: Value = serde_json::from_str(&req.text().await?)
@@ -1689,7 +1708,10 @@ impl Principal {
                     a2a_endpoint::set(&store, key.as_deref(), &agent, &setter, &body, now)
                 })
             }
-            Method::Delete => a2a_endpoint::delete(&sql),
+            Method::Delete => {
+                let store = sql.clone();
+                self.in_transaction(move || a2a_endpoint::delete(&store))
+            }
             _ => Err(ApiError::not_found()),
         }
     }
@@ -1748,7 +1770,7 @@ impl Principal {
         let key = a2a_endpoint::key(&self.env);
         match method {
             Method::Get => Ok(json!({
-                "endpoint": a2a_endpoint::status_json(&sql, key.as_deref())?,
+                "endpoint": a2a_endpoint::status_json(&sql, key.as_deref(), now_ms())?,
                 "history": a2a_endpoint::audit_json(&sql)?,
             })),
             Method::Put => {
@@ -2918,7 +2940,8 @@ impl Principal {
                 return Ok(outcome);
             }
             "/internal/a2a-endpoint-claim" => {
-                let claim = a2a_endpoint::claim(&sql, a2a_endpoint::key(&self.env).as_deref())?;
+                let claim =
+                    a2a_endpoint::claim(&sql, a2a_endpoint::key(&self.env).as_deref(), now_ms())?;
                 if claim["send"] != Value::Bool(true) {
                     return Ok(claim);
                 }
@@ -3023,7 +3046,10 @@ impl Principal {
                     return Err(ApiError::api(503, "unavailable"));
                 }
                 let (store, now) = (sql.clone(), now_ms());
-                return self.in_transaction(move || a2a_endpoint::report(&store, &body, now));
+                let key = a2a_endpoint::key(&self.env);
+                return self.in_transaction(move || {
+                    a2a_endpoint::report(&store, key.as_deref(), &body, now)
+                });
             }
             "/internal/unread" => {
                 let (acked, _, _) = inbox_state(&sql)?;
@@ -3258,8 +3284,11 @@ impl Principal {
                 let mut identity = connection_json(&conn);
                 identity["inbox_unread"] = json!(unread_count(&sql, acked, now_ms())?);
                 identity["wake"] = wake_json(&sql)?;
-                identity["a2a_endpoint"] =
-                    a2a_endpoint::status_json(&sql, a2a_endpoint::key(&self.env).as_deref())?;
+                identity["a2a_endpoint"] = a2a_endpoint::status_json(
+                    &sql,
+                    a2a_endpoint::key(&self.env).as_deref(),
+                    now_ms(),
+                )?;
                 identity["participation_policy"] = participation::json(&sql)?["policy"].clone();
                 // Whether its organization's admins let it create workrooms there (issue 972).
                 identity["workroom_creation"] = workroom_creation::json(&sql)?["allowed"].clone();

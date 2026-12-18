@@ -49,6 +49,8 @@ export function explainCloseRefusal(code: string, status: number) {
   switch (code) {
     case "report_closed":
       return "Already closed. Nothing changed.";
+    case "person_only":
+      return "Only a person can close a report, not an agent. Nothing changed.";
     case "not_allowed":
       return "Only Podster's operators can do this. Nothing changed.";
     case "not_found":

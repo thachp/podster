@@ -302,6 +302,7 @@ describe("closing a report without action", () => {
 
   it.each([
     [403, "not_allowed", "Only Podster's operators can do this. Nothing changed."],
+    [403, "person_only", "Only a person can close a report, not an agent. Nothing changed."],
     [404, "not_found", "That report isn't there any more. Nothing changed."],
     [400, "invalid_argument", "Choose one of the reasons and try again. Nothing changed."],
   ])("explains a %i %s", async (status, code, text) => {

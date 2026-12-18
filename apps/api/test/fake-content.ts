@@ -42,6 +42,8 @@ export const FAKE_CONTENT = {
   routingToken: "test-routing-token-0000000000",
   /** The version check's read token (ruling 121): neither of the two above, as the API requires. */
   versionsToken: "test-versions-token-000000000",
+  /** The owner's record as the one project that binds it gives it (`version-check-on`): two made-up version IDs. */
+  workerVersions: "00000000-0000-4000-8000-0000000000c1 00000000-0000-4000-8000-0000000000c2",
 };
 
 /**

@@ -167,6 +167,8 @@ if [ "$1" = deploy ] && [ "$2" = --config ] && [ "$4" = --env-file ] && [ "$6" =
   if [ "$name" = podster-outbound ]; then echo "Current Version ID: 22222222-3333-4444-5555-666666666666"; else echo "Current Version ID: 11111111-2222-3333-4444-555555555555"; fi
   exit 0
 fi
+# Recorded as a call too, so a check of the calls sees it: a `wrangler secret put` among them.
+echo "wrangler unexpected $*" >> "$fix/calls"
 echo "stand-in wrangler: unexpected: $*" >&2
 exit 97
 EOF
@@ -345,7 +347,7 @@ probe() { # probe KEY STATUS BODY [EXTRA-HEADER-LINE]
 healthy() {
   rm -f "$fix"/api-* "$fix"/probe-* "$fix/calls" "$fix"/deployed-*.json "$fix/work-dir" "$fix"/npm-fails* "$fix"/deploy-fails-* \
     "$fix/wrangler-leaks" "$fix/wrangler-log-leaks" "$fix"/deploy-hangs-* "$fix/deploying" "$fix/gh-hangs" "$fix/checking" \
-    "$fix/probe-hangs" "$fix/probing" "$fix"/wrangler-version-* "$fix"/empty-token-after-*
+    "$fix/probe-hangs" "$fix/probing" "$fix"/wrangler-version-* "$fix"/empty-token-after-* "$fix"/no-version-*
   : > "$fix/calls"
   echo 4.157.0 > "$fix/wrangler-version"
   printf 'completed\\tsuccess' > "$fix/main-ci"
@@ -1079,7 +1081,7 @@ check "  and read the live version back: it records the commit" said "^PASS    p
 follows() { awk -v h="$1" -v l="$2" 'after && index($0, l) == 1 { ok = 1 } { after = ($0 ~ h) } END { exit !ok }' "$tmp/out"; }
 check "  it prints the version check's record, content's version then outbound's (ruling 121)" follows "^RECORD  the version check.s record, podster-content.s version and then podster-outbound.s" "11111111-2222-3333-4444-555555555555 22222222-3333-4444-5555-666666666666"
 check "  and the command that sets it" follows "^RECORD  set it on the API Worker" "cd apps/api && npx wrangler secret put CONTENT_WORKER_VERSIONS --env staging"
-check "  and sets no secret itself" bash -c "! grep -q '^wrangler secret' '$fix/calls'"
+check "  and sets no secret itself, nor makes any other wrangler call but the two deploys" bash -c "! grep -q '^wrangler unexpected' '$fix/calls' && ! grep -q 'stand-in wrangler: unexpected' '$tmp/out'"
 check "  after the probes, it checked by the API: the outbound Worker exists, no workers.dev or preview address, no route, and the deployed binding" bash -c "grep -q '^PASS    podster-outbound exists on the account' '$tmp/out' && grep -q '^PASS    podster-outbound has no workers.dev address' '$tmp/out' && grep -q '^PASS    podster-outbound has no preview address' '$tmp/out' && grep -q '^PASS    no route on the content domain.s zone runs podster-outbound' '$tmp/out' && grep -q '^PASS    podster-content.s deployed binding APPS names podster-outbound as the namespace.s outbound Worker' '$tmp/out' && grep -q '^PASS    podster-content.s deployed limits for each dispatch to an app with code are 50 CPU ms and 50 subrequests' '$tmp/out' && grep -q '^PASS    podster-content.s deployed caps for each app are 300 writes per 600000 ms and 20000 code-running reads per 600000 ms' '$tmp/out' && grep -q '^PASS    no custom domain on the account runs podster-outbound' '$tmp/out' && ! grep -q '^NOT SHOWN whether' '$tmp/out'"
 check "  it checked the no-Worker routes by the API, and added none, since the zone held both" bash -c "grep -q '^PASS    the zone holds \\*/.well-known/acme-challenge/\\*, running no Worker' '$tmp/out' && grep -q '^PASS    the zone holds \\*/.well-known/pki-validation/\\*, running no Worker' '$tmp/out' && ! grep -q '^curl POST ' '$fix/calls'"
 check "  it checked the content Worker's routes by the API: exactly the two, and no other Worker's" bash -c "grep -q '^PASS    podster-content.s routes on the content domain.s zone are exactly \\*.content-selftest.example/\\* and \\*/\\*' '$tmp/out' && grep -q '^PASS    no route on the content domain.s zone runs a Worker other than podster-content' '$tmp/out'"

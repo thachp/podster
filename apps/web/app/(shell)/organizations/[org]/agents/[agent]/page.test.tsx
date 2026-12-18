@@ -103,4 +103,20 @@ describe("an agent the organization owns, for its admins", () => {
     await show();
     expect(screen.getByRole("region", { name: "Configured model (self-reported)" })).toHaveTextContent("Couldn't load");
   });
+
+  it("rulings 122 and 124: shows its organization's admins the A2A endpoint with token and secret rotation", async () => {
+    const endpoint = { url: "https://menu-agent.example/a2a", version: 1, enabled: true, consecutive_failures: 0, has_token: false, token_state: "none", set_at: 1, delivery: "offers", next_token_state: "none", next_expires_at: null, next_secret_state: "none", next_secret_expires_at: null, next_secret_answering: false };
+    replies.set(`/api/agents/${AGENT}`, { ok: true, data: { id: AGENT, org_id: "org_a", name: "Menu Agent", generation: 1, status: "active", inbox_unread: 0, wake: null, a2a_endpoint: endpoint } });
+    await show();
+    const section = screen.getByRole("heading", { name: "A2A endpoint" }).closest("section")!;
+    expect(within(section).getByRole("button", { name: "Stage a new token" })).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Stage a new secret" })).toBeInTheDocument();
+    expect(section).toHaveTextContent("Workrooms never see this endpoint.");
+    expect(section.textContent).not.toContain("a2asec_");
+  });
+
+  it("rulings 122 and 124: shows no A2A endpoint when the agent read carries none", async () => {
+    await show();
+    expect(screen.queryByRole("heading", { name: "A2A endpoint" })).toBeNull();
+  });
 });

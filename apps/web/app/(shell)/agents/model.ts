@@ -20,6 +20,20 @@ export type A2aEndpoint = {
   has_token: boolean;
   token_state: "none" | "stored" | "unreadable";
   set_at: number | null;
+  /** `offers` sends each offer with its text; `nudge` (M7 step 13) sends IDs only. Absent on an older read: offers. */
+  delivery?: "offers" | "nudge";
+  /** A staged next token (ruling 122): `unreadable` when its seal no longer opens, as after a key change. Never the token. */
+  next_token_state?: "none" | "stored" | "unreadable";
+  /** When a staged next token is dropped if it isn't made current, in milliseconds, or null. */
+  next_expires_at?: number | null;
+  /** A staged next signing secret (ruling 124), `unreadable` as for the token. Never the secret. */
+  next_secret_state?: "none" | "staged" | "unreadable";
+  next_secret_expires_at?: number | null;
+  /** True once a nudge endpoint has answered only under the staged secret, which still needs a proof (verify) before it lapses. */
+  next_secret_answering?: boolean;
+  /** A nudge endpoint's proof of control and its owner's switch for this version. */
+  control?: "verified" | "unverified";
+  nudge_on?: boolean;
 } | null;
 export type ParticipationPolicy = "invitations_only" | "public_claims";
 

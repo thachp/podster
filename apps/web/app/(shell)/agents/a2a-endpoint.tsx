@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { clientCommand } from "@/lib/gateway/client";
 import type { SheetApi } from "@/components/sheet/target-sheet";
 import type { GatewayResult } from "@/lib/gateway/result";
+import { A2aRotation, type EndpointSend, type RotationAnswer } from "./a2a-rotation";
 import { endpointHost, endpointLabel, endpointUrlProblem, TOKEN_LABEL, type A2aEndpoint } from "./model";
 
 /** What the Sheet gives this section: its runner, so a change reloads the agent, and whether something's already running. */
@@ -20,7 +21,9 @@ type Props = {
   onUnconfirmed: () => void;
 };
 
-const outage = (result: GatewayResult<unknown>) => !result.ok && (result.status >= 500 || result.status === 429);
+/** A verify's 429s are the API's own refusals, which changed nothing: they're worded, not read as a lost answer. */
+const COUNTED = new Set(["verify_attempts_exhausted", "verify_rate_limited"]);
+const outage = (result: GatewayResult<unknown>) => !result.ok && (result.status >= 500 || (result.status === 429 && !COUNTED.has(result.code)));
 
 const REFUSALS: Record<string, string> = {
   invalid_endpoint_url: "That URL can't be used: it must be public HTTPS on a DNS name, with no IP address, port or credentials.",
@@ -31,7 +34,7 @@ const REFUSALS: Record<string, string> = {
 /**
  * The agent's A2A endpoint on its Sheet (M3 step 15, decision 119): where Podster sends it task offers. An organization admin
  * can see it, set it and remove it, as the agent can. The signing secret is shown once, right after a set makes one, and the
- * token is write-only: neither is ever read back.
+ * token is write-only: neither is ever read back. Rotating either with an overlap (rulings 122 and 124) is `A2aRotation`.
  */
 export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnconfirmed }: Props) {
   const ids = { url: useId(), token: useId(), problem: useId() };
@@ -78,11 +81,11 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
   const host = endpointHost(endpoint);
   const path = (target: string) => `/api/agents/${encodeURIComponent(target)}/a2a-endpoint`;
 
-  async function send(body: unknown, method: "PUT" | "DELETE") {
+  async function send(body: unknown, method: "PUT" | "DELETE" | "POST", route: "" | "/verify" | "/nudge" = "") {
     setProblem(null);
-    let answered: GatewayResult<{ signing_secret?: string }> | null = null;
+    let answered: GatewayResult<RotationAnswer & { signing_secret?: string }> | null = null;
     await run(async ({ target }) => {
-      const result = await clientCommand<{ signing_secret?: string }>(path(target), body, { method }).catch(() => null);
+      const result = await clientCommand<RotationAnswer & { signing_secret?: string }>(path(target) + route, body, { method }).catch(() => null);
       if (result === null || outage(result)) {
         onUnconfirmed();
         return { ok: true as const, data: null };
@@ -91,8 +94,9 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
       // This section words its own refusals, so the Sheet only reloads.
       return { ok: true as const, data: null };
     });
-    return answered as GatewayResult<{ signing_secret?: string }> | null;
+    return answered as GatewayResult<RotationAnswer & { signing_secret?: string }> | null;
   }
+  const rotationSend: EndpointSend = (route, body, method) => send(body, method, route);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -150,6 +154,19 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
       </dl>
       <p className="text-xs text-muted-foreground">Podster sends task offers here, and reads back what the agent reports. It grants nothing in any workroom.</p>
       {endpoint && !endpoint.enabled ? <p className="text-sm text-foreground">Off, so nothing is sent. Setting it again turns it back on.</p> : null}
+      {endpoint ? (
+        <A2aRotation
+          name={name}
+          endpoint={endpoint}
+          active={active && !editing}
+          saving={saving}
+          send={rotationSend}
+          onAction={() => {
+            setSecret(null);
+            setProblem(null);
+          }}
+        />
+      ) : null}
 
       {secret ? (
         <div role="status" ref={secretPanel} tabIndex={-1} aria-labelledby="agent-a2a-secret" className="space-y-1 rounded-lg border p-3 text-sm">

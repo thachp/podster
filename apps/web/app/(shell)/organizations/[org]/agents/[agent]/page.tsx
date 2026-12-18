@@ -8,6 +8,7 @@ import { gatewayQuery, getOrganizations } from "@/lib/gateway/server";
 import { ConfiguredModelBody } from "../../../../agents/configured-model";
 import { accessLabel, CONNECTION_LABEL, type AgentConnection, type AgentRoom, type InboxPage } from "../../../../agents/model";
 import { AGENT_ID, inboxPath, ORG_ID } from "./inbox-model";
+import { OrgA2aEndpoint } from "./org-a2a-endpoint";
 import { OrgInbox } from "./org-inbox";
 
 const named = (name: string) => plainLine(name) || "Unnamed";
@@ -69,6 +70,8 @@ export default async function OrganizationAgent({ params }: { params: Promise<{ 
         <ConfiguredModelBody agent={detail.data} name={name} now={Date.now()} />
         <span className="text-xs text-faint">You see it as an admin of {orgName}. Workrooms never do.</span>
       </section>
+      {/* Rulings 122 and 124: its A2A endpoint, with token and signing-secret rotation (apps/demo's a2aOrgSection). */}
+      {detail.data.a2a_endpoint ? <OrgA2aEndpoint agent={agent} name={name} endpoint={detail.data.a2a_endpoint} active={detail.data.status === "active"} /> : null}
       {inbox.ok ? <OrgInbox agent={agent} page={inbox.data} /> : <ReadFailure />}
       <section aria-labelledby="org-agent-rooms" className="flex flex-col gap-2.5">
         <h2 id="org-agent-rooms" className="text-[13px] font-semibold">

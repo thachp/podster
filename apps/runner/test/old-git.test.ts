@@ -121,7 +121,7 @@ describe.skipIf(!ON || docker === null || hostGit === null)("Runner on Git 2.25 
     const task = { workspace_id: "room_1", task_id: "task_1", task_folder: taskFolder, repository: { ...SCOPE, branch: "podster/task_1" } };
     const signal = new AbortController().signal;
     const checkout = await path!.prepare({ ...task, continue_from: null }, signal);
-    expect(checkout).toEqual({ repository_id: "9001", base_commit: head("main") });
+    expect(checkout).toEqual({ repository_id: "9001", base_commit: head("main"), public: false });
     // 2.25 wrote FETCH_HEAD into the task's Git folder in Runner's home, never into the task's folder.
     const gitDir = path!.gitDir("room_1", "task_1");
     expect(sh(root, "--git-dir", gitDir, "rev-parse", "refs/runner/start")).toBe(head("main"));

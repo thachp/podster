@@ -244,9 +244,11 @@ describe.runIf(ON)("the egress proxy on a real Docker Engine", () => {
     expect(await sandbox.gone(REF)).toBe(true);
     const egress = logged.filter(([at]) => at === "adapter.egress").map(([, outcome, f]) => [outcome, f?.host ?? null, f?.code ?? null]);
     expect(egress).toContainEqual(["host_allowed", LISTED, null]);
-    expect(egress).toContainEqual(["host_refused", "example.com", "host_not_listed"]);
-    expect(egress).toContainEqual(["host_refused", null, "method_not_allowed"]);
-    expect(egress).toContainEqual(["host_refused", null, "ip_literal"]);
+    // F-11: refusals are logged as a count per code, never naming the host the task chose.
+    for (const code of ["host_not_listed", "method_not_allowed", "ip_literal"]) expect(egress).toContainEqual(["host_refused", null, code]);
+    expect(JSON.stringify(logged)).not.toContain("example.com");
+    // The names are still handed over in memory, for site requests and the work log's observed part.
+    expect(sandbox.egressSeen(REF)?.refused).toContainEqual({ host: "example.com", code: "host_not_listed" });
     expect(JSON.stringify(logged)).not.toMatch(/http:|\/-\/ping|1\.1\.1\.1|104\.16/);
     const label = `label=${LABEL_HOME}=${homeLabel(home)}`;
     expect((await run(["ps", "--all", "--quiet", "--filter", label])).stdout.trim()).toBe("");

@@ -732,3 +732,15 @@ Addendum, 2026-12-18, architect, after the review of PR 1307 (no must-fix):
 ### Ruling 126
 
 2026-12-18, M7 review F-13 (PR 1310), architect, under the owner's delegation, after its security review (no must-fix). The room read's `setup` (issue 523, the architect's ruling of 2026-11-22, [ACCESS-CONTROL.md](ACCESS-CONTROL.md)) also carries `grants`: the agent's own merge and deploy grants that count now, as action names only, with no grant ID, giver or expiry. Rust decides it from the room's current rows by the same check a use runs. `merge` is listed only while managed repositories are on, and `deploy` while release is switched on, whatever the managed switch, since the release routes don't follow it. It is sent only when it isn't empty, so a published Runner that refuses an unknown key keeps working wherever its agent holds neither; left out means none held or not known. It exposes nothing new: grant events naming the agent as their subject are already in its activity (`podster_policy::can_see_event`). Runner only says it (Runner never merges or deploys), and from this change on ignores `setup` keys it doesn't know while still checking the ones it knows.
+
+### Ruling 127
+
+2026-12-18, M7 review F-15, architect, under the owner's delegation. Accepted, as M2's wake was: R-16's rebinding clause on Podster's side rests on Cloudflare's egress not reaching private addresses. `check_wake_url` (`crates/egress`) decides by name, when a wake URL is set and again before each send, and refuses IP literals and names that aren't public. No staging test of a name resolving to a private address is owed. Runner's own egress proxy is unchanged: it still checks every resolved address.
+
+### Ruling 128
+
+2026-12-18, M7 review F-14, architect, under the owner's delegation. Accepted, with the 303 as the fix, as the review offers. The approval code appears only in the claim link's first request URL. That request moves it into an HttpOnly `__Host-` cookie and redirects with `Referrer-Policy: no-referrer`, and Podster's logs carry IDs only. Moving the code into a fragment would take two hosts (the gateway and the application host) plus a contract change, for little gain. It can be reopened if a log outside Podster's control is found recording that URL.
+
+### Ruling 129
+
+2026-12-18, M7 review F-10, architect, under the owner's delegation. Runner's diagnostics file (`logs/errors.jsonl`) is the owner's local support file, not a log under decision 29's condition 5. It stays on the owner's machine, and Runner never uploads it. It must still carry no tokens, keys or provider credentials, and the review's existing checks on that stay.

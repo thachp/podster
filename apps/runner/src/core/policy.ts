@@ -252,8 +252,9 @@ export type AskReason =
   | "author_inactive"
   | "author_external"
   | "trust_statement_not_accepted"
-  // F-5 of the M7 security review: an unattended room with `shell`, a listed host and a repository Runner hasn't read as
-  // public needs the owner's shell-and-network acknowledgement for its exact hosts (`podster trust <ws_…> --network`).
+  // F-5 and F-18 of the M7 security review: an unattended room with `shell` and a listed host, where the repository isn't
+  // read as public, the room is private, or the run has references, needs the owner's shell-and-network acknowledgement
+  // for its exact hosts (`podster trust <ws_…> --network`).
   | "shell_network_not_acknowledged"
   | "public_warning_not_accepted";
 export type RunReason = "unattended_eligible";

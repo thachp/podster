@@ -22,8 +22,9 @@
  *   trust   <ws_…> --share                            The same for the public-sharing acknowledgement, which lets a public
  *                                                     room's outputs "share" count (the owner's ruling of 2026-11-27).
  *   trust   <ws_…> --network                          The same for the shell-and-network acknowledgement, which an
- *                                                     unattended room with shell, a listed host and a private
- *                                                     repository needs, for its exact hosts (F-5).
+ *                                                     unattended room with shell and a listed host needs, for its
+ *                                                     exact hosts, where the repository isn't read as public, the
+ *                                                     room is private, or runs read references (F-5, F-18).
  *   config  specialists [--set <ids>|all|none]        Choose which of Runner's specialists to advertise (issue 749,
  *                                                     slice 2), kept in specialists.json, then tell Podster. Also
  *                                                     asked at the end of `pair`. It grants nothing in any room.

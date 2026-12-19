@@ -473,7 +473,7 @@ const NETWORK_BECAUSE: readonly (readonly [NetworkCondition, string])[] = [
  */
 export function networkPointer(
   room_id: string,
-  view: { listed: boolean; listed_covered: boolean; task_hosts: boolean; because: readonly NetworkCondition[] } = { listed: true, listed_covered: false, task_hosts: false, because: ["repository_not_public"] },
+  view: { listed: boolean; listed_covered: boolean; task_hosts: boolean; because: readonly NetworkCondition[] } = { listed: true, listed_covered: false, task_hosts: false, because: [] },
 ): string[] {
   const because = NETWORK_BECAUSE.filter(([c]) => view.because.includes(c)).map(([, words]) => words);
   const lines = [

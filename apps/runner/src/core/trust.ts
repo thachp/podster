@@ -29,9 +29,9 @@
  * Pure: no I/O, no clock (`now` is an input), no randomness. The hash is a literal, checked by a test.
  */
 
-import { isHost, MAX_HOSTS } from "./policy.js";
+import { isHost, MAX_HOSTS, type NetworkCondition } from "./policy.js";
 
-export const TRUST_STATEMENT_VERSION = 2;
+export const TRUST_STATEMENT_VERSION = 3;
 
 /** The word the owner types to accept, and only it. */
 export const ACCEPT_WORD = "accept";
@@ -40,7 +40,7 @@ export const ACCEPT_WORD = "accept";
 export const TRUST_FILE = "trust.json";
 
 /** The statement, exactly as shown and hashed. Changing a word changes the hash, and the version must go up with it. */
-export const TRUST_STATEMENT = `Podster Runner trust statement, version 2
+export const TRUST_STATEMENT = `Podster Runner trust statement, version 3
 
 Accepting lets Runner run this workroom's tasks on this machine without asking you first, while the room's
 "mode" in policy.json is "unattended". Runner's limits reduce these risks; they don't remove them.
@@ -54,11 +54,13 @@ Accepting lets Runner run this workroom's tasks on this machine without asking y
    the room's repository included. A host behind a shared CDN can be used to reach other sites on that CDN.
 
 3. Runner runs unattended only when the task's words come from your own organization. That rule doesn't
-   reach what a run reads while it works: files in the repository, packages it fetches, pages it opens. In a
-   room with "shell", a listed host and a private repository, a run holds private code, can read words no
-   one in your organization wrote, and has a way to send data out. So such a room also needs its own
-   acknowledgement, for its exact hosts, before it runs unattended: \`podster trust <room> --network\`.
-   Runner counts a repository as private until it has read it as public, and asks again if the room's
+   reach what a run reads while it works: files in the repository, packages it fetches, pages it opens,
+   and room items it reads as references. In a room with "shell" and a listed host, where the repository
+   isn't read as public, the room is private, or the run reads references, a run holds what the public
+   can't read, can read words no one in your organization wrote, and has a way to send data out. So such a
+   room also needs its own acknowledgement, for its exact hosts, before it runs unattended:
+   \`podster trust <room> --network\`. Runner counts a repository as private until it has read it as
+   public, reads the room's visibility and references afresh at every check, and asks again if the room's
    hosts or its shell change.
 
 4. The model provider sees the room's content: the task's words, the files the tools read and the tools'
@@ -80,16 +82,17 @@ export function trustPointer(room_id: string): string[] {
   return [
     "Runner's trust statement, which this room needs before it runs anything unattended, says, in short:",
     "  Runner trusts Podster to say who wrote a task, so a compromised Podster could send instructions labeled as your",
-    "  organization's; a listed network host can receive anything a run reads; with shell, a listed host and a private",
-    "  repository, a run holds private code, reads words no one in your organization wrote, and has a way out, so that room",
-    "  also needs its own acknowledgement for its hosts; the model provider sees the room's content; and runs spend up to",
-    "  their caps without asking.",
+    "  organization's; a listed network host can receive anything a run reads; with shell and a listed host, where the",
+    "  repository isn't read as public, the room is private, or the run reads references, a run holds what the public can't",
+    "  read, reads words no one in your organization wrote, and has a way out, so that room also needs its own",
+    "  acknowledgement for its hosts; the model provider sees the room's content; and runs spend up to their caps without",
+    "  asking.",
     `Read all of it and accept it at a terminal with: podster trust ${room_id}`,
   ];
 }
 
 /** SHA-256 of `TRUST_STATEMENT`'s UTF-8 bytes, lower-case hex. */
-export const TRUST_STATEMENT_SHA256 = "ed3008875c50e8c724c8ceed1cbd54e9f3715f6ed822d0184b5a72fad7b981e6";
+export const TRUST_STATEMENT_SHA256 = "1c6011b160b07a202c8aacec6151ee5fb7d347cfa51e7f4307385e6c168e730e";
 
 export type TrustAcceptance = { room_id: string; statement_version: number; statement_sha256: string; accepted_at: number };
 export type TrustRecord = { version: 1; rooms: TrustAcceptance[] };
@@ -358,9 +361,10 @@ export function shareScreen(room_id: string, sighting: RoomSighting): string {
  * The shell-and-network acknowledgement (F-5 of the M7 security review; the architect's decision of 2026-12-18).
  *
  * The least-trusted-author rule reads only a task's inputs, not what a run reads while it works. In an unattended room
- * with the `shell` tool, at least one `network` host and a private repository, a run holds private code, can read words
- * no one in the owner's organization wrote, and has a way out. The trust statement's point 3 says so; this makes that
- * combination need its own acknowledgement, by the same machinery as the trust statement and the public-sharing one:
+ * with the `shell` tool and at least one `network` host, where the repository isn't read as public, the room is private,
+ * or the run has references (F-18, ruling 131), a run holds what the public can't read, can read words no one in the
+ * owner's organization wrote, and has a way out. The trust statement's point 3 says so; this makes that combination need
+ * its own acknowledgement, by the same machinery as the trust statement and the public-sharing one:
  *
  * - **Accepted only through `podster trust <ws_…> --network`,** at a terminal, by typing `acknowledge`. The command reads
  *   the room's entry in `policy.json` and is offered only for a room that lists `shell` and at least one host.
@@ -372,7 +376,10 @@ export function shareScreen(room_id: string, sighting: RoomSighting): string {
  *   other hosts, or gone, it removes the acknowledgement from the record (`prunedNetworkRecord`), so putting `shell` or a
  *   host back asks again. A change made and undone while `run` isn't reading the policy can't be seen; the docs say so.
  * - **Without it,** such a room's unattended runs ask the owner first (`shell_network_not_acknowledged`); attended runs are
- *   unchanged. A repository counts as private until Runner's own GitHub read has found it public (fail closed).
+ *   unchanged. A repository counts as private until Runner's own GitHub read has found it public (fail closed). The
+ *   room's visibility and references are run facts, so a flip mid-run stops an unattended run at its next check-in, and
+ *   the fresh evaluation asks unless the room is acknowledged. What made it needed isn't bound: one acknowledgement
+ *   covers the room and its hosts.
  */
 
 /** The word the owner types to acknowledge, and only it: not the trust statement's `accept` nor `share`. */
@@ -451,13 +458,29 @@ export function prunedNetworkRecord(raw: unknown, rooms: readonly { room_id: str
   return { record: { version: 1, rooms: kept }, changed: kept.length !== record.rooms.length };
 }
 
+/** Runner's own fixed words for each condition (F-18), in order: never Podster's or a task's words. */
+const NETWORK_BECAUSE: readonly (readonly [NetworkCondition, string])[] = [
+  ["repository_not_public", "Runner hasn't read its repository as public"],
+  ["room_private", "the room is private"],
+  ["references", "this run would read the room's references"],
+];
+
 /**
  * What the ask screen says for `shell_network_not_acknowledged`. `listed`: the room's policy lists hosts; `listed_covered`:
  * a current acknowledgement already covers them; `task_hosts`: this run would also reach a host allowed for this task
- * only. The command is printed only where it would help: when listed hosts aren't covered yet.
+ * only; `because`: which conditions made it needed, each said in fixed words. The command is printed only where it would
+ * help: when listed hosts aren't covered yet.
  */
-export function networkPointer(room_id: string, view: { listed: boolean; listed_covered: boolean; task_hosts: boolean } = { listed: true, listed_covered: false, task_hosts: false }): string[] {
-  const lines = [`This room has "shell" and Runner hasn't read its repository as public, so a run here holds private code, can read words`, "no one in your organization wrote, and can send data to the hosts it reaches."];
+export function networkPointer(
+  room_id: string,
+  view: { listed: boolean; listed_covered: boolean; task_hosts: boolean; because: readonly NetworkCondition[] } = { listed: true, listed_covered: false, task_hosts: false, because: [] },
+): string[] {
+  const because = NETWORK_BECAUSE.filter(([c]) => view.because.includes(c)).map(([, words]) => words);
+  const lines = [
+    `This room has "shell" and a host, and ${because.length === 0 ? "it holds what the public can't read" : because.join("; ")}.`,
+    "So a run here holds what the public can't read, can read words no one in your organization wrote, and can send data to",
+    "the hosts it reaches.",
+  ];
   if (view.task_hosts) {
     lines.push(
       "This run would reach a host allowed for this task only. A host allowed for one task always makes an unattended run",
@@ -479,10 +502,11 @@ export function networkScreen(room_id: string, hosts: readonly string[]): string
     `  This room's policy gives runs the "shell" tool and lets them reach these hosts:`,
     ...[...hosts].sort().map((h) => `    ${h}`),
     "",
-    "  With a private repository, an unattended run here holds private code, can read words no one in your",
-    "  organization wrote (files in the repository, packages it fetches, pages it opens), and can send anything it",
-    "  reads to any of those hosts. Runner's rule that a task's words come from your organization doesn't reach",
-    "  what a run reads while it works. This is point 3 of Runner's trust statement.",
+    "  Where the repository isn't read as public, the room is private, or the run reads references, an unattended",
+    "  run here holds what the public can't read (private code, the room's words, references), can read words no",
+    "  one in your organization wrote (files in the repository, packages it fetches, pages it opens, references),",
+    "  and can send anything it reads to any of those hosts. Runner's rule that a task's words come from your",
+    "  organization doesn't reach what a run reads while it works. This is point 3 of Runner's trust statement.",
     "",
     `Typing ${NETWORK_WORD} records, in ${NETWORK_FILE} on this machine only, that you acknowledged this for ${room_id}`,
     `with exactly these hosts and the "shell" tool, under version ${TRUST_STATEMENT_VERSION} of the trust statement (SHA-256 ${TRUST_STATEMENT_SHA256}), and when.`,

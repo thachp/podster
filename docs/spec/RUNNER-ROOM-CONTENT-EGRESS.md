@@ -1,6 +1,6 @@
 # Runner: private room content with shell and network
 
-**Status: Accepted, [ruling 131](RULINGS.md#ruling-131)** (architect, 2026-12-19, under the owner's delegation), on all four questions in section 4 as recommended. Design for [M7 review](../security/m7-review.md) F-18. Nothing here is built yet. Runner test.39 ships trust statement v2, so pilot owners re-accept once for v2 and again for v3. That is accepted while Runner is a test pre-release. Line numbers are at `5b54ec9e` (main after PR 1313).
+**Status: Accepted, [ruling 131](RULINGS.md#ruling-131)** (architect, 2026-12-19, under the owner's delegation), on all four questions in section 4 as recommended. Design for [M7 review](../security/m7-review.md) F-18. Built in PR 1317. Runner test.39 ships trust statement v2, so pilot owners re-accept once for v2 and again for v3. That is accepted while Runner is a test pre-release. Line numbers are at `5b54ec9e` (main after PR 1313).
 
 ## 1. Today
 
@@ -68,6 +68,7 @@ Changes:
 - **`references` toggled, or a re-pairing that adds the capabilities.** The facts change, so the run stops at check-in and is evaluated again under the new trigger.
 - **Specialists and Auto.** The trigger is decided once for the run, from the room's tools and the run's facts, before any delegation. An Auto run with references is covered even though its lead has no reference tools, because its specialists do. A specialist without `shell` can't send anything out, but the conservative room-level check stays. It's simpler, and the same facts are rechecked at check-in.
 - **Malformed or missing visibility.** Provenance that doesn't parse is already refused (`policy.ts:861-862`), so nothing runs on a visibility Runner can't read.
+- **Trust bound.** `room_private` rests on Podster's own visibility claim, so it is no defence against a compromised Podster; that is within the trust model (trust statement point 1), because the content it protects is Podster's own data. A private repository stays covered by Runner's own GitHub read.
 
 ## 4. Questions for the architect
 

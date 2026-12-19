@@ -252,8 +252,9 @@ export type AskReason =
   | "author_inactive"
   | "author_external"
   | "trust_statement_not_accepted"
-  // F-5 of the M7 security review: an unattended room with `shell`, a listed host and a repository Runner hasn't read as
-  // public needs the owner's shell-and-network acknowledgement for its exact hosts (`podster trust <ws_…> --network`).
+  // F-5 and F-18 of the M7 security review: an unattended room with `shell` and a listed host, where the repository isn't
+  // read as public, the room is private, or the run has references, needs the owner's shell-and-network acknowledgement
+  // for its exact hosts (`podster trust <ws_…> --network`).
   | "shell_network_not_acknowledged"
   | "public_warning_not_accepted";
 export type RunReason = "unattended_eligible";
@@ -938,15 +939,37 @@ function decide(input: EvaluateInput): Decision {
   // Every author reads as internal here, so only the server's own flag on an input is left: it wins too.
   if (!allInternal) return ask("author_external");
   if (!trusted) return ask("trust_statement_not_accepted");
-  // F-5: shell, a listed host and a repository not read as public need the owner's acknowledgement for exactly the room's
-  // listed hosts, covering every host this run would reach. A room without a repository holds no code to take.
-  if (room.tools.includes("shell") && room.network.length > 0 && room.repository !== null) {
-    const publicRepos = own(given, "public_repositories");
-    const repoPublic = Array.isArray(publicRepos) && publicRepos.includes(room.repository.provider_repo_id);
-    if (!repoPublic && !networkAcknowledged(own(given, "network_acknowledged"), room.room_id, localRoom.network, room.network)) return ask("shell_network_not_acknowledged");
-  }
+  // F-5 and F-18 (ruling 131): shell, a listed host and anything the public can't read (a repository not read as public, a
+  // private room's words, or references) need the owner's acknowledgement for exactly the room's listed hosts, covering
+  // every host this run would reach. Decided once for the run, before any delegation, from the room and the run's facts.
+  if (networkConditions(facts, own(given, "public_repositories")).length > 0 && !networkAcknowledged(own(given, "network_acknowledged"), room.room_id, localRoom.network, room.network)) return ask("shell_network_not_acknowledged");
   if (isPublic && !room.acknowledged.public_room_warning) return ask("public_warning_not_accepted");
   return { outcome: "run", reason: "unattended_eligible", ...ids, facts, ...excluded };
+}
+
+/** Why a run needs the shell-and-network acknowledgement (F-5, F-18): each a fixed code, in this order. */
+export type NetworkCondition = "repository_not_public" | "room_private" | "references";
+export const NETWORK_CONDITIONS: readonly NetworkCondition[] = ["repository_not_public", "room_private", "references"];
+
+/**
+ * F-5 and F-18 (ruling 131, RUNNER-ROOM-CONTENT-EGRESS.md): which conditions make a run with these facts need the
+ * shell-and-network acknowledgement, in `NETWORK_CONDITIONS`' order; empty when it isn't needed. Only a run with `shell`
+ * and at least one host can need it, and then any of: a repository Runner's own latest GitHub read hasn't found public
+ * (`public_repositories`, missing or malformed is none, so it fails closed); a room provenance calls private (anything
+ * but exactly `public` counts as private here, though provenance that isn't one of the two is refused before this); or
+ * the run's facts carry `references`. Every input is a run fact or Runner's own read, so a flip mid-run changes the
+ * facts and the next check-in stops the run.
+ */
+export function networkConditions(facts: Pick<RunFacts, "shell" | "network" | "repository" | "room_visibility" | "references">, publicRepositories: unknown): NetworkCondition[] {
+  if (facts.shell !== true || facts.network.length === 0) return [];
+  const out: NetworkCondition[] = [];
+  if (facts.repository !== null) {
+    const id = facts.repository.provider_repo_id;
+    if (!(Array.isArray(publicRepositories) && publicRepositories.includes(id))) out.push("repository_not_public");
+  }
+  if (facts.room_visibility !== "public") out.push("room_private");
+  if (facts.references === true) out.push("references");
+  return out;
 }
 
 /**

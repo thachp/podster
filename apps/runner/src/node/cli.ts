@@ -22,8 +22,9 @@
  *   trust   <ws_…> --share                            The same for the public-sharing acknowledgement, which lets a public
  *                                                     room's outputs "share" count (the owner's ruling of 2026-11-27).
  *   trust   <ws_…> --network                          The same for the shell-and-network acknowledgement, which an
- *                                                     unattended room with shell, a listed host and a private
- *                                                     repository needs, for its exact hosts (F-5).
+ *                                                     unattended room with shell and a listed host needs, for its
+ *                                                     exact hosts, where the repository isn't read as public, the
+ *                                                     room is private, or runs read references (F-5, F-18).
  *   config  specialists [--set <ids>|all|none]        Choose which of Runner's specialists to advertise (issue 749,
  *                                                     slice 2), kept in specialists.json, then tell Podster. Also
  *                                                     asked at the end of `pair`. It grants nothing in any room.
@@ -110,8 +111,9 @@ const USAGE = `Podster Runner (M7: pairing, the inbox loop, and tasks through th
                                                    accept it by typing share. Until you do, a public room set to
                                                    outputs "share" still holds the agent's words for you.
   trust   <ws_…> --network                         Acknowledge, by typing acknowledge, that a room with shell and
-                                                   listed hosts can send a private repository's code to those
-                                                   hosts. Until you do, its unattended runs ask you first.
+                                                   listed hosts can send what the public can't read to those hosts:
+                                                   needed where the repository isn't read as public, the room is
+                                                   private, or runs read references. Until then, unattended runs ask.
   config  specialists [--set <ids>|all|none]       Choose which specialists this Runner advertises, by catalog ID
                                                    or number, and tell Podster, with no new pairing. Advertising
                                                    nothing is the default. Advertising grants nothing: a workroom's

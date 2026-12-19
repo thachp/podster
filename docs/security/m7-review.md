@@ -136,7 +136,7 @@ The security review [M7's build order](../m7-plan.md#build-order) asks for in st
 | F-12 | Nit | **Same-user reach is outside the boundary, and isn't stated.** The macOS keychain item is made without a `-T` list (`src/node/keychain.ts:107`), so any program running as the owner can read it with `security`. On WSL2 the file store is readable from Windows through `\\wsl$`. On Linux, Docker access is root-equivalent. The README should say so | `src/node/keychain.ts:107`, `src/node/key-store.ts:1-20` | reading |
 | F-13 | Nit | **S-28's setup disclosure isn't built.** Runner can't call `deploy_release`, but setup doesn't show that the agent holds a `deploy` or merge grant. *Closed in PR 1310.* | `src/core/setup.ts` | reading |
 | F-14 | Nit | **S-39 is closed for Runner, not for M0's claim link.** The first request still carries `code=` in its URL before the 303 moves it into a cookie, so a request log can record it | `apps/gateway/src/index.ts:782-797` | reading |
-| F-15 | Nit | **R-16's rebinding clause on Podster's side rests on Cloudflare.** `check_wake_url` decides by name at set and before send; that a name resolving to a private address can't be reached is Cloudflare's egress, not a test | `crates/egress/src/lib.rs:46-75`; `apps/api/src/principal.rs:463`, `:573` | reading |
+| F-15 | Nit | **R-16's rebinding clause on Podster's side rests on Cloudflare.** `check_wake_url` decides by name at set and before send; that a name resolving to a private address can't be reached is Cloudflare's egress, not a test. *Accepted, 2026-12-18 ([ruling 127](../spec/RULINGS.md#ruling-127)).* | `crates/egress/src/lib.rs:46-75`; `apps/api/src/principal.rs:463`, `:573` | reading |
 | F-16 | Nit | **No test found for a provider quota or rate refusal (R-10).** The broker refuses and the run fails, but no test shows that a provider 429 or overload gives an actionable failure rather than a generic one | `src/node/provider-transport.ts` | reading |
 | F-17 | Nit | **Every install ships the OpenAI SDKs** (`@openai/agents-core`, `@openai/agents-openai`, `openai`), bundled though the adapter is off by default. Lazy loading (#559) keeps them unloaded, but they are supply-chain surface | `apps/runner/package.json` | reading |
 
@@ -158,7 +158,7 @@ None is made here.
 - **F-12:** state same-user reach in the README's key-store section, and the Docker group's meaning on Linux.
 - **F-13:** show held `deploy` and merge grants at `setup` and on `run`'s start. *Deferred, 2026-12-16 (PR 1295): no read Runner makes carries these grants. `getMe` has none, `getWorkspace` gives scopes only and names the repository only under a push grant, and `getRepoAccess` covers push only. Showing them needs a contract change, so it waits for one. F-7, F-12 and F-16 are closed in the same PR.* *Closed, 2026-12-18 (PR 1310): the room read's `setup` now carries `grants`, the merge and deploy grants the agent itself holds now, decided in Rust from the room's current rows. `setup` prints one plain line per room where the agent holds either, and `run` prints it for the rooms in policy.json as its passes read them, up to 10 a pass, and again when it changes.*
 - **F-14:** have the plugin's link put the code in a fragment, or accept the 303 as the fix.
-- **F-15:** record it as accepted, as M2's wake was, or test a name resolving to a private address on staging.
+- **F-15:** record it as accepted, as M2's wake was, or test a name resolving to a private address on staging. *Accepted, 2026-12-18 ([ruling 127](../spec/RULINGS.md#ruling-127)), as M2's wake was: the rebinding clause on Podster's side rests on Cloudflare's egress not reaching private addresses, and `check_wake_url` decides by name at set and again before each send.*
 - **F-16:** a test of a provider 429 and 529 through the broker, ending in a named code.
 - **F-17:** none for the test pre-release; for the real release, ship the OpenAI adapter as a separate optional package once it is supported.
 
@@ -170,7 +170,7 @@ Searched in `apps/runner/test`, `apps/gateway/test`, `apps/api/test`, `crates/*/
 - **R-19:** the injection half against a real model is in `hostile-real.test.ts`, not run.
 - **R-01:** "verified distribution" has no local evidence: nothing checks provenance at install (F-8).
 - **R-10:** no test of a provider quota or rate failure (F-16).
-- **R-16:** Podster's side of rebinding isn't tested (F-15). Runner's side is.
+- **R-16:** Podster's side of rebinding isn't tested (F-15, accepted by ruling 127). Runner's side is.
 - **R-18:** each line carries its IDs, and the nudge's line is tested, but no test shows one audit linking actor, room, task, decision, nudge and adapter session.
 
 **No staging evidence exists for any criterion.** `e2e/m7-staging.mjs` isn't in the repository, so R-04, R-31 and R-34 (staging only in the map) and every "local and staging" criterion's staging half are unshown. `e2e/m7-nudge-interop-staging.mjs` exists for R-17's staging half; no run of it is recorded.

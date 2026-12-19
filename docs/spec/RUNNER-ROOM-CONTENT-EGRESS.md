@@ -1,6 +1,6 @@
 # Runner: private room content with shell and network
 
-**Status: Proposed.** Design for [M7 review](../security/m7-review.md) F-18. Nothing here is built or approved. Line numbers are at `5b54ec9e` (main after PR 1313).
+**Status: Accepted, [ruling 131](RULINGS.md#ruling-131)** (architect, 2026-12-19, under the owner's delegation), on all four questions in section 4 as recommended. Design for [M7 review](../security/m7-review.md) F-18. Nothing here is built yet. Runner test.39 ships trust statement v2, so pilot owners re-accept once for v2 and again for v3. That is accepted while Runner is a test pre-release. Line numbers are at `5b54ec9e` (main after PR 1313).
 
 ## 1. Today
 

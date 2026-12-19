@@ -5864,9 +5864,19 @@ impl Workspace {
             };
             return match tail {
                 [] => {
+                    // Only an agent's read can carry its own `deploy` grant (F-13), so only it asks the release switch.
+                    let releases_on = who.caller.kind == PrincipalKind::Agent
+                        && crate::releases::switched_on(&self.env).await;
                     let read = queries::get_workspace(&sql, &who).and_then(|read| {
                         let managed = provisioning::enabled(&self.env, &sql)?;
-                        repositories::with_setup_facts(&sql, &who, read, managed, now_ms())
+                        repositories::with_setup_facts(
+                            &sql,
+                            &who,
+                            read,
+                            managed,
+                            releases_on,
+                            now_ms(),
+                        )
                     })?;
                     // Agents' current names, from their own Principals, on the rows already chosen (issue 867).
                     Ok(roster_names::with_display_names(&self.env, &who, read).await)

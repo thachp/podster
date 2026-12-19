@@ -421,6 +421,11 @@ export class TerminalPrompter implements OwnerPrompter, RolePrompter, RoomChange
     this.terminal.write(`\n${path} changed while Runner was writing it, so Runner's change may not be what's there now. Check the file; Runner reads the room again and asks you again shortly.\n`);
   }
 
+  /** A merge or deploy grant the agent holds in a room (F-13): one plain line, Runner's own words around a checked ID. */
+  heldGrants(line: string): void {
+    this.terminal.write(`\n${line}\n`);
+  }
+
   async review(view: ResultView, signal?: AbortSignal): Promise<OwnerAnswer> {
     if (!this.terminal.inputIsTTY || !this.terminal.outputIsTTY || signal?.aborted) return "later";
     if (this.roleQuestion) {

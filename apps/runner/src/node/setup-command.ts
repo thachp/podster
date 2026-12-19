@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { GatewayError, meaningOf } from "../core/errors.js";
 import { isPolicyId, type RoomPolicy } from "../core/policy.js";
 import type { PolicyText, WriteOutcome } from "../core/room-facts.js";
-import { applyRoomChange, changeScreen, factsProblemText, isExternal, planSetup, previewScreen, readRoomFacts, roomChange, type RoomFacts } from "../core/setup.js";
+import { applyRoomChange, changeScreen, factsProblemText, heldGrantsLine, isExternal, planSetup, previewScreen, readRoomFacts, roomChange, type RoomFacts } from "../core/setup.js";
 import { POLICY_FILE } from "./policy-file.js";
 import { fenced, type Terminal } from "./prompter.js";
 
@@ -83,6 +83,9 @@ export async function runSetup(deps: SetupDeps): Promise<number> {
     return 1;
   }
   const facts = read.facts;
+  // F-13: a merge or deploy grant the agent holds here is said first, whatever setup proposes after.
+  const held = heldGrantsLine(facts);
+  if (held !== null) say(held);
   const existing = await deps.policy.read();
 
   // The owner's own yes, before anything is proposed, for another organization's room.

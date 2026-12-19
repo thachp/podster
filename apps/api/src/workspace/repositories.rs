@@ -84,20 +84,27 @@ pub(super) fn read(
 /// whole room's member rows, and `repository`, the linked repository's full name and GitHub's numeric ID, only while the
 /// agent holds a live `push` grant on it, which is what a token would name anyway. A part not told is left out, and a
 /// reader takes it as unknown, never as "none": so with managed repositories switched off `repository` is left out too.
-/// Nothing of the request, the link's state or other grants. Anyone else gets no `setup` at all. It's a read of current
-/// state and authorizes nothing: a token still needs everything `get_repo_access` checks.
+/// Nothing of the request, the link's state or other participants' grants. Anyone else gets no `setup` at all. It's a read
+/// of current state and authorizes nothing: a token still needs everything `get_repo_access` checks.
+///
+/// `grants` (M7 review F-13): while managed repositories are on, the actions among `merge` and `deploy` that the agent
+/// itself holds a live grant for on the linked repository now, as `check_grant` counts it with the giver's standing as
+/// the room records it, so its owner's Runner can say the agent could merge or release though Runner never does. Only the
+/// caller's own rows are read; `deploy` only while release is switched on for the deployment (`releases_on`), as the
+/// grants read lists it. An empty list is "none now"; left out, while managed repositories are off, is unknown.
 pub(super) fn with_setup_facts(
     sql: &SqlStorage,
     who: &Participant,
     mut read: Value,
     managed: bool,
+    releases_on: bool,
     now: i64,
 ) -> R<Value> {
     let public = super::public_claims::is_public_participant(sql, who.caller.id.as_str())?;
     let room = rows(sql, "SELECT id, owner_org_id FROM workspace", vec![])?;
     let room = room.first().ok_or_else(ApiError::workspace_not_found)?;
     let own = room["owner_org_id"].as_str() == Some(who.org.as_str());
-    let live = managed && holds_live_push(sql, who.caller.id.as_str(), now)?;
+    let live = managed && holds_live(sql, who.caller.id.as_str(), GrantAction::Push, now)?;
     let Some(view) = setup_view(&who.caller, public, own, live) else {
         return Ok(read);
     };
@@ -116,13 +123,25 @@ pub(super) fn with_setup_facts(
             setup["repository"] = json!({ "full_name": link["full_name"], "provider_repo_id": link["provider_repo_id"] });
         }
     }
+    if managed {
+        let mut held = vec![];
+        for action in [GrantAction::Merge, GrantAction::Deploy] {
+            if (action != GrantAction::Deploy || releases_on)
+                && holds_live(sql, who.caller.id.as_str(), action, now)?
+            {
+                held.push(action.name());
+            }
+        }
+        setup["grants"] = json!(held);
+    }
     read["setup"] = setup;
     Ok(read)
 }
 
-/// Whether an agent holds a `push` grant on the room's linked repository that counts now, as `check_grant` counts it,
-/// with the giver's standing as the room records it. For showing only: a use also asks the giver's `Principal`.
-fn holds_live_push(sql: &SqlStorage, agent: &str, now: i64) -> R<bool> {
+/// Whether an agent holds a grant for `action` on the room's linked repository that counts now, as `check_grant` counts
+/// it, with the giver's standing as the room records it. Only the agent's own rows are read. For showing only: a use
+/// also asks the giver's `Principal`.
+fn holds_live(sql: &SqlStorage, agent: &str, action: GrantAction, now: i64) -> R<bool> {
     let Some(link_repo_id) = rows(sql, "SELECT provider_repo_id FROM repo_link", vec![])?
         .first()
         .and_then(|l| l["provider_repo_id"].as_i64())
@@ -131,8 +150,8 @@ fn holds_live_push(sql: &SqlStorage, agent: &str, now: i64) -> R<bool> {
     };
     let found = rows(
         sql,
-        "SELECT id, delegated_by, provider_repo_id, expires_at, revoked_at FROM provider_grant WHERE principal_id = ? AND action = 'push' AND revoked_at IS NULL AND provider_repo_id = ?",
-        vec![agent.into(), link_repo_id.into()],
+        "SELECT id, delegated_by, provider_repo_id, expires_at, revoked_at FROM provider_grant WHERE principal_id = ? AND action = ? AND revoked_at IS NULL AND provider_repo_id = ?",
+        vec![agent.into(), action.name().into(), link_repo_id.into()],
     )?;
     for row in &found {
         let (Some(id), Some(giver)) = (row["id"].as_str(), row["delegated_by"].as_str()) else {
@@ -142,7 +161,7 @@ fn holds_live_push(sql: &SqlStorage, agent: &str, now: i64) -> R<bool> {
             id,
             principal: agent,
             provider_repo_id: link_repo_id,
-            action: GrantAction::Push,
+            action,
             delegated_by: giver,
             expires_at: row["expires_at"].as_i64(),
             revoked_at: row["revoked_at"].as_i64(),
@@ -150,7 +169,7 @@ fn holds_live_push(sql: &SqlStorage, agent: &str, now: i64) -> R<bool> {
         let holder = recorded_holder(sql, giver)?;
         let usage = GrantUse {
             principal: agent,
-            action: GrantAction::Push,
+            action,
             link_repo_id,
             delegation_holder: holder.as_deref(),
             now,

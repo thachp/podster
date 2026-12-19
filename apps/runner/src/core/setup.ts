@@ -26,8 +26,15 @@
 import { trustPointer } from "./trust.js";
 import { DEFAULT_TOOLS, isFullName, isPolicyId, parsePolicyConfig, policyProblem, type PolicyConfig, type RepoScope, type RoomPolicy } from "./policy.js";
 
+/**
+ * A grant the agent holds in a room that Runner never uses (M7 review F-13): Runner never calls `merge_task` or
+ * `deploy_release`, but the agent's credential could, so the owner is told.
+ */
+export type HeldGrant = "merge" | "deploy";
+const HELD_GRANTS: readonly HeldGrant[] = ["merge", "deploy"];
+
 /** What Podster says about a room, checked. A part left out (`undefined`) is unknown: Podster didn't tell this agent. */
-export type RoomFacts = { room_id: string; org_id?: string; repository?: RepoScope };
+export type RoomFacts = { room_id: string; org_id?: string; repository?: RepoScope; grants?: HeldGrant[] };
 /**
  * `not_shared`: the read has no `setup`, so this agent isn't told (a public claim, or a server without it).
  * `inconsistent`: it has one that doesn't check out, or names another room.
@@ -47,7 +54,7 @@ const keysAre = (o: Obj, keys: readonly string[]) => Object.keys(o).length === k
 export function readRoomFacts(workspaceId: string, answer: unknown): FactsRead {
   if (!isObj(answer) || !Object.hasOwn(answer, "setup") || answer.setup === undefined) return { ok: false, problem: "not_shared" };
   const setup = answer.setup;
-  if (!isObj(setup) || !Object.keys(setup).every((k) => k === "room_id" || k === "org_id" || k === "repository")) return { ok: false, problem: "inconsistent" };
+  if (!isObj(setup) || !Object.keys(setup).every((k) => k === "room_id" || k === "org_id" || k === "repository" || k === "grants")) return { ok: false, problem: "inconsistent" };
   const room_id = setup.room_id;
   if (!isPolicyId(room_id) || room_id !== workspaceId) return { ok: false, problem: "inconsistent" };
   const facts: RoomFacts = { room_id };
@@ -63,7 +70,24 @@ export function readRoomFacts(workspaceId: string, answer: unknown): FactsRead {
     if (!isFullName(full_name) || typeof provider_repo_id !== "number" || !Number.isSafeInteger(provider_repo_id) || provider_repo_id < 1) return { ok: false, problem: "inconsistent" };
     facts.repository = { full_name, provider_repo_id };
   }
+  if (Object.hasOwn(setup, "grants")) {
+    // The agent's own merge and deploy grants that count now (F-13): fixed words only. A word Runner doesn't know is
+    // left out, so a newer server never stops setup; anything that isn't a short list of words doesn't check out.
+    const grants = setup.grants;
+    if (!Array.isArray(grants) || grants.length > 8 || !grants.every((g) => typeof g === "string" && /^[a-z_]{1,32}$/.test(g))) return { ok: false, problem: "inconsistent" };
+    facts.grants = HELD_GRANTS.filter((g) => grants.includes(g));
+  }
   return { ok: true, facts };
+}
+
+/**
+ * The plain line the owner sees for a room where the agent holds a merge or deploy grant (F-13), or null when it holds
+ * neither or Podster didn't say. Runner's own words around a checked room ID.
+ */
+export function heldGrantsLine(facts: RoomFacts): string | null {
+  const held = facts.grants ?? [];
+  if (held.length === 0) return null;
+  return `This agent can ${held.join(" and ")} in ${facts.room_id}; Runner never merges or deploys for it.`;
 }
 
 /** Why facts couldn't be used, for the owner, in fixed words. */

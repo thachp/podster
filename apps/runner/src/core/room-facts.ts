@@ -27,7 +27,7 @@ import { parsePolicyConfig, type RoomPolicy } from "./policy.js";
 import { AuthorityEnded } from "./poller.js";
 import { QuestionInterrupted } from "./roles.js";
 import type { Clock, Logger } from "./runtime.js";
-import { applyRoomChange, changeKey, readRoomFacts, roomChange, type RoomChange } from "./setup.js";
+import { applyRoomChange, changeKey, heldGrantsLine, readRoomFacts, roomChange, type RoomChange } from "./setup.js";
 
 /** How often each room's facts are read again. */
 export const ROOM_CHECK_MS = 10 * 60 * 1000;
@@ -45,6 +45,8 @@ export interface RoomChangePrompter {
   roomChange?(view: RoomChangeView, signal?: AbortSignal): Promise<OwnerAnswer>;
   /** Tells the owner, in fixed words, that a write raced another change to the file and wasn't kept as theirs. */
   policyRaced?(path: string): void;
+  /** Tells the owner a merge or deploy grant the agent holds in a room (F-13), as `heldGrantsLine` words it. */
+  heldGrants?(line: string): void;
 }
 
 /**
@@ -85,6 +87,8 @@ export class RoomFacts {
   private readonly declined = new Map<string, string>();
   /** When each room's change was left unanswered, by change key. */
   private readonly later = new Map<string, number>();
+  /** The held grants last told for each room (F-13), so each is said once a run, and again only when it changes. */
+  private readonly toldGrants = new Map<string, string>();
 
   constructor(deps: RoomFactsDeps) {
     this.deps = deps;
@@ -159,6 +163,7 @@ export class RoomFacts {
       this.log("facts_unknown", workspace, read.problem);
       return;
     }
+    this.tellHeldGrants(workspace, read.facts);
     const change = roomChange(room, read.facts);
     const heard = this.heard.get(workspace);
     this.heard.delete(workspace);
@@ -201,6 +206,23 @@ export class RoomFacts {
     }
     this.ask(workspace, key, text, { change, room }, signal);
     this.log("asking_owner", workspace, change.kind);
+  }
+
+  /**
+   * F-13: the first pass of `run` reads each room, so a merge or deploy grant the agent holds is said at the start, and
+   * again only when what it holds changes. Holding none, or Podster not saying, is said nothing.
+   */
+  private tellHeldGrants(workspace: string, facts: Parameters<typeof heldGrantsLine>[0]) {
+    const line = heldGrantsLine(facts);
+    if (line === null) {
+      this.toldGrants.delete(workspace);
+      return;
+    }
+    const key = (facts.grants ?? []).join(",");
+    if (this.toldGrants.get(workspace) === key) return;
+    this.toldGrants.set(workspace, key);
+    this.log("held_grants", workspace, key.replace(",", "_"));
+    this.deps.prompter.heldGrants?.(line);
   }
 
   private async write(change: RoomChange, room: RoomPolicy, text: string, outcome: string) {

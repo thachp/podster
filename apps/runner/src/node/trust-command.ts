@@ -10,10 +10,20 @@
  * a separate statement accepted by typing `share`: it lets a public room's `outputs: "share"` count. It's offered only for a
  * room `run` last saw public, and records that, with when the room's public stretch began, in `public-share.json`. The flag
  * only picks which statement is shown; nothing but the typed word records either.
+ *
+ * `podster trust <ws_…> --network` (F-5 of the M7 security review) records the shell-and-network acknowledgement, by
+ * typing `acknowledge`: an unattended room with `shell`, a listed host and a repository Runner hasn't read as public needs
+ * it. It's offered only for a room whose entry in `policy.json` lists `shell` and at least one host, and records those
+ * exact hosts with the trust statement's version and hash in `shell-network.json`. Nothing is sent to Podster.
  */
+import { parsePolicyConfig } from "../core/policy.js";
 import {
   ACCEPT_WORD,
   isTrustRoomId,
+  NETWORK_FILE,
+  NETWORK_WORD,
+  networkScreen,
+  parseNetworkRecord,
   parseShareRecord,
   parseSightings,
   parseTrustRecord,
@@ -26,8 +36,10 @@ import {
   TRUST_STATEMENT_VERSION,
   trustScreen,
   withAcceptance,
+  withNetworkAcknowledgement,
   withShareAcknowledgement,
 } from "../core/trust.js";
+import { policyFile } from "./policy-file.js";
 import type { Terminal } from "./prompter.js";
 import { trustFile, writeTrustRecord } from "./trust-file.js";
 
@@ -37,6 +49,8 @@ export type TrustDeps = {
   room: string | undefined;
   /** `--share`: the public-sharing acknowledgement instead of the trust statement. */
   share?: boolean;
+  /** `--network`: the shell-and-network acknowledgement (F-5) instead of the trust statement. */
+  network?: boolean;
   terminal: Terminal;
   now: () => number;
   say: (line: string) => void;
@@ -53,7 +67,12 @@ export async function runTrust(deps: TrustDeps): Promise<number> {
     say("The trust statement is accepted only at a terminal, by you typing the word. Run `podster trust` in a terminal. Nothing was recorded.");
     return 2;
   }
+  if (deps.share === true && deps.network === true) {
+    say("Name one statement at a time: `--share` or `--network`. Nothing was recorded.");
+    return 2;
+  }
   if (deps.share === true) return runShare(deps, room);
+  if (deps.network === true) return runNetwork(deps, room);
   let existing: unknown;
   try {
     existing = await trustFile(deps.home)();
@@ -109,5 +128,41 @@ async function runShare(deps: TrustDeps, room: string): Promise<number> {
   }
   await writeTrustRecord(deps.home, next, SHARE_FILE);
   say(`Accepted version ${SHARE_STATEMENT_VERSION} of the public-sharing acknowledgement for ${room}. It counts while the room's "outputs" is "share" in policy.json and the room stays public.`);
+  return 0;
+}
+
+async function runNetwork(deps: TrustDeps, room: string): Promise<number> {
+  const { terminal, say } = deps;
+  let raw: unknown;
+  try {
+    raw = await policyFile(deps.home)();
+  } catch {
+    raw = undefined;
+  }
+  const parsed = parsePolicyConfig(raw, { runner_home: deps.home });
+  if (!parsed.ok) {
+    say("Runner can't read a valid policy.json in its home, so it can't tell which hosts this room lists. Fix it, then run this again. Nothing was recorded.");
+    return 1;
+  }
+  const entry = parsed.value.rooms.find((r) => r.room_id === room);
+  if (!entry || !entry.tools.includes("shell") || entry.network.length === 0) {
+    say(`policy.json doesn't give ${room} both the "shell" tool and a network host, so there's nothing to acknowledge. Add them first if you mean to. Nothing was recorded.`);
+    return 1;
+  }
+  const existing = await read(deps.home, NETWORK_FILE);
+  const record = existing === null ? null : parseNetworkRecord(existing);
+  if (existing !== null && record === null) {
+    say(`Runner can't read ${NETWORK_FILE} in its home as its own record, so it won't write over it. Move it aside, then run \`podster trust --network\` again. Nothing was recorded.`);
+    return 1;
+  }
+  terminal.write(networkScreen(room, entry.network));
+  const answer = await terminal.question(`Type ${NETWORK_WORD} to acknowledge this for ${room}: `);
+  const next = answer.trim() === NETWORK_WORD ? withNetworkAcknowledgement(record, room, entry.network, deps.now()) : null;
+  if (next === null) {
+    say("Not acknowledged. Nothing was recorded, and unattended runs in this room still ask you first while its repository isn't read as public.");
+    return 1;
+  }
+  await writeTrustRecord(deps.home, next, NETWORK_FILE);
+  say(`Acknowledged shell and ${entry.network.length === 1 ? "1 host" : `${entry.network.length} hosts`} for ${room}. It counts while the room's hosts stay exactly these and the trust statement is version ${TRUST_STATEMENT_VERSION}.`);
   return 0;
 }

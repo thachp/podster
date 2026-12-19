@@ -151,7 +151,7 @@ class FakePrompter {
   };
 }
 
-async function setup(config: unknown | (() => unknown) = policyConfig(), extra: { repository?: RepositoryPath; roles?: { pass(signal: AbortSignal): Promise<void> }; publicShare?: unknown; sightings?: LifecycleDeps["sightings"]; specialists?: LifecycleDeps["specialists"]; machineHome?: LifecycleDeps["machineHome"] } = {}) {
+async function setup(config: unknown | (() => unknown) = policyConfig(), extra: { repository?: RepositoryPath; roles?: { pass(signal: AbortSignal): Promise<void> }; publicShare?: unknown; sightings?: LifecycleDeps["sightings"]; specialists?: LifecycleDeps["specialists"]; machineHome?: LifecycleDeps["machineHome"]; networkAck?: unknown } = {}) {
   const clock = new TestClock();
   const gateway = new FakeGateway(clock);
   const secrets = new MemorySecretStore();
@@ -1013,12 +1013,14 @@ describe("step 10: the repository path in the lifecycle", () => {
     onPrepare: (() => void) | null = null;
     commit = "c".repeat(40);
     timeline: string[] = [];
+    /** F-5: GitHub's read of the repository's visibility a checkout answers; left out when undefined. */
+    prepareVisibility: boolean | undefined = undefined;
     async prepare(task: RepoTask & { continue_from: string | null }) {
       this.timeline.push("repo:prepare");
       this.prepared.push(task);
       if (this.prepareError) throw this.prepareError;
       this.onPrepare?.();
-      return { repository_id: "9001", base_commit: task.continue_from ?? BASE };
+      return { repository_id: "9001", base_commit: task.continue_from ?? BASE, ...(this.prepareVisibility === undefined ? {} : { public: this.prepareVisibility }) };
     }
     visibilityReads = 0;
     async isPublic() {
@@ -1047,9 +1049,9 @@ describe("step 10: the repository path in the lifecycle", () => {
     }
   }
 
-  async function repoSetup(config: unknown | (() => unknown) = repoConfig()) {
+  async function repoSetup(config: unknown | (() => unknown) = repoConfig(), extra: { networkAck?: unknown } = {}) {
     const repo = new FakeRepository();
-    const t = await setup(config, { repository: repo });
+    const t = await setup(config, { repository: repo, ...extra });
     repo.timeline = t.timeline;
     // These tests are about the path once the owner said yes to the push (F-2); F-2's own tests below set no default.
     t.prompter.publicationDefault = "approve";
@@ -1075,6 +1077,68 @@ describe("step 10: the repository path in the lifecycle", () => {
     expect(t.repo.forgotten).toBeGreaterThan(0);
     // F-7 of the M7 review: the publication's line carries the code whose explanation says the token stays valid.
     expect(t.logged.map((l) => JSON.parse(l)).find((l) => l.at === "lifecycle.publish" && l.outcome === "published")).toEqual({ at: "lifecycle.publish", outcome: "published", agent: AGENT, workspace: ROOM, task: "tsk_repo", code: "token_still_valid", count: 12 });
+  });
+
+  describe("F-5: shell, a listed host and a repository not read as public", () => {
+    const HOSTS = ["registry.npmjs.org"];
+    const shellConfig = () => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, repository: SCOPE, tools: ["read", "write", "shell"], network: HOSTS }] });
+    const ack = { version: 1, rooms: [{ room_id: ROOM, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: HOSTS, accepted_at: 0 }] };
+
+    it("asks the owner first without the acknowledgement, naming the code", async () => {
+      const t = await repoSetup(shellConfig());
+      t.offer(detail("tsk_a"));
+      await t.pass();
+      expect(t.prompter.asked.map((v) => v.reason)).toEqual(["shell_network_not_acknowledged"]);
+      expect(t.adapter.starts).toHaveLength(0);
+      expect(t.logged.map((l) => JSON.parse(l)).some((l) => l.at === "lifecycle.decision" && l.outcome === "ask" && l.code === "shell_network_not_acknowledged")).toBe(true);
+    });
+
+    it("runs unattended with a current acknowledgement for the room's hosts, even with the repository read private", async () => {
+      const t = await repoSetup(shellConfig(), { networkAck: ack });
+      t.repo.prepareVisibility = false;
+      t.offer(detail("tsk_a"));
+      await t.pass();
+      expect(t.prompter.asked).toHaveLength(0);
+      expect(t.adapter.starts).toHaveLength(1);
+      expect(t.entry("tsk_a").consumed?.mode).toBe("unattended");
+    });
+
+    it("asks again when the acknowledgement names other hosts", async () => {
+      const t = await repoSetup(shellConfig(), { networkAck: { version: 1, rooms: [{ ...ack.rooms[0], hosts: ["pypi.org"] }] } });
+      t.offer(detail("tsk_a"));
+      await t.pass();
+      expect(t.prompter.asked.map((v) => v.reason)).toEqual(["shell_network_not_acknowledged"]);
+    });
+
+    it("runs unattended once a checkout read the repository public, and not once a later checkout reads it private", async () => {
+      const t = await repoSetup(shellConfig());
+      // GitHub reads it public, at the checkout and at the publication's review alike.
+      t.repo.prepareVisibility = true;
+      t.repo.public = true;
+      t.offer(detail("tsk_a"));
+      t.prompter.answers = ["approve"];
+      await t.pass();
+      expect(t.prompter.asked.map((v) => v.reason)).toEqual(["shell_network_not_acknowledged"]);
+      expect(t.entry("tsk_a")).toMatchObject({ phase: "finished" });
+      // Read public: the next task runs without asking.
+      t.offer(detail("tsk_b"));
+      await t.pass();
+      expect(t.prompter.asked.map((v) => [v.task_id, v.reason])).toEqual([["tsk_a", "shell_network_not_acknowledged"]]);
+      expect(t.entry("tsk_b").consumed?.mode).toBe("unattended");
+      // Now private: the unattended decision made on the earlier read isn't consumed, and nothing starts.
+      t.repo.prepareVisibility = false;
+      t.repo.public = false;
+      t.offer(detail("tsk_c"));
+      await t.pass();
+      expect(t.adapter.starts).toHaveLength(2);
+      expect(t.logged.map((l) => JSON.parse(l)).some((l) => l.at === "lifecycle.consume" && l.task === "tsk_c" && l.code === "no_longer_eligible")).toBe(true);
+      // And the next evaluation asks.
+      await t.pass();
+      expect(t.prompter.asked.map((v) => [v.task_id, v.reason])).toEqual([
+        ["tsk_a", "shell_network_not_acknowledged"],
+        ["tsk_c", "shell_network_not_acknowledged"],
+      ]);
+    });
   });
 
   it("starts a rerun from what Runner pushed", async () => {

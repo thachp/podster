@@ -173,12 +173,24 @@ export function tallyProxyLog(stdout: string): EgressTally[] {
   return [...tally.values()];
 }
 
-/** The proxy's decisions, logged by the run's ID, and returned. Best effort: a proxy already gone has nothing to say. */
+/**
+ * The proxy's decisions, logged by the run's ID, and returned whole. Best effort: a proxy already gone has nothing to say.
+ *
+ * F-11 of the M7 security review: an allowed host is one the owner listed, so it's logged by name; a refused host is one
+ * the task's code chose, so refusals are logged only as a count per code, never naming the host, and task code can't
+ * write chosen words into Runner's terminal log. The tally returned still names them, for the callers that need it (site
+ * requests and the work log's observed part), which never log them.
+ */
 export async function logProxyDecisions(docker: DockerCli, ref: string, log: Logger): Promise<EgressTally[]> {
   const r = await run(docker, ["logs", egressNames(ref).proxy], undefined, PROXY_CONTAINER.log_bytes);
   if (r.code !== 0) return [];
   const tally = tallyProxyLog(r.stdout);
-  for (const t of tally) log("adapter.egress", t.outcome, { run: ref, count: t.count, ...(t.host ? { host: t.host } : {}), ...(t.code ? { code: t.code } : {}) });
+  const refused = new Map<ProxyRefusal, number>();
+  for (const t of tally) {
+    if (t.outcome === "host_allowed") log("adapter.egress", t.outcome, { run: ref, count: t.count, ...(t.host ? { host: t.host } : {}) });
+    else if (t.code) refused.set(t.code, (refused.get(t.code) ?? 0) + t.count);
+  }
+  for (const [code, count] of refused) log("adapter.egress", "host_refused", { run: ref, count, code });
   return tally;
 }
 

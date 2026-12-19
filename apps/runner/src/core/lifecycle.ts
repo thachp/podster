@@ -112,7 +112,7 @@
 import type { GateCounts, RunAdapter, RunHandle, RunReport, ScratchCounts, StopResult } from "./adapter.js";
 import { GatewayError, meaningOf, roomAccessEnded } from "./errors.js";
 import { retryWait } from "./retry.js";
-import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
+import { acceptedRooms, acknowledgedNetwork, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
 import { consumeRunDecision, effectiveRoom, evaluate, factsFit, factsKey, rulesRevisionOf, type RoomRules, ideasOf, workLogOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, runShapeOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
 import { deliverableOfFactsKey, type DeliverableType } from "./deliverables.js";
@@ -291,7 +291,7 @@ export interface RepositoryPath {
    * branch's head, or `continue_from` (what Runner last pushed) while the task branch on GitHub still points at it.
    * Answers that commit, verified as the checkout's head with nothing changed.
    */
-  prepare(task: RepoTask & { continue_from: string | null }, signal: AbortSignal): Promise<{ repository_id: string; base_commit: string }>;
+  prepare(task: RepoTask & { continue_from: string | null }, signal: AbortSignal): Promise<{ repository_id: string; base_commit: string; public?: boolean }>;
   /** After the run's container is confirmed stopped: commit on top of `base_commit`, push the task branch, open its pull request. */
   publish(task: RepoTask & { base_commit: string; reviewed?: boolean } & Partial<PublishWords>, signal: AbortSignal): Promise<Publication>;
   /**
@@ -330,6 +330,12 @@ export type LifecycleDeps = {
    * read afresh on every evaluation. Missing, or a read that throws, is none, so every public room's words are held.
    */
   publicShare?: unknown | (() => unknown | Promise<unknown>);
+  /**
+   * The owner's shell-and-network acknowledgements (F-5 of the M7 security review): Runner's own `shell-network.json`,
+   * read afresh on every evaluation. Missing, or a read that throws, is none, so an unattended room with shell, a listed
+   * host and a repository not read as public asks.
+   */
+  networkAck?: unknown | (() => unknown | Promise<unknown>);
   /**
    * What Runner last saw of each room's visibility (`room-visibility.json`), which binds a public-sharing acknowledgement
    * to the room's current public stretch. Read and written on each evaluation that sees a room; without it, or when a
@@ -458,6 +464,11 @@ export class Lifecycle {
   /** What the owner approved on an ask, by task, until it's issued: it holds only while a fresh read still matches. */
   /** Public rooms set to share whose words the last evaluation held for want of the public-sharing acknowledgement. */
   private readonly shareHeld = new Set<string>();
+  /**
+   * F-5: what Runner's own latest GitHub read said of each repository, by its numeric ID: true public, false private. In
+   * memory only, so after a restart every repository counts as private again until a checkout reads it.
+   */
+  private readonly repoPublic = new Map<number, boolean>();
   private readonly approvals = new Map<string, { hash: string; version: number; facts: string }>();
   /** Each finished run's structured result, by task, until it's submitted: in memory only, never stored or logged. */
   private readonly results = new Map<string, { run_ref: string; result: RunResult }>();
@@ -830,6 +841,9 @@ export class Lifecycle {
       budget: this.budget(ownReservation),
       trusted_rooms: acceptedRooms(this.deps.trust === undefined ? null : await readConfig(this.deps.trust), this.now()),
       shared_public_rooms: await this.sharedPublic(entry.workspace_id, detail.provenance),
+      // F-5: from Runner's own record and its own GitHub reads, never the policy file or Podster.
+      network_acknowledged: acknowledgedNetwork(this.deps.networkAck === undefined ? null : await readConfig(this.deps.networkAck), this.now()),
+      public_repositories: [...this.repoPublic].filter(([, open]) => open).map(([id]) => id),
       // Issue 1029: from this pairing's own stored grants; an older pairing holds neither.
       references_held: REFERENCE_CAPABILITIES.every((c) => granted.has(c)),
       ...(rules.kind === "rules" ? { room_rules: { revision: rules.revision, rules: rules.rules } } : {}),
@@ -1478,6 +1492,9 @@ export class Lifecycle {
       const checkout = await path.prepare({ workspace_id: entry.workspace_id, task_id: entry.task_id, task_folder: facts.task_folder, repository, continue_from: published?.commit ?? null }, signal);
       if (signal.aborted) return "aborted";
       if (checkout.repository_id !== decision.repository_id) throw new RepoPathError("repository_id_mismatch");
+      // F-5: GitHub's read, kept for the evaluation that follows the checkout, so an unattended decision made while the
+      // repository read public no longer runs once it reads private without the acknowledgement (`no_longer_eligible`).
+      if (typeof checkout.public === "boolean") this.repoPublic.set(repository.provider_repo_id, checkout.public);
       base = checkout.base_commit;
     } catch (error) {
       if (signal.aborted) return "aborted";
@@ -1640,6 +1657,7 @@ export class Lifecycle {
     if (open === null && path?.isPublic) {
       try {
         open = await path.isPublic({ workspace_id: entry.workspace_id, task_id: entry.task_id, task_folder: facts.task_folder, repository: facts.repository }, signal ?? new AbortController().signal);
+        this.repoPublic.set(facts.repository.provider_repo_id, open);
       } catch (error) {
         if (!(error instanceof RepoPathError)) throw error;
         open = null;

@@ -252,6 +252,9 @@ export type AskReason =
   | "author_inactive"
   | "author_external"
   | "trust_statement_not_accepted"
+  // F-5 of the M7 security review: an unattended room with `shell`, a listed host and a repository Runner hasn't read as
+  // public needs the owner's shell-and-network acknowledgement for its exact hosts (`podster trust <ws_…> --network`).
+  | "shell_network_not_acknowledged"
   | "public_warning_not_accepted";
 export type RunReason = "unattended_eligible";
 
@@ -444,6 +447,17 @@ export type EvaluateInput = {
    * a list of hosts `isHost` takes is none.
    */
   task_hosts?: unknown;
+  /**
+   * F-5 of the M7 security review: the rooms whose owner acknowledged the shell-and-network combination under the
+   * current trust statement on this machine, each with the exact hosts acknowledged (`acknowledgedNetwork` in `trust.ts`,
+   * from Runner's own `shell-network.json`, never the policy file or Podster). Missing or malformed is none.
+   */
+  network_acknowledged?: unknown;
+  /**
+   * F-5: the repositories, by GitHub's numeric ID, that Runner's own latest GitHub read found public. Any other repository
+   * counts as private, so a visibility Runner hasn't read needs the acknowledgement. Missing or malformed is none.
+   */
+  public_repositories?: unknown;
   /**
    * Spend counted today and budget reserved by runs not yet settled, in micro-USD; at consume, also this decision's own
    * reservation as `own_reservation_micro_usd`, which is left out of the count.
@@ -924,8 +938,28 @@ function decide(input: EvaluateInput): Decision {
   // Every author reads as internal here, so only the server's own flag on an input is left: it wins too.
   if (!allInternal) return ask("author_external");
   if (!trusted) return ask("trust_statement_not_accepted");
+  // F-5: shell, a listed host and a repository not read as public need the owner's acknowledgement for exactly the room's
+  // listed hosts, covering every host this run would reach. A room without a repository holds no code to take.
+  if (room.tools.includes("shell") && room.network.length > 0 && room.repository !== null) {
+    const publicRepos = own(given, "public_repositories");
+    const repoPublic = Array.isArray(publicRepos) && publicRepos.includes(room.repository.provider_repo_id);
+    if (!repoPublic && !networkAcknowledged(own(given, "network_acknowledged"), room.room_id, localRoom.network, room.network)) return ask("shell_network_not_acknowledged");
+  }
   if (isPublic && !room.acknowledged.public_room_warning) return ask("public_warning_not_accepted");
   return { outcome: "run", reason: "unattended_eligible", ...ids, facts, ...excluded };
+}
+
+/**
+ * F-5: whether an acknowledgement for this room covers it: its hosts exactly the room's listed hosts (as a set), so a
+ * changed list lapses it, and every host the run would reach among them, so a host allowed for one task only asks.
+ */
+function networkAcknowledged(given: unknown, room_id: string, listed: readonly string[], reached: readonly string[]): boolean {
+  if (!Array.isArray(given)) return false;
+  const entry = given.find((a): a is Obj => isObj(a) && a.room_id === room_id);
+  if (!entry || !Array.isArray(entry.hosts) || !entry.hosts.every(isHost)) return false;
+  const hosts = new Set(entry.hosts as string[]);
+  const named = new Set(listed);
+  return hosts.size === named.size && [...named].every((h) => hosts.has(h)) && reached.every((h) => hosts.has(h));
 }
 
 /** One string for a value, its object keys sorted, so two equal fact sets always give the same form. */

@@ -325,26 +325,26 @@ export class GitRepositoryPath implements RepositoryPath {
    * The commit the run starts from, read from GitHub's API: what Runner last pushed, while the task branch still points
    * at it; else the default branch's head. A task branch someone else moved is never built on.
    */
-  private async startOf(task: RepoTask & { continue_from: string | null }, access: RepoAccess, signal: AbortSignal): Promise<{ start: string; from: string }> {
+  private async startOf(task: RepoTask & { continue_from: string | null }, access: RepoAccess, signal: AbortSignal): Promise<{ start: string; from: string; public: boolean }> {
     const scope = scopeOf(task);
-    const { default_branch } = await this.checked(task, access, signal);
+    const { default_branch, public: open } = await this.checked(task, access, signal);
     const branch = task.repository.branch;
     if (task.continue_from !== null) {
       if (!isCommit(task.continue_from)) throw new RepoPathError("record_invalid");
       const head = readRef(await this.read(task, access, GITHUB.ref(scope.full_name, branch), signal, "task_branch_gone"), branch);
       if (head !== task.continue_from) throw new RepoPathError("task_branch_moved");
-      return { start: head, from: branch };
+      return { start: head, from: branch, public: open };
     }
     const start = readRef(await this.read(task, access, GITHUB.ref(scope.full_name, default_branch), signal, "default_branch_gone"), default_branch);
-    return { start, from: default_branch };
+    return { start, from: default_branch, public: open };
   }
 
-  async prepare(task: RepoTask & { continue_from: string | null }, signal: AbortSignal): Promise<{ repository_id: string; base_commit: string }> {
+  async prepare(task: RepoTask & { continue_from: string | null }, signal: AbortSignal): Promise<{ repository_id: string; base_commit: string; public: boolean }> {
     await this.apart(task);
     const scope = scopeOf(task);
     const access = await inStage("access", () => this.deps.broker.access(task.workspace_id, task.task_id, scope));
     // GitHub's API, before any Git command: a failure here is the facts check's, not the fetch's (#520).
-    const { start, from } = await inStage("facts", () => this.startOf(task, access, signal));
+    const { start, from, public: open } = await inStage("facts", () => this.startOf(task, access, signal));
     const branch = task.repository.branch;
     // Host Git from here on: the fetch names its own stage; everything else is the checkout's, on this machine only.
     await inStage("checkout", async () => {
@@ -365,7 +365,9 @@ export class GitRepositoryPath implements RepositoryPath {
       if ((await this.head(task, signal)) !== start || !(await this.clean(task, signal))) throw new RepoPathError("checkout_unverified");
     });
     this.deps.log("repo.checkout", "verified", { workspace: task.workspace_id, task: task.task_id });
-    return { repository_id: String(scope.provider_repo_id), base_commit: start };
+    // F-5: GitHub's read of the repository's visibility, from the same checked read, so the run policy counts it as private
+    // until Runner has read it public.
+    return { repository_id: String(scope.provider_repo_id), base_commit: start, public: open };
   }
 
   async publish(task: RepoTask & { base_commit: string; reviewed?: boolean } & Partial<PublishWords>, signal: AbortSignal): Promise<Publication> {

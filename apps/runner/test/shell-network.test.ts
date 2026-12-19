@@ -7,7 +7,8 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { evaluate } from "../src/core/policy.js";
+import { evaluate, networkConditions, NETWORK_CONDITIONS } from "../src/core/policy.js";
+import { autoFacts, specialistFacts } from "../src/core/specialists.js";
 import { planSetup, previewScreen } from "../src/core/setup.js";
 import {
   acknowledgedNetwork,
@@ -73,15 +74,24 @@ const input = (extra: Record<string, unknown> = {}) => ({
   now: NOW,
   ...extra,
 });
+/** A public room (its warning accepted), so only the other two conditions can apply. */
+const publicConfig = (extra: Record<string, unknown> = {}) => config({ acknowledged: { public_room_warning: true }, ...extra });
+const publicInput = (extra: Record<string, unknown> = {}) => {
+  const base = input({ config: publicConfig() });
+  return { ...base, provenance: { ...base.provenance, room_visibility: "public" }, ...extra };
+};
 const acked = (hosts: string[] = HOSTS) => [{ room_id: ROOM, hosts: [...hosts].sort(), shell: true }];
 const stored = (extra: Record<string, unknown> = {}) => ({ room_id: ROOM, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: [...HOSTS].sort(), shell: true, accepted_at: NOW - 1, ...extra });
 
 describe("the trust statement states it (point 3)", () => {
-  it("names the acknowledgement and the command, at version 2", () => {
-    expect(TRUST_STATEMENT_VERSION).toBe(2);
-    expect(TRUST_STATEMENT).toContain("version 2");
+  it("names the acknowledgement, the command and all three conditions, at version 3", () => {
+    expect(TRUST_STATEMENT_VERSION).toBe(3);
+    expect(TRUST_STATEMENT).toContain("version 3");
     expect(TRUST_STATEMENT).toContain("podster trust <room> --network");
-    expect(TRUST_STATEMENT).toContain("counts a repository as private until it has read it as public");
+    const flat = TRUST_STATEMENT.replace(/\s+/g, " ");
+    expect(flat).toContain("counts a repository as private until it has read it as public");
+    expect(flat).toContain("where the repository isn't read as public, the room is private, or the run reads references");
+    expect(flat).toContain("room items it reads as references");
   });
 });
 
@@ -105,14 +115,14 @@ describe("unattended runs with shell, a host and a private repository need it", 
     expect(evaluate(input({ network_acknowledged: acked(), task_hosts: ["crates.io"] }))).toMatchObject({ outcome: "ask", reason: "shell_network_not_acknowledged" });
   });
 
-  it("isn't needed without shell, without a host, without a repository, or once Runner read the repository public", () => {
+  it("isn't needed without shell or a host, nor in a public room with references off whose repository is absent or read public", () => {
     const run = { outcome: "run", reason: "unattended_eligible" };
     expect(evaluate(input({ config: config({ tools: ["read", "write"] }) }))).toMatchObject(run);
     expect(evaluate(input({ config: config({ network: [] }) }))).toMatchObject(run);
-    expect(evaluate(input({ config: config({ repository: null }) }))).toMatchObject(run);
-    expect(evaluate(input({ public_repositories: [REPO.provider_repo_id] }))).toMatchObject(run);
+    expect(evaluate(publicInput({ config: publicConfig({ repository: null }) }))).toMatchObject(run);
+    expect(evaluate(publicInput({ public_repositories: [REPO.provider_repo_id] }))).toMatchObject(run);
     // Another repository read public, or a malformed list, isn't this one.
-    for (const given of [[9002], "9001", [String(REPO.provider_repo_id)], null]) expect(evaluate(input({ public_repositories: given }))).toMatchObject({ reason: "shell_network_not_acknowledged" });
+    for (const given of [[9002], "9001", [String(REPO.provider_repo_id)], null]) expect(evaluate(publicInput({ public_repositories: given }))).toMatchObject({ reason: "shell_network_not_acknowledged" });
   });
 
   it("leaves attended rooms as they were", () => {
@@ -120,7 +130,7 @@ describe("unattended runs with shell, a host and a private repository need it", 
   });
 
   it("tells the owner on the ask screen how to acknowledge it, and only there", () => {
-    const view = { workspace_id: ROOM, task_id: "tsk_one", room_visibility: "private" as const, reason: "shell_network_not_acknowledged" as const, shell_network: { listed: true, listed_covered: false, task_hosts: false }, requester: "per_Person1@org_owner", authors: [], inputs: [], tools: [], network: [], repository: null, caps: CAPS };
+    const view = { workspace_id: ROOM, task_id: "tsk_one", room_visibility: "private" as const, reason: "shell_network_not_acknowledged" as const, shell_network: { listed: true, listed_covered: false, task_hosts: false, because: ["repository_not_public" as const] }, requester: "per_Person1@org_owner", authors: [], inputs: [], tools: [], network: [], repository: null, caps: CAPS };
     const screen = askScreen(view as never).screen;
     for (const line of networkPointer(ROOM, view.shell_network)) expect(screen).toContain(line);
     expect(screen).toContain(`podster trust ${ROOM} --network`);
@@ -129,8 +139,8 @@ describe("unattended runs with shell, a host and a private repository need it", 
   });
 
   it("says a host allowed for one task always asks, and prints the command only where it would help", () => {
-    const screen = (shell_network: { listed: boolean; listed_covered: boolean; task_hosts: boolean }) =>
-      askScreen({ workspace_id: ROOM, task_id: "tsk_one", room_visibility: "private", reason: "shell_network_not_acknowledged", shell_network, requester: "per_Person1@org_owner", authors: [], inputs: [], tools: [], network: [], repository: null, caps: CAPS } as never).screen;
+    const screen = (net: { listed: boolean; listed_covered: boolean; task_hosts: boolean }) =>
+      askScreen({ workspace_id: ROOM, task_id: "tsk_one", room_visibility: "private", reason: "shell_network_not_acknowledged", shell_network: { ...net, because: ["room_private"] }, requester: "per_Person1@org_owner", authors: [], inputs: [], tools: [], network: [], repository: null, caps: CAPS } as never).screen;
     // Listed hosts already covered: only the task's own host asks, so no command.
     const covered = screen({ listed: true, listed_covered: true, task_hosts: true });
     expect(covered).toContain("A host allowed for one task always makes an unattended run");
@@ -245,5 +255,111 @@ describe("`podster trust --network`: recorded only by the owner's typed word, fo
     await writeFile(join(h, NETWORK_FILE), "not json");
     expect(await trust(h, terminal([NETWORK_WORD]))).toBe(1);
     expect(await readFile(join(h, NETWORK_FILE), "utf8")).toBe("not json");
+  });
+});
+
+describe("F-18 (ruling 131): a private room or references need it too, whatever the repository", () => {
+  const ask = { outcome: "ask", reason: "shell_network_not_acknowledged" };
+  const run = { outcome: "run", reason: "unattended_eligible" };
+  const refs = { references_held: true };
+
+  it("asks for each condition alone, and runs once the room is acknowledged", () => {
+    // Repository not read as public, in a public room with references off.
+    expect(evaluate(publicInput())).toMatchObject(ask);
+    // A private room with no repository.
+    expect(evaluate(input({ config: config({ repository: null }) }))).toMatchObject(ask);
+    // A private room whose repository Runner read public.
+    expect(evaluate(input({ public_repositories: [REPO.provider_repo_id] }))).toMatchObject(ask);
+    // A public room with no repository whose run reads references.
+    const withRefs = publicInput({ config: publicConfig({ repository: null, references: true }), ...refs });
+    expect(evaluate(withRefs)).toMatchObject({ ...ask, facts: { references: true } });
+    // References switched on without a pairing that holds them aren't on for the run, so nothing asks.
+    expect(evaluate(publicInput({ config: publicConfig({ repository: null, references: true }) }))).toMatchObject(run);
+    for (const x of [publicInput(), input({ config: config({ repository: null }) }), input({ public_repositories: [REPO.provider_repo_id] }), withRefs])
+      expect(evaluate({ ...x, network_acknowledged: acked() })).toMatchObject(run);
+  });
+
+  it("names which conditions applied, in a fixed order, and none without shell or a host", () => {
+    const facts = (over: Record<string, unknown> = {}) => ({ shell: true, network: [...HOSTS], repository: { ...REPO, branch: "podster/tsk_one" }, room_visibility: "private" as const, ...over });
+    expect(NETWORK_CONDITIONS).toEqual(["repository_not_public", "room_private", "references"]);
+    expect(networkConditions(facts({ references: true }), [])).toEqual(["repository_not_public", "room_private", "references"]);
+    expect(networkConditions(facts(), [REPO.provider_repo_id])).toEqual(["room_private"]);
+    expect(networkConditions(facts({ repository: null, room_visibility: "public" }), null)).toEqual([]);
+    expect(networkConditions(facts({ repository: null, room_visibility: "public", references: true }), null)).toEqual(["references"]);
+    expect(networkConditions(facts({ shell: false, references: true }), [])).toEqual([]);
+    expect(networkConditions(facts({ network: [], references: true }), [])).toEqual([]);
+  });
+
+  it("refuses provenance that doesn't say exactly private or public, so nothing runs on a visibility it can't read", () => {
+    for (const room_visibility of [undefined, "", "Private", "internal", null, 1]) {
+      const base = input({ network_acknowledged: acked() });
+      expect(evaluate({ ...base, provenance: { ...base.provenance, room_visibility } })).toMatchObject({ outcome: "refuse", reason: "provenance_invalid" });
+    }
+  });
+
+  it("asks in a private room for a run that would reach a host allowed for one task only, even with the room acknowledged", () => {
+    expect(evaluate(input({ config: config({ repository: null }), network_acknowledged: acked(), task_hosts: ["crates.io"] }))).toMatchObject(ask);
+    expect(evaluate(input({ config: config({ repository: null }), network_acknowledged: acked() }))).toMatchObject(run);
+  });
+
+  it("is decided for the room before a specialist narrows the run; Auto keeps the facts its specialists read references under", () => {
+    const decided = evaluate(publicInput({ config: publicConfig({ repository: null, references: true }), ...refs }));
+    expect(decided).toMatchObject(ask);
+    const facts = (decided as { facts: Parameters<typeof autoFacts>[0] }).facts;
+    // An Auto lead has no reference tools, but its specialists do: the facts that decide it stay on the Auto run.
+    expect(networkConditions(autoFacts(facts, ["full_stack_engineer"]), null)).toEqual(["references"]);
+    // A specialist without shell can't send anything out; the room-level check still asked before it was chosen.
+    expect(specialistFacts(facts, "product_manager")).toMatchObject({ shell: false, references: true });
+  });
+
+  it("tells the owner which condition applied, in Runner's fixed words, and the command", () => {
+    const pointer = (because: ("repository_not_public" | "room_private" | "references")[]) => networkPointer(ROOM, { listed: true, listed_covered: false, task_hosts: false, because }).join("\n");
+    expect(pointer(["room_private"])).toContain("the room is private");
+    expect(pointer(["room_private"])).not.toContain("repository");
+    expect(pointer(["references"])).toContain("this run would read the room's references");
+    expect(pointer(["repository_not_public", "room_private", "references"])).toContain("Runner hasn't read its repository as public; the room is private; this run would read the room's references");
+    expect(pointer(["room_private"])).toContain(`podster trust ${ROOM} --network`);
+    expect(networkScreen(ROOM, HOSTS).replace(/\s+/g, " ")).toContain("Where the repository isn't read as public, the room is private, or the run reads references");
+  });
+
+  it("counts an acknowledgement made under version 2 as none", () => {
+    expect(acknowledgedNetwork({ version: 1, rooms: [stored({ statement_version: 2, statement_sha256: "ed3008875c50e8c724c8ceed1cbd54e9f3715f6ed822d0184b5a72fad7b981e6" })] }, NOW)).toEqual([]);
+  });
+});
+
+describe("`podster trust --network` for a room with no repository", () => {
+  const homes: string[] = [];
+  afterEach(async () => {
+    for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true });
+  });
+  const terminal = (answers: string[]): Terminal => ({ inputIsTTY: true, outputIsTTY: true, write: () => undefined, question: async () => answers.shift() ?? "" });
+
+  it("records it, and it lapses when the room's hosts change", async () => {
+    const h = await mkdtemp(join(tmpdir(), "runner-network-"));
+    homes.push(h);
+    await writeFile(join(h, "policy.json"), JSON.stringify(config({ repository: null })));
+    expect(await runTrust({ home: h, room: ROOM, network: true, terminal: terminal([NETWORK_WORD]), now: () => NOW, say: () => undefined })).toBe(0);
+    const record = await trustFile(h, NETWORK_FILE)();
+    const given = acknowledgedNetwork(record, NOW);
+    expect(given).toEqual(acked());
+    expect(evaluate(input({ config: config({ repository: null }), network_acknowledged: given }))).toMatchObject({ outcome: "run" });
+    expect(evaluate(input({ config: config({ repository: null, network: [...HOSTS, "crates.io"] }), network_acknowledged: given }))).toMatchObject({ reason: "shell_network_not_acknowledged" });
+    expect(prunedNetworkRecord(record, [{ room_id: ROOM, tools: ["shell"], network: [HOSTS[0]] }])?.changed).toBe(true);
+  });
+});
+
+describe("the docs and help say the widened rule (F-18)", () => {
+  const text = async (rel: string) => (await readFile(new URL(rel, import.meta.url), "utf8")).replace(/\s+/g, " ");
+
+  it("in the README, RUNNER.md and the trust command's help line", async () => {
+    const readme = await text("../README.md");
+    expect(readme).toContain("its repository isn't read as public, the room is private, or the run reads references");
+    expect(readme).toContain("Trust statement version 3");
+    const spec = await text("../../../docs/spec/RUNNER.md");
+    expect(spec).toContain("the run's provenance says the room is private; or the run's facts carry `references`");
+    expect(spec).not.toContain("isn't covered yet (F-18)");
+    // The help is a fixed block in the CLI's source; read as words, so column wrapping doesn't matter.
+    const help = await text("../src/node/cli.ts");
+    expect(help).toContain("needed where the repository isn't read as public, the room is private, or runs read references");
   });
 });

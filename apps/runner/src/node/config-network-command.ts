@@ -133,7 +133,7 @@ export async function runConfigNetwork(deps: ConfigNetworkDeps): Promise<number>
     terminal.write(requestScreen(request, i + 1, open.length));
     const choice = (await terminal.question(CHOICES)).trim().toLowerCase();
     let outcome: SiteOutcome | null = null;
-    // F-5: the room has shell and a repository, so a host added to its list lapses its shell-and-network acknowledgement.
+    // F-5, F-18: the room has shell, so a host added to its list lapses its shell-and-network acknowledgement.
     let lapses = false;
     if (choice === "l") {
       // Leave it out only narrows: one Podster never confirmed has no row to close and is recorded here alone.
@@ -171,7 +171,7 @@ export async function runConfigNetwork(deps: ConfigNetworkDeps): Promise<number>
           ? `Allowed for task ${request.task_id} only, from its next run on this machine, until the task leaves it.`
           : `Added ${request.host} to the room's network in policy.json. Runs there reach it from their next evaluation.${
               lapses
-                ? ` This room has "shell" and a repository, so its shell-and-network acknowledgement no longer covers its hosts: unattended runs there ask you first until you run \`podster trust ${request.workspace_id} --network\` again, unless Runner has read the repository as public.`
+                ? ` This room has "shell", so its shell-and-network acknowledgement no longer covers its hosts: where its repository isn't read as public, the room is private, or runs read references, unattended runs there ask you first until you run \`podster trust ${request.workspace_id} --network\` again.`
                 : ""
             }`,
     );
@@ -227,14 +227,15 @@ async function closeFirst(deps: ConfigNetworkDeps, closer: () => Promise<SiteClo
  * only then is policy.json written. True once policy.json holds it.
  */
 /**
- * F-5: whether the room's entry in the policy text has the `shell` tool and a repository, so adding a host there lapses
- * its shell-and-network acknowledgement. False for anything that doesn't read.
+ * F-5 and F-18: whether the room's entry in the policy text has the `shell` tool, so adding a host there lapses its
+ * shell-and-network acknowledgement, which a private room or references need whatever the repository. False for anything
+ * that doesn't read.
  */
 function shellNetworkRoom(text: string, room_id: string): boolean {
   try {
     const rooms = (JSON.parse(text) as { rooms?: unknown }).rooms;
-    const room = Array.isArray(rooms) ? (rooms as { room_id?: unknown; tools?: unknown; repository?: unknown }[]).find((r) => r?.room_id === room_id) : undefined;
-    return !!room && Array.isArray(room.tools) && room.tools.includes("shell") && room.repository !== null && room.repository !== undefined;
+    const room = Array.isArray(rooms) ? (rooms as { room_id?: unknown; tools?: unknown }[]).find((r) => r?.room_id === room_id) : undefined;
+    return !!room && Array.isArray(room.tools) && room.tools.includes("shell");
   } catch {
     return false;
   }

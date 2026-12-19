@@ -229,6 +229,8 @@ async function setup(opts: { listed?: (c: string) => boolean; config?: () => unk
   const poller = await Poller.open({ origin: ORIGIN, fetch: gateway.fetch, secrets, state, clock, log, intervalMs: 10_000, graceMs: 300_000 });
   const adapter = new Adapter();
   const trust = { version: 1, rooms: [ROOM, OTHER].map((room_id) => ({ room_id, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, accepted_at: 0 })) };
+  // F-18 (ruling 131): these private rooms list shell and hosts, so their unattended runs need the network acknowledgement.
+  const networkAck = { version: 1, rooms: [ROOM, OTHER].map((room_id) => ({ room_id, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: ["github.com", "registry.npmjs.org"], shell: true, accepted_at: 0 })) };
   let ids = 0;
   /** What the next stopped run's proxy refused, by run ID. */
   const refused = new Map<string, string[]>();
@@ -244,6 +246,7 @@ async function setup(opts: { listed?: (c: string) => boolean; config?: () => unk
     clock,
     log,
     trust,
+    networkAck,
     newId: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`,
     checkInMs: CHECK_IN_MS,
     refusedHosts: (run_ref) => {
@@ -376,9 +379,13 @@ describe("the lifecycle files site requests", () => {
 
   it("SR-02: an allow for this task reaches the host from the task's next run only, never widens a run going, and ends with the task", async () => {
     let caps = CAPS;
-    const t = await setup({ config: () => policyConfig({}, caps) });
+    // A public room with references off and no repository: a host allowed for one task only would make a private room ask
+    // (F-5, F-18), so this one shows the allow reaching a run that's otherwise unattended.
+    const t = await setup({ config: () => policyConfig({ acknowledged: { public_room_warning: true } }, caps) });
     t.adapter.finishWith = null;
-    t.offer(detail("tsk_one"));
+    const d = detail("tsk_one");
+    (d.provenance as { room_visibility: string }).room_visibility = "public";
+    t.offer(d);
     let checkIns = 0;
     t.clock.onIdle = (ms) => {
       if (ms !== CHECK_IN_MS) return;
@@ -521,11 +528,14 @@ describe("podster config network", () => {
     expect(await r.policy()).toBe(r.text);
   });
 
-  it("F-5: in a room with shell and a repository, says adding a host lapses the acknowledgement until `trust --network` runs again", async () => {
+  it("F-5, F-18: in a room with shell, with or without a repository, says adding a host lapses the acknowledgement until `trust --network` runs again", async () => {
     const f5 = await command(["r", "y"], [request()], { policy: `${JSON.stringify(policyConfig({ tools: ["read", "shell"], network: ["github.com"], repository: { full_name: "podsterdev/todo-app", provider_repo_id: 9001 } }), null, 2)}\n` });
     expect(f5.code).toBe(0);
     expect(f5.said.join("\n")).toContain(`unattended runs there ask you first until you run \`podster trust ${ROOM} --network\` again`);
-    const plain = await command(["r", "y"], [request()]);
+    // F-18: a room with shell and no repository may be private or read references, so it says so too.
+    const noRepo = await command(["r", "y"], [request()], { policy: `${JSON.stringify(policyConfig({ tools: ["read", "shell"], network: ["github.com"] }), null, 2)}\n` });
+    expect(noRepo.said.join("\n")).toContain("the room is private, or runs read references");
+    const plain = await command(["r", "y"], [request()], { policy: `${JSON.stringify(policyConfig({ tools: ["read"], network: ["github.com"] }), null, 2)}\n` });
     expect(plain.said.join("\n")).not.toContain("--network");
   });
 

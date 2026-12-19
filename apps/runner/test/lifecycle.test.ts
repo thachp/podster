@@ -1081,7 +1081,13 @@ describe("step 10: the repository path in the lifecycle", () => {
 
   describe("F-5: shell, a listed host and a repository not read as public", () => {
     const HOSTS = ["registry.npmjs.org"];
-    const shellConfig = (tools = ["read", "write", "shell"]) => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, repository: SCOPE, tools, network: HOSTS }] });
+    const shellConfig = (tools = ["read", "write", "shell"], publicWarning = false) => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: publicWarning }, repository: SCOPE, tools, network: HOSTS }] });
+    /** F-18: a private room needs the acknowledgement whatever its repository, so the repository-only cases use a public room. */
+    const publicDetail = (id: string) => {
+      const d = detail(id);
+      (d.provenance as { room_visibility: string }).room_visibility = "public";
+      return d;
+    };
     const ack = { version: 1, rooms: [{ room_id: ROOM, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: HOSTS, shell: true, accepted_at: 0 }] };
 
     it("lapses when the room's shell is removed, so putting it back asks again, and writes the record without it", async () => {
@@ -1101,7 +1107,7 @@ describe("step 10: the repository path in the lifecycle", () => {
       policy = shellConfig();
       t.offer(detail("tsk_b"));
       await t.pass();
-      expect(t.prompter.asked.map((v) => [v.task_id, v.reason, v.shell_network])).toEqual([["tsk_b", "shell_network_not_acknowledged", { listed: true, listed_covered: false, task_hosts: false }]]);
+      expect(t.prompter.asked.map((v) => [v.task_id, v.reason, v.shell_network])).toEqual([["tsk_b", "shell_network_not_acknowledged", { listed: true, listed_covered: false, task_hosts: false, because: ["repository_not_public", "room_private"] }]]);
     });
 
     it("stops an unattended run at its next check-in when the acknowledgement is withdrawn mid-run", async () => {
@@ -1142,25 +1148,25 @@ describe("step 10: the repository path in the lifecycle", () => {
       expect(t.prompter.asked.map((v) => v.reason)).toEqual(["shell_network_not_acknowledged"]);
     });
 
-    it("runs unattended once a checkout read the repository public, and not once a later checkout reads it private", async () => {
-      const t = await repoSetup(shellConfig());
+    it("runs unattended once a checkout read the repository public, and not once a later checkout reads it private (a public room)", async () => {
+      const t = await repoSetup(shellConfig(undefined, true));
       // GitHub reads it public, at the checkout and at the publication's review alike.
       t.repo.prepareVisibility = true;
       t.repo.public = true;
-      t.offer(detail("tsk_a"));
+      t.offer(publicDetail("tsk_a"));
       t.prompter.answers = ["approve"];
       await t.pass();
       expect(t.prompter.asked.map((v) => v.reason)).toEqual(["shell_network_not_acknowledged"]);
       expect(t.entry("tsk_a")).toMatchObject({ phase: "finished" });
       // Read public: the next task runs without asking.
-      t.offer(detail("tsk_b"));
+      t.offer(publicDetail("tsk_b"));
       await t.pass();
       expect(t.prompter.asked.map((v) => [v.task_id, v.reason])).toEqual([["tsk_a", "shell_network_not_acknowledged"]]);
       expect(t.entry("tsk_b").consumed?.mode).toBe("unattended");
       // Now private: the unattended decision made on the earlier read isn't consumed, and nothing starts.
       t.repo.prepareVisibility = false;
       t.repo.public = false;
-      t.offer(detail("tsk_c"));
+      t.offer(publicDetail("tsk_c"));
       await t.pass();
       expect(t.adapter.starts).toHaveLength(2);
       expect(t.logged.map((l) => JSON.parse(l)).some((l) => l.at === "lifecycle.consume" && l.task === "tsk_c" && l.code === "no_longer_eligible")).toBe(true);
@@ -3924,5 +3930,106 @@ describe("the configured-model report (ruling 118, CONFIGURED-MODEL.md slice C5)
     expect(t.gateway.configuredModel).toMatchObject({ provider: "anthropic", model: "claude-haiku-5-5" });
     await passed(t);
     expect(reports(t)).toHaveLength(1);
+  });
+});
+
+describe("F-18 (ruling 131): shell and a host with a private room or references, whatever the repository", () => {
+  const HOSTS = ["registry.npmjs.org"];
+  const shellRoom = (over: Record<string, unknown> = {}) => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: true }, tools: ["read", "search", "write", "edit", "shell"], network: HOSTS, ...over }] });
+  const ack = { version: 1, rooms: [{ room_id: ROOM, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: HOSTS, shell: true, accepted_at: 0 }] };
+  const visible = (d: Detail, visibility: "public" | "private") => {
+    (d.provenance as { room_visibility: string }).room_visibility = visibility;
+    return d;
+  };
+  const asked = (t: Awaited<ReturnType<typeof setup>>) => t.prompter.asked.map((v) => [v.task_id, v.reason, v.shell_network?.because]);
+
+  it("runs a public room with references off and no repository unattended, with nothing to acknowledge", async () => {
+    const t = await setup(shellRoom());
+    t.offer(visible(detail("tsk_one"), "public"));
+    await t.pass();
+    expect(t.prompter.asked).toHaveLength(0);
+    expect(t.entry("tsk_one").consumed?.mode).toBe("unattended");
+  });
+
+  it("asks in a private room with no repository, saying why, and runs once the room is acknowledged", async () => {
+    const t = await setup(shellRoom());
+    t.offer(detail("tsk_one"));
+    await t.pass();
+    expect(asked(t)).toEqual([["tsk_one", "shell_network_not_acknowledged", ["room_private"]]]);
+    expect(t.adapter.starts).toHaveLength(0);
+    const acked = await setup(shellRoom(), { networkAck: ack });
+    acked.offer(detail("tsk_one"));
+    await acked.pass();
+    expect(acked.prompter.asked).toHaveLength(0);
+    expect(acked.entry("tsk_one").consumed?.mode).toBe("unattended");
+  });
+
+  it("asks in a public room whose run reads references, and runs once acknowledged", async () => {
+    const t = await setup(shellRoom({ references: true }));
+    t.offer(visible(detail("tsk_one"), "public"));
+    await t.pass();
+    expect(asked(t)).toEqual([["tsk_one", "shell_network_not_acknowledged", ["references"]]]);
+    const acked = await setup(shellRoom({ references: true }), { networkAck: ack });
+    acked.offer(visible(detail("tsk_one"), "public"));
+    await acked.pass();
+    expect(acked.adapter.starts[0].facts.references).toBe(true);
+    expect(acked.entry("tsk_one").consumed?.mode).toBe("unattended");
+  });
+
+  it("stops a run at its next check-in when the room turns private mid-run, then asks", async () => {
+    const t = await setup(shellRoom());
+    t.adapter.finishWith = null;
+    t.offer(visible(detail("tsk_one"), "public"));
+    t.clock.onIdle = () => void visible(t.gateway.details.tsk_one, "private");
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.adapter.stops).toBeGreaterThanOrEqual(1);
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "policy_changed" });
+    t.clock.onIdle = null;
+    t.offer(detail("tsk_two"));
+    await t.pass();
+    expect(asked(t).filter(([id]) => id === "tsk_two")).toEqual([["tsk_two", "shell_network_not_acknowledged", ["room_private"]]]);
+  });
+
+  it("stops a run at its next check-in when the room turns public mid-run: nothing changes inside a running run", async () => {
+    const t = await setup(shellRoom(), { networkAck: ack });
+    t.adapter.finishWith = null;
+    t.offer(detail("tsk_one"));
+    t.clock.onIdle = () => void visible(t.gateway.details.tsk_one, "public");
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "policy_changed" });
+  });
+
+  it("stops a run at its next check-in when references are switched on mid-run, then the next offer asks", async () => {
+    let policy: unknown = shellRoom();
+    const t = await setup(() => policy);
+    t.adapter.finishWith = null;
+    t.offer(visible(detail("tsk_one"), "public"));
+    t.clock.onIdle = () => void (policy = shellRoom({ references: true }));
+    await t.pass();
+    expect(t.entry("tsk_one")).toMatchObject({ outcome: "policy_changed" });
+    t.clock.onIdle = null;
+    t.offer(visible(detail("tsk_two"), "public"));
+    await t.pass();
+    expect(asked(t).filter(([id]) => id === "tsk_two")).toEqual([["tsk_two", "shell_network_not_acknowledged", ["references"]]]);
+  });
+
+  it("decides it for the room before a specialist narrows the run: a product_manager without shell still asks", async () => {
+    const asSpecialist = (id: string) => {
+      const d = detail(id);
+      d.task.specialist = "product_manager";
+      d.task.granted_specialists = ["product_manager"];
+      return d;
+    };
+    const t = await setup(shellRoom(), { specialists: ["product_manager"] });
+    t.offer(asSpecialist("tsk_pm"));
+    await t.pass();
+    expect(asked(t)).toEqual([["tsk_pm", "shell_network_not_acknowledged", ["room_private"]]]);
+    expect(t.adapter.starts).toHaveLength(0);
+    const acked = await setup(shellRoom(), { specialists: ["product_manager"], networkAck: ack });
+    acked.offer(asSpecialist("tsk_pm"));
+    await acked.pass();
+    expect(acked.adapter.starts[0].facts).toMatchObject({ specialist: "product_manager", shell: false });
   });
 });

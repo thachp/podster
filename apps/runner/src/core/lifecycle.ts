@@ -113,7 +113,7 @@ import type { GateCounts, RunAdapter, RunHandle, RunReport, ScratchCounts, StopR
 import { GatewayError, meaningOf, roomAccessEnded } from "./errors.js";
 import { retryWait } from "./retry.js";
 import { acceptedRooms, acknowledgedNetwork, prunedNetworkRecord, type NetworkRecord, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
-import { consumeRunDecision, effectiveRoom, evaluate, factsFit, factsKey, rulesRevisionOf, type RoomRules, ideasOf, workLogOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, runShapeOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
+import { consumeRunDecision, effectiveRoom, evaluate, factsFit, factsKey, networkConditions, rulesRevisionOf, type NetworkCondition, type RoomRules, ideasOf, workLogOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, runShapeOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
 import { deliverableOfFactsKey, type DeliverableType } from "./deliverables.js";
 import { readTaskDetail, sha256Hex, type TaskDetail } from "./prompt.js";
@@ -217,9 +217,9 @@ export type AskView = {
   /**
    * F-5, for `shell_network_not_acknowledged` only: whether the room's policy lists hosts, whether a current
    * acknowledgement already covers them, and whether this run would also reach a host allowed for this task only, so the
-   * screen prints the command only where it would help.
+   * screen prints the command only where it would help; and (F-18) which conditions made the run need it, as fixed codes.
    */
-  shell_network?: { listed: boolean; listed_covered: boolean; task_hosts: boolean };
+  shell_network?: { listed: boolean; listed_covered: boolean; task_hosts: boolean; because: NetworkCondition[] };
   requester: string;
   authors: RunFacts["authors"];
   tools: RunFacts["tools"];
@@ -481,7 +481,7 @@ export class Lifecycle {
    */
   private readonly repoPublic = new Map<number, boolean>();
   /** F-5: what the ask screen says for a task's latest `shell_network_not_acknowledged`, by task. */
-  private readonly networkViews = new Map<string, { listed: boolean; listed_covered: boolean; task_hosts: boolean }>();
+  private readonly networkViews = new Map<string, { listed: boolean; listed_covered: boolean; task_hosts: boolean; because: NetworkCondition[] }>();
   private readonly approvals = new Map<string, { hash: string; version: number; facts: string }>();
   /** Each finished run's structured result, by task, until it's submitted: in memory only, never stored or logged. */
   private readonly results = new Map<string, { run_ref: string; result: RunResult }>();
@@ -909,7 +909,7 @@ export class Lifecycle {
       const listed = local.network.length > 0;
       const task_hosts = decision.facts.network.some((h) => !local.network.includes(h));
       const listed_covered = listed && task_hosts && this.policy.evaluate({ ...evaluation, task_hosts: [] }).reason !== "shell_network_not_acknowledged";
-      this.networkViews.set(key, { listed, listed_covered, task_hosts });
+      this.networkViews.set(key, { listed, listed_covered, task_hosts, because: networkConditions(decision.facts, evaluation.public_repositories) });
     } else this.networkViews.delete(key);
     // Podster said this task has no linked repository (`task_not_linked`, the owner's ruling of 2026-11-22): it runs as a
     // task in a room without one, in an empty folder, with no token, commit, push or pull request. Only a server answer
@@ -1241,7 +1241,7 @@ export class Lifecycle {
       this.approvals.delete(key);
       const narrowed = this.narrowed.get(key);
       const networkView = this.networkViews.get(key);
-      if (!approved) return { view: { ...askView(entry, decision, detail), ...(this.shareHeld.has(entry.workspace_id) ? { public_share_held: true } : {}), ...(networkView ? { shell_network: { ...networkView } } : {}), ...(narrowed ? { room_rules: { revision: narrowed.revision, narrowed: [...narrowed.narrowed] } } : {}) }, decision };
+      if (!approved) return { view: { ...askView(entry, decision, detail), ...(this.shareHeld.has(entry.workspace_id) ? { public_share_held: true } : {}), ...(networkView ? { shell_network: { ...networkView, because: [...networkView.because] } } : {}), ...(narrowed ? { room_rules: { revision: narrowed.revision, narrowed: [...narrowed.narrowed] } } : {}) }, decision };
     }
     // The owner's repository for the room, if any; its base is pinned after the accept, against a fresh checkout.
     const repository = decision.facts.repository;

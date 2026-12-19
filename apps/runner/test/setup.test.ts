@@ -32,6 +32,11 @@ describe("reading the room's facts", () => {
     expect(readRoomFacts(ROOM, answer({ room_id: ROOM, org_id: OTHER }))).toEqual({ ok: true, facts: facts({ org_id: OTHER }) });
   });
 
+  it("leaves a key it doesn't know alone, unread and unused, while still checking the ones it knows", () => {
+    expect(readRoomFacts(ROOM, answer({ room_id: ROOM, org_id: OWNER, repository: REPO, mode: "unattended", later_field: { x: 1 } }))).toEqual({ ok: true, facts: facts({ repository: REPO }) });
+    expect(readRoomFacts(ROOM, answer({ room_id: ROOM, org_id: "Org_Owner", later_field: 1 }))).toEqual({ ok: false, problem: "inconsistent" });
+  });
+
   it("keeps a part Podster left out as unknown, never as none", () => {
     expect(readRoomFacts(ROOM, answer({ room_id: ROOM }))).toEqual({ ok: true, facts: { room_id: ROOM } });
     expect(readRoomFacts(ROOM, answer({ room_id: ROOM, repository: REPO }))).toEqual({ ok: true, facts: { room_id: ROOM, repository: REPO } });
@@ -53,7 +58,6 @@ describe("reading the room's facts", () => {
       { room_id: ROOM, org_id: OWNER, repository: { full_name: "../../etc", provider_repo_id: 1 } },
       { room_id: ROOM, org_id: OWNER, repository: { full_name: "https://evil.example/x", provider_repo_id: 1 } },
       { room_id: ROOM, org_id: OWNER, repository: { ...REPO, branch: "main" } },
-      { room_id: ROOM, org_id: OWNER, repository: REPO, mode: "unattended" },
       { org_id: OWNER },
     ];
     for (const setup of bad) expect(readRoomFacts(ROOM, answer(setup)), JSON.stringify(setup)).toEqual({ ok: false, problem: "inconsistent" });
@@ -607,7 +611,7 @@ describe("the agent's held merge and deploy grants (F-13)", () => {
   it("reads the held grants as fixed words, leaving out ones it doesn't know and refusing anything else", () => {
     expect(readRoomFacts(ROOM, answer({ room_id: ROOM, org_id: OWNER, grants: ["deploy", "merge"] }))).toEqual({ ok: true, facts: facts({ grants: ["merge", "deploy"] }) });
     expect(readRoomFacts(ROOM, answer({ room_id: ROOM, org_id: OWNER, grants: [] }))).toEqual({ ok: true, facts: facts({ grants: [] }) });
-    expect(readRoomFacts(ROOM, answer({ room_id: ROOM, org_id: OWNER, grants: ["merge", "rebase"] }))).toEqual({ ok: true, facts: facts({ grants: ["merge"] }) });
+    expect(readRoomFacts(ROOM, answer({ room_id: ROOM, org_id: OWNER, grants: ["merge", "rebase"] }))).toEqual({ ok: true, facts: facts({ grants: ["merge"], other_grants: true }) });
     // Left out is unknown: no `grants` at all.
     expect(readRoomFacts(ROOM, answer({ room_id: ROOM, org_id: OWNER }))).toEqual({ ok: true, facts: facts() });
     for (const grants of [null, "merge", [1], ["Merge"], ["merge; deploy"], [{ action: "merge" }], Array(9).fill("merge")]) {
@@ -619,6 +623,9 @@ describe("the agent's held merge and deploy grants (F-13)", () => {
     expect(heldGrantsLine(facts({ grants: ["merge"] }))).toBe(`This agent can merge in ${ROOM}; Runner never merges or deploys for it.`);
     expect(heldGrantsLine(facts({ grants: ["deploy"] }))).toBe(`This agent can deploy in ${ROOM}; Runner never merges or deploys for it.`);
     expect(heldGrantsLine(facts({ grants: ["merge", "deploy"] }))).toBe(`This agent can merge and deploy in ${ROOM}; Runner never merges or deploys for it.`);
+    // A word Runner doesn't know is said only as "other grants", never repeated.
+    expect(heldGrantsLine(facts({ grants: ["merge"], other_grants: true }))).toBe(`This agent can merge and holds other grants in ${ROOM}; Runner never merges or deploys for it.`);
+    expect(heldGrantsLine(facts({ grants: [], other_grants: true }))).toBe(`This agent holds other grants in ${ROOM}; Runner never merges or deploys for it.`);
     expect(heldGrantsLine(facts({ grants: [] }))).toBeNull();
     expect(heldGrantsLine(facts())).toBeNull();
   });
@@ -629,7 +636,7 @@ describe("the agent's held merge and deploy grants (F-13)", () => {
     expect(held.said[0]).toBe(`This agent can merge and deploy in ${ROOM}; Runner never merges or deploys for it.`);
     // The policy it proposes is the same starter: a held grant changes nothing Runner may do.
     expect(roomOf(JSON.parse(held.policy.text as string))).toMatchObject({ repository: REPO, mode: "ask", allowed_orgs: [] });
-    const none = setup({ answers: ["y"], room: ROOM, facts: { room_id: ROOM, org_id: OWNER, repository: REPO, grants: [] } });
+    const none = setup({ answers: ["y"], room: ROOM, facts: { room_id: ROOM, org_id: OWNER, repository: REPO } });
     expect(await none.run()).toBe(0);
     expect(none.text()).not.toContain("This agent can");
     // A room already in the policy is told too.
@@ -654,11 +661,16 @@ describe("the agent's held merge and deploy grants (F-13)", () => {
     w.clock.t += ROOM_CHECK_MS;
     await w.pass();
     expect(told.at(-1)).toBe(`This agent can merge and deploy in ${ROOM}; Runner never merges or deploys for it.`);
-    // Taken back: nothing said; given again: said again.
-    w.podster.setups.set(ROOM, { room_id: ROOM, org_id: OWNER, repository: REPO, grants: [] });
+    w.podster.setups.set(ROOM, { room_id: ROOM, org_id: OWNER, repository: REPO, grants: ["merge", "deploy", "rebase"] });
     w.clock.t += ROOM_CHECK_MS;
     await w.pass();
-    expect(told).toHaveLength(2);
+    expect(told.at(-1)).toBe(`This agent can merge and deploy and holds other grants in ${ROOM}; Runner never merges or deploys for it.`);
+    expect(w.logs.at(-1)).toContain(`"code":"merge_deploy_other"`);
+    // Taken back: nothing said; given again: said again.
+    w.podster.setups.set(ROOM, { room_id: ROOM, org_id: OWNER, repository: REPO });
+    w.clock.t += ROOM_CHECK_MS;
+    await w.pass();
+    expect(told).toHaveLength(3);
     w.podster.setups.set(ROOM, { room_id: ROOM, org_id: OWNER, repository: REPO, grants: ["deploy"] });
     w.clock.t += ROOM_CHECK_MS;
     await w.pass();

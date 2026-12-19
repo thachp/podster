@@ -98,11 +98,11 @@ describe("the room read's setup facts", () => {
   it("tells an agent its own organization's room, and the repository only while it holds a live push grant", async () => {
     const id = await room();
     // No link, and a link without a grant: the repository is left out, which is unknown, never "none".
-    for (const who of [AGENT, GUEST_AGENT]) expect(await setup(who, id), who.id).toEqual({ room_id: id, org_id: ORG, grants: [] });
+    for (const who of [AGENT, GUEST_AGENT]) expect(await setup(who, id), who.id).toEqual({ room_id: id, org_id: ORG });
     await link(id);
-    for (const who of [AGENT, GUEST_AGENT]) expect(await setup(who, id), who.id).toEqual({ room_id: id, org_id: ORG, grants: [] });
+    for (const who of [AGENT, GUEST_AGENT]) expect(await setup(who, id), who.id).toEqual({ room_id: id, org_id: ORG });
     await give(id, AGENT);
-    expect(await setup(AGENT, id)).toEqual({ room_id: id, org_id: ORG, repository: REPO, grants: [] });
+    expect(await setup(AGENT, id)).toEqual({ room_id: id, org_id: ORG, repository: REPO });
     // Another agent's grant tells this one nothing.
     expect((await setup(GUEST_AGENT, id)).repository).toBeUndefined();
     // Replaced: the grant was on the old repository, so the new one isn't told.
@@ -122,7 +122,7 @@ describe("the room read's setup facts", () => {
     const id = await room();
     await link(id);
     await give(id, EXTERNAL_AGENT);
-    expect(await setup(EXTERNAL_AGENT, id)).toEqual({ room_id: id, repository: REPO, grants: [] });
+    expect(await setup(EXTERNAL_AGENT, id)).toEqual({ room_id: id, repository: REPO });
     expect((await api(EXTERNAL_AGENT, "GET", `/v1/workspaces/${id}`)).body.brief_external).toBe(true);
   });
 
@@ -141,7 +141,7 @@ describe("the room read's setup facts", () => {
     await give(id, AGENT);
     await give(id, AGENT, "merge");
     await inRoom(id, (sql) => void sql.exec("DROP TABLE test_managed_repositories_on"));
-    // The held merge grant is left out too: unknown, as the repository is.
+    // The held merge grant is left out too, as the repository is.
     expect(await setup(AGENT, id)).toEqual({ room_id: id, org_id: ORG });
   });
 });
@@ -177,7 +177,8 @@ describe("the room read's own held grants (F-13)", () => {
     // A taken-back grant disappears on the next read.
     const revoked = await api(OWNER, "DELETE", `/v1/workspaces/${id}/repository/grants/${merge.id}`, { policy_version: await version(id) });
     expect(revoked.status, revoked.text).toBe(200);
-    expect((await setup(AGENT, id)).grants).toEqual([]);
+    // None held: left out, so a Runner that refuses an unknown key keeps working.
+    expect((await setup(AGENT, id)).grants).toBeUndefined();
     // The read carries action names only: no grant ID, giver or expiry, and nothing for a person.
     expect(JSON.stringify(await setup(GUEST_AGENT, id))).not.toContain(OWNER.id);
     expect(await setup(OWNER, id)).toBeUndefined();
@@ -189,13 +190,24 @@ describe("the room read's own held grants (F-13)", () => {
     await give(id, AGENT, "merge");
     expect((await setup(AGENT, id)).grants).toEqual(["merge"]);
     await inRoom(id, (sql) => void sql.exec("UPDATE provider_grant SET expires_at = 1"));
-    expect((await setup(AGENT, id)).grants).toEqual([]);
+    expect((await setup(AGENT, id)).grants).toBeUndefined();
     await inRoom(id, (sql) => void sql.exec("UPDATE provider_grant SET expires_at = NULL"));
     await link(id, 99, "podsterx/other");
-    expect((await setup(AGENT, id)).grants).toEqual([]);
+    expect((await setup(AGENT, id)).grants).toBeUndefined();
     await link(id);
     await inRoom(id, (sql) => void sql.exec("UPDATE provider_grant SET delegated_by = 'per_sf_nobody'"));
-    expect((await setup(AGENT, id)).grants).toEqual([]);
+    expect((await setup(AGENT, id)).grants).toBeUndefined();
+  });
+
+  it("shows a leftover deploy grant while release is on, even with managed repositories switched off", async () => {
+    const id = await room();
+    await link(id);
+    await give(id, AGENT, "merge");
+    await deployFor(id, AGENT);
+    await inRoom(id, (sql) => void sql.exec("DROP TABLE test_managed_repositories_on"));
+    // Release's routes don't follow the managed switch, so the deploy grant still counts and is shown; merge isn't.
+    await releasesOn(async () => expect(await setup(AGENT, id)).toEqual({ room_id: id, org_id: ORG, grants: ["deploy"] }));
+    expect(await setup(AGENT, id)).toEqual({ room_id: id, org_id: ORG });
   });
 
   it("gives an agent there through a public claim no grants list, as it gets no setup", async () => {

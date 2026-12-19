@@ -34,7 +34,7 @@ export type HeldGrant = "merge" | "deploy";
 const HELD_GRANTS: readonly HeldGrant[] = ["merge", "deploy"];
 
 /** What Podster says about a room, checked. A part left out (`undefined`) is unknown: Podster didn't tell this agent. */
-export type RoomFacts = { room_id: string; org_id?: string; repository?: RepoScope; grants?: HeldGrant[] };
+export type RoomFacts = { room_id: string; org_id?: string; repository?: RepoScope; grants?: HeldGrant[]; other_grants?: true };
 /**
  * `not_shared`: the read has no `setup`, so this agent isn't told (a public claim, or a server without it).
  * `inconsistent`: it has one that doesn't check out, or names another room.
@@ -50,11 +50,14 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const keysAre = (o: Obj, keys: readonly string[]) => Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
 
-/** The room read's `setup`, for the room asked about, checked whole. */
+/**
+ * The room read's `setup`, for the room asked about. Each part Runner knows is checked whole; a key it doesn't know is
+ * left alone, unread and unused, so a field a newer server adds never stops setup or `run` (review of PR 1310).
+ */
 export function readRoomFacts(workspaceId: string, answer: unknown): FactsRead {
   if (!isObj(answer) || !Object.hasOwn(answer, "setup") || answer.setup === undefined) return { ok: false, problem: "not_shared" };
   const setup = answer.setup;
-  if (!isObj(setup) || !Object.keys(setup).every((k) => k === "room_id" || k === "org_id" || k === "repository" || k === "grants")) return { ok: false, problem: "inconsistent" };
+  if (!isObj(setup)) return { ok: false, problem: "inconsistent" };
   const room_id = setup.room_id;
   if (!isPolicyId(room_id) || room_id !== workspaceId) return { ok: false, problem: "inconsistent" };
   const facts: RoomFacts = { room_id };
@@ -72,10 +75,12 @@ export function readRoomFacts(workspaceId: string, answer: unknown): FactsRead {
   }
   if (Object.hasOwn(setup, "grants")) {
     // The agent's own merge and deploy grants that count now (F-13): fixed words only. A word Runner doesn't know is
-    // left out, so a newer server never stops setup; anything that isn't a short list of words doesn't check out.
+    // kept only as "other grants", never shown, so a newer server never stops setup; anything that isn't a short list of
+    // words doesn't check out.
     const grants = setup.grants;
     if (!Array.isArray(grants) || grants.length > 8 || !grants.every((g) => typeof g === "string" && /^[a-z_]{1,32}$/.test(g))) return { ok: false, problem: "inconsistent" };
     facts.grants = HELD_GRANTS.filter((g) => grants.includes(g));
+    if (grants.some((g) => !(HELD_GRANTS as readonly string[]).includes(g))) facts.other_grants = true;
   }
   return { ok: true, facts };
 }
@@ -86,9 +91,14 @@ export function readRoomFacts(workspaceId: string, answer: unknown): FactsRead {
  */
 export function heldGrantsLine(facts: RoomFacts): string | null {
   const held = facts.grants ?? [];
-  if (held.length === 0) return null;
-  return `This agent can ${held.join(" and ")} in ${facts.room_id}; Runner never merges or deploys for it.`;
+  const other = facts.other_grants === true;
+  if (held.length === 0 && !other) return null;
+  const what = held.length === 0 ? "holds other grants" : `can ${held.join(" and ")}${other ? " and holds other grants" : ""}`;
+  return `This agent ${what} in ${facts.room_id}; Runner never merges or deploys for it.`;
 }
+
+/** What a room's held grants are, as a key: told again only when it changes. */
+export const heldGrantsKey = (facts: RoomFacts) => [...(facts.grants ?? []), ...(facts.other_grants ? ["other"] : [])].join(",");
 
 /** Why facts couldn't be used, for the owner, in fixed words. */
 export function factsProblemText(problem: FactsProblem): string {

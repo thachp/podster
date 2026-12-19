@@ -27,7 +27,7 @@ import { parsePolicyConfig, type RoomPolicy } from "./policy.js";
 import { AuthorityEnded } from "./poller.js";
 import { QuestionInterrupted } from "./roles.js";
 import type { Clock, Logger } from "./runtime.js";
-import { applyRoomChange, changeKey, heldGrantsLine, readRoomFacts, roomChange, type RoomChange } from "./setup.js";
+import { applyRoomChange, changeKey, heldGrantsKey, heldGrantsLine, readRoomFacts, roomChange, type RoomChange } from "./setup.js";
 
 /** How often each room's facts are read again. */
 export const ROOM_CHECK_MS = 10 * 60 * 1000;
@@ -209,8 +209,8 @@ export class RoomFacts {
   }
 
   /**
-   * F-13: the first pass of `run` reads each room, so a merge or deploy grant the agent holds is said at the start, and
-   * again only when what it holds changes. Holding none, or Podster not saying, is said nothing.
+   * F-13: `run`'s passes read the rooms in policy.json, up to `ROOM_CHECKS_PER_PASS` each, so a merge or deploy grant the
+   * agent holds is said at the start for those rooms, and again only when what it holds changes. Holding none, or Podster not saying, is said nothing.
    */
   private tellHeldGrants(workspace: string, facts: Parameters<typeof heldGrantsLine>[0]) {
     const line = heldGrantsLine(facts);
@@ -218,10 +218,10 @@ export class RoomFacts {
       this.toldGrants.delete(workspace);
       return;
     }
-    const key = (facts.grants ?? []).join(",");
+    const key = heldGrantsKey(facts);
     if (this.toldGrants.get(workspace) === key) return;
     this.toldGrants.set(workspace, key);
-    this.log("held_grants", workspace, key.replace(",", "_"));
+    this.log("held_grants", workspace, key.replaceAll(",", "_"));
     this.deps.prompter.heldGrants?.(line);
   }
 

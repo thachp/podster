@@ -87,11 +87,13 @@ pub(super) fn read(
 /// Nothing of the request, the link's state or other participants' grants. Anyone else gets no `setup` at all. It's a read
 /// of current state and authorizes nothing: a token still needs everything `get_repo_access` checks.
 ///
-/// `grants` (M7 review F-13): while managed repositories are on, the actions among `merge` and `deploy` that the agent
-/// itself holds a live grant for on the linked repository now, as `check_grant` counts it with the giver's standing as
-/// the room records it, so its owner's Runner can say the agent could merge or release though Runner never does. Only the
-/// caller's own rows are read; `deploy` only while release is switched on for the deployment (`releases_on`), as the
-/// grants read lists it. An empty list is "none now"; left out, while managed repositories are off, is unknown.
+/// `grants` (M7 review F-13): the actions among `merge` and `deploy` that the agent itself holds a live grant for on the
+/// linked repository now, as `check_grant` counts it with the giver's standing as the room records it, so its owner's
+/// Runner can say the agent could merge or release though Runner never does. Only the caller's own rows are read. `merge`
+/// only while managed repositories are on; `deploy` while release is switched on for the deployment (`releases_on`), as
+/// the grants read lists it, whatever the managed switch, since the release routes don't follow it. Sent only when it
+/// isn't empty, so a Runner that refuses an unknown key keeps working wherever its agent holds neither: left out means
+/// none held or not known. It adds nothing the agent couldn't learn: grant events naming it as subject are in its activity.
 pub(super) fn with_setup_facts(
     sql: &SqlStorage,
     who: &Participant,
@@ -123,15 +125,16 @@ pub(super) fn with_setup_facts(
             setup["repository"] = json!({ "full_name": link["full_name"], "provider_repo_id": link["provider_repo_id"] });
         }
     }
-    if managed {
-        let mut held = vec![];
-        for action in [GrantAction::Merge, GrantAction::Deploy] {
-            if (action != GrantAction::Deploy || releases_on)
-                && holds_live(sql, who.caller.id.as_str(), action, now)?
-            {
-                held.push(action.name());
-            }
+    let mut held = vec![];
+    for (action, on) in [
+        (GrantAction::Merge, managed),
+        (GrantAction::Deploy, releases_on),
+    ] {
+        if on && holds_live(sql, who.caller.id.as_str(), action, now)? {
+            held.push(action.name());
         }
+    }
+    if !held.is_empty() {
         setup["grants"] = json!(held);
     }
     read["setup"] = setup;

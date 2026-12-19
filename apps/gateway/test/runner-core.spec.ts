@@ -900,8 +900,8 @@ describe("Runner's core against the gateway", () => {
     const identity = (await poller.request("get_identity")) as { org_id: string };
     const read = readRoomFacts(id, await poller.request("get_workspace", { workspace_id: id }));
     // Its own organization's room: the organization is told. It holds no push grant, so the repository isn't: unknown.
-    // With managed repositories off here, its held merge and deploy grants (F-13) aren't told either: no `grants`, which
-    // is unknown, and Runner says nothing of them (apps/api's setup-facts spec covers the grants themselves).
+    // It holds no merge or deploy grant (F-13), so there's no `grants` and Runner says nothing of them (apps/api's
+    // setup-facts spec covers the grants themselves).
     expect(read).toEqual({ ok: true, facts: { room_id: id, org_id: person.org } });
     if (!read.ok) return;
     const plan = planSetup({ existing: null, owner_org: identity.org_id, facts: read.facts, workspace_root: "/work/podster", allow_room_org: false, runner_home: "/home/owner/.podster-runner" });

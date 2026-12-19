@@ -151,7 +151,7 @@ class FakePrompter {
   };
 }
 
-async function setup(config: unknown | (() => unknown) = policyConfig(), extra: { repository?: RepositoryPath; roles?: { pass(signal: AbortSignal): Promise<void> }; publicShare?: unknown; sightings?: LifecycleDeps["sightings"]; specialists?: LifecycleDeps["specialists"]; machineHome?: LifecycleDeps["machineHome"]; networkAck?: unknown } = {}) {
+async function setup(config: unknown | (() => unknown) = policyConfig(), extra: { repository?: RepositoryPath; roles?: { pass(signal: AbortSignal): Promise<void> }; publicShare?: unknown; sightings?: LifecycleDeps["sightings"]; specialists?: LifecycleDeps["specialists"]; machineHome?: LifecycleDeps["machineHome"]; networkAck?: unknown; networkAckWrite?: LifecycleDeps["networkAckWrite"] } = {}) {
   const clock = new TestClock();
   const gateway = new FakeGateway(clock);
   const secrets = new MemorySecretStore();
@@ -1049,7 +1049,7 @@ describe("step 10: the repository path in the lifecycle", () => {
     }
   }
 
-  async function repoSetup(config: unknown | (() => unknown) = repoConfig(), extra: { networkAck?: unknown } = {}) {
+  async function repoSetup(config: unknown | (() => unknown) = repoConfig(), extra: { networkAck?: unknown; networkAckWrite?: LifecycleDeps["networkAckWrite"] } = {}) {
     const repo = new FakeRepository();
     const t = await setup(config, { repository: repo, ...extra });
     repo.timeline = t.timeline;
@@ -1081,8 +1081,40 @@ describe("step 10: the repository path in the lifecycle", () => {
 
   describe("F-5: shell, a listed host and a repository not read as public", () => {
     const HOSTS = ["registry.npmjs.org"];
-    const shellConfig = () => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, repository: SCOPE, tools: ["read", "write", "shell"], network: HOSTS }] });
-    const ack = { version: 1, rooms: [{ room_id: ROOM, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: HOSTS, accepted_at: 0 }] };
+    const shellConfig = (tools = ["read", "write", "shell"]) => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, repository: SCOPE, tools, network: HOSTS }] });
+    const ack = { version: 1, rooms: [{ room_id: ROOM, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: HOSTS, shell: true, accepted_at: 0 }] };
+
+    it("lapses when the room's shell is removed, so putting it back asks again, and writes the record without it", async () => {
+      let policy = shellConfig();
+      let record: unknown = structuredClone(ack);
+      const written: unknown[] = [];
+      const t = await repoSetup(() => policy, { networkAck: () => record, networkAckWrite: async (r) => void written.push((record = structuredClone(r))) });
+      t.offer(detail("tsk_a"));
+      await t.pass();
+      expect(t.entry("tsk_a").consumed?.mode).toBe("unattended");
+      // The owner takes the shell away; Runner's next pass sees it and removes the acknowledgement.
+      policy = shellConfig(["read", "write"]);
+      await t.pass();
+      expect(written).toEqual([{ version: 1, rooms: [] }]);
+      expect(t.logged.map((l) => JSON.parse(l)).find((l) => l.at === "lifecycle.network_ack")).toEqual({ at: "lifecycle.network_ack", outcome: "lapsed", agent: AGENT, count: 1 });
+      // Shell back, same hosts: it asks again.
+      policy = shellConfig();
+      t.offer(detail("tsk_b"));
+      await t.pass();
+      expect(t.prompter.asked.map((v) => [v.task_id, v.reason, v.shell_network])).toEqual([["tsk_b", "shell_network_not_acknowledged", { listed: true, listed_covered: false, task_hosts: false }]]);
+    });
+
+    it("stops an unattended run at its next check-in when the acknowledgement is withdrawn mid-run", async () => {
+      let record: unknown = structuredClone(ack);
+      const t = await repoSetup(shellConfig(), { networkAck: () => record });
+      t.adapter.finishWith = null;
+      t.offer(detail("tsk_a"));
+      t.clock.onIdle = () => void (record = null);
+      await t.pass();
+      expect(t.adapter.starts).toHaveLength(1);
+      expect(t.adapter.stops).toBeGreaterThanOrEqual(1);
+      expect(t.entry("tsk_a")).toMatchObject({ outcome: "policy_changed" });
+    });
 
     it("asks the owner first without the acknowledgement, naming the code", async () => {
       const t = await repoSetup(shellConfig());

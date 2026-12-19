@@ -144,7 +144,7 @@ export function askScreen(view: AskView, width = 80): { screen: string; cut: boo
     `  room ${view.workspace_id} (${view.room_visibility}), task ${view.task_id}`,
     `  why it asks: ${view.reason}`,
     ...(view.reason === "trust_statement_not_accepted" ? trustPointer(view.workspace_id).map((l) => `  ${l}`) : []),
-    ...(view.reason === "shell_network_not_acknowledged" ? networkPointer(view.workspace_id).map((l) => `  ${l}`) : []),
+    ...(view.reason === "shell_network_not_acknowledged" ? networkPointer(view.workspace_id, view.shell_network).map((l) => `  ${l}`) : []),
     ...(view.public_share_held === true ? sharePointer(view.workspace_id).map((l) => `  ${l}`) : []),
     `  requester: ${view.requester}`,
     ...view.authors.map((a) => `  ${a.input} written by: ${a.authors.join(", ")}`),

@@ -16,6 +16,7 @@ import {
   networkPointer,
   networkScreen,
   parseNetworkRecord,
+  prunedNetworkRecord,
   TRUST_STATEMENT,
   TRUST_STATEMENT_SHA256,
   TRUST_STATEMENT_VERSION,
@@ -72,8 +73,8 @@ const input = (extra: Record<string, unknown> = {}) => ({
   now: NOW,
   ...extra,
 });
-const acked = (hosts: string[] = HOSTS) => [{ room_id: ROOM, hosts: [...hosts].sort() }];
-const stored = (extra: Record<string, unknown> = {}) => ({ room_id: ROOM, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: [...HOSTS].sort(), accepted_at: NOW - 1, ...extra });
+const acked = (hosts: string[] = HOSTS) => [{ room_id: ROOM, hosts: [...hosts].sort(), shell: true }];
+const stored = (extra: Record<string, unknown> = {}) => ({ room_id: ROOM, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: [...HOSTS].sort(), shell: true, accepted_at: NOW - 1, ...extra });
 
 describe("the trust statement states it (point 3)", () => {
   it("names the acknowledgement and the command, at version 2", () => {
@@ -86,7 +87,7 @@ describe("the trust statement states it (point 3)", () => {
 
 describe("unattended runs with shell, a host and a private repository need it", () => {
   it("asks without it, and runs with it", () => {
-    for (const given of [undefined, [], null, "x", [{ room_id: "ws_other", hosts: HOSTS }], [{ room_id: ROOM }], [{ room_id: ROOM, hosts: ["Not A Host"] }]])
+    for (const given of [undefined, [], null, "x", [{ room_id: "ws_other", hosts: HOSTS, shell: true }], [{ room_id: ROOM }], [{ room_id: ROOM, hosts: ["Not A Host"], shell: true }], [{ room_id: ROOM, hosts: [...HOSTS].sort() }], [{ room_id: ROOM, hosts: [...HOSTS].sort(), shell: false }]])
       expect(evaluate(input(given === undefined ? {} : { network_acknowledged: given }))).toMatchObject({ outcome: "ask", reason: "shell_network_not_acknowledged" });
     expect(evaluate(input({ network_acknowledged: acked() }))).toMatchObject({ outcome: "run", reason: "unattended_eligible" });
   });
@@ -119,11 +120,30 @@ describe("unattended runs with shell, a host and a private repository need it", 
   });
 
   it("tells the owner on the ask screen how to acknowledge it, and only there", () => {
-    const view = { workspace_id: ROOM, task_id: "tsk_one", room_visibility: "private" as const, reason: "shell_network_not_acknowledged" as const, requester: "per_Person1@org_owner", authors: [], inputs: [], tools: [], network: [], repository: null, caps: CAPS };
+    const view = { workspace_id: ROOM, task_id: "tsk_one", room_visibility: "private" as const, reason: "shell_network_not_acknowledged" as const, shell_network: { listed: true, listed_covered: false, task_hosts: false }, requester: "per_Person1@org_owner", authors: [], inputs: [], tools: [], network: [], repository: null, caps: CAPS };
     const screen = askScreen(view as never).screen;
-    for (const line of networkPointer(ROOM)) expect(screen).toContain(line);
+    for (const line of networkPointer(ROOM, view.shell_network)) expect(screen).toContain(line);
     expect(screen).toContain(`podster trust ${ROOM} --network`);
+    expect(screen).not.toContain("allowed for this task only");
     expect(askScreen({ ...view, reason: "room_ask_first" } as never).screen).not.toContain("--network");
+  });
+
+  it("says a host allowed for one task always asks, and prints the command only where it would help", () => {
+    const screen = (shell_network: { listed: boolean; listed_covered: boolean; task_hosts: boolean }) =>
+      askScreen({ workspace_id: ROOM, task_id: "tsk_one", room_visibility: "private", reason: "shell_network_not_acknowledged", shell_network, requester: "per_Person1@org_owner", authors: [], inputs: [], tools: [], network: [], repository: null, caps: CAPS } as never).screen;
+    // Listed hosts already covered: only the task's own host asks, so no command.
+    const covered = screen({ listed: true, listed_covered: true, task_hosts: true });
+    expect(covered).toContain("A host allowed for one task always makes an unattended run");
+    expect(covered).toContain("covers only the hosts the room's policy lists");
+    expect(covered).not.toContain("--network");
+    // A room with no listed hosts: the command could never help.
+    const none = screen({ listed: false, listed_covered: false, task_hosts: true });
+    expect(none).toContain("A host allowed for one task always makes an unattended run");
+    expect(none).not.toContain("--network");
+    // Listed hosts not covered, plus a task-only host: both said, and the command, which covers the listed ones.
+    const both = screen({ listed: true, listed_covered: false, task_hosts: true });
+    expect(both).toContain("A host allowed for one task always makes an unattended run");
+    expect(both).toContain(`podster trust ${ROOM} --network`);
   });
 
   it("is named in setup's preview with the exact command", () => {
@@ -142,7 +162,7 @@ describe("the record", () => {
   });
 
   it("reads anything but Runner's own record as none", () => {
-    for (const raw of [null, undefined, [], { version: 2, rooms: [stored()] }, { version: 1, rooms: [stored(), stored()] }, { version: 1, rooms: [stored({ extra: 1 })] }, { version: 1, rooms: [stored({ hosts: [] })] }, { version: 1, rooms: [stored({ hosts: ["pypi.org", "pypi.org"] })] }, { version: 1, rooms: [stored({ hosts: ["registry.npmjs.org", "pypi.org"] })] }, { version: 1, rooms: [stored({ hosts: ["localhost.localhost"] })] }])
+    for (const raw of [null, undefined, [], { version: 2, rooms: [stored()] }, { version: 1, rooms: [stored(), stored()] }, { version: 1, rooms: [stored({ extra: 1 })] }, { version: 1, rooms: [stored({ hosts: [] })] }, { version: 1, rooms: [stored({ hosts: ["pypi.org", "pypi.org"] })] }, { version: 1, rooms: [stored({ hosts: ["registry.npmjs.org", "pypi.org"] })] }, { version: 1, rooms: [stored({ hosts: ["localhost.localhost"] })] }, { version: 1, rooms: [stored({ shell: false })] }, { version: 1, rooms: [{ ...stored(), shell: undefined }] }])
       expect(acknowledgedNetwork(raw, NOW)).toEqual([]);
   });
 
@@ -151,6 +171,18 @@ describe("the record", () => {
     const next = withNetworkAcknowledgement(parseNetworkRecord({ version: 1, rooms: [stored({ hosts: ["pypi.org"], accepted_at: 5 }), other] }), ROOM, HOSTS, NOW);
     expect(next?.rooms).toEqual([other, stored({ accepted_at: NOW })]);
     expect(withNetworkAcknowledgement(null, ROOM, [], NOW)).toBeNull();
+  });
+
+  it("leaves out an acknowledgement the policy no longer matches: shell removed, other hosts, or the room gone", () => {
+    const raw = { version: 1, rooms: [stored()] };
+    const room = (extra: Record<string, unknown> = {}) => ({ room_id: ROOM, tools: ["read", "shell"], network: [...HOSTS], ...extra });
+    expect(prunedNetworkRecord(raw, [room()])).toEqual({ record: raw, changed: false });
+    // The listed order doesn't matter, only the set.
+    expect(prunedNetworkRecord(raw, [room({ network: [...HOSTS].reverse() })])?.changed).toBe(false);
+    for (const rooms of [[room({ tools: ["read"] })], [room({ network: [HOSTS[0]] })], [room({ network: [...HOSTS, "crates.io"] })], [room({ room_id: "ws_other" })], []])
+      expect(prunedNetworkRecord(raw, rooms)).toEqual({ record: { version: 1, rooms: [] }, changed: true });
+    // A record that isn't Runner's is left alone, and counts as none.
+    expect(prunedNetworkRecord({ nonsense: true }, [room()])).toBeNull();
   });
 
   it("shows the room, every host, the version, the hash and the word", () => {

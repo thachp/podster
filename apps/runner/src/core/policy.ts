@@ -449,7 +449,7 @@ export type EvaluateInput = {
   task_hosts?: unknown;
   /**
    * F-5 of the M7 security review: the rooms whose owner acknowledged the shell-and-network combination under the
-   * current trust statement on this machine, each with the exact hosts acknowledged (`acknowledgedNetwork` in `trust.ts`,
+   * current trust statement on this machine, each with the exact hosts acknowledged and `shell: true` (`acknowledgedNetwork` in `trust.ts`,
    * from Runner's own `shell-network.json`, never the policy file or Podster). Missing or malformed is none.
    */
   network_acknowledged?: unknown;
@@ -950,13 +950,14 @@ function decide(input: EvaluateInput): Decision {
 }
 
 /**
- * F-5: whether an acknowledgement for this room covers it: its hosts exactly the room's listed hosts (as a set), so a
- * changed list lapses it, and every host the run would reach among them, so a host allowed for one task only asks.
+ * F-5: whether an acknowledgement for this room covers it: made with the shell listed, its hosts exactly the room's listed
+ * hosts (as a set), so a changed list lapses it, and every host the run would reach among them, so a host allowed for one
+ * task only asks.
  */
 function networkAcknowledged(given: unknown, room_id: string, listed: readonly string[], reached: readonly string[]): boolean {
   if (!Array.isArray(given)) return false;
   const entry = given.find((a): a is Obj => isObj(a) && a.room_id === room_id);
-  if (!entry || !Array.isArray(entry.hosts) || !entry.hosts.every(isHost)) return false;
+  if (!entry || entry.shell !== true || !Array.isArray(entry.hosts) || !entry.hosts.every(isHost)) return false;
   const hosts = new Set(entry.hosts as string[]);
   const named = new Set(listed);
   return hosts.size === named.size && [...named].every((h) => hosts.has(h)) && reached.every((h) => hosts.has(h));

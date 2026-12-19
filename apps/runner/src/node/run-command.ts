@@ -92,6 +92,7 @@ export async function runInbox(deps: RunInboxDeps): Promise<LoopOutcome> {
         trust: trustFile(deps.home),
         publicShare: trustFile(deps.home, SHARE_FILE),
         networkAck: trustFile(deps.home, NETWORK_FILE),
+        networkAckWrite: (record) => writeTrustRecord(deps.home, record, NETWORK_FILE),
         specialists: () => readChoiceFile(deps.home),
         // Issue 1046: the hosts each run's egress proxy refused, from the task container's sandbox, and the owner's answers
         // to site requests, which only `config network` writes.

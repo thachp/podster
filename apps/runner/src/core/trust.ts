@@ -364,10 +364,13 @@ export function shareScreen(room_id: string, sighting: RoomSighting): string {
  *
  * - **Accepted only through `podster trust <ws_…> --network`,** at a terminal, by typing `acknowledge`. The command reads
  *   the room's entry in `policy.json` and is offered only for a room that lists `shell` and at least one host.
- * - **Bound** to the room, the trust statement's version and SHA-256 (so a changed statement asks again), and the exact
- *   host list the owner's policy named when accepted, in Runner's own `shell-network.json`, never sent to Podster.
+ * - **Bound** to the room, the trust statement's version and SHA-256 (so a changed statement asks again), the exact host
+ *   list the owner's policy named when accepted, and the `shell` tool being listed, in Runner's own `shell-network.json`,
+ *   never sent to Podster.
  * - **It lapses** when the room's listed hosts differ from the recorded ones, and a run whose hosts aren't all among them
- *   (a host allowed for one task only) asks too. A room without `shell` doesn't need it.
+ *   (a host allowed for one task only) asks too. Whenever `run` reads the policy and sees the room without `shell`, with
+ *   other hosts, or gone, it removes the acknowledgement from the record (`prunedNetworkRecord`), so putting `shell` or a
+ *   host back asks again. A change made and undone while `run` isn't reading the policy can't be seen; the docs say so.
  * - **Without it,** such a room's unattended runs ask the owner first (`shell_network_not_acknowledged`); attended runs are
  *   unchanged. A repository counts as private until Runner's own GitHub read has found it public (fail closed).
  */
@@ -385,6 +388,8 @@ export type NetworkAcknowledgement = {
   statement_sha256: string;
   /** The room's `network` hosts when acknowledged, sorted, each once. */
   hosts: string[];
+  /** The room listed the `shell` tool when acknowledged: always true, so the record says what it covers. */
+  shell: true;
   accepted_at: number;
 };
 export type NetworkRecord = { version: 1; rooms: NetworkAcknowledgement[] };
@@ -395,11 +400,11 @@ const isHostList = (v: unknown): v is string[] =>
 
 /** The acknowledgements as Runner wrote them, or null for anything else. */
 export function parseNetworkRecord(raw: unknown): NetworkRecord | null {
-  const rooms = parseRooms(raw, ["room_id", "statement_version", "statement_sha256", "hosts", "accepted_at"], (r) => {
-    const { room_id, statement_version, statement_sha256, hosts, accepted_at } = r;
+  const rooms = parseRooms(raw, ["room_id", "statement_version", "statement_sha256", "hosts", "shell", "accepted_at"], (r) => {
+    const { room_id, statement_version, statement_sha256, hosts, shell, accepted_at } = r;
     if (!isTrustRoomId(room_id) || !isCount(statement_version) || statement_version < 1) return null;
-    if (typeof statement_sha256 !== "string" || !HEX64.test(statement_sha256) || !isHostList(hosts) || !isCount(accepted_at)) return null;
-    return { room_id, statement_version, statement_sha256, hosts: [...hosts], accepted_at };
+    if (typeof statement_sha256 !== "string" || !HEX64.test(statement_sha256) || !isHostList(hosts) || shell !== true || !isCount(accepted_at)) return null;
+    return { room_id, statement_version, statement_sha256, hosts: [...hosts], shell: true as const, accepted_at };
   });
   return rooms === null ? null : { version: 1, rooms };
 }
@@ -408,12 +413,12 @@ export function parseNetworkRecord(raw: unknown): NetworkRecord | null {
  * The current acknowledgements, as the run policy takes them (`network_acknowledged`): of this trust statement's version
  * and exact text, no later than `now`, sorted by room. Anything that isn't Runner's record counts as none.
  */
-export function acknowledgedNetwork(raw: unknown, now: number): { room_id: string; hosts: string[] }[] {
+export function acknowledgedNetwork(raw: unknown, now: number): { room_id: string; hosts: string[]; shell: true }[] {
   const record = parseNetworkRecord(raw);
   if (record === null || !isCount(now)) return [];
   return record.rooms
     .filter((a) => a.statement_version === TRUST_STATEMENT_VERSION && a.statement_sha256 === TRUST_STATEMENT_SHA256 && a.accepted_at <= now)
-    .map((a) => ({ room_id: a.room_id, hosts: [...a.hosts] }))
+    .map((a) => ({ room_id: a.room_id, hosts: [...a.hosts], shell: true as const }))
     .sort((a, b) => (a.room_id < b.room_id ? -1 : a.room_id > b.room_id ? 1 : 0));
 }
 
@@ -425,17 +430,44 @@ export function withNetworkAcknowledgement(record: NetworkRecord | null, room_id
   const sorted = [...new Set(hosts)].sort();
   if (!isTrustRoomId(room_id) || !isHostList(sorted) || !isCount(now)) return null;
   const others = (record?.rooms ?? []).filter((a) => a.room_id !== room_id);
-  return { version: 1, rooms: [...others, { room_id, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: sorted, accepted_at: now }] };
+  return { version: 1, rooms: [...others, { room_id, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: sorted, shell: true, accepted_at: now }] };
 }
 
-/** Where Runner points the owner to it: the ask screen and setup's preview. */
-export function networkPointer(room_id: string): string[] {
-  return [
-    `This room has "shell" and a listed network host, and Runner hasn't read its repository as public, so its unattended`,
-    "runs ask you first until you acknowledge that combination for the room's exact hosts: a run holds private code, can",
-    "read words no one in your organization wrote, and can send data to those hosts.",
-    `Read it and acknowledge it at a terminal with: podster trust ${room_id} --network`,
-  ];
+/**
+ * The record without the acknowledgements the owner's policy no longer matches: a room it doesn't name, a room without the
+ * `shell` tool, or a room whose listed hosts aren't exactly the recorded ones. `run` writes the result back when
+ * `changed`, so the acknowledgement stays gone and putting `shell` or a host back asks again. Null for a record that isn't
+ * Runner's, which is left alone and counts as none.
+ */
+export function prunedNetworkRecord(raw: unknown, rooms: readonly { room_id: string; tools: readonly string[]; network: readonly string[] }[]): { record: NetworkRecord; changed: boolean } | null {
+  const record = parseNetworkRecord(raw);
+  if (record === null) return null;
+  const kept = record.rooms.filter((a) => {
+    const room = rooms.find((r) => r.room_id === a.room_id);
+    if (!room || !room.tools.includes("shell")) return false;
+    const listed = new Set(room.network);
+    return listed.size === a.hosts.length && a.hosts.every((h) => listed.has(h));
+  });
+  return { record: { version: 1, rooms: kept }, changed: kept.length !== record.rooms.length };
+}
+
+/**
+ * What the ask screen says for `shell_network_not_acknowledged`. `listed`: the room's policy lists hosts; `listed_covered`:
+ * a current acknowledgement already covers them; `task_hosts`: this run would also reach a host allowed for this task
+ * only. The command is printed only where it would help: when listed hosts aren't covered yet.
+ */
+export function networkPointer(room_id: string, view: { listed: boolean; listed_covered: boolean; task_hosts: boolean } = { listed: true, listed_covered: false, task_hosts: false }): string[] {
+  const lines = [`This room has "shell" and Runner hasn't read its repository as public, so a run here holds private code, can read words`, "no one in your organization wrote, and can send data to the hosts it reaches."];
+  if (view.task_hosts) {
+    lines.push(
+      "This run would reach a host allowed for this task only. A host allowed for one task always makes an unattended run",
+      "here ask you first: the shell-and-network acknowledgement covers only the hosts the room's policy lists.",
+    );
+  }
+  if (view.listed && !view.listed_covered) {
+    lines.push("Unattended runs ask you first until you acknowledge this for the room's exact listed hosts.", `Read it and acknowledge it at a terminal with: podster trust ${room_id} --network`);
+  }
+  return lines;
 }
 
 /** The screen `trust --network` shows before asking: the room, its exact hosts, what it means, and what's recorded. */
@@ -453,8 +485,8 @@ export function networkScreen(room_id: string, hosts: readonly string[]): string
     "  what a run reads while it works. This is point 3 of Runner's trust statement.",
     "",
     `Typing ${NETWORK_WORD} records, in ${NETWORK_FILE} on this machine only, that you acknowledged this for ${room_id}`,
-    `with exactly these hosts, under version ${TRUST_STATEMENT_VERSION} of the trust statement (SHA-256 ${TRUST_STATEMENT_SHA256}), and when.`,
-    "Nothing is sent to Podster. If the room's hosts change, or the trust statement does, Runner asks again. It doesn't",
+    `with exactly these hosts and the "shell" tool, under version ${TRUST_STATEMENT_VERSION} of the trust statement (SHA-256 ${TRUST_STATEMENT_SHA256}), and when.`,
+    "Nothing is sent to Podster. If the room's hosts change, its shell is removed, or the trust statement changes, Runner asks again. It doesn't",
     `switch the room to unattended runs, and the trust statement is still needed. Anything else records nothing.`,
     "",
   ].join("\n");

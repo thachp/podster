@@ -133,6 +133,8 @@ export async function runConfigNetwork(deps: ConfigNetworkDeps): Promise<number>
     terminal.write(requestScreen(request, i + 1, open.length));
     const choice = (await terminal.question(CHOICES)).trim().toLowerCase();
     let outcome: SiteOutcome | null = null;
+    // F-5: the room has shell and a repository, so a host added to its list lapses its shell-and-network acknowledgement.
+    let lapses = false;
     if (choice === "l") {
       // Leave it out only narrows: one Podster never confirmed has no row to close and is recorded here alone.
       if (request.request_id === null || (await closeFirst(deps, closer, request, "left_out"))) outcome = "left_out";
@@ -146,6 +148,7 @@ export async function runConfigNetwork(deps: ConfigNetworkDeps): Promise<number>
         } else {
           const added = await allowInRoom(deps, closer, request);
           if (added) outcome = "added";
+          if (added && added.shell_network) lapses = true;
         }
       } else say("Not allowed. Nothing was recorded for this request.");
     } else {
@@ -166,7 +169,11 @@ export async function runConfigNetwork(deps: ConfigNetworkDeps): Promise<number>
         ? `Left out. Runner won't ask about ${request.host} in this room for 30 days.`
         : outcome === "added_once"
           ? `Allowed for task ${request.task_id} only, from its next run on this machine, until the task leaves it.`
-          : `Added ${request.host} to the room's network in policy.json. Runs there reach it from their next evaluation.`,
+          : `Added ${request.host} to the room's network in policy.json. Runs there reach it from their next evaluation.${
+              lapses
+                ? ` This room has "shell" and a repository, so its shell-and-network acknowledgement no longer covers its hosts: unattended runs there ask you first until you run \`podster trust ${request.workspace_id} --network\` again, unless Runner has read the repository as public.`
+                : ""
+            }`,
     );
   }
   say(`${answered} of ${open.length} answered.`);
@@ -219,7 +226,22 @@ async function closeFirst(deps: ConfigNetworkDeps, closer: () => Promise<SiteClo
  * Adds the host to the room's local list: the edit is worked out first, then Podster's request is closed as `added`, and
  * only then is policy.json written. True once policy.json holds it.
  */
-async function allowInRoom(deps: ConfigNetworkDeps, closer: () => Promise<SiteCloser>, request: SiteRequest): Promise<boolean> {
+/**
+ * F-5: whether the room's entry in the policy text has the `shell` tool and a repository, so adding a host there lapses
+ * its shell-and-network acknowledgement. False for anything that doesn't read.
+ */
+function shellNetworkRoom(text: string, room_id: string): boolean {
+  try {
+    const rooms = (JSON.parse(text) as { rooms?: unknown }).rooms;
+    const room = Array.isArray(rooms) ? (rooms as { room_id?: unknown; tools?: unknown; repository?: unknown }[]).find((r) => r?.room_id === room_id) : undefined;
+    return !!room && Array.isArray(room.tools) && room.tools.includes("shell") && room.repository !== null && room.repository !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** Adds the host to the room in policy.json, after closing Podster's request: false when nothing was added. */
+async function allowInRoom(deps: ConfigNetworkDeps, closer: () => Promise<SiteCloser>, request: SiteRequest): Promise<false | { shell_network: boolean }> {
   const { say } = deps;
   const text = await deps.policy.read().catch(() => null);
   if (text === null) {
@@ -240,10 +262,10 @@ async function allowInRoom(deps: ConfigNetworkDeps, closer: () => Promise<SiteCl
   if (!(await closeFirst(deps, closer, request, "added"))) return false;
   if (!change.ok) {
     say(`policy.json already lists ${request.host} for this room.`);
-    return true;
+    return { shell_network: false };
   }
   const written = await deps.policy.write(change.text, text);
-  if (written === "written") return true;
+  if (written === "written") return { shell_network: shellNetworkRoom(text, request.workspace_id) };
   say(
     written === "changed"
       ? "policy.json changed while you answered, so Runner didn't write it. Podster's request is closed; run `podster config network` again to add the host. Nothing was recorded for this request."

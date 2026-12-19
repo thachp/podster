@@ -112,7 +112,7 @@
 import type { GateCounts, RunAdapter, RunHandle, RunReport, ScratchCounts, StopResult } from "./adapter.js";
 import { GatewayError, meaningOf, roomAccessEnded } from "./errors.js";
 import { retryWait } from "./retry.js";
-import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
+import { acceptedRooms, acknowledgedNetwork, prunedNetworkRecord, type NetworkRecord, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
 import { consumeRunDecision, effectiveRoom, evaluate, factsFit, factsKey, rulesRevisionOf, type RoomRules, ideasOf, workLogOf, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, runShapeOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
 import { deliverableOfFactsKey, type DeliverableType } from "./deliverables.js";
@@ -214,6 +214,12 @@ export type AskView = {
    * public-sharing acknowledgement, so the screen says how to accept it (2026-11-27).
    */
   public_share_held?: boolean;
+  /**
+   * F-5, for `shell_network_not_acknowledged` only: whether the room's policy lists hosts, whether a current
+   * acknowledgement already covers them, and whether this run would also reach a host allowed for this task only, so the
+   * screen prints the command only where it would help.
+   */
+  shell_network?: { listed: boolean; listed_covered: boolean; task_hosts: boolean };
   requester: string;
   authors: RunFacts["authors"];
   tools: RunFacts["tools"];
@@ -291,7 +297,7 @@ export interface RepositoryPath {
    * branch's head, or `continue_from` (what Runner last pushed) while the task branch on GitHub still points at it.
    * Answers that commit, verified as the checkout's head with nothing changed.
    */
-  prepare(task: RepoTask & { continue_from: string | null }, signal: AbortSignal): Promise<{ repository_id: string; base_commit: string }>;
+  prepare(task: RepoTask & { continue_from: string | null }, signal: AbortSignal): Promise<{ repository_id: string; base_commit: string; public?: boolean }>;
   /** After the run's container is confirmed stopped: commit on top of `base_commit`, push the task branch, open its pull request. */
   publish(task: RepoTask & { base_commit: string; reviewed?: boolean } & Partial<PublishWords>, signal: AbortSignal): Promise<Publication>;
   /**
@@ -330,6 +336,17 @@ export type LifecycleDeps = {
    * read afresh on every evaluation. Missing, or a read that throws, is none, so every public room's words are held.
    */
   publicShare?: unknown | (() => unknown | Promise<unknown>);
+  /**
+   * The owner's shell-and-network acknowledgements (F-5 of the M7 security review): Runner's own `shell-network.json`,
+   * read afresh on every evaluation. Missing, or a read that throws, is none, so an unattended room with shell, a listed
+   * host and a repository not read as public asks.
+   */
+  networkAck?: unknown | (() => unknown | Promise<unknown>);
+  /**
+   * F-5: writes `shell-network.json` back without the acknowledgements the policy no longer matches (a room without
+   * `shell`, with other hosts, or gone), so putting them back asks again. Without it, they're left out in memory only.
+   */
+  networkAckWrite?: (record: NetworkRecord) => Promise<void>;
   /**
    * What Runner last saw of each room's visibility (`room-visibility.json`), which binds a public-sharing acknowledgement
    * to the room's current public stretch. Read and written on each evaluation that sees a room; without it, or when a
@@ -458,6 +475,13 @@ export class Lifecycle {
   /** What the owner approved on an ask, by task, until it's issued: it holds only while a fresh read still matches. */
   /** Public rooms set to share whose words the last evaluation held for want of the public-sharing acknowledgement. */
   private readonly shareHeld = new Set<string>();
+  /**
+   * F-5: what Runner's own latest GitHub read said of each repository, by its numeric ID: true public, false private. In
+   * memory only, so after a restart every repository counts as private again until a checkout reads it.
+   */
+  private readonly repoPublic = new Map<number, boolean>();
+  /** F-5: what the ask screen says for a task's latest `shell_network_not_acknowledged`, by task. */
+  private readonly networkViews = new Map<string, { listed: boolean; listed_covered: boolean; task_hosts: boolean }>();
   private readonly approvals = new Map<string, { hash: string; version: number; facts: string }>();
   /** Each finished run's structured result, by task, until it's submitted: in memory only, never stored or logged. */
   private readonly results = new Map<string, { run_ref: string; result: RunResult }>();
@@ -682,7 +706,34 @@ export class Lifecycle {
     return Object.values(this.state.entries).filter((e) => e.phase === phase);
   }
 
+  /**
+   * F-5: the current shell-and-network acknowledgements, as the run policy takes them, after leaving out any the policy's
+   * rooms no longer match (`prunedNetworkRecord`) and writing that back, so a removed shell or a changed host list stays
+   * lapsed when put back. Without readable rooms, the record is read as it is.
+   */
+  private async networkAcks(rooms: readonly RoomPolicyLike[] | null): Promise<ReturnType<typeof acknowledgedNetwork>> {
+    const raw = this.deps.networkAck === undefined ? null : await readConfig(this.deps.networkAck);
+    if (rooms === null) return acknowledgedNetwork(raw, this.now());
+    const pruned = prunedNetworkRecord(raw, rooms);
+    if (pruned === null) return [];
+    if (pruned.changed) {
+      const lapsed = (raw as { rooms: unknown[] }).rooms.length - pruned.record.rooms.length;
+      try {
+        await this.deps.networkAckWrite?.(pruned.record);
+        this.deps.log("lifecycle.network_ack", "lapsed", { agent: this.deps.poller.agentId, count: lapsed });
+      } catch {
+        this.deps.log("lifecycle.network_ack", "write_failed", { agent: this.deps.poller.agentId, count: lapsed });
+      }
+    }
+    return acknowledgedNetwork(pruned.record, this.now());
+  }
+
   private async work(signal: AbortSignal): Promise<TickOutcome> {
+    // F-5: a shell or host change the policy shows now lapses a room's acknowledgement, even between tasks.
+    if (this.deps.networkAck !== undefined) {
+      const parsed = parsePolicyConfig(await readConfig(this.deps.config), homeOf(this.deps));
+      if (parsed.ok) await this.networkAcks(parsed.value.rooms);
+    }
     // No run is supervised between passes, so any entry still recorded as running is an orphan: held (M2 on #458).
     for (const entry of this.entries("running")) await this.holdOrphan(entry, "run_interrupted");
     for (const entry of this.entries("held")) {
@@ -830,6 +881,9 @@ export class Lifecycle {
       budget: this.budget(ownReservation),
       trusted_rooms: acceptedRooms(this.deps.trust === undefined ? null : await readConfig(this.deps.trust), this.now()),
       shared_public_rooms: await this.sharedPublic(entry.workspace_id, detail.provenance),
+      // F-5: from Runner's own record and its own GitHub reads, never the policy file or Podster.
+      network_acknowledged: await this.networkAcks(parsed.ok ? parsed.value.rooms : null),
+      public_repositories: [...this.repoPublic].filter(([, open]) => open).map(([id]) => id),
       // Issue 1029: from this pairing's own stored grants; an older pairing holds neither.
       references_held: REFERENCE_CAPABILITIES.every((c) => granted.has(c)),
       ...(rules.kind === "rules" ? { room_rules: { revision: rules.revision, rules: rules.rules } } : {}),
@@ -849,6 +903,14 @@ export class Lifecycle {
     if (held && !this.shareHeld.has(entry.workspace_id)) this.log("lifecycle.decision", "held", entry, { code: "public_share_not_acknowledged" });
     if (held) this.shareHeld.add(entry.workspace_id);
     else this.shareHeld.delete(entry.workspace_id);
+    // F-5: what the ask screen can usefully say. A host allowed for this task only always asks, so the command is shown
+    // only while the room's listed hosts aren't covered yet.
+    if (decision.outcome === "ask" && decision.reason === "shell_network_not_acknowledged" && local) {
+      const listed = local.network.length > 0;
+      const task_hosts = decision.facts.network.some((h) => !local.network.includes(h));
+      const listed_covered = listed && task_hosts && this.policy.evaluate({ ...evaluation, task_hosts: [] }).reason !== "shell_network_not_acknowledged";
+      this.networkViews.set(key, { listed, listed_covered, task_hosts });
+    } else this.networkViews.delete(key);
     // Podster said this task has no linked repository (`task_not_linked`, the owner's ruling of 2026-11-22): it runs as a
     // task in a room without one, in an empty folder, with no token, commit, push or pull request. Only a server answer
     // sets this, never the task's words; everything else the room's policy says is unchanged.
@@ -1178,7 +1240,8 @@ export class Lifecycle {
       approved = !!held && held.hash === detail.prompt.hash && held.version === task.version && held.facts === factsKey(decision);
       this.approvals.delete(key);
       const narrowed = this.narrowed.get(key);
-      if (!approved) return { view: { ...askView(entry, decision, detail), ...(this.shareHeld.has(entry.workspace_id) ? { public_share_held: true } : {}), ...(narrowed ? { room_rules: { revision: narrowed.revision, narrowed: [...narrowed.narrowed] } } : {}) }, decision };
+      const networkView = this.networkViews.get(key);
+      if (!approved) return { view: { ...askView(entry, decision, detail), ...(this.shareHeld.has(entry.workspace_id) ? { public_share_held: true } : {}), ...(networkView ? { shell_network: { ...networkView } } : {}), ...(narrowed ? { room_rules: { revision: narrowed.revision, narrowed: [...narrowed.narrowed] } } : {}) }, decision };
     }
     // The owner's repository for the room, if any; its base is pinned after the accept, against a fresh checkout.
     const repository = decision.facts.repository;
@@ -1478,6 +1541,9 @@ export class Lifecycle {
       const checkout = await path.prepare({ workspace_id: entry.workspace_id, task_id: entry.task_id, task_folder: facts.task_folder, repository, continue_from: published?.commit ?? null }, signal);
       if (signal.aborted) return "aborted";
       if (checkout.repository_id !== decision.repository_id) throw new RepoPathError("repository_id_mismatch");
+      // F-5: GitHub's read, kept for the evaluation that follows the checkout, so an unattended decision made while the
+      // repository read public no longer runs once it reads private without the acknowledgement (`no_longer_eligible`).
+      if (typeof checkout.public === "boolean") this.repoPublic.set(repository.provider_repo_id, checkout.public);
       base = checkout.base_commit;
     } catch (error) {
       if (signal.aborted) return "aborted";
@@ -1640,6 +1706,7 @@ export class Lifecycle {
     if (open === null && path?.isPublic) {
       try {
         open = await path.isPublic({ workspace_id: entry.workspace_id, task_id: entry.task_id, task_folder: facts.task_folder, repository: facts.repository }, signal ?? new AbortController().signal);
+        this.repoPublic.set(facts.repository.provider_repo_id, open);
       } catch (error) {
         if (!(error instanceof RepoPathError)) throw error;
         open = null;
@@ -2743,3 +2810,6 @@ async function readConfig(config: LifecycleDeps["config"]): Promise<unknown> {
     return null;
   }
 }
+
+/** F-5: what pruning reads of a room in the owner's policy. */
+type RoomPolicyLike = { room_id: string; tools: readonly string[]; network: readonly string[] };

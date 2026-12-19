@@ -521,6 +521,14 @@ describe("podster config network", () => {
     expect(await r.policy()).toBe(r.text);
   });
 
+  it("F-5: in a room with shell and a repository, says adding a host lapses the acknowledgement until `trust --network` runs again", async () => {
+    const f5 = await command(["r", "y"], [request()], { policy: `${JSON.stringify(policyConfig({ tools: ["read", "shell"], network: ["github.com"], repository: { full_name: "podsterdev/todo-app", provider_repo_id: 9001 } }), null, 2)}\n` });
+    expect(f5.code).toBe(0);
+    expect(f5.said.join("\n")).toContain(`unattended runs there ask you first until you run \`podster trust ${ROOM} --network\` again`);
+    const plain = await command(["r", "y"], [request()]);
+    expect(plain.said.join("\n")).not.toContain("--network");
+  });
+
   it("Allow in this room adds that one host to that room in policy.json, on a typed y only", async () => {
     const no = await command(["r", "n"], [request()]);
     expect([no.written, await no.policy()]).toEqual([[], no.text]);

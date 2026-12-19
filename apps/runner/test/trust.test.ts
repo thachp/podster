@@ -65,7 +65,7 @@ const current = (room = ROOM, at = NOW - 1) => ({ room_id: room, statement_versi
 
 describe("the statement's text lives in Runner", () => {
   it("has words, a version and the SHA-256 of exactly those words", () => {
-    expect(TRUST_STATEMENT_VERSION).toBe(1);
+    expect(TRUST_STATEMENT_VERSION).toBe(2);
     expect(TRUST_STATEMENT_SHA256).toBe(createHash("sha256").update(TRUST_STATEMENT, "utf8").digest("hex"));
     expect(TRUST_STATEMENT).toContain(`version ${TRUST_STATEMENT_VERSION}`);
   });

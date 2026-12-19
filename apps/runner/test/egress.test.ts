@@ -427,8 +427,33 @@ describe("the sandbox with a room that lists hosts", () => {
     expect(await sandbox.gone("run-1")).toBe(true);
     expect(logged).toEqual([
       ["adapter.egress", "host_allowed", { run: "run-1", count: 1, host: "registry.npmjs.org" }],
-      ["adapter.egress", "host_refused", { run: "run-1", count: 1, host: "example.com", code: "host_not_listed" }],
+      ["adapter.egress", "host_refused", { run: "run-1", count: 1, code: "host_not_listed" }],
     ]);
+  });
+
+  it("logs refused hosts only as a count per code, never by name (F-11); allowed hosts, which the owner listed, by name", async () => {
+    const chosen = ["exfil-words-here.example", "another-chosen-name.example", "third.example"];
+    const lines = [
+      '{"e":"ready"}',
+      '{"e":"allowed","host":"registry.npmjs.org"}',
+      ...chosen.map((h) => `{"e":"refused","code":"host_not_listed","host":"${h}"}`),
+      `{"e":"refused","code":"port_not_allowed","host":"${chosen[0]}"}`,
+      '{"e":"refused","code":"ip_literal"}',
+    ];
+    const d = fakeDocker({ logs: `${lines.join("\n")}\n` });
+    const logged: Parameters<typeof logLine>[] = [];
+    const sandbox = sandboxOf(d, logged);
+    await sandbox.open(containerSpec("run-1", facts(await temp(), ["registry.npmjs.org"])), new AbortController().signal);
+    await sandbox.kill("run-1");
+    expect(logged).toEqual([
+      ["adapter.egress", "host_allowed", { run: "run-1", count: 1, host: "registry.npmjs.org" }],
+      ["adapter.egress", "host_refused", { run: "run-1", count: 3, code: "host_not_listed" }],
+      ["adapter.egress", "host_refused", { run: "run-1", count: 1, code: "port_not_allowed" }],
+      ["adapter.egress", "host_refused", { run: "run-1", count: 1, code: "ip_literal" }],
+    ]);
+    const printed = logged.map((l) => logLine(...l)).join("\n");
+    for (const name of chosen) expect(printed).not.toContain(name);
+    expect(printed).toContain("registry.npmjs.org");
   });
 
   it.each(["network create", "network inspect", "run", "network connect"])("cleans up what it made when `%s` fails, and opens no task container", async (fail) => {

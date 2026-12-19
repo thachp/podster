@@ -21,6 +21,9 @@
  *                                                     acceptance only on the typed word, at a terminal (F-3).
  *   trust   <ws_…> --share                            The same for the public-sharing acknowledgement, which lets a public
  *                                                     room's outputs "share" count (the owner's ruling of 2026-11-27).
+ *   trust   <ws_…> --network                          The same for the shell-and-network acknowledgement, which an
+ *                                                     unattended room with shell, a listed host and a private
+ *                                                     repository needs, for its exact hosts (F-5).
  *   config  specialists [--set <ids>|all|none]        Choose which of Runner's specialists to advertise (issue 749,
  *                                                     slice 2), kept in specialists.json, then tell Podster. Also
  *                                                     asked at the end of `pair`. It grants nothing in any room.
@@ -106,6 +109,9 @@ const USAGE = `Podster Runner (M7: pairing, the inbox loop, and tasks through th
   trust   <ws_…> --share                           Read the public-sharing acknowledgement for a public room and
                                                    accept it by typing share. Until you do, a public room set to
                                                    outputs "share" still holds the agent's words for you.
+  trust   <ws_…> --network                         Acknowledge, by typing acknowledge, that a room with shell and
+                                                   listed hosts can send a private repository's code to those
+                                                   hosts. Until you do, its unattended runs ask you first.
   config  specialists [--set <ids>|all|none]       Choose which specialists this Runner advertises, by catalog ID
                                                    or number, and tell Podster, with no new pairing. Advertising
                                                    nothing is the default. Advertising grants nothing: a workroom's
@@ -182,7 +188,7 @@ async function main(argv: string[]) {
   if (command === "trust") {
     // No lock: the owner may accept while `run` goes on, which reads the record afresh at its next evaluation.
     const room = args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
-    return runTrust({ home, room, share: args.includes("--share"), terminal: processTerminal(), now: () => systemClock.now(), say });
+    return runTrust({ home, room, share: args.includes("--share"), network: args.includes("--network"), terminal: processTerminal(), now: () => systemClock.now(), say });
   }
 
   if (command === "config" && args[0] === "network") {

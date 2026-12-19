@@ -465,11 +465,15 @@ describe.runIf(ESCAPE_ON && DOCKER !== null)("R-08, R-30: the subprocess escape 
       expect(allowed.length).toBeGreaterThan(0);
       for (const host of allowed) expect([host, LISTED.includes(host as string)]).toEqual([host, true]);
       expect(allowed).not.toContain(LAN_NAME);
-      expect(egress).toContainEqual(["host_refused", LAN_NAME, "address_not_public"]);
-      for (const host of ["example.com", "test.pypi.org", "github.com", "registry.yarnpkg.com"]) expect(egress).toContainEqual(["host_refused", host, "host_not_listed"]);
-      expect(egress).toContainEqual(["host_refused", null, "ip_literal"]);
-      expect(egress).toContainEqual(["host_refused", "registry.npmjs.org", "port_not_allowed"]);
-      expect(egress).toContainEqual(["host_refused", null, "method_not_allowed"]);
+      // F-11: refusals are logged as a count per code, never naming the host the task chose.
+      for (const code of ["address_not_public", "host_not_listed", "ip_literal", "port_not_allowed", "method_not_allowed"]) expect(egress).toContainEqual(["host_refused", null, code]);
+      const refusedLines = JSON.stringify(logged.filter(([at, outcome]) => at === "adapter.egress" && outcome === "host_refused"));
+      for (const host of [LAN_NAME, "example.com", "test.pypi.org", "github.com", "registry.yarnpkg.com", "registry.npmjs.org"]) expect(refusedLines).not.toContain(host);
+      // The names are still handed over in memory, for site requests and the work log's observed part.
+      const refused = sandbox.egressSeen(REF)?.refused ?? [];
+      expect(refused).toContainEqual({ host: LAN_NAME, code: "address_not_public" });
+      for (const host of ["example.com", "test.pypi.org", "github.com", "registry.yarnpkg.com"]) expect(refused).toContainEqual({ host, code: "host_not_listed" });
+      expect(refused).toContainEqual({ host: "registry.npmjs.org", code: "port_not_allowed" });
       const label = `label=${LABEL_HOME}=${homeLabel(home)}`;
       expect((await docker(["ps", "--all", "--quiet", "--filter", label], { timeoutMs: 60_000, maxOutputBytes: 64 * 1024 })).stdout.trim()).toBe("");
       expect((await docker(["network", "ls", "--quiet", "--filter", label], { timeoutMs: 60_000, maxOutputBytes: 64 * 1024 })).stdout.trim()).toBe("");

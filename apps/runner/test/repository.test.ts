@@ -651,7 +651,7 @@ describe.skipIf(realGit === null)("the repository path on real Git (no network)"
   it("checks out the default branch's head, verified, with its Git folder in Runner's home and none in the task folder", async () => {
     const w = await world();
     const main = w.head("main");
-    expect(await w.path.prepare({ ...w.task, continue_from: null }, w.signal)).toEqual({ repository_id: "9001", base_commit: main });
+    expect(await w.path.prepare({ ...w.task, continue_from: null }, w.signal)).toEqual({ repository_id: "9001", base_commit: main, public: false });
     expect(await readFile(join(w.taskFolder, "README.md"), "utf8")).toBe("hello\n");
     expect(await readdir(w.taskFolder)).toEqual(["README.md"]);
     expect((await lstat(join(w.home, "git", ROOM, TASK, "HEAD"))).isFile()).toBe(true);
@@ -660,6 +660,12 @@ describe.skipIf(realGit === null)("the repository path on real Git (no network)"
     expect(w.gitCalls.filter((c) => c.secret).map((c) => c.args[c.args.indexOf(`--work-tree=${w.taskFolder}`) + 1])).toEqual(["fetch"]);
     expect(w.tokens).toEqual(["get_repo_access"]);
     expect(w.logged.join("\n")).not.toContain(TOKEN);
+  });
+
+  it("F-5: answers GitHub's read of the repository's visibility with the checkout, from the same checked read", async () => {
+    const w = await world();
+    w.api.private = false;
+    expect(await w.path.prepare({ ...w.task, continue_from: null }, w.signal)).toEqual({ repository_id: "9001", base_commit: w.head("main"), public: true });
   });
 
   it("refuses an unprotected repository or one GitHub names by another ID before any Git command runs", async () => {
@@ -680,7 +686,7 @@ describe.skipIf(realGit === null)("the repository path on real Git (no network)"
     const copy = await world();
     copy.accessExtra.source = "upstream";
     copy.api.rules = [{ type: "update" }];
-    expect(await copy.path.prepare({ ...copy.task, continue_from: null }, copy.signal)).toEqual({ repository_id: "9001", base_commit: copy.head("main") });
+    expect(await copy.path.prepare({ ...copy.task, continue_from: null }, copy.signal)).toEqual({ repository_id: "9001", base_commit: copy.head("main"), public: false });
     // A copy whose default branch lost `update` too is refused before any Git command.
     const bare = await world();
     bare.accessExtra.source = "upstream";
@@ -785,7 +791,7 @@ describe.skipIf(realGit === null)("the repository path on real Git (no network)"
 
     // A rerun: a fresh checkout from what Runner pushed, while the task branch still points at it.
     w.api.pullStatus = 422;
-    expect(await w.path.prepare({ ...w.task, continue_from: first.commit }, w.signal)).toEqual({ repository_id: "9001", base_commit: first.commit });
+    expect(await w.path.prepare({ ...w.task, continue_from: first.commit }, w.signal)).toEqual({ repository_id: "9001", base_commit: first.commit, public: false });
     expect(await readFile(join(w.taskFolder, "feature.txt"), "utf8")).toBe("done\n");
     await writeFile(join(w.taskFolder, "feature.txt"), "done again\n");
     const second = await w.path.publish({ ...w.task, base_commit: first.commit }, w.signal);

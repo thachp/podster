@@ -289,6 +289,7 @@ export function previewScreen(plan: Extract<SetupPlan, { kind: "new" | "add_room
     `  - the trust statement isn't accepted: an unattended run here asks each time until you read and accept it with \`podster trust ${facts.room_id}\` at a terminal`,
     "  - the public-room warning isn't accepted: in a public room Runner also asks each time until you set it in the file",
     `  - in a public room, outputs "share" also needs the public-sharing acknowledgement, or Runner still holds the words: accept it with \`podster trust ${facts.room_id} --share\` at a terminal`,
+    `  - if you later give the room "shell" and a network host while its repository is private, unattended runs there also need the shell-and-network acknowledgement for those exact hosts: \`podster trust ${facts.room_id} --network\` at a terminal`,
     "",
     ...trustPointer(facts.room_id),
   ];
